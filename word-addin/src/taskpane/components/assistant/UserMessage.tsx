@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, FileText, Waypoints } from "lucide-react";
+import playbookIcon from "@icons/features/playbook.svg";
 import { ExcerptModalUI, ExcerptPillUI, PlaybookPillUI } from "@mike/ui";
 import { parseExcerpts, type MessageExcerpt } from "@mike/client";
 
@@ -125,7 +126,12 @@ function UserMessageImpl({
                 <span className="max-w-[140px] truncate">{workflow.title}</span>
               </div>
             )}
-            {playbook && <PlaybookPillUI title={playbook.title} />}
+            {playbook && (
+              <PlaybookPillUI
+                title={playbook.title}
+                icon={<img src={playbookIcon} alt="" className="h-3.5 w-3.5" />}
+              />
+            )}
             {files?.map((file) => (
               <div
                 key={`${file.document_id ?? file.filename}-${file.filename}`}

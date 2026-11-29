@@ -5,8 +5,8 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useQueryParamTab } from "@/app/hooks/useQueryParamTab";
 import {
   AlertCircle,
+  BookOpen,
   Check,
-  ClipboardCheck,
   Loader2,
   MessageSquare,
   MoreHorizontal,
@@ -1158,7 +1158,7 @@ function PlaybooksWorkspace() {
                           </DropdownTrigger>
                           <DropdownContent align="end" className="w-52">
                             <DropdownItem onSelect={startNewRun}>
-                              <ClipboardCheck
+                              <BookOpen
                                 aria-hidden="true"
                                 className="h-4 w-4"
                               />

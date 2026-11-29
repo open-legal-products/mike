@@ -17,6 +17,7 @@ import {
     Waypoints,
     X,
 } from "lucide-react";
+import { PlaybookSkeuoIcon } from "../shared/AppSidebarSkeuoIcons";
 import { AddDocButton } from "./AddDocButton";
 import { PlaybookPickerModal } from "../playbooks/PlaybookPickerModal";
 import {
@@ -784,6 +785,7 @@ function ChatInputForChatImpl(
                             {selectedPlaybook && (
                                 <PlaybookPillUI
                                     title={selectedPlaybook.title}
+                                    icon={<PlaybookSkeuoIcon className="h-3.5 w-3.5" />}
                                     onOpen={() => {
                                         setPlaybookModalInitialId(
                                             selectedPlaybook.id,

@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import {
-  ClipboardCheck,
+  BookOpen,
   Eye,
   Trash2,
   X,
@@ -137,7 +137,7 @@ export function PlaybookRunActionItems({
             { label: "Open", icon: Eye, run: () => onOpen(run) },
             {
               label: "Open playbook",
-              icon: ClipboardCheck,
+              icon: BookOpen,
               run: () => onOpenPlaybook(run),
             },
             {

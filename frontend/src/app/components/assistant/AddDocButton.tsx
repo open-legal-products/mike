@@ -2,7 +2,7 @@
 
 import { useRef } from "react";
 import {
-    ClipboardCheck,
+    BookOpen,
     Cloud,
     PlusIcon,
     Upload,
@@ -83,7 +83,7 @@ export function AddDocButton({
                         openingDialog.current = true;
                         onPlaybooks();
                     }}>
-                        <ClipboardCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-gray-500" />
+                        <BookOpen aria-hidden="true" className="h-4 w-4 shrink-0 text-gray-500" />
                         Playbooks
                     </DropdownItem>
                 )}
