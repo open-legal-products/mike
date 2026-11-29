@@ -248,6 +248,21 @@
     );
 }
 
+/* Fades the end of a scrolling list on a flat glass card into the card. A
+   gradient of its fill, eased so that neither end shows as a line: a masked
+   backdrop blur shows a hard edge wherever the browser drops the mask. */
+.activity-scroll-fade {
+    --fade: var(--liquid-glass-background-flat);
+    background: linear-gradient(
+        to bottom,
+        color-mix(in srgb, var(--fade) 0%, transparent),
+        color-mix(in srgb, var(--fade) 12%, transparent) 20%,
+        color-mix(in srgb, var(--fade) 45%, transparent) 50%,
+        color-mix(in srgb, var(--fade) 82%, transparent) 80%,
+        var(--fade)
+    );
+}
+
 .tr-chat-message-fades {
     mask-image: linear-gradient(
         to bottom,

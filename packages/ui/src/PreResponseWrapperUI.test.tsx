@@ -31,8 +31,6 @@ describe("PreResponseWrapperUI", () => {
     });
 
     it("keeps the scrolling activity list unclipped by rounded corners until focused", () => {
-        // A rounded scroller makes Chromium drop the gradient mask of the
-        // blur fades inside it, so they start at a hard edge.
         render(
             <PreResponseWrapperUI stepCount={1} shouldMinimize={false} isStreaming={false}>
                 <div>Read agreement</div>
@@ -141,6 +139,9 @@ describe("activity scroll fade", () => {
         expect(fade()).toBeVisible();
         expect(fade()).toHaveAttribute("aria-hidden", "true");
         expect(fade()).toHaveClass("pointer-events-none");
+        // A plain gradient: a masked blur shows its edge where the mask is dropped.
+        expect(fade()).toHaveClass("activity-scroll-fade");
+        expect(fade()?.className).not.toMatch(/backdrop-blur|mask/);
         viewport.scrollTop = 280;
         fireEvent.scroll(viewport);
         flushFrame();

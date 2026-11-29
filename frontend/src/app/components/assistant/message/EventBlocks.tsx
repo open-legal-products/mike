@@ -148,7 +148,7 @@ export function ReasoningContent({
                 <div
                     aria-hidden="true"
                     data-slot="reasoning-scroll-fade"
-                    className="pointer-events-none absolute inset-x-0 bottom-0 h-10 backdrop-blur-xs [mask-image:linear-gradient(to_bottom,transparent,black)]"
+                    className="activity-scroll-fade pointer-events-none absolute inset-x-0 bottom-0 h-12"
                 />
             )}
         </div>
