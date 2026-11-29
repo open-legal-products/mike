@@ -109,7 +109,6 @@ import {
 import { PageHeader } from "../shared/PageHeader";
 import { TableToolbar } from "../shared/TableToolbar";
 import { TabPillButtonUI } from "@mike/ui";
-import { LIQUID_GLASS_SUBTLE_CLASS } from "@/app/components/ui/liquid-surface";
 import { ModelToggle } from "../assistant/ModelToggle";
 import {
     type NoModelsReason,
@@ -1923,18 +1922,11 @@ export function TRView({ reviewId, projectId }: Props) {
                                     <fieldset
                                         disabled={loading}
                                         aria-label="Review generation"
-                                        // The group owns the glass surface; its buttons only add hover states.
-                                        className={[
-                                            `flex h-7 min-w-0 max-w-full items-center rounded-full p-0 ${LIQUID_GLASS_SUBTLE_CLASS}`,
-                                            "[&_[data-slot=tab-pill-button]]:[--liquid-glass-shadow-subtle:none]",
-                                            "[&_[data-slot=tab-pill-button]]:[--liquid-glass-background-subtle:transparent]",
-                                            "[&_[data-slot=tab-pill-button]]:[--liquid-glass-border-subtle:transparent]",
-                                        ].join(" ")}
+                                        className="flex h-7 min-w-0 max-w-full items-center gap-1.5"
                                     >
                                         <ModelToggle
                                             toolbar
                                             tone="default"
-                                            triggerClassName="rounded-r-none"
                                             value={tabularModel}
                                             onChange={(model) =>
                                                 void handleReviewModelChange(
@@ -1966,7 +1958,7 @@ export function TRView({ reviewId, projectId }: Props) {
                                                       ? "Stop generation"
                                                       : "Run review"
                                             }
-                                            className="shrink-0 whitespace-nowrap rounded-l-none"
+                                            className="shrink-0 whitespace-nowrap"
                                         >
                                             {stoppingGeneration ? (
                                                 <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
