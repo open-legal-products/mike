@@ -4,11 +4,9 @@
  * Test user: this worker's account (e2eAccount; e2e@mike.local on worker 0)
  *
  * Key source facts used by these selectors:
- *  - SettingsShell.tsx: the search is a page-header search button at the
- *    right end of the header (in the mobile header on a phone); the open
- *    page keeps its place.
- *  - SettingsSearch.tsx: a button named "Search settings" opens into an
- *    input of role "searchbox" with the same name;
+ *  - SettingsShell.tsx: the search is a field under the overview's heading;
+ *    a section's page header has none, only breadcrumbs back to the overview.
+ *  - SettingsSearch.tsx: an input of role "searchbox" named "Search settings";
  *    results sit in a group named "Settings search results", split into
  *    groups "Matches" and "Related", opening from three characters; each
  *    result shows "<tab> › <title>" and is named "<title>, <tab>" (the tab is
@@ -19,14 +17,14 @@
  */
 import { test, expect, type Page } from "./fixtures";
 
-// Opened on Account, so the search sits above a section's content.
+// The search is on the overview, above its sections.
 async function openSettings(page: Page) {
-    await page.goto("/settings/account");
+    await page.goto("/settings");
     await expect(page.getByRole("heading", { name: "Settings" })).toBeAttached({
         timeout: 10_000,
     });
-    await page.getByRole("button", { name: "Search settings" }).click();
     const search = page.getByRole("searchbox", { name: "Search settings" });
+    await search.click();
     await expect(search).toBeFocused();
     return search;
 }
@@ -35,24 +33,23 @@ const results = (page: Page) =>
     page.getByRole("group", { name: "Settings search results" });
 
 test.describe("Settings search", () => {
-    test("sits in the page header and moves nothing when it opens", async ({
+    test("sits above the overview and moves nothing when it opens", async ({
         page,
     }) => {
         const search = await openSettings(page);
-        const profile = page.getByRole("heading", { name: "Profile" });
-        await expect(profile).toBeVisible();
+        const personal = page.getByRole("heading", { name: "Personal", exact: true });
+        await expect(personal).toBeVisible();
 
         // The box around the input: the input starts after its search icon.
         const searchBox = (await search.locator("xpath=..").boundingBox())!;
-        const profileBefore = (await profile.boundingBox())!;
-        // In the header above the open section.
-        // REGRESSION: fails if the box drops into the page.
-        expect(searchBox.y + searchBox.height).toBeLessThan(profileBefore.y);
+        const personalBefore = (await personal.boundingBox())!;
+        // Above the overview's sections.
+        expect(searchBox.y + searchBox.height).toBeLessThan(personalBefore.y);
 
         await search.fill("api");
         await expect(results(page)).toBeVisible();
         // The list overlays the page; the content does not shift.
-        expect(await profile.boundingBox()).toEqual(profileBefore);
+        expect(await personal.boundingBox()).toEqual(personalBefore);
         // The surface around the results, which pads them.
         const list = (await results(page).locator("xpath=..").boundingBox())!;
         // Exactly as wide as the box, under it.
@@ -80,11 +77,12 @@ test.describe("Settings search", () => {
         await expect(
             page.getByRole("heading", { name: "Available Providers" }),
         ).toBeVisible({ timeout: 10_000 });
-        // Once a result is chosen the box is cleared and folds back into its
-        // button.
+        // A section has no search, only breadcrumbs back to the overview.
         await expect(
-            page.getByRole("button", { name: "Search settings" }),
-        ).toBeVisible();
+            page.getByRole("searchbox", { name: "Search settings" }),
+        ).toHaveCount(0);
+        await page.getByRole("button", { name: "Settings", exact: true }).click();
+        await expect(page).toHaveURL(/\/settings$/, { timeout: 10_000 });
     });
 
     test("lists exact matches before related ones", async ({ page }) => {
@@ -182,7 +180,7 @@ test.describe("Settings search", () => {
 test.describe("Settings search on a phone", () => {
     test.use({ viewport: { width: 390, height: 844 } });
 
-    test("opens in the mobile header and keeps its results inside the screen", async ({
+    test("keeps its results inside the screen", async ({
         page,
     }) => {
         const search = await openSettings(page);

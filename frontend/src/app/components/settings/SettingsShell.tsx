@@ -3,6 +3,7 @@
 import { useMemo, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { PageHeader } from "@/app/components/shared/PageHeader";
+import { useSectionFocus } from "@/app/components/settings/useSectionFocus";
 import {
     activeSettingsSection,
     SettingsAreaContext,
@@ -15,8 +16,8 @@ import {
  * with the section below. The area's own address is its overview, every
  * section as a card (SettingsOverview); the area's name leads back there. The
  * overview has no page header: the area's name heads its centre column, with
- * the search beneath. A person's settings and an organization's use the same
- * one, so the two read as the same kind of place.
+ * the search, which only it has, beneath. A person's settings and an
+ * organization's use the same one, so the two read as the same kind of place.
  */
 export function SettingsShell({
     title,
@@ -31,20 +32,18 @@ export function SettingsShell({
     rootHref: string;
     /** The sections the caller is offered, `null` until they are known. */
     groups: SettingsSectionGroup[] | null;
-    /**
-     * The area's search, when it has one: a `button` at the right end of a
-     * section's header, a `field` under the overview's heading.
-     */
-    search?: (variant: "button" | "field") => ReactNode;
+    /** The area's search, when it has one, under the overview's heading. */
+    search?: ReactNode;
     children: ReactNode;
 }) {
     const router = useRouter();
     const pathname = usePathname();
     const atRoot = pathname === rootHref;
     const current = atRoot ? undefined : activeSettingsSection(pathname, groups);
+    const focusSection = useSectionFocus();
     const area = useMemo(
-        () => ({ title, rootHref, groups }),
-        [title, rootHref, groups],
+        () => ({ title, rootHref, groups, focusSection }),
+        [title, rootHref, groups, focusSection],
     );
 
     return (
@@ -68,16 +67,6 @@ export function SettingsShell({
                                     : // Before the area knows its sections.
                                       { loading: true, skeletonClassName: "w-24" },
                             ]}
-                            actions={
-                                search
-                                    ? [
-                                          {
-                                              type: "custom",
-                                              render: search("button"),
-                                          },
-                                      ]
-                                    : undefined
-                            }
                         />
                     </>
                 )}
@@ -93,7 +82,7 @@ export function SettingsShell({
                                 </h1>
                                 {search ? (
                                     <div className="w-full max-w-md">
-                                        {search("field")}
+                                        {search}
                                     </div>
                                 ) : null}
                             </div>

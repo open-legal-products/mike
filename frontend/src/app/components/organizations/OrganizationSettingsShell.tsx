@@ -296,13 +296,9 @@ export function OrganizationSettingsFrame({
       title={areaName}
       rootHref={organizationSettingsHref(orgId)}
       groups={groups}
-      search={(variant) => (
-        <SettingsSearch
-          entries={searchEntries}
-          label={`Search ${areaName}`}
-          variant={variant}
-        />
-      )}
+      search={
+        <SettingsSearch entries={searchEntries} label={`Search ${areaName}`} />
+      }
     >
       {children}
     </SettingsShell>

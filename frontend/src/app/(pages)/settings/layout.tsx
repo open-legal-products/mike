@@ -243,9 +243,7 @@ export default function SettingsLayout({
             title="Settings"
             rootHref="/settings"
             groups={groups}
-            search={(variant) => (
-                <SettingsSearch entries={searchEntries} variant={variant} />
-            )}
+            search={<SettingsSearch entries={searchEntries} />}
         >
             {children}
         </SettingsShell>

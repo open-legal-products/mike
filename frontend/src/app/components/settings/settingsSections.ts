@@ -35,6 +35,8 @@ export interface SettingsArea {
     title: string;
     rootHref: string;
     groups: SettingsSectionGroup[] | null;
+    /** Scroll to and focus the section an address's hash names, once it mounts. */
+    focusSection: (href: string) => void;
 }
 
 export const SettingsAreaContext = createContext<SettingsArea | null>(null);
