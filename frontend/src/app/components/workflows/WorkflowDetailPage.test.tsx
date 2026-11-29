@@ -43,9 +43,10 @@ vi.mock("@/app/contexts/AuthContext", () => ({
 vi.mock("@/app/contexts/UserProfileContext", () => ({
     useUserProfile: () => ({ profile: { practiceAreas: [] } }),
 }));
-vi.mock("@/app/hooks/useQueryParamTab", () => ({
-    useQueryParamTab: () => ["prompt", vi.fn()],
-}));
+vi.mock("@/app/hooks/useQueryParamTab", async () => {
+    const { useState } = await import("react");
+    return { useQueryParamTab: () => useState("prompt") };
+});
 
 vi.mock("@/app/components/ui/markdown-editor", () => ({
     MarkdownEditor: () => null,
@@ -156,6 +157,20 @@ describe("WorkflowDetailPage access mutations", () => {
         expect(generateTabularColumnPrompt).toHaveBeenCalledWith(
             "Term", expect.objectContaining({ workspace: orgId }),
         );
+    });
+
+    it("keeps the pressed tab, and focus on it, when the assistant tab changes", async () => {
+        const user = userEvent.setup();
+        render(<WorkflowDetailPage id="workflow-1" workflowType="assistant" />);
+        // The loading skeleton draws tabs of its own; wait for the page's.
+        await screen.findByRole("button", { name: "Open workflow access" });
+        const assets = screen.getByRole("button", { name: "Assets" });
+        await user.click(assets);
+        // One toolbar serves both tabs, so the button is not replaced.
+        expect(assets).toBeInTheDocument();
+        expect(assets).toHaveFocus();
+        await user.click(screen.getByRole("button", { name: "Prompt" }));
+        expect(screen.getByRole("button", { name: "Prompt" })).toHaveFocus();
     });
 
     async function openAccess(user: ReturnType<typeof userEvent.setup>) {

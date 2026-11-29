@@ -1,16 +1,16 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { useId, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { ChevronRight, Search, X } from "lucide-react";
 import {
     DROPDOWN_ROWS_CLASS,
     DropdownButton,
     DropdownSurface,
-    HeaderButtonUI,
     headerButtonClassName,
 } from "@mike/ui";
 import { LIQUID_GLASS_SELECTED_CLASS } from "@/app/components/ui/liquid-surface";
+import { useSettingsArea } from "@/app/components/settings/settingsSections";
 import { cn } from "@/app/lib/utils";
 import {
     searchSettings,
@@ -28,55 +28,25 @@ const GROUP_LABEL: Record<SettingsSearchMatchKind, string> = {
 };
 
 /**
- * Wait for the chosen section to mount. Route compilation and page data may
- * take arbitrarily longer than a short timer; DOM arrival is the readiness
- * signal. The caller cancels observation on another choice or unmount.
- */
-function focusSection(hash: string): (() => void) | null {
-    const id = hash.replace(/^#/, "");
-    if (!id) return null;
-    const observer = new MutationObserver(focusWhenReady);
-    function focusWhenReady() {
-        const target = document.getElementById(id);
-        if (!target) return;
-        observer.disconnect();
-        target.scrollIntoView({ block: "start", behavior: "smooth" });
-        if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
-        target.focus({ preventScroll: true });
-    }
-    observer.observe(document.body, { childList: true, subtree: true });
-    focusWhenReady();
-    return () => observer.disconnect();
-}
-
-/**
- * A search over a person's settings, as a page-header search button: it
- * opens into a box, and typing lists the sections and controls that match by
+ * A search over the settings, on a settings area's overview: an open box as
+ * wide as its container. Typing lists the sections and controls that match by
  * name first and by meaning after; choosing one opens its page and scrolls to
- * it. Left empty, the box folds back into the button.
+ * it.
  */
 export function SettingsSearch({
     entries,
     label = "Search settings",
 }: {
     entries: readonly SettingsSearchEntry[];
-    /** The button's and box's name, and the box's placeholder. */
+    /** The box's name and placeholder. */
     label?: string;
 }) {
     const router = useRouter();
-    const pathname = usePathname();
+    const area = useSettingsArea();
     const [query, setQuery] = useState("");
     const [open, setOpen] = useState(false);
-    // Whether the button has opened into a box; it stays open while it holds
-    // a query.
-    const [expanded, setExpanded] = useState(false);
     const input = useRef<HTMLInputElement>(null);
-    const button = useRef<HTMLButtonElement>(null);
-    const refocusButton = useRef(false);
     const list = useRef<HTMLDivElement>(null);
-    // One pending section observation, scoped to this mounted search box.
-    const cancelSectionFocus = useRef<(() => void) | null>(null);
-    const sectionPath = useRef<string | null>(null);
     const listId = useId();
     const results = useMemo(
         () => searchSettings(query, entries),
@@ -86,37 +56,11 @@ export function SettingsSearch({
     // almost everything.
     const showResults = open && query.trim().length >= MIN_QUERY_LENGTH;
 
-    useEffect(
-        () => () => {
-            cancelSectionFocus.current?.();
-        },
-        [],
-    );
-
-    useEffect(() => {
-        if (!expanded && refocusButton.current) {
-            refocusButton.current = false;
-            button.current?.focus();
-        }
-    }, [expanded]);
-
-    useEffect(() => {
-        if (sectionPath.current && pathname !== sectionPath.current) {
-            cancelSectionFocus.current?.();
-            cancelSectionFocus.current = null;
-            sectionPath.current = null;
-        }
-    }, [pathname]);
-
     function choose(result: SettingsSearchResult) {
         setQuery("");
         setOpen(false);
-        setExpanded(false);
         router.push(result.entry.href);
-        const hash = result.entry.href.split("#")[1];
-        cancelSectionFocus.current?.();
-        sectionPath.current = hash ? result.entry.href.split("#")[0] : null;
-        cancelSectionFocus.current = hash ? focusSection(`#${hash}`) : null;
+        area?.focusSection(result.entry.href);
     }
 
     function focusResult(position: "first" | "last") {
@@ -134,27 +78,13 @@ export function SettingsSearch({
         }))
         .filter((group) => group.results.length > 0);
 
-    if (!expanded && !query)
-        return (
-            <HeaderButtonUI
-                ref={button}
-                iconOnly
-                title={label}
-                aria-label={label}
-                onClick={() => setExpanded(true)}
-            >
-                <Search aria-hidden="true" className="h-4 w-4" />
-            </HeaderButtonUI>
-        );
-
     return (
         <div
-            className="relative flex items-center"
+            className="relative flex w-full items-center"
             onFocus={() => setOpen(true)}
             onBlur={(event) => {
                 if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
                     setOpen(false);
-                    if (!query) setExpanded(false);
                 }
             }}
         >
@@ -164,7 +94,8 @@ export function SettingsSearch({
                         className:
                             "cursor-text justify-start gap-2 px-3 text-gray-700 hover:text-gray-700",
                     }),
-                    `w-56 sm:w-72 ${LIQUID_GLASS_SELECTED_CLASS}`,
+                    "h-9 w-full",
+                    LIQUID_GLASS_SELECTED_CLASS,
                 )}
             >
                 <Search
@@ -173,8 +104,6 @@ export function SettingsSearch({
                 />
                 <input
                     ref={input}
-                    // Opened from the button: the box takes its focus.
-                    autoFocus
                     type="search"
                     aria-label={label}
                     placeholder={label}
@@ -189,11 +118,7 @@ export function SettingsSearch({
                     onKeyDown={(event) => {
                         if (event.key === "Escape") {
                             event.preventDefault();
-                            if (query) setQuery("");
-                            else {
-                                refocusButton.current = true;
-                                setExpanded(false);
-                            }
+                            setQuery("");
                         } else if (event.key === "ArrowDown" && showResults) {
                             event.preventDefault();
                             focusResult("first");

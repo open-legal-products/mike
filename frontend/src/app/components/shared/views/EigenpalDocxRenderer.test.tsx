@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { docxModules } from "@/app/lib/docxReviewModule";
@@ -8,15 +9,16 @@ const state = vi.hoisted(() => ({
     props: {} as Record<string, unknown>,
     user: { id: "user-1", email: "reviewer@example.test" } as { id: string; email: string } | null,
     name: "Signed-in reviewer" as string | null,
+    failure: null as { code: string; reason: string } | null,
 }));
-vi.mock("@docx-editor.dev/react", () => ({ DocxEditor: (props: Record<string, unknown>) => { state.props = props; return <div><div className="docx-toolbar" role="toolbar" /><div className="docx-paginated-surface" /><div className="docx-editor__scroll-container" /></div>; } }));
+vi.mock("@docx-editor.dev/react", () => ({ useOpenFailure: () => ({ failure: state.failure }), DocxEditor: (props: Record<string, unknown>) => { state.props = props; return <div>{props.children as ReactNode}<div className="docx-toolbar" role="toolbar" /><div className="docx-paginated-surface" /><div className="docx-editor__scroll-container" /></div>; } }));
 vi.mock("@docx-editor.dev/fonts", () => ({ packagedFonts: () => ({}) }));
 vi.mock("./DocxReviewPanel", () => ({ DocxReviewPanel: () => null }));
 vi.mock("@/app/contexts/AuthContext", () => ({ useOptionalAuth: () => ({ user: state.user }) }));
 vi.mock("@/app/contexts/UserProfileContext", () => ({ useOptionalUserProfile: () => ({ profile: { displayName: state.name } }) }));
 
 it("registers the open-source review module and updates author without replacing document bytes", () => {
-    const props = { bytes: new ArrayBuffer(1), mode: "edit" as const, onReady: vi.fn(), onError: vi.fn(), onChange: vi.fn() };
+    const props = { bytes: new ArrayBuffer(1), mode: "edit" as const, onReady: vi.fn(), onError: vi.fn(), onRefused: vi.fn(), onChange: vi.fn() };
     const { rerender } = render(<DocxRenderer {...props} />);
     const document = state.props.document;
     expect(state.props.modules).toBe(docxModules);
@@ -36,7 +38,7 @@ it("registers the open-source review module and updates author without replacing
 
 
 it("locks the native editor when Edit is off without replacing its document", () => {
-    const props = { bytes: new ArrayBuffer(1), mode: "edit" as const, onReady: vi.fn(), onError: vi.fn() };
+    const props = { bytes: new ArrayBuffer(1), mode: "edit" as const, onReady: vi.fn(), onError: vi.fn(), onRefused: vi.fn() };
     const { rerender } = render(<DocxRenderer {...props} toolbarVisible={false} />);
     const document = state.props.document;
     expect(state.props.mode).toBe("view");
@@ -52,7 +54,7 @@ it("locks the native editor when Edit is off without replacing its document", ()
 
 it("toggles navigation from More and follows the panel close action", async () => {
     const user = userEvent.setup();
-    const props = { bytes: new ArrayBuffer(1), mode: "edit" as const, onReady: vi.fn(), onError: vi.fn() };
+    const props = { bytes: new ArrayBuffer(1), mode: "edit" as const, onReady: vi.fn(), onError: vi.fn(), onRefused: vi.fn() };
     const { unmount } = render(<DocxRenderer {...props} />);
     const editor = {
         snapshot: () => ({ reviewPaneOpen: false }),
@@ -85,7 +87,7 @@ it("toggles navigation from More and follows the panel close action", async () =
 
 it("activates the exact native body revision, including paired replacements, and clears only its own highlight", () => {
     const onReady = vi.fn();
-    render(<DocxRenderer bytes={new ArrayBuffer(1)} mode="edit" onReady={onReady} onError={vi.fn()} />);
+    render(<DocxRenderer bytes={new ArrayBuffer(1)} mode="edit" onReady={onReady} onError={vi.fn()} onRefused={vi.fn()} />);
     const revision = (key: string, ids: string[], partName: string, paragraphId: string) => ({
         kind: "revision", key, isActive: false,
         item: { addresses: ids.map((id) => ({ id })), ranges: [{ partName, start: { paragraphId } }] },
@@ -132,7 +134,7 @@ it.each([
     { ids: { del: "7" }, anchor: 4, head: 12 },
 ])("selects only the $ids half of a native replacement that pairs it with another edit", ({ ids, anchor, head }) => {
     const onReady = vi.fn();
-    render(<DocxRenderer bytes={new ArrayBuffer(1)} mode="edit" onReady={onReady} onError={vi.fn()} />);
+    render(<DocxRenderer bytes={new ArrayBuffer(1)} mode="edit" onReady={onReady} onError={vi.fn()} onRefused={vi.fn()} />);
     const position = (offset: number) => ({ paragraphId: "p", offset });
     const range = (start: number, end: number) => ({ partName: "/word/document.xml", start: position(start), end: position(end) });
     const editor = {
@@ -160,7 +162,7 @@ it.each([
 
 it.each([false, true])("selects both separated revision ranges across paragraphs=%s and preserves subsequent user selection", (crossParagraphs) => {
     const onReady = vi.fn();
-    render(<DocxRenderer bytes={new ArrayBuffer(1)} mode="edit" onReady={onReady} onError={vi.fn()} />);
+    render(<DocxRenderer bytes={new ArrayBuffer(1)} mode="edit" onReady={onReady} onError={vi.fn()} onRefused={vi.fn()} />);
     const anchor = { paragraphId: "first", offset: 7 };
     const head = { paragraphId: crossParagraphs ? "last" : "first", offset: 80 };
     const revision = (key: string, id: string, start: typeof anchor, end: typeof anchor) => ({
@@ -202,7 +204,7 @@ it.each([false, true])("selects both separated revision ranges across paragraphs
 
 it("paints a citation across table cells without touching the selection, centres it, and clears it on deselect", () => {
     const onReady = vi.fn();
-    render(<DocxRenderer bytes={new ArrayBuffer(1)} mode="edit" onReady={onReady} onError={vi.fn()} />);
+    render(<DocxRenderer bytes={new ArrayBuffer(1)} mode="edit" onReady={onReady} onError={vi.fn()} onRefused={vi.fn()} />);
     const first = { blockId: "first-cell", paragraphIndex: 0, start: 0, length: 2, text: "P1" };
     const last = { blockId: "last-cell", paragraphIndex: 1, start: 2, length: 5, text: "hours" };
     const lastCell = { blockId: "last-cell", paragraphIndex: 1, start: 0, length: 1, text: "4" };
@@ -241,7 +243,7 @@ it("paints a citation across table cells without touching the selection, centres
 });
 
 it("keeps font failures non-fatal and permits dismissing their warning", () => {
-    const props = { bytes: new ArrayBuffer(1), mode: "edit" as const, onReady: vi.fn(), onError: vi.fn() };
+    const props = { bytes: new ArrayBuffer(1), mode: "edit" as const, onReady: vi.fn(), onError: vi.fn(), onRefused: vi.fn() };
     render(<DocxRenderer {...props} />);
     const document = state.props.document;
     act(() => (state.props.onFontError as (error: Error) => void)(new Error("private font URL")));
@@ -258,4 +260,18 @@ it("keeps font failures non-fatal and permits dismissing their warning", () => {
     }));
     expect(props.onError).toHaveBeenCalledOnce();
     expect(props.onReady).not.toHaveBeenCalled();
+});
+
+it("turns off the packaged open-failure dialog and reports a refusal, even after the editor is ready", () => {
+    const props = { bytes: new ArrayBuffer(1), mode: "view" as const, onReady: vi.fn(), onError: vi.fn(), onRefused: vi.fn() };
+    const { rerender } = render(<DocxRenderer {...props} />);
+    expect(state.props.openFailure).toBe(false);
+    expect(props.onRefused).not.toHaveBeenCalled();
+    state.failure = { code: "open.zip-invalid-entry-name", reason: "damaged" };
+    try {
+        rerender(<DocxRenderer {...props} />);
+        expect(props.onRefused).toHaveBeenCalledOnce();
+    } finally {
+        state.failure = null;
+    }
 });

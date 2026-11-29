@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { TextButtonUI } from "@mike/ui";
-import { DocxEditor } from "@docx-editor.dev/react";
+import { DocxEditor, useOpenFailure } from "@docx-editor.dev/react";
 import type { Editor, ReviewPosition, ReviewRevisionPlacement } from "@docx-editor.dev/core/contracts/editor";
 import { packagedFonts } from "@docx-editor.dev/fonts";
 import { useOptionalAuth } from "@/app/contexts/AuthContext";
@@ -36,7 +36,17 @@ function editRanges(revision: ReviewRevisionPlacement, ins?: string | null, del?
     return owns(del) ? item.ranges.slice(0, split) : item.ranges.slice(split);
 }
 
-export default function DocxRenderer({ bytes, mode, toolbarVisible = true, filename, author, onChange, onSave, onReady, onError }: DocxRendererProps) {
+/**
+ * Reports a file the editor refused to open, whenever it decides: the refusal
+ * of a large file can come after `onReady`.
+ */
+function OpenFailureReporter({ onRefused }: { onRefused: () => void }) {
+    const { failure } = useOpenFailure();
+    useEffect(() => { if (failure) onRefused(); }, [failure, onRefused]);
+    return null;
+}
+
+export default function DocxRenderer({ bytes, mode, toolbarVisible = true, filename, author, onChange, onSave, onReady, onError, onRefused }: DocxRendererProps) {
     const auth = useOptionalAuth();
     const profile = useOptionalUserProfile();
     const reviewAuthor = author?.trim() || profile?.profile?.displayName?.trim()
@@ -83,6 +93,8 @@ export default function DocxRenderer({ bytes, mode, toolbarVisible = true, filen
                 menu={false}
                 navigation={{ toggle: false, open: navigationOpen, onOpenChange: setNavigationOpen }}
                 rulers={false}
+                // Mike shows its own warning (see DocxView), not the packaged dialog.
+                openFailure={false}
                 contextMenu
                 className="min-h-0 flex-1 overflow-auto"
                 zoomMode={{ type: "fit", fit: "pageWidth", minZoom: 0.1, maxZoom: 1 }}
@@ -186,6 +198,7 @@ export default function DocxRenderer({ bytes, mode, toolbarVisible = true, filen
                     else onError();
                 }}
             >
+                <OpenFailureReporter onRefused={onRefused} />
                 <DocxReviewPanel editor={reviewEditor} author={reviewAuthor} toolbar={toolbar} surface={reviewSurface} rail={reviewRail} />
             </DocxEditor>
             {toolbar && <DocxNavigationMenu toolbar={toolbar} open={navigationOpen}

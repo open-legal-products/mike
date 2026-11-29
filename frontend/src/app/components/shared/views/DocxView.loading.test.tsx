@@ -1,5 +1,5 @@
 import { StrictMode, useEffect, useRef, useState } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { authenticatedFetch } from "@/app/lib/authEvents";
 import type { DocxRendererProps } from "./DocxRenderer.types";
@@ -25,18 +25,21 @@ vi.mock("./EigenpalDocxRenderer", () => ({
     default: (props: DocxRendererProps) => <MockRenderer {...props} />,
 }));
 
-function MockRenderer({ bytes, mode, toolbarVisible = true, onChange, onReady, onError, onSave }: DocxRendererProps) {
+function MockRenderer({ bytes, mode, toolbarVisible = true, onChange, onReady, onError, onRefused, onSave }: DocxRendererProps) {
     const scroll = useRef<HTMLDivElement>(null);
     const content = useRef<HTMLDivElement>(null);
     const revision = new Uint8Array(bytes)[0];
     useEffect(() => {
         if (revision === 99) onError();
         else if (scroll.current && content.current) onReady({ scroll: scroll.current, content: content.current, exportDocx, selectText, clearTextSelection, activateRevision, clearRevisionHighlight });
-    }, [bytes, onReady, onError, revision]);
+        // A refusal can follow the ready notification.
+        if (revision === 98) onRefused();
+    }, [bytes, onReady, onError, onRefused, revision]);
     return (
         <div ref={scroll} data-testid="renderer-scroll" data-mode={mode}>
             {mode === "edit" && <div role="toolbar" aria-label="Document formatting" hidden={!toolbarVisible}><button onClick={onChange}>Change document</button></div>}
             <button onClick={() => void onSave?.()}>Save document</button>
+            <button onClick={onRefused}>Refuse document</button>
             <div ref={content}>
                 <p>EigenPal preview</p><p>Document revision {revision}</p>
                 <p>Payment in thirty days.</p><p>Confidential information.</p>
@@ -269,6 +272,45 @@ it("reports rendering failure and recovers with new bytes", async () => {
     rerender(<DocxView documentId="bad" cacheBytes={false} refetchKey={1} />);
     expect(await screen.findByText("Document revision 2")).toBeVisible();
     expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("warns that a refused document can't be opened and downloads its original bytes", async () => {
+    vi.mocked(authenticatedFetch).mockResolvedValue(new Response(new Uint8Array([98])));
+    const { rerender } = render(<DocxView documentId="refused" filename="Lease.docx" cacheBytes={false} />);
+    const warning = await screen.findByRole("alert");
+    expect(warning).toHaveTextContent("Couldn't open this document");
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+        expect(this.download).toBe("Lease.docx");
+    });
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:refused");
+    try {
+        fireEvent.click(within(warning).getByRole("button", { name: "Download" }));
+        expect(click).toHaveBeenCalledOnce();
+        expect((createUrl.mock.calls[0][0] as Blob).size).toBe(1);
+        expect(exportDocx).not.toHaveBeenCalled();
+    } finally {
+        click.mockRestore();
+        createUrl.mockRestore();
+    }
+    fireEvent.click(within(warning).getByRole("button", { name: "Dismiss warning" }));
+    expect(screen.queryByText("Couldn't open this document")).toBeNull();
+    // The panel still says why it is empty.
+    expect(screen.getByText(/This document could not be displayed/)).toBeVisible();
+    vi.mocked(authenticatedFetch).mockResolvedValue(new Response(new Uint8Array([2])));
+    rerender(<DocxView documentId="refused" filename="Lease.docx" cacheBytes={false} refetchKey={1} />);
+    expect(await screen.findByText("Document revision 2")).toBeVisible();
+});
+
+it("does not offer the original bytes for a document refused after it took an edit", async () => {
+    vi.mocked(authenticatedFetch).mockResolvedValue(new Response(new Uint8Array([1])));
+    render(<DocxView documentId="refused-late" filename="Lease.docx" cacheBytes={false} defaultMode="edit" />);
+    expect(await screen.findByText("Document revision 1")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Change document" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refuse document" }));
+    // The bytes it was opened from lack the edit, so there is no download.
+    expect(await screen.findByRole("alert")).toHaveTextContent("This document could not be displayed.");
+    expect(screen.queryByText("Couldn't open this document")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
 });
 
 it("keeps the live editor through metadata refreshes after local editing begins", async () => {

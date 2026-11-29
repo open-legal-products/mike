@@ -59,6 +59,7 @@ import { AccessModal } from "@/app/components/modals/AccessModal";
 import { AddDocumentsModal } from "@/app/components/modals/AddDocumentsModal";
 import { OpenSourceWorkflowModal } from "@/app/components/workflows/OpenSourceWorkflowModal";
 import { PageHeader } from "@/app/components/shared/PageHeader";
+import { PageSheet } from "@/app/components/shared/PageSheet";
 import { EmptyState } from "@/app/components/ui/empty-state";
 import { PillButtonUI, TabPillButtonUI } from "@mike/ui";
 import {
@@ -125,6 +126,14 @@ const WORKFLOW_CONTRIBUTIONS_ENABLED =
   process.env.NEXT_PUBLIC_WORKFLOW_CONTRIBUTIONS_ENABLED === "true";
 const ASSISTANT_TABS: readonly AssistantTab[] = ["prompt", "assets"];
 
+// The prompt editor's place on the page's sheet. From md up it has no card
+// (globals.css clears it): it sits flat on the sheet, edge to edge, with a
+// line across its top, like the playbook panes. Below md there is no sheet
+// and it keeps its card.
+const PROMPT_EDITOR_WRAPPER_CLASS =
+  "mx-4 mb-2 min-h-0 min-w-0 flex-1 md:mx-0 md:mb-0 md:border-t md:border-border";
+const PROMPT_EDITOR_CLASS = "workflow-prompt-pane";
+
 // ---------------------------------------------------------------------------
 // Page
 // ---------------------------------------------------------------------------
@@ -169,6 +178,9 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
   const promptMdRef = useLatestRef(promptMd);
   const [columns, setColumns] = useState<ColumnConfig[]>([]);
   const [assetsUploading, setAssetsUploading] = useState(false);
+  const [assetsSelected, setAssetsSelected] = useState(false);
+  const [assetActionsSlot, setAssetActionsSlot] =
+    useState<HTMLElement | null>(null);
   const [draggingAssets, setDraggingAssets] = useState(false);
   const [addSavedAssetsOpen, setAddSavedAssetsOpen] = useState(false);
   const assetsRef = useRef<WorkflowAssetsHandle>(null);
@@ -523,7 +535,7 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
   // ---------------------------------------------------------------------------
   if (loading) {
     return (
-      <div className="flex h-full flex-col">
+      <PageSheet>
         <PageHeader
           shrink
           breadcrumbs={[
@@ -542,7 +554,7 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
             <AssistantWorkflowEditorSkeleton />
           )}
         </div>
-      </div>
+      </PageSheet>
     );
   }
 
@@ -615,8 +627,7 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
   }
 
   return (
-    <div
-      className="flex flex-col h-full"
+    <PageSheet
       onDragOver={handleAssetDragOver}
       onDragLeave={handleAssetDragLeave}
       onDrop={handleAssetDrop}
@@ -853,6 +864,9 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
         {workflow.metadata.type === "assistant" ? (
           /* ── Assistant: WYSIWYG editor ── */
           <>
+            {/* One toolbar for both tabs, so switching tabs keeps focus on
+                the tab that was pressed. The assets table draws the
+                "Actions" menu for its selected rows into the slot. */}
             <TableToolbar<AssistantTab>
               items={[
                 { id: "prompt", label: "Prompt" },
@@ -860,10 +874,16 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
               ]}
               active={assistantTab}
               onChange={setAssistantTab}
+              actions={
+                assistantTab === "assets" && assetsSelected ? (
+                  <div ref={setAssetActionsSlot} className="contents" />
+                ) : undefined
+              }
             />
             {assistantTab === "prompt" ? (
-              <div className="mx-4 mb-2 min-h-0 min-w-0 flex-1 md:mx-8 md:mb-3">
+              <div className={PROMPT_EDITOR_WRAPPER_CLASS}>
                 <MarkdownEditor
+                  className={PROMPT_EDITOR_CLASS}
                   ariaLabel="Workflow prompt"
                   value={promptMd}
                   onChange={readOnly ? undefined : handlePromptChange}
@@ -876,6 +896,8 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
                 workflowId={id}
                 readOnly={readOnly}
                 onUploadingChange={setAssetsUploading}
+                toolbarActionsContainer={assetActionsSlot}
+                onHasSelectionChange={setAssetsSelected}
               />
             )}
           </>
@@ -903,7 +925,7 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
               />
             )}
             {readOnly && (
-              <div className="flex h-10 shrink-0 items-center bg-gray-50 px-4 md:px-10">
+              <div className="flex h-10 shrink-0 items-center bg-gray-50 px-4 md:px-3">
                 <span className="text-xs font-medium text-gray-500">
                   Read-only
                 </span>
@@ -1125,7 +1147,7 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
           />
         )}
       </DocumentWorkspaceScope>
-    </div>
+    </PageSheet>
   );
 }
 
@@ -1139,8 +1161,10 @@ function AssistantWorkflowEditorSkeleton() {
         ]}
         active="prompt"
       />
-      <div className="mx-4 mb-2 min-h-0 min-w-0 flex-1 md:mx-8 md:mb-3">
-        <div className={`h-full px-5 py-4 ${EDITOR_SURFACE_CLASS}`}>
+      <div className={PROMPT_EDITOR_WRAPPER_CLASS}>
+        <div
+          className={`h-full px-5 py-4 ${EDITOR_SURFACE_CLASS} ${PROMPT_EDITOR_CLASS}`}
+        >
           <div className="space-y-3">
             <div className="h-3 w-24 animate-pulse rounded bg-gray-100" />
             <div className="h-3 w-5/6 animate-pulse rounded bg-gray-100" />

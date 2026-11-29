@@ -1,4 +1,6 @@
 "use client";
+import { PageSheet } from "@/app/components/shared/PageSheet";
+import { useIsDesktop } from "@/app/hooks/useIsDesktop";
 import { BACKEND_REPORTING_OWNER } from "@mike/client";
 
 import { RowActionMenuItems } from "@/app/components/shared/RowActions";
@@ -107,7 +109,6 @@ import {
 import { PageHeader } from "../shared/PageHeader";
 import { TableToolbar } from "../shared/TableToolbar";
 import { TabPillButtonUI } from "@mike/ui";
-import { LIQUID_GLASS_SUBTLE_CLASS } from "@/app/components/ui/liquid-surface";
 import { ModelToggle } from "../assistant/ModelToggle";
 import {
     type NoModelsReason,
@@ -124,6 +125,8 @@ interface Props {
 
 /** Display a review grid and resume its active generation through the latest stream handler. */
 export function TRView({ reviewId, projectId }: Props) {
+    // Where the chat goes: its own sheet from md up, the table's place below.
+    const isDesktop = useIsDesktop();
     const configuredModels = useConfiguredModels();
     const configuredModelIds = useMemo(
         () => configuredModels.map((model) => model.id),
@@ -1695,8 +1698,13 @@ export function TRView({ reviewId, projectId }: Props) {
         : rows;
 
     return (
-        <div className="flex h-full overflow-hidden">
-            <div className="flex flex-1 flex-col overflow-hidden">
+        <div className="flex h-full overflow-hidden max-md:flex-col">
+            {/* Beside the chat's sheet, the same 8px gap as from the sidebar.
+                On a small screen the chat takes the table's place, so the page
+                is only as tall as what is left of it. */}
+            <PageSheet
+                className={chatOpen ? "max-md:flex-none md:mr-2" : undefined}
+            >
                 <input
                     ref={reviewFileUploadInputRef}
                     type="file"
@@ -1888,7 +1896,7 @@ export function TRView({ reviewId, projectId }: Props) {
                     ]}
                 />
 
-                {/* Toolbar + table column, chat panel beside it */}
+                {/* Toolbar + table column */}
                 <div className="flex flex-1 overflow-hidden">
                     {/* On mobile the chat panel replaces the table entirely */}
                     <div
@@ -1903,18 +1911,11 @@ export function TRView({ reviewId, projectId }: Props) {
                                     <fieldset
                                         disabled={loading}
                                         aria-label="Review generation"
-                                        // The group owns the glass surface; its buttons only add hover states.
-                                        className={[
-                                            `flex h-7 min-w-0 max-w-full items-center rounded-full p-0 ${LIQUID_GLASS_SUBTLE_CLASS}`,
-                                            "[&_[data-slot=tab-pill-button]]:[--liquid-glass-shadow-subtle:none]",
-                                            "[&_[data-slot=tab-pill-button]]:[--liquid-glass-background-subtle:transparent]",
-                                            "[&_[data-slot=tab-pill-button]]:[--liquid-glass-border-subtle:transparent]",
-                                        ].join(" ")}
+                                        className="flex h-7 min-w-0 max-w-full items-center gap-1.5"
                                     >
                                         <ModelToggle
                                             toolbar
                                             tone="default"
-                                            triggerClassName="rounded-r-none"
                                             value={tabularModel}
                                             onChange={(model) =>
                                                 void handleReviewModelChange(
@@ -1946,7 +1947,7 @@ export function TRView({ reviewId, projectId }: Props) {
                                                       ? "Stop generation"
                                                       : "Run review"
                                             }
-                                            className="shrink-0 whitespace-nowrap rounded-l-none"
+                                            className="shrink-0 whitespace-nowrap"
                                         >
                                             {stoppingGeneration ? (
                                                 <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
@@ -2112,19 +2113,24 @@ export function TRView({ reviewId, projectId }: Props) {
                             </DocumentWorkspaceScope>
                         </div>
                     </div>
-                    {chatOpen && (
-                        <TRChatPanel
-                            reviewId={reviewId}
-                            reviewTitle={review?.title ?? null}
-                            projectName={project?.name ?? null}
-                            onCitationClick={handleTabularCitationClick}
-                            initialChatId={selectedChatId}
-                            onChatIdChange={setSelectedChatId}
-                            canSend={roleKnown ? canEditContent : null}
-                        />
-                    )}
                 </div>
-            </div>
+            </PageSheet>
+            {/* Beside the table on its own sheet from md up; in the table's
+                place on a small screen. One element for both: moving it would
+                remount it when the window crosses md, and lose the open
+                conversation, its draft and a response on its way. */}
+            {chatOpen && (
+                <TRChatPanel
+                    reviewId={reviewId}
+                    placement={isDesktop ? "sheet" : "inline"}
+                    reviewTitle={review?.title ?? null}
+                    projectName={project?.name ?? null}
+                    onCitationClick={handleTabularCitationClick}
+                    initialChatId={selectedChatId}
+                    onChatIdChange={setSelectedChatId}
+                    canSend={roleKnown ? canEditContent : null}
+                />
+            )}
 
             {/* Cell detail side panel */}
             {expandedCell &&

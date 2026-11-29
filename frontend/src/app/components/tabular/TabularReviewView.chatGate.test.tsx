@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { getTabularReview } from "@/app/lib/mikeApi";
 import type { TabularReview } from "@/app/components/shared/types";
 import { TRView } from "./TabularReviewView";
@@ -53,8 +53,16 @@ vi.mock("../assistant/ModelToggle", () => ({ ModelToggle: () => null }));
 vi.mock("./TRTable", () => ({ TRTable: () => <div /> }));
 vi.mock("./TRSidePanel", () => ({ TRSidePanel: () => null }));
 vi.mock("./TRChatPanel", () => ({
-    TRChatPanel: ({ canSend }: { canSend?: boolean | null }) => (
-        <div data-testid="tr-can-send">{String(canSend)}</div>
+    TRChatPanel: ({
+        canSend,
+        placement,
+    }: {
+        canSend?: boolean | null;
+        placement?: string;
+    }) => (
+        <div data-testid="tr-can-send" data-placement={placement}>
+            {String(canSend)}
+        </div>
     ),
 }));
 vi.mock("./AddColumnModal", () => ({ AddColumnModal: () => null }));
@@ -139,5 +147,67 @@ describe("TabularReviewView review-chat composer", () => {
         await waitFor(() =>
             expect(screen.getByTestId("tr-can-send")).toHaveTextContent("true"),
         );
+    });
+
+    it("gives the chat a sheet of its own beside the review's from md up", async () => {
+        vi.mocked(getTabularReview).mockResolvedValue({
+            review: review({ access_role: "editor" }),
+            cells: [],
+            rows: [],
+            documents: [],
+        });
+        // No matchMedia in this environment: the wide layout.
+        const { container } = render(<TRView reviewId="r1" />);
+
+        const chat = await screen.findByTestId("tr-can-send");
+        expect(chat).toHaveAttribute("data-placement", "sheet");
+        const sheet = container.querySelector('[data-slot="page-sheet"]')!;
+        expect(sheet).not.toContainElement(chat);
+        expect(sheet.nextElementSibling).toBe(chat);
+        // The same 8px gap between the two sheets as from the sidebar.
+        expect(sheet).toHaveClass("md:mr-2");
+    });
+
+    it("keeps one chat, in the table's place on a small screen, as the window crosses md", async () => {
+        let matches = true;
+        const listeners = new Set<() => void>();
+        vi.stubGlobal(
+            "matchMedia",
+            vi.fn(() => ({
+                get matches() {
+                    return matches;
+                },
+                addEventListener: (_: string, listener: () => void) =>
+                    listeners.add(listener),
+                removeEventListener: (_: string, listener: () => void) =>
+                    listeners.delete(listener),
+            })),
+        );
+        try {
+            vi.mocked(getTabularReview).mockResolvedValue({
+                review: review({ access_role: "editor" }),
+                cells: [],
+                rows: [],
+                documents: [],
+            });
+            const { container } = render(<TRView reviewId="r1" />);
+
+            const chat = await screen.findByTestId("tr-can-send");
+            expect(chat).toHaveAttribute("data-placement", "sheet");
+            act(() => {
+                matches = false;
+                listeners.forEach((listener) => listener());
+            });
+            // The same element: a remount would lose the open conversation.
+            expect(screen.getByTestId("tr-can-send")).toBe(chat);
+            expect(chat).toHaveAttribute("data-placement", "inline");
+            // The page gives its height up to the chat.
+            expect(
+                container.querySelector('[data-slot="page-sheet"]'),
+            ).toHaveClass("max-md:flex-none");
+            expect(chat.parentElement).toHaveClass("max-md:flex-col");
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 });

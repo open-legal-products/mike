@@ -1,46 +1,38 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SETTINGS_SEARCH_ENTRIES } from "@/app/lib/settingsSearch";
 import { SettingsSearch } from "./SettingsSearch";
 
 const push = vi.fn();
-const navigation = vi.hoisted(() => ({ pathname: "/settings" }));
 
 vi.mock("next/navigation", () => ({
     useRouter: () => ({ push }),
-    usePathname: () => navigation.pathname,
 }));
 
-// The search is a page-header button that opens into a box.
 const openSearch = () =>
-    fireEvent.click(screen.getByRole("button", { name: "Search settings" }));
+    act(() => screen.getByRole("searchbox", { name: "Search settings" }).focus());
 
 describe("SettingsSearch", () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-        navigation.pathname = "/settings";
-    });
-
-    afterEach(() => {
-        vi.useRealTimers();
-    });
-
-    it("is a header button that opens into a focused box, listing nothing until something is typed", () => {
-        render(<SettingsSearch entries={SETTINGS_SEARCH_ENTRIES} />);
-        expect(screen.queryByRole("searchbox")).toBeNull();
-        openSearch();
-        expect(screen.getByRole("searchbox", { name: "Search settings" })).toHaveFocus();
-        expect(screen.queryByRole("group", { name: "Settings search results" })).toBeNull();
-    });
-
-    it("folds back into the button when left empty, and on Escape returns focus to it", async () => {
+    it("is an open box from the start that stays open when left empty", async () => {
         const user = userEvent.setup();
         render(<SettingsSearch entries={SETTINGS_SEARCH_ENTRIES} />);
-        openSearch();
+
+        const box = screen.getByRole("searchbox", { name: "Search settings" });
+        expect(box).not.toHaveFocus();
+        expect(
+            screen.queryByRole("button", { name: "Search settings" }),
+        ).not.toBeInTheDocument();
+        await user.click(box);
         await user.keyboard("{Escape}");
-        expect(screen.queryByRole("searchbox")).toBeNull();
-        expect(screen.getByRole("button", { name: "Search settings" })).toHaveFocus();
+        await user.tab();
+        expect(
+            screen.getByRole("searchbox", { name: "Search settings" }),
+        ).toBeInTheDocument();
+    });
+
+    beforeEach(() => {
+        vi.clearAllMocks();
     });
 
     it("lists nothing until three characters are typed", async () => {
@@ -81,9 +73,7 @@ describe("SettingsSearch", () => {
 
         await user.keyboard("{Enter}");
         expect(push).toHaveBeenCalledWith("/settings/byok");
-        // The query is cleared and the box folds back into its button.
-        expect(input).not.toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "Search settings" })).toBeInTheDocument();
+        expect(input).toHaveValue("");
         expect(screen.queryByRole("group", { name: "Settings search results" })).toBeNull();
     });
 
@@ -103,67 +93,6 @@ describe("SettingsSearch", () => {
 
         await user.click(screen.getByRole("button", { name: /^Delete account/ }));
         expect(push).toHaveBeenCalledWith("/settings/account#danger-zone");
-    });
-
-    it("focuses a section even when navigation takes longer than the former three-second deadline", async () => {
-        vi.useFakeTimers({ shouldAdvanceTime: true });
-        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-        const scrollIntoView = vi.fn();
-        Element.prototype.scrollIntoView = scrollIntoView;
-        render(<SettingsSearch entries={SETTINGS_SEARCH_ENTRIES} />);
-        openSearch();
-        await user.type(screen.getByRole("searchbox"), "password");
-        await user.click(screen.getByRole("button", { name: /^Password/ }));
-        expect(push).toHaveBeenCalledWith("/settings/security#password");
-
-        // A cold route or slow request has not mounted the heading after five seconds.
-        const heading = document.createElement("h2");
-        heading.id = "password";
-        act(() => {
-            vi.advanceTimersByTime(5_000);
-        });
-        await act(async () => { document.body.appendChild(heading); });
-        expect(scrollIntoView).toHaveBeenCalledTimes(1);
-        expect(heading).toHaveFocus();
-        heading.remove();
-    });
-
-    it("stops looking for the section when the box goes away first", async () => {
-        // An unmounted search must not steal focus when a later page mounts
-        // a heading with the same id.
-        vi.useFakeTimers({ shouldAdvanceTime: true });
-        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-        const lookups = vi.spyOn(document, "getElementById");
-        const { unmount } = render(<SettingsSearch entries={SETTINGS_SEARCH_ENTRIES} />);
-        openSearch();
-        await user.type(screen.getByRole("searchbox"), "delete");
-        await user.click(screen.getByRole("button", { name: /^Delete account/ }));
-        expect(push).toHaveBeenCalledWith("/settings/account#danger-zone");
-
-        unmount();
-        const before = lookups.mock.calls.length;
-        const heading = document.createElement("h2");
-        heading.id = "danger-zone";
-        await act(async () => { document.body.appendChild(heading); });
-        expect(lookups.mock.calls.length).toBe(before);
-        expect(heading).not.toHaveFocus();
-        heading.remove();
-        lookups.mockRestore();
-    });
-
-    it("cancels a pending heading when navigation goes somewhere else", async () => {
-        const user = userEvent.setup();
-        const view = render(<SettingsSearch entries={SETTINGS_SEARCH_ENTRIES} />);
-        openSearch();
-        await user.type(screen.getByRole("searchbox"), "password");
-        await user.keyboard("{Enter}");
-        navigation.pathname = "/settings/appearance";
-        view.rerender(<SettingsSearch entries={SETTINGS_SEARCH_ENTRIES} />);
-        const heading = document.createElement("h2");
-        heading.id = "password";
-        await act(async () => { document.body.appendChild(heading); });
-        expect(heading).not.toHaveFocus();
-        heading.remove();
     });
 
     it("keeps focus in the box when the pointer presses inside the list", async () => {

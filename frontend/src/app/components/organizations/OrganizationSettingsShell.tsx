@@ -297,10 +297,7 @@ export function OrganizationSettingsFrame({
       rootHref={organizationSettingsHref(orgId)}
       groups={groups}
       search={
-        <SettingsSearch
-          entries={searchEntries}
-          label={`Search ${areaName}`}
-        />
+        <SettingsSearch entries={searchEntries} label={`Search ${areaName}`} />
       }
     >
       {children}
