@@ -13,7 +13,6 @@ function document(overrides: Partial<PanelDocument>): PanelDocument {
         title: "Title",
         type: "docx",
         metadata: [],
-        quotes: [],
         ...overrides,
     };
 }

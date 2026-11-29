@@ -20,9 +20,6 @@
     --docx-highlight-background: rgba(37, 99, 235, 0.35);
     --case-highlight-background: rgb(191, 219, 254);
     --excerpt-selection-background: rgb(191, 219, 254);
-    --citation-selected-background: rgba(0, 136, 255, 0.09);
-    --citation-selected-text: #172554;
-    --citation-selected-muted-text: #1e3a8a;
 
     --dropdown-input-background: var(--color-gray-100, #f3f4f6);
     --liquid-glass-hover-background: #f5f6f8;
@@ -69,9 +66,6 @@
     --docx-highlight-background: rgba(96, 165, 250, 0.34);
     --case-highlight-background: rgba(59, 130, 246, 0.34);
     --excerpt-selection-background: rgb(30, 64, 175);
-    --citation-selected-background: rgba(59, 130, 246, 0.2);
-    --citation-selected-text: #dbeafe;
-    --citation-selected-muted-text: #93c5fd;
 
     --liquid-glass-hover-background: var(--app-surface-hover, #19212c);
     --liquid-glass-selected-background: var(--app-surface-active, #222c38);
@@ -233,18 +227,6 @@
     }
 }
 
-.citation-quote-selected {
-    background-color: var(--citation-selected-background);
-}
-
-.citation-quote-selected-text {
-    color: var(--citation-selected-text);
-}
-
-.citation-quote-selected-muted {
-    color: var(--citation-selected-muted-text);
-}
-
 .theme-shimmer {
     background-image: linear-gradient(
         to right,
@@ -263,6 +245,21 @@
         to bottom,
         transparent,
         color-mix(in srgb, var(--app-background) 85%, transparent)
+    );
+}
+
+/* Fades the end of a scrolling list on a flat glass card into the card. A
+   gradient of its fill, eased so that neither end shows as a line: a masked
+   backdrop blur shows a hard edge wherever the browser drops the mask. */
+.activity-scroll-fade {
+    --fade: var(--liquid-glass-background-flat);
+    background: linear-gradient(
+        to bottom,
+        color-mix(in srgb, var(--fade) 0%, transparent),
+        color-mix(in srgb, var(--fade) 12%, transparent) 20%,
+        color-mix(in srgb, var(--fade) 45%, transparent) 50%,
+        color-mix(in srgb, var(--fade) 82%, transparent) 80%,
+        var(--fade)
     );
 }
 

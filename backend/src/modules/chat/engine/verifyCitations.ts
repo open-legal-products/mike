@@ -325,17 +325,9 @@ export function verifyQuoteAgainstSource(
   };
 }
 
-type DocQuoteEntry = { page: number | string; quote: string };
-
 export type CaseOpinionSource = {
   opinion_id: number | null;
   text: string;
-};
-
-type CaseQuoteEntry = {
-  opinionId?: number | null;
-  opinion_id?: number | null;
-  quote: string;
 };
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -344,40 +336,37 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function withVerifiedDocumentQuotes(
-  documentValue: unknown,
-  verifiedQuotes: { quote: string; verification: QuoteVerification }[],
-): Record<string, unknown> | undefined {
-  const document = record(documentValue);
-  if (!document) return undefined;
-  const documentQuotes = Array.isArray(document.quotes) ? document.quotes : [];
+/**
+ * The citation with its verified quote. The exact source text replaces a
+ * quote that drifted, so drifted text is never shown as the source's words.
+ * `document.quote` is the same quote as the panel shows it.
+ */
+function withVerifiedQuote(
+  citation: Record<string, unknown>,
+  modelQuote: string,
+  { needs_correction, ...verification }: QuoteVerificationResult,
+): Record<string, unknown> {
+  const quote =
+    needs_correction && verification.source_excerpt
+      ? verification.source_excerpt
+      : modelQuote;
+  const document = record(citation.document);
+  const documentQuote = record(document?.quote);
   return {
-    ...document,
-    quotes: documentQuotes.map((value, index) => {
-      const quote = record(value);
-      const verifiedQuote = verifiedQuotes[index];
-      return quote && verifiedQuote
-        ? {
-            ...quote,
-            quote: verifiedQuote.quote,
-            verification: verifiedQuote.verification,
-          }
-        : value;
-    }),
+    ...citation,
+    quote,
+    verification,
+    verified: verification.verified,
+    ...(documentQuote
+      ? { document: { ...document, quote: { ...documentQuote, quote, verification } } }
+      : {}),
   };
 }
 
-function caseQuoteOpinionId(quote: CaseQuoteEntry): number | null {
-  const value = quote.opinionId ?? quote.opinion_id;
-  return typeof value === "number" && Number.isFinite(value)
-    ? Math.floor(value)
-    : null;
-}
-
 /**
- * Match each case citation quote against the opinion text cached during the
- * CourtListener read. Quotes with an opinion ID are checked only against that
- * opinion; quotes without one are checked against the complete case text.
+ * Match a case citation's quote against the opinion text cached during the
+ * CourtListener read. A quote with an opinion ID is checked only against that
+ * opinion; one without is checked against the complete case text.
  */
 export async function verifyCaseCitationAnnotation(
   annotation: unknown,
@@ -393,53 +382,21 @@ export async function verifyCaseCitationAnnotation(
       : null;
   if (clusterId === null) return annotation;
 
-  const entries = Array.isArray(a.quotes)
-    ? a.quotes
-        .map((value) => record(value))
-        .filter(
-          (value): value is Record<string, unknown> & CaseQuoteEntry =>
-            !!value && typeof value.quote === "string" && !!value.quote,
-        )
-    : [];
-  if (!entries.length) return annotation;
+  if (typeof a.quote !== "string" || !a.quote) return annotation;
 
   const { opinions, completeCaseText } = await caseSources(clusterId);
-  const verifiedQuotes = entries.map((entry) => {
-    const opinionId = caseQuoteOpinionId(entry);
-    const source =
-      opinionId === null
-        ? completeCaseText
-        : (opinions.find((opinion) => opinion.opinion_id === opinionId)?.text ??
-          "");
-    const result = verifierFor(source)(entry.quote);
-    const { needs_correction, ...verification } = result;
-    const quote =
-      needs_correction && verification.source_excerpt
-        ? verification.source_excerpt
-        : entry.quote;
-    return { ...entry, quote, verification };
-  });
-
-  const verifiedDocument = withVerifiedDocumentQuotes(
-    a.document,
-    verifiedQuotes,
-  );
-
-  return {
-    ...a,
-    quotes: verifiedQuotes,
-    verified: verifiedQuotes.every((quote) => quote.verification.verified),
-    ...(verifiedDocument ? { document: verifiedDocument } : {}),
-  };
+  const source =
+    typeof a.opinion_id === "number"
+      ? (opinions.find((opinion) => opinion.opinion_id === a.opinion_id)?.text ?? "")
+      : completeCaseText;
+  return withVerifiedQuote(a, a.quote, verifierFor(source)(a.quote));
 }
 
 /**
  * Attach server-side verification to one document citation annotation.
  * Case-law annotations are handled separately by
  * `verifyCaseCitationAnnotation`. For document annotations, source text is
- * fetched once via `getSourceText(doc_id)` and each quote is located in it;
- * corrected quotes have the exact source excerpt swapped in so the UI never
- * shows drifted text.
+ * fetched via `getSourceText(doc_id)` and the quote is located in it.
  */
 export async function verifyDocumentCitationAnnotation(
   annotation: unknown,
@@ -452,12 +409,7 @@ export async function verifyDocumentCitationAnnotation(
   const docId = typeof a.doc_id === "string" ? a.doc_id : null;
   if (!docId) return annotation;
 
-  const entries: DocQuoteEntry[] = Array.isArray(a.quotes)
-    ? (a.quotes as DocQuoteEntry[])
-    : typeof a.quote === "string"
-      ? [{ page: (a.page as number | string) ?? 1, quote: a.quote }]
-      : [];
-  if (!entries.length) return annotation;
+  if (typeof a.quote !== "string" || !a.quote) return annotation;
 
   let source: string;
   try {
@@ -471,34 +423,13 @@ export async function verifyDocumentCitationAnnotation(
   const exact =
     sourceProviderFor(String(record(a.document)?.document_id ?? ""))
       ?.quoteVerification === "exact";
-  const verifiedQuotes = entries.map((entry) => {
-    const result = exact
-      ? { verified: quoteOccursVerbatim(source, entry.quote), needs_correction: false }
-      : verifierFor(source)(entry.quote);
-    const { needs_correction, ...verification } = result;
-    // Swap the exact source text into the displayed quote when it drifted,
-    // so a drifted quote is never surfaced as the source's words.
-    const quote =
-      needs_correction && verification.source_excerpt
-        ? verification.source_excerpt
-        : entry.quote;
-    return { ...entry, quote, verification };
-  });
-
-  const verified = verifiedQuotes.every((q) => q.verification.verified);
-
-  const verifiedDocument = withVerifiedDocumentQuotes(
-    a.document,
-    verifiedQuotes,
+  return withVerifiedQuote(
+    a,
+    a.quote,
+    exact
+      ? { verified: quoteOccursVerbatim(source, a.quote), needs_correction: false }
+      : verifierFor(source)(a.quote),
   );
-
-  return {
-    ...a,
-    quote: verifiedQuotes[0]?.quote ?? a.quote,
-    quotes: verifiedQuotes,
-    verified,
-    ...(verifiedDocument ? { document: verifiedDocument } : {}),
-  };
 }
 
 /**

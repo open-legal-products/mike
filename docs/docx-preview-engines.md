@@ -17,25 +17,31 @@ choice when switching tabs or annotations. While Edit is active, EigenPal's
 native mode picker offers Viewing, Editing, and Suggesting modes.
 The assistant side panel and IDE viewer share a compact file title row with
 12px regular text, a 14px icon, Download, and plain-text autosave status. Both
-surfaces share `DocumentContent`: the title row, citation quotes, edit cards,
-loading and error states, and the file-type viewer. Both retain each tab's
-citation/edit context until dismissed and support case-law sources and
-spreadsheet cell citations. Title actions collapse to icons below 600px.
-Citation quotes and proposed-edit cards float at the bottom of the canvas above
-the zoom/page controls, up to 64rem wide, with bounded height and their own scrolling. The shared annotation
-layer measures the card and keeps selected passages/changes in the unobscured
-area, adds scroll room after the final page, and stops automatic repositioning
-when the reader scrolls or interacts with the document. DOCX uses EigenPal's
-native selection geometry; PDF/case highlights and spreadsheet cell focus use
-the same available canvas space. Off-screen tracked edits are revealed through
-the editor's review model by OOXML revision ID, so repeated wording on earlier
-pages cannot redirect navigation to an unrelated passage.
+surfaces share `DocumentContent`: the title row, loading and error states, and
+the file-type viewer. Both retain each tab's citation/edit highlight and support
+case-law sources and spreadsheet cell citations. Title actions collapse to
+icons below 600px.
+Citations and proposed edits are read in the chat; the panel highlights the
+cited passage or change and scrolls to it, again each time it is opened from the
+chat. A bubble above the highlight (`HighlightBubble`, also used by the tabular
+review) steps to the previous or next citation, or pending change, of the same
+answer, in any document, and clears the highlight; on a change it also accepts
+or rejects it, then moves to the next pending one. It is drawn over the canvas
+and follows the painted marks by frame, hides while they are scrolled away, and
+docks at the bottom when a quote has no mark. Accepting saves the reader's own
+edits first and reloads the file after. Pressing an active citation in the chat
+also clears its highlight.
+DOCX uses EigenPal's native selection geometry; PDFs and legal
+sources mark the quote, and spreadsheets focus the cell. Off-screen tracked
+edits are revealed through the editor's review model by OOXML revision ID, so
+repeated wording on earlier pages cannot redirect navigation to an unrelated
+passage.
 
 Each document has one tab. The flat version-and-chevron control in its title
 row opens a version menu when multiple non-deleted versions exist; a single
 version stays a plain label. Choosing an entry replaces that tab's preview without
 changing the server's active version. Switching versions clears the previous
-version's citation/edit section. The control waits for pending DOCX autosaves
+version's citation/edit highlight. The control waits for pending DOCX autosaves
 before allowing a switch. The shared tab bar supports inline rename, context
 actions, keyboard navigation and reordering. DOCX retains its native formatting toolbar.
 The document side-panel canvas has no title bar. Tabs have a transparent strip and inactive tabs, with

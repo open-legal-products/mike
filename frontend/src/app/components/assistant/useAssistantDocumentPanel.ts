@@ -17,7 +17,7 @@ import {
     type AssistantSidePanelTab,
     type AssistantTabDropPosition,
 } from "./AssistantSidePanel";
-import type { Document } from "../shared/types";
+import type { Citation, Document, EditTarget } from "../shared/types";
 
 /**
  * How long the panel takes to slide in or out. The app sidebar folds away and
@@ -43,6 +43,10 @@ export type AssistantDocumentPanelPane = {
     addDocument: (document: Document) => void;
     /** Opens a document in the panel, reporting failures in this chat. */
     openDocument: (document: Document) => void;
+    /** Opens another citation of the answer `siblings` come from. */
+    openCitation: (citation: Citation, siblings: Citation[]) => void;
+    /** Opens another tracked change of the answer `siblings` come from. */
+    openEdit: (target: EditTarget, siblings: EditTarget[]) => void;
 };
 
 /**
@@ -64,7 +68,7 @@ export function useAssistantDocumentPanel() {
     );
     // Per-edit in-flight set — disables Accept/Reject on only the one
     // edit currently being resolved, so sibling edits in the same message
-    // (and their twins in DocumentContent) stay clickable.
+    // stay clickable.
     const [reloadingEditIds, setReloadingEditIds] = useState<Set<string>>(
         () => new Set(),
     );
@@ -253,25 +257,17 @@ export function useAssistantDocumentPanel() {
                 next.delete(args.editId);
                 return next;
             });
-            // Propagate the new status onto any open edit-tab for this
-            // edit so DocumentContent's Accept/Reject buttons flip and disable
-            // (their sync effect keys off edit.status). Without this, a
-            // resolve triggered from the inline EditCard or BulkEditActions
-            // leaves the panel buttons looking live.
+            // Accept/reject mutates bytes for this document's current
+            // version; drop the cache and load the fresh file wherever it is
+            // open, or the change would show as pending once it repaints.
+            invalidateDocxBytes(args.documentId);
             setTabs((prev) =>
-                prev.map((t) =>
-                    t.kind === "edit" && t.edit.edit_id === args.editId
-                        ? {
-                              ...t,
-                              edit: { ...t.edit, status: args.status },
-                          }
-                        : t,
+                prev.map((tab) =>
+                    tab.document.document_id === args.documentId
+                        ? { ...tab, refetchKey: (tab.refetchKey ?? 0) + 1 }
+                        : tab,
                 ),
             );
-            // Accept/reject mutates bytes for this document's current
-            // version; drop the cache so the next DocxView render (or an
-            // explicit re-open) fetches the fresh file.
-            invalidateDocxBytes(args.documentId);
         },
         [],
     );
@@ -336,17 +332,15 @@ export function useAssistantDocumentPanel() {
     );
 
     /**
-     * Dismisses a tab's citation quote or tracked change, leaving the document
-     * open. This drops the tab to a plain document view rather than hiding the
-     * section inside the panel: reopening the same citation upserts an
-     * identical tab, which by design produces no prop change, so a panel-local
-     * dismissal would leave the user unable to get the quote back.
+     * Drops a tab back to a plain document view, so it no longer highlights a
+     * citation or tracked change. The document stays open.
      */
     const handleCloseAnnotation = useCallback((tabId: string) => {
         setTabs((prev) => {
             const index = prev.findIndex((tab) => tab.id === tabId);
             if (index < 0 || prev[index].kind === "document") return prev;
-            const { id, document, warning, initialScrollTop } = prev[index];
+            const { id, document, warning, initialScrollTop, refetchKey } =
+                prev[index];
             const next = prev.slice();
             next[index] = {
                 kind: "document",
@@ -354,6 +348,7 @@ export function useAssistantDocumentPanel() {
                 document,
                 warning,
                 initialScrollTop,
+                refetchKey,
             };
             return next;
         });
@@ -418,6 +413,7 @@ export function useAssistantDocumentPanel() {
             handleWarningDismiss,
             handleCloseAnnotation,
             handleScrollChange,
+            panes,
             registerPane,
             setActivePane,
             getTargetPane,

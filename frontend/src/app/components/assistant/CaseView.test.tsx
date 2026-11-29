@@ -7,7 +7,6 @@ const document = {
     title: "Example v Example, 123 U.S. 456",
     type: "case" as const,
     metadata: [],
-    quotes: [],
     subdocuments: [
         {
             document_id: "case:test:opinion:1",
@@ -36,16 +35,16 @@ describe("CaseView", () => {
     ])("highlights only the exact embedded source quote: %s", (text, body) => {
         const quote = { quote: text, verification: { verified: true }, target: { subdocument_id: "mcp:test:text" } };
         const { container } = render(<CaseView document={{ ...document,
-            document_id: "mcp:test", type: "legislation", quote_verification: "exact", quotes: [quote],
+            document_id: "mcp:test", type: "legislation", quote_verification: "exact", quote,
             subdocuments: [{ document_id: "mcp:test:text", title: "Synthetic source", type: "html", text: body }],
         }} activeQuote={quote} />);
         expect(container.querySelector(".case-quote-highlight")?.textContent).toBe(text);
     });
 
-    it("keeps the tolerant match for a text-only opinion whose quotes were verified tolerantly", () => {
+    it("keeps the tolerant match for a text-only opinion whose quote was verified tolerantly", () => {
         const quote = { quote: "Is relief denied?", target: { subdocument_id: "case:9:opinion:1" } };
         const { container } = render(<CaseView document={{ ...document,
-            document_id: "case:9", quotes: [quote],
+            document_id: "case:9", quote,
             subdocuments: [{ document_id: "case:9:opinion:1", title: "Lead Opinion", type: "html", text: "Held: is relief denied! Yes." }],
         }} activeQuote={quote} />);
         expect(container.querySelector(".case-quote-highlight")?.textContent?.trim()).toBe("is relief denied!");
@@ -54,7 +53,7 @@ describe("CaseView", () => {
     it("highlights source body rather than identical provider title metadata", () => {
         const quote = { quote: "Synthetic source", target: { subdocument_id: "mcp:test:text" } };
         const { container } = render(<CaseView document={{ ...document,
-            document_id: "mcp:test", quote_verification: "exact", quotes: [quote], subdocuments: [{
+            document_id: "mcp:test", quote_verification: "exact", quote, subdocuments: [{
                 document_id: "mcp:test:text", title: quote.quote, type: "html", text: `${quote.quote}. The actual body.`,
             }],
         }} activeQuote={quote} />);
@@ -65,7 +64,7 @@ describe("CaseView", () => {
     it("does not highlight a punctuation-mismatched embedded source quote", () => {
         const quote = { quote: "Is relief denied?", target: { subdocument_id: "mcp:test:text" } };
         const { container } = render(<CaseView document={{ ...document,
-            document_id: "mcp:test", quote_verification: "exact", quotes: [quote], subdocuments: [{
+            document_id: "mcp:test", quote_verification: "exact", quote, subdocuments: [{
                 document_id: "mcp:test:text", title: "Synthetic source", type: "html", text: "Is relief denied!",
             }],
         }} activeQuote={quote} />);
@@ -98,7 +97,6 @@ describe("CaseView", () => {
                     title: "Failed case",
                     type: "case",
                     metadata: [],
-                    quotes: [],
                 }}
                 error="Could not load this document."
                 onRetry={onRetry}
@@ -119,7 +117,7 @@ describe("CaseView", () => {
         };
         const { container, rerender } = render(
             <CaseView
-                document={{ ...document, quotes: [quote] }}
+                document={{ ...document, quote }}
                 activeQuote={quote}
             />,
         );
@@ -129,9 +127,15 @@ describe("CaseView", () => {
         expect(
             container.querySelector(".case-quote-highlight"),
         ).toHaveTextContent("Dissent content");
-        rerender(<CaseView document={{ ...document, quotes: [quote] }} />);
+        rerender(<CaseView document={{ ...document, quote }} />);
         expect(container.querySelector(".case-quote-highlight")).toBeNull();
         expect(screen.getByText("Dissent content")).toBeVisible();
+    });
+
+    it("does not use the class EigenPal takes out of the text flow", () => {
+        const quote = { quote: "Lead content", target: { subdocument_id: "case:test:opinion:1" } };
+        const { container } = render(<CaseView document={{ ...document, quote }} activeQuote={quote} />);
+        expect(container.querySelector(".case-quote-highlight")).not.toHaveClass("docx-text-highlight");
     });
 
     it("marks the full case quote across nested HTML nodes", () => {
@@ -144,7 +148,7 @@ describe("CaseView", () => {
             <CaseView
                 document={{
                     ...document,
-                    quotes: [quote],
+                    quote,
                     subdocuments: [
                         {
                             ...document.subdocuments[0],

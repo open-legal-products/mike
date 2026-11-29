@@ -156,7 +156,6 @@ export function isPanelDocument(value: unknown): value is PanelDocument {
     typeof document.title === "string" &&
     (PANEL_DOCUMENT_TYPES as readonly string[]).includes(String(document.type)) &&
     Array.isArray(document.metadata) &&
-    Array.isArray(document.quotes) &&
     (document.actions === undefined || Array.isArray(document.actions)) &&
     (document.subdocuments === undefined ||
       Array.isArray(document.subdocuments))
@@ -399,14 +398,6 @@ export type AssistantEvent =
     })
   | (Omit<WireActivity<"content">, "isStreaming"> & { isStreaming?: boolean });
 
-export type CaseCitationQuote = {
-  opinionId: number | null;
-  type: string | null;
-  author: string | null;
-  quote: string;
-  verification?: QuoteVerification;
-};
-
 export interface Message {
   id?: string;
   role: "user" | "assistant";
@@ -442,18 +433,6 @@ export type QuoteVerification = {
   end_char?: number;
 };
 
-export type DocumentCitationQuote = {
-  page: number | string;
-  quote: string;
-  verification?: QuoteVerification;
-  /**
-   * Spreadsheet citations are located by cell, not page: `sheet` is the
-   * worksheet name and `cell` is an A1 address or range (e.g. "B7", "B7:C9").
-   */
-  sheet?: string;
-  cell?: string;
-};
-
 export type DocumentCitation = {
   type: "citation_data";
   kind?: "document";
@@ -463,14 +442,17 @@ export type DocumentCitation = {
   version_id?: string | null;
   version_number?: number | null;
   filename: string;
-  /** Legacy single-quote fields. Prefer `quotes` for new citations. */
   page: number | string;
   quote: string;
+  /**
+   * Spreadsheet citations are located by cell, not page: `sheet` is the
+   * worksheet name and `cell` is an A1 address or range (e.g. "B7", "B7:C9").
+   */
   sheet?: string;
   cell?: string;
-  quotes?: DocumentCitationQuote[];
-  /** True only when every quote was matched against the source. */
+  /** True only when the quote was matched against the source. */
   verified?: boolean;
+  verification?: QuoteVerification;
   document?: PanelDocument;
 };
 
@@ -484,9 +466,11 @@ export type CaseCitation = {
   url?: string | null;
   pdfUrl?: string | null;
   dateFiled?: string | null;
-  quotes: CaseCitationQuote[];
-  /** True only when every quote was matched against the opinion text. */
+  opinion_id?: number | null;
+  quote: string;
+  /** True only when the quote was matched against the opinion text. */
   verified?: boolean;
+  verification?: QuoteVerification;
   document?: PanelDocument;
 };
 
@@ -497,6 +481,9 @@ export type CaseCitation = {
  */
 export type Citation = DocumentCitation | CaseCitation;
 
+/** A tracked change of an answer, with the document it changes. */
+export type EditTarget = { edit: EditAnnotation; filename: string };
+
 export function panelDocumentType(filename: string): PanelDocumentType {
   const extension = filename.split(".").pop()?.toLowerCase();
   if (extension === "docx" || extension === "doc") return "docx";
@@ -506,36 +493,43 @@ export function panelDocumentType(filename: string): PanelDocumentType {
   return "pdf";
 }
 
-function legacyCaseSubdocumentId(clusterId: number, opinionId: number): string {
+function caseSubdocumentId(clusterId: number, opinionId: number): string {
   return `case:${clusterId}:opinion:${opinionId}`;
+}
+
+function citationPanelQuote(
+  citation: Citation,
+): PanelDocumentQuote | undefined {
+  if (citation.document?.quote) return citation.document.quote;
+  if (!citation.quote) return undefined;
+  const target: PanelDocumentQuote["target"] =
+    citation.kind !== "case"
+      ? {
+          page: citation.page,
+          ...(citation.sheet ? { sheet: citation.sheet } : {}),
+          ...(citation.cell ? { cell: citation.cell } : {}),
+        }
+      : typeof citation.opinion_id === "number"
+        ? {
+            subdocument_id: caseSubdocumentId(
+              citation.cluster_id,
+              citation.opinion_id,
+            ),
+          }
+        : {};
+  return {
+    quote: citation.quote,
+    ...(citation.verification ? { verification: citation.verification } : {}),
+    target,
+  };
 }
 
 export function panelDocumentFromCitation(
   citation: Citation,
-  includeQuotes = true,
+  includeQuote = true,
 ): PanelDocument {
-  if (citation.document) {
-    if (!includeQuotes) return { ...citation.document, quotes: [] };
-    const citationQuotes =
-      citation.kind === "case"
-        ? citation.quotes
-        : getDocumentCitationQuotes(citation);
-    return {
-      ...citation.document,
-      quotes: citation.document.quotes.map((quote, index) => {
-        const verifiedQuote = citationQuotes[index];
-        return verifiedQuote
-          ? {
-              ...quote,
-              quote: verifiedQuote.quote,
-              ...(verifiedQuote.verification
-                ? { verification: verifiedQuote.verification }
-                : {}),
-            }
-          : quote;
-      }),
-    };
-  }
+  const quote = includeQuote ? citationPanelQuote(citation) : undefined;
+  if (citation.document) return { ...citation.document, quote };
   if (citation.kind === "case") {
     const title = [citation.case_name, citation.citation]
       .filter(Boolean)
@@ -559,41 +553,15 @@ export function panelDocumentFromCitation(
             ]
           : []),
       ],
-      quotes: includeQuotes
-        ? citation.quotes.map((quote) => ({
-            quote: quote.quote,
-            ...(quote.verification ? { verification: quote.verification } : {}),
-            target: {
-              ...(typeof quote.opinionId === "number"
-                ? {
-                    subdocument_id: legacyCaseSubdocumentId(
-                      citation.cluster_id,
-                      quote.opinionId,
-                    ),
-                  }
-                : {}),
-            },
-          }))
-        : [],
+      quote,
     };
   }
-  const quotes = getDocumentCitationQuotes(citation);
   return {
     document_id: citation.document_id,
     title: citation.filename,
     type: panelDocumentType(citation.filename),
     metadata: [],
-    quotes: includeQuotes
-      ? quotes.map((quote) => ({
-          quote: quote.quote,
-          ...(quote.verification ? { verification: quote.verification } : {}),
-          target: {
-            page: quote.page,
-            ...(quote.sheet ? { sheet: quote.sheet } : {}),
-            ...(quote.cell ? { cell: quote.cell } : {}),
-          },
-        }))
-      : [],
+    quote,
     version_id: citation.version_id ?? null,
     version_number: citation.version_number ?? null,
   };
@@ -614,7 +582,7 @@ export function panelDocumentFromCaseEvent(
     url: event.url,
     pdfUrl: event.pdfUrl,
     dateFiled: event.dateFiled,
-    quotes: [],
+    quote: "",
   });
 }
 
@@ -659,16 +627,8 @@ export function expandDocumentQuoteEntry(entry: {
   return [{ page: pageNum, quote: entry.quote }];
 }
 
-function getDocumentCitationQuotes(a: Citation): DocumentCitationQuote[] {
-  if (a.kind === "case") return [];
-  if (Array.isArray(a.quotes) && a.quotes.length) {
-    return a.quotes.filter((entry) => entry.quote.trim().length > 0);
-  }
-  return [{ page: a.page, quote: a.quote, sheet: a.sheet, cell: a.cell }];
-}
-
 /**
- * Format the page(s) of a citation for display, e.g. "Page 3" or "Page 41-42".
+ * Format the page or pages of a citation for display, e.g. "Page 3" or "Page 41-42".
  * Spreadsheets have no meaningful page locator, so this returns "" for them —
  * callers join with `.filter(Boolean)` so the locator is simply omitted.
  */
@@ -676,43 +636,17 @@ export function formatCitationPage(a: Citation): string {
   if (a.kind === "case") {
     return a.citation || a.case_name || `Case ${a.cluster_id}`;
   }
-  const quotes = getDocumentCitationQuotes(a);
-  // Spreadsheets are located by cell, e.g. "Sheet1!B7" (or several).
+  // Spreadsheets are located by cell, e.g. "Sheet1!B7".
   if (isSpreadsheetFilename(a.filename)) {
-    const cells = Array.from(
-      new Set(
-        quotes.map((q) => formatCellLocator(q.sheet, q.cell)).filter(Boolean),
-      ),
-    );
-    return cells.join(", ");
+    return formatCellLocator(a.sheet, a.cell);
   }
-  const pages = Array.from(
-    new Set(quotes.map((q) => String(q.page)).filter(Boolean)),
-  );
-  if (pages.length > 1) return `Pages ${pages.join(", ")}`;
-  if (pages.length === 1) return `Page ${pages[0]}`;
   return `Page ${a.page}`;
 }
 
-/**
- * Reader-friendly version of a single raw quote: replaces [[PAGE_BREAK]] with
- * "...". Spreadsheet quotes now carry plain cell values, so no stripping.
- */
-function cleanCitationQuoteText(rawQuote: string): string {
-  return rawQuote.replaceAll(PAGE_BREAK_SENTINEL, "...");
-}
-
-/** Produce a reader-friendly version of the quote (replaces [[PAGE_BREAK]] with "..."). */
+/** A reader-friendly version of the quote (replaces [[PAGE_BREAK]] with "..."). */
 export function displayCitationQuote(a: Citation): string {
-  if (a.kind === "case") {
-    return a.quotes
-      .map((q) => q.quote.replaceAll(PAGE_BREAK_SENTINEL, "..."))
-      .join(" / ");
-  }
-  return getDocumentCitationQuotes(a)
-    .map((q) => cleanCitationQuoteText(q.quote))
-    .filter(Boolean)
-    .join(" / ");
+  // Cases cited before citations held one quote were saved without `quote`.
+  return (a.quote ?? "").replaceAll(PAGE_BREAK_SENTINEL, "...");
 }
 
 // Tabular Review

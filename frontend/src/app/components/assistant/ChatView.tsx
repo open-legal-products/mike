@@ -56,6 +56,7 @@ import type {
     Chat,
     Citation,
     EditAnnotation,
+    EditTarget,
     Document,
     Message,
 } from "../shared/types";
@@ -379,7 +380,11 @@ export function AssistantChatColumn({
      * AssistantMessage when the user clicks a numbered citation pill.
      */
     const openCitation = useCallback(
-        async (citation: Citation, options?: { showQuotes?: boolean }) => {
+        async (
+            citation: Citation,
+            siblings: Citation[],
+            options?: { showQuotes?: boolean },
+        ) => {
             const showQuotes = options?.showQuotes ?? true;
             const resolution = await resolvePanelDocumentVersionResult(
                 panelDocumentFromCitation(citation, showQuotes),
@@ -402,9 +407,11 @@ export function AssistantChatColumn({
                 id: assistantSidePanelTabId(document),
                 document,
                 citation,
+                siblings,
+                paneId,
             });
         },
-        [reportUnresolvedDocument, upsertTab],
+        [reportUnresolvedDocument, upsertTab, paneId],
     );
 
     const openCase = useCallback(
@@ -425,13 +432,16 @@ export function AssistantChatColumn({
      * AssistantMessage when the user clicks an EditCard's View button.
      */
     const openEditor = useCallback(
-        async (ann: EditAnnotation, filename: string, changeNumber?: number) => {
+        async (
+            ann: EditAnnotation,
+            filename: string,
+            siblings: EditTarget[],
+        ) => {
             const resolution = await resolvePanelDocumentVersionResult({
                 document_id: ann.document_id,
                 title: filename,
                 type: panelDocumentType(filename),
                 metadata: [],
-                quotes: [],
                 version_id: ann.version_id ?? null,
                 version_number: ann.version_number ?? null,
             });
@@ -445,10 +455,11 @@ export function AssistantChatColumn({
                 id: assistantSidePanelTabId(document),
                 document,
                 edit: ann,
-                changeNumber,
+                siblings,
+                paneId,
             });
         },
-        [reportUnresolvedDocument, upsertTab],
+        [reportUnresolvedDocument, upsertTab, paneId],
     );
 
     /**
@@ -477,7 +488,6 @@ export function AssistantChatColumn({
                       })
                     : panelDocumentType(args.filename),
                 metadata: [],
-                quotes: [],
                 version_id: args.versionId,
                 version_number: args.versionNumber,
             });
@@ -1001,12 +1011,20 @@ export function AssistantChatColumn({
     }, [paneId, canWrite, chatLoading]);
 
     // The panel keeps what it is handed, so hand it a stable way to reach
-    // the latest handler: registering on every new handler would re-render
+    // the latest handlers: registering on every new handler would re-render
     // the panel, and with it this column, without end.
-    const openAttachedDocumentRef = useRef(handleAttachedDocumentClick);
+    const openFromPanelRef = useRef({
+        document: handleAttachedDocumentClick,
+        citation: openCitation,
+        edit: openEditor,
+    });
     useEffect(() => {
-        openAttachedDocumentRef.current = handleAttachedDocumentClick;
-    }, [handleAttachedDocumentClick]);
+        openFromPanelRef.current = {
+            document: handleAttachedDocumentClick,
+            citation: openCitation,
+            edit: openEditor,
+        };
+    }, [handleAttachedDocumentClick, openCitation, openEditor]);
     useEffect(
         () =>
             registerPane(paneId, {
@@ -1015,7 +1033,15 @@ export function AssistantChatColumn({
                 addDocument: (document) =>
                     chatInputRef.current?.addDoc(document),
                 openDocument: (document) =>
-                    openAttachedDocumentRef.current(document),
+                    openFromPanelRef.current.document(document),
+                openCitation: (citation, siblings) =>
+                    void openFromPanelRef.current.citation(citation, siblings),
+                openEdit: ({ edit, filename }, siblings) =>
+                    void openFromPanelRef.current.edit(
+                        edit,
+                        filename,
+                        siblings,
+                    ),
             }),
         [registerPane, paneId, canWrite, chatLoading],
     );
@@ -1171,11 +1197,11 @@ export function AssistantChatColumn({
                                                         activeCitation={
                                                             activeCitation
                                                         }
-                                                        onCitationClick={(citation) => {
+                                                        onCitationClick={(citation, siblings) => {
                                                             if (activeCitation === citation && activeTab) {
                                                                 handleCloseAnnotation(activeTab.id);
                                                             } else {
-                                                                void openCitation(citation);
+                                                                void openCitation(citation, siblings);
                                                             }
                                                         }}
                                                         onOpenCitationSource={(
@@ -1183,6 +1209,7 @@ export function AssistantChatColumn({
                                                         ) =>
                                                             void openCitation(
                                                                 citation,
+                                                                [],
                                                                 {
                                                                     showQuotes: false,
                                                                 },

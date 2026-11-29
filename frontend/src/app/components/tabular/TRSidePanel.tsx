@@ -31,9 +31,9 @@ import { PdfView } from "../shared/views/PdfView";
 import { SpreadsheetView } from "../shared/views/SpreadsheetView";
 import { DocxView } from "../shared/views/DocxView";
 import { FileTypeIcon } from "../shared/FileTypeIcon";
+import { HighlightBubble } from "../shared/HighlightBubble";
 import { DocumentPaneTitle } from "../shared/DocumentPaneTitle";
 import { SubfolderSvgIcon } from "../shared/FolderSvgIcon";
-import { CitationQuotesSection } from "../assistant/CitationQuotesSection";
 import { cn } from "@/app/lib/utils";
 import {
     LIQUID_GLASS_HOVER_CLASS,
@@ -68,18 +68,7 @@ interface Props {
     citationCell?: string;
     /** Source document encoded in a grouped-row citation. */
     citationDocumentId?: string;
-    /** One-based citation number shown in the cell content */
-    citationRef?: number;
 }
-
-type TRPanelCitation = {
-    documentId?: string;
-    quote: string;
-    page?: number;
-    sheet?: string;
-    cell?: string;
-    citationRef?: number;
-};
 
 const FLAG_BADGE: Record<string, string> = {
     green: "bg-emerald-600 border border-emerald-300/20 text-white shadow-md",
@@ -115,7 +104,6 @@ export function TRSidePanel({
     citationSheet,
     citationCell,
     citationDocumentId,
-    citationRef,
 }: Props) {
     const sortedColumns = [...columns].sort((a, b) => a.index - b.index);
     const currentPos = sortedColumns.findIndex((c) => c.index === column.index);
@@ -168,12 +156,13 @@ export function TRSidePanel({
         DEFAULT_DOCUMENT_PANE_WIDTH,
     );
     const panelRef = useRef<HTMLDivElement>(null);
+    const canvasRef = useRef<HTMLDivElement>(null);
     const resizePointerId = useRef<number | null>(null);
     const resizeStartX = useRef(0);
     const resizeStartWidth = useRef(DEFAULT_DOCUMENT_PANE_WIDTH);
 
     // Internal state — initialised from props, also toggled by badge clicks inside the panel
-    const [docCitation, setDocCitation] = useState<TRPanelCitation | undefined>(
+    const [docCitation, setDocCitation] = useState<ParsedCitation | undefined>(
         displayDocument && citationQuote
             ? {
                   quote: citationQuote,
@@ -181,7 +170,6 @@ export function TRSidePanel({
                   sheet: citationSheet,
                   cell: citationCell,
                   documentId: citationDocumentId,
-                  citationRef,
               }
             : undefined,
     );
@@ -208,7 +196,6 @@ export function TRSidePanel({
                       sheet: citationSheet,
                       cell: citationCell,
                       documentId: citationDocumentId,
-                      citationRef,
                   }
                 : undefined,
         );
@@ -222,7 +209,6 @@ export function TRSidePanel({
         citationDocumentId,
         citationPage,
         citationQuote,
-        citationRef,
         citationSheet,
         requestedDocumentId,
     ]);
@@ -297,19 +283,40 @@ export function TRSidePanel({
         document.body.style.userSelect = "";
     }
 
-    function handleCitationOpen(citation: TRPanelCitation) {
-        const citedDocument = citation.documentId
+    /** Whether the document pane is highlighting this citation. */
+    function isActiveCitation(citation: ParsedCitation) {
+        return (
+            documentPaneOpen &&
+            !!docCitation &&
+            docCitation.documentId === citation.documentId &&
+            docCitation.quote === citation.quote &&
+            docCitation.page === citation.page &&
+            docCitation.sheet === citation.sheet &&
+            docCitation.cell === citation.cell
+        );
+    }
+
+    /** Highlights the citation in its document, or clears it if it already is. */
+    function handleCitationOpen(citation: ParsedCitation) {
+        const target = citedDocument(citation);
+        if (target) {
+            setDocCitation(
+                isActiveCitation(citation) ? undefined : citation,
+            );
+            setActiveDocumentId(target.id);
+            setDocumentPaneOpen(true);
+        }
+    }
+
+    /** The cited document, while it is still one of this row's sources. */
+    function citedDocument(citation: ParsedCitation) {
+        return citation.documentId
             ? documents.find(
                   (document) =>
                       document.id === citation.documentId &&
                       row.source_document_ids.includes(document.id),
               )
             : doc;
-        if (citedDocument) {
-            setDocCitation(citation);
-            setActiveDocumentId(citedDocument.id);
-            setDocumentPaneOpen(true);
-        }
     }
 
     function handleSourceDocumentOpen(sourceDocument: Document) {
@@ -322,6 +329,25 @@ export function TRSidePanel({
         preprocessCitations(cell.content?.summary ?? "");
     const { processed: reasoningText, citations: reasoningCitations } =
         preprocessCitations(cell.content?.reasoning ?? "");
+
+    // The bubble above the highlight steps through the cell's citations,
+    // numbered as its badges are: the summary's, then the reasoning's.
+    const cellCitations = [
+        ...summaryCitations.map((citation, index) => ({ citation, index })),
+        ...reasoningCitations.map((citation, index) => ({
+            citation,
+            index: summaryCitations.length + index,
+        })),
+    ].filter(({ citation }) => citedDocument(citation));
+    const shownCitation = cellCitations.findIndex(({ citation }) =>
+        isActiveCitation(citation),
+    );
+    const previousCitation = cellCitations[shownCitation - 1]?.citation;
+    const nextCitation =
+        shownCitation < 0
+            ? undefined
+            : cellCitations[shownCitation + 1]?.citation;
+    const shownNumber = cellCitations[shownCitation]?.index;
 
     return (
         <div
@@ -351,69 +377,71 @@ export function TRSidePanel({
                         fileType={doc.file_type}
                         versionNumber={doc.active_version_number}
                     />
-                    {/* Quote row */}
-                    {docCitation?.quote && (
-                        <div className="shrink-0">
-                            <CitationQuotesSection
-                                quotes={[
-                                    {
-                                        id: citationKey(cell.id, docCitation),
-                                        quote: docCitation.quote,
-                                        quoteLabel:
-                                            formatCitationLocation(docCitation),
-                                    },
-                                ]}
-                                activeQuoteId={citationKey(
-                                    cell.id,
-                                    docCitation,
-                                )}
-                                citationRef={docCitation.citationRef}
-                                // Dismisses the quote and its highlight; the
-                                // document stays open.
+                    <div
+                        ref={canvasRef}
+                        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+                    >
+                        {documentViewType === "docx" ? (
+                            <DocxView
+                                rounded="top-right"
+                                documentId={doc.id}
+                                // A read-only preview: no EigenPal editing toolbar.
+                                toolbarVisible={false}
+                                quotes={
+                                    docCitation
+                                        ? [
+                                              {
+                                                  page: docCitation.page,
+                                                  quote: docCitation.quote,
+                                              },
+                                          ]
+                                        : undefined
+                                }
+                            />
+                        ) : documentViewType === "spreadsheet" ? (
+                            <SpreadsheetView
+                                rounded="top-right"
+                                documentId={doc.id}
+                                highlightCells={
+                                    docCitation?.sheet || docCitation?.cell
+                                        ? [
+                                              {
+                                                  sheet: docCitation.sheet,
+                                                  cell: docCitation.cell,
+                                              },
+                                          ]
+                                        : undefined
+                                }
+                            />
+                        ) : (
+                            <PdfView
+                                rounded="top-right"
+                                doc={{ document_id: doc.id }}
+                                quote={docCitation?.quote}
+                                fallbackPage={docCitation?.page}
+                            />
+                        )}
+                        {docCitation && (
+                            <HighlightBubble
+                                hostRef={canvasRef}
+                                highlightKey={JSON.stringify(docCitation)}
+                                label={
+                                    shownNumber === undefined
+                                        ? "Citation"
+                                        : `Citation ${shownNumber + 1}`
+                                }
+                                onPrevious={
+                                    previousCitation &&
+                                    (() => handleCitationOpen(previousCitation))
+                                }
+                                onNext={
+                                    nextCitation &&
+                                    (() => handleCitationOpen(nextCitation))
+                                }
                                 onClose={() => setDocCitation(undefined)}
                             />
-                        </div>
-                    )}
-                    {documentViewType === "docx" ? (
-                        <DocxView
-                            rounded="top-right"
-                            documentId={doc.id}
-                            // A read-only preview: no EigenPal editing toolbar.
-                            toolbarVisible={false}
-                            quotes={
-                                docCitation
-                                    ? [
-                                          {
-                                              page: docCitation.page,
-                                              quote: docCitation.quote,
-                                          },
-                                      ]
-                                    : undefined
-                            }
-                        />
-                    ) : documentViewType === "spreadsheet" ? (
-                        <SpreadsheetView
-                            rounded="top-right"
-                            documentId={doc.id}
-                            highlightCells={
-                                docCitation?.sheet || docCitation?.cell
-                                    ? [
-                                          {
-                                              sheet: docCitation.sheet,
-                                              cell: docCitation.cell,
-                                          },
-                                      ]
-                                    : undefined
-                            }
-                        />
-                    ) : (
-                        <PdfView
-                            rounded="top-right"
-                            doc={{ document_id: doc.id }}
-                            quote={docCitation?.quote}
-                            fallbackPage={docCitation?.page}
-                        />
-                    )}
+                        )}
+                    </div>
                 </div>
             )}
 
@@ -645,6 +673,7 @@ export function TRSidePanel({
                                     <div className="text-xs leading-relaxed text-gray-700">
                                         <MarkdownContent
                                             citations={summaryCitations}
+                                            isActiveCitation={isActiveCitation}
                                             onCitationClick={handleCitationOpen}
                                             column={column}
                                         >
@@ -662,6 +691,9 @@ export function TRSidePanel({
                                         <div className="text-xs leading-relaxed text-gray-700">
                                             <MarkdownContent
                                                 citations={reasoningCitations}
+                                                isActiveCitation={
+                                                    isActiveCitation
+                                                }
                                                 onCitationClick={
                                                     handleCitationOpen
                                                 }
@@ -785,21 +817,16 @@ function formatCitationLocation(citation: ParsedCitation): string {
     return `Page ${citation.page ?? 1}`;
 }
 
-function citationKey(cellId: string, citation: ParsedCitation): string {
-    const location = citation.sheet
-        ? `${citation.sheet}:${citation.cell ?? ""}`
-        : `page:${citation.page ?? 1}`;
-    return `tr-cell:${cellId}:${citation.documentId ?? "document"}:${location}`;
-}
-
 function CitationBadge({
     index,
     citation,
+    active,
     onClick,
 }: {
     index: number;
     citation: ParsedCitation;
-    onClick: (citation: TRPanelCitation) => void;
+    active: boolean;
+    onClick: (citation: ParsedCitation) => void;
 }) {
     return (
         <CitationPillUI
@@ -809,16 +836,8 @@ function CitationBadge({
             data-document-id={citation.documentId}
             data-quote={citation.quote}
             title={`${formatCitationLocation(citation)}: "${citation.quote}"`}
-            onClick={() =>
-                onClick({
-                    quote: citation.quote,
-                    page: citation.page,
-                    sheet: citation.sheet,
-                    cell: citation.cell,
-                    documentId: citation.documentId,
-                    citationRef: index + 1,
-                })
-            }
+            active={active}
+            onClick={() => onClick(citation)}
             className="align-super"
         >
             {index + 1}
@@ -829,6 +848,7 @@ function CitationBadge({
 function MarkdownContent({
     children,
     citations,
+    isActiveCitation,
     onCitationClick,
     citationOffset = 0,
     column,
@@ -836,7 +856,8 @@ function MarkdownContent({
 }: {
     children: string;
     citations: ParsedCitation[];
-    onCitationClick: (citation: TRPanelCitation) => void;
+    isActiveCitation: (citation: ParsedCitation) => boolean;
+    onCitationClick: (citation: ParsedCitation) => void;
     inline?: boolean;
     citationOffset?: number;
     column?: ColumnConfig;
@@ -905,6 +926,7 @@ function MarkdownContent({
                                 <CitationBadge
                                     index={citationOffset + idx}
                                     citation={citation}
+                                    active={isActiveCitation(citation)}
                                     onClick={onCitationClick}
                                 />
                             );

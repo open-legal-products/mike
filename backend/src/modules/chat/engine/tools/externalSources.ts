@@ -55,7 +55,7 @@ export function externalSourceCitationHint(
   handle: string,
   truncated: boolean | undefined,
 ): string {
-  let hint = `\n\nThis result is a complete source document, available in this chat as doc_id "${handle}". Cite it with that doc_id and quotes copied exactly from its text.`;
+  let hint = `\n\nThis result is a complete source document, available in this chat as doc_id "${handle}". Cite it with that doc_id, each citation with one quote copied exactly from its text.`;
   if (truncated) {
     hint += ` The result above was cut off before the end of the document. Call read_document with doc_id "${handle}" to read the full text before relying on or quoting any part not shown above.`;
   }

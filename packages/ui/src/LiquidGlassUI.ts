@@ -13,6 +13,9 @@ export const LIQUID_GLASS_SUBTLE_CLASS = "liquid-glass-subtle";
 export const LIQUID_GLASS_FLOAT_CLASS = "liquid-glass-float";
 export const LIQUID_GLASS_MODAL_CLASS = "liquid-glass-modal";
 export const LIQUID_GLASS_TRANSLUCENT_CLASS = "liquid-glass-translucent";
+/** Translucent with an even edge, for a small surface its buttons fill. */
+export const LIQUID_GLASS_TRANSLUCENT_EVEN_CLASS =
+    `${LIQUID_GLASS_TRANSLUCENT_CLASS} liquid-glass-translucent-even`;
 export const LIQUID_GLASS_TRANSLUCENT_ACTION_CLASS =
     `${LIQUID_GLASS_TRANSLUCENT_CLASS} liquid-glass-translucent-action`;
 export const LIQUID_GLASS_HOVER_CLASS = "liquid-glass-hover";

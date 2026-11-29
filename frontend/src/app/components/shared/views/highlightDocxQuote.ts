@@ -1,4 +1,6 @@
-export const QUOTE_HIGHLIGHT_CLASS = "docx-text-highlight";
+// Not EigenPal's own `docx-text-highlight`: its stylesheet, loaded with the
+// first DOCX, takes every element of that class out of the text flow.
+export const QUOTE_HIGHLIGHT_CLASS = "source-text-highlight";
 const IGNORED_TEXT_SELECTOR = ".star-pagination,.case-page-number";
 
 function onlyLetters(s: string): string {

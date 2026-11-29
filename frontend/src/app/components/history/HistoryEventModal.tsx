@@ -98,7 +98,6 @@ export function HistoryEventModal({
             version_id: loaded.current_version_id ?? undefined,
             version_number: loaded.active_version_number ?? undefined,
             metadata: [],
-            quotes: [],
           });
       })
       .catch((cause: unknown) => {

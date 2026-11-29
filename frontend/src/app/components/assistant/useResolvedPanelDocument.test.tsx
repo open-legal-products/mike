@@ -15,13 +15,11 @@ const summary = {
     title: "Example v Example, 123 U.S. 456",
     type: "case" as const,
     metadata: [],
-    quotes: [
-        {
-            quote: "Verified passage",
-            verification: { verified: true },
-            target: { subdocument_id: "case:123:opinion:1" },
-        },
-    ],
+    quote: {
+        quote: "Verified passage",
+        verification: { verified: true },
+        target: { subdocument_id: "case:123:opinion:1" },
+    },
 };
 
 describe("useResolvedPanelDocument", () => {
@@ -29,11 +27,10 @@ describe("useResolvedPanelDocument", () => {
         getPanelDocumentMock.mockReset();
     });
 
-    it("hydrates missing case content while preserving citation quotes", async () => {
+    it("hydrates missing case content while preserving the cited quote", async () => {
         getPanelDocumentMock.mockResolvedValue({
             ...summary,
             title: "Provider title",
-            quotes: [],
             subdocuments: [
                 {
                     document_id: "case:123:opinion:1",
@@ -48,11 +45,11 @@ describe("useResolvedPanelDocument", () => {
 
         await waitFor(() => expect(result.current.isLoading).toBe(false));
         expect(result.current.document.title).toBe(summary.title);
-        expect(result.current.document.quotes).toEqual(summary.quotes);
+        expect(result.current.document.quote).toEqual(summary.quote);
         expect(result.current.document.subdocuments).toHaveLength(1);
     });
 
-    it("updates quotes without refetching the same case when its summary changes", async () => {
+    it("updates the quote without refetching the same case when its summary changes", async () => {
         getPanelDocumentMock.mockResolvedValue({
             ...summary,
             subdocuments: [
@@ -73,10 +70,10 @@ describe("useResolvedPanelDocument", () => {
         await waitFor(() => expect(result.current.isLoading).toBe(false));
         const updated = {
             ...summary,
-            quotes: [{ ...summary.quotes[0], quote: "Another passage" }],
+            quote: { ...summary.quote, quote: "Another passage" },
         };
         rerender({ document: updated });
-        expect(result.current.document.quotes).toEqual(updated.quotes);
+        expect(result.current.document.quote).toEqual(updated.quote);
         expect(result.current.document.subdocuments).toHaveLength(1);
         expect(getPanelDocumentMock).toHaveBeenCalledOnce();
     });
@@ -86,7 +83,6 @@ describe("useResolvedPanelDocument", () => {
             .mockRejectedValueOnce(new Error("temporary failure"))
             .mockResolvedValueOnce({
                 ...summary,
-                quotes: [],
                 subdocuments: [
                     {
                         document_id: "case:123:opinion:1",
@@ -146,13 +142,11 @@ describe("useResolvedPanelDocument", () => {
             type: "case" as const,
             metadata: [],
             actions: [{ type: "link" as const, url: "https://example.com/judgment" }],
-            quotes: [
-                {
-                    quote: "Held",
-                    verification: { verified: true },
-                    target: { subdocument_id: `${sourceId}:text` },
-                },
-            ],
+            quote: {
+                quote: "Held",
+                verification: { verified: true },
+                target: { subdocument_id: `${sourceId}:text` },
+            },
             subdocuments: [
                 { document_id: `${sourceId}:text`, title: "R v X", type: "html" as const },
             ],
@@ -161,7 +155,6 @@ describe("useResolvedPanelDocument", () => {
         it("reads the text again when a saved source has none", async () => {
             getPanelDocumentMock.mockResolvedValue({
                 ...saved,
-                quotes: [],
                 subdocuments: [
                     {
                         document_id: `${sourceId}:text`,
@@ -179,7 +172,7 @@ describe("useResolvedPanelDocument", () => {
             expect(result.current.document.subdocuments?.[0].text).toBe(
                 "Held, the appeal is allowed.",
             );
-            expect(result.current.document.quotes).toEqual(saved.quotes);
+            expect(result.current.document.quote).toEqual(saved.quote);
         });
 
         it("does not fetch a source that still has its text", () => {

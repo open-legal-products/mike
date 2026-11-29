@@ -1,5 +1,5 @@
 import React from "react";
-import { ClipboardCheck, Loader2, Plus, Waypoints } from "lucide-react";
+import { BookOpen, Loader2, Plus, Waypoints } from "lucide-react";
 import { ComposerButton } from "../primitives/ComposerButton";
 import {
   Dropdown,
@@ -79,7 +79,7 @@ export function DocumentSourceMenu({
           Workflows
         </DropdownItem>
         <DropdownItem onSelect={onPlaybooks}>
-          <ClipboardCheck
+          <BookOpen
             aria-hidden="true"
             className="h-4 w-4 shrink-0 text-gray-500"
           />

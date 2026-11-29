@@ -3,7 +3,7 @@ import { EditCardsSectionUI, PillButtonUI } from "@mike/ui";
 import { RESPONSE_GLASS_SURFACE } from "./messageStyles";
 import { resolveDocumentEdit } from "@/app/lib/mikeApi";
 import type { EditAnnotation } from "../../shared/types";
-import { applyOptimisticResolution } from "../EditCard";
+import { applyOptimisticResolution } from "../editResolution";
 
 /**
  * Card rendered above the per-edit EditCards when a message produced

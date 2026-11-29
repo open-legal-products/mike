@@ -129,7 +129,7 @@ const citation: Citation = {
         title: "agreement.docx",
         type: "docx",
         metadata: [],
-        quotes: [{ quote: "the quoted clause", target: { page: 1 } }],
+        quote: { quote: "the quoted clause", target: { page: 1 } },
         version_id: null,
         version_number: null,
     },

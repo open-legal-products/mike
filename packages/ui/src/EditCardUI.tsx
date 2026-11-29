@@ -1,7 +1,7 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { CloseButton } from "./CloseButton";
+import { useContext, type ReactNode } from "react";
+import { EditCardsSectionContext } from "./EditCardsSectionContext";
 import { PillButtonUI } from "./PillButtonUI";
 import { TextSlabUI } from "./TextSlabUI";
 
@@ -31,7 +31,8 @@ export interface EditCardUIProps {
     statusMessage?: string;
     statusMessageClassName?: string;
     ariaBusy?: boolean;
-    className?: string;
+    /** The card's own surface. Left off in a section, which edits share. */
+    surfaceClassName?: string;
     actionsDisabled?: boolean;
     busyAction?: EditCardUIBusyAction;
     onView?: () => void;
@@ -39,8 +40,6 @@ export interface EditCardUIProps {
     onAccept?: () => void;
     onReject?: () => void;
     onAcceptAndApply?: () => void;
-    /** Renders the dismiss control. Omit where the card cannot be closed. */
-    onClose?: () => void;
 }
 
 /**
@@ -58,16 +57,16 @@ export function EditCardUI({
     statusMessage,
     statusMessageClassName = "",
     ariaBusy = false,
-    className = "",
+    surfaceClassName = "",
     actionsDisabled = false,
     busyAction,
-    onClose,
     onView,
     onApply,
     onAccept,
     onReject,
     onAcceptAndApply,
 }: EditCardUIProps) {
+    const inSection = useContext(EditCardsSectionContext);
     const hasEditText =
         replacementText !== undefined || originalText !== undefined;
     const hasReplacement =
@@ -87,11 +86,11 @@ export function EditCardUI({
 
     return (
         <div
-            className={className}
+            className={inSection ? undefined : surfaceClassName}
             data-edit-status={status}
             aria-busy={ariaBusy || busyAction !== undefined || undefined}
         >
-            {(changeNumber !== undefined || reason || onClose) && (
+            {(changeNumber !== undefined || reason) && (
                 <div className="mb-2 flex items-start gap-2">
                     {changeNumber !== undefined && (
                         <span
@@ -103,17 +102,9 @@ export function EditCardUI({
                         </span>
                     )}
                     {reason && (
-                        <p className="min-w-0 flex-1 font-serif text-sm text-gray-500">
+                        <p className="min-w-0 flex-1 font-serif text-sm text-gray-800">
                             {reason}
                         </p>
-                    )}
-                    {/* Top right, level with the change number. */}
-                    {onClose && (
-                        <CloseButton
-                            onClick={onClose}
-                            label="Close tracked change"
-                            className="ml-auto mt-0.5"
-                        />
                     )}
                 </div>
             )}

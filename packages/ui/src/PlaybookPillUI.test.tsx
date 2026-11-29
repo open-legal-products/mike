@@ -11,6 +11,7 @@ describe("PlaybookPillUI", () => {
             <form>
                 <PlaybookPillUI
                     title="NDA review"
+                    icon={<img alt="" src="playbook.svg" />}
                     onOpen={onOpen}
                     onRemove={onRemove}
                 />
@@ -32,8 +33,10 @@ describe("PlaybookPillUI", () => {
     });
 
     it("on a sent message, is a plain label", () => {
-        render(<PlaybookPillUI title="NDA review" />);
+        render(<PlaybookPillUI title="NDA review" icon={<i data-testid="icon" />} />);
         expect(screen.getByText("NDA review")).toBeInTheDocument();
+        // The icon is decoration: the title already names the playbook.
+        expect(screen.getByTestId("icon").closest("[aria-hidden]")).not.toBeNull();
         expect(screen.queryByRole("button")).toBeNull();
     });
 });

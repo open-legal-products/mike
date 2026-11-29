@@ -334,6 +334,7 @@ Use the lowest tier that communicates the required depth:
 | Float | `liquid-glass-float` | Solid-fill open dropdowns/submenus, `AppSidebar`, page sheets (`PageSheet`), and persistent app/assistant/document/tabular side panels. Uses the original AppSidebar shadow depth. |
 | Modal | `liquid-glass-modal` | The modal frame only; modal contents use the appropriate general tier. |
 | Translucent | `liquid-glass-translucent` | Chat composer, ask-input surfaces, slash menus, and other translucent content overlays. |
+| Translucent even modifier | `liquid-glass-translucent-even` | A small translucent surface its buttons fill, such as the highlight bubble: no insets, and the same edge all round. Use `LIQUID_GLASS_TRANSLUCENT_EVEN_CLASS`. |
 | Translucent action modifier | `liquid-glass-translucent-action` | Compact over-message actions such as scroll-to-bottom; use with `liquid-glass-translucent`. |
 
 Interactive color is separate from elevation so every tier can share one
@@ -425,7 +426,7 @@ keep their own spacing and should not receive this attribute.
 | `GlassIconButtonUI` | `shared/ui` | Circular glass icon button — modal close, panel dismiss. Requires `aria-label`. |
 | `CloseButton` | `shared/ui` | The small white ✕ that dismisses a modal, side panel, confirmation, toast, or `WarningPopup`. `size`: `sm` for side panels, confirmations, and notices; `md` for modals. |
 | `GlassCardUI` | `shared/ui` | Canonical liquid-glass card surface. |
-| `TextSlabUI` | `shared/ui` | Inset slab holding quoted or proposed text inside a card — citation quotes, tracked-change diffs, and their loading/empty states. Owns shape, padding, and fill; the caller owns typography. |
+| `TextSlabUI` | `shared/ui` | Inset slab holding quoted or proposed text inside a card, such as excerpts and tracked-change diffs. Owns shape, padding, and fill; the caller owns typography. |
 | `ToggleSwitchUI` | `shared/ui` | `role="switch"` toggle with an optional text label. |
 | `CitationPillUI` | `shared/ui` | Canonical numbered citation control for web, tabular review, and Word. Uses neutral gray by default, red for verification errors, and blue for the selected state. |
 | `InputUI` | `shared/ui` | Canonical shadcn input for the web app and Word add-in. |

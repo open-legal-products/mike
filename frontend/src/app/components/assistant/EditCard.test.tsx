@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { EditCard, applyOptimisticResolution } from "./EditCard";
+import { EditCard } from "./EditCard";
+import { applyOptimisticResolution } from "./editResolution";
 
 const { resolveDocumentEdit } = vi.hoisted(() => ({
     resolveDocumentEdit: vi.fn(),

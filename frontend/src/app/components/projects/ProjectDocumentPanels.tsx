@@ -9,21 +9,23 @@ import {
     DocumentContent,
     type DocumentContentMode,
 } from "@/app/components/shared/DocumentContent";
+import type { HighlightControls } from "@/app/components/shared/highlightControls";
 import { ProjectWorkspaceTips } from "./ProjectWorkspaceTips";
 import {
     panelDocumentFromCitation,
     type Citation,
     type Document,
     type EditAnnotation,
+    type EditTarget,
     type PanelDocument,
 } from "@/app/components/shared/types";
 import { resolveDocumentViewType } from "@/app/lib/documentViewType";
 import { cn } from "@/app/lib/utils";
 
-type EditMode = Extract<DocumentContentMode, { kind: "edit" }>;
 export type ProjectDocumentAnnotation =
-    | { kind: "citation"; citation: Citation }
-    | { kind: "edit"; edit: EditAnnotation; changeNumber?: number };
+    // `siblings` are the citations, or the tracked changes, of the same answer.
+    | { kind: "citation"; citation: Citation; siblings?: Citation[] }
+    | { kind: "edit"; edit: EditAnnotation; siblings?: EditTarget[] };
 
 export type ProjectDocumentTab = {
     documentId: string;
@@ -34,6 +36,8 @@ export type ProjectDocumentTab = {
     refetchKey?: number;
     sourceDocument?: PanelDocument;
     annotation?: ProjectDocumentAnnotation;
+    /** Changes each time the tab is opened again, to scroll to its highlight. */
+    focusKey?: number;
 };
 
 interface Props {
@@ -41,15 +45,15 @@ interface Props {
     documents: Document[];
     activeTabId: string | null;
     isDocumentReloading?: (documentId: string) => boolean;
-    isEditReloading?: (editId: string) => boolean;
-    onEditResolveStart?: EditMode["onResolveStart"];
-    onEditResolved?: EditMode["onResolved"];
-    onEditError?: EditMode["onError"];
     onVersionChange?: (documentId: string, version: DocumentVersion) => void;
     /** Whether the viewer may edit the project's documents. */
     canEdit?: boolean;
     documentPermissions?: (documentId: string) => DocumentPermissions;
-    onCloseAnnotation?: (documentId: string) => void;
+    /** What the bubble above a tab's highlight does. */
+    highlightControls?: (
+        documentId: string,
+        annotation: ProjectDocumentAnnotation,
+    ) => HighlightControls | null;
     onWarningDismiss: (documentId: string) => void;
     onCloseGuardReady?: (documentId: string, guard: DocxCloseGuard | null) => void;
     onDownloadReady?: (
@@ -63,15 +67,11 @@ export const ProjectDocumentPanels = memo(function ProjectDocumentPanels({
     tabs,
     documents,
     activeTabId,
-    isEditReloading,
     isDocumentReloading,
-    onEditResolveStart,
-    onEditResolved,
-    onEditError,
-    onCloseAnnotation,
     onVersionChange,
     canEdit = false,
     documentPermissions,
+    highlightControls,
     onWarningDismiss,
     onDownloadReady,
     onCloseGuardReady,
@@ -110,7 +110,7 @@ export const ProjectDocumentPanels = memo(function ProjectDocumentPanels({
                 ? {
                       ...citedDocument,
                       ...tab.sourceDocument,
-                      quotes: citedDocument.quotes,
+                      quote: citedDocument.quote,
                   }
                 : tab.sourceDocument;
             const panelDocument: PanelDocument = {
@@ -127,10 +127,10 @@ export const ProjectDocumentPanels = memo(function ProjectDocumentPanels({
                           sourceDocument?.version_number)
                         : sourceDocument?.version_number,
                 metadata: sourceDocument?.metadata ?? [],
-                quotes:
+                quote:
                     annotation?.kind === "citation"
-                        ? (sourceDocument?.quotes ?? [])
-                        : [],
+                        ? sourceDocument?.quote
+                        : undefined,
             };
             return { tab, panelDocument, refetchKey };
         });
@@ -140,18 +140,9 @@ export const ProjectDocumentPanels = memo(function ProjectDocumentPanels({
             {panels.map(({ tab, panelDocument, refetchKey }) => {
                 const active = tab.documentId === activeTabId;
                 const annotation = tab.annotation;
-                const mode: DocumentContentMode =
-                    annotation?.kind === "edit"
-                        ? {
-                              ...annotation,
-                              isEditReloading: isEditReloading?.(
-                                  annotation.edit.edit_id,
-                              ),
-                              onResolveStart: onEditResolveStart,
-                              onResolved: onEditResolved,
-                              onError: onEditError,
-                          }
-                        : (annotation ?? { kind: "document" });
+                const mode: DocumentContentMode = annotation
+                    ? { ...annotation, focusKey: tab.focusKey }
+                    : { kind: "document" };
                 return (
                     <div
                         key={tab.documentId}
@@ -170,6 +161,10 @@ export const ProjectDocumentPanels = memo(function ProjectDocumentPanels({
                         <DocumentContent
                             document={panelDocument}
                             mode={mode}
+                            controls={
+                                annotation &&
+                                highlightControls?.(tab.documentId, annotation)
+                            }
                             canEdit={canEdit && documentPermissions?.(tab.documentId).canEdit === true}
                             onVersionChange={
                                 onVersionChange
@@ -181,23 +176,12 @@ export const ProjectDocumentPanels = memo(function ProjectDocumentPanels({
                                     : undefined
                             }
                             active={active}
-                            isReloading={
-                                isDocumentReloading?.(tab.documentId) ||
-                                (annotation?.kind === "edit" &&
-                                    !!isEditReloading?.(
-                                        annotation.edit.edit_id,
-                                    ))
-                            }
+                            isReloading={isDocumentReloading?.(tab.documentId)}
                             cacheBytes={false}
                             refetchKey={refetchKey}
                             warning={tab.warning ?? null}
                             onWarningDismiss={() =>
                                 onWarningDismiss(tab.documentId)
-                            }
-                            onCloseAnnotation={
-                                onCloseAnnotation
-                                    ? () => onCloseAnnotation(tab.documentId)
-                                    : undefined
                             }
                             onCloseGuardReady={(guard) => onCloseGuardReady?.(tab.documentId, guard)}
                             onDownloadReady={(download) =>

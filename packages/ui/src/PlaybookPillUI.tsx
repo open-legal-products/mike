@@ -1,7 +1,7 @@
 "use client";
 
-import type { ReactElement } from "react";
-import { ClipboardCheck, X } from "lucide-react";
+import type { ReactElement, ReactNode } from "react";
+import { X } from "lucide-react";
 
 /**
  * The pill for a playbook attached to a chat message, shared by the web and
@@ -10,16 +10,21 @@ import { ClipboardCheck, X } from "lucide-react";
  */
 export function PlaybookPillUI({
     title,
+    icon,
     onOpen,
     onRemove,
 }: {
     title: string;
+    /** The playbook icon, which each app loads its own way. */
+    icon: ReactNode;
     onOpen?: () => void;
     onRemove?: () => void;
 }): ReactElement {
     const name = (
         <>
-            <ClipboardCheck aria-hidden="true" className="h-2.5 w-2.5 shrink-0" />
+            <span aria-hidden="true" className="flex h-3.5 w-3.5 shrink-0">
+                {icon}
+            </span>
             <span className="max-w-[140px] truncate">{title}</span>
         </>
     );

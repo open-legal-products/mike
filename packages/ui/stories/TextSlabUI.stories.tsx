@@ -19,20 +19,6 @@ export const Quote = () => (
     </Frame>
 );
 
-export const SelectedQuote = () => (
-    <Frame>
-        <TextSlabUI selected className="w-full text-left">
-            <p className="citation-quote-selected-text font-serif text-sm leading-6">
-                “Either party may terminate this agreement on thirty days’
-                written notice.”{" "}
-                <span className="citation-quote-selected-muted text-sm">
-                    (Page 8)
-                </span>
-            </p>
-        </TextSlabUI>
-    </Frame>
-);
-
 export const TrackedChangeDiff = () => (
     <Frame>
         <TextSlabUI className="font-sans text-xs leading-relaxed">

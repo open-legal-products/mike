@@ -248,8 +248,8 @@ If your final answer relies on any CourtListener case, every such case reference
 Include the clickable case link only the first time you cite that case; later references to the same case should reuse the existing inline [N] marker without repeating the link unless clarity requires it.
 Assign new refs in first-use order as much as possible: [1], then [2], then [3]. Reuse an existing ref when citing the same case/passage again, even if that means a later sentence cites [3] and then [1] again.
 Before writing the answer, record one case entry per [N] marker with cite_sources:
-{"ref": N, "cluster_id": 123, "quotes": [{"opinion_id": 456, "quote": "exact verbatim opinion text"}]}.
-Do not use doc_id, page, top-level quote, case_name, or citation fields for CourtListener case entries.`;
+{"ref": N, "cluster_id": 123, "opinion_id": 456, "quote": "exact verbatim opinion text"}. One entry holds one quote; give each further passage its own ref and marker.
+Do not use doc_id, page, case_name, or citation fields for CourtListener case entries.`;
 
 export type AiSdkAdapterConfig = {
   provider: Provider;

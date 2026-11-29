@@ -6,6 +6,7 @@ import React, {
   useState,
 } from "react";
 import { Library, X } from "lucide-react";
+import playbookIcon from "@icons/features/playbook.svg";
 import {
   ExcerptModalUI,
   ExcerptPillUI,
@@ -630,6 +631,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                     {selectedPlaybook && (
                       <PlaybookPillUI
                         title={selectedPlaybook.title}
+                        icon={<img src={playbookIcon} alt="" className="h-3.5 w-3.5" />}
                         onOpen={() => {
                           setPlaybookModalInitialId(selectedPlaybook.id);
                           setPlaybookModalOpen(true);

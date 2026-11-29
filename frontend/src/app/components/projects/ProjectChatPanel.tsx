@@ -167,6 +167,7 @@ interface Props {
     onDocClick: (document: Document) => void;
     onCitationClick: (
         citation: Citation,
+        siblings: Citation[],
         showQuotes?: boolean,
     ) => void | Promise<void>;
     onCaseClick: NonNullable<AssistantMessageProps["onCaseClick"]>;
@@ -890,6 +891,7 @@ export function ProjectChatPanel({
                                         onOpenCitationSource={(citation) => {
                                             void onCitationClick(
                                                 citation,
+                                                [],
                                                 false,
                                             );
                                         }}

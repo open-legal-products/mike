@@ -76,7 +76,6 @@ interface Props {
         cell: TabularCell,
         page: number | undefined,
         quote: string,
-        citationRef: number,
         sheet?: string,
         citationCell?: string,
         documentId?: string,

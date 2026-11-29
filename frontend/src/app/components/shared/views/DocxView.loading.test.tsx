@@ -304,7 +304,8 @@ it("warns that a refused document can't be opened and downloads its original byt
 it("does not offer the original bytes for a document refused after it took an edit", async () => {
     vi.mocked(authenticatedFetch).mockResolvedValue(new Response(new Uint8Array([1])));
     render(<DocxView documentId="refused-late" filename="Lease.docx" cacheBytes={false} defaultMode="edit" />);
-    expect(await screen.findByText("Document revision 1")).toBeVisible();
+    // A ready notification that lands after the refusal would clear it.
+    await editorReady("Document revision 1");
     fireEvent.click(screen.getByRole("button", { name: "Change document" }));
     fireEvent.click(screen.getByRole("button", { name: "Refuse document" }));
     // The bytes it was opened from lack the edit, so there is no download.

@@ -7,7 +7,7 @@ const entries = (count: number, from = 1) =>
   Array.from({ length: count }, (_, i) => ({
     ref: from + i,
     doc_id: "doc-0",
-    quotes: [{ quote: "Exact text" }],
+    quote: "Exact text",
   }));
 
 function recorder(docStore: DocStore, text = "Exact text") {
@@ -67,7 +67,7 @@ describe("bounded citation payloads", () => {
     const docStore: DocStore = new Map([["doc-0", {
       storage_path: "", file_type: "text/plain", filename: "Law",
       inline_text: body,
-      external_source: { document_id: "mcp:c1:2:uk:3:abc", title: "Law", type: "legislation", metadata: [], quotes: [],
+      external_source: { document_id: "mcp:c1:2:uk:3:abc", title: "Law", type: "legislation", metadata: [],
         subdocuments: [{ document_id: "mcp:c1:2:uk:3:abc:text", title: "Law", type: "html" }],
       },
     }]]);

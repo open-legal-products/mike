@@ -133,7 +133,10 @@ for (const scope of ["assistant", "project", "tabular"] as const) {
                         await expect(page.getByRole("button", { name: "Scroll to bottom of thought process", exact: true })).toHaveCount(0);
                         const reasoningFade = reasoning.locator("..").locator('[data-slot="reasoning-scroll-fade"]');
                         await expect(reasoningFade).toBeVisible();
-                        await expect(reasoningFade).toHaveCSS("backdrop-filter", /^blur\(/);
+                        // A gradient of the card's fill, not a masked blur: the
+                        // blur showed a hard edge wherever the mask was dropped.
+                        await expect(reasoningFade).toHaveCSS("background-image", /^linear-gradient\(/);
+                        await expect(reasoningFade).toHaveCSS("backdrop-filter", "none");
                         await expect(reasoningFade).toHaveCSS("pointer-events", "none");
                         await reasoning.focus();
                         await page.keyboard.press("End");

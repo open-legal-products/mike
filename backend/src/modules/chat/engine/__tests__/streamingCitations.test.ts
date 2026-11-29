@@ -40,7 +40,7 @@ describe("runLLMStream citation streaming", () => {
           name: "cite_sources",
           input: {
             citations: [
-              { ref: 1, doc_id: "doc-0", quotes: [{ page: "2", quote: "Either party may terminate on 30 days' written notice" }] },
+              { ref: 1, doc_id: "doc-0", page: "2", quote: "Either party may terminate on 30 days' written notice" },
             ],
           },
         },
@@ -187,8 +187,8 @@ describe("runLLMStream citation streaming", () => {
       const results = await runTools!([
         { id: "edit", name: "edit_document", input: { doc_id: "doc-0" } },
         { id: "cite", name: "cite_sources", input: { citations: [
-          { ref: 1, doc_id: "doc-0", quotes: [{ quote: before }] },
-          { ref: 2, doc_id: "doc-0", quotes: [{ quote: after }] },
+          { ref: 1, doc_id: "doc-0", quote: before },
+          { ref: 2, doc_id: "doc-0", quote: after },
         ] } },
       ]);
       expect(results.map(result => result.tool_use_id)).toEqual(["edit", "cite"]);
@@ -228,7 +228,7 @@ describe("runLLMStream citation streaming", () => {
       );
 
     await runLLMStream(base as Parameters<typeof runLLMStream>[0]);
-    expect(entryFields(0)).toEqual(["ref", "doc_id", "cluster_id", "quotes"]);
+    expect(entryFields(0)).toEqual(["ref", "doc_id", "cluster_id", "quote", "page", "sheet", "cell", "opinion_id"]);
 
     await runLLMStream({
       ...base,
@@ -247,7 +247,7 @@ describe("runLLMStream citation streaming", () => {
         await params.runTools([{
           id: `cite-${ref}`,
           name: "cite_sources",
-          input: { citations: [{ ref, doc_id: "doc-0", quotes: [{ quote: "Rent is due monthly" }] }] },
+          input: { citations: [{ ref, doc_id: "doc-0", quote: "Rent is due monthly" }] },
         }]);
       }
       await params.runTools([{
@@ -286,7 +286,7 @@ describe("runLLMStream unrecorded citation markers", () => {
   const citeCall = {
     id: "late-cite",
     name: "cite_sources",
-    input: { citations: [{ ref: 1, doc_id: "doc-0", quotes: [{ quote: "Either party may terminate on 30 days' written notice" }] }] },
+    input: { citations: [{ ref: 1, doc_id: "doc-0", quote: "Either party may terminate on 30 days' written notice" }] },
   };
   const run = (frames: string[] = []) =>
     runLLMStream({
@@ -357,7 +357,7 @@ describe("runLLMStream unrecorded citation markers", () => {
 
   it("lets a call made after the answer add only the missing refs", async () => {
     vi.mocked(runToolCalls).mockResolvedValue(emptyToolCallBatchResult());
-    const shown = { ref: 1, doc_id: "doc-0", quotes: [{ quote: "Either party may terminate" }] };
+    const shown = { ref: 1, doc_id: "doc-0", quote: "Either party may terminate" };
     streamChatWithTools.mockImplementationOnce(async (params: StreamChatParams) => {
       await params.runTools!([{ id: "cite", name: "cite_sources", input: { citations: [shown] } }]);
       const text = "Either party may terminate [1] on 30 days' written notice [2].";
@@ -370,8 +370,8 @@ describe("runLLMStream unrecorded citation markers", () => {
         input: {
           drop_refs: [1],
           citations: [
-            { ref: 1, doc_id: "doc-0", quotes: [{ quote: "written notice" }] },
-            { ref: 2, doc_id: "doc-0", quotes: [{ quote: "30 days' written notice" }] },
+            { ref: 1, doc_id: "doc-0", quote: "written notice" },
+            { ref: 2, doc_id: "doc-0", quote: "30 days' written notice" },
           ],
         },
       }]);

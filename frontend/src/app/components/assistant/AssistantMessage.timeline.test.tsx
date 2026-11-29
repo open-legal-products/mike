@@ -678,7 +678,6 @@ describe("AssistantMessage citations", () => {
         filename: "Lease.pdf",
         page: 2,
         quote: "Either party may terminate",
-        quotes: [{ page: 2, quote: "Either party may terminate" }],
     };
     const events: AssistantEvent[] = [
         {

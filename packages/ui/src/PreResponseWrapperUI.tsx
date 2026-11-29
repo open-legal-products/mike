@@ -56,11 +56,8 @@ function ActivityList({ children }: { children: ReactNode }) {
     return (
         <div className="relative mt-3">
             {/* Rounded only while focused, so the inset ring follows the
-                card's corners. A resting radius would clip this scroller to
-                rounded corners, and Chromium then drops the gradient mask of
-                any blur fade inside it (the thought-process and brief
-                fades), so their blur starts at a hard edge. The content's
-                px-3 already keeps it clear of the card's corners. */}
+                card's corners. The content's px-3 already keeps it clear of
+                them at rest. */}
             <div
                 ref={viewportRef}
                 role="region"
@@ -76,7 +73,7 @@ function ActivityList({ children }: { children: ReactNode }) {
                 <div
                     aria-hidden="true"
                     data-slot="activity-scroll-fade"
-                    className="pointer-events-none absolute inset-x-0 bottom-0 h-10 rounded-b-xl backdrop-blur-xs [mask-image:linear-gradient(to_bottom,transparent,black)]"
+                    className="activity-scroll-fade pointer-events-none absolute inset-x-0 bottom-0 h-12 rounded-b-xl"
                 />
             )}
         </div>

@@ -9,7 +9,6 @@ const document = {
     title: "Agreement.docx",
     type: "docx",
     metadata: [],
-    quotes: [],
 } as unknown as PanelDocument;
 
 function state(overrides: Partial<DocxSaveState>): DocxSaveState {
