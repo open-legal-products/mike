@@ -1,6 +1,7 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
+import { EditCardsSectionContext } from "./EditCardsSectionContext";
 import { PillButtonUI } from "./PillButtonUI";
 import { TextSlabUI } from "./TextSlabUI";
 
@@ -30,7 +31,8 @@ export interface EditCardUIProps {
     statusMessage?: string;
     statusMessageClassName?: string;
     ariaBusy?: boolean;
-    className?: string;
+    /** The card's own surface. Left off in a section, which edits share. */
+    surfaceClassName?: string;
     actionsDisabled?: boolean;
     busyAction?: EditCardUIBusyAction;
     onView?: () => void;
@@ -55,7 +57,7 @@ export function EditCardUI({
     statusMessage,
     statusMessageClassName = "",
     ariaBusy = false,
-    className = "",
+    surfaceClassName = "",
     actionsDisabled = false,
     busyAction,
     onView,
@@ -64,6 +66,7 @@ export function EditCardUI({
     onReject,
     onAcceptAndApply,
 }: EditCardUIProps) {
+    const inSection = useContext(EditCardsSectionContext);
     const hasEditText =
         replacementText !== undefined || originalText !== undefined;
     const hasReplacement =
@@ -83,7 +86,7 @@ export function EditCardUI({
 
     return (
         <div
-            className={className}
+            className={inSection ? undefined : surfaceClassName}
             data-edit-status={status}
             aria-busy={ariaBusy || busyAction !== undefined || undefined}
         >
@@ -99,7 +102,7 @@ export function EditCardUI({
                         </span>
                     )}
                     {reason && (
-                        <p className="min-w-0 flex-1 font-serif text-sm text-gray-500">
+                        <p className="min-w-0 flex-1 font-serif text-sm text-gray-800">
                             {reason}
                         </p>
                     )}

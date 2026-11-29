@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { EditCardUI } from "./EditCardUI";
 import { EditCardsSectionUI } from "./EditCardsSectionUI";
 
 describe("EditCardsSectionUI", () => {
@@ -53,5 +54,31 @@ describe("EditCardsSectionUI", () => {
 
         await user.click(screen.getByRole("button", { name: "Expand edits" }));
         expect(screen.getByText("Second edit")).toBeVisible();
+    });
+
+    it("draws one card around its edits, with a full-width line above each", () => {
+        const edit = (text: string) => (
+            <EditCardUI key={text} replacementText={text} surfaceClassName="edit-surface" />
+        );
+        const { container, rerender } = render(
+            <EditCardsSectionUI summary="2 tracked changes" className="section-surface">
+                {[edit("First"), edit("Second")]}
+            </EditCardsSectionUI>,
+        );
+        expect(container.firstElementChild).toHaveClass("section-surface");
+        expect(container.querySelector(".edit-surface")).toBeNull();
+        const list = screen.getByText("First").closest("[class*=border-t]");
+        expect(list?.children).toHaveLength(2);
+        // The inset is the edits' own, so their lines run edge to edge.
+        expect(list?.className).not.toMatch(/(^| )p[xlr]?-/);
+
+        // A single edit has no section to share, so it keeps its own card.
+        rerender(
+            <EditCardsSectionUI summary="1 tracked change" className="section-surface">
+                {[edit("First")]}
+            </EditCardsSectionUI>,
+        );
+        expect(container.querySelector(".section-surface")).toBeNull();
+        expect(container.firstElementChild).toHaveClass("edit-surface");
     });
 });

@@ -78,7 +78,7 @@ export function EditCard({
             changeNumber={changeNumber}
             status={status}
             ariaBusy={!!isReloading}
-            className={`${RESPONSE_GLASS_SURFACE} p-2`}
+            surfaceClassName={`${RESPONSE_GLASS_SURFACE} p-2`}
             actionsDisabled={!!isReloading}
             busyAction={busyAction ?? undefined}
             onAccept={() => handle("accept")}

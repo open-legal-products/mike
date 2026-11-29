@@ -2,6 +2,7 @@
 
 import { Children, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
+import { EditCardsSectionContext } from "./EditCardsSectionContext";
 
 export interface EditCardsSectionUIProps {
     summary: string;
@@ -13,7 +14,8 @@ export interface EditCardsSectionUIProps {
 }
 
 /**
- * Platform-neutral grouped-edit surface. Summary calculation and bulk action
+ * Platform-neutral grouped-edit surface: one card for all its edits, with a
+ * full-width line above each. A single edit is its own card instead. Summary calculation and bulk action
  * behavior belong to the host wrapper; this component owns only presentation
  * and the local expanded/collapsed state.
  */
@@ -62,9 +64,11 @@ export function EditCardsSectionUI({
             )}
 
             {isOpen ? (
-                <div className="flex flex-col gap-2 px-3 pb-3 pt-3">
-                    {children}
-                </div>
+                <EditCardsSectionContext value={true}>
+                    <div className="mt-3 *:border-t *:border-border *:p-3">
+                        {children}
+                    </div>
+                </EditCardsSectionContext>
             ) : (
                 <div className="pb-3" />
             )}
