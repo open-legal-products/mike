@@ -426,7 +426,6 @@ const panelDocument = {
   title: "Roe v. Wade",
   type: "case",
   metadata: [],
-  quotes: [],
 };
 
 describe("stream identity frames", () => {

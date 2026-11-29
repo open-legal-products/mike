@@ -45,12 +45,12 @@ function sourceCitation(type: string, url = "https://example.org/official/source
     return {
         type: "citation_data", kind: "document", ref: 1,
         doc_id: "doc-0", document_id: id, filename: "Fair hearing", page: 1, quote,
-        quotes: [{ page: 1, quote, verification: { verified: true } }],
+        verification: { verified: true },
         document: {
             document_id: id, title: "Fair hearing", type,
             metadata: [],
             actions: [{ type: "link", url }],
-            quotes: [{ quote, target: { subdocument_id: `${id}:text` } }],
+            quote: { quote, verification: { verified: true }, target: { subdocument_id: `${id}:text` } },
             subdocuments: [{ document_id: `${id}:text`, title: "Fair hearing", type: "html", text: body }],
         } as PanelDocument, // legal_research is added to @mike/contracts by the backend port.
     };
@@ -125,12 +125,14 @@ describe("Legal Data Hunter citation to document panel", () => {
         expect(getDocument).not.toHaveBeenCalled();
         expect(getPanelDocument).not.toHaveBeenCalled();
 
-        // Dismiss the annotation without losing source text, then reopen it.
-        fireEvent.click(within(panel).getByRole("button", { name: "Close" }));
-        expect(within(panel).queryByRole("region", { name: "Document annotation" })).toBeNull();
+        // The pill clears the highlight without losing source text, then
+        // restores it. The panel shows no card for the citation.
+        expect(within(panel).queryByRole("button", { name: "Close" })).toBeNull();
+        clickInlineCitation();
+        await waitFor(() => expect(article.querySelector(".case-quote-highlight")).toBeNull());
         expect(within(panel).getByRole("article").textContent).toBe(`Fair hearing${body}`);
         clickInlineCitation();
-        await waitFor(() => expect(within(panel).getByRole("region", { name: "Document annotation" })).toBeVisible());
+        await waitFor(() => expect(article.querySelector(".case-quote-highlight")).toHaveTextContent(quote));
         expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
     });
 

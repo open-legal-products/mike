@@ -64,7 +64,6 @@ describe("Legal Data Hunter source documents", () => {
         title: payload.title,
         type: "legislation",
         metadata: [],
-        quotes: [],
         actions: [{ type: "link", url: payload.url }],
         // The body is in `text` above, never in the panel document.
         subdocuments: [{

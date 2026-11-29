@@ -72,12 +72,12 @@ for (const type of ["case", "legislation", "legal_research"] as const) {
         const citation = {
             type: "citation_data", kind: "document", ref: 1,
             doc_id: "doc-0", document_id: documentId, filename: title,
-            page: 1, quote, quotes: [{ page: 1, quote, verification: { verified: true } }],
+            page: 1, quote, verification: { verified: true },
             document: {
                 document_id: documentId, title, type, metadata: [],
                 ...(storage === "provider reference" ? { provider: "legal_data_hunter", quote_verification: "exact" } : {}),
                 actions: [{ type: "link", url: "https://example.com/public-source" }],
-                quotes: [{ quote, verification: { verified: true }, target: { subdocument_id: `${documentId}:text` } }],
+                quote: { quote, verification: { verified: true }, target: { subdocument_id: `${documentId}:text` } },
                 subdocuments: [{ document_id: `${documentId}:text`, title, type: "html",
                     ...(storage === "legacy inline" ? { text: `${quote}\n\n<script>window.ldhInjected = true</script>` } : {}),
                 }],
@@ -99,7 +99,6 @@ for (const type of ["case", "legislation", "legal_research"] as const) {
                 sourceRequests++;
                 return route.fulfill({ json: {
                     ...citation.document,
-                    quotes: [],
                     subdocuments: [{ document_id: `${documentId}:text`, title, type: "html", text: `${quote}\n\n<script>window.ldhInjected = true</script>` }],
                 } });
             }

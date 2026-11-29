@@ -3636,7 +3636,6 @@ describe("unwrapping and blob wrappers", () => {
             title: "Example v Example, 123 U.S. 456",
             type: "case",
             metadata: [],
-            quotes: [],
         };
         fetchMock.mockResolvedValue(jsonResponse(document));
 
@@ -3652,7 +3651,6 @@ describe("unwrapping and blob wrappers", () => {
             title: "Concurrent case",
             type: "case",
             metadata: [],
-            quotes: [],
         };
         let resolveResponse: ((response: Response) => void) | undefined;
         fetchMock.mockImplementation(
@@ -3679,7 +3677,6 @@ describe("unwrapping and blob wrappers", () => {
             title: "Workspace case",
             type: "case",
             metadata: [],
-            quotes: [],
         };
         fetchMock.mockImplementation(async () => jsonResponse(document));
 
@@ -3705,7 +3702,6 @@ describe("unwrapping and blob wrappers", () => {
                     title: "Recovered",
                     type: "case",
                     metadata: [],
-                    quotes: [],
                 }),
             );
 

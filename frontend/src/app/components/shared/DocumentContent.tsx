@@ -1,15 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { PdfView } from "./views/PdfView";
 import { DocxView } from "./views/DocxView";
 import type { DocxCloseGuard, DocxSaveState } from "./views/DocxRenderer.types";
 import { SpreadsheetView } from "./views/SpreadsheetView";
-import {
-    CitationQuotesSection,
-    documentQuoteId,
-} from "../assistant/CitationQuotesSection";
-import { EditCard } from "../assistant/EditCard";
 import { expandDocumentQuoteEntry } from "./types";
 import { documentCapabilities } from "./documentCapabilities";
 import type { Citation, EditAnnotation, PanelDocument } from "./types";
@@ -18,47 +13,20 @@ import { CaseView } from "../assistant/CaseView";
 import { useResolvedPanelDocument } from "../assistant/useResolvedPanelDocument";
 import type { DocumentVersion } from "@/app/lib/mikeApi";
 import { DocumentTitleRow } from "./DocumentTitleRow";
-import { DocumentAnnotationLayer } from "./DocumentAnnotationLayer";
 import { resolveDocumentViewType } from "@/app/lib/documentViewType";
 
 /**
- * Discriminated-union describing which header annotation the viewer is showing.
- *   - "document":  title row + viewer.
- *   - "citation":  title row + relevant quote + viewer.
- *   - "edit":      title row + tracked change + viewer.
+ * What the viewer highlights in the document:
+ *   - "document":  nothing.
+ *   - "citation":  the cited quote.
+ *   - "edit":      the tracked change.
+ * The chat shows the citation or edit itself; the panel shows only its place
+ * in the document. A new `focusKey` scrolls back to a highlight already shown.
  */
 export type DocumentContentMode =
     | { kind: "document" }
-    | { kind: "citation"; citation: Citation }
-    | {
-          kind: "edit";
-          edit: EditAnnotation;
-          changeNumber?: number;
-          /**
-           * True while an accept/reject request for this exact edit is in
-           * flight. Scoped per-edit (not per-document) so sibling edits on
-           * the same doc stay clickable.
-           */
-          isEditReloading?: boolean;
-          onResolveStart?: (args: {
-              editId: string;
-              documentId: string;
-              verb: "accept" | "reject";
-          }) => void;
-          onResolved?: (args: {
-              editId: string;
-              documentId: string;
-              status: "accepted" | "rejected";
-              versionId: string | null;
-              downloadUrl: string | null;
-          }) => void;
-          onError?: (args: {
-              editId: string;
-              documentId: string;
-              versionId: string | null;
-              message: string;
-          }) => void;
-      };
+    | { kind: "citation"; citation: Citation; focusKey?: number }
+    | { kind: "edit"; edit: EditAnnotation; focusKey?: number };
 
 export interface DocumentContentProps {
     document: PanelDocument;
@@ -75,13 +43,6 @@ export interface DocumentContentProps {
     active?: boolean;
     warning?: string | null;
     onWarningDismiss?: () => void;
-    /**
-     * Dismisses the citation quote / tracked change shown in the header,
-     * leaving the document itself open. The host owns this because the mode
-     * comes from the tab: hiding the section locally would strand the user if
-     * they reopened the same citation, which produces no prop change.
-     */
-    onCloseAnnotation?: () => void;
     initialScrollTop?: number | null;
     onScrollChange?: (scrollTop: number) => void;
     /** Host controls file freshness and whether bytes outlive an open tab. */
@@ -102,7 +63,6 @@ export function DocumentContent({
     active = true,
     warning,
     onWarningDismiss,
-    onCloseAnnotation,
     initialScrollTop,
     onScrollChange,
     onDownloadReady,
@@ -136,35 +96,19 @@ export function DocumentContent({
     const documentId = resolvedDocument.document_id;
     const versionId = resolvedDocument.version_id ?? null;
     // A provider-backed source renders as text in CaseView; the file viewers,
-    // their quote highlighting and the edit card are for uploads.
+    // their quote and edit highlighting are for uploads.
     const isExternalSource = documentCapabilities(resolvedDocument).external;
     const viewType = resolveDocumentViewType({
         filename: resolvedDocument.title,
         fileType: resolvedDocument.type,
     });
-    const citation = mode.kind === "citation" ? mode.citation : null;
-    const firstSelectableQuoteIndex =
-        mode.kind === "citation"
-            ? resolvedDocument.quotes.findIndex(
-                  (quote) => quoteVerificationState(quote) !== "unverified",
-              )
-            : -1;
-    const citationQuoteId =
-        firstSelectableQuoteIndex >= 0
-            ? documentQuoteId(documentId, firstSelectableQuoteIndex)
-            : null;
-    const [activeCitationQuoteId, setActiveCitationQuoteId] = useState<
-        string | null
-    >(citationQuoteId);
-    const [quoteFocusKey, setQuoteFocusKey] = useState(0);
-    const [editFocusKey, setEditFocusKey] = useState(0);
-
-    const activeQuoteIndex = activeCitationQuoteId
-        ? Number(activeCitationQuoteId.split(":quote:").at(-1))
-        : Number.NaN;
-    const activeDocumentQuote = Number.isFinite(activeQuoteIndex)
-        ? resolvedDocument.quotes[activeQuoteIndex]
-        : undefined;
+    const citedQuote =
+        mode.kind === "citation" ? resolvedDocument.quote : undefined;
+    // An unverified quote has nothing to highlight in the document.
+    const activeDocumentQuote =
+        citedQuote && quoteVerificationState(citedQuote) !== "unverified"
+            ? citedQuote
+            : undefined;
 
     const { activeViewerQuotes, activeHighlightCells } = useMemo(() => {
         if (mode.kind !== "citation" || isExternalSource) {
@@ -198,97 +142,35 @@ export function DocumentContent({
         };
     }, [activeDocumentQuote, isExternalSource, mode.kind]);
 
-    useEffect(() => {
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- reset quote selection for a newly opened citation without remounting the editor
-        setActiveCitationQuoteId(citationQuoteId);
-    }, [citationQuoteId, citation]);
-
-    const handleCitationQuoteSelect = useCallback(
-        (quoteId: string) => {
-            const shouldSelect = activeCitationQuoteId !== quoteId;
-            setActiveCitationQuoteId(shouldSelect ? quoteId : null);
-            if (shouldSelect) setQuoteFocusKey((current) => current + 1);
-        },
-        [activeCitationQuoteId],
-    );
-
     const highlightEdit = useMemo(() => {
         if (mode.kind !== "edit") return null;
         return {
-            key: `${mode.edit.edit_id}:${editFocusKey}`,
+            key: `${mode.edit.edit_id}:${mode.focusKey ?? 0}`,
             inserted_text: mode.edit.inserted_text,
             deleted_text: mode.edit.deleted_text,
             ins_w_id: mode.edit.ins_w_id ?? null,
             del_w_id: mode.edit.del_w_id ?? null,
         };
-    }, [editFocusKey, mode]);
+    }, [mode]);
+    const quoteFocusKey =
+        mode.kind === "citation" ? mode.focusKey : undefined;
 
     return (
         <div className="flex h-full min-h-0 flex-col">
-            <DocumentAnnotationLayer
-                title={
-                    <DocumentTitleRow
-                        document={resolvedDocument}
-                        isReloading={isReloading}
-                        saveState={saveState}
-                        onVersionChange={onVersionChange}
-                        onDownload={() => localDownload.current?.()}
-                        toolbarVisible={toolbarVisible}
-                        onToggleToolbar={
-                            !isExternalSource && viewType === "docx" && canEdit
-                                ? () => setToolbarVisible((visible) => !visible)
-                                : undefined
-                        }
-                    />
+            <DocumentTitleRow
+                document={resolvedDocument}
+                isReloading={isReloading}
+                saveState={saveState}
+                onVersionChange={onVersionChange}
+                onDownload={() => localDownload.current?.()}
+                toolbarVisible={toolbarVisible}
+                onToggleToolbar={
+                    !isExternalSource && viewType === "docx" && canEdit
+                        ? () => setToolbarVisible((visible) => !visible)
+                        : undefined
                 }
-                annotation={
-                    mode.kind === "citation" ||
-                    (mode.kind === "edit" && !isExternalSource) ? (
-                        <>
-                            {mode.kind === "citation" && (
-                                <CitationQuotesSection
-                                    document={resolvedDocument}
-                                    activeQuoteId={activeCitationQuoteId}
-                                    citationRef={mode.citation.ref}
-                                    onSelect={(quote) => {
-                                        if (
-                                            quote.verificationState !==
-                                            "unverified"
-                                        ) {
-                                            handleCitationQuoteSelect(quote.id);
-                                        }
-                                    }}
-                                    onIndexChange={(index) => {
-                                        handleCitationQuoteSelect(
-                                            documentQuoteId(documentId, index),
-                                        );
-                                    }}
-                                    onClose={onCloseAnnotation}
-                                />
-                            )}
-
-                            {mode.kind === "edit" && !isExternalSource && (
-                                <div className="px-2 pb-2">
-                                    <EditCard
-                                        annotation={mode.edit}
-                                        changeNumber={mode.changeNumber}
-                                        isReloading={mode.isEditReloading}
-                                        onResolveStart={mode.onResolveStart}
-                                        onResolved={mode.onResolved}
-                                        onError={mode.onError}
-                                        onViewClick={() =>
-                                            setEditFocusKey(
-                                                (current) => current + 1,
-                                            )
-                                        }
-                                        onClose={onCloseAnnotation}
-                                    />
-                                </div>
-                            )}
-                        </>
-                    ) : undefined
-                }
-            >
+            />
+            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
                 {isExternalSource ? (
                     <CaseView
                         document={resolvedDocument}
@@ -297,7 +179,6 @@ export function DocumentContent({
                         isLoading={isDocumentLoading}
                         error={documentError}
                         onRetry={retryDocument}
-                        onClearQuote={() => setActiveCitationQuoteId(null)}
                     />
                 ) : viewType === "docx" ? (
                     <DocxView
@@ -346,7 +227,7 @@ export function DocumentContent({
                         quoteFocusKey={quoteFocusKey}
                     />
                 )}
-            </DocumentAnnotationLayer>
+            </div>
         </div>
     );
 }

@@ -544,8 +544,8 @@ describe("runDelegateCall", () => {
         fullText: "Rent is due monthly [1] and rises yearly [2].",
         events: [{ type: "content", text: "Rent is due monthly" }],
         citations: [
-          { kind: "document", ref: 1, doc_id: "doc-0", verified: true, quotes: [{ page: 2, quote: "monthly" }] },
-          { kind: "document", ref: 2, doc_id: "doc-0", verified: false, quotes: [{ page: 3, quote: "yearly" }] },
+          { kind: "document", ref: 1, doc_id: "doc-0", verified: true, page: 2, quote: "monthly" },
+          { kind: "document", ref: 2, doc_id: "doc-0", verified: false, page: 3, quote: "yearly" },
         ],
       }),
     });
@@ -565,15 +565,15 @@ describe("runDelegateCall", () => {
 
   it("formats delegated case, PDF and table sources for the parent tool's input schema", async () => {
     const ctx = context({ spawn: async () => ({ fullText: "Review", events: [], citations: [
-      { ref: 1, kind: "case", cluster_id: 42, verified: true, quotes: [{ opinionId: 7, quote: "Holding" }] },
-      { ref: 2, kind: "document", doc_id: "doc-0", verified: true, quotes: [{ page: 2, quote: "Rent" }] },
+      { ref: 1, kind: "case", cluster_id: 42, verified: true, opinion_id: 7, quote: "Holding" },
+      { ref: 2, kind: "document", doc_id: "doc-0", verified: true, page: 2, quote: "Rent" },
       { ref: 3, type: "tabular_citation", verified: true, col_index: 4, row_index: 2, quote: "Fee" },
     ] }) });
     const { content } = await runDelegateCall(delegate("d"), ctx);
     const lines = content.split("\n").filter(line => line.startsWith('{"brief_ref":')).map(line => JSON.parse(line));
     expect(lines).toEqual([
-      { brief_ref: 1, cluster_id: 42, quotes: [{ opinion_id: 7, quote: "Holding" }] },
-      { brief_ref: 2, doc_id: "doc-0", quotes: [{ page: "2", quote: "Rent" }] },
+      { brief_ref: 1, cluster_id: 42, opinion_id: 7, quote: "Holding" },
+      { brief_ref: 2, doc_id: "doc-0", page: "2", quote: "Rent" },
       { brief_ref: 3, col_index: 4, row_index: 2, quote: "Fee" },
     ]);
   });
@@ -583,7 +583,7 @@ describe("runDelegateCall", () => {
     const ctx = context({ spawn: async (child) => {
       const doc_id = String(child.apiMessages.at(-1)?.content);
       return { fullText: "Finding [1]", events: [], citations: [
-        { ref: 1, kind: "document", verified: true, doc_id, quotes: [{ quote: quote + doc_id }] },
+        { ref: 1, kind: "document", verified: true, doc_id, quote: quote + doc_id },
       ] };
     } });
     const docs = ["doc-0", "doc-1", "doc-2"];
@@ -592,7 +592,7 @@ describe("runDelegateCall", () => {
         [label, { document_id: label, filename: label + ".txt" }])),
       casesByClusterId: new Map(), readSourceText: async label => quote + label, getCaseOpinions: async () => [],
     }));
-    await rec.record({ citations: [{ ref: 1, doc_id: docs[0], quotes: [{ quote: quote + docs[0] }] }] });
+    await rec.record({ citations: [{ ref: 1, doc_id: docs[0], quote: quote + docs[0] }] });
     const briefs = await Promise.all(docs.slice(1).map(task => runDelegateCall(delegate(task, { task }), ctx)));
     const additions = briefs.map(({ content }, i) => {
       expect(content).toContain("unused ref in your own answer");

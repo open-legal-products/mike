@@ -1,7 +1,6 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { CloseButton } from "./CloseButton";
 import { PillButtonUI } from "./PillButtonUI";
 import { TextSlabUI } from "./TextSlabUI";
 
@@ -39,8 +38,6 @@ export interface EditCardUIProps {
     onAccept?: () => void;
     onReject?: () => void;
     onAcceptAndApply?: () => void;
-    /** Renders the dismiss control. Omit where the card cannot be closed. */
-    onClose?: () => void;
 }
 
 /**
@@ -61,7 +58,6 @@ export function EditCardUI({
     className = "",
     actionsDisabled = false,
     busyAction,
-    onClose,
     onView,
     onApply,
     onAccept,
@@ -91,7 +87,7 @@ export function EditCardUI({
             data-edit-status={status}
             aria-busy={ariaBusy || busyAction !== undefined || undefined}
         >
-            {(changeNumber !== undefined || reason || onClose) && (
+            {(changeNumber !== undefined || reason) && (
                 <div className="mb-2 flex items-start gap-2">
                     {changeNumber !== undefined && (
                         <span
@@ -106,14 +102,6 @@ export function EditCardUI({
                         <p className="min-w-0 flex-1 font-serif text-sm text-gray-500">
                             {reason}
                         </p>
-                    )}
-                    {/* Top right, level with the change number. */}
-                    {onClose && (
-                        <CloseButton
-                            onClick={onClose}
-                            label="Close tracked change"
-                            className="ml-auto mt-0.5"
-                        />
                     )}
                 </div>
             )}

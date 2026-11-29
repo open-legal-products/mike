@@ -152,7 +152,7 @@ export function extractLegalDataHunterSource(
   return {
     text: body,
     document: {
-      document_id: documentId, title, type, metadata: [], quotes: [],
+      document_id: documentId, title, type, metadata: [],
       actions: [{ type: "link", url: officialUrl }],
       // `text`, not `html`: the shared panel renders this as plain text once
       // the body is read again from the provider.

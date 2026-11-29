@@ -29,7 +29,6 @@ describe("normalizeCitation (document citations)", () => {
             page: 3,
             quote: "the term",
         });
-        expect(citation.quotes).toHaveLength(1);
     });
 
     it("derives ref from a [N] marker when ref is missing", () => {
@@ -87,48 +86,21 @@ describe("normalizeCitation (document citations)", () => {
         ]);
     });
 
-    it("keeps at most 3 quotes and inherits top-level page/sheet/cell", () => {
-        const [citation] = parseEntries(
-            JSON.stringify([
-                    {
-                        ref: 1,
-                        doc_id: "doc-1",
-                        page: 9,
-                        sheet: "Summary",
-                        cell: "B7",
-                        quotes: [
-                            { quote: "one" },
-                            { quote: "two", page: 2 },
-                            { quote: "three", sheet: "Detail", cell: "C1" },
-                            { quote: "four" },
-                        ],
-                    },
-                ]),
-        );
-        expect(citation.kind).toBe("document");
-        const doc = citation as {
-            page: number | string;
-            quotes: { page: number | string; quote: string; sheet?: string; cell?: string }[];
-        };
-        expect(doc.quotes).toHaveLength(3);
-        expect(doc.quotes[0]).toEqual({
-            page: 9,
-            quote: "one",
-            sheet: "Summary",
-            cell: "B7",
-        });
-        expect(doc.quotes[1].page).toBe(2);
-        expect(doc.quotes[2]).toMatchObject({ sheet: "Detail", cell: "C1" });
-        // Top-level fields mirror the first quote.
-        expect(doc.page).toBe(9);
+    it("keeps a spreadsheet quote's cell locator", () => {
+        expect(
+            normalizeCitation({ ref: 1, doc_id: "doc-1", sheet: " Summary ", cell: "B7", quote: "1,250" }),
+        ).toMatchObject({ quote: "1,250", sheet: "Summary", cell: "B7" });
     });
 
-    it("skips quote rows without text", () => {
-        const [citation] = parseEntries(
-            '[{"ref": 1, "doc_id": "doc-1", "page": 1,' +
-                    ' "quotes": [{"page": 2}, {"quote": "  "}, {"quote": "real"}]}]',
-        );
-        expect((citation as { quotes: unknown[] }).quotes).toHaveLength(1);
+    it("refuses an entry listing quotes: each quote is its own citation", () => {
+        const quotes = [{ quote: "one" }, { quote: "two" }];
+        expect(normalizeCitation({ ref: 1, doc_id: "doc-1", quotes })).toBeNull();
+        expect(normalizeCitation({ ref: 1, doc_id: "doc-1", quote: "one", quotes })).toBeNull();
+        expect(normalizeCitation({ ref: 1, cluster_id: 5, quotes })).toBeNull();
+    });
+
+    it("drops an entry whose quote is blank", () => {
+        expect(normalizeCitation({ ref: 1, doc_id: "doc-1", quote: "  " })).toBeNull();
     });
 });
 
@@ -142,9 +114,7 @@ describe("normalizeCitation (case citations)", () => {
             '[{"ref": 1, "cluster_id": 12345, "quote": "held that"}]',
         );
         expect(citation).toMatchObject({ kind: "case", ref: 1, cluster_id: 12345 });
-        expect((citation as { quotes: unknown[] }).quotes).toEqual([
-            { opinionId: null, type: null, author: null, quote: "held that" },
-        ]);
+        expect(citation).toMatchObject({ quote: "held that", opinion_id: null });
     });
 
     it("accepts clusterId camelCase and string cluster ids", () => {
@@ -171,37 +141,13 @@ describe("normalizeCitation (case citations)", () => {
         ).toEqual([]);
     });
 
-    it("normalizes structured case quotes with opinion metadata", () => {
-        const [citation] = parseEntries(
-            JSON.stringify([
-                    {
-                        ref: 3,
-                        cluster_id: 99,
-                        quotes: [
-                            {
-                                quote: "majority text",
-                                opinion_id: 11.7,
-                                type: "majority",
-                                author: "Judge A",
-                            },
-                            { text: "concurrence text", opinionId: 12 },
-                            { type: "no quote text, dropped" },
-                        ],
-                    },
-                ]),
-        );
-        expect((citation as { quotes: unknown[] }).quotes).toEqual([
-            {
-                opinionId: 11,
-                type: "majority",
-                author: "Judge A",
-                quote: "majority text",
-            },
-            { opinionId: 12, type: null, author: null, quote: "concurrence text" },
-        ]);
+    it("keeps the opinion a case quote is from", () => {
+        expect(
+            normalizeCitation({ ref: 3, cluster_id: 99, opinion_id: 11.7, quote: "majority text" }),
+        ).toEqual({ kind: "case", ref: 3, cluster_id: 99, opinion_id: 11, quote: "majority text" });
     });
 
-    it("drops case citations with no quotes at all", () => {
+    it("drops case citations with no quote", () => {
         expect(
             parseEntries('[{"ref": 1, "cluster_id": 5}]'),
         ).toEqual([]);
@@ -242,7 +188,7 @@ describe("createCitation", () => {
                 title: "contract.pdf",
                 type: "pdf",
                 metadata: [],
-                quotes: [{ quote: "q", target: { page: 4 } }],
+                quote: { quote: "q", target: { page: 4 } },
             },
         });
     });

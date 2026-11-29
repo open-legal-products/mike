@@ -12,7 +12,7 @@ describe("normalized source documents", () => {
     expect(caseClusterId("document:123")).toBeNull();
   });
 
-  it("normalizes case metadata, actions, opinions, and quote targets", () => {
+  it("normalizes case metadata, actions, opinions, and the quote target", () => {
     const document = normalizeCaseDocument({
       clusterId: 123,
       caseName: "Example v Example",
@@ -34,13 +34,8 @@ describe("normalized source documents", () => {
           html: "<p>Lead</p>",
         },
       ],
-      quotes: [
-        {
-          opinionId: 2,
-          quote: "Quoted dissent",
-          verification: { verified: true, start_char: 3, end_char: 18 },
-        },
-      ],
+      quote: "Quoted dissent",
+      opinionId: 2,
     });
 
     expect(document).toMatchObject({
@@ -48,13 +43,10 @@ describe("normalized source documents", () => {
       title: "Example v Example, 123 U.S. 456",
       type: "case",
       metadata: [{ label: "Date", value: "2024-01-02", format: "date" }],
-      quotes: [
-        {
-          quote: "Quoted dissent",
-          verification: { verified: true, start_char: 3, end_char: 18 },
-          target: { subdocument_id: "case:123:opinion:2" },
-        },
-      ],
+      quote: {
+        quote: "Quoted dissent",
+        target: { subdocument_id: "case:123:opinion:2" },
+      },
     });
     expect(document.actions).toEqual([
       {

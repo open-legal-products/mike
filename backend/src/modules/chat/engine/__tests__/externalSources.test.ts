@@ -30,7 +30,6 @@ function source(overrides: Partial<ExternalSource["document"]> = {}): ExternalSo
       title: "Smith v Jones",
       type: "case",
       metadata: [],
-      quotes: [],
       actions: [{ type: "link", url: "https://example.com/smith" }],
       subdocuments: [
         { document_id: "prov:abc:text", title: "Smith v Jones", type: "html" },
@@ -106,13 +105,11 @@ describe("createCitation for an external source", () => {
       document: {
         document_id: "prov:abc",
         type: "case",
-        quotes: [
-          {
-            quote: "notice was sufficient",
-            verification: { verified: true },
-            target: { subdocument_id: "prov:abc:text" },
-          },
-        ],
+        quote: {
+          quote: "notice was sufficient",
+          verification: { verified: true },
+          target: { subdocument_id: "prov:abc:text" },
+        },
       },
     });
     expect(JSON.stringify(citation)).not.toContain(TEXT);
@@ -128,14 +125,8 @@ describe("createCitation for an external source", () => {
         docStore,
       ),
     ).toBeNull();
-    expect(
-      createCitation(
-        cite(`[{"ref":1,"doc_id":"${handle}","page":1,"quote":"  "}]`),
-        docIndex,
-        undefined,
-        docStore,
-      ),
-    ).toBeNull();
+    // A blank quote never becomes an entry at all.
+    expect(normalizeCitation({ ref: 1, doc_id: handle, quote: "  " })).toBeNull();
   });
 
   it("resolves the source by title or provider id, but not an ambiguous title", () => {
@@ -185,7 +176,7 @@ describe("createCitation for an external source", () => {
       doc_id: handle,
       document_id: "tolerant:1",
       verified: false,
-      document: { quotes: [{ quote: "notice  was sufficient", verification: { verified: false } }] },
+      document: { quote: { quote: "notice  was sufficient", verification: { verified: false } } },
     });
   });
 
@@ -204,13 +195,13 @@ describe("createCitation for an external source", () => {
 
   it("stamps a CourtListener case citation with its provider", () => {
     const citation = createCitation(
-      cite(`[{"ref":1,"kind":"case","cluster_id":77,"quotes":[{"quote":"Held","opinionId":1}]}]`),
+      cite(`[{"ref":1,"kind":"case","cluster_id":77,"quote":"Held","opinion_id":1}]`),
       {},
       new Map([[77, { caseName: "A v B", citations: ["1 U.S. 1"], url: null, pdfUrl: null, dateFiled: null }]]),
     );
     expect(citation).toMatchObject({
       kind: "case",
-      document: { document_id: "case:77", provider: "courtlistener", quote_verification: "fuzzy" },
+      document: { document_id: "case:77", provider: "courtlistener", quote_verification: "fuzzy", quote: { quote: "Held", target: { subdocument_id: "case:77:opinion:1" } } },
     });
   });
 

@@ -44,22 +44,6 @@ function numberValue(value: unknown): number | null {
     : null;
 }
 
-function quoteVerificationValue(value: unknown) {
-  const verification = record(value);
-  if (!verification || typeof verification.verified !== "boolean") {
-    return undefined;
-  }
-  const sourceExcerpt = stringValue(verification.source_excerpt);
-  const startChar = numberValue(verification.start_char);
-  const endChar = numberValue(verification.end_char);
-  return {
-    verified: verification.verified,
-    ...(sourceExcerpt ? { source_excerpt: sourceExcerpt } : {}),
-    ...(startChar !== null ? { start_char: startChar } : {}),
-    ...(endChar !== null ? { end_char: endChar } : {}),
-  };
-}
-
 export function caseDocumentId(clusterId: number): string {
   return `case:${Math.floor(clusterId)}`;
 }
@@ -126,7 +110,9 @@ export function normalizeCaseDocument(args: {
   dateFiled?: string | null;
   url?: string | null;
   pdfUrl?: string | null;
-  quotes?: unknown[];
+  /** The cited passage, and the opinion it is from when known. */
+  quote?: string;
+  opinionId?: number | null;
   opinions?: unknown[];
 }): SourceDocument {
   const citation =
@@ -181,31 +167,15 @@ export function normalizeCaseDocument(args: {
     },
   );
 
-  const quotes: SourceDocumentQuote[] = (args.quotes ?? [])
-    .map((value, index): SourceDocumentQuote | null => {
-      const quote = record(value);
-      const text = stringValue(quote?.quote);
-      if (!quote || !text) return null;
-      const opinionId =
-        numberValue(quote.opinionId) ?? numberValue(quote.opinion_id);
-      const verification = quoteVerificationValue(quote.verification);
-      return {
-        quote: text,
-        ...(verification ? { verification } : {}),
-        target: {
-          ...(opinionId !== null
-            ? {
-                subdocument_id: caseSubdocumentId(
-                  args.clusterId,
-                  opinionId,
-                  index,
-                ),
-              }
-            : {}),
-        },
-      };
-    })
-    .filter((quote): quote is SourceDocumentQuote => !!quote);
+  const quote: SourceDocumentQuote | undefined = args.quote
+    ? {
+        quote: args.quote,
+        target:
+          typeof args.opinionId === "number"
+            ? { subdocument_id: caseSubdocumentId(args.clusterId, args.opinionId) }
+            : {},
+      }
+    : undefined;
 
   return {
     document_id: documentId,
@@ -213,7 +183,7 @@ export function normalizeCaseDocument(args: {
     type: "case",
     metadata,
     ...(actions.length ? { actions } : {}),
-    quotes,
+    ...(quote ? { quote } : {}),
     ...(subdocuments.length ? { subdocuments } : {}),
   };
 }

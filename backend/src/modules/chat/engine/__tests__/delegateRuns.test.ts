@@ -159,7 +159,7 @@ describe("subagent run store", () => {
     const uncited = "This distinctive uncited sentence must never reach the database.";
     const text = `Held, the appeal is allowed. ${uncited}`;
     const external = {
-      document_id: "mcp:c1:2:uk:3:abc", title: "R v X", type: "case" as const, metadata: [], quotes: [],
+      document_id: "mcp:c1:2:uk:3:abc", title: "R v X", type: "case" as const, metadata: [],
       subdocuments: [{ document_id: "mcp:c1:2:uk:3:abc:text", title: "R v X", type: "html" as const }],
     };
     const docStore = new Map([
@@ -243,7 +243,7 @@ describe("subagent run store failures", () => {
 it("drops source text in nested citation arguments, echoed errors and legacy continuation records", async () => {
   const quote = "synthetic private provider quotation";
   const call = { id: "c", name: "cite_sources", input: {
-    citations: [{ ref: 1, cluster_id: 42, quotes: [{ quote }] }],
+    citations: [{ ref: 1, cluster_id: 42, quote }],
   } };
   const echo = JSON.stringify({ quotes_not_found: [{ ref: 1, quote }] });
   const fresh = toolRecord(call, echo, new Map(), {});

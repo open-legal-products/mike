@@ -35,7 +35,7 @@ type StreamChatCall = {
 
 const NOTICE = "\n\n_Stopped early: this response reached the model's output limit. Asking for one part at a time will get the rest._";
 const SOURCE = "Written acceptance is required.";
-const CITATION = { ref: 1, doc_id: "doc-0", quotes: [{ page: "1", quote: SOURCE }] };
+const CITATION = { ref: 1, doc_id: "doc-0", page: "1", quote: SOURCE };
 
 function baseParams() {
   return {
@@ -93,7 +93,7 @@ describe("server stop notices", () => {
   });
 
   it("does not promote an unverified citation when surfacing a notice", async () => {
-    replay("Answer [1].", NOTICE, [{ ...CITATION, quotes: [{ quote: "Not in the source." }] }]);
+    replay("Answer [1].", NOTICE, [{ ...CITATION, quote: "Not in the source." }]);
     const result = await runLLMStream(baseParams());
     expect(result.citations).toMatchObject([{ ref: 1, verified: false }]);
     expect(result.events).toContainEqual({ type: "content", text: NOTICE });

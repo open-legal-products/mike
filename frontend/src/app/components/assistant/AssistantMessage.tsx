@@ -82,7 +82,6 @@ interface Props {
     onEditViewClick?: (
         ann: EditAnnotation,
         filename: string,
-        changeNumber?: number,
     ) => void;
     /**
      * Opens the editor panel for a document without auto-highlighting any
@@ -1110,7 +1109,6 @@ function AssistantMessageImpl({
                                                     onEditViewClick?.(
                                                         a,
                                                         e.filename,
-                                                        changeNumber,
                                                     )
                                                 }
                                                 onResolveStart={

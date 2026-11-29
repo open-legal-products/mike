@@ -198,7 +198,6 @@ export function TRView({ reviewId, projectId }: Props) {
               sheet?: string;
               cell?: string;
               documentId?: string;
-              citationRef: number;
           }
         | undefined
     >(undefined);
@@ -2081,7 +2080,6 @@ export function TRView({ reviewId, projectId }: Props) {
                                         cell,
                                         page,
                                         quote,
-                                        citationRef,
                                         sheet,
                                         citationCell,
                                         documentId,
@@ -2093,7 +2091,6 @@ export function TRView({ reviewId, projectId }: Props) {
                                             sheet,
                                             cell: citationCell,
                                             documentId,
-                                            citationRef,
                                         });
                                         setExpandedDocumentId(undefined);
                                     }}
@@ -2193,7 +2190,6 @@ export function TRView({ reviewId, projectId }: Props) {
                             citationDocumentId={
                                 expandedCellCitation?.documentId
                             }
-                            citationRef={expandedCellCitation?.citationRef}
                         />
                     );
                 })()}

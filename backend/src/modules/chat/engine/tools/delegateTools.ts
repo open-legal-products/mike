@@ -291,7 +291,10 @@ type VerifiedCitation = {
     doc_id?: unknown;
     cluster_id?: unknown;
     verified?: unknown;
-    quotes?: { quote?: unknown; page?: unknown; opinionId?: unknown; sheet?: unknown; cell?: unknown }[];
+    opinion_id?: unknown;
+    page?: unknown;
+    sheet?: unknown;
+    cell?: unknown;
 };
 
 function sourceLines(citations: unknown[]): string[] {
@@ -302,16 +305,18 @@ function sourceLines(citations: unknown[]): string[] {
             const { col_index, row_index, quote } = citation;
             return [JSON.stringify({ brief_ref, col_index, row_index, quote })];
         }
+        const { quote, page, sheet, cell } = citation;
         if (citation.kind === "case") {
-            const quotes = citation.quotes?.map(({ quote, opinionId }) => ({
-                quote, ...(typeof opinionId === "number" ? { opinion_id: opinionId } : {}),
-            }));
-            return [JSON.stringify({ brief_ref, cluster_id: citation.cluster_id, quotes })];
+            const { cluster_id, opinion_id } = citation;
+            return [JSON.stringify({
+                brief_ref, cluster_id,
+                ...(typeof opinion_id === "number" ? { opinion_id } : {}), quote,
+            })];
         }
-        const quotes = citation.quotes?.map(({ page, quote, sheet, cell }) => ({
-            ...(page == null ? {} : { page: String(page) }), quote, sheet, cell,
-        }));
-        return [JSON.stringify({ brief_ref, doc_id: citation.doc_id, quotes })];
+        return [JSON.stringify({
+            brief_ref, doc_id: citation.doc_id,
+            ...(page == null ? {} : { page: String(page) }), sheet, cell, quote,
+        })];
     });
 }
 

@@ -9,8 +9,8 @@ import type {
 import { TRSidePanel } from "./TRSidePanel";
 
 vi.mock("../shared/views/PdfView", () => ({
-    PdfView: ({ doc }: { doc: { document_id: string } }) => (
-        <div>PDF {doc.document_id}</div>
+    PdfView: ({ doc, quote }: { doc: { document_id: string }; quote?: string }) => (
+        <div data-testid="pdf" data-quote={quote}>PDF {doc.document_id}</div>
     ),
 }));
 vi.mock("../shared/views/DocxView", () => ({
@@ -152,15 +152,25 @@ describe("TRSidePanel", () => {
         fireEvent.click(screen.getByTitle('Page 4: "Exact language"'));
 
         expect(screen.getByText("PDF doc-2")).toBeInTheDocument();
-        expect(screen.getByText(/Exact language/, { selector: "p" })).toBeInTheDocument();
+        expect(screen.getByTestId("pdf")).toHaveAttribute("data-quote", "Exact language");
+        // The pane highlights the quote without a card for it.
+        expect(screen.queryByText(/Exact language/)).not.toBeInTheDocument();
+        expect(screen.queryByTitle("Close citation")).not.toBeInTheDocument();
+        const badge = () => screen.getByTitle('Page 4: "Exact language"');
+        expect(badge()).toHaveAttribute("aria-pressed", "true");
 
-        // Closing the quote card dismisses the quote but keeps the document.
-        fireEvent.click(screen.getByTitle("Close citation"));
-
-        expect(
-            screen.queryByText(/Exact language/, { selector: "p" }),
-        ).not.toBeInTheDocument();
+        // Pressing the badge again clears the highlight but keeps the document.
+        fireEvent.click(badge());
+        expect(screen.getByTestId("pdf")).not.toHaveAttribute("data-quote");
+        expect(badge()).toHaveAttribute("aria-pressed", "false");
         expect(screen.getByText("PDF doc-2")).toBeInTheDocument();
+
+        // With the pane collapsed, pressing it reopens the pane on the quote.
+        fireEvent.click(badge());
+        fireEvent.click(screen.getByRole("button", { name: "Collapse document pane" }));
+        expect(badge()).toHaveAttribute("aria-pressed", "false");
+        fireEvent.click(badge());
+        expect(screen.getByTestId("pdf")).toHaveAttribute("data-quote", "Exact language");
 
         // A new citation and source removal can arrive together. Reconciliation
         // must not clear the new citation while retiring the old selection.
@@ -169,11 +179,10 @@ describe("TRSidePanel", () => {
             displayDocument citationDocumentId="doc-1" citationQuote="New source quote"
             onClose={vi.fn()} onNavigate={vi.fn()} />);
         expect(screen.getByText("PDF doc-1")).toBeInTheDocument();
-        expect(screen.getByText(/New source quote/)).toBeInTheDocument();
+        expect(screen.getByTestId("pdf")).toHaveAttribute("data-quote", "New source quote");
         fireEvent.click(screen.getByTitle('Page 3: "Unavailable source quote"'));
         expect(screen.getByText("PDF doc-1")).toBeInTheDocument();
-        expect(screen.getByText(/New source quote/)).toBeInTheDocument();
-        expect(screen.queryByText(/Unavailable source quote/)).not.toBeInTheDocument();
+        expect(screen.getByTestId("pdf")).toHaveAttribute("data-quote", "New source quote");
     });
 });
 

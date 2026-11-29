@@ -71,7 +71,8 @@ export type SourceDocument = {
   quote_verification?: "exact" | "fuzzy";
   metadata: SourceDocumentMetadata[];
   actions?: SourceDocumentAction[];
-  quotes: SourceDocumentQuote[];
+  /** The passage the citation the document came with quotes. */
+  quote?: SourceDocumentQuote;
   subdocuments?: SourceSubdocument[];
   version_id?: string | null;
   version_number?: number | null;

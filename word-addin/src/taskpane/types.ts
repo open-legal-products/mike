@@ -158,7 +158,6 @@ export interface WordCitation {
   marker?: string | null;
   quote?: string | null;
   text?: string | null;
-  quotes?: { quote?: string | null; text?: string | null }[] | null;
 }
 
 export type { WordEditResolutionStatus } from "@mike/contracts";

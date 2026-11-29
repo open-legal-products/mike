@@ -121,7 +121,7 @@ describe("MCP source → dispatcher → exact-quote citation", () => {
     await f.dispatch();
     const doc_id = alias === "title" ? payload.title : f.docIndex["doc-2"].document_id;
     expect(built([{ ref: 1, doc_id, quote: payload.text.toLowerCase() }], f.docIndex, f.docStore)).toEqual([]);
-    mocks.stream.mockImplementationOnce(citingTurn([{ ref: 1, doc_id, quotes: [{ quote: payload.text }] }]));
+    mocks.stream.mockImplementationOnce(citingTurn([{ ref: 1, doc_id, quote: payload.text }]));
     const chunks: string[] = [];
     const result = await runLLMStream({ model: "gemini-3.8-flash", apiMessages: [{ role: "user", content: "Find law" }], docIndex: f.docIndex, docStore: f.docStore, userId: "u1", db: f.db, write: (s) => chunks.push(s) });
     expect(result.citations).toMatchObject([{ doc_id: "doc-2", verified: true, document: { type: "legislation" } }]);
@@ -143,15 +143,15 @@ describe("MCP source → dispatcher → exact-quote citation", () => {
       kind: "document", doc_id: "doc-2",
       document: { document_id: legalDataHunterDocumentId("c1", args.source, args.source_id) },
       // Whitespace drift: tolerated for uploads, never for a provider's text.
-      quotes: [{ quote: "Les contrats  légalement formés tiennent lieu de loi", page: 1 }],
+      quote: "Les contrats  légalement formés tiennent lieu de loi", page: 1,
     };
     const [exact, fuzzy] = await verifyCitations(
       [drifted, { ...drifted, document: { document_id: "11111111-1111-1111-1111-111111111111" } }],
       async () => source,
       vi.fn(),
     );
-    expect(exact).toMatchObject({ verified: false, quotes: [{ quote: "Les contrats  légalement formés tiennent lieu de loi", verification: { verified: false } }] });
-    expect(fuzzy).toMatchObject({ verified: true, quotes: [{ verification: { verified: true } }] });
+    expect(exact).toMatchObject({ verified: false, quote: "Les contrats  légalement formés tiennent lieu de loi", verification: { verified: false } });
+    expect(fuzzy).toMatchObject({ verified: true, verification: { verified: true } });
   });
   it("suppresses unresolved external document identities", () => {
     expect(built([{ ref: 1, doc_id: "mcp:unknown", quote: "invented" }], {}, new Map())).toEqual([]);
@@ -202,7 +202,7 @@ describe("MCP source → dispatcher → exact-quote citation", () => {
     const f = fixture();
     await f.dispatch();
     expect(built([{ ref: 1, doc_id: "doc-2", quote }], f.docIndex, f.docStore)).toEqual([]);
-    mocks.stream.mockImplementationOnce(citingTurn([{ ref: 1, doc_id: "doc-2", quotes: [{ quote }] }]));
+    mocks.stream.mockImplementationOnce(citingTurn([{ ref: 1, doc_id: "doc-2", quote }]));
     const chunks: string[] = [];
     const result = await runLLMStream({ model: "gemini-3.8-flash", apiMessages: [{ role: "user", content: "Find law" }], docIndex: f.docIndex, docStore: f.docStore, userId: "u1", db: f.db, write: (s) => chunks.push(s) });
     expect(result.citations).toEqual([]);
@@ -222,7 +222,7 @@ describe("MCP source → dispatcher → exact-quote citation", () => {
       await params.runTools([{
         id: "cite",
         name: "cite_sources",
-        input: { citations: Array.from({ length: 51 }, (_, i) => ({ ref: i + 1, doc_id: "doc-2", quotes: [{ quote: payload.text }] })) },
+        input: { citations: Array.from({ length: 51 }, (_, i) => ({ ref: i + 1, doc_id: "doc-2", quote: payload.text })) },
       }]);
       params.callbacks?.onContentDelta?.("Answer [1].");
       return { fullText: "Answer [1]." };
@@ -236,7 +236,7 @@ describe("MCP source → dispatcher → exact-quote citation", () => {
       expect(Buffer.byteLength(JSON.stringify(event.citations))).toBeLessThanOrEqual(5_000_000);
     }
     expect(result.citations.length).toBeGreaterThan(0);
-    expect(result.citations[0]).toMatchObject({ verified: true, document: { type: "legislation", subdocuments: [{ document_id: `${f.docIndex["doc-2"].document_id}:text` }], quotes: [{ verification: { verified: true } }] } });
+    expect(result.citations[0]).toMatchObject({ verified: true, document: { type: "legislation", subdocuments: [{ document_id: `${f.docIndex["doc-2"].document_id}:text` }], quote: { verification: { verified: true } } } });
     // Verified against the full text, but only the reference is streamed and
     // saved: the panel reads the text again when the source opens.
     expect(JSON.stringify(result.citations)).not.toContain("é".repeat(100));
@@ -266,7 +266,7 @@ describe("MCP source → dispatcher → exact-quote citation", () => {
     );
     expect(citations[0]).toMatchObject({ kind: "document", verified: true, document: {
       ...source.external_source,
-      quotes: [{ quote: payload.text, target: { subdocument_id: `${f.docIndex["doc-2"].document_id}:text` }, verification: { verified: true } }],
+      quote: { quote: payload.text, target: { subdocument_id: `${f.docIndex["doc-2"].document_id}:text` }, verification: { verified: true } },
     } });
     expect(citations.filter(Boolean)).toHaveLength(1);
     expect(caseReader).not.toHaveBeenCalled();

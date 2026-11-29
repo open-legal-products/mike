@@ -8,7 +8,6 @@ const document: PanelDocument = {
     title: "agreement.docx",
     type: "docx",
     metadata: [],
-    quotes: [],
     version_id: null,
     version_number: null,
 };

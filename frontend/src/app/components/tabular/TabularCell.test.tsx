@@ -30,7 +30,6 @@ describe("TabularCell", () => {
         expect(onCitationClick).toHaveBeenCalledWith(
             4,
             "Exact language",
-            1,
             undefined,
             undefined,
             "doc-2",

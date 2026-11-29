@@ -19,7 +19,6 @@ function documentTab(id = "document-1"): DocumentTab {
             title: "agreement.docx",
             type: "docx",
             metadata: [],
-            quotes: [],
             version_id: null,
             version_number: null,
         },
@@ -72,7 +71,6 @@ describe("mergeAssistantSidePanelTab", () => {
                 filename: "renamed-agreement.docx",
                 page: 2,
                 quote: "Relevant clause",
-                quotes: [{ page: 2, quote: "Relevant clause" }],
             },
         };
 
@@ -87,6 +85,27 @@ describe("mergeAssistantSidePanelTab", () => {
             warning: "Preserved warning",
             initialScrollTop: 240,
         });
+    });
+
+    it("scrolls to the same edit again each time it is opened", () => {
+        const edit: AssistantSidePanelTab = {
+            ...documentTab(),
+            kind: "edit",
+            edit: {
+                edit_id: "edit-1",
+                document_id: "document-1",
+                version_id: "version-1",
+                change_id: "change-1",
+                inserted_text: "sixty",
+                deleted_text: "thirty",
+                status: "pending",
+            },
+        };
+        const first = mergeAssistantSidePanelTab(documentTab(), edit);
+        const second = mergeAssistantSidePanelTab(first, edit);
+
+        expect(first.focusKey).toBe(1);
+        expect(second.focusKey).toBe(2);
     });
 });
 

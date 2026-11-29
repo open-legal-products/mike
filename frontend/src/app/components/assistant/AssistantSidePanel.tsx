@@ -27,16 +27,18 @@ import { reorderTabs, type TabDropPosition } from "@/app/lib/reorderTabs";
 //
 // Each tab represents ONE of:
 //   - a document view (no specific annotation),
-//   - a single citation quote,
-//   - a single tracked change.
+//   - a single citation, whose quote is highlighted,
+//   - a single tracked change, likewise highlighted.
 // Each document has one tab. Its shared title row selects the version;
-// citation pills and edit cards select the annotation within that tab.
+// the chat's citation pills and edit cards select what it highlights.
 
 type CommonTab = {
     id: string;
     document: PanelDocument;
     warning?: string | null;
     initialScrollTop?: number | null;
+    /** Changes each time the tab is opened again, to scroll to its highlight. */
+    focusKey?: number;
 };
 
 export type DocumentTab = CommonTab & { kind: "document" };
@@ -49,7 +51,6 @@ export type CitationTab = CommonTab & {
 export type EditTab = CommonTab & {
     kind: "edit";
     edit: EditAnnotation;
-    changeNumber?: number;
 };
 
 export type AssistantSidePanelTab = DocumentTab | CitationTab | EditTab;
@@ -87,6 +88,7 @@ export function mergeAssistantSidePanelTab(
         id: existing.id,
         warning: existing.warning,
         initialScrollTop: existing.initialScrollTop,
+        focusKey: (existing.focusKey ?? 0) + 1,
     };
 }
 
@@ -144,36 +146,7 @@ interface Props {
      * documentId. Used to signal "accept/reject in flight".
      */
     isEditorReloading?: (documentId: string) => boolean;
-    /**
-     * True while an accept/reject for this exact edit is in flight.
-     * Disables the panel's Accept/Reject buttons for only the edit
-     * currently being resolved — sibling edits stay clickable.
-     */
-    isEditReloading?: (editId: string) => boolean;
-    onEditResolveStart?: (args: {
-        editId: string;
-        documentId: string;
-        verb: "accept" | "reject";
-    }) => void;
-    onEditResolved?: (args: {
-        editId: string;
-        documentId: string;
-        status: "accepted" | "rejected";
-        versionId: string | null;
-        downloadUrl: string | null;
-    }) => void;
-    onEditError?: (args: {
-        editId: string;
-        documentId: string;
-        versionId: string | null;
-        message: string;
-    }) => void;
     onWarningDismiss?: (tabId: string) => void;
-    /**
-     * Drops a tab back to a plain document view, dismissing the citation quote
-     * or tracked change shown above the viewer.
-     */
-    onCloseAnnotation?: (tabId: string) => void;
     onScrollChange?: (tabId: string, scrollTop: number) => void;
     /**
      * Offered when the panel has no tabs. Without it an empty panel renders
@@ -232,12 +205,7 @@ export function AssistantSidePanel({
     documentActions,
     onReorderTabs,
     isEditorReloading,
-    isEditReloading,
-    onEditResolveStart,
-    onEditResolved,
-    onEditError,
     onWarningDismiss,
-    onCloseAnnotation,
     onScrollChange,
     onOpenDocuments,
     chatCount = 1,
@@ -395,18 +363,13 @@ export function AssistantSidePanel({
                             ? {
                                   kind: "citation",
                                   citation: tab.citation,
+                                  focusKey: tab.focusKey,
                               }
                             : tab.kind === "edit"
                               ? {
                                     kind: "edit",
                                     edit: tab.edit,
-                                    changeNumber: tab.changeNumber,
-                                    isEditReloading:
-                                        isEditReloading?.(tab.edit.edit_id) ??
-                                        false,
-                                    onResolveStart: onEditResolveStart,
-                                    onResolved: onEditResolved,
-                                    onError: onEditError,
+                                    focusKey: tab.focusKey,
                                 }
                               : { kind: "document" };
                     return (
@@ -441,11 +404,6 @@ export function AssistantSidePanel({
                                 warning={tab.warning ?? null}
                                 onWarningDismiss={() =>
                                     onWarningDismiss?.(tab.id)
-                                }
-                                onCloseAnnotation={
-                                    tab.kind !== "document" && onCloseAnnotation
-                                        ? () => onCloseAnnotation(tab.id)
-                                        : undefined
                                 }
                                 initialScrollTop={tab.initialScrollTop ?? null}
                                 onScrollChange={(scrollTop) =>

@@ -13,7 +13,6 @@ function documentCitation(ref: number, verified?: boolean): DocumentCitation {
     filename: `source-${ref}.pdf`,
     page: ref,
     quote: `Quote ${ref}`,
-    quotes: [{ page: ref, quote: `Quote ${ref}` }],
     ...(verified === undefined ? {} : { verified }),
   };
 }
@@ -56,7 +55,7 @@ describe("CitationsBlock verification states", () => {
       ref: 4,
       cluster_id: 99,
       case_name: "Example v Example",
-      quotes: [],
+      quote: "The holding",
     };
     render(<CitationsBlock citations={[citation]} />);
 
@@ -79,7 +78,6 @@ describe("CitationsBlock verification states", () => {
           title: "Article 1103",
           type,
           metadata: [],
-          quotes: [],
         },
       };
       const { container } = render(<CitationsBlock citations={[citation]} />);

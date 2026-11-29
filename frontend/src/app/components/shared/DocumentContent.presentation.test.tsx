@@ -12,7 +12,7 @@ vi.mock("./views/SpreadsheetView", () => ({ SpreadsheetView: () => <div data-tes
 
 it.each(["docx", "pdf", "spreadsheet"] as const)("keeps the assistant title bar for %s", (type) => {
     render(<DocumentContent mode={{ kind: "document" }} document={{
-        document_id: "document-1", title: "Agreement", type, metadata: [], quotes: [],
+        document_id: "document-1", title: "Agreement", type, metadata: [],
     }} />);
     expect(screen.getByRole("heading", { name: "Agreement" })).toBeVisible();
     const download = screen.getByRole("button", { name: "Download" });
@@ -32,7 +32,6 @@ describe("DocumentTitleRow", () => {
                     title: "agreement.docx",
                     type: "docx",
                     metadata: [],
-                    quotes: [],
                     version_id: "version-1",
                     version_number: 1,
                 }}
@@ -58,7 +57,6 @@ describe("DocumentTitleRow", () => {
                     title: "Example v Example",
                     type: "case",
                     metadata: [],
-                    quotes: [],
                     actions: [
                         {
                             type: "download",
@@ -109,7 +107,6 @@ describe("case document", () => {
                             url: "https://example.com/source",
                         },
                     ],
-                    quotes: [],
                     subdocuments: [
                         {
                             document_id: "case:123:opinion:456",

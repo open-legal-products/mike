@@ -19,7 +19,6 @@ interface Props {
     onCitationClick?: (
         page: number | undefined,
         quote: string,
-        citationRef: number,
         sheet?: string,
         cell?: string,
         documentId?: string,
@@ -75,7 +74,6 @@ function CellMarkdown({
     onCitationClick?: (
         page: number | undefined,
         quote: string,
-        citationRef: number,
         sheet?: string,
         cell?: string,
         documentId?: string,
@@ -131,7 +129,6 @@ function CellMarkdown({
                                             onCitationClick(
                                                 citation.page,
                                                 citation.quote,
-                                                idx + 1,
                                                 citation.sheet,
                                                 citation.cell,
                                                 citation.documentId,
@@ -240,7 +237,6 @@ export function TabularCell({
     function handleCitationClickInOverlay(
         page: number | undefined,
         quote: string,
-        citationRef: number,
         sheet?: string,
         citationCell?: string,
         documentId?: string,
@@ -249,7 +245,6 @@ export function TabularCell({
         onCitationClick?.(
             page,
             quote,
-            citationRef,
             sheet,
             citationCell,
             documentId,

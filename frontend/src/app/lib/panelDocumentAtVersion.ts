@@ -17,7 +17,7 @@ export function panelDocumentAtVersion(
         }),
         version_id: version.id,
         version_number: version.version_number,
-        // Quotes and edits belong to the version they were produced against.
-        quotes: [],
+        // A quote belongs to the version it was produced against.
+        quote: undefined,
     };
 }

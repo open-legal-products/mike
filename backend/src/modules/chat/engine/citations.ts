@@ -16,7 +16,11 @@ import {
 // Internal citation parse types
 // ---------------------------------------------------------------------------
 
-type DocumentQuote = {
+// A citation backs one marker with one quote.
+type ParsedDocumentCitation = {
+  kind: "document";
+  ref: number;
+  doc_id: string;
   page: number | string;
   quote: string;
   // Spreadsheet sources are located by cell instead of page: `sheet` is the
@@ -25,27 +29,12 @@ type DocumentQuote = {
   cell?: string;
 };
 
-type ParsedDocumentCitation = {
-  kind: "document";
-  ref: number;
-  doc_id: string;
-  page: number | string;
-  quote: string;
-  sheet?: string;
-  cell?: string;
-  quotes: DocumentQuote[];
-};
-
 type ParsedCaseCitation = {
   kind: "case";
   ref: number;
   cluster_id: number;
-  quotes: {
-    opinionId: number | null;
-    type: string | null;
-    author: string | null;
-    quote: string;
-  }[];
+  opinion_id: number | null;
+  quote: string;
 };
 
 export type ParsedCitation = ParsedDocumentCitation | ParsedCaseCitation;
@@ -65,7 +54,10 @@ export function normalizeCitation(raw: unknown): ParsedCitation | null {
         ? markerRef
         : null;
   if (typeof ref !== "number" || !Number.isSafeInteger(ref) || ref < 1) return null;
+  // An entry listing quotes would lose all but one of them.
+  if (c.quotes !== undefined) return null;
   const quote = typeof c.quote === "string" ? c.quote : c.text;
+  if (typeof quote !== "string" || !quote.trim()) return null;
 
   const rawClusterId =
     typeof c.cluster_id === "number"
@@ -78,33 +70,26 @@ export function normalizeCitation(raw: unknown): ParsedCitation | null {
             ? Number.parseInt(c.clusterId, 10)
             : NaN;
   if (Number.isFinite(rawClusterId) && rawClusterId > 0) {
-    const quotes = normalizeCaseCitationQuotes(c);
-    if (!quotes.length) {
-      if (typeof quote !== "string" || !quote) return null;
-      quotes.push({ opinionId: null, type: null, author: null, quote });
-    }
-    return { kind: "case", ref, cluster_id: Math.floor(rawClusterId), quotes };
+    return {
+      kind: "case",
+      ref,
+      cluster_id: Math.floor(rawClusterId),
+      opinion_id:
+        typeof c.opinion_id === "number" && Number.isFinite(c.opinion_id)
+          ? Math.floor(c.opinion_id)
+          : null,
+      quote,
+    };
   }
 
   if (typeof c.doc_id !== "string") return null;
-  const quotes = normalizeDocumentCitationQuotes(c);
-  if (!quotes.length) {
-    if (typeof quote !== "string" || !quote) return null;
-    quotes.push({
-      page: normalizeCitationPage(c.page),
-      quote,
-      ...normalizeCellLocator(c),
-    });
-  }
   return {
     kind: "document",
     ref,
     doc_id: c.doc_id,
-    page: quotes[0].page,
-    quote: quotes[0].quote,
-    sheet: quotes[0].sheet,
-    cell: quotes[0].cell,
-    quotes,
+    page: normalizeCitationPage(c.page),
+    quote,
+    ...normalizeCellLocator(c),
   };
 }
 
@@ -128,62 +113,6 @@ function normalizeCitationPage(value: unknown): number | string {
     if (!Number.isFinite(n)) return 1;
     return n;
   }
-}
-
-function normalizeDocumentCitationQuotes(
-  c: Record<string, unknown>,
-): DocumentQuote[] {
-  if (!Array.isArray(c.quotes)) return [];
-  return c.quotes
-    .slice(0, 3)
-    .map((raw): DocumentQuote | null => {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-      const row = raw as Record<string, unknown>;
-      const text = typeof row.quote === "string" ? row.quote : row.text;
-      if (typeof text !== "string" || !text.trim()) return null;
-      // Fall back to the top-level sheet/cell so a citation can set them once.
-      return {
-        page: normalizeCitationPage(row.page ?? c.page),
-        quote: text,
-        ...normalizeCellLocator({
-          sheet: row.sheet ?? c.sheet,
-          cell: row.cell ?? c.cell,
-        }),
-      };
-    })
-    .filter((quote): quote is DocumentQuote => !!quote);
-}
-
-function normalizeCaseCitationQuotes(c: Record<string, unknown>) {
-  if (!Array.isArray(c.quotes)) return [];
-  return c.quotes
-    .slice(0, 3)
-    .map((raw) => {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-      const row = raw as Record<string, unknown>;
-      const text = typeof row.quote === "string" ? row.quote : row.text;
-      if (typeof text !== "string" || !text.trim()) return null;
-      const opinionId =
-        typeof row.opinion_id === "number" && Number.isFinite(row.opinion_id)
-          ? Math.floor(row.opinion_id)
-          : typeof row.opinionId === "number" && Number.isFinite(row.opinionId)
-            ? Math.floor(row.opinionId)
-            : null;
-      return {
-        opinionId,
-        type: typeof row.type === "string" ? row.type : null,
-        author: typeof row.author === "string" ? row.author : null,
-        quote: text,
-      };
-    })
-    .filter(
-      (quote): quote is {
-        opinionId: number | null;
-        type: string | null;
-        author: string | null;
-        quote: string;
-      } => !!quote,
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -227,11 +156,11 @@ type CasesByClusterId = Map<number, {
  * source is not an upload: there is no page or version. A provider that
  * verifies quotes exactly accepts a quote only when it occurs verbatim in
  * the canonical text, so a changed legal quotation can never be surfaced as
- * verified; such a citation is returned null when any quote fails. A
- * provider that verifies tolerantly leaves its quotes to the end-of-turn
- * verification, like an upload's; until that runs they are marked unverified,
+ * verified; such a citation is returned null when its quote fails. A
+ * provider that verifies tolerantly leaves the quote to the end-of-turn
+ * verification, like an upload's; until that runs it is marked unverified,
  * so a turn that ends before verification (a stopped stream) never stores
- * them as verified. A source no provider owns cannot occur in production
+ * it as verified. A source no provider owns cannot occur in production
  * (every registered source comes from a provider) and is treated as exact,
  * the safe default.
  */
@@ -242,20 +171,20 @@ function createExternalSourceCitation(
   text: string,
 ) {
   const exact = sourceProviderFor(document.document_id)?.quoteVerification !== "fuzzy";
-  if (exact && citation.quotes.some(({ quote }) => !quoteOccursVerbatim(text, quote))) {
+  if (exact && !quoteOccursVerbatim(text, citation.quote)) {
     return null;
   }
   const subdocumentId = document.subdocuments?.[0]?.document_id;
-  const quotes: SourceDocumentQuote[] = citation.quotes.map((quote) => ({
-    quote: quote.quote,
+  const quote: SourceDocumentQuote = {
+    quote: citation.quote,
     verification: { verified: exact },
     target: subdocumentId ? { subdocument_id: subdocumentId } : {},
-  }));
+  };
   return {
     type: "citation_data",
     kind: "document",
     ref: citation.ref,
-    document: { ...document, quotes },
+    document: { ...document, quote },
     doc_id: label,
     document_id: document.document_id,
     version_id: null,
@@ -264,14 +193,13 @@ function createExternalSourceCitation(
     verified: exact,
     page: citation.page,
     quote: citation.quote,
-    quotes: citation.quotes,
   };
 }
 
 /**
  * Builds the citation annotation for one parsed citation, or null when the
  * citation names a request-scoped external source of an exact provider whose
- * quotes do not occur verbatim in it, or a provider id that was never read in
+ * quote does not occur verbatim in it, or a provider id that was never read in
  * this request (callers drop those).
  */
 export function createCitation(
@@ -292,7 +220,8 @@ export function createCitation(
         url: caseRecord?.url,
         pdfUrl: caseRecord?.pdfUrl,
         dateFiled: caseRecord?.dateFiled,
-        quotes: citation.quotes,
+        quote: citation.quote,
+        opinionId: citation.opinion_id,
       }),
     );
     return {
@@ -306,7 +235,8 @@ export function createCitation(
       url: caseRecord?.url ?? null,
       pdfUrl: caseRecord?.pdfUrl ?? null,
       dateFiled: caseRecord?.dateFiled ?? null,
-      quotes: citation.quotes,
+      opinion_id: citation.opinion_id,
+      quote: citation.quote,
     };
   }
 
@@ -347,14 +277,14 @@ export function createCitation(
   const documentId = docInfo?.document_id ?? label;
   const filename =
     docInfo?.filename ?? requestScopedDocument?.filename ?? citation.doc_id;
-  const quotes: SourceDocumentQuote[] = citation.quotes.map((quote) => ({
-    quote: quote.quote,
+  const quote: SourceDocumentQuote = {
+    quote: citation.quote,
     target: {
-      page: quote.page,
-      ...(quote.sheet ? { sheet: quote.sheet } : {}),
-      ...(quote.cell ? { cell: quote.cell } : {}),
+      page: citation.page,
+      ...(citation.sheet ? { sheet: citation.sheet } : {}),
+      ...(citation.cell ? { cell: citation.cell } : {}),
     },
-  }));
+  };
   return {
     type: "citation_data",
     kind: "document",
@@ -364,7 +294,7 @@ export function createCitation(
       title: filename,
       type: sourceDocumentType(filename),
       metadata: [],
-      quotes,
+      quote,
       version_id: docInfo?.version_id ?? null,
       version_number: docInfo?.version_number ?? null,
     },
@@ -377,6 +307,5 @@ export function createCitation(
     quote: citation.quote,
     sheet: citation.sheet,
     cell: citation.cell,
-    quotes: citation.quotes,
   };
 }

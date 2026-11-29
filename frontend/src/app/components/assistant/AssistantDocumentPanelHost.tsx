@@ -159,14 +159,7 @@ export function AssistantDocumentPanelHost({
                         isEditorReloading={(documentId) =>
                             panel.reloadingDocIds.has(documentId)
                         }
-                        isEditReloading={(editId) =>
-                            panel.reloadingEditIds.has(editId)
-                        }
-                        onEditResolveStart={panel.handleEditResolveStart}
-                        onEditResolved={panel.handleEditResolved}
-                        onEditError={panel.handleEditError}
                         onWarningDismiss={panel.handleWarningDismiss}
-                        onCloseAnnotation={panel.handleCloseAnnotation}
                         onScrollChange={panel.handleScrollChange}
                         onOpenDocuments={() => setOpenDocumentsModalOpen(true)}
                     />

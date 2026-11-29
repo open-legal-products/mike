@@ -33,7 +33,6 @@ import { DocxView } from "../shared/views/DocxView";
 import { FileTypeIcon } from "../shared/FileTypeIcon";
 import { DocumentPaneTitle } from "../shared/DocumentPaneTitle";
 import { SubfolderSvgIcon } from "../shared/FolderSvgIcon";
-import { CitationQuotesSection } from "../assistant/CitationQuotesSection";
 import { cn } from "@/app/lib/utils";
 import {
     LIQUID_GLASS_HOVER_CLASS,
@@ -68,18 +67,7 @@ interface Props {
     citationCell?: string;
     /** Source document encoded in a grouped-row citation. */
     citationDocumentId?: string;
-    /** One-based citation number shown in the cell content */
-    citationRef?: number;
 }
-
-type TRPanelCitation = {
-    documentId?: string;
-    quote: string;
-    page?: number;
-    sheet?: string;
-    cell?: string;
-    citationRef?: number;
-};
 
 const FLAG_BADGE: Record<string, string> = {
     green: "bg-emerald-600 border border-emerald-300/20 text-white shadow-md",
@@ -115,7 +103,6 @@ export function TRSidePanel({
     citationSheet,
     citationCell,
     citationDocumentId,
-    citationRef,
 }: Props) {
     const sortedColumns = [...columns].sort((a, b) => a.index - b.index);
     const currentPos = sortedColumns.findIndex((c) => c.index === column.index);
@@ -173,7 +160,7 @@ export function TRSidePanel({
     const resizeStartWidth = useRef(DEFAULT_DOCUMENT_PANE_WIDTH);
 
     // Internal state — initialised from props, also toggled by badge clicks inside the panel
-    const [docCitation, setDocCitation] = useState<TRPanelCitation | undefined>(
+    const [docCitation, setDocCitation] = useState<ParsedCitation | undefined>(
         displayDocument && citationQuote
             ? {
                   quote: citationQuote,
@@ -181,7 +168,6 @@ export function TRSidePanel({
                   sheet: citationSheet,
                   cell: citationCell,
                   documentId: citationDocumentId,
-                  citationRef,
               }
             : undefined,
     );
@@ -208,7 +194,6 @@ export function TRSidePanel({
                       sheet: citationSheet,
                       cell: citationCell,
                       documentId: citationDocumentId,
-                      citationRef,
                   }
                 : undefined,
         );
@@ -222,7 +207,6 @@ export function TRSidePanel({
         citationDocumentId,
         citationPage,
         citationQuote,
-        citationRef,
         citationSheet,
         requestedDocumentId,
     ]);
@@ -297,7 +281,21 @@ export function TRSidePanel({
         document.body.style.userSelect = "";
     }
 
-    function handleCitationOpen(citation: TRPanelCitation) {
+    /** Whether the document pane is highlighting this citation. */
+    function isActiveCitation(citation: ParsedCitation) {
+        return (
+            documentPaneOpen &&
+            !!docCitation &&
+            docCitation.documentId === citation.documentId &&
+            docCitation.quote === citation.quote &&
+            docCitation.page === citation.page &&
+            docCitation.sheet === citation.sheet &&
+            docCitation.cell === citation.cell
+        );
+    }
+
+    /** Highlights the citation in its document, or clears it if it already is. */
+    function handleCitationOpen(citation: ParsedCitation) {
         const citedDocument = citation.documentId
             ? documents.find(
                   (document) =>
@@ -306,7 +304,9 @@ export function TRSidePanel({
               )
             : doc;
         if (citedDocument) {
-            setDocCitation(citation);
+            setDocCitation(
+                isActiveCitation(citation) ? undefined : citation,
+            );
             setActiveDocumentId(citedDocument.id);
             setDocumentPaneOpen(true);
         }
@@ -351,29 +351,6 @@ export function TRSidePanel({
                         fileType={doc.file_type}
                         versionNumber={doc.active_version_number}
                     />
-                    {/* Quote row */}
-                    {docCitation?.quote && (
-                        <div className="shrink-0">
-                            <CitationQuotesSection
-                                quotes={[
-                                    {
-                                        id: citationKey(cell.id, docCitation),
-                                        quote: docCitation.quote,
-                                        quoteLabel:
-                                            formatCitationLocation(docCitation),
-                                    },
-                                ]}
-                                activeQuoteId={citationKey(
-                                    cell.id,
-                                    docCitation,
-                                )}
-                                citationRef={docCitation.citationRef}
-                                // Dismisses the quote and its highlight; the
-                                // document stays open.
-                                onClose={() => setDocCitation(undefined)}
-                            />
-                        </div>
-                    )}
                     {documentViewType === "docx" ? (
                         <DocxView
                             rounded="top-right"
@@ -645,6 +622,7 @@ export function TRSidePanel({
                                     <div className="text-xs leading-relaxed text-gray-700">
                                         <MarkdownContent
                                             citations={summaryCitations}
+                                            isActiveCitation={isActiveCitation}
                                             onCitationClick={handleCitationOpen}
                                             column={column}
                                         >
@@ -662,6 +640,9 @@ export function TRSidePanel({
                                         <div className="text-xs leading-relaxed text-gray-700">
                                             <MarkdownContent
                                                 citations={reasoningCitations}
+                                                isActiveCitation={
+                                                    isActiveCitation
+                                                }
                                                 onCitationClick={
                                                     handleCitationOpen
                                                 }
@@ -785,21 +766,16 @@ function formatCitationLocation(citation: ParsedCitation): string {
     return `Page ${citation.page ?? 1}`;
 }
 
-function citationKey(cellId: string, citation: ParsedCitation): string {
-    const location = citation.sheet
-        ? `${citation.sheet}:${citation.cell ?? ""}`
-        : `page:${citation.page ?? 1}`;
-    return `tr-cell:${cellId}:${citation.documentId ?? "document"}:${location}`;
-}
-
 function CitationBadge({
     index,
     citation,
+    active,
     onClick,
 }: {
     index: number;
     citation: ParsedCitation;
-    onClick: (citation: TRPanelCitation) => void;
+    active: boolean;
+    onClick: (citation: ParsedCitation) => void;
 }) {
     return (
         <CitationPillUI
@@ -809,16 +785,8 @@ function CitationBadge({
             data-document-id={citation.documentId}
             data-quote={citation.quote}
             title={`${formatCitationLocation(citation)}: "${citation.quote}"`}
-            onClick={() =>
-                onClick({
-                    quote: citation.quote,
-                    page: citation.page,
-                    sheet: citation.sheet,
-                    cell: citation.cell,
-                    documentId: citation.documentId,
-                    citationRef: index + 1,
-                })
-            }
+            active={active}
+            onClick={() => onClick(citation)}
             className="align-super"
         >
             {index + 1}
@@ -829,6 +797,7 @@ function CitationBadge({
 function MarkdownContent({
     children,
     citations,
+    isActiveCitation,
     onCitationClick,
     citationOffset = 0,
     column,
@@ -836,7 +805,8 @@ function MarkdownContent({
 }: {
     children: string;
     citations: ParsedCitation[];
-    onCitationClick: (citation: TRPanelCitation) => void;
+    isActiveCitation: (citation: ParsedCitation) => boolean;
+    onCitationClick: (citation: ParsedCitation) => void;
     inline?: boolean;
     citationOffset?: number;
     column?: ColumnConfig;
@@ -905,6 +875,7 @@ function MarkdownContent({
                                 <CitationBadge
                                     index={citationOffset + idx}
                                     citation={citation}
+                                    active={isActiveCitation(citation)}
                                     onClick={onCitationClick}
                                 />
                             );

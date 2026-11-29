@@ -425,13 +425,12 @@ export function AssistantChatColumn({
      * AssistantMessage when the user clicks an EditCard's View button.
      */
     const openEditor = useCallback(
-        async (ann: EditAnnotation, filename: string, changeNumber?: number) => {
+        async (ann: EditAnnotation, filename: string) => {
             const resolution = await resolvePanelDocumentVersionResult({
                 document_id: ann.document_id,
                 title: filename,
                 type: panelDocumentType(filename),
                 metadata: [],
-                quotes: [],
                 version_id: ann.version_id ?? null,
                 version_number: ann.version_number ?? null,
             });
@@ -445,7 +444,6 @@ export function AssistantChatColumn({
                 id: assistantSidePanelTabId(document),
                 document,
                 edit: ann,
-                changeNumber,
             });
         },
         [reportUnresolvedDocument, upsertTab],
@@ -477,7 +475,6 @@ export function AssistantChatColumn({
                       })
                     : panelDocumentType(args.filename),
                 metadata: [],
-                quotes: [],
                 version_id: args.versionId,
                 version_number: args.versionNumber,
             });

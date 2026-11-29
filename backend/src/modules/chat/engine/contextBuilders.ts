@@ -428,25 +428,17 @@ export function priorCitationLines(
       typeof citation.document_id === "string"
         ? slugByDocumentId.get(citation.document_id)
         : undefined;
-    if (!slug || !Array.isArray(citation.quotes)) continue;
-    const quotes = (citation.quotes as Record<string, unknown>[]).flatMap(
-      (quote) => {
-        if (!quote || typeof quote.quote !== "string") return [];
-        const text = untrustedRef(quote.quote.slice(0, MAX_REPLAYED_QUOTE_CHARS));
-        if (typeof quote.sheet === "string" && typeof quote.cell === "string") {
-          return [
-            `sheet ${untrustedRef(quote.sheet)} cell ${untrustedRef(quote.cell)}: ${text}`,
-          ];
-        }
-        // Pages were normalized to a number or "N-M" when cited.
-        const page = String(quote.page ?? "");
-        return /^\d+(?:\s*-\s*\d+)?$/.test(page)
-          ? [`page ${page}: ${text}`]
-          : [text];
-      },
-    );
-    if (quotes.length === 0) continue;
-    lines.push(`- cite_sources → [${citation.ref}] ${slug}, ${quotes.join("; ")}`);
+    if (!slug || typeof citation.quote !== "string") continue;
+    const text = untrustedRef(citation.quote.slice(0, MAX_REPLAYED_QUOTE_CHARS));
+    // Pages were normalized to a number or "N-M" when cited.
+    const page = String(citation.page ?? "");
+    const passage =
+      typeof citation.sheet === "string" && typeof citation.cell === "string"
+        ? `sheet ${untrustedRef(citation.sheet)} cell ${untrustedRef(citation.cell)}: ${text}`
+        : /^\d+(?:\s*-\s*\d+)?$/.test(page)
+          ? `page ${page}: ${text}`
+          : text;
+    lines.push(`- cite_sources → [${citation.ref}] ${slug}, ${passage}`);
   }
   return lines;
 }

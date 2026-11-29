@@ -83,8 +83,9 @@ For requested changes to the active document, call apply_word_edits once with al
 - Do not use edit_document for the active Word document; its edits are applied through apply_word_edits.`;
 
 const wordChatCitations = (readTools: string) => `ACTIVE DOCUMENT CITATIONS
-- Record citations with cite_sources BEFORE writing the answer that relies on them: one entry per marker, numbered 1 through N in first-appearance order, for example {"citations":[{"ref":1,"doc_id":"${ACTIVE_WORD_DOCUMENT_ID}","quotes":[{"quote":"exact verbatim text"}]}]}. Use the exact doc_id above.
+- Record citations with cite_sources BEFORE writing the answer that relies on them: one entry per marker, numbered 1 through N in first-appearance order, for example {"citations":[{"ref":1,"doc_id":"${ACTIVE_WORD_DOCUMENT_ID}","quote":"exact verbatim text"}]}. Use the exact doc_id above.
 - If the result lists quotes it could not find or entries it rejected, call cite_sources again with corrected entries under the same refs, or leave those claims out. Then put each marker [1], [2], etc. immediately after the claim it supports.
+- One marker, one entry, one quote. If a claim rests on several passages, give each its own entry and ref and place the markers side by side, such as [1][2].
 - Copy each quote exactly from one contiguous paragraph passage seen via ${readTools} in this response. Keep it at most 200 characters, exclude renderer-only markers, and make it unique enough for Word to locate. Cite key support, not every sentence. Never list the citations or their JSON in the answer; skip cite_sources when nothing is cited.`;
 
 const WORD_CHAT_INSTRUCTIONS = `${WORD_CHAT_SHARED_PREAMBLE}

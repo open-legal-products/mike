@@ -200,7 +200,6 @@ describe("AssistantMessage document events", () => {
         expect(onEditViewClick).toHaveBeenCalledWith(
             expect.objectContaining({ edit_id: "edit-1" }),
             "agreement.docx",
-            1,
         );
         expect(onOpenDocument).not.toHaveBeenCalled();
     });

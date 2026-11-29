@@ -101,7 +101,6 @@ import { panelDocumentFromCitation, panelDocumentFromCaseEvent, panelDocumentTyp
 import { isExternalSourceDocument } from "@/app/components/shared/documentCapabilities";
 import { panelDocumentAtVersion } from "@/app/lib/panelDocumentAtVersion";
 import { resolvePanelDocumentVersionResult } from "@/app/components/assistant/panelDocumentVersion";
-import type { DocumentContentMode } from "@/app/components/shared/DocumentContent";
 import {
     INITIAL_FOLDER_DELETE_DIALOG_STATE,
     clearDeletedDocumentId,
@@ -445,6 +444,7 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                                       ? undefined
                                       : tab.sourceDocument),
                               annotation,
+                              focusKey: (tab.focusKey ?? 0) + 1,
                               warning: versionChanged ? null : tab.warning,
                           }
                         : tab,
@@ -565,7 +565,6 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                 type: panelDocumentType(args.filename),
                 version_id: args.versionId,
                 version_number: args.versionNumber,
-                quotes: [],
                 metadata: [],
             },
         );
@@ -574,16 +573,11 @@ export default function ProjectAssistantChatPage({ params }: Props) {
     const handleEditViewClick = (
         ann: EditAnnotation,
         filename: string,
-        changeNumber?: number,
     ) => {
-        const edit = {
-            ...ann,
-            status: resolvedEditStatuses[ann.edit_id] ?? ann.status,
-        };
         openTab(
             ann.document_id,
             filename,
-            { kind: "edit", edit, changeNumber },
+            { kind: "edit", edit: ann },
             ann.version_id ?? null,
             undefined,
             {
@@ -593,7 +587,6 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                 version_id: ann.version_id,
                 version_number: ann.version_number,
                 metadata: [],
-                quotes: [],
             },
         );
     };
@@ -640,31 +633,16 @@ export default function ProjectAssistantChatPage({ params }: Props) {
         [patchTab],
     );
 
-    const handleEditResolved: NonNullable<
-        Extract<DocumentContentMode, { kind: "edit" }>["onResolved"]
-    > = (args) => {
+    const handleEditResolved = (args: {
+        editId: string;
+        documentId: string;
+        status: "accepted" | "rejected";
+    }) => {
         finishResolvingEdit(args.editId);
         setResolvedEditStatuses((current) => ({
             ...current,
             [args.editId]: args.status,
         }));
-        setTabs((current) =>
-            current.map((tab) =>
-                tab.annotation?.kind === "edit" &&
-                tab.annotation.edit.edit_id === args.editId
-                    ? {
-                          ...tab,
-                          annotation: {
-                              ...tab.annotation,
-                              edit: {
-                                  ...tab.annotation.edit,
-                                  status: args.status,
-                              },
-                          },
-                      }
-                    : tab,
-            ),
-        );
         invalidateDocxBytes(args.documentId);
         // Apply metadata and the forced refresh together to avoid downloading twice.
         void refreshProject(args.documentId);
@@ -1642,7 +1620,6 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                                         title: tab.filename,
                                         type: panelDocumentType(tab.filename),
                                         metadata: [],
-                                        quotes: [],
                                     },
                                     version,
                                 );
@@ -1658,14 +1635,9 @@ export default function ProjectAssistantChatPage({ params }: Props) {
                             }),
                         );
                     })}
-                    onCloseAnnotation={handleCloseAnnotation}
                     isDocumentReloading={(documentId) =>
                         Object.values(resolvingEdits).includes(documentId)
                     }
-                    isEditReloading={(editId) => !!resolvingEdits[editId]}
-                    onEditResolveStart={handleEditResolveStart}
-                    onEditResolved={handleEditResolved}
-                    onEditError={handleEditError}
                     onWarningDismiss={dismissTabWarning}
                 />
             </div>
