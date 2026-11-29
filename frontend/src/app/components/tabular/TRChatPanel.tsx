@@ -157,8 +157,8 @@ interface Props {
     reviewId: string;
     /**
      * "sheet" (md up): a sheet of its own beside the review's, in the
-     * sidebar's material. "inline" (small screens): a card inside the page,
-     * in place of the table.
+     * sidebar's material. "inline" (small screens): a card in place of
+     * the table.
      */
     placement?: "inline" | "sheet";
     reviewTitle?: string | null;
@@ -2243,7 +2243,7 @@ export function TRChatPanel({
                           LIQUID_GLASS_FLOAT_CLASS,
                       )
                     : // In place of the table, filling the row minus margins.
-                      cn("mx-3 mb-3 min-w-0 flex-1", LIQUID_GLASS_FLAT_CLASS),
+                      cn("mx-3 mb-3 min-h-0 min-w-0 flex-1", LIQUID_GLASS_FLAT_CLASS),
                 "rounded-2xl",
                 "overflow-hidden",
             )}

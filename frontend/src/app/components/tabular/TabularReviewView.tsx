@@ -1697,25 +1697,14 @@ export function TRView({ reviewId, projectId }: Props) {
         ? rows.filter((row) => row.label.toLowerCase().includes(q))
         : rows;
 
-    // Beside the table on its own sheet from md up; in the table's place on
-    // a small screen. One placement or the other, so one chat.
-    const renderChat = (placement: "inline" | "sheet") => (
-        <TRChatPanel
-            reviewId={reviewId}
-            placement={placement}
-            reviewTitle={review?.title ?? null}
-            projectName={project?.name ?? null}
-            onCitationClick={handleTabularCitationClick}
-            initialChatId={selectedChatId}
-            onChatIdChange={setSelectedChatId}
-            canSend={roleKnown ? canEditContent : null}
-        />
-    );
-
     return (
-        <div className="flex h-full overflow-hidden">
-            {/* Beside the chat's sheet, the same 8px gap as from the sidebar. */}
-            <PageSheet className={chatOpen && isDesktop ? "md:mr-2" : undefined}>
+        <div className="flex h-full overflow-hidden max-md:flex-col">
+            {/* Beside the chat's sheet, the same 8px gap as from the sidebar.
+                On a small screen the chat takes the table's place, so the page
+                is only as tall as what is left of it. */}
+            <PageSheet
+                className={chatOpen ? "max-md:flex-none md:mr-2" : undefined}
+            >
                 <input
                     ref={reviewFileUploadInputRef}
                     type="file"
@@ -1907,7 +1896,7 @@ export function TRView({ reviewId, projectId }: Props) {
                     ]}
                 />
 
-                {/* Toolbar + table column, chat panel beside it */}
+                {/* Toolbar + table column */}
                 <div className="flex flex-1 overflow-hidden">
                     {/* On mobile the chat panel replaces the table entirely */}
                     <div
@@ -2124,10 +2113,24 @@ export function TRView({ reviewId, projectId }: Props) {
                             </DocumentWorkspaceScope>
                         </div>
                     </div>
-                    {chatOpen && !isDesktop && renderChat("inline")}
                 </div>
             </PageSheet>
-            {chatOpen && isDesktop && renderChat("sheet")}
+            {/* Beside the table on its own sheet from md up; in the table's
+                place on a small screen. One element for both: moving it would
+                remount it when the window crosses md, and lose the open
+                conversation, its draft and a response on its way. */}
+            {chatOpen && (
+                <TRChatPanel
+                    reviewId={reviewId}
+                    placement={isDesktop ? "sheet" : "inline"}
+                    reviewTitle={review?.title ?? null}
+                    projectName={project?.name ?? null}
+                    onCitationClick={handleTabularCitationClick}
+                    initialChatId={selectedChatId}
+                    onChatIdChange={setSelectedChatId}
+                    canSend={roleKnown ? canEditContent : null}
+                />
+            )}
 
             {/* Cell detail side panel */}
             {expandedCell &&

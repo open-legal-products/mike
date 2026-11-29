@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { getTabularReview } from "@/app/lib/mikeApi";
 import type { TabularReview } from "@/app/components/shared/types";
 import { TRView } from "./TabularReviewView";
@@ -168,13 +168,19 @@ describe("TabularReviewView review-chat composer", () => {
         expect(sheet).toHaveClass("md:mr-2");
     });
 
-    it("keeps the chat in the table's place on a small screen", async () => {
+    it("keeps one chat, in the table's place on a small screen, as the window crosses md", async () => {
+        let matches = true;
+        const listeners = new Set<() => void>();
         vi.stubGlobal(
             "matchMedia",
             vi.fn(() => ({
-                matches: false,
-                addEventListener: () => {},
-                removeEventListener: () => {},
+                get matches() {
+                    return matches;
+                },
+                addEventListener: (_: string, listener: () => void) =>
+                    listeners.add(listener),
+                removeEventListener: (_: string, listener: () => void) =>
+                    listeners.delete(listener),
             })),
         );
         try {
@@ -187,10 +193,19 @@ describe("TabularReviewView review-chat composer", () => {
             const { container } = render(<TRView reviewId="r1" />);
 
             const chat = await screen.findByTestId("tr-can-send");
+            expect(chat).toHaveAttribute("data-placement", "sheet");
+            act(() => {
+                matches = false;
+                listeners.forEach((listener) => listener());
+            });
+            // The same element: a remount would lose the open conversation.
+            expect(screen.getByTestId("tr-can-send")).toBe(chat);
             expect(chat).toHaveAttribute("data-placement", "inline");
+            // The page gives its height up to the chat.
             expect(
                 container.querySelector('[data-slot="page-sheet"]'),
-            ).toContainElement(chat);
+            ).toHaveClass("max-md:flex-none");
+            expect(chat.parentElement).toHaveClass("max-md:flex-col");
         } finally {
             vi.unstubAllGlobals();
         }
