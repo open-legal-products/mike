@@ -109,12 +109,12 @@ describe("PageSheet", () => {
             /@media \(width >= 48rem\) \{\s*\[data-slot="page-sheet"\] \.table-surface \{\s*--table-cell-background: var\(--liquid-glass-background-float\);/,
         );
         // On the sheet, a grid table has no side or foot lines, and playbook
-        // panes have no cards.
+        // panes and a workflow's prompt editor have no cards.
         expect(css).toMatch(
             /\[data-slot="page-sheet"\] \.table-surface\.tabular-review-table-surface \{\s*border-right-width: 0;\s*border-bottom-width: 0;\s*border-left-width: 0;\s*border-radius: 0;/,
         );
         expect(css).toMatch(
-            /\[data-slot="page-sheet"\] \.playbook-pane \{\s*border-color: transparent;\s*border-radius: 0;\s*background-color: transparent;\s*box-shadow: none;/,
+            /\[data-slot="page-sheet"\] \.playbook-pane,\s*\[data-slot="page-sheet"\] \.workflow-prompt-pane \{\s*border-color: transparent;\s*border-radius: 0;\s*background-color: transparent;\s*box-shadow: none;/,
         );
     });
 
