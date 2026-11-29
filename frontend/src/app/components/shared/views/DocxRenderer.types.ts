@@ -38,6 +38,8 @@ export interface DocxRendererProps {
     onSave?: (bytes?: ArrayBuffer) => void;
     onReady: (surface: DocxSurface) => void;
     onError: () => void;
+    /** The editor refused to open the file, so it holds no edits. May follow `onReady`. */
+    onRefused: () => void;
 }
 
 export interface DocxCloseGuard {
