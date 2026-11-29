@@ -6,8 +6,8 @@ import {
   useImperativeHandle,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import type { Document } from "../shared/types";
 import {
   copyDocumentsToWorkflowAssets,
@@ -95,13 +95,22 @@ export const WorkflowAssets = forwardRef<
     readOnly: boolean;
     onUploadingChange?: (uploading: boolean) => void;
     /**
-     * Draws the page's toolbar above the table, with the selection's
-     * "Actions" menu while assets are selected.
+     * Where in the page's toolbar the selection's "Actions" menu is drawn.
+     * The toolbar itself stays the page's, so it is not replaced, and focus
+     * on its tabs not lost, when this table mounts.
      */
-    renderToolbar?: (actions: ReactNode) => ReactNode;
+    toolbarActionsContainer?: HTMLElement | null;
+    /** Told whether any asset is selected, so the page can offer that slot. */
+    onHasSelectionChange?: (hasSelection: boolean) => void;
   }
 >(function WorkflowAssets(
-  { workflowId, readOnly, onUploadingChange, renderToolbar },
+  {
+    workflowId,
+    readOnly,
+    onUploadingChange,
+    toolbarActionsContainer,
+    onHasSelectionChange,
+  },
   ref,
 ) {
   const [files, setFiles] = useState<Document[]>([]);
@@ -382,6 +391,11 @@ export const WorkflowAssets = forwardRef<
   }
 
   const selectedIdSet = new Set(selectedIds);
+  const hasSelection = selectedIds.length > 0;
+  useEffect(() => {
+    onHasSelectionChange?.(hasSelection);
+    return () => onHasSelectionChange?.(false);
+  }, [hasSelection, onHasSelectionChange]);
   const allSelected =
     files.length > 0 && files.every((file) => selectedIdSet.has(file.id));
   const someSelected = files.some((file) => selectedIdSet.has(file.id));
@@ -435,13 +449,14 @@ export const WorkflowAssets = forwardRef<
 
   return (
     <>
-      {renderToolbar?.(
-        selectedIds.length > 0 ? (
+      {hasSelection &&
+        toolbarActionsContainer &&
+        createPortal(
           <SelectionActionsMenu
             renderItems={(close) => renderAssetActions(undefined, close)}
-          />
-        ) : undefined,
-      )}
+          />,
+          toolbarActionsContainer,
+        )}
       <input
         ref={uploadInputRef}
         type="file"
@@ -570,6 +585,9 @@ export const WorkflowAssets = forwardRef<
                   view(file);
                 }}
                 onKeyDown={(event) => {
+                  // Keys on the row's own controls (its checkbox, its menu
+                  // button) are theirs.
+                  if (event.target !== event.currentTarget) return;
                   if (event.key !== "Enter" && event.key !== " ") return;
                   event.preventDefault();
                   view(file);

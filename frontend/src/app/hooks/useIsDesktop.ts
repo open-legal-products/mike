@@ -1,7 +1,11 @@
 import { useSyncExternalStore } from "react";
 
-/** Tailwind's `md` breakpoint, where the sidebar sits beside the page. */
-const DESKTOP_QUERY = "(min-width: 768px)";
+/**
+ * Tailwind's `md` breakpoint, where the sidebar sits beside the page. In rem,
+ * as Tailwind writes it, so the two still agree when the browser's default
+ * font size is not 16px.
+ */
+const DESKTOP_QUERY = "(min-width: 48rem)";
 
 function subscribe(onChange: () => void) {
     if (typeof window === "undefined" || !window.matchMedia) return () => {};

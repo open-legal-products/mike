@@ -39,6 +39,7 @@ function MockRenderer({ bytes, mode, toolbarVisible = true, onChange, onReady, o
         <div ref={scroll} data-testid="renderer-scroll" data-mode={mode}>
             {mode === "edit" && <div role="toolbar" aria-label="Document formatting" hidden={!toolbarVisible}><button onClick={onChange}>Change document</button></div>}
             <button onClick={() => void onSave?.()}>Save document</button>
+            <button onClick={onRefused}>Refuse document</button>
             <div ref={content}>
                 <p>EigenPal preview</p><p>Document revision {revision}</p>
                 <p>Payment in thirty days.</p><p>Confidential information.</p>
@@ -298,6 +299,18 @@ it("warns that a refused document can't be opened and downloads its original byt
     vi.mocked(authenticatedFetch).mockResolvedValue(new Response(new Uint8Array([2])));
     rerender(<DocxView documentId="refused" filename="Lease.docx" cacheBytes={false} refetchKey={1} />);
     expect(await screen.findByText("Document revision 2")).toBeVisible();
+});
+
+it("does not offer the original bytes for a document refused after it took an edit", async () => {
+    vi.mocked(authenticatedFetch).mockResolvedValue(new Response(new Uint8Array([1])));
+    render(<DocxView documentId="refused-late" filename="Lease.docx" cacheBytes={false} defaultMode="edit" />);
+    expect(await screen.findByText("Document revision 1")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Change document" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refuse document" }));
+    // The bytes it was opened from lack the edit, so there is no download.
+    expect(await screen.findByRole("alert")).toHaveTextContent("This document could not be displayed.");
+    expect(screen.queryByText("Couldn't open this document")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
 });
 
 it("keeps the live editor through metadata refreshes after local editing begins", async () => {

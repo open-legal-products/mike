@@ -152,7 +152,10 @@ export function PageHeader({
         return (
             <>
                 {createPortal(
-                    <div className="flex min-w-0 flex-1 items-center">
+                    // The title gives way to the buttons beside it: a plain
+                    // heading is one word that would otherwise run under an
+                    // open search field.
+                    <div className="flex min-w-0 flex-1 items-center [&>h1]:min-w-0 [&>h1]:truncate">
                         {headerContent}
                     </div>,
                     mobileTitleContainer,

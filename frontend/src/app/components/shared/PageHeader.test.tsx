@@ -282,6 +282,10 @@ describe("PageHeader title on a small screen", () => {
         expect(
             within(actions).getByRole("button", { name: "New project" }),
         ).toBeInTheDocument();
+        // The heading gives way to the buttons instead of running under them.
+        expect(
+            screen.getByRole("heading", { name: "Projects" }).parentElement,
+        ).toHaveClass("min-w-0", "[&>h1]:min-w-0", "[&>h1]:truncate");
     });
 
     it("keeps the title in its row off a sheet", () => {

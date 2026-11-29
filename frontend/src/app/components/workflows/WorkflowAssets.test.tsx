@@ -105,16 +105,20 @@ describe("WorkflowAssets", () => {
             },
         ]);
         deleteWorkflowAsset.mockResolvedValue(undefined);
+        // The page owns the toolbar; the table draws its menu into a slot.
+        const toolbar = document.createElement("div");
+        document.body.append(toolbar);
+        const onHasSelectionChange = vi.fn();
         render(
             <WorkflowAssets
                 workflowId="workflow-1"
                 readOnly={false}
-                renderToolbar={(actions) => (
-                    <div data-testid="toolbar">{actions}</div>
-                )}
+                toolbarActionsContainer={toolbar}
+                onHasSelectionChange={onHasSelectionChange}
             />,
         );
         await screen.findByText("Alpha.docx");
+        expect(onHasSelectionChange).toHaveBeenLastCalledWith(false);
 
         // No "Actions" until something is selected.
         expect(
@@ -125,6 +129,10 @@ describe("WorkflowAssets", () => {
         );
         // Ticking a row selects it without opening it.
         expect(screen.queryByTestId("document-side-panel")).toBeNull();
+        expect(onHasSelectionChange).toHaveBeenLastCalledWith(true);
+        expect(toolbar).toContainElement(
+            screen.getByRole("button", { name: /Actions/ }),
+        );
         expect(
             screen.getByRole("checkbox", { name: "Select all assets" }),
         ).toBePartiallyChecked();
@@ -152,6 +160,31 @@ describe("WorkflowAssets", () => {
         expect(
             screen.queryByRole("button", { name: /Actions/ }),
         ).not.toBeInTheDocument();
+        expect(onHasSelectionChange).toHaveBeenLastCalledWith(false);
+        toolbar.remove();
+    });
+
+    it("leaves Space on a row's checkbox to the checkbox, and opens the row from the row", async () => {
+        const user = userEvent.setup();
+        render(<WorkflowAssets workflowId="workflow-1" readOnly={false} />);
+        await screen.findByText("Precedent.docx");
+
+        const checkbox = screen.getByRole("checkbox", {
+            name: "Select Precedent.docx",
+        });
+        checkbox.focus();
+        await user.keyboard(" ");
+        expect(checkbox).toBeChecked();
+        expect(screen.queryByTestId("document-side-panel")).toBeNull();
+
+        screen
+            .getByText("Precedent.docx")
+            .closest<HTMLElement>("[data-document-row]")!
+            .focus();
+        await user.keyboard("{Enter}");
+        expect(screen.getByTestId("document-side-panel")).toHaveTextContent(
+            "Precedent.docx",
+        );
     });
 
     it("copies selected saved documents into the workflow assets", async () => {

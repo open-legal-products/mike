@@ -34,7 +34,7 @@ describe("useIsDesktop", () => {
         expect(result.current).toBe(false);
         resize(true);
         expect(result.current).toBe(true);
-        expect(window.matchMedia).toHaveBeenCalledWith("(min-width: 768px)");
+        expect(window.matchMedia).toHaveBeenCalledWith("(min-width: 48rem)");
     });
 
     it("assumes the wide layout without matchMedia", () => {

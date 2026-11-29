@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
   type DragEvent,
-  type ReactNode,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
@@ -179,6 +178,9 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
   const promptMdRef = useLatestRef(promptMd);
   const [columns, setColumns] = useState<ColumnConfig[]>([]);
   const [assetsUploading, setAssetsUploading] = useState(false);
+  const [assetsSelected, setAssetsSelected] = useState(false);
+  const [assetActionsSlot, setAssetActionsSlot] =
+    useState<HTMLElement | null>(null);
   const [draggingAssets, setDraggingAssets] = useState(false);
   const [addSavedAssetsOpen, setAddSavedAssetsOpen] = useState(false);
   const assetsRef = useRef<WorkflowAssetsHandle>(null);
@@ -624,22 +626,6 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
     });
   }
 
-  // The assistant workflow's tabs. The assets tab adds the "Actions" menu
-  // for its selected rows.
-  function renderAssistantToolbar(actions?: ReactNode) {
-    return (
-      <TableToolbar<AssistantTab>
-        items={[
-          { id: "prompt", label: "Prompt" },
-          { id: "assets", label: "Assets" },
-        ]}
-        active={assistantTab}
-        onChange={setAssistantTab}
-        actions={actions}
-      />
-    );
-  }
-
   return (
     <PageSheet
       onDragOver={handleAssetDragOver}
@@ -877,9 +863,24 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
       <div className="flex-1 min-h-0 flex flex-col">
         {workflow.metadata.type === "assistant" ? (
           /* ── Assistant: WYSIWYG editor ── */
-          assistantTab === "prompt" ? (
-            <>
-              {renderAssistantToolbar()}
+          <>
+            {/* One toolbar for both tabs, so switching tabs keeps focus on
+                the tab that was pressed. The assets table draws the
+                "Actions" menu for its selected rows into the slot. */}
+            <TableToolbar<AssistantTab>
+              items={[
+                { id: "prompt", label: "Prompt" },
+                { id: "assets", label: "Assets" },
+              ]}
+              active={assistantTab}
+              onChange={setAssistantTab}
+              actions={
+                assistantTab === "assets" && assetsSelected ? (
+                  <div ref={setAssetActionsSlot} className="contents" />
+                ) : undefined
+              }
+            />
+            {assistantTab === "prompt" ? (
               <div className={PROMPT_EDITOR_WRAPPER_CLASS}>
                 <MarkdownEditor
                   className={PROMPT_EDITOR_CLASS}
@@ -889,17 +890,17 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
                   readOnly={readOnly}
                 />
               </div>
-            </>
-          ) : (
-            <WorkflowAssets
-              ref={assetsRef}
-              workflowId={id}
-              readOnly={readOnly}
-              onUploadingChange={setAssetsUploading}
-              // Its toolbar carries the "Actions" menu for selected assets.
-              renderToolbar={renderAssistantToolbar}
-            />
-          )
+            ) : (
+              <WorkflowAssets
+                ref={assetsRef}
+                workflowId={id}
+                readOnly={readOnly}
+                onUploadingChange={setAssetsUploading}
+                toolbarActionsContainer={assetActionsSlot}
+                onHasSelectionChange={setAssetsSelected}
+              />
+            )}
+          </>
         ) : (
           /* ── Tabular: Column table ── */
           <>

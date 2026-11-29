@@ -113,6 +113,8 @@ function DocxViewContent(props: Props) {
     const [failedKey, setFailedKey] = useState<string | null>(null);
     const [refusedKey, setRefusedKey] = useState<string | null>(null);
     const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+    // The mounted editor that has taken an edit, which its input bytes lack.
+    const [changedKey, setChangedKey] = useState<string | null>(null);
     const surfaceRef = useRef<DocxSurface | null>(null);
     const autosave = useDocxAutosave({
         documentId, versionId, filename: props.filename, bytes,
@@ -180,8 +182,9 @@ function DocxViewContent(props: Props) {
     const onChange = useCallback(() => {
         if (props.canEdit === false || !surfaceRef.current?.content.isConnected) return;
         setEditedBytes(bytes);
+        setChangedKey(renderKey);
         markChanged();
-    }, [bytes, markChanged, props.canEdit]);
+    }, [bytes, renderKey, markChanged, props.canEdit]);
     const download = useCallback(async (providedBytes?: ArrayBuffer) => {
         const surface = surfaceRef.current;
         if (!surface?.exportDocx || downloading) return;
@@ -211,8 +214,9 @@ function DocxViewContent(props: Props) {
     const renderError = bytes && failedKey === renderKey ? RENDER_ERROR : null;
     const message = error || renderError;
     // A refused document never opened, so its bytes are all of it. One that
-    // failed later may hold edits they lack, so they are not offered.
-    const refusedBytes = !error && renderError && refusedKey === renderKey ? bytes : null;
+    // failed later, or was refused after taking an edit, may hold edits they
+    // lack, so they are not offered.
+    const refusedBytes = !error && renderError && refusedKey === renderKey && changedKey !== renderKey ? bytes : null;
     const pending = !message && (loading && !bytes || bytes && readyKey !== renderKey);
     return (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
