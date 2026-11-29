@@ -39,6 +39,10 @@
         0 4px 10px rgba(15, 23, 42, 0.09),
         inset 0 1px 0 rgba(255, 255, 255, 0.85),
         inset 0 -6px 14px rgba(255, 255, 255, 0.18);
+    /* No insets, and the same edge all round: buttons that fill a small
+       surface would otherwise look closer to its top than to its bottom. */
+    --liquid-glass-shadow-translucent-even:
+        0 0 0 1px rgba(15, 23, 42, 0.05), 0 2px 10px rgba(15, 23, 42, 0.09);
     --liquid-glass-shadow-translucent-action:
         0 5px 16px rgba(15, 23, 42, 0.13),
         inset 0 1px 0 rgba(255, 255, 255, 0.75),
@@ -78,6 +82,7 @@
     --liquid-glass-shadow-translucent:
         0 8px 22px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.08),
         inset 0 -6px 14px rgba(0, 0, 0, 0.18);
+    --liquid-glass-shadow-translucent-even: 0 2px 14px rgba(0, 0, 0, 0.34);
     --liquid-glass-shadow-translucent-action:
         0 8px 22px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.07),
         inset 0 -8px 18px rgba(0, 0, 0, 0.24);
@@ -125,6 +130,10 @@
 .liquid-glass-translucent {
     box-shadow: var(--liquid-glass-shadow-translucent);
     backdrop-filter: blur(40px);
+}
+
+.liquid-glass-translucent-even {
+    box-shadow: var(--liquid-glass-shadow-translucent-even);
 }
 
 :where(.liquid-glass-translucent) {

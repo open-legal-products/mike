@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PdfView } from "./views/PdfView";
 import { DocxView } from "./views/DocxView";
 import type { DocxCloseGuard, DocxSaveState } from "./views/DocxRenderer.types";
@@ -13,6 +13,9 @@ import { CaseView } from "../assistant/CaseView";
 import { useResolvedPanelDocument } from "../assistant/useResolvedPanelDocument";
 import type { DocumentVersion } from "@/app/lib/mikeApi";
 import { DocumentTitleRow } from "./DocumentTitleRow";
+import { HighlightBubble } from "./HighlightBubble";
+import type { HighlightControls } from "./highlightControls";
+import { resolveEdit } from "../assistant/editResolution";
 import { resolveDocumentViewType } from "@/app/lib/documentViewType";
 
 /**
@@ -20,8 +23,8 @@ import { resolveDocumentViewType } from "@/app/lib/documentViewType";
  *   - "document":  nothing.
  *   - "citation":  the cited quote.
  *   - "edit":      the tracked change.
- * The chat shows the citation or edit itself; the panel shows only its place
- * in the document. A new `focusKey` scrolls back to a highlight already shown.
+ * The chat shows the citation or edit itself; the panel shows its place in the
+ * document, with a bubble above it. A new `focusKey` scrolls back to a highlight already shown.
  */
 export type DocumentContentMode =
     | { kind: "document" }
@@ -31,6 +34,8 @@ export type DocumentContentMode =
 export interface DocumentContentProps {
     document: PanelDocument;
     mode: DocumentContentMode;
+    /** What the bubble above the highlight does; without it, none is shown. */
+    controls?: HighlightControls | null;
     isReloading?: boolean;
     /** Assistant default: start with editing locked and the DOCX toolbar hidden. */
     showToolbarToggle?: boolean;
@@ -57,6 +62,7 @@ export interface DocumentContentProps {
 export function DocumentContent({
     document,
     mode,
+    controls = null,
     isReloading = false,
     showToolbarToggle = false,
     canEdit = false,
@@ -85,6 +91,15 @@ export function DocumentContent({
             onDownloadReady?.(download);
         },
         [onDownloadReady],
+    );
+    const canvasRef = useRef<HTMLDivElement>(null);
+    const closeGuard = useRef<DocxCloseGuard | null>(null);
+    const handleCloseGuardReady = useCallback(
+        (guard: DocxCloseGuard | null) => {
+            closeGuard.current = guard;
+            onCloseGuardReady?.(guard);
+        },
+        [onCloseGuardReady],
     );
     const {
         document: resolvedDocument,
@@ -155,6 +170,48 @@ export function DocumentContent({
     const quoteFocusKey =
         mode.kind === "citation" ? mode.focusKey : undefined;
 
+    const [resolving, setResolving] = useState<"accept" | "reject" | null>(
+        null,
+    );
+    const latest = useRef({ mode, controls, active });
+    useEffect(() => {
+        latest.current = { mode, controls, active };
+    });
+    async function handleResolve(verb: "accept" | "reject") {
+        if (mode.kind !== "edit" || !controls?.edit || resolving) return;
+        const { edit } = mode;
+        setResolving(verb);
+        try {
+            // The server changes the stored file, so what the reader has
+            // typed here has to be in it first.
+            const guard = closeGuard.current;
+            if (
+                guard?.hasUnsavedChanges() &&
+                !(await guard.prepareClose().catch(() => false))
+            ) {
+                controls.edit.onError?.({
+                    editId: edit.edit_id,
+                    documentId: edit.document_id,
+                    versionId: edit.version_id ?? null,
+                    message:
+                        "Your changes could not be saved, so this edit was left as it is.",
+                });
+                return;
+            }
+            if (!(await resolveEdit(edit, verb, controls.edit))) return;
+            // Unless the reader has opened something else meanwhile.
+            const now = latest.current;
+            if (
+                now.active &&
+                now.mode.kind === "edit" &&
+                now.mode.edit.edit_id === edit.edit_id
+            )
+                now.controls?.edit?.onAdvance();
+        } finally {
+            setResolving(null);
+        }
+    }
+
     return (
         <div className="flex h-full min-h-0 flex-col">
             <DocumentTitleRow
@@ -170,7 +227,10 @@ export function DocumentContent({
                         : undefined
                 }
             />
-            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            <div
+                ref={canvasRef}
+                className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+            >
                 {isExternalSource ? (
                     <CaseView
                         document={resolvedDocument}
@@ -186,7 +246,7 @@ export function DocumentContent({
                         onSaveStateChange={onSaveStateChange}
                         cacheBytes={cacheBytes}
                         refetchKey={refetchKey}
-                        onCloseGuardReady={onCloseGuardReady}
+                        onCloseGuardReady={handleCloseGuardReady}
                         defaultMode="edit"
                         canEdit={canEdit}
                         // Read-only while hidden; a permission that resolves
@@ -227,6 +287,38 @@ export function DocumentContent({
                         quoteFocusKey={quoteFocusKey}
                     />
                 )}
+                {active && controls && mode.kind === "citation" && (
+                    <HighlightBubble
+                        hostRef={canvasRef}
+                        highlightKey={`citation:${mode.citation.ref}:${mode.focusKey ?? 0}:${documentId}:${versionId}`}
+                        hasMark={!!activeDocumentQuote}
+                        label={`Citation ${mode.citation.ref}`}
+                        onPrevious={controls.onPrevious}
+                        onNext={controls.onNext}
+                        onClose={controls.onClose}
+                    />
+                )}
+                {active &&
+                    controls?.edit &&
+                    mode.kind === "edit" &&
+                    !isExternalSource && (
+                        <HighlightBubble
+                            hostRef={canvasRef}
+                            highlightKey={`${highlightEdit?.key}:${versionId}`}
+                            edit={mode.edit}
+                            label="Tracked change"
+                            onPrevious={controls.onPrevious}
+                            onNext={controls.onNext}
+                            onClose={controls.onClose}
+                            onResolve={(verb) => void handleResolve(verb)}
+                            resolving={resolving}
+                            resolveDisabled={
+                                !canEdit ||
+                                controls.edit.busy ||
+                                controls.edit.status !== "pending"
+                            }
+                        />
+                    )}
             </div>
         </div>
     );

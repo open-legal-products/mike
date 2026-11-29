@@ -31,6 +31,7 @@ import { PdfView } from "../shared/views/PdfView";
 import { SpreadsheetView } from "../shared/views/SpreadsheetView";
 import { DocxView } from "../shared/views/DocxView";
 import { FileTypeIcon } from "../shared/FileTypeIcon";
+import { HighlightBubble } from "../shared/HighlightBubble";
 import { DocumentPaneTitle } from "../shared/DocumentPaneTitle";
 import { SubfolderSvgIcon } from "../shared/FolderSvgIcon";
 import { cn } from "@/app/lib/utils";
@@ -155,6 +156,7 @@ export function TRSidePanel({
         DEFAULT_DOCUMENT_PANE_WIDTH,
     );
     const panelRef = useRef<HTMLDivElement>(null);
+    const canvasRef = useRef<HTMLDivElement>(null);
     const resizePointerId = useRef<number | null>(null);
     const resizeStartX = useRef(0);
     const resizeStartWidth = useRef(DEFAULT_DOCUMENT_PANE_WIDTH);
@@ -296,20 +298,25 @@ export function TRSidePanel({
 
     /** Highlights the citation in its document, or clears it if it already is. */
     function handleCitationOpen(citation: ParsedCitation) {
-        const citedDocument = citation.documentId
+        const target = citedDocument(citation);
+        if (target) {
+            setDocCitation(
+                isActiveCitation(citation) ? undefined : citation,
+            );
+            setActiveDocumentId(target.id);
+            setDocumentPaneOpen(true);
+        }
+    }
+
+    /** The cited document, while it is still one of this row's sources. */
+    function citedDocument(citation: ParsedCitation) {
+        return citation.documentId
             ? documents.find(
                   (document) =>
                       document.id === citation.documentId &&
                       row.source_document_ids.includes(document.id),
               )
             : doc;
-        if (citedDocument) {
-            setDocCitation(
-                isActiveCitation(citation) ? undefined : citation,
-            );
-            setActiveDocumentId(citedDocument.id);
-            setDocumentPaneOpen(true);
-        }
     }
 
     function handleSourceDocumentOpen(sourceDocument: Document) {
@@ -322,6 +329,25 @@ export function TRSidePanel({
         preprocessCitations(cell.content?.summary ?? "");
     const { processed: reasoningText, citations: reasoningCitations } =
         preprocessCitations(cell.content?.reasoning ?? "");
+
+    // The bubble above the highlight steps through the cell's citations,
+    // numbered as its badges are: the summary's, then the reasoning's.
+    const cellCitations = [
+        ...summaryCitations.map((citation, index) => ({ citation, index })),
+        ...reasoningCitations.map((citation, index) => ({
+            citation,
+            index: summaryCitations.length + index,
+        })),
+    ].filter(({ citation }) => citedDocument(citation));
+    const shownCitation = cellCitations.findIndex(({ citation }) =>
+        isActiveCitation(citation),
+    );
+    const previousCitation = cellCitations[shownCitation - 1]?.citation;
+    const nextCitation =
+        shownCitation < 0
+            ? undefined
+            : cellCitations[shownCitation + 1]?.citation;
+    const shownNumber = cellCitations[shownCitation]?.index;
 
     return (
         <div
@@ -351,46 +377,71 @@ export function TRSidePanel({
                         fileType={doc.file_type}
                         versionNumber={doc.active_version_number}
                     />
-                    {documentViewType === "docx" ? (
-                        <DocxView
-                            rounded="top-right"
-                            documentId={doc.id}
-                            // A read-only preview: no EigenPal editing toolbar.
-                            toolbarVisible={false}
-                            quotes={
-                                docCitation
-                                    ? [
-                                          {
-                                              page: docCitation.page,
-                                              quote: docCitation.quote,
-                                          },
-                                      ]
-                                    : undefined
-                            }
-                        />
-                    ) : documentViewType === "spreadsheet" ? (
-                        <SpreadsheetView
-                            rounded="top-right"
-                            documentId={doc.id}
-                            highlightCells={
-                                docCitation?.sheet || docCitation?.cell
-                                    ? [
-                                          {
-                                              sheet: docCitation.sheet,
-                                              cell: docCitation.cell,
-                                          },
-                                      ]
-                                    : undefined
-                            }
-                        />
-                    ) : (
-                        <PdfView
-                            rounded="top-right"
-                            doc={{ document_id: doc.id }}
-                            quote={docCitation?.quote}
-                            fallbackPage={docCitation?.page}
-                        />
-                    )}
+                    <div
+                        ref={canvasRef}
+                        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+                    >
+                        {documentViewType === "docx" ? (
+                            <DocxView
+                                rounded="top-right"
+                                documentId={doc.id}
+                                // A read-only preview: no EigenPal editing toolbar.
+                                toolbarVisible={false}
+                                quotes={
+                                    docCitation
+                                        ? [
+                                              {
+                                                  page: docCitation.page,
+                                                  quote: docCitation.quote,
+                                              },
+                                          ]
+                                        : undefined
+                                }
+                            />
+                        ) : documentViewType === "spreadsheet" ? (
+                            <SpreadsheetView
+                                rounded="top-right"
+                                documentId={doc.id}
+                                highlightCells={
+                                    docCitation?.sheet || docCitation?.cell
+                                        ? [
+                                              {
+                                                  sheet: docCitation.sheet,
+                                                  cell: docCitation.cell,
+                                              },
+                                          ]
+                                        : undefined
+                                }
+                            />
+                        ) : (
+                            <PdfView
+                                rounded="top-right"
+                                doc={{ document_id: doc.id }}
+                                quote={docCitation?.quote}
+                                fallbackPage={docCitation?.page}
+                            />
+                        )}
+                        {docCitation && (
+                            <HighlightBubble
+                                hostRef={canvasRef}
+                                highlightKey={JSON.stringify(docCitation)}
+                                label={
+                                    shownNumber === undefined
+                                        ? "Citation"
+                                        : `Citation ${shownNumber + 1}`
+                                }
+                                onPrevious={
+                                    previousCitation &&
+                                    (() => handleCitationOpen(previousCitation))
+                                }
+                                onNext={
+                                    nextCitation &&
+                                    (() => handleCitationOpen(nextCitation))
+                                }
+                                onClose={() => setDocCitation(undefined)}
+                            />
+                        )}
+                    </div>
                 </div>
             )}
 

@@ -106,6 +106,8 @@ describe("mergeAssistantSidePanelTab", () => {
 
         expect(first.focusKey).toBe(1);
         expect(second.focusKey).toBe(2);
+        // Opening a highlight must not put back the file it replaced.
+        expect(mergeAssistantSidePanelTab({ ...first, refetchKey: 3 }, edit).refetchKey).toBe(3);
     });
 });
 

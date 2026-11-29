@@ -481,6 +481,9 @@ export type CaseCitation = {
  */
 export type Citation = DocumentCitation | CaseCitation;
 
+/** A tracked change of an answer, with the document it changes. */
+export type EditTarget = { edit: EditAnnotation; filename: string };
+
 export function panelDocumentType(filename: string): PanelDocumentType {
   const extension = filename.split(".").pop()?.toLowerCase();
   if (extension === "docx" || extension === "doc") return "docx";

@@ -21,10 +21,17 @@ surfaces share `DocumentContent`: the title row, loading and error states, and
 the file-type viewer. Both retain each tab's citation/edit highlight and support
 case-law sources and spreadsheet cell citations. Title actions collapse to
 icons below 600px.
-Citations and proposed edits are read, accepted and rejected in the chat; the
-panel only highlights the cited passage or change and scrolls to it, again each
-time it is opened from the chat. Pressing an active citation clears its
-highlight. DOCX uses EigenPal's native selection geometry; PDFs and legal
+Citations and proposed edits are read in the chat; the panel highlights the
+cited passage or change and scrolls to it, again each time it is opened from the
+chat. A bubble above the highlight (`HighlightBubble`, also used by the tabular
+review) steps to the previous or next citation, or pending change, of the same
+answer, in any document, and clears the highlight; on a change it also accepts
+or rejects it, then moves to the next pending one. It is drawn over the canvas
+and follows the painted marks by frame, hides while they are scrolled away, and
+docks at the bottom when a quote has no mark. Accepting saves the reader's own
+edits first and reloads the file after. Pressing an active citation in the chat
+also clears its highlight.
+DOCX uses EigenPal's native selection geometry; PDFs and legal
 sources mark the quote, and spreadsheets focus the cell. Off-screen tracked
 edits are revealed through the editor's review model by OOXML revision ID, so
 repeated wording on earlier pages cannot redirect navigation to an unrelated

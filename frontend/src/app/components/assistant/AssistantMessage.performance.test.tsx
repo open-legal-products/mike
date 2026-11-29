@@ -26,7 +26,7 @@ describe("assistant streaming work isolation", () => {
         rerender(<AssistantMessage events={events} citations={citations} onCitationClick={latest} />);
         fireEvent.click(container.querySelector('[data-citation-ref="1"]')!);
         expect(first).not.toHaveBeenCalled();
-        expect(latest).toHaveBeenCalledWith(citations[0]);
+        expect(latest).toHaveBeenCalledWith(citations[0], citations);
         expect(parsed).toHaveBeenCalledTimes(1);
     });
     it("renders a safe immediate tail without reprocessing its rich prefix, then flushes canonical formatting", () => {

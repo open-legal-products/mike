@@ -17,7 +17,7 @@ import {
     type AssistantSidePanelTab,
     type AssistantTabDropPosition,
 } from "./AssistantSidePanel";
-import type { Document } from "../shared/types";
+import type { Citation, Document, EditTarget } from "../shared/types";
 
 /**
  * How long the panel takes to slide in or out. The app sidebar folds away and
@@ -43,6 +43,10 @@ export type AssistantDocumentPanelPane = {
     addDocument: (document: Document) => void;
     /** Opens a document in the panel, reporting failures in this chat. */
     openDocument: (document: Document) => void;
+    /** Opens another citation of the answer `siblings` come from. */
+    openCitation: (citation: Citation, siblings: Citation[]) => void;
+    /** Opens another tracked change of the answer `siblings` come from. */
+    openEdit: (target: EditTarget, siblings: EditTarget[]) => void;
 };
 
 /**
@@ -254,9 +258,16 @@ export function useAssistantDocumentPanel() {
                 return next;
             });
             // Accept/reject mutates bytes for this document's current
-            // version; drop the cache so the next DocxView render (or an
-            // explicit re-open) fetches the fresh file.
+            // version; drop the cache and load the fresh file wherever it is
+            // open, or the change would show as pending once it repaints.
             invalidateDocxBytes(args.documentId);
+            setTabs((prev) =>
+                prev.map((tab) =>
+                    tab.document.document_id === args.documentId
+                        ? { ...tab, refetchKey: (tab.refetchKey ?? 0) + 1 }
+                        : tab,
+                ),
+            );
         },
         [],
     );
@@ -328,7 +339,8 @@ export function useAssistantDocumentPanel() {
         setTabs((prev) => {
             const index = prev.findIndex((tab) => tab.id === tabId);
             if (index < 0 || prev[index].kind === "document") return prev;
-            const { id, document, warning, initialScrollTop } = prev[index];
+            const { id, document, warning, initialScrollTop, refetchKey } =
+                prev[index];
             const next = prev.slice();
             next[index] = {
                 kind: "document",
@@ -336,6 +348,7 @@ export function useAssistantDocumentPanel() {
                 document,
                 warning,
                 initialScrollTop,
+                refetchKey,
             };
             return next;
         });
@@ -400,6 +413,7 @@ export function useAssistantDocumentPanel() {
             handleWarningDismiss,
             handleCloseAnnotation,
             handleScrollChange,
+            panes,
             registerPane,
             setActivePane,
             getTargetPane,

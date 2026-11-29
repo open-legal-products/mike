@@ -172,6 +172,16 @@ describe("TRSidePanel", () => {
         fireEvent.click(badge());
         expect(screen.getByTestId("pdf")).toHaveAttribute("data-quote", "Exact language");
 
+        // The bubble above the quote clears it too. The other citation's source
+        // is gone, so there is nothing to step to.
+        const inBubble = (name: string) => screen.getByLabelText(name);
+        expect(screen.getByLabelText("Citation 1")).toBeInTheDocument();
+        expect(inBubble("Previous citation")).toBeDisabled();
+        expect(inBubble("Next citation")).toBeDisabled();
+        fireEvent.click(inBubble("Clear highlight"));
+        expect(screen.getByTestId("pdf")).not.toHaveAttribute("data-quote");
+        expect(screen.queryByLabelText("Citation 1")).toBeNull();
+
         // A new citation and source removal can arrive together. Reconciliation
         // must not clear the new citation while retiring the old selection.
         view.rerender(<TRSidePanel cell={cell} row={row} rows={[row]}
@@ -300,4 +310,32 @@ it.each(["membership", "document"] as const)("does not render an initial source 
     view.rerender(<TRSidePanel {...props} />);
     view.rerender(<TRSidePanel {...removed} />);
     expect(screen.getByText("PDF doc-2")).toBeInTheDocument();
+});
+
+it("steps through the cell's citations, its summary's then its reasoning's", () => {
+    const documents = [
+        { id: "doc-1", filename: "First.pdf", file_type: "pdf" },
+        { id: "doc-2", filename: "Second.pdf", file_type: "pdf" },
+    ] as Document[];
+    const row = { id: "row-1", label: "Closing", row_type: "folder",
+        document_id: null, source_document_ids: ["doc-1", "doc-2"] } as TabularReviewRow;
+    const column = { index: 0, name: "Clause", prompt: "Extract" } as ColumnConfig;
+    const cell = { id: "cell-1", row_id: row.id, column_index: 0, status: "done", content: {
+        summary: "One [[document:doc-1||page:1||quote:First]] two [[document:doc-2||page:2||quote:Second]]",
+        flag: "grey", reasoning: "Because [[document:doc-1||page:3||quote:Third]]" } } as TabularCell;
+    render(<TRSidePanel cell={cell} row={row} rows={[row]} documents={documents} column={column}
+        columns={[column]} onClose={vi.fn()} onNavigate={vi.fn()} />);
+    const press = (name: string) => fireEvent.click(screen.getByLabelText(name));
+    const shown = () => [screen.getByTestId("pdf").textContent, screen.getByTestId("pdf").dataset.quote,
+        screen.getByLabelText(/^Citation \d/).getAttribute("aria-label")];
+
+    fireEvent.click(screen.getByTitle('Page 1: "First"'));
+    expect(shown()).toEqual(["PDF doc-1", "First", "Citation 1"]);
+    press("Next citation");
+    expect(shown()).toEqual(["PDF doc-2", "Second", "Citation 2"]);
+    press("Next citation");
+    expect(shown()).toEqual(["PDF doc-1", "Third", "Citation 3"]);
+    expect(screen.getByLabelText("Next citation")).toBeDisabled();
+    press("Previous citation");
+    expect(shown()).toEqual(["PDF doc-2", "Second", "Citation 2"]);
 });

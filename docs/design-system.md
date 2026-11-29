@@ -334,6 +334,7 @@ Use the lowest tier that communicates the required depth:
 | Float | `liquid-glass-float` | Solid-fill open dropdowns/submenus, `AppSidebar`, page sheets (`PageSheet`), and persistent app/assistant/document/tabular side panels. Uses the original AppSidebar shadow depth. |
 | Modal | `liquid-glass-modal` | The modal frame only; modal contents use the appropriate general tier. |
 | Translucent | `liquid-glass-translucent` | Chat composer, ask-input surfaces, slash menus, and other translucent content overlays. |
+| Translucent even modifier | `liquid-glass-translucent-even` | A small translucent surface its buttons fill, such as the highlight bubble: no insets, and the same edge all round. Use `LIQUID_GLASS_TRANSLUCENT_EVEN_CLASS`. |
 | Translucent action modifier | `liquid-glass-translucent-action` | Compact over-message actions such as scroll-to-bottom; use with `liquid-glass-translucent`. |
 
 Interactive color is separate from elevation so every tier can share one

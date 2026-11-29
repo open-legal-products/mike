@@ -16,7 +16,8 @@ import { documentCapabilities } from "../shared/documentCapabilities";
 import { BookOpenText } from "lucide-react";
 import { DocumentContent, type DocumentContentMode } from "@/app/components/shared/DocumentContent";
 import { DocumentTabBar } from "../shared/DocumentTabBar";
-import type { Citation, EditAnnotation, PanelDocument } from "../shared/types";
+import type { Citation, EditAnnotation, EditTarget, PanelDocument } from "../shared/types";
+import type { HighlightControls } from "../shared/highlightControls";
 import { cn } from "@/app/lib/utils";
 import { LIQUID_GLASS_FLOAT_CLASS } from "@/app/components/ui/liquid-surface";
 import { reorderTabs, type TabDropPosition } from "@/app/lib/reorderTabs";
@@ -39,6 +40,8 @@ type CommonTab = {
     initialScrollTop?: number | null;
     /** Changes each time the tab is opened again, to scroll to its highlight. */
     focusKey?: number;
+    /** Changes when the stored file has, to load it again. */
+    refetchKey?: number;
 };
 
 export type DocumentTab = CommonTab & { kind: "document" };
@@ -46,11 +49,17 @@ export type DocumentTab = CommonTab & { kind: "document" };
 export type CitationTab = CommonTab & {
     kind: "citation";
     citation: Citation;
+    /** The citations of the same answer, and the chat that shows it. */
+    siblings?: Citation[];
+    paneId?: string;
 };
 
 export type EditTab = CommonTab & {
     kind: "edit";
     edit: EditAnnotation;
+    /** The tracked changes of the same answer, and the chat that shows it. */
+    siblings?: EditTarget[];
+    paneId?: string;
 };
 
 export type AssistantSidePanelTab = DocumentTab | CitationTab | EditTab;
@@ -89,6 +98,7 @@ export function mergeAssistantSidePanelTab(
         warning: existing.warning,
         initialScrollTop: existing.initialScrollTop,
         focusKey: (existing.focusKey ?? 0) + 1,
+        refetchKey: existing.refetchKey,
     };
 }
 
@@ -146,6 +156,8 @@ interface Props {
      * documentId. Used to signal "accept/reject in flight".
      */
     isEditorReloading?: (documentId: string) => boolean;
+    /** What the bubble above a tab's highlight does. */
+    highlightControls?: (tab: AssistantSidePanelTab) => HighlightControls | null;
     onWarningDismiss?: (tabId: string) => void;
     onScrollChange?: (tabId: string, scrollTop: number) => void;
     /**
@@ -205,6 +217,7 @@ export function AssistantSidePanel({
     documentActions,
     onReorderTabs,
     isEditorReloading,
+    highlightControls,
     onWarningDismiss,
     onScrollChange,
     onOpenDocuments,
@@ -396,6 +409,8 @@ export function AssistantSidePanel({
                                 }
                                 document={tab.document}
                                 mode={mode}
+                                controls={highlightControls?.(tab)}
+                                refetchKey={tab.refetchKey}
                                 isReloading={
                                     isEditorReloading?.(
                                         tab.document.document_id,

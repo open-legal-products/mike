@@ -9,20 +9,23 @@ import {
     DocumentContent,
     type DocumentContentMode,
 } from "@/app/components/shared/DocumentContent";
+import type { HighlightControls } from "@/app/components/shared/highlightControls";
 import { ProjectWorkspaceTips } from "./ProjectWorkspaceTips";
 import {
     panelDocumentFromCitation,
     type Citation,
     type Document,
     type EditAnnotation,
+    type EditTarget,
     type PanelDocument,
 } from "@/app/components/shared/types";
 import { resolveDocumentViewType } from "@/app/lib/documentViewType";
 import { cn } from "@/app/lib/utils";
 
 export type ProjectDocumentAnnotation =
-    | { kind: "citation"; citation: Citation }
-    | { kind: "edit"; edit: EditAnnotation };
+    // `siblings` are the citations, or the tracked changes, of the same answer.
+    | { kind: "citation"; citation: Citation; siblings?: Citation[] }
+    | { kind: "edit"; edit: EditAnnotation; siblings?: EditTarget[] };
 
 export type ProjectDocumentTab = {
     documentId: string;
@@ -46,6 +49,11 @@ interface Props {
     /** Whether the viewer may edit the project's documents. */
     canEdit?: boolean;
     documentPermissions?: (documentId: string) => DocumentPermissions;
+    /** What the bubble above a tab's highlight does. */
+    highlightControls?: (
+        documentId: string,
+        annotation: ProjectDocumentAnnotation,
+    ) => HighlightControls | null;
     onWarningDismiss: (documentId: string) => void;
     onCloseGuardReady?: (documentId: string, guard: DocxCloseGuard | null) => void;
     onDownloadReady?: (
@@ -63,6 +71,7 @@ export const ProjectDocumentPanels = memo(function ProjectDocumentPanels({
     onVersionChange,
     canEdit = false,
     documentPermissions,
+    highlightControls,
     onWarningDismiss,
     onDownloadReady,
     onCloseGuardReady,
@@ -152,6 +161,10 @@ export const ProjectDocumentPanels = memo(function ProjectDocumentPanels({
                         <DocumentContent
                             document={panelDocument}
                             mode={mode}
+                            controls={
+                                annotation &&
+                                highlightControls?.(tab.documentId, annotation)
+                            }
                             canEdit={canEdit && documentPermissions?.(tab.documentId).canEdit === true}
                             onVersionChange={
                                 onVersionChange

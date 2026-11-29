@@ -133,6 +133,9 @@ describe("Legal Data Hunter citation to document panel", () => {
         expect(within(panel).getByRole("article").textContent).toBe(`Fair hearing${body}`);
         clickInlineCitation();
         await waitFor(() => expect(article.querySelector(".case-quote-highlight")).toHaveTextContent(quote));
+        // So does the bubble above the quote.
+        fireEvent.click(within(panel).getByLabelText("Clear highlight"));
+        await waitFor(() => expect(article.querySelector(".case-quote-highlight")).toBeNull());
         expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
     });
 

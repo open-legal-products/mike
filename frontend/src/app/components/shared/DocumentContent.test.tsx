@@ -8,6 +8,7 @@ import {
     fireEvent,
     render,
     screen,
+    waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectDocumentPanels } from "../projects/ProjectDocumentPanels";
@@ -17,8 +18,10 @@ import {
     type EditAnnotation,
 } from "./types";
 import { DocumentContent, type DocumentContentMode } from "./DocumentContent";
+import type { HighlightControls } from "./highlightControls";
 
-const { viewer, loadVersions } = vi.hoisted(() => ({
+const { viewer, loadVersions, resolveEdit } = vi.hoisted(() => ({
+    resolveEdit: vi.fn(),
     viewer: vi.fn(),
     loadVersions: vi.fn(),
 }));
@@ -44,6 +47,7 @@ vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@/app/lib/mikeApi")>()),
     getDocument: vi.fn().mockResolvedValue({ can_edit: true, can_delete: true }),
     listDocumentVersions: loadVersions,
+    resolveDocumentEdit: resolveEdit,
 }));
 
 const citation: DocumentCitation = {
@@ -421,3 +425,127 @@ it.each(["assistant", "project"] as const)(
         expect(viewerProps().quotes).toBeUndefined();
     },
 );
+
+describe("highlight bubble", () => {
+    const document = panelDocumentFromCitation(citation);
+    const controls = (overrides: Partial<NonNullable<HighlightControls["edit"]>> = {}) => ({
+        onPrevious: vi.fn(),
+        onNext: vi.fn(),
+        onClose: vi.fn(),
+        edit: {
+            status: "pending" as const,
+            busy: false,
+            onAdvance: vi.fn(),
+            onResolveStart: vi.fn(),
+            onResolved: vi.fn(),
+            onError: vi.fn(),
+            ...overrides,
+        },
+    });
+    const show = (
+        mode: DocumentContentMode,
+        actions: HighlightControls | null,
+        props: { active?: boolean; canEdit?: boolean } = {},
+    ) => <DocumentContent document={document} mode={mode} controls={actions} canEdit {...props} />;
+    const bubble = () => screen.queryByLabelText(/^(Citation \d|Tracked change)/);
+    const button = (name: string) => (screen.queryByLabelText(name) ?? screen.getByText(name)).closest("button")!;
+    const editMode: DocumentContentMode = { kind: "edit", edit };
+
+    it("offers previous, next and close beside a quote, and nothing to accept", () => {
+        const { onPrevious, onNext, onClose } = controls();
+        render(show({ kind: "citation", citation }, { onPrevious, onNext, onClose }));
+        expect(bubble()).toHaveAttribute("aria-label", "Citation 1");
+        fireEvent.click(button("Previous citation"));
+        fireEvent.click(button("Next citation"));
+        fireEvent.click(button("Clear highlight"));
+        for (const handler of [onPrevious, onNext, onClose]) expect(handler).toHaveBeenCalledOnce();
+        expect(screen.queryByText("Accept")).toBeNull();
+    });
+
+    it("is shown only for a highlight, in the open tab, where the host controls it", () => {
+        const { rerender } = render(show({ kind: "document" }, controls()));
+        expect(bubble()).toBeNull();
+        rerender(show(editMode, controls(), { active: false }));
+        expect(bubble()).toBeNull();
+        rerender(show(editMode, null));
+        expect(bubble()).toBeNull();
+        rerender(show(editMode, controls()));
+        expect(bubble()).toHaveAttribute("aria-label", "Tracked change");
+    });
+
+    it.each(["accept", "reject"] as const)("can %s a change, then moves on", async (verb) => {
+        resolveEdit.mockResolvedValue({ status: `${verb}ed`, version_id: "v1", download_url: null });
+        const actions = controls();
+        render(show(editMode, actions));
+        fireEvent.click(button(verb === "accept" ? "Accept" : "Reject"));
+        await waitFor(() => expect(actions.edit.onAdvance).toHaveBeenCalledOnce());
+        expect(resolveEdit).toHaveBeenCalledExactlyOnceWith("doc", "edit", verb);
+        expect(actions.edit.onResolveStart).toHaveBeenCalledWith({ editId: "edit", documentId: "doc", verb });
+        expect(actions.edit.onResolved).toHaveBeenCalledWith(
+            expect.objectContaining({ editId: "edit", status: `${verb}ed` }),
+        );
+    });
+
+    it("stays on a change that could not be saved", async () => {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        resolveEdit.mockRejectedValue(new Error("offline"));
+        const actions = controls();
+        render(show(editMode, actions));
+        fireEvent.click(button("Accept"));
+        await waitFor(() => expect(actions.edit.onError).toHaveBeenCalledOnce());
+        expect(actions.edit.onAdvance).not.toHaveBeenCalled();
+        await waitFor(() => expect(button("Accept")).toBeEnabled());
+    });
+
+    it("does not pull the reader back from something they opened meanwhile", async () => {
+        let finish = (_: unknown) => {};
+        resolveEdit.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+        const actions = controls();
+        const { rerender } = render(show(editMode, actions));
+        fireEvent.click(button("Accept"));
+        const other = controls();
+        rerender(show({ kind: "edit", edit: { ...edit, edit_id: "other" } }, other));
+        finish({ status: "accepted", version_id: "v1", download_url: null });
+        await waitFor(() => expect(actions.edit.onResolved).toHaveBeenCalledOnce());
+        expect(actions.edit.onAdvance).not.toHaveBeenCalled();
+        expect(other.edit.onAdvance).not.toHaveBeenCalled();
+    });
+
+    it("saves what the reader has typed before the server changes the file", async () => {
+        resolveEdit.mockResolvedValue({ status: "accepted", version_id: "v1", download_url: null });
+        const actions = controls();
+        render(show(editMode, actions));
+        const order: string[] = [];
+        const guard = (saved: boolean) => ({
+            hasUnsavedChanges: () => true,
+            prepareClose: async () => { order.push("save"); return saved; },
+            discard: vi.fn(),
+        });
+        viewerProps().onCloseGuardReady(guard(false));
+        fireEvent.click(button("Accept"));
+        await waitFor(() => expect(actions.edit.onError).toHaveBeenCalledOnce());
+        expect(resolveEdit).not.toHaveBeenCalled();
+
+        await waitFor(() => expect(button("Accept")).toBeEnabled());
+        viewerProps().onCloseGuardReady(guard(true));
+        resolveEdit.mockImplementation(async () => {
+            order.push("resolve");
+            return { status: "accepted", version_id: "v1", download_url: null };
+        });
+        fireEvent.click(button("Accept"));
+        await waitFor(() => expect(actions.edit.onAdvance).toHaveBeenCalledOnce());
+        expect(order).toEqual(["save", "save", "resolve"]);
+    });
+
+    it.each([
+        ["the reader cannot edit", {}, false],
+        ["it is being resolved elsewhere", { busy: true }, true],
+        ["it is already resolved", { status: "accepted" as const }, true],
+    ])("cannot accept or reject when %s", (_, overrides, canEdit) => {
+        render(show(editMode, controls(overrides), { canEdit }));
+        expect(button("Accept")).toBeDisabled();
+        expect(button("Reject")).toBeDisabled();
+        expect(button("Next change")).toBeEnabled();
+        expect(button("Clear highlight")).toBeEnabled();
+    });
+});

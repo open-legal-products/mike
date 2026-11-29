@@ -14,6 +14,7 @@ import { panelDocumentAtVersion } from "@/app/lib/panelDocumentAtVersion";
 import { userFacingApiError } from "@/app/lib/userFacingError";
 import { cn } from "@/app/lib/utils";
 import type { PanelDocument } from "../shared/types";
+import { citationControls, editControls } from "../shared/highlightControls";
 import { AssistantSidePanel } from "./AssistantSidePanel";
 import type { AssistantDocumentPanel } from "./useAssistantDocumentPanel";
 
@@ -159,6 +160,41 @@ export function AssistantDocumentPanelHost({
                         isEditorReloading={(documentId) =>
                             panel.reloadingDocIds.has(documentId)
                         }
+                        highlightControls={(tab) => {
+                            if (tab.kind === "document") return null;
+                            // Other citations and edits open through the chat
+                            // they belong to, which may have closed since.
+                            const pane = tab.paneId
+                                ? panel.panes[tab.paneId]
+                                : undefined;
+                            const close = () =>
+                                panel.handleCloseAnnotation(tab.id);
+                            if (tab.kind === "citation") {
+                                const siblings = (pane && tab.siblings) ?? [];
+                                return citationControls({
+                                    citation: tab.citation,
+                                    siblings,
+                                    open: (citation) =>
+                                        pane?.openCitation(citation, siblings),
+                                    close,
+                                });
+                            }
+                            const siblings = (pane && tab.siblings) ?? [];
+                            return editControls({
+                                edit: tab.edit,
+                                siblings,
+                                statuses: panel.resolvedEditStatuses,
+                                busy: panel.reloadingEditIds.has(
+                                    tab.edit.edit_id,
+                                ),
+                                open: (target) =>
+                                    pane?.openEdit(target, siblings),
+                                close,
+                                onResolveStart: panel.handleEditResolveStart,
+                                onResolved: panel.handleEditResolved,
+                                onError: panel.handleEditError,
+                            });
+                        }}
                         onWarningDismiss={panel.handleWarningDismiss}
                         onScrollChange={panel.handleScrollChange}
                         onOpenDocuments={() => setOpenDocumentsModalOpen(true)}

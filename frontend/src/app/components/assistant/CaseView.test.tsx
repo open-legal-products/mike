@@ -132,6 +132,12 @@ describe("CaseView", () => {
         expect(screen.getByText("Dissent content")).toBeVisible();
     });
 
+    it("does not use the class EigenPal takes out of the text flow", () => {
+        const quote = { quote: "Lead content", target: { subdocument_id: "case:test:opinion:1" } };
+        const { container } = render(<CaseView document={{ ...document, quote }} activeQuote={quote} />);
+        expect(container.querySelector(".case-quote-highlight")).not.toHaveClass("docx-text-highlight");
+    });
+
     it("marks the full case quote across nested HTML nodes", () => {
         const quote = {
             quote: "The Court therefore concludes that relief is denied",
