@@ -16,9 +16,10 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@/app/components/shared/types";
 
-const { routerReplaceMock, reportErrorMock, reported } = vi.hoisted(() => ({
+const { routerReplaceMock, reportErrorMock, reportGatewayLimitMock, reported } = vi.hoisted(() => ({
     routerReplaceMock: vi.fn(),
     reportErrorMock: vi.fn(),
+    reportGatewayLimitMock: vi.fn(),
     reported: new WeakSet<object>(),
 }));
 vi.mock("next/navigation", () => ({
@@ -41,9 +42,9 @@ vi.mock("@/app/lib/errorReporting", () => {
         trackPendingRequest: () => () => {},
         reportNetworkFailure: (error: unknown) => mark(error),
         reportApiFailure: vi.fn(),
-        // These tests end their streams without [DONE]; what that reports is
+        // Some fixtures end after terminal error frames; truncation reporting is
         // covered in assistantTurnStream.test.ts.
-        reportGatewayLimit: vi.fn(),
+        reportGatewayLimit: reportGatewayLimitMock,
         isReported: (error: unknown) => {
             let current = error;
             for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
@@ -268,7 +269,7 @@ describe("useAssistantChat retry", () => {
         await act(async () => {
             liveStream.enqueue(
                 new TextEncoder().encode(
-                    'data: {"type":"content_delta","text":"Still here."}\n\n',
+                    'data: {"type":"content_delta","text":"Still here."}\n\ndata: [DONE]\n\n',
                 ),
             );
             liveStream.close();
@@ -623,6 +624,87 @@ it.each([undefined, "chat-existing"])("does not repost an uncertain delivery bef
 
 
 describe("terminal transport ownership", () => {
+    it.each([undefined, "project-1"])("recovers clean EOF without reposting or reporting a terminal failure (project: %s)", async (projectId) => {
+        vi.useFakeTimers();
+        fetchMock.mockReset();
+        fetchMock
+            .mockResolvedValueOnce(sseResponse([
+                'id: 1\ndata: {"type":"chat_id","chatId":"chat-1","turnId":"turn-1"}\n\n',
+                'id: 2\ndata: {"type":"content_delta","text":"Hello"}\n\n',
+            ]))
+            .mockResolvedValueOnce(sseResponse([
+                'id: 3\ndata: {"type":"content_delta","text":" world"}\n\n',
+                'id: 4\ndata: [DONE]\n\n',
+            ]));
+        const { result, unmount } = renderHook(() => ({ chat: useAssistantChat({ chatId: "chat-1", projectId }), toasts: useToasts() }));
+        try {
+            await act(async () => {
+                const pending = result.current.chat.handleChat(userMessage());
+                await vi.advanceTimersByTimeAsync(1000);
+                expect(await pending).toBe("chat-1");
+            });
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+            expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+            expect(fetchMock.mock.calls[1][0]).toBe("/api/chat/chat-1/turn/turn-1/stream?from=3");
+            expect(result.current.chat.messages.at(-1)).toMatchObject({
+                events: [{ type: "content", text: "Hello world" }],
+            });
+            expect(result.current.chat.messages.at(-1)?.error).toBeUndefined();
+            expect(result.current.chat.isResponseLoading).toBe(false);
+            expect(result.current.toasts).toHaveLength(0);
+            expect(reportErrorMock).not.toHaveBeenCalled();
+            expect(reportGatewayLimitMock).toHaveBeenCalledExactlyOnceWith("stream-incomplete");
+        } finally {
+            unmount();
+            vi.useRealTimers();
+        }
+    });
+
+    it("reports exhausted clean EOF recovery once and offers history, never a new POST", async () => {
+        vi.useFakeTimers();
+        fetchMock.mockReset();
+        fetchMock.mockResolvedValueOnce(sseResponse([
+            'id: 1\ndata: {"type":"chat_id","chatId":"chat-1","turnId":"turn-1"}\n\n',
+            'id: 2\ndata: {"type":"content_delta","text":"Partial"}\n\n',
+        ])).mockImplementation(async () => sseResponse([]));
+        const { result, unmount } = renderHook(() => ({ chat: useAssistantChat({ chatId: "chat-1" }), toasts: useToasts() }));
+        try {
+            await act(async () => {
+                const pending = result.current.chat.handleChat(userMessage());
+                await vi.advanceTimersByTimeAsync(2000);
+                expect(await pending).toBeNull();
+            });
+            expect(fetchMock).toHaveBeenCalledTimes(3);
+            expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+            expect(fetchMock.mock.calls.slice(1).map(([url]) => url)).toEqual([
+                "/api/chat/chat-1/turn/turn-1/stream?from=3", "/api/chat/chat-1/turn/turn-1/stream?from=3",
+            ]);
+            expect(result.current.chat.messages.at(-1)?.events).toEqual([{ type: "content", text: "Partial" }]);
+            expect(result.current.chat.messages.at(-1)?.error).toBe("Mike couldn't finish this answer. Try again.");
+            expect(result.current.chat.isResponseLoading).toBe(false);
+            expect(result.current.toasts).toHaveLength(1);
+            const retry = retryAction(result.current.toasts[0]);
+            expect(retry).toBeDefined();
+            fetchMock.mockResolvedValueOnce(Response.json({
+                chat: { id: "chat-1" },
+                messages: [{ id: "u1", role: "user", content: "why?" }, { id: "a1", role: "assistant", content: [{ type: "content", text: "Complete answer" }] }],
+                active_turn: null,
+            }));
+            await act(async () => { await retry?.onClick(); });
+            expect(fetchMock).toHaveBeenCalledTimes(4);
+            expect(fetchMock.mock.calls[3][0]).toBe("/api/chat/chat-1");
+            expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+            expect(result.current.chat.messages.at(-1)?.content).toBe("Complete answer");
+            expect(reportGatewayLimitMock).toHaveBeenCalledTimes(3);
+            expect(reportErrorMock).toHaveBeenCalledTimes(1);
+            expect(reportErrorMock.mock.calls[0][0]).toMatchObject({ message: "Chat stream ended before the completion marker." });
+            expect(reportErrorMock.mock.calls[0][1]).toMatchObject({ tags: { component: "assistant-chat", stage: "chat-stream" } });
+        } finally {
+            unmount();
+            vi.useRealTimers();
+        }
+    });
+
     it("reports a body network failure after fetch has resolved, before turn metadata", async () => {
         fetchMock.mockReset();
         const stream = new ReadableStream<Uint8Array>({
