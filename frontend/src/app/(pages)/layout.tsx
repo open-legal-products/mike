@@ -102,7 +102,15 @@ export default function MikeLayout({
                 <PageChromeContext.Provider value={pageChromeValue}>
                     <SidebarContext.Provider value={sidebarValue}>
                         <div className="h-dvh flex flex-col bg-app-background">
-                            <div className="flex-1 flex min-w-0 overflow-visible">
+                            {/* Clears the desktop app's traffic lights, and
+                                is what the window is dragged by there. It has
+                                no height in a browser. */}
+                            <div
+                                aria-hidden
+                                data-slot="desktop-titlebar"
+                                className="h-(--desktop-titlebar-inset) shrink-0"
+                            />
+                            <div className="flex-1 flex min-h-0 min-w-0 overflow-visible">
                                 <AppSidebar
                                     isOpen={isSidebarOpen}
                                     onToggle={handleSidebarToggle}
@@ -110,7 +118,7 @@ export default function MikeLayout({
                                 <div
                                     ref={contentAreaRef}
                                     data-slot="content-area"
-                                    className="flex-1 flex flex-col h-dvh md:overflow-hidden relative w-full"
+                                    className="flex-1 flex flex-col h-(--app-viewport-height) md:overflow-hidden relative w-full"
                                 >
                                     {/* Mobile header */}
                                     <div

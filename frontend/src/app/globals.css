@@ -8,6 +8,14 @@
    primitives in @mike/ui live outside it and are registered here. */
 @source "../../../packages/ui/src";
 
+/* The desktop app draws its window controls over the top of the page and
+   sets --desktop-titlebar-inset to the height they need. The app shell leaves
+   that strip clear, so anything sized to the window uses this height. */
+:root {
+    --desktop-titlebar-inset: 0px;
+    --app-viewport-height: calc(100dvh - var(--desktop-titlebar-inset));
+}
+
 /* Table surfaces are transparent. Sticky layers retain an opaque page-color
    backing so content scrolling beneath them never shows through. */
 .table-surface {
