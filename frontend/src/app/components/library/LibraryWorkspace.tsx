@@ -133,7 +133,7 @@ export function useLibraryWorkspace() {
     return context;
 }
 
-export function LibraryWorkspaceProvider({
+function LibraryWorkspaceProvider({
     children,
 }: {
     children: ReactNode;
