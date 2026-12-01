@@ -141,6 +141,33 @@ it("opens the original version afresh when the tab of a replayed editor returns 
     expect(replaceVersion.mock.calls[0][4]).toEqual({ expectedContentSha256: sha(1), generatePdf: false });
 });
 
+it("leaves a newly opened view alone when a replay finishes after its tab has moved on", async () => {
+    vi.mocked(authenticatedFetch).mockImplementation(async (url) =>
+        new Response(new Uint8Array([String(url).includes("version=v3") ? 3 : 1])));
+    const view = (versionId: string) => <DocxView documentId="late" versionId={versionId} cacheBytes={false} defaultMode="edit" />;
+    const { rerender } = render(view("v1"));
+    await editorReady("Document revision 1");
+    let finish!: (taken: boolean) => void;
+    replayEdit.mockReturnValue(new Promise<boolean>((resolve) => { finish = resolve; }));
+    const adopted = vi.fn();
+    const stop = onDocEditAdopted(adopted);
+    const taken = offer("late", replayOf(sha(1), sha(2)));
+    await waitFor(() => expect(replayEdit).toHaveBeenCalled());
+
+    // The reader opens another version while the edit is still being replayed.
+    rerender(view("v3"));
+    const opened = await editorReady("Document revision 3");
+    await act(async () => {
+        finish(true);
+        expect(await taken).toBe(false);
+    });
+    stop();
+
+    // The editor that took the edit is gone: nothing follows it anywhere.
+    expect(adopted).not.toHaveBeenCalled();
+    expect(screen.getByTestId("renderer-scroll")).toBe(opened);
+});
+
 it("does not count the replay's own changes as the reader's unsaved edits", async () => {
     const saveState = vi.fn();
     render(<DocxView documentId="quiet" versionId="v1" cacheBytes={false} defaultMode="edit" onSaveStateChange={saveState} />);
