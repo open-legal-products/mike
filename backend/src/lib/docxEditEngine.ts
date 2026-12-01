@@ -267,6 +267,30 @@ class Session {
         return out;
     }
 
+    /**
+     * The model ranges of a paragraph that are link text. One query a
+     * character, because the engine answers a span's link only when a single
+     * link covers all of it.
+     */
+    linkRanges(paragraph: AutomationHandle, length: number): [number, number][] {
+        if (!length) return [];
+        const response = this.host.execute({
+            operations: Array.from({ length }, (_, offset): AutomationOperation => ({
+                op: "getHyperlink",
+                span: { start: { paragraph, offset }, end: { paragraph, offset: offset + 1 } },
+            })),
+        });
+        const ranges: [number, number][] = [];
+        response.results.forEach((result, offset) => {
+            const value = result.status === "ok" ? result.value : null;
+            if (value?.kind !== "text" || !value.text) return;
+            const last = ranges[ranges.length - 1];
+            if (last && last[1] === offset) last[1] = offset + 1;
+            else ranges.push([offset, offset + 1]);
+        });
+        return ranges;
+    }
+
     /** A batch that may be refused, answered as null instead of thrown. */
     private attempt(operations: AutomationOperation[]): AutomationBatchResponse | null {
         const response = this.host.execute({ operations });
@@ -330,11 +354,15 @@ const RESYNC_WINDOW = 600;
  * the same character, or -1 where the model has none.
  *
  * The two texts are the same words read two ways. The model also counts what
- * the accepted view leaves out (pending deletions — passed as `hidden` — tabs,
- * line breaks, hyperlink text, and one placeholder per field or picture), and
+ * the accepted view leaves out (pending deletions and link text — passed as
+ * `hidden` — tabs, line breaks, and one placeholder per field or picture), and
  * the accepted view spells out a field's cached result where the model holds
  * the placeholder. So this walks both, and on a mismatch skips the shortest
  * stretch of either that brings them back in step.
+ *
+ * Whole stretches of words the view omits have to be named in `hidden`: left
+ * to the walk, a link reading "Fee: $100." followed by the same words as
+ * ordinary text would have those words matched to the link.
  */
 export function alignViewToModel(
     view: string,
@@ -669,18 +697,28 @@ function refsOf(revisions: readonly Revision[]): Set<string> {
     return new Set(revisions.map((revision) => revision.handle.ref));
 }
 
-/** Pending deletions inside one paragraph, as model ranges the accepted view omits. */
+/**
+ * The model ranges of one paragraph that its accepted view omits whole:
+ * pending deletions and link text.
+ */
 function hiddenRanges(
+    session: Session,
     paragraph: AutomationHandle,
     revisions: readonly Revision[],
-    modelLength: number,
+    view: string,
+    model: string,
 ): [number, number][] {
-    return revisions
-        .filter((revision) => revision.kind === "Delete")
-        .map((revision): [number, number] => [
-            revision.span.start.paragraph.ref === paragraph.ref ? revision.span.start.offset : 0,
-            revision.span.end.paragraph.ref === paragraph.ref ? revision.span.end.offset : modelLength,
-        ]);
+    // A paragraph both read alike holds neither, and needs no looking up.
+    if (view === model) return [];
+    return [
+        ...revisions
+            .filter((revision) => revision.kind === "Delete")
+            .map((revision): [number, number] => [
+                revision.span.start.paragraph.ref === paragraph.ref ? revision.span.start.offset : 0,
+                revision.span.end.paragraph.ref === paragraph.ref ? revision.span.end.offset : model.length,
+            ]),
+        ...session.linkRanges(paragraph, model.length),
+    ];
 }
 
 function applyText(
@@ -695,7 +733,7 @@ function applyText(
         const model = session.modelText(paragraph);
         const before = session.revisions({ paragraph });
         const view = views[item.para];
-        const map = alignViewToModel(view, model, hiddenRanges(paragraph, before, model.length));
+        const map = alignViewToModel(view, model, hiddenRanges(session, paragraph, before, view, model));
         const target = modelTarget(view, model.length, map, item.start, item.end, item.inserted);
         if (!target) return "This text sits inside a field or other content that cannot be edited here.";
         const text = inlineText(target.text);
@@ -766,7 +804,7 @@ function applyFormat(
     const model = session.modelText(paragraph);
     const before = session.revisions({ paragraph });
     const view = views[item.para];
-    const map = alignViewToModel(view, model, hiddenRanges(paragraph, before, model.length));
+    const map = alignViewToModel(view, model, hiddenRanges(session, paragraph, before, view, model));
     const target = modelTarget(view, model.length, map, item.start, item.end, "");
     if (!target || target.end <= target.start) {
         return "This text sits inside a field or other content that cannot be formatted here.";
