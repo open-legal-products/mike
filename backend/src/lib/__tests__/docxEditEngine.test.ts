@@ -581,6 +581,24 @@ describe("applyDocxEdits", () => {
         await expect(extractDocxBodyText(result.bytes)).resolves.toBe("Fee: $200.");
     });
 
+    it("takes an anchor that repeats inside its one paragraph", async () => {
+        const source = await docxOf([
+            new Paragraph({ children: [new TextRun("The fees are fixed fees.")] }),
+            new Paragraph({ children: [new TextRun("Payment is monthly.")] }),
+            new Paragraph({ children: [new TextRun("Notices are sent by email.")] }),
+        ]);
+        const result = await applyDocxEdits(source, [
+            { type: "insert_paragraph", anchor: "Payment", position: "after", text: "Late payment bears interest.", format_like: "fees" },
+            { type: "delete_paragraph", anchor: "fees" },
+        ], { author: AUTHOR });
+
+        expect(result.errors).toEqual([]);
+        expect(result.changes.map((change) => change.op)).toEqual(["insert_paragraph", "delete_paragraph"]);
+        await expect(extractDocxBodyText(result.bytes)).resolves.toBe(
+            "\nPayment is monthly.\nLate payment bears interest.\nNotices are sent by email.",
+        );
+    });
+
     it("accepts a pending change the new edit runs into, then records the new one", async () => {
         const source = await docxOf([
             new Paragraph({ children: [
