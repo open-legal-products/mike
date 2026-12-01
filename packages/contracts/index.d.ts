@@ -236,6 +236,113 @@ export type EditAnnotation = {
   context_after: string;
   reason?: string;
   status: "pending" | "accepted" | "rejected";
+  /**
+   * What the change does. Absent means a text substitution, which is all an
+   * event stored before this field existed can be.
+   */
+  op?: EditOperation;
+  /**
+   * Every revision id the change carries in the file: a paragraph's words and
+   * its mark, or both halves of a substitution. `del_w_id` / `ins_w_id` name
+   * one of them each.
+   */
+  w_ids?: string[];
+  /** The words a `format` change restyles. */
+  target_text?: string;
+  /** The formatting a `format` change applies. */
+  font?: EditFont;
+};
+
+export type EditOperation =
+  | "replace"
+  | "insert_paragraph"
+  | "delete_paragraph"
+  | "format";
+
+/** Character formatting an edit authors. Only the fields present are written. */
+export type EditFont = {
+  family?: string;
+  /** Points. */
+  size?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+};
+
+/** Paragraph-level formatting copied onto a new paragraph. Distances are in points. */
+export type EditParagraphFormat = {
+  /** A paragraph style name the document already defines. */
+  style?: string;
+  alignment?: "Left" | "Centered" | "Right" | "Justified";
+  firstLineIndent?: number;
+  leftIndent?: number;
+  rightIndent?: number;
+  lineSpacing?: number;
+  spaceBefore?: number;
+  spaceAfter?: number;
+};
+
+/**
+ * One write of an assistant edit, addressed by the position of a paragraph
+ * among the body's paragraphs when the step runs, and by the editor engine's
+ * model offsets within it.
+ */
+export type DocEditReplayStep =
+  | { op: "text"; para: number; start: number; end: number; text: string }
+  | {
+      op: "format";
+      para: number;
+      start: number;
+      end: number;
+      /** The whole paragraph, mark included. */
+      whole: boolean;
+      font: EditFont;
+    }
+  | {
+      op: "insert_paragraph";
+      para: number;
+      where: "before" | "after";
+      text: string;
+    }
+  /** A new paragraph given another paragraph's style, spacing and indents. */
+  | { op: "paragraph_format"; para: number; format: EditParagraphFormat }
+  /** A new paragraph put into a list at a level, or (null) taken out of one. */
+  | { op: "list"; para: number; listId: number | null; level: number }
+  | { op: "delete_paragraph"; para: number }
+  | {
+      /**
+       * A run of whole paragraphs struck as one deletion, from the start of
+       * `para` to the start (or, with nothing after it, the end) of `endPara`.
+       */
+      op: "delete_span";
+      para: number;
+      endPara: number;
+      end: "start" | "end";
+    }
+  | {
+      /** A pending revision the edit ran into, accepted first. */
+      op: "accept";
+      startPara: number;
+      start: number;
+      endPara: number;
+      end: number;
+      kind: string;
+    };
+
+/**
+ * How an editor that has the edited document open can make the same change in
+ * its own session, so the edit joins the reader's undo history. Valid only
+ * against bytes whose SHA-256 is `base_sha256`; the server's copy of the
+ * result hashes to `result_sha256`.
+ */
+export type DocEditReplay = {
+  base_sha256: string;
+  result_sha256: string;
+  /** The author the revisions are recorded under. */
+  author: string;
+  /** SHA-256 of the body's all-markup text after the last step. */
+  text_digest: string;
+  steps: DocEditReplayStep[];
 };
 
 export type CourtlistenerToolEvent =
@@ -533,6 +640,11 @@ export type AssistantEvent =
       version_number: number | null;
       download_url: string;
       annotations: EditAnnotation[];
+      /**
+       * Sent on the live stream only, never stored: it describes one moment
+       * of the document and is useless once anything else has changed it.
+       */
+      replay?: DocEditReplay;
     }
   | CaseCitationEvent
   | CourtlistenerToolEvent

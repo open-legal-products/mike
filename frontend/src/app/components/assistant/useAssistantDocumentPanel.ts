@@ -11,7 +11,9 @@ import {
 } from "react";
 import { useSidebar } from "@/app/contexts/SidebarContext";
 import { invalidateDocxBytes } from "@/app/hooks/useFetchDocxBytes";
+import { onDocEditAdopted } from "@/app/lib/docxLiveEdit";
 import {
+    adoptAssistantSidePanelVersion,
     reorderAssistantSidePanelTabs,
     upsertAssistantSidePanelTab,
     type AssistantSidePanelTab,
@@ -81,6 +83,12 @@ export function useAssistantDocumentPanel() {
     // Which chat the reader last used. A ref, not state: it is set as a press
     // begins, and a render between the press and its click would replace the
     // control being clicked (a citation pill) and lose the click.
+    // An open editor that replayed an assistant edit holds the new version;
+    // its tab follows, so the version shown and the file refreshed are that one.
+    useEffect(
+        () => onDocEditAdopted((adoption) => setTabs((prev) => adoptAssistantSidePanelVersion(prev, adoption))),
+        [],
+    );
     const activePaneIdRef = useRef<string | null>(null);
     const panesRef = useRef(panes);
     useEffect(() => {

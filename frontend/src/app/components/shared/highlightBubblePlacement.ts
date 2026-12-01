@@ -1,5 +1,5 @@
 import type { EditAnnotation } from "./types";
-import { docxRevisionElements } from "./views/docxRevisionElements";
+import { docxEditElements } from "./views/docxRevisionElements";
 
 type Box = Pick<DOMRect, "left" | "top" | "right" | "bottom">;
 
@@ -23,21 +23,19 @@ export function highlightRects(
     host: HTMLElement,
     edit: EditAnnotation | null,
 ): DOMRect[] {
-    const revisions = edit
-        ? [
-              ...docxRevisionElements(host, "del", edit.del_w_id, edit.deleted_text),
-              ...docxRevisionElements(host, "ins", edit.ins_w_id, edit.inserted_text),
-          ]
-        : [];
+    const revisions = edit ? docxEditElements(host, edit) : [];
     // An edit the review model does not know is found by its text and painted
     // like a quote.
     const marks = revisions.length
         ? revisions
         : [...host.querySelectorAll<HTMLElement>(QUOTE_MARKS)];
-    return marks
-        .flatMap((mark) => [...mark.getClientRects()])
-        .filter((rect) => rect.width > 0 && rect.height > 0)
-        .sort((a, b) => a.bottom - b.bottom || a.left - b.left);
+    const rects = marks.flatMap((mark) => [...mark.getClientRects()]);
+    const sized = rects.filter((rect) => rect.width > 0 && rect.height > 0);
+    // The mark of an added or removed paragraph is drawn without height. It
+    // is all there is to an empty paragraph, and still says where that is.
+    return (sized.length || !revisions.length ? sized : rects).sort(
+        (a, b) => a.bottom - b.bottom || a.left - b.left,
+    );
 }
 
 /** The part of the canvas the document scrolls in, without its toolbars. */

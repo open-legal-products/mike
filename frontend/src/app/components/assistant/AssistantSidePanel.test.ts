@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+    adoptAssistantSidePanelVersion,
     assistantSidePanelTabId,
     defaultAssistantSidePanelWidth,
     maxAssistantSidePanelWidth,
@@ -182,5 +183,31 @@ describe("side panel width", () => {
         // Never below the panel's own minimum, however narrow the page.
         expect(maxAssistantSidePanelWidth(900, 2)).toBe(300);
         expect(defaultAssistantSidePanelWidth(1100, 2)).toBe(300);
+    });
+});
+
+describe("adoptAssistantSidePanelVersion", () => {
+    const adoption = { documentId: "document-1", fromVersionId: "v1", versionId: "v2", versionNumber: 2 };
+    const at = (version: string | null, id = "document-1"): DocumentTab => ({
+        ...documentTab(id),
+        document: { ...documentTab(id).document, version_id: version, version_number: version ? 1 : null },
+        refetchKey: 4,
+    });
+
+    it("moves the tab that was showing the edited version, keeping the rest of it", () => {
+        const [moved] = adoptAssistantSidePanelVersion([at("v1")], adoption);
+        expect(moved.document).toMatchObject({ version_id: "v2", version_number: 2 });
+        expect(moved.refetchKey).toBe(4);
+    });
+
+    it("moves a tab that was following the current version", () => {
+        const [moved] = adoptAssistantSidePanelVersion([at(null)], adoption);
+        expect(moved.document.version_id).toBe("v2");
+    });
+
+    it("leaves other documents, other versions and an already moved tab alone", () => {
+        const tabs = [at("v1", "document-2"), at("v0"), at("v2")];
+        const result = adoptAssistantSidePanelVersion(tabs, adoption);
+        expect(result.map((tab, index) => tab === tabs[index])).toEqual([true, true, true]);
     });
 });

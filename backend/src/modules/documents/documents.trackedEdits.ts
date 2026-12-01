@@ -4,9 +4,9 @@
 // reviews both write through here, so version creation stays in this module.
 
 import crypto from "node:crypto";
-import type { EditAnnotation } from "@mike/contracts";
+import type { DocEditReplay, EditAnnotation } from "@mike/contracts";
 import { can, ensureDocAccess } from "../../lib/access";
-import { applyTrackedEdits, type EditInput } from "../../lib/docxTrackedChanges";
+import { applyDocxEdits, type DocxEdit } from "../../lib/docxEditEngine";
 import { contentSha256, loadActiveVersion } from "../../lib/documentVersions";
 import { buildDownloadUrl } from "../../lib/downloadTokens";
 import { deleteFileBestEffort, downloadFile, uploadFile } from "../../lib/storage";
@@ -44,7 +44,7 @@ export async function applyTrackedEditsToDocument(params: {
    * organization access count, which fails closed.
    */
   userEmail?: string | null;
-  edits: EditInput[];
+  edits: DocxEdit[];
   db: Db;
   /** A long-running review must not apply suggestions to a newer document. */
   expectedVersion?: { id: string; storagePath: string };
@@ -75,6 +75,11 @@ export async function applyTrackedEditsToDocument(params: {
       download_url: string;
       annotations: EditAnnotation[];
       errors: { index: number; reason: string }[];
+      /**
+       * The same change as steps an open editor can run, or null when the
+       * edit could not be expressed that way.
+       */
+      replay: DocEditReplay | null;
     }
   | { ok: false; error: string }
 > {
@@ -144,7 +149,8 @@ export async function applyTrackedEditsToDocument(params: {
     bytes: editedBytes,
     changes,
     errors,
-  } = await applyTrackedEdits(current.bytes, edits, { author });
+    replay: steps,
+  } = await applyDocxEdits(current.bytes, edits, { author });
 
   if (changes.length === 0) {
     return {
@@ -288,6 +294,11 @@ export async function applyTrackedEditsToDocument(params: {
         context_after: r.context_after ?? "",
         reason: src?.reason,
         status: "pending",
+        // A substitution keeps the shape stored events have always had.
+        ...(src && src.op !== "replace" ? { op: src.op } : {}),
+        ...(src && src.wIds.length ? { w_ids: src.wIds } : {}),
+        ...(src?.targetText !== undefined ? { target_text: src.targetText } : {}),
+        ...(src?.font ? { font: src.font } : {}),
       };
     },
   );
@@ -305,5 +316,12 @@ export async function applyTrackedEditsToDocument(params: {
     download_url: permalink,
     annotations,
     errors,
+    replay: steps && {
+      base_sha256: contentSha256(current.bytes),
+      result_sha256: contentSha256(editedBytes),
+      author: steps.author,
+      text_digest: steps.textDigest,
+      steps: steps.steps,
+    },
   };
 }

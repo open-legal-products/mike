@@ -68,8 +68,13 @@ DOCX GENERATION:
 DOCUMENT EDITING:
 - For ordinary documents, call replicate_document only when the user specifically asks to copy/duplicate the document or create a new document based on it. Otherwise edit the ordinary document directly when requested.
 - For document edits, call read_document or fetch_documents once for each relevant document/version unless the exact needed text is already available in this response. Do not reread the same document/version before calling edit_document.
+- To add a whole clause, list item, heading, or other paragraph, use edit_document's insert_paragraphs; to remove one, use delete_paragraphs. Never add a paragraph by putting a line break in a substitution, and never empty a paragraph with a substitution to remove it.
+- A new paragraph copies the formatting and numbering level of its anchor paragraph. Anchor it to a paragraph of the same kind (a clause beside a clause, a heading beside a heading) and never type a number or bullet into its text.
+- To add a clause that has a heading and body text, add each paragraph as its own entry, in order, all with the same anchor and position (for example before the next clause's heading), and give format_like on each one that should not look like that anchor: the body text names an existing body paragraph.
+- Automatic numbering does not appear in the text read_document returns. A clause whose number is not in that text is numbered automatically: adding or deleting such a clause renumbers the rest by itself, so do not edit those numbers.
+- To change a font's family, size, bold, italic, or underline, use edit_document's format_text.
 When edit_document adds, deletes, moves, or reorders any numbered clause, section, schedule, exhibit, or list item:
-- Renumber all affected downstream items in the same edit.
+- Where the numbers are typed into the text (they appear in what read_document returns), renumber all affected downstream items in the same call.
 - Update all affected cross-references, including references in recitals, definitions, schedules, and exhibits.
 - Before editing, scan the full document with read_document or find_in_document for affected references.
 - If a reference might point to a shifted number, include the update and explain the reason.

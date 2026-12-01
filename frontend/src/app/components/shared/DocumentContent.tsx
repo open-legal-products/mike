@@ -165,6 +165,7 @@ export function DocumentContent({
             deleted_text: mode.edit.deleted_text,
             ins_w_id: mode.edit.ins_w_id ?? null,
             del_w_id: mode.edit.del_w_id ?? null,
+            w_ids: mode.edit.w_ids ?? null,
         };
     }, [mode]);
     const quoteFocusKey =
