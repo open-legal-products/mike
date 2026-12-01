@@ -42,6 +42,7 @@ import {
     applyTrackedEdits,
     collapseDiff,
     createEditLocator,
+    createParagraphLocator,
     readDocxParagraphTexts,
     resolveTrackedChange,
     type AppliedChange,
@@ -535,6 +536,7 @@ function plan(
     edits: readonly DocxEdit[],
 ): { planned: Planned[]; errors: EditError[] } {
     const locate = createEditLocator(views);
+    const locateParagraph = createParagraphLocator(views);
     const planned: Planned[] = [];
     const errors: EditError[] = [];
     const fail = (index: number, reason: string) => errors.push({ index, reason });
@@ -543,17 +545,17 @@ function plan(
             fail(index, "anchor is required: quote text from the paragraph.");
             return null;
         }
-        const located = locate(anchor, "", "");
-        if ("error" in located) {
+        const located = locateParagraph(anchor);
+        if (typeof located !== "number") {
             fail(
                 index,
-                located.error.startsWith("Ambiguous")
+                located === "ambiguous"
                     ? `More than one paragraph contains anchor="${anchor.slice(0, 80)}". Quote more of the paragraph so it is unique.`
                     : `Could not find a paragraph containing anchor="${anchor.slice(0, 80)}". Re-read the document and copy the paragraph's text verbatim.`,
             );
             return null;
         }
-        return located.paraIdx;
+        return located;
     };
 
     edits.forEach((edit, index) => {
@@ -563,16 +565,16 @@ function plan(
             if (para === null) return;
             let like: number | null = null;
             if (edit.format_like?.trim()) {
-                const located = locate(edit.format_like, "", "");
-                if ("error" in located) {
+                const located = locateParagraph(edit.format_like);
+                if (typeof located !== "number") {
                     return fail(
                         index,
-                        located.error.startsWith("Ambiguous")
+                        located === "ambiguous"
                             ? `More than one paragraph contains format_like="${edit.format_like.slice(0, 80)}". Quote more of the paragraph so it is unique.`
                             : `Could not find a paragraph containing format_like="${edit.format_like.slice(0, 80)}". Copy the paragraph's text verbatim, or leave format_like out to copy the anchor's formatting.`,
                     );
                 }
-                if (located.paraIdx !== para) like = located.paraIdx;
+                if (located !== para) like = located;
             }
             planned.push({ index, op: "insert_paragraph", para, like, edit });
             return;

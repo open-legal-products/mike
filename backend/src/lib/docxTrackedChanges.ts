@@ -736,6 +736,27 @@ export function createEditLocator(
     };
 }
 
+/**
+ * Build a function that names the one paragraph containing some quoted text.
+ * How often the text occurs inside that paragraph does not matter, as it does
+ * to `createEditLocator`: the caller wants the paragraph, not a place in it.
+ */
+export function createParagraphLocator(
+    paraTexts: readonly string[],
+): (quote: string) => number | "none" | "ambiguous" {
+    const paraNorms = paraTexts.map((text) => normalizeWs(text).norm);
+    return (quote) => {
+        const quoteNorm = normalizeWs(quote).norm;
+        let found = -1;
+        for (let pi = 0; pi < paraNorms.length; pi++) {
+            if (!paraNorms[pi].includes(quoteNorm)) continue;
+            if (found >= 0) return "ambiguous";
+            found = pi;
+        }
+        return found >= 0 ? found : "none";
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Main: applyTrackedEdits
 // ---------------------------------------------------------------------------
