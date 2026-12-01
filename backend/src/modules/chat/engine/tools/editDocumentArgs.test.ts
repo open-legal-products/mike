@@ -47,6 +47,19 @@ describe("parseEditDocumentArgs", () => {
     ).toEqual({ edits: [], origins: [] });
   });
 
+  it("keeps the position the model wrote an entry at when an earlier one is not an object", () => {
+    const { edits, origins } = parseEditDocumentArgs({
+      delete_paragraphs: [null, { anchor: "missing" }],
+      insert_paragraphs: ["text", 7, { anchor: "Governing law", position: "after", text: "Notices." }],
+    });
+
+    expect(edits.map((edit) => edit.type)).toEqual(["delete_paragraph", "insert_paragraph"]);
+    expect(origins).toEqual([
+      { list: "delete_paragraphs", index: 1 },
+      { list: "insert_paragraphs", index: 2 },
+    ]);
+  });
+
   it("ignores font values of the wrong type instead of guessing", () => {
     const { edits } = parseEditDocumentArgs({
       format_text: [{ find: "x", font_size: "14", bold: "yes", font_family: "", underline: true }],
