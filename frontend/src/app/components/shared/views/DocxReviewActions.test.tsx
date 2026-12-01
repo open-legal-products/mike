@@ -318,6 +318,35 @@ it.each(["accept", "reject"] as const)(
         expect(onResolved).toHaveBeenCalledExactlyOnceWith(["8"], verb);
     },
 );
+it("decides a header's change without naming its ids, which a body change may share", async () => {
+    const editor = fixture("revision");
+    Object.assign(editor.getReviewItems()[0].item, {
+        ranges: [{ partName: "/word/header1.xml" }],
+    });
+    surface.firstElementChild!.setAttribute(
+        "data-paragraph-id",
+        "/word/header1.xml#p2",
+    );
+    const onResolved = vi.fn();
+    render(
+        <DocxReviewActions
+            editor={editor as unknown as Editor}
+            surface={surface}
+            onResolved={onResolved}
+            onReply={vi.fn()}
+        />,
+    );
+    fireEvent.contextMenu(surface.firstElementChild!);
+    fireEvent.click(
+        screen.getByRole("menuitem", { name: "Accept tracked change" }),
+    );
+
+    await waitFor(() =>
+        expect(editor.acceptReviewItem).toHaveBeenCalledWith("change-2"),
+    );
+    // Still reported, so the decision is saved; no card is matched by it.
+    expect(onResolved).toHaveBeenCalledExactlyOnceWith([], "accept");
+});
 it("keeps a tracked change undecidable in a viewer the reader may not edit", () => {
     const editor = lockedFixture();
     render(
