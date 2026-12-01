@@ -15,7 +15,7 @@ import {
     DropdownTrigger,
 } from "@mike/ui";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
-import { docxCommentEditable } from "./docxCommentEditing";
+import { BODY_PART, docxCommentEditable } from "./docxCommentEditing";
 import {
     docxCommentBandAt,
     docxHighlightedComment,
@@ -50,7 +50,10 @@ export function DocxReviewActions({
      * stays possible there.
      */
     unlock?: DocxReviewUnlock;
-    /** A tracked change was accepted or rejected; `ids` are its revision ids. */
+    /**
+     * A tracked change was accepted or rejected. `ids` are its revision ids
+     * when it was a change to the body, and empty for one anywhere else.
+     */
     onResolved?: (ids: string[], verb: "accept" | "reject") => void;
     onReply: (key: string) => void;
     onEdit?: (key: string) => void;
@@ -166,7 +169,12 @@ export function DocxReviewActions({
     const decide = async (verb: "accept" | "reject") => {
         if (!item || item.kind !== "revision" || decisionDisabled) return;
         const { key } = item;
-        const ids = item.item.addresses.map((address) => address.id);
+        // A revision id is unique only within its part, and what listens for
+        // these ids (a chat's edit cards) knows body changes alone: a header's
+        // or footnote's id could name an unrelated change there.
+        const ids = item.item.ranges.some((range) => range.partName === BODY_PART)
+            ? item.item.addresses.map((address) => address.id)
+            : [];
         const apply = () => {
             const current = editor
                 .getReviewItems()
