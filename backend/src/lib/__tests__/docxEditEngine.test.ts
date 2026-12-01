@@ -581,6 +581,19 @@ describe("applyDocxEdits", () => {
         await expect(extractDocxBodyText(result.bytes)).resolves.toBe("Fee: $200.");
     });
 
+    it("refuses a replacement made only of characters the file cannot carry, rather than deleting", async () => {
+        const source = await agreement();
+        const result = await applyDocxEdits(source, [
+            { find: "fee", replace: "\u0001", context_before: "pay the ", context_after: "." },
+        ], { author: AUTHOR });
+
+        expect(result.changes).toEqual([]);
+        expect(result.errors).toEqual([
+            { index: 0, reason: "The text contains characters that cannot be written into the document." },
+        ]);
+        expect(result.bytes).toBe(source);
+    });
+
     it("takes an anchor that repeats inside its one paragraph", async () => {
         const source = await docxOf([
             new Paragraph({ children: [new TextRun("The fees are fixed fees.")] }),
