@@ -681,14 +681,14 @@ type Done = {
     targetText?: string;
 };
 
+const UNWRITABLE = "The text contains characters that cannot be written into the document.";
+
 function refusal(error: unknown): string {
     if (!(error instanceof Refused)) throw error;
     if (error.code === "unsupported-revision") {
         return "This change touches a pending tracked change, in this paragraph or the one beside it (possibly one made earlier in this call). It cannot be made until the user accepts or rejects that change; tell them so rather than retrying.";
     }
-    if (error.code === "unsupported-content") {
-        return "The text contains characters that cannot be written into the document.";
-    }
+    if (error.code === "unsupported-content") return UNWRITABLE;
     if (error.detail.includes("protected")) {
         return "This part of the document is protected and cannot be edited.";
     }
@@ -729,6 +729,9 @@ function applyText(
     views: string[],
     item: Extract<Planned, { op: "replace" }>,
 ): Done | string {
+    // New text that is nothing but characters the file cannot carry would
+    // otherwise be written as no text at all: a deletion nobody asked for.
+    if (item.inserted && !inlineText(item.inserted)) return UNWRITABLE;
     // A range that runs into someone's pending change is refused; the first
     // refusal accepts what it ran into, as the XML rewriter always has.
     for (let attempt = 0; ; attempt++) {
