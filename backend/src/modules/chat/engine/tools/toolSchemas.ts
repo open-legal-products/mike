@@ -587,7 +587,7 @@ export const TOOLS = [
           insert_paragraphs: {
             type: "array",
             description:
-              "Whole paragraphs to add. Each new paragraph copies the formatting and list level of its anchor paragraph (or of the paragraph named in format_like), so an automatically numbered clause placed beside another clause is numbered with it and the rest of the list renumbers. Entries with the same anchor and position appear in the order given. Never type a number or bullet into the text.",
+              "Whole paragraphs to add. Each new paragraph copies the formatting and list level of its anchor paragraph (or of the paragraph named in format_like), so an automatically numbered clause placed beside another clause is numbered with it and the rest of the list renumbers. Entries with the same anchor and position appear in the order given. Never type a number or bullet into the text, unless the anchor's own is typed into its text rather than automatic.",
             items: {
               type: "object",
               properties: {
@@ -605,7 +605,7 @@ export const TOOLS = [
                 text: {
                   type: "string",
                   description:
-                    "The new paragraph's text, without any numbering prefix. One paragraph per entry.",
+                    "The new paragraph's text. No numbering prefix, unless the anchor paragraph's number is typed into its own text (it appears in what read_document returns). One paragraph per entry.",
                 },
                 format_like: {
                   type: "string",
