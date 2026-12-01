@@ -210,7 +210,11 @@ Edits are still located in the text `read_document` returns (the accepted view
 `readDocxParagraphTexts` builds), so what the model quotes is what is matched.
 `alignViewToModel` then translates that position to the engine's offsets, which
 also count tabs, line breaks, hyperlink text, pending deletions and one
-placeholder per field.
+placeholder per field. Link text and pending deletions are whole stretches of
+words the view omits, so the engine is asked where they are and they are left
+out of the comparison: ordinary text that repeats a link's words is edited
+where it stands, not in the link. An `anchor` or `format_like` only has to
+match one paragraph, however often it occurs inside it.
 
 The engine keeps separate decisions separate, which has two visible effects:
 
@@ -251,7 +255,8 @@ autosaves like any other. The view adopts the new version as its save target
 without remounting, and announces it (`onDocEditAdopted`) so the assistant
 panel and the project page move that document's tab to the new version: the
 title row shows it, and a later refresh reads the file the editor matches
-instead of the one it was opened on.
+instead of the one it was opened on. A tab that is later pointed back at the
+version the editor was opened on gets a fresh editor over that version's file.
 
 If any check fails the edit is undone and the viewer behaves as before: it
 shows the server's file when its tab moves to the new version, with a fresh
@@ -267,7 +272,9 @@ so the renderer lifts it for the one action (`whileEditable`), as it does for a
 replay. A reader who may not edit (`readOnly`) gets no such lift. `DocxView`
 saves the decision at once and then announces the revision ids it removed
 (`onDocRevisionsResolved`); `EditCardsSection` resolves any pending card that
-carries one of them. The stored file no longer holds the change by then, so
+carries one of them. Only a change to the body is announced by id: an id is
+unique within its part alone, and a header's could name a body card's change.
+The stored file no longer holds the change by then, so
 the server only records the card's status and the editor, which already
 matches that file, is not reloaded. Undoing the decision afterwards brings the
 change back in the document but does not reopen its card.
@@ -277,10 +284,11 @@ change back in the document but does not reopen its card.
 EigenPal marks the words and paragraph mark of an added or removed list
 paragraph but paints every list number plain. `EigenpalDocxRenderer.module.css`
 draws the number of a paragraph whose words are all a pending insertion as an
-insertion, and strikes the number of one whose words and mark are a pending
-deletion, in the reviewer's colour. As in Word's All Markup view, a clause
-being deleted is still a paragraph of its list: the numbers after it close up
-when the deletion is accepted, not before.
+insertion (an empty paragraph whose mark is one counts), and strikes the number
+of one whose words and mark are a pending deletion, in the reviewer's colour.
+As in Word's All Markup view, a clause being deleted is still a paragraph of
+its list: the numbers after it close up when the deletion is accepted, not
+before.
 
 `packages/contracts/fixtures/doc-edit-replay.json` records one edit. The
 backend engine test asserts it still logs exactly those steps, and the web
