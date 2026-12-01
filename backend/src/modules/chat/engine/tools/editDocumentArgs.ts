@@ -9,11 +9,18 @@ export type EditOrigin = {
 const text = (value: unknown): string => (value == null ? "" : String(value));
 const reasonOf = (value: unknown): string | undefined =>
   value ? String(value) : undefined;
-const rows = (value: unknown): Record<string, unknown>[] =>
+/**
+ * The entries of one list that are objects, each with the position the model
+ * wrote it at: an entry skipped here must not renumber the ones after it.
+ */
+const rows = (
+  value: unknown,
+): { row: Record<string, unknown>; index: number }[] =>
   Array.isArray(value)
-    ? value.filter(
-        (row): row is Record<string, unknown> =>
-          !!row && typeof row === "object",
+    ? value.flatMap((row, index) =>
+        row && typeof row === "object"
+          ? [{ row: row as Record<string, unknown>, index }]
+          : [],
       )
     : [];
 
@@ -40,7 +47,7 @@ export function parseEditDocumentArgs(args: Record<string, unknown>): {
 } {
   const edits: DocxEdit[] = [];
   const origins: EditOrigin[] = [];
-  rows(args.edits).forEach((row, index) => {
+  rows(args.edits).forEach(({ row, index }) => {
     edits.push({
       find: text(row.find),
       replace: text(row.replace),
@@ -50,7 +57,7 @@ export function parseEditDocumentArgs(args: Record<string, unknown>): {
     });
     origins.push({ list: "edits", index });
   });
-  rows(args.format_text).forEach((row, index) => {
+  rows(args.format_text).forEach(({ row, index }) => {
     edits.push({
       type: "format",
       find: text(row.find),
@@ -61,7 +68,7 @@ export function parseEditDocumentArgs(args: Record<string, unknown>): {
     });
     origins.push({ list: "format_text", index });
   });
-  rows(args.delete_paragraphs).forEach((row, index) => {
+  rows(args.delete_paragraphs).forEach(({ row, index }) => {
     edits.push({
       type: "delete_paragraph",
       anchor: text(row.anchor),
@@ -69,7 +76,7 @@ export function parseEditDocumentArgs(args: Record<string, unknown>): {
     });
     origins.push({ list: "delete_paragraphs", index });
   });
-  rows(args.insert_paragraphs).forEach((row, index) => {
+  rows(args.insert_paragraphs).forEach(({ row, index }) => {
     edits.push({
       type: "insert_paragraph",
       anchor: text(row.anchor),
