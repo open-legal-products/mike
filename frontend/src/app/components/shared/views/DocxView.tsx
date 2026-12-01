@@ -94,13 +94,30 @@ export function DocxView(props: Props) {
     // An editor that replayed an assistant edit already holds the version the
     // edit made. When its tab is then pointed at that version, it is the same
     // view: remounting would only throw away the undo history the replay kept.
-    const [adopted, setAdopted] = useState<{ mounted: string; as: string } | null>(null);
-    const mounted = adopted && identity === adopted.as ? adopted.mounted : identity;
+    // `shows` is what the mounted editor holds. `from` is what its tab still
+    // named when it took an edit, and stays this editor's until the tab moves.
+    const [view, setView] = useState<{ key: number; shows: string; from: string | null }>(
+        () => ({ key: 0, shows: identity, from: null }),
+    );
+    let mounted = view;
+    if (identity === view.shows) {
+        // The tab has caught up, so the version it left is another view again.
+        if (view.from !== null) mounted = { ...view, from: null };
+    } else if (identity !== view.from) {
+        // A different document/version must never briefly display the previous
+        // file. That includes the version a replayed editor was opened on: the
+        // editor has moved past it, and its saves go to the version it holds.
+        mounted = { key: view.key + 1, shows: identity, from: null };
+    }
+    if (mounted !== view) setView(mounted);
     const onAdoptVersion = useCallback((versionId: string) => {
-        setAdopted({ mounted, as: JSON.stringify([props.documentId, versionId, props.displayUrl]) });
-    }, [mounted, props.documentId, props.displayUrl]);
-    // A different document/version must never briefly display the previous file.
-    return <DocxViewContent key={mounted} {...props} onAdoptVersion={onAdoptVersion} />;
+        setView((held) => ({
+            key: held.key,
+            shows: JSON.stringify([props.documentId, versionId, props.displayUrl]),
+            from: identity,
+        }));
+    }, [identity, props.documentId, props.displayUrl]);
+    return <DocxViewContent key={mounted.key} {...props} onAdoptVersion={onAdoptVersion} />;
 }
 
 /** Manage the mounted document editor and its unsaved-change close guard. */

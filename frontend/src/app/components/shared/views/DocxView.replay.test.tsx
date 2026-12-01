@@ -115,6 +115,32 @@ it("replays an assistant edit in the open editor and keeps that editor when its 
     expect(replaceVersion.mock.calls[0][4]).toEqual({ expectedContentSha256: sha(2), generatePdf: false });
 });
 
+it("opens the original version afresh when the tab of a replayed editor returns to it", async () => {
+    vi.mocked(authenticatedFetch).mockImplementation(async (url) =>
+        new Response(new Uint8Array([String(url).includes("version=v2") ? 2 : 1])));
+    const view = (versionId: string) => <DocxView documentId="back" versionId={versionId} cacheBytes={false} defaultMode="edit" />;
+    const { rerender } = render(view("v1"));
+    const editor = await editorReady("Document revision 1");
+    await act(async () => { expect(await offer("back", replayOf(sha(1), sha(2)))).toBe(true); });
+    rerender(view("v2"));
+    await waitFor(() => expect(vi.mocked(authenticatedFetch).mock.calls.at(-1)?.[0]).toContain("version=v2"));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(screen.getByTestId("renderer-scroll")).toBe(editor);
+
+    // An earlier answer's card, say, points the tab back at the version the
+    // editor was opened on. The editor holds the edit that version lacks.
+    rerender(view("v1"));
+    await waitFor(() => expect(screen.queryByTestId("renderer-scroll")).not.toBe(editor));
+    await editorReady("Document revision 1");
+
+    // What the reader changes there is saved to the version the tab shows.
+    fireEvent.click(screen.getByRole("button", { name: "Change document" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save document" }));
+    await waitFor(() => expect(replaceVersion).toHaveBeenCalledOnce());
+    expect(replaceVersion.mock.calls[0].slice(0, 2)).toEqual(["back", "v1"]);
+    expect(replaceVersion.mock.calls[0][4]).toEqual({ expectedContentSha256: sha(1), generatePdf: false });
+});
+
 it("does not count the replay's own changes as the reader's unsaved edits", async () => {
     const saveState = vi.fn();
     render(<DocxView documentId="quiet" versionId="v1" cacheBytes={false} defaultMode="edit" onSaveStateChange={saveState} />);
