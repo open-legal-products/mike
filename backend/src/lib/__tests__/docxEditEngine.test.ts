@@ -559,6 +559,28 @@ describe("applyDocxEdits", () => {
         expect(xml).toContain("our site");
     });
 
+    it("edits ordinary text that repeats the words of a link before it, not the link", async () => {
+        const source = await docxOf([
+            new Paragraph({ children: [
+                new ExternalHyperlink({ link: "https://example.com", children: [new TextRun("Fee: $100.")] }),
+                new TextRun("Fee: $100."),
+            ] }),
+        ]);
+        // Only the ordinary run is in what the model reads.
+        await expect(extractDocxBodyText(source)).resolves.toBe("Fee: $100.");
+        const result = await applyDocxEdits(source, [
+            { find: "$100", replace: "$200", context_before: "Fee: ", context_after: "." },
+        ], { author: AUTHOR });
+
+        expect(result.errors).toEqual([]);
+        const xml = await bodyXml(result.bytes);
+        const link = xml.slice(xml.indexOf("<w:hyperlink"), xml.indexOf("</w:hyperlink>"));
+        expect(link).toContain("Fee: $100.");
+        expect(link).not.toContain("<w:del ");
+        expect(xml.slice(xml.indexOf("</w:hyperlink>"))).toContain("<w:delText>1</w:delText>");
+        await expect(extractDocxBodyText(result.bytes)).resolves.toBe("Fee: $200.");
+    });
+
     it("accepts a pending change the new edit runs into, then records the new one", async () => {
         const source = await docxOf([
             new Paragraph({ children: [
