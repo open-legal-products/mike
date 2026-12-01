@@ -42,6 +42,11 @@ async function edit(args: Record<string, unknown>) {
   return { frames, result };
 }
 
+/** What the model is told. `toolResults` is `unknown[]`, as it is for every tool. */
+function toolReply(result: { toolResults: unknown[] }) {
+  return JSON.parse((result.toolResults[0] as { content: string }).content);
+}
+
 beforeEach(() => {
   runEditDocument.mockReset();
   runEditDocument.mockResolvedValue({
@@ -81,7 +86,7 @@ it("refuses a call that asks for nothing", async () => {
 
   expect(runEditDocument).not.toHaveBeenCalled();
   expect(frames.at(-1)).toMatchObject({ type: "doc_edited", error: expect.stringContaining("at least one entry") });
-  expect(JSON.parse(result.toolResults[0].content as string).error).toContain("at least one entry");
+  expect(toolReply(result).error).toContain("at least one entry");
 });
 
 it("streams the replay steps but keeps them out of the stored event", async () => {
@@ -102,7 +107,7 @@ it("names a failed edit by the list and position the model wrote", async () => {
   });
 
   // Combined order is edits, format_text, delete_paragraphs, insert_paragraphs.
-  expect(JSON.parse(result.toolResults[0].content as string).errors).toEqual([
+  expect(toolReply(result).errors).toEqual([
     { in: "insert_paragraphs", index: 0, reason: "Could not find a paragraph." },
   ]);
 });
@@ -127,5 +132,5 @@ it("counts the edits it made, though edits made side by side share one card", as
   });
 
   // Reporting one of two as applied would have the model insert the other again.
-  expect(JSON.parse(result.toolResults[0].content as string)).toMatchObject({ applied: 2, errors: [] });
+  expect(toolReply(result)).toMatchObject({ applied: 2, errors: [] });
 });
