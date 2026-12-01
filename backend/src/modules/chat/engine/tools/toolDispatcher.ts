@@ -79,7 +79,7 @@ import {
 } from "../../../../lib/documentTypes";
 import { buildDownloadUrl } from "../../../../lib/downloadTokens";
 import { contentSha256, loadActiveVersion } from "../../../../lib/documentVersions";
-import { type EditInput } from "../../../../lib/docxTrackedChanges";
+import { parseEditDocumentArgs } from "./editDocumentArgs";
 import {
   citationReminder,
   generateDocx,
@@ -1863,7 +1863,7 @@ export async function runToolCalls(
       }
     } else if (tc.function.name === "edit_document" && docIndex) {
       const rawDocId = args.doc_id as string;
-      const editsRaw = args.edits as unknown[] | undefined;
+      const { edits, origins } = parseEditDocumentArgs(args);
       const docId = resolveDocLabel(rawDocId, docStore, docIndex) ?? rawDocId;
       const docInfo = docStore.get(docId);
       const indexed = docIndex?.[docId];
@@ -1915,8 +1915,9 @@ export async function runToolCalls(
           tool_call_id: tc.id,
           content: JSON.stringify({ error: err }),
         });
-      } else if (!Array.isArray(editsRaw) || editsRaw.length === 0) {
-        const err = "edits array is required and must not be empty.";
+      } else if (edits.length === 0) {
+        const err =
+          "Give at least one entry in edits, insert_paragraphs, delete_paragraphs or format_text.";
         emitEditError(docInfo.filename, indexed.document_id, err);
         toolResults.push({
           role: "tool",
@@ -1932,15 +1933,6 @@ export async function runToolCalls(
           content: JSON.stringify({ error: err }),
         });
       } else {
-        const edits: EditInput[] = (editsRaw as Record<string, unknown>[]).map(
-          (e) => ({
-            find: String(e.find ?? ""),
-            replace: String(e.replace ?? ""),
-            context_before: String(e.context_before ?? ""),
-            context_after: String(e.context_after ?? ""),
-            reason: e.reason ? String(e.reason) : undefined,
-          }),
-        );
         // A stop while this waits behind another edit of the document ends
         // the wait (runUnlessAborted resolves to null): the edit is skipped.
         const result = await documentLocks.runUnlessAborted(
@@ -2009,10 +2001,13 @@ export async function runToolCalls(
             annotations: result.annotations,
           };
           docsEdited.push(payload);
+          // The replay steps go to the live stream only: an editor that has
+          // this document open can run them, and they mean nothing later.
           write(
             `data: ${JSON.stringify({
               type: "doc_edited",
               ...payload,
+              ...(result.replay ? { replay: result.replay } : {}),
             })}\n\n`,
           );
           toolResults.push({
@@ -2024,8 +2019,16 @@ export async function runToolCalls(
               document_id: indexed.document_id,
               version_id: result.version_id,
               version_number: result.version_number,
-              applied: result.annotations.length,
-              errors: result.errors,
+              // Edits made, not cards shown: paragraphs added or removed
+              // one after another share a card.
+              applied: edits.length - result.errors.length,
+              // Named by the list and position the model wrote, not by the
+              // combined order the edits ran in.
+              errors: result.errors.map((error) => ({
+                in: origins[error.index]?.list ?? "edits",
+                index: origins[error.index]?.index ?? error.index,
+                reason: error.reason,
+              })),
               next_required_action: [
                 `The edited document remains available as doc_id "${docId}".`,
                 `Before making factual claims about the edited document's final contents, call read_document with doc_id "${docId}" and base the response on that returned text.`,

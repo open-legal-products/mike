@@ -102,6 +102,40 @@ export function mergeAssistantSidePanelTab(
     };
 }
 
+/**
+ * Move a document's tab to the version its open editor has just taken an
+ * assistant edit into. Only a tab that was showing the version the editor
+ * came from (or following the current one) moves; the editor is not reloaded.
+ */
+export function adoptAssistantSidePanelVersion(
+    tabs: AssistantSidePanelTab[],
+    adoption: {
+        documentId: string;
+        fromVersionId: string | null;
+        versionId: string;
+        versionNumber: number | null;
+    },
+): AssistantSidePanelTab[] {
+    return tabs.map((tab) => {
+        const shown = tab.document.version_id ?? null;
+        if (
+            tab.document.document_id !== adoption.documentId ||
+            shown === adoption.versionId ||
+            (shown !== null && shown !== adoption.fromVersionId)
+        ) {
+            return tab;
+        }
+        return {
+            ...tab,
+            document: {
+                ...tab.document,
+                version_id: adoption.versionId,
+                version_number: adoption.versionNumber ?? tab.document.version_number,
+            },
+        };
+    });
+}
+
 export function upsertAssistantSidePanelTab(
     tabs: AssistantSidePanelTab[],
     incoming: AssistantSidePanelTab,

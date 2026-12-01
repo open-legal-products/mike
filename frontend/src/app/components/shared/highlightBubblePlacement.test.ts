@@ -58,7 +58,8 @@ describe("highlightRects", () => {
         // jsdom has no layout: place each mark by its own attribute.
         vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
             const y = this.dataset.y;
-            return (y === undefined ? [] : [new DOMRect(0, Number(y), 100, 20)]) as unknown as DOMRectList;
+            const height = Number(this.dataset.height ?? 20);
+            return (y === undefined ? [] : [new DOMRect(0, Number(y), 100, height)]) as unknown as DOMRectList;
         });
         return element;
     };
@@ -82,6 +83,23 @@ describe("highlightRects", () => {
 
     it("finds both halves of one tracked change, and no other", () => {
         expect(tops(host(revisions), { ins_w_id: "8", del_w_id: "7" })).toEqual([10, 30]);
+    });
+
+    it("finds a font change, which is neither inserted nor deleted text", () => {
+        const html = `${revisions}<span data-revision-kind="format" data-revision-id="0" data-y="70"></span>`;
+        expect(tops(host(html), { op: "format", ins_w_id: "0", w_ids: ["0"] })).toEqual([70]);
+    });
+
+    it("finds an added paragraph whose first id is on its mark, which has no height", () => {
+        const html =
+            '<ins data-revision-kind="insert" data-revision-id="3" data-y="30"></ins>' +
+            '<span data-revision-kind="insert" data-revision-id="4" data-y="36" data-height="0"></span>';
+        expect(tops(host(html), { op: "insert_paragraph", ins_w_id: "4", w_ids: ["4", "3"] })).toEqual([30]);
+    });
+
+    it("places an empty paragraph by its mark alone", () => {
+        const html = '<span data-revision-kind="delete" data-revision-id="2" data-y="36" data-height="0"></span>';
+        expect(tops(host(html), { op: "delete_paragraph", del_w_id: "2", w_ids: ["2"] })).toEqual([36]);
     });
 
     it("finds a change painted as text when the review model does not know it", () => {

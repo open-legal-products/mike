@@ -23,7 +23,7 @@ import { X } from "lucide-react";
 import { TextButtonUI } from "@mike/ui";
 import { DocxCommentComposer } from "./DocxCommentComposer";
 import { groupCommentThreads } from "./commentThreads";
-import { DocxReviewActions } from "./DocxReviewActions";
+import { DocxReviewActions, type DocxReviewUnlock } from "./DocxReviewActions";
 import { DocxCommentCard } from "./DocxCommentCard";
 import { openReviewPane, useRequestedReviewPane } from "./docxReviewPane";
 
@@ -34,6 +34,8 @@ export function DocxReviewPanel({
     toolbar = null,
     surface = null,
     rail = null,
+    unlock,
+    onRevisionsResolved,
 }: {
     editor: Editor | null;
     author?: string;
@@ -41,6 +43,9 @@ export function DocxReviewPanel({
     surface?: HTMLElement | null;
     /** Flex row holding the viewport; the column is appended after it. */
     rail?: HTMLElement | null;
+    /** Lifts a locked viewer's read-only mode for one deliberate action. */
+    unlock?: DocxReviewUnlock;
+    onRevisionsResolved?: (ids: string[], verb: "accept" | "reject") => void;
 }) {
     const [column, setColumn] = useState<HTMLElement | null>(null);
     useEditorSnapshot(editor);
@@ -93,6 +98,8 @@ export function DocxReviewPanel({
                     surface={surface}
                     panel={column}
                     author={author}
+                    unlock={unlock}
+                    onResolved={onRevisionsResolved}
                     onReply={(key) => inBubble(() => startReply(key))}
                     onEdit={(key) => inBubble(() => startEdit(key))}
                     onView={(key) => inBubble(() => setViewRequest({ key }))}

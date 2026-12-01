@@ -541,7 +541,7 @@ export const TOOLS = [
     function: {
       name: "edit_document",
       description:
-        "Propose edits to a user-attached .docx as tracked changes. Each edit is a precise, minimal substitution of specific words/characters, NOT a whole-line or paragraph replacement. Use read_document first unless this same document/version has already been read in the current response. Anchor each edit with short before/after context so it can be located unambiguously. Returns per-edit annotations the UI will render as Accept/Reject cards and a download link to the edited document.",
+        "Propose edits to a user-attached .docx as tracked changes the user can accept or reject. Four kinds, each in its own list, any mix in one call: `edits` substitutes specific words/characters inside a paragraph (precise and minimal, NOT a whole-line or paragraph replacement); `insert_paragraphs` adds a whole new paragraph (a clause, list item or heading) beside an existing one; `delete_paragraphs` removes a whole paragraph; `format_text` changes the font of existing text. Automatic numbering follows inserted and deleted paragraphs by itself. Use read_document first unless this same document/version has already been read in the current response. Returns per-change annotations the UI will render as Accept/Reject cards and a download link to the edited document.",
       parameters: {
         type: "object",
         properties: {
@@ -551,7 +551,8 @@ export const TOOLS = [
           },
           edits: {
             type: "array",
-            description: "List of precise substitutions.",
+            description:
+              "Precise substitutions inside a paragraph. A line break in `replace` becomes a line break in the same paragraph, never a new paragraph: use insert_paragraphs for that.",
             items: {
               type: "object",
               properties: {
@@ -583,8 +584,108 @@ export const TOOLS = [
               required: ["find", "replace", "context_before", "context_after"],
             },
           },
+          insert_paragraphs: {
+            type: "array",
+            description:
+              "Whole paragraphs to add. Each new paragraph copies the formatting and list level of its anchor paragraph (or of the paragraph named in format_like), so an automatically numbered clause placed beside another clause is numbered with it and the rest of the list renumbers. Entries with the same anchor and position appear in the order given. Never type a number or bullet into the text.",
+            items: {
+              type: "object",
+              properties: {
+                anchor: {
+                  type: "string",
+                  description:
+                    "Text quoted from the existing paragraph the new one goes beside: enough of it to match that paragraph only. Pick a paragraph of the same kind as the new one (a clause beside a clause, a heading beside a heading), since its formatting is copied.",
+                },
+                position: {
+                  type: "string",
+                  enum: ["before", "after"],
+                  description:
+                    "Whether the new paragraph goes immediately before or after the anchor paragraph.",
+                },
+                text: {
+                  type: "string",
+                  description:
+                    "The new paragraph's text, without any numbering prefix. One paragraph per entry.",
+                },
+                format_like: {
+                  type: "string",
+                  description:
+                    "Optional. Text quoted from an existing paragraph the new one should look like, when that is not the anchor: its style, numbering, spacing and font are used instead. Needed for body text placed under a new heading, or a heading placed after body text.",
+                },
+                reason: {
+                  type: "string",
+                  description:
+                    "Short explanation shown to the user on the card.",
+                },
+              },
+              required: ["anchor", "position", "text"],
+            },
+          },
+          delete_paragraphs: {
+            type: "array",
+            description:
+              "Whole paragraphs to remove, paragraph mark included, so a deleted list item leaves no empty numbered line and the rest of the list renumbers. To remove only some words, use edits instead.",
+            items: {
+              type: "object",
+              properties: {
+                anchor: {
+                  type: "string",
+                  description:
+                    "Text quoted from the paragraph to delete: enough of it to match that paragraph only.",
+                },
+                reason: {
+                  type: "string",
+                  description:
+                    "Short explanation shown to the user on the card.",
+                },
+              },
+              required: ["anchor"],
+            },
+          },
+          format_text: {
+            type: "array",
+            description:
+              "Font changes to existing text. Give only the properties to change. Do not format text that another entry in this call replaces.",
+            items: {
+              type: "object",
+              properties: {
+                find: {
+                  type: "string",
+                  description:
+                    "Exact text to format. Quote a whole paragraph to format all of it.",
+                },
+                context_before: {
+                  type: "string",
+                  description:
+                    "~40 chars immediately preceding `find`, used to disambiguate. Empty string if `find` is unique.",
+                },
+                context_after: {
+                  type: "string",
+                  description:
+                    "~40 chars immediately following `find`. Empty string if `find` is unique.",
+                },
+                font_family: {
+                  type: "string",
+                  description: "Font name, e.g. 'Times New Roman'.",
+                },
+                font_size: {
+                  type: "number",
+                  description: "Font size in points, e.g. 12.",
+                },
+                bold: { type: "boolean" },
+                italic: { type: "boolean" },
+                underline: { type: "boolean" },
+                reason: {
+                  type: "string",
+                  description:
+                    "Short explanation shown to the user on the card.",
+                },
+              },
+              required: ["find", "context_before", "context_after"],
+            },
+          },
         },
-        required: ["doc_id", "edits"],
+        required: ["doc_id"],
       },
     },
   },
