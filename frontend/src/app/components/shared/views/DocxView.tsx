@@ -248,6 +248,10 @@ function DocxViewContent(props: Props & { onAdoptVersion: (versionId: string) =>
             } finally {
                 replaying.current = false;
             }
+            // The view moved on while the edit was being replayed. The editor
+            // that took it is gone, and whatever is shown now opened its own
+            // file: nothing here may follow that edit.
+            if (!surface.content.isConnected) return false;
             // From here the editor is ahead of the bytes it was opened from.
             replayed.current = true;
             setEditedBytes(latestBytes.current);
