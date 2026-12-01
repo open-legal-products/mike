@@ -25,6 +25,12 @@
 
 import { createHash } from "node:crypto";
 import type {
+    DocEditReplayStep,
+    EditFont,
+    EditOperation,
+    EditParagraphFormat,
+} from "@mike/contracts";
+import type {
     AutomationBatchResponse,
     AutomationFontWrite,
     AutomationHandle,
@@ -49,21 +55,13 @@ import { safeError } from "./safeError";
 // Public types
 // ---------------------------------------------------------------------------
 
-/** Character formatting an edit may author. Only the fields present are written. */
-export interface FontChange {
-    family?: string;
-    /** Points. */
-    size?: number;
-    bold?: boolean;
-    italic?: boolean;
-    underline?: boolean;
-}
+// What reaches a client is declared once, in `@mike/contracts`; the engine's
+// names for those shapes are aliases, so the two cannot drift apart.
 
-export type DocxEditKind =
-    | "replace"
-    | "insert_paragraph"
-    | "delete_paragraph"
-    | "format";
+/** Character formatting an edit may author. Only the fields present are written. */
+export type FontChange = EditFont;
+
+export type DocxEditKind = EditOperation;
 
 export type DocxEdit =
     | (EditInput & { type?: "replace" })
@@ -102,59 +100,14 @@ export interface DocxAppliedChange extends AppliedChange {
 }
 
 /** Paragraph-level formatting copied from one paragraph onto a new one. */
-export interface ParagraphLook {
-    style?: string;
-    alignment?: "Left" | "Centered" | "Right" | "Justified";
-    firstLineIndent?: number;
-    leftIndent?: number;
-    rightIndent?: number;
-    lineSpacing?: number;
-    spaceBefore?: number;
-    spaceAfter?: number;
-}
+export type ParagraphLook = EditParagraphFormat;
 
 /**
  * One write, addressed by paragraph position rather than by handle so another
  * host over the same bytes can run it. Positions are the body's paragraphs in
  * reading order at the moment the step runs; offsets are engine model offsets.
  */
-export type ReplayStep =
-    | { op: "text"; para: number; start: number; end: number; text: string }
-    | {
-          op: "format";
-          para: number;
-          start: number;
-          end: number;
-          /** The whole paragraph, mark included, so a list marker follows. */
-          whole: boolean;
-          font: FontChange;
-      }
-    | { op: "insert_paragraph"; para: number; where: "before" | "after"; text: string }
-    /** A new paragraph given another paragraph's style, spacing and indents. */
-    | { op: "paragraph_format"; para: number; format: ParagraphLook }
-    /** A new paragraph put into a list at a level, or (null) taken out of one. */
-    | { op: "list"; para: number; listId: number | null; level: number }
-    | { op: "delete_paragraph"; para: number }
-    | {
-          /**
-           * A run of whole paragraphs struck as one deletion, from the start
-           * of `para` to the start (or, with nothing after it, the end) of
-           * `endPara`.
-           */
-          op: "delete_span";
-          para: number;
-          endPara: number;
-          end: "start" | "end";
-      }
-    | {
-          /** A pending revision the edit's range ran into, accepted first. */
-          op: "accept";
-          startPara: number;
-          start: number;
-          endPara: number;
-          end: number;
-          kind: string;
-      };
+export type ReplayStep = DocEditReplayStep;
 
 export interface DocxEditReplay {
     author: string;
