@@ -273,33 +273,36 @@ export function SkeletonCheckbox({ className }: { className?: string }) {
 /**
  * A row's hover and selected fills have rounded ends (globals.css), except
  * where a selected row meets another: this marks each such join, so the two
- * read as one block. Rows are taken in document order, as a table may nest
- * them in folders or wrappers, and only rows that touch join: one with
- * something between them, such as an open version list, keeps its corners.
+ * read as one block. Rows are found at any depth, as a table may nest them
+ * in folders or wrappers, and taken in the order they are shown, which CSS
+ * `order` can make differ from the document's (DocTable interleaves its
+ * folders and documents so). Only rows that touch join: one with something
+ * between them, such as an open version list, keeps its corners.
  */
 export function markJoinedSelectedRows(root: ParentNode) {
-    const rows = Array.from(
+    const placed = Array.from(
         root.querySelectorAll<HTMLElement>('[data-slot="table-row"]'),
-    );
+        (row) => ({ row, rect: row.getBoundingClientRect() }),
+    )
+        // Stable, so rows drawn at the same place keep the document's order.
+        .sort((a, b) => a.rect.top - b.rect.top);
     const joinedAbove = new Set<HTMLElement>();
     const joinedBelow = new Set<HTMLElement>();
-    for (let index = 1; index < rows.length; index++) {
-        const above = rows[index - 1];
-        const row = rows[index];
+    for (let index = 1; index < placed.length; index++) {
+        const above = placed[index - 1];
+        const current = placed[index];
         if (
-            !above.hasAttribute("data-selected") ||
-            !row.hasAttribute("data-selected")
+            !above.row.hasAttribute("data-selected") ||
+            !current.row.hasAttribute("data-selected")
         ) {
             continue;
         }
-        const gap =
-            row.getBoundingClientRect().top -
-            above.getBoundingClientRect().bottom;
+        const gap = current.rect.top - above.rect.bottom;
         if (Math.abs(gap) > 0.5) continue;
-        joinedBelow.add(above);
-        joinedAbove.add(row);
+        joinedBelow.add(above.row);
+        joinedAbove.add(current.row);
     }
-    for (const row of rows) {
+    for (const { row } of placed) {
         row.toggleAttribute("data-joined-above", joinedAbove.has(row));
         row.toggleAttribute("data-joined-below", joinedBelow.has(row));
     }

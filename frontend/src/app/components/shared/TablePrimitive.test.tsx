@@ -217,6 +217,34 @@ describe("selected row joins", () => {
         expect(joins("Inside")).toEqual(["above"]);
         expect(joins("Next")).toEqual([]);
     });
+
+    // DocTable renders its documents before its folders and interleaves
+    // them with CSS `order`: rows join in the order they are shown.
+    it("joins rows in the order they are shown, not the document's", () => {
+        render(
+            <TableScrollArea>
+                <div>
+                    <TableRow selected>A.pdf</TableRow>
+                    <TableRow selected>Z.pdf</TableRow>
+                </div>
+                <div>
+                    <TableRow selected>M folder</TableRow>
+                </div>
+            </TableScrollArea>,
+        );
+        const place = (name: string, top: number) => {
+            (rowNamed(name) as HTMLElement).getBoundingClientRect = () =>
+                ({ top, bottom: top + 40 }) as DOMRect;
+        };
+        // Shown A, M, Z.
+        place("A.pdf", 0);
+        place("M folder", 40);
+        place("Z.pdf", 80);
+        markJoinedSelectedRows(document.body);
+        expect(joins("A.pdf")).toEqual(["below"]);
+        expect(joins("M folder")).toEqual(["above", "below"]);
+        expect(joins("Z.pdf")).toEqual(["above"]);
+    });
 });
 
 describe("table skeletons", () => {
