@@ -75,6 +75,45 @@ describe("TRTable", () => {
         expect(screen.getAllByRole("checkbox")).toHaveLength(2);
     });
 
+    it("gives its rows the header row's 40px, loading or not", () => {
+        const { rerender } = renderTable();
+        expect(
+            screen.getByText("Contracts").closest('[data-slot="table-row"]'),
+        ).toHaveClass("h-10", "items-stretch");
+        expect(
+            screen.getByText("Contracts").closest('[data-slot="table-row"]'),
+        ).not.toHaveClass("h-auto");
+
+        rerender(
+            <TRTable
+                loading
+                documentGrouping="folder"
+                columns={[]}
+                rows={[]}
+                documents={[]}
+                cells={[]}
+                savingColumn={false}
+                savingColumnsConfig={false}
+                selectedRowIds={[]}
+                onSelectionChange={vi.fn()}
+                onDocumentOpen={vi.fn()}
+                onExpand={vi.fn()}
+                onCitationClick={vi.fn()}
+                onUpdateColumn={vi.fn()}
+                onDeleteColumn={vi.fn()}
+                onAddColumn={vi.fn()}
+                onAddDocuments={vi.fn()}
+            />,
+        );
+        const skeletonRows = document.querySelectorAll(
+            ".table-sticky-header ~ .flex",
+        );
+        expect(skeletonRows.length).toBeGreaterThan(0);
+        for (const skeletonRow of skeletonRows) {
+            expect(skeletonRow).toHaveClass("h-10");
+        }
+    });
+
     it("uses Document as the header for document grouping", () => {
         renderTable("document");
         expect(screen.getByText("Document")).toBeInTheDocument();

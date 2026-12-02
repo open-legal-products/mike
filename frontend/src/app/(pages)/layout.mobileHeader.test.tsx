@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -102,6 +104,8 @@ describe("mobile page header", () => {
         const header = document.querySelector('[data-slot="mobile-header"]');
         expect(header).toHaveClass("relative", "shrink-0");
         expect(header).not.toHaveClass("fixed");
+        // The page header's own insets, which it stands in for.
+        expect(header).toHaveClass("pt-3", "px-3");
     });
 
     it("has a slot for a sheet page's title after the left buttons, before the actions", () => {
@@ -123,6 +127,35 @@ describe("mobile page header", () => {
         expect(title.nextElementSibling).toHaveClass(
             "[[data-slot=mobile-title]:not(:empty)~&]:flex-initial",
         );
+    });
+});
+
+describe("the page beside the sidebar", () => {
+    // The sidebar's own margin keeps every page 8px from it (AppSidebar).
+    // A page that set its own gap as well would sit twice as far away.
+    it.each([
+        "app/(pages)/layout.tsx",
+        "app/components/shared/PageSheet.tsx",
+        "app/components/settings/SettingsShell.tsx",
+        "app/(pages)/ide/page.tsx",
+        "app/(pages)/projects/[id]/assistant/chat/[chatId]/page.tsx",
+    ])("is not given a second gap by %s", (file) => {
+        const source = readFileSync(resolve(__dirname, "../..", file), "utf8");
+        expect(source).not.toMatch(/["'`\s]md:ml-(?!0\b)/);
+        expect(source).not.toMatch(/["'`\s]md:pl-\d/);
+    });
+
+    it("lets the IDE's own inset stand from the window's edge below md only", () => {
+        for (const file of [
+            "app/(pages)/ide/page.tsx",
+            "app/(pages)/projects/[id]/assistant/chat/[chatId]/page.tsx",
+        ]) {
+            const source = readFileSync(
+                resolve(__dirname, "../..", file),
+                "utf8",
+            );
+            expect(source).toMatch(/"my-2 ml-2 mr-3 [^"]*\bmd:ml-0\b/);
+        }
     });
 });
 

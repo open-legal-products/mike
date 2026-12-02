@@ -1,6 +1,5 @@
 "use client";
 
-import { useOnPageSheet } from "@/app/components/shared/PageSheet";
 import { SkeletonLine } from "@/app/components/shared/TablePrimitive";
 import { TableToolbar } from "@/app/components/shared/TableToolbar";
 import {
@@ -26,7 +25,6 @@ function PillSkeleton({ className }: { className: string }) {
  * the toolbar, the rule list, and the rule editor.
  */
 export function PlaybookPageSkeleton() {
-  const onSheet = useOnPageSheet();
   return (
     <div
       role="status"
@@ -49,9 +47,12 @@ export function PlaybookPageSkeleton() {
           }
         />
       </div>
-      <div className="@container flex min-h-0 flex-1 flex-col">
+      {/* PlaybookPanels' layout: side by side, one card parted by a line. */}
+      <div className="@container/playbook-panels flex min-h-0 flex-1 flex-col">
         <div
-          className={`${onSheet ? "mx-3.5 md:-mx-2 md:mb-0 md:p-0" : "mx-3.5 md:mx-[22px]"} mb-3 grid min-h-0 flex-1 grid-cols-1 gap-1.5 p-0.5 @[48rem]:grid-cols-[360px_minmax(0,1fr)]`}
+          data-slot="playbook-panels"
+          data-variant="sidebar"
+          className="mx-2.5 mb-3 grid min-h-0 flex-1 grid-cols-1 gap-1.5 p-0.5 @[48rem]:grid-cols-[360px_1px_minmax(0,1fr)] @[48rem]:gap-0"
         >
           <section
             className={`flex min-h-0 min-w-0 flex-col ${PLAYBOOK_PANE_SURFACE_CLASS}`}
@@ -69,6 +70,11 @@ export function PlaybookPageSkeleton() {
               ))}
             </div>
           </section>
+          <div
+            aria-hidden="true"
+            data-slot="playbook-panels-divider"
+            className="hidden w-px bg-gray-200 @[48rem]:block"
+          />
           <section
             className={`flex min-h-[24rem] min-w-0 flex-col overflow-hidden @[48rem]:min-h-0 ${PLAYBOOK_PANE_SURFACE_CLASS}`}
           >

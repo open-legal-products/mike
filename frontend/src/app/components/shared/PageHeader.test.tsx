@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PageChromeContext } from "@/app/contexts/PageChromeContext";
 import { PageHeader } from "./PageHeader";
-import { PageSheet } from "./PageSheet";
+import { OpenPage, PageSheet } from "./PageSheet";
 import {
     PAGE_HEADER_ROW_CLASS,
     PAGE_HEADER_SHEET_ROW_CLASS,
@@ -61,27 +61,48 @@ describe("PageHeader title size", () => {
     });
 
     it("sits its title on the same line as the sidebar's logo text", () => {
-        // The sidebar's logo row is 40px tall and starts 12px down plus the
-        // sidebar's 1px border, so its middle is 33px down. The header's 44px
-        // of content has to start 11px down to share that middle.
+        // The sidebar's logo row is 36px tall (its 28px controls inside 4px
+        // of padding) and starts 12px down plus the sidebar's 1px border, so
+        // its middle is 31px down. The header's 38px of content has to start
+        // 12px down to share that middle; with 12px beneath, the row is 62px,
+        // which a header with only its 28px title needs as a minimum.
         const { container } = render(
             <PageHeader>
                 <h1>Projects</h1>
             </PageHeader>,
         );
         const header = container.firstElementChild;
-        expect(header).toHaveClass(
-            "min-h-[76px]",
-            "md:pt-[11px]",
-            "md:pb-[21px]",
+        expect(header).toHaveClass("min-h-[62px]", "pt-3", "pb-3");
+    });
+
+    it("is 12px from the top, sides and what is below at every screen size", () => {
+        const { container } = render(
+            <PageHeader>
+                <h1>Projects</h1>
+            </PageHeader>,
         );
-        expect(PAGE_HEADER_ROW_CLASS.split(" ")).toEqual(
-            expect.arrayContaining([
-                "min-h-[76px]",
-                "md:pt-[11px]",
-                "md:pb-[21px]",
-            ]),
-        );
+        expect(container.firstElementChild).toHaveClass("pt-3", "px-3", "pb-3");
+        // Nothing changes it at a wider size.
+        expect(
+            PAGE_HEADER_ROW_CLASS.split(" ").filter((name) =>
+                name.includes(":"),
+            ),
+        ).toEqual([]);
+    });
+
+    it("mirrors the sidebar's header on a page sheet", () => {
+        // 36px, as the sidebar's 28px header is inside its 4px padding, so
+        // the title is on the logo text's line and the buttons sit 4px from
+        // the sheet's top and right edges (the group's own padding), as the
+        // toggle does from the sidebar's. The title stays 12px in, over the
+        // toolbar's first pill and the table's first column. 12px below it,
+        // as below a header off the sheet.
+        expect(PAGE_HEADER_SHEET_ROW_CLASS.split(" ")).toEqual([
+            "h-9",
+            "shrink-0",
+            "ml-3",
+            "mb-3",
+        ]);
     });
 
     it("lets a page pass its own title at the same size", () => {
@@ -145,23 +166,17 @@ describe("PageHeader on a small screen", () => {
         ).toBe(true);
     });
 
-    it("lines its title up with the top bar's sidebar toggle", () => {
+    it("lines its title up with the top bar's sidebar toggle, the toolbar and the table", () => {
         const { container } = render(
             <PageHeader>
                 <h1>Projects</h1>
             </PageHeader>,
         );
-        expect(container.firstElementChild).toHaveClass("mx-4");
-    });
-
-    it("sets its title in line with the toolbar and table from md up", () => {
-        const { container } = render(
-            <PageHeader>
-                <h1>Projects</h1>
-            </PageHeader>,
+        // 12px in, all of it padding: no margin adds to that.
+        expect(container.firstElementChild).toHaveClass("px-3");
+        expect(container.firstElementChild!.className).not.toMatch(
+            /(^|[\s:])m[xlr]-/,
         );
-        // 24px in on the left; the buttons stay 20px from the right.
-        expect(container.firstElementChild).toHaveClass("md:ml-6", "md:mr-5");
     });
 });
 
@@ -242,12 +257,14 @@ describe("PageHeader on a page sheet", () => {
 // A small screen has no sheet: a sheet page's title joins the top bar, after
 // its buttons on the left, instead of taking a row of its own.
 describe("PageHeader title on a small screen", () => {
-    function renderWithTopBar(onSheet: boolean) {
+    function renderWithTopBar(surface: "sheet" | "open" | null) {
         const title = document.createElement("div");
         const actions = document.createElement("div");
         document.body.append(title, actions);
         const header = (
-            <PageHeader actions={[{ type: "new", title: "New project" }]}>
+            <PageHeader
+                actions={[{ type: "new", title: "New project" }]}
+            >
                 <h1>Projects</h1>
             </PageHeader>
         );
@@ -259,7 +276,13 @@ describe("PageHeader title on a small screen", () => {
                     mobileTitleContainer: title,
                 }}
             >
-                {onSheet ? <PageSheet>{header}</PageSheet> : header}
+                {surface === "sheet" ? (
+                    <PageSheet>{header}</PageSheet>
+                ) : surface === "open" ? (
+                    <OpenPage>{header}</OpenPage>
+                ) : (
+                    header
+                )}
             </PageChromeContext.Provider>,
         );
         return { ...view, title, actions };
@@ -271,13 +294,14 @@ describe("PageHeader title on a small screen", () => {
 
     it("moves a sheet page's title into the top bar, once, with no row of its own", () => {
         // The file's matchMedia stub reports a small screen.
-        const { container, title, actions } = renderWithTopBar(true);
+        const { container, title, actions } = renderWithTopBar("sheet");
         expect(screen.getAllByRole("heading", { name: "Projects" })).toHaveLength(1);
         expect(title).toContainElement(
             screen.getByRole("heading", { name: "Projects" }),
         );
         expect(
-            container.querySelector('[data-slot="page-sheet"]')!.childElementCount,
+            container.querySelector('[data-slot="page-sheet-content"]')!
+                .childElementCount,
         ).toBe(0);
         expect(
             within(actions).getByRole("button", { name: "New project" }),
@@ -288,8 +312,18 @@ describe("PageHeader title on a small screen", () => {
         ).toHaveClass("min-w-0", "[&>h1]:min-w-0", "[&>h1]:truncate");
     });
 
-    it("keeps the title in its row off a sheet", () => {
-        const { title } = renderWithTopBar(false);
+    it("moves an open page's title there too", () => {
+        const { container, title } = renderWithTopBar("open");
+        expect(title).toContainElement(
+            screen.getByRole("heading", { name: "Projects" }),
+        );
+        expect(
+            container.querySelector('[data-slot="open-page"]')!.childElementCount,
+        ).toBe(0);
+    });
+
+    it("keeps the title in its row on a page that is neither", () => {
+        const { title } = renderWithTopBar(null);
         expect(title).toBeEmptyDOMElement();
         expect(screen.getByRole("heading", { name: "Projects" })).toBeInTheDocument();
     });
@@ -305,7 +339,7 @@ describe("PageHeader title on a small screen", () => {
             })),
         );
         try {
-            const { title } = renderWithTopBar(true);
+            const { title } = renderWithTopBar("sheet");
             expect(title).toBeEmptyDOMElement();
             expect(
                 screen.getByRole("heading", { name: "Projects" }).parentElement,

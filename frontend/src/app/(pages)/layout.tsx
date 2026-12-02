@@ -116,7 +116,7 @@ export default function MikeLayout({
                                     <div
                                         data-slot="mobile-header"
                                         className={cn(
-                                            "z-30 flex items-center gap-3 overflow-visible px-4 md:hidden",
+                                            "z-30 flex items-center gap-3 overflow-visible px-3 md:hidden",
                                             isChatPage
                                                 ? "pointer-events-none fixed inset-x-0 top-0 bg-transparent pb-2 pt-3"
                                                 : "relative shrink-0 pb-2 pt-3",

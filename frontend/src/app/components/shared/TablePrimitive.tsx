@@ -2,6 +2,8 @@
 
 import {
     useEffect,
+    useLayoutEffect,
+    useRef,
     useState,
     type CSSProperties,
     type HTMLAttributes,
@@ -12,7 +14,7 @@ import {
 } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "@/app/lib/utils";
-import { useOnPageSheet } from "./PageSheet";
+import { usePageSurface } from "./PageSheet";
 import {
     Dropdown,
     DropdownAtPoint,
@@ -268,6 +270,41 @@ export function SkeletonCheckbox({ className }: { className?: string }) {
     );
 }
 
+/**
+ * A row's hover and selected fills have rounded ends (globals.css), except
+ * where a selected row meets another: this marks each such join, so the two
+ * read as one block. Rows are taken in document order, as a table may nest
+ * them in folders or wrappers, and only rows that touch join: one with
+ * something between them, such as an open version list, keeps its corners.
+ */
+export function markJoinedSelectedRows(root: ParentNode) {
+    const rows = Array.from(
+        root.querySelectorAll<HTMLElement>('[data-slot="table-row"]'),
+    );
+    const joinedAbove = new Set<HTMLElement>();
+    const joinedBelow = new Set<HTMLElement>();
+    for (let index = 1; index < rows.length; index++) {
+        const above = rows[index - 1];
+        const row = rows[index];
+        if (
+            !above.hasAttribute("data-selected") ||
+            !row.hasAttribute("data-selected")
+        ) {
+            continue;
+        }
+        const gap =
+            row.getBoundingClientRect().top -
+            above.getBoundingClientRect().bottom;
+        if (Math.abs(gap) > 0.5) continue;
+        joinedBelow.add(above);
+        joinedAbove.add(row);
+    }
+    for (const row of rows) {
+        row.toggleAttribute("data-joined-above", joinedAbove.has(row));
+        row.toggleAttribute("data-joined-below", joinedBelow.has(row));
+    }
+}
+
 export function TableScrollArea({
     children,
     className,
@@ -284,32 +321,54 @@ export function TableScrollArea({
 }) {
     // On a page sheet the table runs to the sheet's edges: its first cell's
     // own padding lines its checkboxes up with the header's title.
-    const onSheet = useOnPageSheet();
+    const pageSurface = usePageSurface();
+    const onSheet = pageSurface === "sheet";
+    // Rows come and go, and are selected, after the table mounts; joins are
+    // marked again on each change, before the browser paints it.
+    const surfaceRef = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        const root = surfaceRef.current;
+        if (!root || typeof MutationObserver === "undefined") return;
+        markJoinedSelectedRows(root);
+        const observer = new MutationObserver(() =>
+            markJoinedSelectedRows(root),
+        );
+        observer.observe(root, {
+            subtree: true,
+            childList: true,
+            attributes: true,
+            attributeFilter: ["data-selected"],
+        });
+        return () => observer.disconnect();
+    }, []);
     return (
         <div
+            ref={surfaceRef}
             className={cn(
                 "min-h-0 min-w-0 flex-1",
                 onSheet
                     ? // On a page sheet (md up) the table runs to the sheet's
                       // edges, one with drawn grid lines too: globals.css
                       // drops its side and foot lines there. Below md there
-                      // is no sheet, and it lines up with the top bar's 16px.
+                      // is no sheet, and it lines up with the top bar's 12px.
                       preserveGridBorder
-                        ? "mx-4 mb-2 rounded-2xl md:mx-0 md:mb-0 md:rounded-none"
-                        : "mx-[3px] mb-2 md:mx-0 md:mb-0"
+                        ? "mx-3 mb-2 rounded-2xl md:mx-0 md:mb-0 md:rounded-none"
+                        : "mb-2 md:mb-0"
                     : cn(
                           "mb-2 md:mb-3",
                           preserveGridBorder
                               ? // A table with drawn grid lines lines its
                                 // outer border up with the page header: the
-                                // title on the left (16px, 24px from md up)
-                                // and the header's buttons on the right (16px,
-                                // 20px from md up).
-                                "mx-4 rounded-2xl md:ml-6 md:mr-5"
-                              : // Otherwise the first column's checkbox or
-                                // text (1px border plus 12px padding in)
-                                // lines up with the title.
-                                "mx-[3px] md:mx-[11px]",
+                                // title on the left and the header's buttons
+                                // on the right, both 12px in.
+                                "mx-3 rounded-2xl"
+                              : // Otherwise the first column's own 12px
+                                // padding puts its checkbox or text in line
+                                // with the title; the surface's clear 1px
+                                // border is let past the page's edge.
+                                "-mx-px",
+                          // An open page runs to the window's edge.
+                          pageSurface === "open" && "md:mr-3",
                       ),
                 className,
             )}
@@ -410,6 +469,8 @@ export function TableRow({
     return (
         <>
             <div
+                data-slot="table-row"
+                data-selected={selected ? "true" : undefined}
                 className={cn(
                     "group flex h-10 min-w-max items-center pr-3 transition-colors",
                     interactive && "cursor-pointer",

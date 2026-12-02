@@ -203,7 +203,7 @@ describe("playbook rules sidebar", () => {
     },
   );
 
-  it("offers the same creation actions on the background and header menu", async () => {
+  it("offers creation on the background menu, and leaves adding a rule to the header's +", async () => {
     render(<Harness />);
     const sidebar = screen.getByRole("region", { name: "Topics and rules" });
     fireEvent.contextMenu(sidebar, { clientX: 30, clientY: 50 });
@@ -217,7 +217,7 @@ describe("playbook rules sidebar", () => {
     );
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Add rule", "Add topic"]);
+    ).toEqual(["Add topic"]);
   });
 
   it("deletes the right-clicked rule while keeping a different selected rule", async () => {
@@ -453,13 +453,12 @@ describe("playbook rules sidebar", () => {
       screen.getByRole("menuitem", { name: "Delete rule" }),
     );
     expect(changed).not.toHaveBeenCalled();
-    // Adding lives in the list's own menu, closed to readers too.
+    // Adding lives in the list's + and its own menu, closed to readers too.
+    expect(screen.getByRole("button", { name: "Add rule" })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: "Rules actions" }));
-    for (const label of ["Add rule", "Add topic"])
-      expect(screen.getByRole("menuitem", { name: label })).toHaveAttribute(
-        "aria-disabled",
-        "true",
-      );
+    expect(
+      screen.getByRole("menuitem", { name: "Add topic" }),
+    ).toHaveAttribute("aria-disabled", "true");
     await userEvent.keyboard("{Escape}");
     rerender(<Harness changed={changed} />);
     const dataTransfer = transfer();

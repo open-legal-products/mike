@@ -483,7 +483,7 @@ export const WorkflowAssets = forwardRef<
       {error && (
         <p
           role="alert"
-          className="mx-4 mb-2 -mt-1 text-xs text-red-600 md:mx-3"
+          className="mx-3 mb-2 -mt-1 text-xs text-red-600"
         >
           {error}
         </p>

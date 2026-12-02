@@ -456,7 +456,6 @@ export function MarkdownEditor({
     >
       {!readOnly && editor && (
         <div
-          data-slot="markdown-editor-bar"
           className="flex shrink-0 items-center gap-0.5 overflow-x-auto bg-app-surface px-2 py-1.5"
           role="toolbar"
           aria-label="Markdown formatting"
@@ -659,7 +658,6 @@ export function MarkdownEditor({
       )}
       {readOnly && (
         <div
-          data-slot="markdown-editor-bar"
           className="flex h-9 shrink-0 items-center justify-between bg-app-surface px-5"
         >
           <span className="text-xs font-medium text-gray-500">Read-only</span>

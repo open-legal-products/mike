@@ -217,9 +217,13 @@ export function PlaybookEditor({
   /**
    * A row's menu in the list. A rule's offers what acts on it, and takes it
    * out of its topic; dragging reorders it and puts it into a topic. Clicking
-   * the row already opens the rule.
+   * the row already opens the rule. The list's own menu leaves out adding a
+   * rule where the + beside it already does that.
    */
-  function menuActions(target: ContextTarget): HeaderActionsMenuItem[] {
+  function menuActions(
+    target: ContextTarget,
+    { addRule: withAddRule = true }: { addRule?: boolean } = {},
+  ): HeaderActionsMenuItem[] {
     if (target.ruleId) {
       const ruleId = target.ruleId;
       const [duplicate, remove] = openRuleActions(ruleId);
@@ -256,7 +260,16 @@ export function PlaybookEditor({
       ];
     }
     return [
-      { label: "Add rule", icon: Plus, disabled, onSelect: () => addRule() },
+      ...(withAddRule
+        ? [
+            {
+              label: "Add rule",
+              icon: Plus,
+              disabled,
+              onSelect: () => addRule(),
+            },
+          ]
+        : []),
       { label: "Add topic", icon: FolderPlus, disabled, onSelect: addTopic },
     ];
   }
@@ -499,7 +512,8 @@ export function PlaybookEditor({
                 onCloseAutoFocus={(event) => {
                   if (newTopicId) event.preventDefault();
                 }}
-                items={menuActions({ topicId: null })}
+                // The + beside it adds a rule.
+                items={menuActions({ topicId: null }, { addRule: false })}
               />
               <TextButtonUI
                 size="icon-xs"

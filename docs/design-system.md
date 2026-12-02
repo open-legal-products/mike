@@ -197,9 +197,17 @@ normal-size buttons), `text-[10px]` (badges, superscript citations),
 display style stays in one place. A plain page title is an `<h1>` passed as
 `PageHeader`'s children with `PAGE_HEADER_TITLE_CLASS` (from
 `shared/pageHeaderStyles.ts`), which is also what its breadcrumbs use. `PAGE_HEADER_ROW_CLASS` is what
-keeps that title on the line of the sidebar's logo text. The settings areas
-(`SettingsShell`) are titled by the same breadcrumbs ("Settings › Memory"),
-and each opens on an overview of its sections as cards (`SettingsOverview`).
+keeps that title on the line of the sidebar's logo text, with 12px above, below
+and at both sides at every screen size. From md up, the sidebar's own `md:mr-2`
+keeps every page 8px from it, whether it is a table, settings, a chat or a sheet,
+so a page never sets its own gap on that side. A page with a table is an
+`OpenPage` (from `shared/PageSheet.tsx`), which lines its header, toolbar and
+table up; only the tabular review, whose chat is a sheet beside it, is a
+`PageSheet`. What is inside a sheet starts at its outer edge, under its
+1px border (which it clips), so its title, toolbar and table sit where an open
+page's do. The settings areas (`SettingsShell`) are titled by the same breadcrumbs
+("Settings › Memory"), and each opens on an overview of its sections as cards
+(`SettingsOverview`).
 
 ## Spacing and radius
 
@@ -331,7 +339,7 @@ Use the lowest tier that communicates the required depth:
 | --- | --- | --- |
 | Flat | `liquid-glass-flat` | Solid-fill assistant response/message surfaces, tables, glass cards, and signup/login/onboarding cards. |
 | Subtle | `liquid-glass-subtle` | Modal inputs, dropdown triggers, tab pills, PageHeader actions, and search/select controls. |
-| Float | `liquid-glass-float` | Solid-fill open dropdowns/submenus, `AppSidebar`, page sheets (`PageSheet`), and persistent app/assistant/document/tabular side panels. Uses the original AppSidebar shadow depth. |
+| Float | `liquid-glass-float` | Solid-fill open dropdowns/submenus, `AppSidebar`, the tabular review's sheet (`PageSheet`), and persistent app/assistant/document/tabular side panels. Uses the original AppSidebar shadow depth. |
 | Modal | `liquid-glass-modal` | The modal frame only; modal contents use the appropriate general tier. |
 | Translucent | `liquid-glass-translucent` | Chat composer, ask-input surfaces, slash menus, and other translucent content overlays. |
 | Translucent even modifier | `liquid-glass-translucent-even` | A small translucent surface its buttons fill, such as the highlight bubble: no insets, and the same edge all round. Use `LIQUID_GLASS_TRANSLUCENT_EVEN_CLASS`. |
@@ -347,6 +355,12 @@ state treatment:
 | General pressed | `LIQUID_GLASS_PRESSED_CLASS` | `liquid-glass-pressed` | Momentary press feedback where needed. |
 | Modal row hover | `LIQUID_GLASS_MODAL_ROW_HOVER_CLASS` | `liquid-glass-modal-row-hover` | FileDirectory, Quick Actions, workflow picker, and other rows on a modal frame. |
 | Modal row selected | `LIQUID_GLASS_MODAL_ROW_SELECTED_CLASS` | `liquid-glass-modal-row-selected` | Selected rows on a modal frame. |
+
+In a table, a row's hover and selected fills have rounded ends, except where
+a selected row touches another selected row: those corners are square, so a run
+of selected rows reads as one block. A row rendered with `TableRow` gets this
+inside `TableScrollArea`; a hand-built row needs `data-slot="table-row"` and
+`data-selected` when selected. The tabular review's grid keeps square rows.
 
 The modal row pair is intentionally distinct because `liquid-glass-modal` has
 a darker resting fill. Do not use it for inputs or buttons merely because they

@@ -944,12 +944,13 @@ export function AssistantChatColumn({
 
     const renderHeaderActionSlots = () => (
         <>
-            {/* Where a PageHeader puts its buttons: its md:mx-5 margin, and
-                its 36px group centred in the 44px of content that starts
-                11px down (pageHeaderStyles.ts). */}
+            {/* 12px from the top and the right. The window's top is where
+                the sidebar starts 12px down too, so this 38px group (its
+                28px buttons, 4px of padding and a 1px border) has its
+                middle on the line of the sidebar's toggle. */}
             <div
                 data-slot="chat-header-actions"
-                className="pointer-events-none absolute right-5 top-[15px] z-30 hidden md:block"
+                className="pointer-events-none absolute right-3 top-3 z-30 hidden md:block"
             >
                 {renderChatHeaderActions()}
             </div>
@@ -982,7 +983,7 @@ export function AssistantChatColumn({
         onIncomingExcerptAdded?.();
     }, [incomingExcerpt, canWrite, chatLoading, onIncomingExcerptAdded]);
 
-    // "Use in assistant" on a playbook opens a new chat with `?playbook=`:
+    // "Run in assistant" on a playbook opens a new chat with `?playbook=`:
     // attach it to the composer once, then drop it from the URL.
     const linkedPlaybookHandled = useRef(false);
     useEffect(() => {

@@ -30,7 +30,7 @@ import { NewWorkflowModal } from "./NewWorkflowModal";
 import { TableToolbar } from "../shared/TableToolbar";
 import { RowActionMenuItems, RowActions } from "../shared/RowActions";
 import { PageHeader } from "@/app/components/shared/PageHeader";
-import { PageSheet } from "@/app/components/shared/PageSheet";
+import { OpenPage } from "@/app/components/shared/PageSheet";
 import { PAGE_HEADER_TITLE_CLASS } from "@/app/components/shared/pageHeaderStyles";
 import { SubfolderSvgIcon } from "@/app/components/shared/FolderSvgIcon";
 import { EmptyState } from "@/app/components/ui/empty-state";
@@ -492,7 +492,7 @@ export function WorkflowList({
         : "The selected workflows will be permanently deleted.";
 
   return (
-    <PageSheet>
+    <OpenPage>
       <PageHeader
         shrink
         loading={loading}
@@ -551,7 +551,7 @@ export function WorkflowList({
       {actionError && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-3 border-b border-red-100 bg-red-50 px-6 py-2 text-sm text-red-600"
+          className="mx-3 mb-2 flex items-center justify-between gap-3 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-sm text-red-600"
         >
           <span>{actionError}</span>
           <button
@@ -669,7 +669,7 @@ export function WorkflowList({
           setDeleteStatus("idle");
         }}
       />
-    </PageSheet>
+    </OpenPage>
   );
 }
 
