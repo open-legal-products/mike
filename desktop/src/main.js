@@ -78,7 +78,7 @@ const serverUrlOverride = () => {
 };
 
 let launchFlags = process.argv;
-const currentMode = () => workspaceMode(loadSettings(), launchFlags, serverUrlOverride());
+const currentMode = () => workspaceMode(loadSettings(), launchFlags, serverUrlOverride(), localStackAvailable());
 
 function chooseWorkspace(settings) {
   // An explicit choice in the app supersedes the launcher's --pi/--local.
@@ -711,8 +711,13 @@ function buildMenu(url = "") {
         },
         {
           label: "Switch Workspace…",
+          visible: !localStackAvailable(),
           click: () => void loadShellPage(WELCOME_PAGE),
         },
+        ...(localStackAvailable() && fs.existsSync(path.join(app.getPath("userData"), "pi", "main.jsonl")) ? [{
+          label: "Open Preview Chats…",
+          click: () => void loadShellPage(PI_PAGE),
+        }] : []),
         { type: "separator" },
         ...(isMac ? [
           { role: "services" },

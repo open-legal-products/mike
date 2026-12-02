@@ -3,6 +3,7 @@ export {
   getAccessibleChat,
 } from "./chat.access";
 export { getChatMessages } from "./chat.messages";
+export { recoverDesktopChatTurns } from "./chat.desktopJournal";
 export {
   listChats,
   createChat,

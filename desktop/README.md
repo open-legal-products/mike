@@ -1,45 +1,46 @@
-# Mike desktop for macOS and Windows
+# Mike desktop
 
-Choose **Desktop assistant** on first launch to chat with Pi. Mike runs
-`@earendil-works/pi-ai` and `@earendil-works/pi-durable` in the Electron
-main process. The assistant saves the conversation under Electron’s per-user
-application data directory and reopens the selected chat on the next launch.
-Use **New chat** for a separate conversation and **History** to return to
-another one. The model receives only the selected conversation when generating
-a reply.
+## Apple Silicon app
 
-The default model is OpenAI’s `gpt-4o-mini`. In **Model settings**, enter an
-OpenAI API key for the current app session. To supply a key at launch, set
-`OPENAI_API_KEY` in the app’s environment. Set `MIKE_PI_MODEL` to select
-another model in Pi’s OpenAI catalog. For a loopback Responses API service,
-set `MIKE_PI_BASE_URL` to its API root and supply its own key with
-`MIKE_PI_API_KEY` or through Model settings. The model settings show the
-destination before you send a message.
+Choose **Start on this Mac**, then **Continue on this Mac**, to open the
+full Mike workspace. The assistant, project and document views, model picker,
+workflows, tabular reviews and history use the same frontend as the server
+deployment. Existing local accounts, documents, settings and conversations
+use their original data paths. **Use Mike Cloud** and the firm-server link
+connect to the selected deployment as before.
 
-Choose **Use Mike Cloud** or **Connect to your own server** for projects,
-documents, workflows and the full Mike web workspace. Existing installations
-reopen their saved workspace. Use **Mike → Switch Workspace** to change it.
-The optional Apple Silicon build also offers **Start on this Mac** for the
-full self-contained Mike stack.
+The bundled backend uses Pi for streaming OpenAI Responses and local Ollama
+chat completions. Select the model and configure credentials through Mike’s
+existing controls. Other provider adapters retain their existing behavior.
+For regular Assistant turns, Pi Durable records the reserved message and its
+terminal result before the backend updates the chat history in Postgres. On
+restart Mike can repair an interrupted write in the original conversation.
+If generation was interrupted before a result existed, the chat shows that
+it was interrupted and lets you continue.
 
-## Run and build
+### Build and test
 
-From the repository root, with Node 22.19 or newer:
+With Node 22.19 or newer, Go, and the macOS command line build tools installed,
+run from the repository root:
 
 ```sh
+npm ci --prefix backend
+npm ci --prefix frontend
 npm ci --prefix desktop
-npm start --prefix desktop
-npm test --prefix desktop
 npm run dist --prefix desktop
-npm run e2e:pi --prefix desktop
+npm run e2e:local --prefix desktop
+npm run e2e:workspace-pi --prefix desktop
 ```
 
-On macOS, the standard build produces `Mike.app`. On Windows x64 it produces
-an NSIS installer and an unpacked application in `desktop/dist/`.
-`npm run dist:win --prefix desktop` explicitly targets Windows x64.
-`npm start --prefix desktop -- --pi` opens the desktop assistant directly.
-The packaged Pi test uses an isolated profile and a local model fixture to
-send a message, quit the application and reopen the conversation.
+`dist` fetches the native services, builds the backend and frontend, stages
+them, and packages `desktop/dist/mac-arm64/Mike.app`. The packaged tests use
+isolated workspaces. The Pi chat test selects a loopback model using the regular
+picker, calls Mike’s workflow tool, and reopens the saved answer.
+
+`dist:shell` builds the portable shell; `dist:win` targets Windows x64.
+`e2e:pi` exercises the standalone chat in that smaller package. On the full
+Mac build, users with history from the earlier standalone Pi preview can
+open it from **Mike → Open Preview Chats**.
 
 ## Full local workspace on Apple Silicon
 
@@ -53,9 +54,8 @@ This build targets Apple Silicon. All local services bind to loopback; their
 environment excludes shell provider credentials and reporting configuration.
 Cookie-session requests go through the bundled frontend's same-origin API proxy.
 Workflow assets ship with the application, so the initial workspace requires no
-runtime catalog download. Model inference is a separate capability: the base PR
-can connect to Ollama, and the child model-onboarding branch manages the optional
-runtime/model download experience.
+runtime catalog download. Local Ollama models appear in the existing model picker
+when Ollama is running. Provider keys can be configured in Mike’s Settings.
 
 Run `npm test --prefix desktop` for the environment/catalog/gateway checks and
 the schema-upgrade test, and `npm run e2e:local --prefix desktop` for the
@@ -152,7 +152,7 @@ differently on purpose:
   Finder-style ` (2)` collision naming, dock bounce on completion);
   otherwise it opens in the default browser.
 
-## Run (dev)
+## Run against a server (dev)
 
 To develop against a separate local frontend, start the stack per the repo
 README and retarget the shell:
@@ -178,19 +178,17 @@ Tests can select a separate profile with `MIKE_USER_DATA_DIR`.
 | `MIKE_E2E_CAPTURE_EXTERNAL` | file path; would-be "open in browser" URLs are appended here instead of opening tabs |
 | `MIKE_E2E_DOWNLOAD_LOG`     | file path; each finished download appends a JSONL line (`state`, `savePath`, `url`) — needed because an attached CDP automation client diverts downloads away from `setSavePath` |
 
-## Package & test locally (no Apple account needed)
+## Launch the packaged Mac app
 
 ```bash
-npm run dist   # → dist/mac-arm64/Mike.app (ad-hoc signed)
 open dist/mac-arm64/Mike.app
 ```
 
 The development build uses an ad-hoc signature that macOS can verify locally.
 Public releases use the Developer ID signing and notarization workflow below.
 
-To point it at a stack other than the hosted default (e.g. a local
-docker-compose stack), use the connect screen (⌘⇧,) or launch with an
-override:
+To connect to a separate Mike deployment, use the connect screen (⌘⇧,) or
+supply its server URL at launch.
 
 ```bash
 open dist/mac-arm64/Mike.app --args --server-url=http://localhost:3100

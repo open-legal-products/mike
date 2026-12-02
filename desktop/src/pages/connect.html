@@ -140,7 +140,10 @@
   <body>
     <main>
       <h1>Connect to Mike</h1>
-      <p>Connect to Mike Cloud or enter the address of your own Mike server.</p>
+      <p>
+        The Mike server isn't reachable. Check your internet connection, or
+        point the app at a self-hosted deployment.
+      </p>
       <label for="url">Server URL</label>
       <input id="url" type="url" spellcheck="false" autofocus />
       <div class="row">
@@ -148,9 +151,12 @@
         <button id="save" class="primary">Save &amp; Connect</button>
       </div>
       <div class="status" id="status"></div>
-      <div class="divider">or</div>
-      <button type="button" id="pi">Open desktop assistant</button>
+      <div id="pi-option" hidden>
+        <div class="divider">or</div>
+        <button type="button" id="pi">Open desktop assistant</button>
+      </div>
       <div id="local">
+        <div class="divider">or</div>
         <p>
           Run everything on this Mac instead — your documents and data never
           leave this computer. No account on any server; password reset by
@@ -171,6 +177,7 @@
       if (window.mikeDesktop.localAvailable) {
         window.mikeDesktop.localAvailable().then((ok) => {
           if (ok) document.getElementById("local").style.display = "block";
+          else document.getElementById("pi-option").hidden = false;
         });
         document.getElementById("run-local").addEventListener("click", () => {
           status.textContent = "Starting local mode…";

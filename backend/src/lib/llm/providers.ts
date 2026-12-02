@@ -1,3 +1,4 @@
+import { desktopModelFetch } from "./desktopPiFetch";
 import {
   aiSdkFetch,
   completeAiSdkText,
@@ -711,7 +712,7 @@ async function buildProviderAdapter(
     const { createOpenAI } = await import("@ai-sdk/openai");
     const openai = createOpenAI({
       apiKey: requiredKey("OpenAI", "OPENAI_API_KEY", apiKeys?.openai),
-      fetch: aiSdkFetch,
+      fetch: desktopModelFetch("openai-responses"),
     });
     return {
       provider,
@@ -790,7 +791,7 @@ async function buildProviderAdapter(
     name: "ollama",
     baseURL: ollamaBaseUrl(),
     headers: ollamaAuthHeaders(),
-    fetch: aiSdkFetch,
+    fetch: desktopModelFetch("openai-completions"),
   });
   return {
     provider,

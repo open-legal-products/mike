@@ -75,7 +75,7 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
       - run: npm test
-      - run: npm run dist
+      - run: npm run dist:shell
       - name: Install the Windows build
         if: runner.os == 'Windows'
         shell: pwsh
@@ -207,6 +207,9 @@ jobs:
 
       - name: Packaged first-run + returning-user e2e
         run: npm run e2e:local --prefix desktop
+
+      - name: Model tool call and saved answer through the full desktop workspace
+        run: npm run e2e:workspace-pi --prefix desktop
 
       - name: Upload e2e artifacts (screenshots, summary)
         if: always()

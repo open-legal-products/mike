@@ -4,6 +4,8 @@ import type { Server } from "node:http";
 import { Worker as ThreadWorker } from "node:worker_threads";
 import path from "node:path";
 import { app } from "./app";
+import { createServerSupabase } from "./lib/supabase";
+import { recoverDesktopChatTurns } from "./modules/chat/chat.service";
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
 import { manifestPublicKey } from "./lib/manifestSigning";
 import {
@@ -142,6 +144,9 @@ async function main(): Promise<void> {
   // provably absent and only warns when the answer is unavailable, so the
   // cost of gating is one round trip of boot latency, never a crash loop.
   await enforceDocumentLifecycleMigration();
+  if (process.env.MIKE_DESKTOP_PI_JOURNAL_DIR) {
+    await recoverDesktopChatTurns(createServerSupabase(), process.env.MIKE_DESKTOP_PI_JOURNAL_DIR);
+  }
 
   server = listenOrFail(
     app,
