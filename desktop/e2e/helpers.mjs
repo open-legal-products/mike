@@ -26,6 +26,10 @@ import path from "node:path";
 export const MAC_DIST_DIR = process.arch === "arm64" ? "mac-arm64" : "mac";
 
 export function packagedAppBinary(desktopDir) {
+  if (process.platform === "win32") {
+    const directory = process.arch === "x64" ? "win-unpacked" : `win-${process.arch}-unpacked`;
+    return path.join(desktopDir, "dist", directory, "Mike.exe");
+  }
   return path.join(
     desktopDir,
     "dist",

@@ -8,12 +8,16 @@
     "src/**/*",
     "package.json"
   ],
+  "win": {
+    "target": "nsis",
+    "icon": "assets/icon-1024.png"
+  },
   "mac": {
     "category": "public.app-category.productivity",
     "target": [
       "dir"
     ],
-    "identity": null,
+    "identity": "-",
     "icon": "assets/icon.icns"
   }
 }

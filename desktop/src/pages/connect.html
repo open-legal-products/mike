@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <title>Mike</title>
@@ -140,10 +140,7 @@
   <body>
     <main>
       <h1>Connect to Mike</h1>
-      <p>
-        The Mike server isn't reachable. Check your internet connection, or
-        point the app at a self-hosted deployment.
-      </p>
+      <p>Connect to Mike Cloud or enter the address of your own Mike server.</p>
       <label for="url">Server URL</label>
       <input id="url" type="url" spellcheck="false" autofocus />
       <div class="row">
@@ -151,8 +148,9 @@
         <button id="save" class="primary">Save &amp; Connect</button>
       </div>
       <div class="status" id="status"></div>
+      <div class="divider">or</div>
+      <button type="button" id="pi">Open desktop assistant</button>
       <div id="local">
-        <div class="divider">or</div>
         <p>
           Run everything on this Mac instead — your documents and data never
           leave this computer. No account on any server; password reset by
@@ -167,6 +165,7 @@
       const input = document.getElementById("url");
       const status = document.getElementById("status");
       window.mikeDesktop.getServerUrl().then((url) => (input.value = url));
+      document.getElementById("pi").addEventListener("click", () => window.mikeDesktop.startPi());
       const bootError = new URLSearchParams(location.search).get("error");
       if (bootError) status.textContent = bootError;
       if (window.mikeDesktop.localAvailable) {
@@ -180,7 +179,14 @@
       }
       const connect = async (save) => {
         status.textContent = "Connecting…";
-        if (save) await window.mikeDesktop.setServerUrl(input.value);
+        if (save) {
+          try {
+            await window.mikeDesktop.setServerUrl(input.value);
+          } catch {
+            status.textContent = "Enter a valid HTTP or HTTPS server address.";
+            return;
+          }
+        }
         await window.mikeDesktop.retry();
         // Still here after a beat → the server is still unreachable.
         setTimeout(() => (status.textContent = "Still unreachable."), 3500);

@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <title>Mike</title>
@@ -60,7 +60,7 @@
       }
       .choices {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
         gap: 16px;
       }
       @media (max-width: 560px) {
@@ -98,6 +98,7 @@
         color: var(--muted);
         font-size: 13px;
       }
+      [hidden] { display: none; }
       .foot {
         margin-top: 22px;
         font-size: 12px;
@@ -112,9 +113,13 @@
   <body>
     <main>
       <h1>Welcome to Mike</h1>
-      <p class="sub">Where should Mike run? You can change this any time (⌘⇧,).</p>
+      <p class="sub">Choose a workspace. You can switch from the Mike menu.</p>
       <div class="choices">
-        <button type="button" class="card" id="local">
+        <button type="button" class="card" id="pi">
+          <h2>Desktop assistant</h2>
+          <p>Chat with your model using Pi. Your conversation is saved on this computer.</p>
+        </button>
+        <button type="button" class="card" id="local" hidden>
           <h2>Start on this Mac</h2>
           <p>
             Your own local workspace. No account or server setup needed.
@@ -134,6 +139,10 @@
       </p>
     </main>
     <script>
+      window.mikeDesktop.localAvailable().then((available) => {
+        document.getElementById("local").hidden = !available;
+      });
+      document.getElementById("pi").addEventListener("click", () => window.mikeDesktop.startPi());
       document.getElementById("cloud").addEventListener("click", () => {
         window.mikeDesktop.chooseCloud();
       });

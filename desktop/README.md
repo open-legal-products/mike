@@ -1,6 +1,47 @@
-# Mike for Mac
+# Mike desktop for macOS and Windows
 
-## Current local entry experience
+Choose **Desktop assistant** on first launch to chat with Pi. Mike runs
+`@earendil-works/pi-ai` and `@earendil-works/pi-durable` in the Electron
+main process. The assistant saves the conversation under Electron’s per-user
+application data directory and reopens the selected chat on the next launch.
+Use **New chat** for a separate conversation and **History** to return to
+another one. The model receives only the selected conversation when generating
+a reply.
+
+The default model is OpenAI’s `gpt-4o-mini`. In **Model settings**, enter an
+OpenAI API key for the current app session. To supply a key at launch, set
+`OPENAI_API_KEY` in the app’s environment. Set `MIKE_PI_MODEL` to select
+another model in Pi’s OpenAI catalog. For a loopback Responses API service,
+set `MIKE_PI_BASE_URL` to its API root and supply its own key with
+`MIKE_PI_API_KEY` or through Model settings. The model settings show the
+destination before you send a message.
+
+Choose **Use Mike Cloud** or **Connect to your own server** for projects,
+documents, workflows and the full Mike web workspace. Existing installations
+reopen their saved workspace. Use **Mike → Switch Workspace** to change it.
+The optional Apple Silicon build also offers **Start on this Mac** for the
+full self-contained Mike stack.
+
+## Run and build
+
+From the repository root, with Node 22.19 or newer:
+
+```sh
+npm ci --prefix desktop
+npm start --prefix desktop
+npm test --prefix desktop
+npm run dist --prefix desktop
+npm run e2e:pi --prefix desktop
+```
+
+On macOS, the standard build produces `Mike.app`. On Windows x64 it produces
+an NSIS installer and an unpacked application in `desktop/dist/`.
+`npm run dist:win --prefix desktop` explicitly targets Windows x64.
+`npm start --prefix desktop -- --pi` opens the desktop assistant directly.
+The packaged Pi test uses an isolated profile and a local model fixture to
+send a message, quit the application and reopen the conversation.
+
+## Full local workspace on Apple Silicon
 
 The self-contained build includes the web app, backend, database, authentication,
 filesystem storage and a validated workflow catalog. Choose **Start on this Mac**,
@@ -23,37 +64,21 @@ below). The local guest uses the same authenticated API as other accounts; its
 random credentials remain in this installation. Removing app data removes the
 workspace.
 
-`dist:local` produces an unsigned developer build. A public drag-to-Applications
+`dist:local` produces an ad-hoc signed developer build. A public drag-to-Applications
 download must use `dist:local:signed` with an Apple Developer certificate and
-notarization credentials; an unsigned build is not a finished consumer release.
+notarization credentials.
 LibreOffice-dependent document conversions still require LibreOffice; chat,
 PDF/text reading and basic workspace operations do not require it.
 
-A native macOS shell around the Mike web app — the same pattern as the Word
-add-in: clients don't re-implement the product, they give the web app a
-first-class home. The shell contributes the parts a browser tab can't:
-
-- a real menu bar mirroring the sidebar (shortcuts below)
-- inset traffic-light title bar, window-state persistence, single instance
-- right-click context menu (copy/paste, spellcheck suggestions, link actions)
-- external links open in the default browser; OAuth popups and document
-  downloads are handled in-app (see below)
-- a connection screen when the server is unreachable (⌘⇧, to change servers),
-  instead of a Chromium error page
+When hosting the Mike web workspace, the desktop shell provides native menus,
+window-state persistence, in-app downloads, OAuth popups, and a connection
+screen when the server is unreachable.
 
 The shell's bundled pages can change the connection and start the local stack.
 Those operations are denied to the hosted web app and child frames. The local
 frontend's main frame has one additional read-only bridge: it can obtain this
 installation's generated guest credentials for **Continue on this Mac**. A
 normal browser or a remote deployment receives no local guest credentials.
-
-The self-contained build first offers **Start on this Mac** or **Use Mike Cloud**,
-with a link to a firm server. The shell-only build (`npm run dist`) defaults to
-the hosted service at `https://app.mikeoss.com` and requires sign-in there.
-Self-hosters can change the connection through ⌘⇧, or the overrides below.
-Local mode supervises the bundled Mike stack on loopback, without Docker or a
-separately installed server; it creates an authenticated account only inside
-the installation's own database.
 
 ## Native PostgREST linkage
 
@@ -101,6 +126,8 @@ integration test skips in the ordinary unit suite.
 | ⌘⇧,      | Change Server… (connect screen) |
 | ⌘⇧H      | Home                            |
 
+Use Ctrl in place of ⌘ on Windows. These product shortcuts apply in the web workspace.
+
 ⌘1–⌘5 follow the sidebar's own order; ⌘, goes to the product's settings page
 per mac convention, so the shell's server picker lives on ⌘⇧,.
 
@@ -127,24 +154,22 @@ differently on purpose:
 
 ## Run (dev)
 
-Without fetched local-stack resources or a saved choice, the development shell
-loads the hosted service. To develop against a separate local frontend, start
-the stack per the repo README and retarget the shell (⌘⇧, or `--server-url=`):
+To develop against a separate local frontend, start the stack per the repo
+README and retarget the shell:
 
 ```bash
 cd desktop
-npm install
+npm ci
 npm start -- --server-url=http://localhost:3000
 ```
 
 ### Overrides (automation / e2e)
 
-An explicit `--server-url=<url>` CLI flag, or then `MIKE_SERVER_URL`, overrides
-local mode and saved settings. Otherwise `--local` or a saved local choice uses
-the bundled frontend; remote mode uses the saved server URL or
-`https://app.mikeoss.com`. A fresh self-contained installation shows the welcome
-chooser. Settings live in `~/Library/Application Support/Mike/settings.json`;
-tests use an isolated `MIKE_USER_DATA_DIR`.
+`--server-url=<url>` takes precedence over `MIKE_SERVER_URL`, `--pi`, `--local` and
+saved workspace settings. A fresh installation shows the workspace chooser.
+Settings live under Electron’s user data directory, normally
+`~/Library/Application Support/Mike` on macOS and `%APPDATA%\Mike` on Windows.
+Tests can select a separate profile with `MIKE_USER_DATA_DIR`.
 
 | Variable                    | Effect                                          |
 | --------------------------- | ----------------------------------------------- |
@@ -156,14 +181,12 @@ tests use an isolated `MIKE_USER_DATA_DIR`.
 ## Package & test locally (no Apple account needed)
 
 ```bash
-npm run dist   # → dist/mac-arm64/Mike.app (unsigned)
-open dist/mac-arm64/Mike.app   # loads https://app.mikeoss.com
+npm run dist   # → dist/mac-arm64/Mike.app (ad-hoc signed)
+open dist/mac-arm64/Mike.app
 ```
 
-**A locally-built app runs without any Gatekeeper prompt** — the "damaged / can't
-be opened" block only applies to apps *downloaded* from the internet (they get a
-`com.apple.quarantine` attribute; a file you built yourself does not). So this
-is the path to test the app end-to-end today, before anyone signs anything.
+The development build uses an ad-hoc signature that macOS can verify locally.
+Public releases use the Developer ID signing and notarization workflow below.
 
 To point it at a stack other than the hosted default (e.g. a local
 docker-compose stack), use the connect screen (⌘⇧,) or launch with an
@@ -203,15 +226,9 @@ npm run start:local    # dev-mode launch straight into local mode
 MIKE_E2E_DEV=1 npm run e2e:local   # fresh-userData first-run e2e, dev mode
 
 npm run local:stage    # stage built app into local-stack/app for packaging
-npm run dist:local     # package Mike.app WITH the whole stack inside (unsigned)
+npm run dist:local     # package Mike.app WITH the whole stack inside (ad-hoc signed)
 npm run e2e:local      # same first-run e2e against the PACKAGED app
 ```
-
-On a first launch with no saved choice, a build that carries the stack shows
-a welcome chooser — **Start on this Mac / Use Mike Cloud / connect
-to your own server** — so local-first needs zero knowledge of shortcuts.
-Any explicit signal (`--server-url=`, `--local`, or a previously saved
-choice) skips the chooser, so automation and returning users never see it.
 
 Known limits (deliberate v1 scope): password reset by email needs an SMTP
 server, so it's unavailable in local mode (stated on the connect screen);
@@ -228,7 +245,7 @@ The staged files live in `local-stack/app/` and travel with the application.
 
 ## Signing & notarization (for a distributable release)
 
-Everything above works unsigned for local use. To hand a `.dmg` to end users
+The development builds use an ad-hoc signature for local testing. To hand a `.dmg` to end users
 without the "damaged" Gatekeeper block, the build must be **signed with a
 Developer ID and notarized by Apple**. Only the org that owns the Apple Developer
 account can do this — the certificate is org-held and never needs to touch a
@@ -310,7 +327,7 @@ So the certificate lives only as encrypted secrets and never on a laptop:
 - Run `npm run dist:signed` and upload the `dmg`/`zip` as release assets.
 
 > The signed path is documented and pre-wired but **can only be exercised with
-> the org's certificate**. The unsigned build and the packaged e2e run in CI
+> the org's certificate**. The development build and the packaged e2e run in CI
 > on every change (`.github/workflows/desktop.yml`, see "Tests" below); the
 > signed build is the one step CI cannot take.
 
@@ -361,7 +378,7 @@ Two constraints worth knowing before touching anything here:
 
 ### If you choose *not* to sign
 
-Distributing the unsigned `.dmg` still works, it's just rougher for the
+Distributing the ad-hoc signed `.dmg` still works, it's just rougher for the
 downloader: the app opens as **System Settings → Privacy & Security → "Open
 Anyway"**, or from Terminal with
 `xattr -dr com.apple.quarantine /Applications/Mike.app`. (macOS 15 Sequoia
@@ -420,7 +437,7 @@ the text row and job status, and points at that cause; the screenshot is
 
 CI (`.github/workflows/desktop.yml`) runs both on Apple Silicon runners: the
 unit job on every desktop/backend/frontend change, and the packaged job — the
-full fetch → build → stage → package → e2e pipeline, unsigned — on the same
+full fetch → build → stage → package → e2e pipeline, ad-hoc signed — on the same
 triggers. Screenshots land in the `desktop-local-e2e` artifact.
 
 ## E2E (shell flows against a running stack)
@@ -442,7 +459,7 @@ can't be driven over CDP — menu coverage is manual.
 
 - **Signing & notarization** — config is wired (see above); needs the org's
   Apple Developer ID to actually run.
-- **Release CI** — `desktop.yml` builds and tests the unsigned app on every
+- **Release CI** — `desktop.yml` builds and tests the development app on every
   change; a release job that signs, notarizes and publishes the `.dmg`
   needs the org certificate (see above) and is still to be added.
 - **Auto-update** (electron-updater) — the `zip` target is already emitted for

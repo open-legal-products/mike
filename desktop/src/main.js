@@ -1,12 +1,4 @@
-// Mike for Mac — a native desktop shell around the Mike web app.
-//
-// Design decision (mirrors the Word add-in): Mike clients don't re-implement
-// the product UI — the web app IS the product, and this shell gives it a
-// first-class macOS home: real menu bar with shortcuts, window-state
-// persistence, external links opening in the default browser, a connection
-// screen when the server is unreachable, and a single-instance dock presence.
-// Nothing in here knows about chats, documents or reviews; it only knows how
-// to host them.
+// Electron host for the Pi assistant and Mike workspaces.
 
 const {
   app,
@@ -23,19 +15,17 @@ const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
 
-// Out of the box the shell points at the hosted service, so a downloaded app
-// works with no local stack. Self-hosters retarget via the connect screen
-// (⌘⇧,), --server-url=, or MIKE_SERVER_URL — see serverUrl() below. A third
-// mode runs the ENTIRE stack on this Mac (src/local/supervisor.js): the
-// connect screen offers it, and once chosen the shell boots the local
-// services and loads the local frontend.
 const DEFAULT_SERVER_URL = "https://app.mikeoss.com";
 const LOCAL_FRONTEND_URL = require("./local/config").FRONTEND_URL;
 const CONNECT_PAGE = path.join(__dirname, "pages", "connect.html");
 const LOCAL_BOOT_PAGE = path.join(__dirname, "pages", "local-boot.html");
 const WELCOME_PAGE = path.join(__dirname, "pages", "welcome.html");
+const PI_PAGE = path.join(__dirname, "pages", "pi.html");
+const PI_URL = pathToFileURL(PI_PAGE).href;
+const isMac = process.platform === "darwin";
+const { workspaceMode } = require("./workspace");
 // Exact bundled file URLs: sibling paths and subframes receive no privileges.
-const shellPageUrls = new Set([CONNECT_PAGE, LOCAL_BOOT_PAGE, WELCOME_PAGE].map((page) => pathToFileURL(page).href));
+const shellPageUrls = new Set([CONNECT_PAGE, LOCAL_BOOT_PAGE, WELCOME_PAGE, PI_PAGE].map((page) => pathToFileURL(page).href));
 function isShellPage(url) {
   try {
     const parsed = new URL(url);
@@ -87,14 +77,14 @@ const serverUrlOverride = () => {
     : null;
 };
 
-// Local mode: the saved choice (or --local, for automation) — but an explicit
-// --server-url=/MIKE_SERVER_URL override always wins, so e2e can retarget a
-// machine whose saved mode is local without touching its settings.
-const localMode = () => {
-  if (serverUrlOverride()) return false;
-  if (process.argv.includes("--local")) return true;
-  return loadSettings().mode === "local";
-};
+let launchFlags = process.argv;
+const currentMode = () => workspaceMode(loadSettings(), launchFlags, serverUrlOverride());
+
+function chooseWorkspace(settings) {
+  // An explicit choice in the app supersedes the launcher's --pi/--local.
+  launchFlags = [];
+  saveSettings(settings);
+}
 
 const serverUrl = () => {
   const override = serverUrlOverride();
@@ -103,7 +93,7 @@ const serverUrl = () => {
   // returning it here keeps the origin fence, menu navigation, and the
   // connect screen's prefill all pointed at the right place with no special
   // cases downstream.
-  if (localMode()) return LOCAL_FRONTEND_URL;
+  if (currentMode() === "local") return LOCAL_FRONTEND_URL;
   const configured = loadSettings().serverUrl;
   return typeof configured === "string" && configured.trim()
     ? configured.trim()
@@ -149,7 +139,7 @@ const isBlankUrl = (url) => !url || url === "about:blank";
 
 const isAppOrigin = (url) => {
   try {
-    return new URL(url).origin === new URL(serverUrl()).origin;
+    return isHttp(url) && new URL(url).origin === new URL(serverUrl()).origin;
   } catch {
     return false;
   }
@@ -222,10 +212,8 @@ function fenceChildWindow(child) {
 // main frame (a popup, a subframe, or unknown) is dropped outright.
 function handleMainWindowNavigation(event, url) {
   if (isAppOrigin(url)) return;
-  // The shell's own bundled pages are the ONLY file: URLs allowed — exempting
-  // all of file: would let an OS file dropped outside the chat dropzone
-  // navigate the whole app to the local file.
-  if (isShellPage(url)) return;
+  // Bundled pages are opened by the main process via loadFile. Renderer
+  // navigation (including redirects and dropped files) cannot open them.
   event.preventDefault();
 
   const selfInitiated =
@@ -430,6 +418,12 @@ function attachContextMenu(contents) {
 // ---------------------------------------------------------------------------
 
 let win = null;
+let navigationId = 0;
+
+function loadShellPage(page, options) {
+  navigationId++;
+  return win?.loadFile(page, options);
+}
 
 function createWindow() {
   const { bounds } = loadSettings();
@@ -445,7 +439,7 @@ function createWindow() {
     show: false,
     // Content draws up to the top edge behind inset traffic lights — the
     // standard "modern mac app" look without touching the web app's CSS.
-    titleBarStyle: "hiddenInset",
+    titleBarStyle: isMac ? "hiddenInset" : "default",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -460,6 +454,7 @@ function createWindow() {
   });
   win.on("closed", () => {
     win = null;
+    navigationId++;
   });
 
   win.webContents.setWindowOpenHandler(windowOpenPolicy);
@@ -498,7 +493,8 @@ function createWindow() {
   // Force every http(s) document to report an explicit no-drag region,
   // which resets the native regions to none.
   win.webContents.on("did-navigate", (_e, url) => {
-    if (!/^https?:/.test(url)) return;
+    buildMenu(url);
+    if (!isHttp(url)) return;
     void win.webContents
       .insertCSS("html, body { -webkit-app-region: no-drag; }")
       .catch(() => {});
@@ -522,22 +518,8 @@ async function serverReachable(url) {
   }
 }
 
-// True first launch, in a build that can actually run locally: the user has
-// never chosen where Mike runs, so ask — "cloud or this Mac" is a decision a
-// user shouldn't need to know a keyboard shortcut to make. Any explicit
-// signal (an override, --local, or a saved choice) skips the chooser, so
-// automation and returning users never see it. Builds without the local
-// stack skip it too: with only one viable answer there is nothing to ask.
-function needsFirstRunChoice() {
-  if (serverUrlOverride() || process.argv.includes("--local")) return false;
-  const settings = loadSettings();
-  if (settings.mode || (typeof settings.serverUrl === "string" && settings.serverUrl.trim())) {
-    return false;
-  }
-  return localStackAvailable();
-}
-
 function localStackAvailable() {
+  if (!isMac || process.arch !== "arm64") return false;
   try {
     const { stackPaths } = require("./local/config");
     return fs.existsSync(stackPaths(app).gotrue);
@@ -548,18 +530,27 @@ function localStackAvailable() {
 
 async function connectOrExplain() {
   if (!win) return;
-  if (needsFirstRunChoice()) return void (await win.loadFile(WELCOME_PAGE));
-  if (localMode()) return startLocalAndLoad();
-  if (await serverReachable(serverUrl())) {
-    await win.loadURL(serverUrl());
+  const mode = currentMode();
+  if (mode === "welcome") return loadShellPage(WELCOME_PAGE);
+  if (mode === "pi") return loadShellPage(PI_PAGE);
+  if (mode === "local") {
+    if (localStackAvailable()) return startLocalAndLoad();
+    return showConnectPage("This build does not include the full local workspace.");
+  }
+  const request = ++navigationId;
+  const target = serverUrl();
+  const reachable = isHttp(target) && await serverReachable(target);
+  if (!win || request !== navigationId) return;
+  if (reachable) {
+    await win.loadURL(target);
   } else {
-    await showConnectPage();
+    await showConnectPage("The server could not be reached.");
   }
 }
 
 async function showConnectPage(error) {
   if (!win) return;
-  await win.loadFile(CONNECT_PAGE, {
+  await loadShellPage(CONNECT_PAGE, {
     query: { server: serverUrl(), ...(error ? { error } : {}) },
   });
 }
@@ -572,19 +563,21 @@ async function startLocalAndLoad() {
   if (!win) return;
   const { startLocalStack, localStackRunning } = require("./local/supervisor");
   if (localStackRunning()) return void (await win.loadURL(LOCAL_FRONTEND_URL));
-  if (localBootInFlight) return;
-  await win.loadFile(LOCAL_BOOT_PAGE);
+  await loadShellPage(LOCAL_BOOT_PAGE);
+  if (localBootInFlight) return localBootInFlight;
   localBootInFlight = (async () => {
     try {
       await startLocalStack(app, (msg) => {
         win?.webContents.send("mike:local-status", msg);
       });
-      await win.loadURL(LOCAL_FRONTEND_URL);
+      if (win && win.webContents.getURL() === pathToFileURL(LOCAL_BOOT_PAGE).href) {
+        await win.loadURL(LOCAL_FRONTEND_URL);
+      }
     } catch (err) {
       console.error("[mike-desktop] local stack failed", err);
-      await showConnectPage(
-        `Local mode failed to start: ${String(err?.message ?? err).slice(0, 300)}`,
-      );
+      if (win && win.webContents.getURL() === pathToFileURL(LOCAL_BOOT_PAGE).href) {
+        await showConnectPage("The local workspace could not start. See the local service logs for details.");
+      }
     } finally {
       localBootInFlight = null;
     }
@@ -607,11 +600,14 @@ const fromShellPage = (event) =>
 
 ipcMain.handle("mike:get-server-url", () => serverUrl());
 ipcMain.handle("mike:set-server-url", (event, url) => {
-  if (fromShellPage(event) && typeof url === "string" && url.trim()) {
+  if (fromShellPage(event)) {
+    if (typeof url !== "string" || !URL.canParse(url) || !isHttp(url.trim())) {
+      throw new Error("Enter a valid HTTP or HTTPS server address.");
+    }
     // Choosing a URL is choosing remote mode — the two are one decision on
     // the connect screen, so flipping them together can't strand the app
     // pointed at a URL while local mode still owns the window.
-    saveSettings({ serverUrl: url.trim().replace(/\/+$/, ""), mode: "remote" });
+    chooseWorkspace({ serverUrl: url.trim().replace(/\/+$/, ""), mode: "remote" });
   }
   return serverUrl();
 });
@@ -619,8 +615,8 @@ ipcMain.handle("mike:retry", (event) => {
   if (fromShellPage(event)) return connectOrExplain();
 });
 ipcMain.handle("mike:start-local", (event) => {
-  if (!fromShellPage(event)) return;
-  saveSettings({ mode: "local" });
+  if (!fromShellPage(event) || !localStackAvailable()) return;
+  chooseWorkspace({ mode: "local" });
   return startLocalAndLoad();
 });
 ipcMain.handle("mike:local-available", () => {
@@ -631,12 +627,31 @@ ipcMain.handle("mike:local-available", () => {
 ipcMain.handle("mike:choose-cloud", (event) => {
   if (!fromShellPage(event)) return;
   // Recording the choice is what retires the first-run chooser.
-  saveSettings({ mode: "remote" });
+  chooseWorkspace({ mode: "remote", serverUrl: DEFAULT_SERVER_URL });
   return connectOrExplain();
 });
 ipcMain.handle("mike:open-connect", (event) => {
   if (fromShellPage(event)) return showConnectPage();
 });
+ipcMain.handle("mike:open-workspaces", (event) => {
+  if (fromShellPage(event)) return loadShellPage(WELCOME_PAGE);
+});
+ipcMain.handle("mike:start-pi", (event) => {
+  if (!fromShellPage(event)) return;
+  chooseWorkspace({ mode: "pi" });
+  return loadShellPage(PI_PAGE);
+});
+
+const piBridge = require("./pi-bridge").registerPiBridge({
+  ipcMain,
+  getWindow: () => win,
+  pageUrl: PI_URL,
+  openRuntime: async () => {
+    const { openPiRuntime } = await import("./pi/runtime.mjs");
+    return openPiRuntime(app.getPath("userData"));
+  },
+});
+
 ipcMain.handle("mike:guest-credentials", (event) => {
   // The one bridge call the PRODUCT may make (everything above is
   // shell-pages-only): the login page asks for the local guest account and
@@ -644,7 +659,7 @@ ipcMain.handle("mike:guest-credentials", (event) => {
   // and only to the local frontend itself — a hosted page, or anything a
   // hosted page manages to load in this window, must never be able to pull
   // credentials out of the shell.
-  if (!localMode() || !fromMainFrame(event)) return null;
+  if (currentMode() !== "local" || !fromMainFrame(event)) return null;
   let senderOrigin;
   try {
     senderOrigin = new URL(event.senderFrame?.url ?? "").origin;
@@ -666,14 +681,17 @@ ipcMain.handle("mike:guest-credentials", (event) => {
 
 function navigate(pathname) {
   if (!win) return;
+  navigationId++;
   const target = new URL(pathname, serverUrl()).toString();
   void win.loadURL(target);
 }
 
-function buildMenu() {
+function buildMenu(url = "") {
+  const inWebWorkspace = isHttp(url);
+  const inPi = url === PI_URL;
   const template = [
     {
-      label: app.name,
+      label: isMac ? app.name : "Mike",
       submenu: [
         { role: "about" },
         { type: "separator" },
@@ -682,21 +700,28 @@ function buildMenu() {
           // product's settings page; the shell's own (rarer) server picker
           // moves to the shifted variant.
           label: "Settings…",
-          accelerator: "Cmd+,",
+          enabled: inWebWorkspace,
+          accelerator: "CmdOrCtrl+,",
           click: () => navigate("/settings"),
         },
         {
           label: "Change Server…",
-          accelerator: "Cmd+Shift+,",
+          accelerator: "CmdOrCtrl+Shift+,",
           click: () => void showConnectPage(),
         },
+        {
+          label: "Switch Workspace…",
+          click: () => void loadShellPage(WELCOME_PAGE),
+        },
         { type: "separator" },
-        { role: "services" },
-        { type: "separator" },
-        { role: "hide" },
-        { role: "hideOthers" },
-        { role: "unhide" },
-        { type: "separator" },
+        ...(isMac ? [
+          { role: "services" },
+          { type: "separator" },
+          { role: "hide" },
+          { role: "hideOthers" },
+          { role: "unhide" },
+          { type: "separator" },
+        ] : []),
         { role: "quit" },
       ],
     },
@@ -705,39 +730,46 @@ function buildMenu() {
       submenu: [
         {
           label: "New Chat",
-          accelerator: "Cmd+N",
-          click: () => navigate("/assistant"),
+          enabled: inWebWorkspace || inPi,
+          accelerator: "CmdOrCtrl+N",
+          click: () => inPi ? win?.webContents.send("mike:pi-menu", "newChat") : navigate("/assistant"),
         },
         { type: "separator" },
         {
           label: "Assistant",
-          accelerator: "Cmd+1",
+          enabled: inWebWorkspace,
+          accelerator: "CmdOrCtrl+1",
           click: () => navigate("/assistant"),
         },
         {
           label: "Projects",
-          accelerator: "Cmd+2",
+          enabled: inWebWorkspace,
+          accelerator: "CmdOrCtrl+2",
           click: () => navigate("/projects"),
         },
         {
           label: "Library",
-          accelerator: "Cmd+3",
+          enabled: inWebWorkspace,
+          accelerator: "CmdOrCtrl+3",
           click: () => navigate("/library"),
         },
         {
           label: "Tabular Review",
-          accelerator: "Cmd+4",
+          enabled: inWebWorkspace,
+          accelerator: "CmdOrCtrl+4",
           click: () => navigate("/tabular-reviews"),
         },
         {
           label: "Workflows",
-          accelerator: "Cmd+5",
+          enabled: inWebWorkspace,
+          accelerator: "CmdOrCtrl+5",
           click: () => navigate("/workflows"),
         },
         {
           label: "History",
-          accelerator: "Cmd+6",
-          click: () => navigate("/history"),
+          enabled: inWebWorkspace || inPi,
+          accelerator: "CmdOrCtrl+6",
+          click: () => inPi ? win?.webContents.send("mike:pi-menu", "history") : navigate("/history"),
         },
         { type: "separator" },
         { role: "close" },
@@ -749,7 +781,8 @@ function buildMenu() {
       submenu: [
         {
           label: "Home",
-          accelerator: "Cmd+Shift+H",
+          enabled: inWebWorkspace,
+          accelerator: "CmdOrCtrl+Shift+H",
           click: () => navigate("/"),
         },
         { role: "reload" },
@@ -814,25 +847,31 @@ if (!app.requestSingleInstanceLock()) {
 
   // Mac convention: closing the window keeps the app in the dock.
   app.on("window-all-closed", () => {
-    // no-op on purpose; Cmd+Q quits.
+    if (!isMac) app.quit();
   });
 
-  // Local mode runs a database — it must stop cleanly (postgres fast
-  // shutdown) before the process dies, or the next boot pays crash
-  // recovery. Intercept the first quit, stop the stack, then quit for real.
-  let stackStopped = false;
+  // Flush the Pi journal and stop any supervised services before releasing
+  // the installation's single-instance lock.
+  let quitting = false;
+  let stopped = false;
   app.on("before-quit", (event) => {
-    if (stackStopped) return;
-    let supervisor;
-    try {
-      supervisor = require("./local/supervisor");
-    } catch {
+    if (stopped) return;
+    const supervisor = require("./local/supervisor");
+    if (quitting) {
+      event.preventDefault();
       return;
     }
-    if (!supervisor.localStackActive()) return; // running OR still booting
+    const piClosed = piBridge.close();
+    if (!piClosed && !supervisor.localStackActive()) return;
     event.preventDefault();
-    stackStopped = true;
-    void supervisor.stopLocalStack().finally(() => app.quit());
+    quitting = true;
+    void Promise.allSettled([
+      piClosed,
+      supervisor.stopLocalStack(),
+    ]).then(() => {
+      stopped = true;
+      app.quit();
+    });
   });
 }
 
