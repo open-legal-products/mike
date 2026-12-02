@@ -1347,9 +1347,10 @@ export default function ProjectAssistantChatPage({ params }: Props) {
     };
 
     return (
+        // From md up the sidebar's own margin keeps it 8px away.
         <div
             ref={workspaceRef}
-            className="my-2 ml-2 mr-3 flex h-[calc(100dvh-1rem)] min-h-0 md:my-3 md:h-[calc(100dvh-1.5rem)]"
+            className="my-2 ml-2 mr-3 flex h-[calc(100dvh-1rem)] min-h-0 md:my-3 md:ml-0 md:h-[calc(100dvh-1.5rem)]"
             onDragOver={(event) => {
                 if (isExternalFileDrag(event.dataTransfer)) {
                     event.preventDefault();

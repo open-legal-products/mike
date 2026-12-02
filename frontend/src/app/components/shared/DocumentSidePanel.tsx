@@ -833,6 +833,9 @@ export function DocumentSidePanel({
                                                     );
                                                 }}
                                                 aria-disabled={deleted}
+                                                aria-current={
+                                                    selected ? "true" : undefined
+                                                }
                                                 className={cn(
                                                     `group relative flex w-full flex-col overflow-hidden rounded-lg px-3 py-2 ${LIQUID_GLASS_FLAT_CLASS} ${LIQUID_GLASS_HOVER_CLASS} transition-all`,
                                                     deleted

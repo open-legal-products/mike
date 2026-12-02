@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { Plus } from "lucide-react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TabPillButtonUI } from "@mike/ui";
-import { PageSheet } from "./PageSheet";
+import { OpenPage, PageSheet } from "./PageSheet";
 import { TableToolbar } from "./TableToolbar";
 
 describe("TableToolbar", () => {
@@ -82,8 +82,24 @@ describe("TableToolbar", () => {
         const { container } = render(
             <TableToolbar items={[{ id: "all", label: "All" }]} active="all" />,
         );
-        // The title's own margins: 16px, and 24px from md up.
-        expect(container.firstElementChild).toHaveClass("mx-4", "md:mx-6");
+        // The title's own 12px, at every screen size.
+        expect(container.firstElementChild).toHaveClass("mx-3");
+        expect(container.firstElementChild!.className).not.toContain("md:mx-");
+    });
+
+    it("is 12px from both sides of an open page, as its header is", () => {
+        const { container } = render(
+            <OpenPage>
+                <TableToolbar items={[{ id: "all", label: "All" }]} active="all" />
+            </OpenPage>,
+        );
+        const toolbar = container.querySelector('[data-slot="open-page"]')!
+            .firstElementChild!;
+        expect(toolbar).toHaveClass("mx-3");
+        expect(toolbar.className).not.toMatch(/md:m[xlr]-/);
+        // 4px below its row, which already has 6px under its pills.
+        expect(toolbar).toHaveClass("mb-1");
+        expect(toolbar.className).not.toMatch(/md:mb-/);
     });
 
     it("lines its first pill up with the sheet header's title on a page sheet", () => {
@@ -92,12 +108,12 @@ describe("TableToolbar", () => {
                 <TableToolbar items={[{ id: "all", label: "All" }]} active="all" />
             </PageSheet>,
         );
-        const toolbar = container.querySelector('[data-slot="page-sheet"]')!
-            .firstElementChild;
-        // From md up, where the sheet is: in line with its title, with more
-        // room above than below. Below md, its usual 16px and spacing.
-        expect(toolbar).toHaveClass("md:mx-3", "md:mt-2", "md:mb-0");
-        expect(toolbar).toHaveClass("mx-4", "mb-2");
-        expect(toolbar).not.toHaveClass("md:mx-6");
+        const toolbar = container.querySelector(
+            '[data-slot="page-sheet-content"]',
+        )!.firstElementChild;
+        // In line with its title, and spaced as off a sheet: the header
+        // above owns the gap between them.
+        expect(toolbar).toHaveClass("mx-3", "mb-1");
+        expect(toolbar!.className).not.toMatch(/(^|\s)(md:)?m[tb]-[02]/);
     });
 });

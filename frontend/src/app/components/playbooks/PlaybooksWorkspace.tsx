@@ -54,12 +54,11 @@ import {
   PlaybookSources,
   type PlaybookSourcesHandle,
 } from "@/app/components/playbooks/PlaybookSources";
-import { createPlaybookRule } from "@/app/components/playbooks/playbookRules";
 import { HeaderButtonUI, Dropdown, DropdownContent, DropdownItem, DropdownTrigger } from "@mike/ui";
 import { ConfirmPopup } from "@/app/components/popups/ConfirmPopup";
 import { reportFault, notifyError } from "@/app/lib/userFacingError";
 import { PageHeader } from "@/app/components/shared/PageHeader";
-import { PageSheet } from "@/app/components/shared/PageSheet";
+import { OpenPage } from "@/app/components/shared/PageSheet";
 import { Modal } from "@/app/components/modals/Modal";
 import { ModalFieldLabel } from "@/app/components/modals/ModalFieldLabel";
 import { ModalSelect } from "@/app/components/modals/ModalSelect";
@@ -419,17 +418,6 @@ function PlaybooksWorkspace() {
     setSharesError(null);
     setAccessOpen(true);
     if (playbook.canManageAccess) void refreshShares(playbook.id);
-  }
-
-  function addRule() {
-    if (!content || !canEdit || busy) return;
-    const rules = content.rules ?? [];
-    const count =
-      rules.length +
-      content.topics.reduce((total, topic) => total + topic.rules.length, 0);
-    const rule = createPlaybookRule(count + 1);
-    changeContent({ ...content, rules: [...rules, rule] });
-    setSelectedRuleId(rule.id);
   }
 
   /** Shows the new-run form on the Runs tab. */
@@ -1032,7 +1020,7 @@ function PlaybooksWorkspace() {
   }
 
   return (
-    <PageSheet>
+    <OpenPage>
       <PageHeader
         shrink
         breadcrumbs={
@@ -1153,7 +1141,7 @@ function PlaybooksWorkspace() {
                                 aria-hidden="true"
                                 className="h-3.5 w-3.5"
                               />
-                              Use
+                              Run
                             </HeaderButtonUI>
                           </DropdownTrigger>
                           <DropdownContent align="end" className="w-52">
@@ -1171,7 +1159,7 @@ function PlaybooksWorkspace() {
                                 aria-hidden="true"
                                 className="h-4 w-4"
                               />
-                              Use in assistant
+                              Run in assistant
                             </DropdownItem>
                           </DropdownContent>
                         </Dropdown>
@@ -1211,7 +1199,6 @@ function PlaybooksWorkspace() {
             canEdit={canEdit}
             view={playbookView}
             onViewChange={setPlaybookView}
-            onAddRule={addRule}
             onUpload={() => sourcesRef.current?.upload()}
             onNewRun={startNewRun}
           />
@@ -1647,7 +1634,7 @@ function PlaybooksWorkspace() {
           </div>
         )}
       </Modal>
-    </PageSheet>
+    </OpenPage>
   );
 }
 
