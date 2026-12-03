@@ -29,17 +29,88 @@ describe("NoticeCardUI", () => {
         expect(onDismiss).toHaveBeenCalledOnce();
     });
 
-    it("puts the icon beside the message when there is no title", () => {
+    it("draws a one-line confirmation as a title alone", () => {
         const { container } = render(
-            <NoticeCardUI tone="success" message="Saved" onDismiss={() => {}} />,
+            <NoticeCardUI tone="success" title="Saved" onDismiss={() => {}} />,
         );
-        const row = screen.getByText("Saved").parentElement?.parentElement;
-        expect(row).toHaveClass("flex");
+        const title = screen.getByText("Saved");
+        // The title's size and weight, in the tone colour, with nothing under it.
+        expect(title).toHaveClass("text-sm", "font-medium");
+        expect(title).not.toHaveClass("mb-1");
+        expect(container.querySelector(".text-black")).toBeNull();
+        const row = title.parentElement?.parentElement;
+        expect(row).toHaveClass("flex", "text-emerald-700");
         expect(row?.querySelector("svg")).toHaveClass("text-emerald-700");
         expect(container.firstElementChild).toHaveAttribute(
             "data-tone",
             "success",
         );
+    });
+
+    it("colours an info notice's title and icon blue, its message black", () => {
+        render(<NoticeCardUI tone="info" title="Heads up" message="Details." />);
+        const row = screen.getByText("Heads up").parentElement?.parentElement;
+        // -700 is the blue shade globals.css lightens for dark mode.
+        expect(row).toHaveClass("text-blue-700");
+        expect(row?.querySelector("svg")).toHaveClass("text-blue-700");
+        expect(screen.getByText("Details.")).toHaveClass("text-black");
+    });
+
+    it("keeps supplementary content under a title with no message", () => {
+        render(
+            <NoticeCardUI title="M" onDismiss={() => {}}>
+                <p>extra</p>
+            </NoticeCardUI>,
+        );
+        expect(screen.getByText("M")).toHaveClass("text-sm", "font-medium", "mb-1");
+        expect(screen.getByText("extra").parentElement).toBe(
+            screen.getByText("M").parentElement,
+        );
+    });
+
+    it("pads every side by 12px, with or without actions", () => {
+        const { rerender } = render(
+            <NoticeCardUI data-testid="card" title="T" message="M" onDismiss={() => {}} />,
+        );
+        const card = screen.getByTestId("card");
+        expect(card).toHaveClass("p-3");
+        // Centred on the title's first line, 12px from the side.
+        expect(screen.getByRole("button", { name: "Dismiss notification" }))
+            .toHaveClass("right-3", "top-3.5");
+        // The title wraps before the close button rather than under it.
+        expect(screen.getByText("T")).toHaveClass("pr-5");
+
+        rerender(
+            <NoticeCardUI
+                data-testid="card"
+                title="T"
+                message="M"
+                onDismiss={() => {}}
+                actions={<button type="button">Retry</button>}
+            />,
+        );
+        expect(card).toHaveClass("p-3");
+    });
+
+    it("draws the primary black, the secondary as text and a third blue at the left", () => {
+        expect(noticeActionClassName("primary")).toContain("bg-gray-950/88");
+        expect(noticeActionClassName()).toContain("bg-gray-950/88");
+        expect(noticeActionClassName("secondary")).not.toMatch(/bg-(blue|gray)/);
+        // Darker than a plain text button's muted grey.
+        expect(noticeActionClassName("secondary")).toContain("text-gray-700");
+        expect(noticeActionClassName("secondary")).not.toContain("text-muted-foreground");
+        expect(noticeActionClassName("tertiary")).toContain("bg-blue-600/90");
+        // A third action sits at the left of the row, the others at the right.
+        expect(noticeActionClassName("tertiary")).toContain("mr-auto");
+        expect(noticeActionClassName("secondary")).not.toContain("mr-auto");
+        expect(noticeActionClassName("primary")).not.toContain("mr-auto");
+    });
+
+    it("has no close button when the notice cannot be closed", () => {
+        render(<NoticeCardUI role="note" title="Locked in" message="M" />);
+        expect(screen.queryByRole("button")).toBeNull();
+        // Nothing to keep clear of, so the title runs the full width.
+        expect(screen.getByText("Locked in")).not.toHaveClass("pr-5");
     });
 
     it("keeps the title, message and supplementary content in the same text column", () => {
@@ -74,7 +145,7 @@ describe("NoticeCardUI", () => {
                 tabIndex={-1}
                 data-testid="card"
                 className="h-auto"
-                message="Exported"
+                title="Exported"
                 onDismiss={() => {}}
                 actions={
                     <button type="button" className={noticeActionClassName()}>

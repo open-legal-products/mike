@@ -347,7 +347,7 @@ export function OrganizationDepartedMembers({
         );
       else
         notifySuccess(
-          `Reassigned to ${owner?.display_name || owner?.email || "the selected member"}.`,
+          `Reassigned to ${owner?.display_name || owner?.email || "the selected member"}`,
         );
       await load();
     } catch (error) {
@@ -367,7 +367,7 @@ export function OrganizationDepartedMembers({
         setFailure(
           `${count(result.unresolved, "item")} could not be deleted. Try again.`,
         );
-      else notifySuccess("Archived work deleted.");
+      else notifySuccess("Archived work deleted");
       await load();
     } catch (error) {
       setDeleting(null);

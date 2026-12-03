@@ -1,0 +1,11 @@
+/* fortune-sheet's stylesheet is not in a cascade layer and is not scoped to
+   the workbook: it also defines a global `.sr-only`, `label` and others. CSS
+   outside a layer beats every layered rule, so once any page had loaded it,
+   its `.sr-only` beat Tailwind's `md:not-sr-only` everywhere, and header
+   buttons lost their labels until a reload. Its own layer sits above
+   Tailwind's base (it still restyles the elements it draws) and below its
+   utilities. The order is stated here too, in case this sheet loads before
+   globals.css: the first statement of a layer fixes its place. */
+@layer properties, theme, base, vendor, components, utilities;
+
+@import "@fortune-sheet/react/dist/index.css" layer(vendor);

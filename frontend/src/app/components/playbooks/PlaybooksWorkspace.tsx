@@ -777,7 +777,7 @@ function PlaybooksWorkspace() {
       message: `${saved.name} has been compiled. Open to view.`,
       durationMs: 10_000,
       actions: [
-        { label: "Open", tone: "blue", onClick: () => openPlaybook(saved.id) },
+        { label: "Open", onClick: () => openPlaybook(saved.id) },
       ],
     });
   };

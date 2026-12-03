@@ -5,8 +5,9 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Library, X } from "lucide-react";
+import { X } from "lucide-react";
 import playbookIcon from "@icons/features/playbook.svg";
+import workflowIcon from "@icons/features/workflow.svg";
 import {
   ExcerptModalUI,
   ExcerptPillUI,
@@ -614,7 +615,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                   <>
                     {selectedWorkflow && (
                       <div className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-blue-600 py-0.5 pl-2.5 pr-1 text-xs text-white shadow">
-                        <Library className="h-2.5 w-2.5 shrink-0" />
+                        <img src={workflowIcon} alt="" className="h-3.5 w-3.5 shrink-0" />
                         <span className="max-w-[140px] truncate">
                           {selectedWorkflow.title}
                         </span>

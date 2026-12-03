@@ -4380,6 +4380,7 @@ export function DocTable({
             <WarningPopup
                 open={!!documentRenameWarning}
                 onClose={() => setDocumentRenameWarning(null)}
+                title="Extension can't be changed"
                 message={documentRenameWarning}
             />
             <ConfirmPopup
@@ -5069,6 +5070,6 @@ function hasFilenameExtensionChange(previous: string, next: string) {
 function extensionChangeWarning(filename: string) {
     const extension = filenameExtension(filename);
     return extension
-        ? `File extensions cannot be changed here. Keep ${extension} at the end of the name.`
-        : "File extensions cannot be changed here.";
+        ? `Keep ${extension} at the end of the name.`
+        : "Keep the file's extension at the end of the name.";
 }

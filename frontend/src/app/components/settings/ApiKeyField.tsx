@@ -131,10 +131,10 @@ export function ApiKeyField({
       return;
     }
     notifyInfo(
+      "Nothing was sent",
       valueRef.current.trim().length > 0
         ? `Your ${label} has changed since that attempt. Press Save to store the key now in the field.`
         : `The ${label} field is empty, so there is nothing to retry. Enter the key again and press Save.`,
-      "Nothing was sent",
     );
   };
 
@@ -208,7 +208,7 @@ export function ApiKeyField({
       }
       const ok = await onRemove();
       if (ok) {
-        notifySuccess(`${label} removed.`);
+        notifySuccess(`${label} removed`);
       } else {
         notifyError(
           new UserVisibleError(

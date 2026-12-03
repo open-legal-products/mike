@@ -3,7 +3,8 @@
 import { useWorkspaceIdentity } from "@/app/hooks/useWorkspaceIdentity";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Upload, Loader2, X } from "lucide-react";
+import { Upload, Loader2 } from "lucide-react";
+import { NoticeCardUI } from "@mike/ui";
 import {
     UploadBatchError,
     failedUploadMessage,
@@ -458,21 +459,14 @@ function AddDocumentsModalForWorkspace({
             />
 
             {uploadWarning && (
-                <div
+                <NoticeCardUI
                     role="alert"
-                    className="mb-2 flex items-center gap-2 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-xs text-gray-900"
-                >
-                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-600" />
-                    <span className="min-w-0 flex-1">{uploadWarning}</span>
-                    <button
-                        type="button"
-                        onClick={() => setUploadWarning(null)}
-                        className="shrink-0 rounded p-0.5 text-black hover:bg-gray-100"
-                        aria-label="Dismiss warning"
-                    >
-                        <X className="h-3.5 w-3.5" />
-                    </button>
-                </div>
+                    className="mb-2"
+                    title="Some files were not added"
+                    message={uploadWarning}
+                    onDismiss={() => setUploadWarning(null)}
+                    dismissLabel="Dismiss warning"
+                />
             )}
 
             <div className="flex min-h-0 flex-1 flex-col">

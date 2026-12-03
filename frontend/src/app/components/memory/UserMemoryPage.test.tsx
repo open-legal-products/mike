@@ -604,7 +604,7 @@ describe("UserMemoryPage", () => {
       await screen.findByRole("alert", {
         name: undefined,
       }),
-    ).toHaveTextContent("The latest automatic update failed");
+    ).toHaveTextContent("Memory update failed");
 
     await user.click(screen.getByRole("button", { name: "Dismiss warning" }));
     expect(screen.queryByRole("alert")).toBeNull();

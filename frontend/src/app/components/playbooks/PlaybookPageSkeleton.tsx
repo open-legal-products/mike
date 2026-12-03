@@ -64,7 +64,8 @@ export function PlaybookPageSkeleton() {
             </div>
             <div className={`space-y-1 ${PLAYBOOK_SIDE_LIST_CLASS}`}>
               {["w-3/4", "w-1/2", "w-2/3", "w-3/5"].map((width) => (
-                <div key={width} className="flex h-7 items-center px-2">
+                <div key={width} className="flex h-7 items-center gap-2 px-2">
+                  <SkeletonLine className="w-3 shrink-0" />
                   <SkeletonLine className={width} />
                 </div>
               ))}

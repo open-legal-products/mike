@@ -68,7 +68,12 @@ import {
 import { reportFault } from "@/app/lib/userFacingError";
 import { SettingsDescription } from "@/app/components/settings/SettingsText";
 import { SettingsHeading } from "@/app/components/settings/SettingsHeading";
-import { PillButtonUI, LIQUID_GLASS_SUBTLE_CLASS, ToggleSwitchUI } from "@mike/ui";
+import {
+  NoticeCardUI,
+  PillButtonUI,
+  LIQUID_GLASS_SUBTLE_CLASS,
+  ToggleSwitchUI,
+} from "@mike/ui";
 
 /** What the user was doing, for "Couldn't ..." and honest retry text. */
 const CONNECTOR_ACTION_LABELS = {
@@ -426,7 +431,9 @@ function WorkspaceConnectors({
   const [connectors, setConnectors] = useState<McpConnectorSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ title: string; message: string } | null>(
+    null,
+  );
   const [pendingMfaAction, setPendingMfaAction] =
     useState<PendingMfaAction | null>(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -503,7 +510,10 @@ function WorkspaceConnectors({
     try {
       setConnectors(await listMcpConnectors(workspace));
     } catch (err) {
-      setError(connectorMessage(err, "load your connectors"));
+      setError({
+        title: "Couldn't load your connectors",
+        message: connectorMessage(err, "load your connectors"),
+      });
     } finally {
       setLoading(false);
       setConnectorsLoaded(true);
@@ -662,7 +672,11 @@ function WorkspaceConnectors({
         action.type === "read-only"
       )
         setDetailError(message);
-      else setError(message);
+      else
+        setError({
+          title: `Couldn't ${CONNECTOR_ACTION_LABELS[action.type]}`,
+          message,
+        });
     }
   };
 
@@ -1389,9 +1403,14 @@ function WorkspaceConnectors({
           </PillButtonUI>
         </div>
         {error && (
-          <div className="mb-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
-            {error}
-          </div>
+          <NoticeCardUI
+            role="alert"
+            className="mb-4"
+            title={error.title}
+            message={error.message}
+            onDismiss={() => setError(null)}
+            dismissLabel="Dismiss warning"
+          />
         )}
         <div
           className="grid grid-cols-1 gap-3 @min-[32rem]:grid-cols-2"

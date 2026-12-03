@@ -54,7 +54,7 @@ async function recheckSession(): Promise<void> {
   if (outcome.kind === "refreshed") {
     // Screens that failed on the unchecked 401 load again by themselves.
     announceSessionRecovered();
-    notifySuccess("You're signed back in.");
+    notifySuccess("You're signed back in");
     return;
   }
   if (outcome.kind === "expired") {

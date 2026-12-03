@@ -124,7 +124,7 @@ export function PresetTemplatesPage({
         setError(
           userFacingApiError(
             caught,
-            "Could not add this preset. Please try again.",
+            "Something went wrong. Please try again.",
           ),
         );
       } finally {
@@ -238,6 +238,7 @@ export function PresetTemplatesPage({
       </div>
       <WarningPopup
         open={error !== null}
+        title="Preset not added"
         message={error}
         onClose={() => setError(null)}
       />
