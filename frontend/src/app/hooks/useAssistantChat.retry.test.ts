@@ -126,8 +126,13 @@ describe("useAssistantChat retry", () => {
         const retry = retryAction(result.current.toasts[0]);
         expect(retry).toBeDefined();
         unmount();
+        const toasts = renderHook(() => useToasts());
         await act(async () => { await retry?.onClick(); });
         expect(fetchMock).toHaveBeenCalledTimes(1);
+        // Leaving the chat says nothing about an answer still running.
+        const notice = toasts.result.current.find((toast) => toast.tone === "info");
+        expect(notice?.title).toBe("Chat closed");
+        expect(notice?.message).toBe("Open this chat again to retry.");
     });
 
     it("re-sends a failed first turn into the chat the stream created", async () => {

@@ -317,10 +317,9 @@ export function useAssistantChat({
    */
   const retryTurn = async (turn: TurnSnapshot): Promise<string | null> => {
     if (!mountedRef.current) {
-      notifyInfo(
-        "Answer still running",
-        "Open this chat and wait for its current answer before retrying.",
-      );
+      // The chat was left; nothing says an answer is still running (that
+      // case is the `hasAssistantTurn` check below).
+      notifyInfo("Chat closed", "Open this chat again to retry.");
       return null;
     }
     const transcript = messagesRef.current;
