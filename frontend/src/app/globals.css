@@ -79,21 +79,23 @@
 
 /* A row's hover and selected fills have rounded ends, except where a selected
    row meets another (TableScrollArea marks those joins), so a run of selected
-   rows reads as one block. The sticky first cell paints its own fill, so it
-   takes the row's left corners. A table with drawn grid lines keeps square
-   rows. */
+   rows reads as one block. FileDirectory's rows are rounded the same way and
+   join likewise. The sticky first cell paints its own fill, so it takes the
+   row's left corners. A table with drawn grid lines keeps square rows. */
 .table-surface:not(.tabular-review-table-surface) [data-slot="table-row"] {
     border-radius: var(--radius-md);
 }
 
 .table-surface:not(.tabular-review-table-surface)
-    [data-slot="table-row"][data-joined-above] {
+    [data-slot="table-row"][data-joined-above],
+[data-slot="directory-row"][data-joined-above] {
     border-top-left-radius: 0;
     border-top-right-radius: 0;
 }
 
 .table-surface:not(.tabular-review-table-surface)
-    [data-slot="table-row"][data-joined-below] {
+    [data-slot="table-row"][data-joined-below],
+[data-slot="directory-row"][data-joined-below] {
     border-bottom-left-radius: 0;
     border-bottom-right-radius: 0;
 }

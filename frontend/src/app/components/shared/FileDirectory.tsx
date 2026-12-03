@@ -4,6 +4,7 @@ import { indexFolderDirectory } from "./folderDirectoryIndex";
 import {
   type ReactNode,
   type UIEvent,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -16,7 +17,7 @@ import { ProjectSvgIcon, SubfolderSvgIcon } from "./FolderSvgIcon";
 import { SearchBar } from "@/app/components/ui/search-bar";
 import { SelectionCheckbox as DirectorySelectionCheckbox } from "@/app/components/ui/selection-checkbox";
 import { TabPillButtonUI } from "@mike/ui";
-import { SkeletonLine } from "./TablePrimitive";
+import { SkeletonLine, watchJoinedSelectedRows } from "./TablePrimitive";
 import { TableLoadMoreRow } from "./TableLoadMoreRow";
 import { useDirectoryData, type DirectoryTab } from "./useDirectoryData";
 import { useDebouncedValue } from "@/app/hooks/useDebouncedValue";
@@ -27,14 +28,21 @@ import {
 import { useDocumentWorkspace } from "@/app/contexts/WorkspaceContext";
 import { missingById } from "@/app/lib/idCollections";
 import {
-    LIQUID_GLASS_MODAL_ROW_HOVER_CLASS,
-    LIQUID_GLASS_MODAL_ROW_SELECTED_CLASS,
+    LIQUID_GLASS_HOVER_CLASS,
+    LIQUID_GLASS_SELECTED_CLASS,
 } from "@/app/components/ui/liquid-surface";
 
 type DirectoryFolder = Pick<
     LibraryFolder,
     "id" | "name" | "parent_folder_id" | "created_at"
 >;
+
+/**
+ * A document row. Selected rows that meet are marked as joined, as a table's
+ * are (TablePrimitive), so globals.css squares the corners where they meet
+ * and a run of them reads as one block.
+ */
+const DIRECTORY_ROW_SELECTOR = '[data-slot="directory-row"]';
 
 const DIRECTORY_GRID_CLASS =
     "grid grid-cols-[14px_14px_minmax(0,1fr)_48px_84px_64px] items-center gap-2";
@@ -157,6 +165,13 @@ function WorkspaceFileDirectory({
   selectionDisabled = false,
 }: FileDirectoryProps) {
   const autoLoadTriggeredRef = useRef(false);
+  // The list mounts only once there is something to show, so it is watched
+  // from its ref rather than an effect.
+  const watchDirectoryJoins = useCallback(
+    (list: HTMLDivElement | null) =>
+      list ? watchJoinedSelectedRows(list, DIRECTORY_ROW_SELECTOR) : undefined,
+    [],
+  );
     const [expandedProjects, setExpandedProjects] = useState<Set<string>>(
         new Set(),
     );
@@ -612,13 +627,13 @@ function WorkspaceFileDirectory({
         return (
             <label
                 key={doc.id}
+                data-slot="directory-row"
+                data-selected={selected ? "true" : undefined}
                 style={{ paddingLeft: indentedRowPadding(depth) }}
-                className={`w-full rounded-md ${DIRECTORY_GRID_CLASS} py-2 pr-2 text-left text-xs transition-all ${
+                className={`w-full rounded-md ${DIRECTORY_GRID_CLASS} py-2 pr-2 text-left text-xs transition-colors ${
                     disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"
                 } ${
-          selected
-            ? LIQUID_GLASS_MODAL_ROW_SELECTED_CLASS
-            : LIQUID_GLASS_MODAL_ROW_HOVER_CLASS
+          selected ? LIQUID_GLASS_SELECTED_CLASS : LIQUID_GLASS_HOVER_CLASS
                 }`}
             >
                 <DirectorySelectionCheckbox
@@ -675,7 +690,7 @@ function WorkspaceFileDirectory({
                 <div key={folder.id}>
                     <div
                         style={{ paddingLeft: indentedRowPadding(depth) }}
-                        className={`w-full rounded-md ${DIRECTORY_GRID_CLASS} py-2 pr-2 text-xs transition-all ${LIQUID_GLASS_MODAL_ROW_HOVER_CLASS}`}
+                        className={`w-full rounded-md ${DIRECTORY_GRID_CLASS} py-2 pr-2 text-xs transition-colors ${LIQUID_GLASS_HOVER_CLASS}`}
                     >
                         <DirectorySelectionCheckbox
                             checked={allSelected}
@@ -934,6 +949,7 @@ function WorkspaceFileDirectory({
                 <div className="flex min-h-0 flex-1 flex-col">
                     <FileDirectoryHeader />
                     <div
+                      ref={watchDirectoryJoins}
                       aria-label="File directory"
                       className="min-h-0 flex-1 overflow-y-auto"
                       onScroll={handleDirectoryScroll}
@@ -1111,7 +1127,7 @@ function WorkspaceFileDirectory({
                             return (
                                 <div key={project.id}>
                                     <div
-                                        className={`w-full rounded-md ${DIRECTORY_GRID_CLASS} px-2 py-2 text-xs transition-all text-left ${LIQUID_GLASS_MODAL_ROW_HOVER_CLASS}`}
+                                        className={`w-full rounded-md ${DIRECTORY_GRID_CLASS} px-2 py-2 text-xs transition-colors text-left ${LIQUID_GLASS_HOVER_CLASS}`}
                                     >
                                         <DirectorySelectionCheckbox
                                             checked={allProjectDocsSelected}

@@ -270,6 +270,8 @@ export function SkeletonCheckbox({ className }: { className?: string }) {
     );
 }
 
+const TABLE_ROW_SELECTOR = '[data-slot="table-row"]';
+
 /**
  * A row's hover and selected fills have rounded ends (globals.css), except
  * where a selected row meets another: this marks each such join, so the two
@@ -278,10 +280,15 @@ export function SkeletonCheckbox({ className }: { className?: string }) {
  * `order` can make differ from the document's (DocTable interleaves its
  * folders and documents so). Only rows that touch join: one with something
  * between them, such as an open version list, keeps its corners.
+ * `rowSelector` picks the rows: table rows by default, or another list's
+ * (FileDirectory's) that marks its rows the same way.
  */
-export function markJoinedSelectedRows(root: ParentNode) {
+export function markJoinedSelectedRows(
+    root: ParentNode,
+    rowSelector = TABLE_ROW_SELECTOR,
+) {
     const placed = Array.from(
-        root.querySelectorAll<HTMLElement>('[data-slot="table-row"]'),
+        root.querySelectorAll<HTMLElement>(rowSelector),
         (row) => ({ row, rect: row.getBoundingClientRect() }),
     )
         // Stable, so rows drawn at the same place keep the document's order.
@@ -308,6 +315,29 @@ export function markJoinedSelectedRows(root: ParentNode) {
     }
 }
 
+/**
+ * Marks the joins in `root` now, and again whenever its rows come and go or
+ * are selected, before the browser paints the change. Returns the function
+ * that stops watching.
+ */
+export function watchJoinedSelectedRows(
+    root: HTMLElement,
+    rowSelector = TABLE_ROW_SELECTOR,
+): () => void {
+    markJoinedSelectedRows(root, rowSelector);
+    if (typeof MutationObserver === "undefined") return () => {};
+    const observer = new MutationObserver(() =>
+        markJoinedSelectedRows(root, rowSelector),
+    );
+    observer.observe(root, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ["data-selected"],
+    });
+    return () => observer.disconnect();
+}
+
 export function TableScrollArea({
     children,
     className,
@@ -331,18 +361,7 @@ export function TableScrollArea({
     const surfaceRef = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
         const root = surfaceRef.current;
-        if (!root || typeof MutationObserver === "undefined") return;
-        markJoinedSelectedRows(root);
-        const observer = new MutationObserver(() =>
-            markJoinedSelectedRows(root),
-        );
-        observer.observe(root, {
-            subtree: true,
-            childList: true,
-            attributes: true,
-            attributeFilter: ["data-selected"],
-        });
-        return () => observer.disconnect();
+        return root ? watchJoinedSelectedRows(root) : undefined;
     }, []);
     return (
         <div
