@@ -176,7 +176,7 @@ export class MikeApiError extends Error {
     }
 }
 
-export const INTERNAL_ERROR_MESSAGE = "Something went wrong. Please try again.";
+const INTERNAL_ERROR_MESSAGE = "Something went wrong. Please try again.";
 const MALFORMED_ERROR_RESPONSE_MESSAGE =
     "The request could not be completed. Please try again.";
 // The fixed messages for the 5xx codes the server side already reported are
@@ -1468,7 +1468,7 @@ export type GoogleDriveStatus = import("@mike/contracts").GoogleDriveStatus;
  * safe to show verbatim — unlike every other connector failure, which the
  * backend sanitizes to a fixed string.
  */
-export const CONNECTOR_SETUP_REQUIRED_CODE = "connector_setup_required";
+const CONNECTOR_SETUP_REQUIRED_CODE = "connector_setup_required";
 
 export function isConnectorSetupError(error: unknown): error is MikeApiError {
     return (
