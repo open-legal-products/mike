@@ -94,5 +94,5 @@
         "undici@7.29.1": "7.30.1",
         "ws@8.21.0": "8.23.1"
     },
-    "license": "AGPL-3.0-only"
+    "license": "MIT"
 }

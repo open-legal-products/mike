@@ -20,7 +20,7 @@
     "engines": {
         "node": ">=22.19.0"
     },
-    "license": "AGPL-3.0-only",
+    "license": "MIT",
     "allowScripts": {
         "fsevents@2.3.2": true
     }
