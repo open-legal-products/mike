@@ -365,13 +365,18 @@ export function ProjectMemoryModal({
 }
 
 function ProjectMemorySkeleton() {
+    // Fills the body as the loaded card or editor does, so nothing resizes
+    // when memory arrives.
     return (
-        <div className="space-y-4" aria-label="Loading project memory">
+        <div
+            className="flex min-h-0 flex-1 flex-col gap-3"
+            aria-label="Loading project memory"
+        >
             <div className="space-y-2">
                 <div className="h-3 w-full max-w-xl animate-pulse rounded bg-gray-100" />
                 <div className="h-3 w-40 animate-pulse rounded bg-gray-100" />
             </div>
-            <div className="h-80 animate-pulse rounded-2xl bg-app-surface" />
+            <div className="min-h-0 flex-1 animate-pulse rounded-2xl bg-app-surface" />
         </div>
     );
 }
