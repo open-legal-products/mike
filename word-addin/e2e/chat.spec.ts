@@ -735,9 +735,9 @@ test("the failed-answer Retry re-sends in its own chat, never in one opened sinc
   await page.getByRole("button", { name: "New chat" }).click();
   await expect(page.getByText("Prompt from chat A")).toHaveCount(0);
   await retry.click();
-  await expect(
-    page.getByText("This chat has changed. Open the original chat to check its answer."),
-  ).toBeVisible();
+  const changed = page.getByTestId("toast").filter({ hasText: "This chat has changed" });
+  await expect(changed).toBeVisible();
+  await expect(changed).toContainText("Open the original chat to check its answer.");
   expect(posts).toBe(1);
   await expect(page.getByText("Prompt from chat A")).toHaveCount(0);
 });
