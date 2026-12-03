@@ -171,7 +171,7 @@ async function handOffToSupport(
   if (outcome.details) {
     showToast({
       tone: "info",
-      title: outcome.message,
+      title: outcome.title,
       // The toast's plain message; its line breaks would collapse there, so
       // the fields are separated in-line. Sticky: the user is copying this
       // by hand.
@@ -182,10 +182,10 @@ async function handOffToSupport(
     return;
   }
   if (outcome.tone === "success") {
-    notifySuccess(outcome.message);
+    notifySuccess(outcome.title, outcome.message);
     return;
   }
-  notifyInfo(outcome.message);
+  notifyInfo(outcome.title, outcome.message);
 }
 
 /**
