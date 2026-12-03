@@ -291,6 +291,11 @@ describe("FileDirectory", () => {
         expect(
             screen.queryByRole("button", { name: "Templates" }),
         ).not.toBeInTheDocument();
+        // The tabs look like a table toolbar's: plain text pills.
+        expect(screen.getByRole("button", { name: "Documents" })).toHaveAttribute(
+            "data-surface",
+            "plain",
+        );
     });
 
     it("keeps already-attached documents checked and disabled", () => {

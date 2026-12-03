@@ -1319,8 +1319,11 @@ function FileDirectoryControls({
                     {tabs.map((tab) => {
                         const active = activeTab === tab.value;
                         return (
+                            // Plain, as a table toolbar's tabs are: text,
+                            // with a grey fill on hover and on the active one.
                             <TabPillButtonUI
                                 key={tab.value}
+                                surface="plain"
                                 active={active}
                                 onClick={() => onChange(tab.value)}
                             >
