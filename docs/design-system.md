@@ -445,7 +445,7 @@ keep their own spacing and should not receive this attribute.
 | `CitationPillUI` | `shared/ui` | Canonical numbered citation control for web, tabular review, and Word. Uses neutral gray by default, red for verification errors, and blue for the selected state. |
 | `InputUI` | `shared/ui` | Canonical shadcn input for the web app and Word add-in. |
 | `form-field` | `components/ui` | `FormTextInput` (glass/minimal variants) and `FieldLabel` for app forms. |
-| `NoticeCardUI` | `shared/ui` | The one card every notice is drawn with: glass surface, tone icon (error/success/info), title, message, action row, close button. Do not use it directly in a screen; use one of the two wrappers below. |
+| `NoticeCardUI` | `shared/ui` | The one card every notice is drawn with: glass surface, tone icon (error/success/info), title, message, action row, optional close button. Floating notices go through one of the two wrappers below; a notice in the page's flow (a conflict in an editor, an error under a form, a status in a panel) renders it directly, and leaves out `onDismiss` when it cannot be closed. |
 | `WarningPopup` | `components/popups` | The `NoticeCardUI` for every warning. A component opens and closes it with `open` / `onClose`; `AppToasts` renders one per `notifyError`. |
 | `search-bar` | `components/ui` | Search input with clear button. Pass `label` for a meaningful accessible name. |
 | `dropdown` | `shared/ui` | The one dropdown for the web app and the Word add-in: Radix menu behaviour with the liquid-glass look. See "Dropdowns" below. |
@@ -589,7 +589,22 @@ rendering the same card. The card's dismiss control is the shared
 
 The title, message and supplementary content share one text column beside
 the icon. Callers should not add their own left padding to supplementary
-content.
+content. Every notice has a title: `title` is required on `NoticeCardUI`,
+`WarningPopup`, `showToast`, `notifySuccess` and `notifyInfo`. A notice with
+a sentence to say gets a short title and the sentence as its message
+("Memory update failed" / "Existing memory is unchanged."); a short
+confirmation ("You're back online") is a title alone, with no trailing
+period. A notice with buttons always has a message too, because a lone
+title beside an action row leaves the card looking half empty ("Fallback 2
+removed" / "Its criteria went with it. Undo to put it back."); `ToastInput`
+requires one whenever `actions` is set. The title and icon take the tone's colour (red for errors, green
+for success, blue for info) and the message stays black. Success and info
+use the -700 shades, which `globals.css` lightens for dark mode. Every boxed
+message in the page's flow is a `NoticeCardUI` too, not a tinted box of its
+own; a plain line of red text under a field stays a field error.
+
+The card has 12px of padding (`p-3`) on every side, and the close button is
+centred on the title's first line.
 
 Both appear in one column at the top centre of the page. `ToastViewportUI`
 owns that column, and a `WarningPopup` renders into it, so a popup and a
@@ -613,7 +628,8 @@ offline listener), calls `notifyError`; `AppToasts` draws what it raises with
 
 No two actions on one notice share a look. The last action in the row is the
 primary one and is a black pill (`WarningPopup`'s `primaryAction` always
-is); the one before it is a white pill; any further action is plain text.
+is); the one before it is plain text; a third action is a blue pill at
+the left of the row, apart from the two on the right.
 Contact support comes first in the row, so it is black only when it is the
 sole action. Style a custom action with
 `noticeActionClassName(noticeActionEmphasis(index, count))`.

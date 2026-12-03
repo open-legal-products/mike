@@ -1,8 +1,10 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, FileText, Waypoints } from "lucide-react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import playbookIcon from "@icons/features/playbook.svg";
+import workflowIcon from "@icons/features/workflow.svg";
 import { ExcerptModalUI, ExcerptPillUI, PlaybookPillUI } from "@mike/ui";
 import { parseExcerpts, type MessageExcerpt } from "@mike/client";
+import { FileTypeIcon } from "../documents/DirectoryIcons";
 
 const COLLAPSED_CONTENT_HEIGHT = 144;
 
@@ -122,7 +124,7 @@ function UserMessageImpl({
             ))}
             {workflow && (
               <div className="inline-flex items-center gap-1 rounded-full border border-blue-600 bg-blue-600 py-0.5 pl-2 pr-2.5 text-xs text-white shadow">
-                <Waypoints className="h-2.5 w-2.5 shrink-0" />
+                <img src={workflowIcon} alt="" className="h-3.5 w-3.5 shrink-0" />
                 <span className="max-w-[140px] truncate">{workflow.title}</span>
               </div>
             )}
@@ -137,7 +139,7 @@ function UserMessageImpl({
                 key={`${file.document_id ?? file.filename}-${file.filename}`}
                 className="inline-flex items-center gap-1 rounded-[10px] border border-white/70 bg-white py-0.5 pl-2 pr-2.5 text-xs text-gray-800 shadow-sm"
               >
-                <FileText className="h-2.5 w-2.5 shrink-0 text-gray-400" />
+                <FileTypeIcon fileType={file.filename} className="h-2.5 w-2.5" />
                 <span className="max-w-[140px] truncate">{file.filename}</span>
               </div>
             ))}

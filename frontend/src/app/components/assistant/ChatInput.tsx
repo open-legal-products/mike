@@ -14,10 +14,12 @@ import {
 import {
     ArrowRight,
     Square,
-    Waypoints,
     X,
 } from "lucide-react";
-import { PlaybookSkeuoIcon } from "../shared/AppSidebarSkeuoIcons";
+import {
+    PlaybookSkeuoIcon,
+    WorkflowSkeuoIcon,
+} from "../shared/AppSidebarSkeuoIcons";
 import { AddDocButton } from "./AddDocButton";
 import { PlaybookPickerModal } from "../playbooks/PlaybookPickerModal";
 import {
@@ -766,7 +768,7 @@ function ChatInputForChatImpl(
                                         aria-label={`Open workflow ${selectedWorkflow.title}`}
                                         className="inline-flex min-w-0 items-center gap-1 rounded-full transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
                                     >
-                                        <Waypoints className="h-2.5 w-2.5 shrink-0" />
+                                        <WorkflowSkeuoIcon className="h-3.5 w-3.5 shrink-0" />
                                         <span className="max-w-[140px] truncate">
                                             {selectedWorkflow.title}
                                         </span>

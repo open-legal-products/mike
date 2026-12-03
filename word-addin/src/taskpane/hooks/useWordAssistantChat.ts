@@ -1063,11 +1063,16 @@ export function useWordAssistantChat({
                     const sameChat =
                       mountedRef.current &&
                       generation === sessionGenerationRef.current;
-                    notifyInfo(
-                      sameChat
-                        ? "A newer message was sent after this one, so Retry no longer applies to it."
-                        : "This chat has changed. Open the original chat to check its answer.",
-                    );
+                    if (sameChat)
+                      notifyInfo(
+                        "Message replaced",
+                        "A newer message was sent after this one, so Retry no longer applies to it.",
+                      );
+                    else
+                      notifyInfo(
+                        "This chat has changed",
+                        "Open the original chat to check its answer.",
+                      );
                     return;
                   }
                   if (sendingRef.current || isResponseLoadingRef.current) {

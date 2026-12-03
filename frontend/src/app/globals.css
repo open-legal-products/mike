@@ -1,3 +1,9 @@
+/* Tailwind's layers, with `vendor` between base and components for
+   third-party stylesheets that ship outside any layer (see
+   components/shared/views/fortuneSheet.css). Stated before Tailwind's own
+   statement, since the first one fixes the order. */
+@layer properties, theme, base, vendor, components, utilities;
+
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "../../../packages/ui/styles/LiquidGlassUI.css";

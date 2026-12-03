@@ -43,6 +43,7 @@ import {
 } from "@/app/lib/userFacingError";
 import {
   CHAT_CHANGED_MESSAGE,
+  CHAT_CHANGED_TITLE,
   TURN_FAILED_MESSAGE,
   checkHistoryLabel,
   errorFrameFailure,
@@ -316,7 +317,10 @@ export function useAssistantChat({
    */
   const retryTurn = async (turn: TurnSnapshot): Promise<string | null> => {
     if (!mountedRef.current) {
-      notifyInfo("Open this chat and wait for its current answer before retrying.");
+      notifyInfo(
+        "Answer still running",
+        "Open this chat and wait for its current answer before retrying.",
+      );
       return null;
     }
     const transcript = messagesRef.current;
@@ -324,13 +328,14 @@ export function useAssistantChat({
     // The host swaps threads by writing straight through the setters, so the
     // hook can be showing another chat entirely by the time this fires.
     if (turn.threadKey !== threadKeyFor(chatIdRef.current)) {
-      notifyInfo(CHAT_CHANGED_MESSAGE);
+      notifyInfo(CHAT_CHANGED_TITLE, CHAT_CHANGED_MESSAGE);
       return null;
     }
     if (turn.turnId !== requestGenerationRef.current) {
       // A newer turn owns the thread. Re-sending would abort a healthy
       // stream and answer a question the user has already moved past.
       notifyInfo(
+        "Message replaced",
         "A newer message has replaced this one. Send it again if you still need an answer.",
       );
       return null;
@@ -342,11 +347,14 @@ export function useAssistantChat({
     ) {
       // Same chat id, different transcript: the thread was reloaded or
       // rewritten under the toast.
-      notifyInfo(CHAT_CHANGED_MESSAGE);
+      notifyInfo(CHAT_CHANGED_TITLE, CHAT_CHANGED_MESSAGE);
       return null;
     }
     if (hasAssistantTurn(chatIdRef.current)) {
-      notifyInfo("Wait for this chat's current answer before retrying.");
+      notifyInfo(
+        "Answer still running",
+        "Wait for this chat's current answer before retrying.",
+      );
       return null;
     }
     if (turn.recoveryChatId) return recoverServerTurn(turn, turn.recoveryChatId);

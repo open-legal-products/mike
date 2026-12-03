@@ -1,6 +1,6 @@
 "use client";
 
-import { PillButtonUI } from "@mike/ui";
+import { NoticeCardUI, noticeActionClassName } from "@mike/ui";
 import type { MemoryAutosaveStatus } from "./useMemoryAutosave";
 import type { MemoryCurrent } from "@/app/lib/mikeApi";
 
@@ -19,27 +19,32 @@ export function MemoryConflictNotice({
   onReload: () => void;
   onKeepDraft: () => void;
 }) {
+  // No close button: the draft cannot save until one of the two is chosen.
   return (
-    <div
-      className="rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900"
+    <NoticeCardUI
+      tone="info"
       role="alert"
-    >
-      <p className="font-medium">
-        {project ? "Project memory" : "Memory"} changed while you were editing
-      </p>
-      <p className="mt-1 text-xs text-amber-800">
-        Reload what is saved now, or keep your draft and let it save over the
-        change.
-      </p>
-      <div className="mt-3 flex flex-wrap gap-2">
-        <PillButtonUI tone="white" size="sm" onClick={onReload}>
-          Reload latest
-        </PillButtonUI>
-        <PillButtonUI tone="black" size="sm" onClick={onKeepDraft}>
-          Keep my draft
-        </PillButtonUI>
-      </div>
-    </div>
+      title={`${project ? "Project memory" : "Memory"} changed while you were editing`}
+      message="Reload what is saved now, or keep your draft and let it save over the change."
+      actions={
+        <>
+          <button
+            type="button"
+            className={noticeActionClassName("secondary")}
+            onClick={onReload}
+          >
+            Reload latest
+          </button>
+          <button
+            type="button"
+            className={noticeActionClassName("primary")}
+            onClick={onKeepDraft}
+          >
+            Keep my draft
+          </button>
+        </>
+      }
+    />
   );
 }
 

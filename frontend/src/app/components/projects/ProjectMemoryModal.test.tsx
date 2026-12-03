@@ -157,7 +157,7 @@ describe("ProjectMemoryModal", () => {
 
     const { unmount } = renderModal();
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The latest automatic update failed",
+      "Memory update failed",
     );
 
     await user.click(screen.getByRole("button", { name: "Dismiss warning" }));

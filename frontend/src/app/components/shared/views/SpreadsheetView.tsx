@@ -5,7 +5,7 @@ import { Loader2 } from "lucide-react";
 import LuckyExcel, { type LuckyExcelSheet } from "luckyexcel";
 import type { WorkbookInstance } from "@fortune-sheet/react";
 import type { Cell, Sheet } from "@fortune-sheet/core";
-import "@fortune-sheet/react/dist/index.css";
+import "./fortuneSheet.css";
 import { useFetchDocxBytes } from "@/app/hooks/useFetchDocxBytes";
 import { normalizeSpreadsheetImages } from "@/app/lib/spreadsheetImages";
 import {

@@ -35,7 +35,7 @@ import { PAGE_HEADER_TITLE_CLASS } from "@/app/components/shared/pageHeaderStyle
 import { SubfolderSvgIcon } from "@/app/components/shared/FolderSvgIcon";
 import { EmptyState } from "@/app/components/ui/empty-state";
 import { LIQUID_GLASS_HOVER_CLASS } from "@/app/components/ui/liquid-surface";
-import { PillButtonUI, TabPillButtonUI } from "@mike/ui";
+import { NoticeCardUI, PillButtonUI, TabPillButtonUI } from "@mike/ui";
 import {
   ChatSkeuoIcon,
   TabularReviewSkeuoIcon,
@@ -160,7 +160,10 @@ export function WorkflowList({
   const [bulkImportingAddonIds, setBulkImportingAddonIds] = useState<string[]>([]);
   const bulkImportingAddons = bulkImportingAddonIds.length > 0;
   const [addonsError, setAddonsError] = useState("");
-  const [actionError, setActionError] = useState("");
+  const [actionError, setActionError] = useState<{
+    title: string;
+    message: string;
+  } | null>(null);
   const openAddonIdRef = useRef<string | null>(null);
   const previewEmptyStates = searchParams.get("emptyStates") === "1";
   const debouncedSearch = useDebouncedValue(search, 250);
@@ -324,7 +327,7 @@ export function WorkflowList({
   async function importAddon(addon: WorkflowAddon) {
     if (bulkImportingAddons || importingAddonId || importedAddonIdSet.has(addon.id)) return;
     setImportingAddonId(addon.id);
-    setActionError("");
+    setActionError(null);
     try {
       const workflow = await importWorkflowAddon(addon.id);
       setWorkflows((current) => [workflow, ...current]);
@@ -332,9 +335,10 @@ export function WorkflowList({
       setSelectedAddonIds((current) => current.filter((id) => id !== addon.id));
       closeAddon();
     } catch (error) {
-      setActionError(
-        userFacingApiError(error, `Could not import "${addon.title}".`),
-      );
+      setActionError({
+        title: "Add-on not imported",
+        message: userFacingApiError(error, `Could not import "${addon.title}".`),
+      });
     } finally {
       setImportingAddonId(null);
     }
@@ -351,7 +355,7 @@ export function WorkflowList({
     const targets = selectedAddons.filter((addon) => !importedAddonIdSet.has(addon.id));
     if (targets.length === 0) return;
     setBulkImportingAddonIds(targets.map((addon) => addon.id));
-    setActionError("");
+    setActionError(null);
     try {
       const { succeeded, values: imported } = await settleBulkRequests(
         targets,
@@ -365,7 +369,10 @@ export function WorkflowList({
       }
       setSelectedAddonIds([]);
       if (imported.length !== targets.length) {
-        setActionError("Some selected add-ons could not be imported.");
+        setActionError({
+          title: "Some add-ons not imported",
+          message: "Some selected add-ons could not be imported.",
+        });
       }
     } finally {
       setBulkImportingAddonIds([]);
@@ -403,7 +410,10 @@ export function WorkflowList({
       setWorkflows((current) =>
         restoreOptimisticallyDeletedRows(current, snapshot, failedIds),
       );
-      setActionError("Some selected workflows could not be deleted.");
+      setActionError({
+        title: "Some workflows not deleted",
+        message: "Some selected workflows could not be deleted.",
+      });
     }
     setDeleteStatus("complete");
     window.setTimeout(() => {
@@ -549,19 +559,14 @@ export function WorkflowList({
       />
 
       {actionError && (
-        <div
+        <NoticeCardUI
           role="alert"
-          className="mx-3 mb-2 flex items-center justify-between gap-3 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-sm text-red-600"
-        >
-          <span>{actionError}</span>
-          <button
-            type="button"
-            onClick={() => setActionError("")}
-            className="shrink-0 text-xs font-medium text-red-500 hover:text-red-700"
-          >
-            Dismiss
-          </button>
-        </div>
+          className="mx-3 mb-2"
+          title={actionError.title}
+          message={actionError.message}
+          onDismiss={() => setActionError(null)}
+          dismissLabel="Dismiss warning"
+        />
       )}
 
       {activeTab === "addons" ? (
