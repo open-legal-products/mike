@@ -14,8 +14,8 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-    SUPPORT_DRAFT_AND_CLIPBOARD_MESSAGE,
-    SUPPORT_DRAFT_MESSAGE,
+    SUPPORT_CLIPBOARD_TOO_MESSAGE,
+    SUPPORT_DRAFT_TITLE,
     SUPPORT_EMAIL,
     buildSupportDiagnostics,
     supportHandoffResult,
@@ -101,18 +101,20 @@ describe("supportHandoffResult", () => {
             supportHandoffResult({ copied: true, opened: true, details }),
         ).toEqual({
             tone: "success",
-            message: SUPPORT_DRAFT_AND_CLIPBOARD_MESSAGE,
+            title: SUPPORT_DRAFT_TITLE,
+            message: SUPPORT_CLIPBOARD_TOO_MESSAGE,
         });
-        expect(SUPPORT_DRAFT_AND_CLIPBOARD_MESSAGE).toBe(
-            "Email draft opened — the details are also on your clipboard",
+        // A short headline, with the second fact as its message.
+        expect(SUPPORT_DRAFT_TITLE).toBe("Email draft opened");
+        expect(SUPPORT_CLIPBOARD_TOO_MESSAGE).toBe(
+            "The support details are also on your clipboard.",
         );
     });
 
     it("still confirms the draft when the clipboard was refused", () => {
         expect(
             supportHandoffResult({ copied: false, opened: true, details }),
-        ).toEqual({ tone: "success", message: SUPPORT_DRAFT_MESSAGE });
-        expect(SUPPORT_DRAFT_MESSAGE).toBe("Email draft opened");
+        ).toEqual({ tone: "success", title: SUPPORT_DRAFT_TITLE });
     });
 
     it("names the mailbox when the host would not open the draft", () => {
@@ -123,7 +125,8 @@ describe("supportHandoffResult", () => {
         });
         expect(result).toEqual({
             tone: "info",
-            message: `Email ${SUPPORT_EMAIL} — the details are on your clipboard`,
+            title: "Details copied",
+            message: `Paste them into an email to ${SUPPORT_EMAIL}.`,
         });
         // The address comes from the shared constant, never a literal.
         expect(result.message).toContain("support@mikeoss.com");
@@ -136,7 +139,7 @@ describe("supportHandoffResult", () => {
             supportHandoffResult({ copied: false, opened: false, details }),
         ).toEqual({
             tone: "info",
-            message: `Email ${SUPPORT_EMAIL}`,
+            title: `Email ${SUPPORT_EMAIL}`,
             details,
         });
     });
@@ -146,7 +149,9 @@ describe("supportHandoffResult", () => {
         for (const copied of [true, false]) {
             for (const opened of [true, false]) {
                 const result = supportHandoffResult({ copied, opened, details });
-                expect(result.message).not.toContain("/support");
+                expect(`${result.title} ${result.message ?? ""}`).not.toContain(
+                    "/support",
+                );
                 expect(result.tone).not.toBe("error");
             }
         }
