@@ -11949,8 +11949,12 @@ returns setof public.audit_events language sql stable set search_path=public,pg_
 $$;
 
 -- Migration date: 2026-10-30
+-- security definer (migration 20261201_40_member_removal_auth_probe.sql) so
+-- the auth.users probe works whoever removes the member, as in
+-- org_members_protect_last_owner: the backend removes members as
+-- service_role, which Supabase does not let read auth.users.
 create or replace function public.cleanup_removed_org_member_overrides()
-returns trigger language plpgsql set search_path = public as $$
+returns trigger language plpgsql security definer set search_path = public as $$
 declare item record; successor uuid; actor uuid; item_table text; item_title text;
 declare snapshot jsonb; active boolean; former_user uuid; needs_reference_fence boolean;
 begin
@@ -12632,5 +12636,6 @@ insert into public.schema_migrations (filename) values
   ('20261116_01_tabular_cache_revisions.sql'),
   ('20261118_01_connector_write_approval_default.sql'),
   ('20261123_01_org_workspace_preferences.sql'),
-  ('20261124_01_word_chat_workspaces.sql')
+  ('20261124_01_word_chat_workspaces.sql'),
+  ('20261201_40_member_removal_auth_probe.sql')
 on conflict (filename) do nothing;
