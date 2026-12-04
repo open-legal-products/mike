@@ -41,9 +41,9 @@ export async function startLoopbackProvider(handler: LoopbackHandler): Promise<L
     requests.push(request);
     try {
       await handler(request, res);
-    } catch (error) {
+    } catch {
       if (!res.headersSent) res.writeHead(599);
-      res.end(String(error));
+      res.end("The test's handler failed.");
     }
   });
   server.on("connection", (socket) => {

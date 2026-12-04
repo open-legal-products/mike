@@ -7,21 +7,15 @@ import type {
   StreamChatResult,
 } from "./types";
 import { REASONING_LEVELS } from "./types";
-import { usesDesktopPi } from "../desktop";
+import { isDesktopBackend } from "../desktop";
 
 export { ollamaAuthHeaders } from "./providerConfig";
 export { bedrockModelSupportsCachePoint } from "./models";
 
-// The AI SDK layer and its adapters load only when a request takes them, so
-// the desktop app's Pi layer never loads an AI SDK module.
+// The AI SDK layer and its adapters load only on the web backend. The desktop
+// app ships without the AI SDK packages, so no module it loads may import them.
 const aiSdkLayer = () => import("./aiSdk.js");
 const sdkProviders = () => import("./sdkProviders.js");
-
-export async function bedrockClaudeMaxOutputTokens(
-  ...args: Parameters<typeof import("./sdkProviders").bedrockClaudeMaxOutputTokens>
-): ReturnType<typeof import("./sdkProviders").bedrockClaudeMaxOutputTokens> {
-  return (await sdkProviders()).bedrockClaudeMaxOutputTokens(...args);
-}
 
 type ModelLayer = {
   stream(params: StreamChatParams): Promise<StreamChatResult>;
@@ -39,18 +33,9 @@ const aiSdkModelLayer: ModelLayer = {
   },
 };
 
-/**
- * The desktop app's backend runs its model calls on Pi, the web's on the AI
- * SDK. MIKE_DESKTOP_MODEL_LAYER=ai-sdk puts the desktop backend on the AI SDK
- * too: a developer switch for measuring one layer against the other, never
- * set in a release.
- */
-export function usesPiModelLayer(): boolean {
-  return usesDesktopPi();
-}
-
+/** The desktop app's backend runs its model calls on Pi, the web's on the AI SDK. */
 async function modelLayer(): Promise<ModelLayer> {
-  if (!usesPiModelLayer()) return aiSdkModelLayer;
+  if (!isDesktopBackend()) return aiSdkModelLayer;
   const { completePiText, streamPi } = await import("./pi/index.js");
   return { stream: streamPi, complete: completePiText };
 }
@@ -84,7 +69,7 @@ export async function streamWithProvider(
       onWebSearch: marking(callbacks.onWebSearch),
     },
   };
-  const pi = usesPiModelLayer();
+  const pi = isDesktopBackend();
   const layer = await modelLayer();
   try {
     return await layer.stream(tracked);

@@ -1,21 +1,32 @@
 /**
- * Run by pi.noAiSdk.test.ts in a fresh Node process (through tsx): chat
- * turns on Ollama (with a tool call), OpenAI and Anthropic, and one one-shot
- * completion, through providers.ts in desktop mode,
- * then a JSON report, written to FIXTURE_REPORT, of every module that was
- * resolved. With
- * FIXTURE_LOAD_AI_SDK=1 it imports the AI SDK itself before reporting, the
- * control showing that the report would list it.
+ * Run by pi.noAiSdk.test.ts in a fresh Node process (through tsx): loads the
+ * backend's app, then chat turns on Ollama (with a tool call), OpenAI and
+ * Anthropic, and one one-shot completion, through providers.ts, then a JSON
+ * report, written to FIXTURE_REPORT, of every module that was resolved.
+ * FIXTURE_BLOCK_AI_SDK=1 makes resolving any AI SDK package throw, as it
+ * would in the desktop app, which ships without them; blocked attempts are
+ * reported too, so a caught failure still shows. FIXTURE_LOAD_AI_SDK=1
+ * imports the AI SDK itself before reporting, the control showing that the
+ * block works.
  */
 import { writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
+const AI_SDK = /\/node_modules\/(?:ai|@ai-sdk\/[^/]+|@openrouter\/ai-sdk-provider)\//;
+const block = process.env.FIXTURE_BLOCK_AI_SDK === "1";
 const resolved = new Set<string>();
+const blocked: string[] = [];
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const result = nextResolve(specifier, context);
+    if (block && AI_SDK.test(result.url)) {
+      blocked.push(specifier);
+      throw Object.assign(new Error(`Cannot find package '${specifier}'`), {
+        code: "ERR_MODULE_NOT_FOUND",
+      });
+    }
     resolved.add(result.url);
     return result;
   },
@@ -89,6 +100,7 @@ async function main() {
   process.env.OPENAI_BASE_URL = `${origin}/v1`;
   process.env.ANTHROPIC_BASE_URL = `${origin}/v1`;
 
+  await import("../../../app.js");
   const { completeWithProvider, streamWithProvider } = await import("../providers.js");
   const turn = (model: string) => ({
     model,
@@ -118,6 +130,7 @@ async function main() {
       ran,
       completed,
       resolved: [...resolved],
+      blocked,
     }),
   );
 }

@@ -1,4 +1,4 @@
-import { isDesktopBackend, usesDesktopPi } from "../desktop";
+import { isDesktopBackend } from "../desktop";
 import { providerForModel } from "../llm/models";
 import type {
     WebSearchBackend,
@@ -40,15 +40,14 @@ export function webSearchPlanFor(
 
 /**
  * On desktop search never depends on set-up: a keyed service without its
- * key searches DuckDuckGo instead. The model provider's search runs only
- * on a desktop backend put back on the AI SDK, which has one.
+ * key searches DuckDuckGo instead. Desktop has no provider search, so a
+ * stored "provider" choice searches DuckDuckGo too.
  */
 function desktopPlanFor(
     choice: Exclude<WebSearchSettings[WebSearchFamily], "off">,
     keys: WebSearchKeys | null | undefined,
 ): WebSearchPlan {
-    if (choice === "provider") return usesDesktopPi() ? "duckduckgo" : "provider";
-    if (choice === "duckduckgo") return "duckduckgo";
+    if (choice === "provider" || choice === "duckduckgo") return "duckduckgo";
     return keys?.[choice] ? choice : "duckduckgo";
 }
 

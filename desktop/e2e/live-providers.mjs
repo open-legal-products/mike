@@ -1,4 +1,4 @@
-// The model providers the live suites (pi-live, pi-compare) can run against,
+// The model providers the live suite (pi-live) can run against,
 // and how a user reaches each one in the app: its row in Settings → API Keys,
 // the name its rejected-key message uses, and its row in the model picker.
 //

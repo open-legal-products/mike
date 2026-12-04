@@ -66,20 +66,6 @@ The key is typed into Settings and stored only in the run's temporary
 workspace; it is never printed, and the saved field is masked in screenshots.
 All packaged suites write screenshots to `desktop/e2e/artifacts/`.
 
-`e2e:pi-compare` times the same scripted session on both model layers
-(Pi, and the AI SDK through `MIKE_DESKTOP_MODEL_LAYER=ai-sdk`), alternating
-layers each round. It is manual and needs a provider key, as for `e2e:pi-live`;
-`--fixture` runs it against the loopback model with no key, to measure each
-layer's own overhead:
-
-```sh
-MIKE_E2E_OPENAI_KEY=sk-... npm run e2e:pi-compare --prefix desktop
-MIKE_E2E_COMPARE_ROUNDS=3 npm run e2e:pi-compare --prefix desktop -- --fixture
-```
-
-It writes `pi-compare.md` and `pi-compare.json` (`pi-compare-fixture.*` with
-`--fixture`) to `desktop/e2e/artifacts/`.
-
 Set `MIKE_E2E_VIDEO_DIR=/some/dir` to record each window the suites launch
 through Playwright (`e2e:pi-*`, `e2e:workspace-pi`, `e2e:pi`) as a `.webm`;
 the paths are printed at the end. Recording needs Playwright's ffmpeg, once:

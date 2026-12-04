@@ -8,7 +8,6 @@ import { createServerSupabase } from "./lib/supabase";
 import { preloadDesktopJournal, recoverDesktopChatTurns } from "./modules/chat/chat.service";
 import { preloadPiModelLayer } from "./lib/llm/pi/load";
 import { isDesktopBackend } from "./lib/desktop";
-import { usesPiModelLayer } from "./lib/llm/providers";
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
 import { manifestPublicKey } from "./lib/manifestSigning";
 import {
@@ -168,7 +167,7 @@ async function main(): Promise<void> {
       if (isDesktopBackend()) {
         // Best effort: a turn loads these itself if this has not finished.
         void Promise.all([
-          usesPiModelLayer() ? preloadPiModelLayer() : undefined,
+          preloadPiModelLayer(),
           preloadDesktopJournal(),
         ]).catch(() => {});
       }

@@ -284,14 +284,4 @@ describe("streamWithProvider's retries run on the desktop layer", () => {
     expect(deltas.join("")).toBe("Let me look. ");
     expect(server.requests).toHaveLength(1);
   });
-
-  it("MIKE_DESKTOP_MODEL_LAYER=ai-sdk puts the desktop app back on the AI SDK", async () => {
-    vi.stubEnv("MIKE_DESKTOP_MODEL_LAYER", "ai-sdk");
-    const server = await openai(refuse(401, { error: { message: "no" } }));
-
-    await failure(streamWithProvider(turn()));
-
-    expect(server.requests[0].headers["user-agent"]).not.toBe("pi");
-    expect(server.requests[0].headers["user-agent"]).toMatch(/ai-sdk/);
-  });
 });
