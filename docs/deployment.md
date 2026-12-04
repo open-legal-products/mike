@@ -553,8 +553,16 @@ The Express process also runs a durable upload-processing pool. By default,
 each backend replica claims up to 8 jobs concurrently while PostgreSQL limits
 each user to two active jobs across all replicas. Override these defaults with
 `UPLOAD_PROCESSING_CONCURRENCY` (capped at 64) and
-`UPLOAD_PROCESSING_MAX_RUNNING_PER_USER`; every claim loop polls the database,
-so raising the pool raises idle query load in proportion. Workers claim jobs
+`UPLOAD_PROCESSING_MAX_RUNNING_PER_USER`. One loop per replica claims for the
+whole pool, so the pool size does not change idle query load. When the API and
+the worker share a process (`WORKERS_MODE=thread` or `inline`), the API signals
+the worker as it queues a job and the worker signals itself when a retry comes
+due, so jobs are claimed at once and the empty queue is only polled as a
+backstop, slowing from once a second to once every 15 seconds. A standalone
+worker process (`WORKERS_MODE=none`) hears no signal and polls once a second.
+With several replicas, a job is claimed at once by the replica that queued it;
+only when that replica's pool is full does it wait for another replica's next
+poll, at most 15 seconds. Workers claim jobs
 with database leases, retry a failed file up to three times, and clean expired,
 cancelled, and terminally failed temporary objects. A single document
 conversion is killed after `UPLOAD_CONVERT_TIMEOUT_MS` (default 120000, clamped

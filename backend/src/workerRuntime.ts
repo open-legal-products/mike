@@ -109,6 +109,9 @@ export const WORKER_ROLES: readonly WorkerRole[] = ["jobs", "uploads"];
 /** Start the background workers for the given roles (idempotent). */
 export function startAllWorkers(
     roles: readonly WorkerRole[] = WORKER_ROLES,
+    // False for the standalone worker process (src/worker.ts): the API runs
+    // elsewhere, so nothing in this process announces a queued upload.
+    options: { apiInProcess?: boolean } = {},
 ): void {
     if (started) return;
     started = true;
@@ -117,7 +120,10 @@ export function startAllWorkers(
         // Lease-based claims over Postgres, so any number of runtimes can
         // poll concurrently without double-processing.
         const uploadProcessing = uploadProcessingConfiguration();
-        stopUploadWorker = startUploadProcessingWorkers(uploadProcessing);
+        stopUploadWorker = startUploadProcessingWorkers({
+            ...uploadProcessing,
+            hearsQueueSignal: options.apiInProcess !== false,
+        });
         console.log(
             `Upload processing started with ${uploadProcessing.concurrency} workers ` +
                 `and a ${uploadProcessing.maxRunningPerUser}-job per-user cap`,
