@@ -24,11 +24,14 @@ const failing = (code) => () => {
 const merged = (settings, patch) => JSON.parse(JSON.stringify({ ...settings, ...patch }));
 
 test("the proposed folder is Mike in the home folder", () => {
-  assert.equal(defaultSaveFolder({ home: "/Users/sam", env: {} }), "/Users/sam/Mike");
+  assert.equal(defaultSaveFolder({ home: "/Users/sam", env: {} }), path.join("/Users/sam", "Mike"));
 });
 
 test("under a test profile the proposed folder stays inside it, never the real home", () => {
-  assert.equal(defaultSaveFolder({ home: "/Users/sam", env: { MIKE_USER_DATA_DIR: "/tmp/profile" } }), "/tmp/profile/home/Mike");
+  assert.equal(
+    defaultSaveFolder({ home: "/Users/sam", env: { MIKE_USER_DATA_DIR: "/tmp/profile" } }),
+    path.join("/tmp/profile", "home", "Mike"),
+  );
   assert.equal(
     defaultSaveFolder({ home: "/Users/sam", env: { MIKE_USER_DATA_DIR: "/tmp/profile", MIKE_DOWNLOAD_DIR: "/tmp/artifacts/downloads" } }),
     "/tmp/artifacts/downloads",
