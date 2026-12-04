@@ -644,17 +644,24 @@ export function useAssistantChat({
             // fail identically, so it gets support without a Retry, unless
             // its code says the account is the user's or their
             // organization's to fix.
-            notifyError(
-              errorFrameFailure(frameMessage, safeToDisplay, { code, requestId, reportingOwner }),
-              {
-                action: "get a response",
-                operation: turnOperation,
-                dedupeKey: "assistant-chat",
-                onRetry: async () => {
-                  await retryTurn(retrySnapshot);
+            //
+            // A rejected key already raised the key notice above, which
+            // says the same thing and leads to Settings; a second notice
+            // would only repeat it.
+            const keyNoticeShown = code === "invalid_api_key" && isCurrentRequest();
+            if (!keyNoticeShown) {
+              notifyError(
+                errorFrameFailure(frameMessage, safeToDisplay, { code, requestId, reportingOwner }),
+                {
+                  action: "get a response",
+                  operation: turnOperation,
+                  dedupeKey: "assistant-chat",
+                  onRetry: async () => {
+                    await retryTurn(retrySnapshot);
+                  },
                 },
-              },
-            );
+              );
+            }
             if (isCurrentRequest()) setIsResponseLoading(false);
           },
         },
