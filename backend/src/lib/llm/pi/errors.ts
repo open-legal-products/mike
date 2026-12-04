@@ -44,14 +44,52 @@ export function recordingFetch(
   };
 }
 
+// Tokens shaped like a provider key, whoever's they are: OpenAI and
+// Anthropic (sk-…), Google (AIza…), xAI (xai-…), OpenRouter (sk-or-…) and
+// AWS Bedrock API keys (ABSK…).
+const KEY_SHAPED =
+  /\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9_-]{16,}|ABSK[A-Za-z0-9+/=_-]{16,})/g;
+const MIN_ECHO = 8;
+
+/** `text` with every stretch that repeats 8 or more characters of `key` redacted. */
+function withoutEchoes(text: string, key: string): string {
+  const covered = new Uint8Array(text.length);
+  for (let i = 0; i + MIN_ECHO <= key.length; i++) {
+    const piece = key.slice(i, i + MIN_ECHO);
+    for (let at = text.indexOf(piece); at !== -1; at = text.indexOf(piece, at + 1)) {
+      covered.fill(1, at, at + MIN_ECHO);
+    }
+  }
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    if (!covered[i]) out += text[i];
+    else if (i === 0 || !covered[i - 1]) out += "[redacted]";
+  }
+  return out;
+}
+
 /**
- * Remove the request's own key, and anything sent as a bearer token, from
- * provider text: some providers echo the key they refused.
+ * Remove the request's own keys, any key-shaped token, and anything sent as
+ * a bearer token from provider text: some providers echo the key they
+ * refused, whole or in part. A run of 8 or more key characters that occurs
+ * in a key is taken for an echo of it; a key shorter than 8 characters is
+ * removed only where it stands as a whole word, so a short key does not
+ * blank out ordinary words.
  */
-export function redactSecrets(text: string, apiKey: string | undefined): string {
-  let out = text.replace(/\bBearer\s+[^\s"',]+/gi, "Bearer [redacted]");
-  const key = apiKey?.trim();
-  if (key && key.length >= 8) out = out.split(key).join("[redacted]");
+export function redactSecrets(text: string, ...secrets: Array<string | undefined>): string {
+  let out = text
+    .replace(/\bBearer\s+[^\s"',]+/gi, "Bearer [redacted]")
+    .replace(KEY_SHAPED, "[redacted]");
+  for (const secret of secrets) {
+    const key = secret?.trim();
+    if (!key) continue;
+    if (key.length >= MIN_ECHO) {
+      out = withoutEchoes(out, key);
+    } else if (key.length >= 4) {
+      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      out = out.replace(new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, "g"), "[redacted]");
+    }
+  }
   return out;
 }
 
@@ -112,15 +150,15 @@ function providerMessage(body: string): string | undefined {
 export function piRequestError(
   message: PiAi.AssistantMessage,
   exchange: ExchangeRecord,
-  apiKey: string | undefined,
+  secrets: readonly (string | undefined)[],
 ): Error {
-  const text = redactSecrets(message.errorMessage?.trim() || "The model request failed.", apiKey);
+  const text = redactSecrets(message.errorMessage?.trim() || "The model request failed.", ...secrets);
   if (exchange.fetchError !== undefined) {
     if (exchange.fetchError instanceof UserFacingError) return exchange.fetchError;
     return new Error(text, { cause: exchange.fetchError });
   }
   if (exchange.status !== undefined && exchange.status >= 400) {
-    const body = redactSecrets(exchange.body ?? "", apiKey);
+    const body = redactSecrets(exchange.body ?? "", ...secrets);
     return new PiProviderError({
       message: providerMessage(body) ?? text,
       statusCode: exchange.status,

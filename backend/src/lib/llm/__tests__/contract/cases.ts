@@ -927,12 +927,18 @@ export function defineContractSuite(
         expect(driver.requests).toHaveLength(1);
       });
 
-      test("a stop while tools run ends the turn without another step", async () => {
+      test("a stop while tools run ends the turn at once, without another step", async () => {
         const controller = new AbortController();
         const driver = await makeDriver([
           callTools(call("c1", "read_document", { doc_id: "doc-0" })),
           answer("never requested"),
         ]);
+        // The batch is still running when the turn must end: streaming.ts
+        // records what it ran on its own.
+        let release = () => {};
+        const running = new Promise<void>((resolve) => {
+          release = resolve;
+        });
 
         const error = await caught(
           driver.stream(
@@ -940,11 +946,13 @@ export function defineContractSuite(
               abortSignal: controller.signal,
               runTools: async (calls) => {
                 controller.abort();
+                await running;
                 return okRunTools(calls);
               },
             }),
           ),
         );
+        release();
 
         expect(readsAsCancel(error)).toBe(true);
         await tick();

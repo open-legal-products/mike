@@ -25,7 +25,7 @@ import type {
   StreamFollowUp,
   TokenUsage,
 } from "../types";
-import { runStep } from "./events";
+import { isContentFilterStop, REPAIRED_ARGUMENTS, runStep, type MaybeRepairedCall } from "./events";
 import type { LoadedPi, PiAi } from "./load";
 import {
   messageToolCalls,
@@ -49,6 +49,7 @@ export function tokenUsage(usage: PiAi.Usage): TokenUsage | null {
 }
 
 function finishReason(message: PiAi.AssistantMessage): string {
+  if (isContentFilterStop(message)) return "content-filter";
   if (message.stopReason === "toolUse") return "tool-calls";
   if (message.stopReason === "length") return "length";
   return "stop";
@@ -90,6 +91,7 @@ type ClassifiedCall = {
 function callClassifier(
   tools: readonly { function: { name: string; parameters: unknown } }[],
   checker: ((name: string, parameters: unknown) => ToolInputCheck | undefined) | undefined,
+  strictChecker: ((name: string, parameters: unknown) => ToolInputCheck | undefined) | undefined,
   ids: () => CallIds,
 ) {
   const names = tools.map((tool) => tool.function.name);
@@ -97,6 +99,12 @@ function callClassifier(
     tools.map((tool) => [
       tool.function.name,
       checker?.(tool.function.name, tool.function.parameters),
+    ]),
+  );
+  const strictChecks = new Map(
+    tools.map((tool) => [
+      tool.function.name,
+      strictChecker?.(tool.function.name, tool.function.parameters),
     ]),
   );
   return (piCall: PiAi.ToolCall): ClassifiedCall => {
@@ -116,6 +124,21 @@ function callClassifier(
         call: { ...base, input: {}, invalid: true },
         refusal: `Invalid input for tool ${piCall.name}: ${piCall.argumentsError}`,
       };
+    }
+    // Pi repaired arguments that were not JSON (raw control characters or
+    // stray backslashes in a string). The repair runs only when the result
+    // then matches the tool's schema; otherwise the model is told, as the
+    // AI SDK tells it about any arguments that are not JSON.
+    const repaired = (piCall as MaybeRepairedCall)[REPAIRED_ARGUMENTS];
+    if (repaired !== undefined) {
+      const strict = strictChecks.get(piCall.name)?.(piCall.arguments);
+      if (!strict?.success) {
+        return {
+          piCall,
+          call: { ...base, input: {}, invalid: true },
+          refusal: `Invalid input for tool ${piCall.name}: JSON parsing failed: Text: ${repaired}.`,
+        };
+      }
     }
     const check = checks.get(piCall.name)?.(piCall.arguments);
     if (check && !check.success) {
@@ -144,17 +167,19 @@ class RunToolsFailure {
 async function answerCalls(
   classified: readonly ClassifiedCall[],
   runTools: StreamChatParams["runTools"],
+  signal: AbortSignal | undefined,
 ): Promise<PiAi.ToolResultMessage[] | null> {
   const valid = classified.filter((entry) => !entry.call.invalid);
   const outputs = new Map<string, string>();
   if (valid.length) {
     if (!runTools) return null;
     let results;
-    try {
-      results = await runTools(valid.map((entry) => entry.call));
-    } catch (error) {
+    // A stop ends the turn at once, as streamText's does: the batch is left
+    // to finish on its own (streaming.ts records what it ran).
+    const batch = runTools(valid.map((entry) => entry.call)).catch((error: unknown) => {
       throw new RunToolsFailure(error);
-    }
+    });
+    results = await untilAborted(batch, signal);
     const byId = new Map(results.map((result) => [result.tool_use_id, result.content]));
     for (const entry of valid) {
       const content = byId.get(entry.call.id);
@@ -169,6 +194,31 @@ async function answerCalls(
   );
 }
 
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) {
+    work.catch(() => {});
+    return Promise.reject(streamAbortedError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      work.catch(() => {});
+      reject(streamAbortedError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export async function runPiTurn(
   pi: LoadedPi,
   target: PiTarget,
@@ -178,13 +228,16 @@ export async function runPiTurn(
   const signal = params.abortSignal ?? undefined;
   const maxIterations = params.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   const toolSchemas = params.tools ?? [];
-  const checker = toolSchemas.length ? await loadToolInputChecker() : undefined;
+  const [checker, strictChecker] = toolSchemas.length
+    ? await Promise.all([loadToolInputChecker(), loadToolInputChecker("enforce")])
+    : [undefined, undefined];
   let ids = new CallIds();
-  const classify = callClassifier(toolSchemas, checker, () => ids);
+  const classify = callClassifier(toolSchemas, checker, strictChecker, () => ids);
   const tools = toPiTools(toolSchemas);
-  const messages: PiAi.Message[] = toPiMessages(params.messages, target);
+  const source = sourceSplit(params, target);
+  const messages: PiAi.Message[] = source?.messages ?? toPiMessages(params.messages, target);
   const reasoning = params.reasoning ?? "none";
-  const maxTokens = maxOutputTokensFor(target.provider);
+  const maxTokens = maxOutputTokensFor(target.provider, target.defaultMaxTokens?.(reasoning));
   const context = {
     label: target.label,
     modelId: target.modelId,
@@ -225,6 +278,7 @@ export async function runPiTurn(
       request: { reasoning, maxTokens, toolsForbidden },
       sessionId: params.conversationId ?? undefined,
       signal,
+      ...(source ? { patchPayload: source.patchPayload } : {}),
       handlers,
       onRawEvent: rawEvents(iteration),
     });
@@ -277,6 +331,7 @@ export async function runPiTurn(
       const answered = await answerCalls(
         calls.map((call) => reported.get(call.id) ?? classify(call)),
         params.runTools,
+        signal,
       );
       if (!answered) break;
       messages.push(...answered);
@@ -355,10 +410,73 @@ export async function runPiTurn(
     );
     forwardUsage(message.usage, FOLLOW_UP_FINISH_REASON);
     try {
-      await answerCalls(own, params.runTools);
+      await answerCalls(own, params.runTools, signal);
     } catch (error) {
       throw error instanceof RunToolsFailure ? error.error : error;
     }
     if (signal?.aborted) throw streamAbortedError();
   }
+}
+
+/**
+ * A single source message (a tabular row: the document, then the row's
+ * instructions) split at sourcePrefixLength, with the provider's cache
+ * breakpoint on the document alone, so each row reads the document from the
+ * cache, as withPrefixCacheHints does for the web.
+ */
+function sourceSplit(
+  params: StreamChatParams,
+  target: PiTarget,
+): { messages: PiAi.Message[]; patchPayload: (payload: Record<string, unknown>) => Record<string, unknown> } | null {
+  const end = params.sourcePrefixLength;
+  const [source] = params.messages;
+  if (
+    !target.sourceCachePoint ||
+    !end ||
+    !Number.isSafeInteger(end) ||
+    params.messages.length !== 1 ||
+    source.role !== "user" ||
+    end <= 0 ||
+    end >= source.content.length
+  ) {
+    return null;
+  }
+  const prefix = source.content.slice(0, end);
+  const messages: PiAi.Message[] = [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: prefix },
+        { type: "text", text: source.content.slice(end) },
+      ],
+      timestamp: Date.now(),
+    },
+  ];
+  return {
+    messages,
+    patchPayload:
+      target.sourceCachePoint === "bedrock" ? bedrockSourceCachePoint : anthropicSourceCachePoint,
+  };
+}
+
+type Block = Record<string, unknown>;
+
+function anthropicSourceCachePoint(payload: Record<string, unknown>): Record<string, unknown> {
+  const messages = payload.messages as Array<{ role: string; content: unknown }> | undefined;
+  const first = messages?.[0];
+  if (!first || first.role !== "user" || !Array.isArray(first.content)) return payload;
+  const content = (first.content as Block[]).map((block, index) => {
+    const { cache_control: _cache, ...rest } = block;
+    return index === 0 ? { ...rest, cache_control: { type: "ephemeral" } } : rest;
+  });
+  return { ...payload, messages: [{ ...first, content }, ...messages!.slice(1)] };
+}
+
+function bedrockSourceCachePoint(payload: Record<string, unknown>): Record<string, unknown> {
+  const messages = payload.messages as Array<{ role: string; content: unknown }> | undefined;
+  const first = messages?.[0];
+  if (!first || first.role !== "user" || !Array.isArray(first.content)) return payload;
+  const blocks = (first.content as Block[]).filter((block) => !("cachePoint" in block));
+  const content = [blocks[0], { cachePoint: { type: "default" } }, ...blocks.slice(1)];
+  return { ...payload, messages: [{ ...first, content }, ...messages!.slice(1)] };
 }

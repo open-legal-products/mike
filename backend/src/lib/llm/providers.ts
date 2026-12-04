@@ -17,14 +17,22 @@ import {
   ollamaAuthHeaders,
   ollamaBaseUrl,
   ollamaModelName,
+  openCodeGoBaseUrl,
+  openRouterBaseUrl,
   requiredKey,
+  ROUTER_LABELS,
+  routerKey,
+  type RouterProvider,
+  unsupportedOpenCodeGoModel,
   usableProviderFor,
+  vercelGatewayBaseUrl,
   withCustomEndpointGuard,
 } from "./providerConfig";
 import {
   azureDeploymentName,
   azureFoundryDeploymentName,
   bedrockModelId,
+  bedrockModelSupportsCachePoint,
   customEndpointModelId,
   isAzureFoundryClaudeDeployment,
   isOpenCodeGoChatCompletionsModel,
@@ -53,32 +61,11 @@ import { isDesktopBackend } from "../desktop";
 import { providerDataRetentionAllowed } from "../runtimeConfig";
 
 export { ollamaAuthHeaders } from "./providerConfig";
+export { bedrockModelSupportsCachePoint } from "./models";
 
-const OPENROUTER_BASE_URL =
-  process.env.OPENROUTER_BASE_URL?.trim().replace(/\/+$/, "") ||
-  "https://openrouter.ai/api/v1";
-const OPENCODE_GO_BASE_URL =
-  process.env.OPENCODE_GO_BASE_URL?.trim().replace(/\/+$/, "") ||
-  "https://opencode.ai/zen/go/v1";
-const VERCEL_GATEWAY_BASE_URL =
-  process.env.VERCEL_AI_GATEWAY_BASE_URL?.trim().replace(/\/+$/, "");
-
-type RouterProvider = Extract<
-  Provider,
-  "openrouter" | "vercel" | "opencode-go"
->;
-
-const ROUTER_LABELS: Record<RouterProvider, string> = {
-  openrouter: "OpenRouter",
-  vercel: "Vercel AI Gateway",
-  "opencode-go": "OpenCode Go",
-};
-
-const ROUTER_KEY_ENV_HINTS: Record<RouterProvider, string> = {
-  openrouter: "OPENROUTER_API_KEY",
-  vercel: "AI_GATEWAY_API_KEY",
-  "opencode-go": "OPENCODE_API_KEY",
-};
+const OPENROUTER_BASE_URL = openRouterBaseUrl();
+const OPENCODE_GO_BASE_URL = openCodeGoBaseUrl();
+const VERCEL_GATEWAY_BASE_URL = vercelGatewayBaseUrl();
 
 // The AI SDK layer loads only when a request takes it, so the desktop app's
 // Pi layer never loads an AI SDK module.
@@ -135,35 +122,6 @@ function noRetentionOptions(
   return providerDataRetentionAllowed()
     ? undefined
     : NO_RETENTION_OPTIONS[provider];
-}
-
-function routerEnvironmentKey(provider: RouterProvider): string | undefined {
-  if (provider === "vercel") {
-    return (
-      process.env.AI_GATEWAY_API_KEY?.trim() ||
-      process.env.VERCEL_AI_GATEWAY_API_KEY?.trim()
-    );
-  }
-  if (provider === "opencode-go") return process.env.OPENCODE_API_KEY?.trim();
-  return process.env.OPENROUTER_API_KEY?.trim();
-}
-
-function routerUserKey(
-  provider: RouterProvider,
-  apiKeys?: UserApiKeys,
-): string | null | undefined {
-  if (provider === "vercel") return apiKeys?.vercel;
-  if (provider === "opencode-go") return apiKeys?.["opencode-go"];
-  return apiKeys?.openrouter;
-}
-
-function routerKey(provider: RouterProvider, apiKeys?: UserApiKeys): string {
-  const key =
-    routerUserKey(provider, apiKeys)?.trim() || routerEnvironmentKey(provider);
-  if (!key) {
-    throw keyNotConfigured(ROUTER_LABELS[provider], `Set ${ROUTER_KEY_ENV_HINTS[provider]}.`);
-  }
-  return key;
 }
 
 async function createAnthropicAdapter(args: {
@@ -261,16 +219,6 @@ async function createRouterAdapter(
     keySource,
     supportsReasoning: false,
   };
-}
-
-/**
- * Bedrock's prompt caching takes an explicit cache point, which most Bedrock
- * models reject, so it is only sent to Claude. Claude ids appear bare
- * ("anthropic.claude-…"), behind a cross-region profile prefix
- * ("us.anthropic.claude-…") or inside an inference-profile ARN.
- */
-export function bedrockModelSupportsCachePoint(modelId: string): boolean {
-  return /(?:^|[./])anthropic\.claude-/.test(modelId);
 }
 
 async function createBedrockAdapter(
@@ -518,12 +466,6 @@ async function createConfiguredAdapter(
     supportsReasoning: false,
     replayReasoning: configured.replayReasoning === true,
   };
-}
-
-function unsupportedOpenCodeGoModel(model: string): Error {
-  return new Error(
-    `OpenCode Go model ${openCodeGoModelId(model)} requires a protocol Mike does not support yet. Select a model listed under Model Selections for OpenCode Go in Settings → API Keys.`,
-  );
 }
 
 async function createProviderAdapter(

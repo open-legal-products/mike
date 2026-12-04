@@ -2,14 +2,14 @@
 // completeWithProvider choose it (see providers.ts); it keeps streamAiSdk's
 // and completeAiSdkText's contract (see __tests__/contract) without loading
 // the AI SDK.
-import { withKeySource } from "../providerErrors";
+import { asProviderStallError, withKeySource } from "../providerErrors";
 import { completionMaxOutputTokens, completionReasoningLevel } from "../shared";
 import type { CompleteProviderParams, StreamChatParams, StreamChatResult } from "../types";
 import { runStep } from "./events";
 import { loadPi } from "./load";
 import { messageText, userMessage } from "./messages";
 import { runPiTurn } from "./loop";
-import { resolvePiTarget } from "./models";
+import { resolvePiTarget } from "./targets";
 
 export { preloadPiModelLayer } from "./load";
 
@@ -42,7 +42,14 @@ export async function completePiText(params: CompleteProviderParams): Promise<st
     return messageText(message);
   } catch (error) {
     // The provider's own error, unconverted (callers classify it), with
-    // whose key was sent recorded on it for the reporting level.
-    throw withKeySource(error, target.keySource, target.provider);
+    // whose key was sent recorded on it for the reporting level. A stall is
+    // the one exception: it becomes the error a streamed stall becomes.
+    const stalled = asProviderStallError(error, {
+      label: target.label,
+      modelId: target.modelId,
+      keySource: target.keySource,
+      provider: target.provider,
+    });
+    throw withKeySource(stalled ?? error, target.keySource, target.provider);
   }
 }

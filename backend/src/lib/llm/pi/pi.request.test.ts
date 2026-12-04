@@ -9,11 +9,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   anthropicAnswer,
   completionsAnswer,
+  namedEvent,
   responsesAnswer,
+  sseHead,
   startLoopbackProvider,
   type LoopbackProvider,
   type LoopbackRequest,
 } from "../__tests__/loopbackProvider";
+import { isDeterministicProviderQuota, providerFailureKind } from "../providerErrors";
 import { resetModelRegistryCache } from "../registry";
 import type { StreamChatParams } from "../types";
 import { completePiText, streamPi } from "./index";
@@ -142,14 +145,28 @@ describe("OpenAI requests", () => {
     expect(request.body.previous_response_id).toBeUndefined();
   });
 
-  it("also store nothing when the deployment allows provider retention", async () => {
+  it("leave storage to OpenAI's default when the deployment allows provider retention, as the web does", async () => {
     vi.stubEnv("LLM_PROVIDER_DATA_RETENTION", "allow");
     const server = await provider((_request, res) => responsesAnswer(res, "ok"));
     vi.stubEnv("OPENAI_BASE_URL", `${server.url}/v1`);
 
     await streamPi(turn({ apiKeys: { openai: "sk-user" } }));
+    await completePiText({ model: "gpt-6.1-sol", user: "u", apiKeys: { openai: "sk-user" } });
 
-    expect(server.requests[0].body.store).toBe(false);
+    for (const request of server.requests) expect(request.body).not.toHaveProperty("store");
+  });
+
+  it("send the conversation id only as the prompt cache key, not as session headers", async () => {
+    const server = await provider((_request, res) => responsesAnswer(res, "ok"));
+    vi.stubEnv("OPENAI_BASE_URL", `${server.url}/v1`);
+
+    await streamPi(turn({ apiKeys: { openai: "sk-user" }, conversationId: "conv-1" }));
+
+    const [request] = server.requests;
+    expect(request.body.prompt_cache_key).toBe("conv-1");
+    expect(request.headers["session-id"]).toBeUndefined();
+    expect(request.headers["x-client-request-id"]).toBeUndefined();
+    expect(Object.keys(request.headers).filter((name) => name.startsWith("x-stainless"))).toEqual([]);
   });
 
   it("key the prompt cache by conversation", async () => {
@@ -167,17 +184,70 @@ describe("OpenAI requests", () => {
     ]);
   });
 
-  it("are not retried by Pi: Mike's own retries decide", async () => {
+  it("are tried three times in all on a rate limit, as the AI SDK tries them", async () => {
     const server = await provider((_request, res) => {
-      res.writeHead(500, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: { message: "upstream unavailable" } }));
+      res.writeHead(429, { "content-type": "application/json", "retry-after-ms": "1" });
+      res.end(JSON.stringify({ error: { code: "rate_limit_exceeded", message: "Too many requests" } }));
     });
     vi.stubEnv("OPENAI_BASE_URL", `${server.url}/v1`);
 
-    await expect(streamPi(turn({ apiKeys: { openai: "sk-user" } }))).rejects.toThrow(
-      "upstream unavailable",
-    );
+    const error = await streamPi(turn({ apiKeys: { openai: "sk-user" } })).catch((e: unknown) => e);
+    const oneShot = await completePiText({ model: "gpt-6.1-sol", user: "u", apiKeys: { openai: "sk-user" } }).catch((e: unknown) => e);
+
+    expect(server.requests).toHaveLength(6);
+    expect(providerFailureKind(error)).toBe("chat.provider_rate_limited");
+    expect(isDeterministicProviderQuota(oneShot)).toBe(false);
+  });
+
+  it("succeed when a retry after a 503 does", async () => {
+    let calls = 0;
+    const server = await provider((_request, res) => {
+      if (calls++ === 0) {
+        res.writeHead(503, { "content-type": "application/json", "retry-after": "0" });
+        res.end(JSON.stringify({ error: { message: "upstream unavailable" } }));
+        return;
+      }
+      responsesAnswer(res, "second time");
+    });
+    vi.stubEnv("OPENAI_BASE_URL", `${server.url}/v1`);
+
+    const result = await streamPi(turn({ apiKeys: { openai: "sk-user" } }));
+
+    expect(result.fullText).toBe("second time");
+    expect(server.requests).toHaveLength(2);
+  });
+
+  it("are not retried when the account is out of quota", async () => {
+    const server = await provider((_request, res) => {
+      res.writeHead(429, { "content-type": "application/json", "retry-after-ms": "1" });
+      res.end(JSON.stringify({ error: { code: "insufficient_quota", type: "insufficient_quota", message: "out of credits" } }));
+    });
+    vi.stubEnv("OPENAI_BASE_URL", `${server.url}/v1`);
+
+    const error = await streamPi(turn({ apiKeys: { openai: "sk-user" } })).catch((e: unknown) => e);
+
     expect(server.requests).toHaveLength(1);
+    expect(providerFailureKind(error)).toBe("chat.provider_out_of_credits");
+  });
+
+  it("are not retried once text has streamed", async () => {
+    const server = await provider(async (_request, res) => {
+      sseHead(res);
+      namedEvent(res, { type: "response.created", response: { id: "r", status: "in_progress", output: [] } } as never);
+      namedEvent(res, { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "m", role: "assistant", status: "in_progress", content: [] } } as never);
+      namedEvent(res, { type: "response.output_text.delta", output_index: 0, item_id: "m", content_index: 0, delta: "partial" } as never);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      res.destroy();
+    });
+    vi.stubEnv("OPENAI_BASE_URL", `${server.url}/v1`);
+    const text: string[] = [];
+
+    await expect(
+      streamPi(turn({ apiKeys: { openai: "sk-user" }, callbacks: { onContentDelta: (d) => text.push(d) } })),
+    ).rejects.toThrow();
+
+    expect(server.requests).toHaveLength(1);
+    expect(text.join("")).toBe("partial");
   });
 
   it("send no native web search tool on the desktop", async () => {
@@ -300,13 +370,16 @@ describe("Ollama requests", () => {
   });
 });
 
-describe("providers the desktop app does not serve yet", () => {
-  it("are refused with an explanation, not sent through another layer", async () => {
+describe("a provider the desktop app cannot serve safely", () => {
+  it("is refused with an explanation, not sent through another layer", async () => {
+    vi.stubEnv("AWS_PROFILE", "elsewhere");
+    const bedrock = { bedrock: "b-key", providerSettings: { bedrock: { region: "eu-west-1" } } };
+
     await expect(
-      streamPi(turn({ model: "gemini-3.8-flash", apiKeys: { gemini: "g-key" } })),
-    ).rejects.toThrow("Gemini models are not available in the desktop app yet.");
+      streamPi(turn({ model: "bedrock/us.anthropic.claude-sonnet-5-5", apiKeys: bedrock })),
+    ).rejects.toThrow("Amazon Bedrock models are not available in the desktop app while AWS_PROFILE is set");
     await expect(
-      completePiText({ model: "mistral-small-2603", user: "u", apiKeys: { mistral: "m-key" } }),
-    ).rejects.toThrow("Mistral models are not available in the desktop app yet.");
+      completePiText({ model: "bedrock/us.anthropic.claude-sonnet-5-5", user: "u", apiKeys: bedrock }),
+    ).rejects.toThrow("Amazon Bedrock models are not available in the desktop app while AWS_PROFILE is set");
   });
 });

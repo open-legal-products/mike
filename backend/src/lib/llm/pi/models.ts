@@ -1,7 +1,7 @@
-// Which Pi model, endpoint and key serve a Mike model id: one entry per Mike
-// provider. The settings mirror the AI SDK adapters in providers.ts; a
-// provider without an entry is refused instead of falling back to the web's
-// layer.
+// What a Pi target is, the pieces every target is built from, and the
+// targets for OpenAI, Anthropic and OpenAI-compatible endpoints (the other
+// providers' are in providerTargets.ts and cloudTargets.ts). The settings
+// mirror the AI SDK adapters in providers.ts.
 import { customEndpointCredentials } from "../cloudProviders";
 import { customEndpointModelId } from "../models";
 import {
@@ -13,15 +13,35 @@ import {
   ollamaBaseUrl,
   ollamaModelName,
   requiredKey,
-  usableProviderFor,
   withCustomEndpointGuard,
 } from "../providerConfig";
+import { providerDataRetentionAllowed } from "../../runtimeConfig";
 import { ProviderConfigurationError, type ProviderKeySource } from "../providerErrors";
 import { apiKeyForConfiguredModel, tolerateTextToolCalls } from "../registry";
-import type { ConfiguredModel, Provider, UserApiKeys } from "../types";
-import { COMPATIBLE_PROVIDER, type LoadedPi, type PiAi } from "./load";
+import type { ConfiguredModel, Provider, ReasoningLevel, UserApiKeys } from "../types";
+import { COMPATIBLE_PROVIDER, MIKE_PROVIDERS, type LoadedPi, type PiAi } from "./load";
 
-export type PiApi = "openai-responses" | "anthropic-messages" | "openai-completions";
+export type PiApi =
+  | "openai-responses"
+  | "anthropic-messages"
+  | "openai-completions"
+  | "google-generative-ai"
+  | "google-vertex"
+  | "mistral-conversations"
+  | "azure-openai-responses"
+  | "bedrock-converse-stream";
+
+export type StepRequest = {
+  /** The level to send, or undefined for none at all (supportsReasoning false). */
+  reasoning: ReasoningLevel | undefined;
+  /** The output limit asked for, or undefined to leave it to the provider. */
+  maxTokens: number | undefined;
+  /** Forbid tool calls on this step while keeping the tools defined. */
+  toolsForbidden: boolean;
+};
+
+/** What a target's own payload edit may depend on. */
+export type PayloadContext = { sessionId?: string; request: StepRequest };
 
 /** Everything one Mike model's requests need, resolved for one call. */
 export type PiTarget = {
@@ -47,6 +67,20 @@ export type PiTarget = {
   courtlistenerCitationReminder: boolean;
   /** Recover tool calls written as prose; see localModels.ts. */
   tolerateTextToolCalls: boolean;
+  /** Options of this provider's Pi API that the step does not set. */
+  requestOptions?: Record<string, unknown>;
+  /** A last edit of each request body, after the step's own. */
+  patchPayload?: (payload: Record<string, unknown>, step: PayloadContext) => Record<string, unknown>;
+  /** Pass the conversation id to Pi; false where the web sends no cache key. */
+  sendSessionId?: boolean;
+  /** Retries after a transient failure; 0 where the SDK below Pi retries. */
+  retries?: number;
+  /** Credentials besides apiKey to redact from provider errors. */
+  secrets?: string[];
+  /** Where a tabular row's document gets its cache breakpoint; see loop.ts. */
+  sourceCachePoint?: "anthropic" | "bedrock";
+  /** The adapter's own output ceiling for a reasoning level; see maxOutputTokensFor. */
+  defaultMaxTokens?: (reasoning: ReasoningLevel) => number | undefined;
 };
 
 /**
@@ -54,20 +88,42 @@ export type PiTarget = {
  * OPENAI_ORG_ID and OPENAI_PROJECT_ID on every request, to any base URL. The
  * key is the request's own, so the host's organization must not be.
  */
-const NO_AMBIENT_OPENAI_HEADERS = {
+export const NO_AMBIENT_OPENAI_HEADERS = {
   "OpenAI-Organization": null,
   "OpenAI-Project": null,
 } as const;
 
+/**
+ * With a session id Pi's Responses client also sends it as session-id and
+ * x-client-request-id; the AI SDK sends it only as prompt_cache_key.
+ */
+export const NO_SESSION_HEADERS = {
+  "session-id": null,
+  "x-client-request-id": null,
+} as const;
+
+/**
+ * Pi's Responses API always sends store:false. Where the deployment allows
+ * provider retention the web sends no store field, which leaves the
+ * provider's default (stored); the field is removed to match.
+ */
+export function storeAsTheWebDoes(): PiTarget["patchPayload"] {
+  if (!providerDataRetentionAllowed()) return undefined;
+  return (payload) => {
+    const { store: _store, ...rest } = payload;
+    return rest;
+  };
+}
+
 /** Pi refuses to send a request without a key; a keyless endpoint gets this one and no Authorization header. */
 const KEYLESS_PLACEHOLDER = "keyless";
 
-type TargetContext = { pi: LoadedPi; model: string; apiKeys?: UserApiKeys };
-type TargetBuilder = (context: TargetContext) => PiTarget;
+export type TargetContext = { pi: LoadedPi; model: string; apiKeys?: UserApiKeys };
+export type TargetBuilder = (context: TargetContext) => PiTarget;
 
-const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+export const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
-function catalogModel<TApi extends PiApi>(
+export function catalogModel<TApi extends PiApi>(
   { pi, models }: LoadedPi,
   provider: string,
   id: string,
@@ -75,6 +131,46 @@ function catalogModel<TApi extends PiApi>(
 ): PiAi.Model<TApi> | undefined {
   const found = models.getModel(provider, id);
   return found && pi.hasApi(found, api) ? (found as PiAi.Model<TApi>) : undefined;
+}
+
+/** A Pi model Mike describes itself; reasoning fields are the target's own. */
+export function describedModel<TApi extends PiAi.Api>(
+  api: TApi,
+  provider: string,
+  id: string,
+  baseUrl: string,
+  extra: Partial<PiAi.Model<TApi>> = {},
+): PiAi.Model<TApi> {
+  return {
+    id,
+    name: id,
+    api,
+    provider,
+    baseUrl,
+    reasoning: false,
+    input: ["text"],
+    cost: ZERO_COST,
+    contextWindow: 200_000,
+    maxTokens: 64_000,
+    ...extra,
+  } as PiAi.Model<TApi>;
+}
+
+/** An Anthropic model of Pi's catalog under another endpoint, or one described like claudeTarget's. */
+export function anthropicModel(pi: LoadedPi, id: string, baseUrl: string): PiAi.Model<"anthropic-messages"> {
+  const catalog = catalogModel(pi, "anthropic", id, "anthropic-messages");
+  return {
+    ...(catalog ?? describedModel("anthropic-messages", MIKE_PROVIDERS.anthropic, id, baseUrl, { reasoning: true, maxTokens: 4_096 })),
+    provider: MIKE_PROVIDERS.anthropic,
+    baseUrl,
+    compat: {
+      ...catalog?.compat,
+      supportsMidConvoEffort: false,
+      allowedFallbackModels: undefined,
+      supportsMessageThreads: false,
+      supportsMidConvoToolChanges: false,
+    },
+  };
 }
 
 function openaiTarget({ pi, model, apiKeys }: TargetContext): PiTarget {
@@ -106,11 +202,12 @@ function openaiTarget({ pi, model, apiKeys }: TargetContext): PiTarget {
       compat: { ...catalog.compat, supportsMidConvoEffort: false },
     },
     apiKey,
-    headers: { ...NO_AMBIENT_OPENAI_HEADERS },
+    headers: { ...NO_AMBIENT_OPENAI_HEADERS, ...NO_SESSION_HEADERS },
     supportsReasoning: true,
     replayReasoning: false,
     courtlistenerCitationReminder: true,
     tolerateTextToolCalls: false,
+    patchPayload: storeAsTheWebDoes(),
   };
 }
 
@@ -148,6 +245,10 @@ function claudeTarget({ pi, model, apiKeys }: TargetContext): PiTarget {
         supportsMidConvoEffort: false,
         allowedFallbackModels: undefined,
         supportsMessageThreads: false,
+        // Mid-conversation tool changes add a placeholder deferred tool and
+        // the inline-tools beta to every request; Mike never changes tools
+        // mid-conversation, and the AI SDK sends neither.
+        supportsMidConvoToolChanges: false,
       },
     },
     apiKey,
@@ -156,6 +257,7 @@ function claudeTarget({ pi, model, apiKeys }: TargetContext): PiTarget {
     replayReasoning: false,
     courtlistenerCitationReminder: false,
     tolerateTextToolCalls: false,
+    sourceCachePoint: "anthropic",
   };
 }
 
@@ -164,7 +266,7 @@ function claudeTarget({ pi, model, apiKeys }: TargetContext): PiTarget {
  * system role, `max_tokens` unless declared otherwise, no `store`, and no
  * reasoning fields (each adapter sets supportsReasoning false).
  */
-function compatibleModel(args: {
+export function compatibleModel(args: {
   id: string;
   baseUrl: string;
   maxTokensField?: ConfiguredModel["maxTokensField"];
@@ -189,7 +291,7 @@ function compatibleModel(args: {
   };
 }
 
-function keyHeaders(apiKey: string | null | undefined): {
+export function keyHeaders(apiKey: string | null | undefined): {
   apiKey: string;
   headers: Record<string, string | null>;
 } {
@@ -269,37 +371,11 @@ function ollamaTarget({ model }: TargetContext): PiTarget {
   };
 }
 
-function notYetAvailable(label: string): TargetBuilder {
-  return () => {
-    throw new ProviderConfigurationError(
-      `${label} models are not available in the desktop app yet. Select another model.`,
-    );
-  };
-}
-
-const TARGETS: Record<Provider, TargetBuilder> = {
+/** The targets this module defines; targets.ts adds the other providers'. */
+export const OWN_TARGETS = {
   openai: openaiTarget,
   claude: claudeTarget,
   custom: customTarget,
   "openai-compatible": configuredTarget,
   ollama: ollamaTarget,
-  gemini: notYetAvailable("Gemini"),
-  mistral: notYetAvailable("Mistral"),
-  openrouter: notYetAvailable("OpenRouter"),
-  vercel: notYetAvailable("Vercel AI Gateway"),
-  "opencode-go": notYetAvailable("OpenCode Go"),
-  bedrock: notYetAvailable("Amazon Bedrock"),
-  azure: notYetAvailable("Azure OpenAI"),
-  "azure-foundry": notYetAvailable("Azure AI Foundry"),
-  vertex: notYetAvailable("Google Vertex AI"),
-  xai: notYetAvailable("xAI"),
-};
-
-export function resolvePiTarget(
-  pi: LoadedPi,
-  model: string,
-  apiKeys?: UserApiKeys,
-): PiTarget {
-  const provider = usableProviderFor(model, apiKeys);
-  return TARGETS[provider]({ pi, model, apiKeys });
-}
+} satisfies Partial<Record<Provider, TargetBuilder>>;

@@ -156,15 +156,19 @@ async function captureContexts() {
 
 export const makePiDriver: MakeDriver = async (script: ScriptStep[], options = {}) => {
   const captured = await captureContexts();
+  // A provider answers a retried request as it answered the first: a
+  // failed step stays current, and asks for its retry at once.
+  let next = 0;
   const server = await startLoopbackProvider(async (_request, res) => {
-    const step = script[server.requests.length - 1];
+    const step = script[next];
+    if (!(step?.kind === "fail" && step.error.status !== undefined)) next += 1;
     if (!step) {
       res.writeHead(500, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: { message: "the script has no step for this request" } }));
       return;
     }
     if (step.kind === "fail" && step.error.status !== undefined) {
-      res.writeHead(step.error.status, { "content-type": "application/json" });
+      res.writeHead(step.error.status, { "content-type": "application/json", "retry-after-ms": "0" });
       res.end(step.error.body ?? JSON.stringify({ error: { message: step.error.message } }));
       return;
     }

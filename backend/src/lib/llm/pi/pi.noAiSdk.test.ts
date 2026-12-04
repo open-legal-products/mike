@@ -34,6 +34,7 @@ async function report(env: Record<string, string>) {
   });
   const result = JSON.parse(await readFile(reportFile, "utf8")) as {
     streamed: string;
+    ran: string[];
     completed: string;
     resolved: string[];
   };
@@ -46,10 +47,11 @@ async function report(env: Record<string, string>) {
 }
 
 describe("the desktop model layer", () => {
-  it("answers through Pi without loading any AI SDK module", async () => {
-    const { streamed, completed, aiSdk, pi } = await report({});
+  it("answers through Pi, tool calls included, without loading any AI SDK module", async () => {
+    const { streamed, ran, completed, aiSdk, pi } = await report({});
 
-    expect(streamed).toBe("ok");
+    expect(streamed).toBe("ok,ok,ok");
+    expect(ran).toEqual(["read_document"]);
     expect(completed).toBe("ok");
     expect(pi.length).toBeGreaterThan(0);
     expect(aiSdk).toEqual([]);

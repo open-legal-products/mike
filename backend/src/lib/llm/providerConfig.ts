@@ -10,6 +10,7 @@ import {
   ACCOUNT_MODEL_LABELS,
   accountModelPrefix,
   isSafeAccountModel,
+  openCodeGoModelId,
   providerForModel,
 } from "./models";
 import { ProviderConfigurationError, type ProviderKeySource } from "./providerErrors";
@@ -177,3 +178,71 @@ export function ollamaAuthHeaders(): Record<string, string> {
 export function environmentBaseUrl(name: string): string | undefined {
   return process.env[name]?.trim().replace(/\/+$/, "") || undefined;
 }
+
+export type RouterProvider = Extract<Provider, "openrouter" | "vercel" | "opencode-go">;
+
+export const ROUTER_LABELS: Record<RouterProvider, string> = {
+  openrouter: "OpenRouter",
+  vercel: "Vercel AI Gateway",
+  "opencode-go": "OpenCode Go",
+};
+
+const ROUTER_KEY_ENV_HINTS: Record<RouterProvider, string> = {
+  openrouter: "OPENROUTER_API_KEY",
+  vercel: "AI_GATEWAY_API_KEY",
+  "opencode-go": "OPENCODE_API_KEY",
+};
+
+export function openRouterBaseUrl(): string {
+  return (
+    process.env.OPENROUTER_BASE_URL?.trim().replace(/\/+$/, "") ||
+    "https://openrouter.ai/api/v1"
+  );
+}
+
+export function openCodeGoBaseUrl(): string {
+  return (
+    process.env.OPENCODE_GO_BASE_URL?.trim().replace(/\/+$/, "") ||
+    "https://opencode.ai/zen/go/v1"
+  );
+}
+
+export function vercelGatewayBaseUrl(): string | undefined {
+  return process.env.VERCEL_AI_GATEWAY_BASE_URL?.trim().replace(/\/+$/, "") || undefined;
+}
+
+function routerEnvironmentKey(provider: RouterProvider): string | undefined {
+  if (provider === "vercel") {
+    return (
+      process.env.AI_GATEWAY_API_KEY?.trim() ||
+      process.env.VERCEL_AI_GATEWAY_API_KEY?.trim()
+    );
+  }
+  if (provider === "opencode-go") return process.env.OPENCODE_API_KEY?.trim();
+  return process.env.OPENROUTER_API_KEY?.trim();
+}
+
+function routerUserKey(
+  provider: RouterProvider,
+  apiKeys?: UserApiKeys,
+): string | null | undefined {
+  if (provider === "vercel") return apiKeys?.vercel;
+  if (provider === "opencode-go") return apiKeys?.["opencode-go"];
+  return apiKeys?.openrouter;
+}
+
+export function routerKey(provider: RouterProvider, apiKeys?: UserApiKeys): string {
+  const key =
+    routerUserKey(provider, apiKeys)?.trim() || routerEnvironmentKey(provider);
+  if (!key) {
+    throw keyNotConfigured(ROUTER_LABELS[provider], `Set ${ROUTER_KEY_ENV_HINTS[provider]}.`);
+  }
+  return key;
+}
+
+export function unsupportedOpenCodeGoModel(model: string): Error {
+  return new Error(
+    `OpenCode Go model ${openCodeGoModelId(model)} requires a protocol Mike does not support yet. Select a model listed under Model Selections for OpenCode Go in Settings → API Keys.`,
+  );
+}
+

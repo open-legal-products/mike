@@ -2,17 +2,10 @@
 // for the same Mike provider sends: the reasoning level, the output limit and
 // whether tools may be called.
 import type { ReasoningLevel } from "../types";
+import { googleThinkingConfig, mistralEffort } from "./reasoning";
 import type { PiAi } from "./load";
-import type { PiTarget } from "./models";
+import type { PiTarget, StepRequest } from "./models";
 
-export type StepRequest = {
-  /** The level to send, or undefined for none at all (supportsReasoning false). */
-  reasoning: ReasoningLevel | undefined;
-  /** The output limit asked for, or undefined to leave it to the provider. */
-  maxTokens: number | undefined;
-  /** Forbid tool calls on this step while keeping the tools defined. */
-  toolsForbidden: boolean;
-};
 
 /** Options for one Pi request, and a final edit of its body where Pi has no option. */
 export type ApiOptions = {
@@ -36,7 +29,7 @@ function responsesOptions(request: StepRequest): ApiOptions {
 }
 
 // @ai-sdk/anthropic's thinking budgets: a share of the model's output ceiling.
-const THINKING_BUDGET_SHARE: Record<Exclude<ReasoningLevel, "none">, number> = {
+export const THINKING_BUDGET_SHARE: Record<Exclude<ReasoningLevel, "none">, number> = {
   low: 0.1,
   medium: 0.3,
   high: 0.6,
@@ -45,8 +38,8 @@ const THINKING_BUDGET_SHARE: Record<Exclude<ReasoningLevel, "none">, number> = {
 };
 
 /** Models whose thinking cannot be turned off; "none" is sent as the least they allow. */
-const LOWEST_THINKING_BETWEEN_TOOLS = /claude-sonnet-5-5/;
-const THINKING_ALWAYS_ON = /claude-(?:opus-5-5|fable-5)/;
+export const LOWEST_THINKING_BETWEEN_TOOLS = /claude-sonnet-5-5/;
+export const THINKING_ALWAYS_ON = /claude-(?:opus-5-5|fable-5)/;
 
 function anthropicOptions(
   model: PiAi.Model<"anthropic-messages">,
@@ -109,12 +102,49 @@ function completionsOptions(request: StepRequest): ApiOptions {
   };
 }
 
+function commonOptions(request: StepRequest): Record<string, unknown> {
+  return {
+    ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {}),
+    ...(request.toolsForbidden ? { toolChoice: "none" } : {}),
+  };
+}
+
+/** Gemini's thinking as @ai-sdk/google sends it, without thought summaries. */
+function googleOptions(modelId: string, request: StepRequest): ApiOptions {
+  const level = request.reasoning;
+  const thinkingConfig = level ? googleThinkingConfig(modelId, level) : undefined;
+  return {
+    options: commonOptions(request),
+    ...(thinkingConfig
+      ? {
+          patchPayload: (payload) => ({
+            ...payload,
+            config: { ...(payload.config as Record<string, unknown>), thinkingConfig },
+          }),
+        }
+      : {}),
+  };
+}
+
+function mistralOptions(modelId: string, request: StepRequest): ApiOptions {
+  const effort = request.reasoning ? mistralEffort(modelId, request.reasoning) : undefined;
+  return { options: { ...commonOptions(request), ...(effort ? { reasoningEffort: effort } : {}) } };
+}
+
 export function apiOptions(target: PiTarget, request: StepRequest): ApiOptions {
   const reasoning = target.supportsReasoning ? request.reasoning : undefined;
   const effective = { ...request, reasoning };
   switch (target.api) {
     case "openai-responses":
+    case "azure-openai-responses":
       return responsesOptions(effective);
+    case "google-generative-ai":
+    case "google-vertex":
+      return googleOptions(target.model.id, effective);
+    case "mistral-conversations":
+      return mistralOptions(target.model.id, effective);
+    case "bedrock-converse-stream":
+      return { options: commonOptions(effective) };
     case "anthropic-messages":
       return anthropicOptions(target.model as PiAi.Model<"anthropic-messages">, effective);
     case "openai-completions":
