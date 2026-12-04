@@ -40,7 +40,7 @@
         "@types/jsdom": "^30.0.0",
         "clsx": "^2.1.1",
         "docx": "^9.15.4",
-        "dompurify": "^3.4.17",
+        "dompurify": "^3.5.1",
         "exceljs": "^4.4.0",
         "katex": "^0.19.1",
         "lucide-react": "^1.72.0",
