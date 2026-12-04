@@ -60,6 +60,23 @@ number.
 
 Every streaming surface uses it.
 
+The registry is bounded, so one long answer or one stuck reader cannot grow
+the process without limit:
+
+- A run keeps at most 2 MiB or 10,000 frames for replay; the oldest are
+  evicted first. A frame over 256 KiB, or one that still does not fit in the
+  process-wide 128 MiB after eviction, stops the run with reason `capacity`.
+- A process holds at most 256 runs. When it is full, starting a run answers
+  `429 server_busy`, which the client shows as a retryable rate limit.
+- A run has at most 8 subscribers. A ninth, or a reader asking for a `from`
+  that has been evicted, gets a `stream_replay_unavailable` error frame and
+  should reload the saved result instead.
+- `attachStreamRunSse` honours `res.write` backpressure: live frames queue up
+  to 256 KiB per reader, and overflow or a 30 second stall closes that
+  reader's socket without stopping the run. The replay sent on attaching is
+  not counted against that queue (the run's own ceiling bounds it), so a
+  reload during a long answer catches up.
+
 #### Chat turns
 
 The chat and project-chat streams (`POST /chat`, `POST /projects/:id/chat`)
@@ -80,7 +97,8 @@ id in `meta`). `attachAssistantTurnSse(res, run)` hands back the same
   while a run is generating, which is how a freshly loaded client knows to
   attach rather than treat the hidden reservation row as "no answer".
 - A chat has at most one run at a time: a second `POST` while one is
-  generating answers `409 turn_in_progress`.
+  generating answers `409 turn_in_progress` (a full registry answers
+  `429 server_busy` instead).
 
 #### Tabular review chat
 

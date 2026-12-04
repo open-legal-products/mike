@@ -5,6 +5,7 @@ import {
     getActiveAssistantTurn,
     getAssistantTurnRun,
     startAssistantTurnRun,
+    turnRefusal,
 } from "../../lib/assistantTurnRuns";
 import { stopOutcomeFrame } from "../../lib/streamRuns";
 // HTTP layer for the chat module.
@@ -643,15 +644,16 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
             assistantMessageId: turnMessageId,
         });
         if (!run) {
+            const refusal = turnRefusal(chatId);
             if (inputMessageId) {
                 const discarded = await discardRejectedChatInput(db, {
                     chatId, inputMessageId, userId,
                 });
                 if (!discarded.ok) return void sendInternalError(res, discarded.error);
             }
-            return void res.status(409).json({
-                code: "turn_in_progress",
-                detail: "A response is already being generated for this chat.",
+            return void res.status(refusal.status).json({
+                code: refusal.code,
+                detail: refusal.detail,
             });
         }
         // Make the advertised identity durable before the response becomes an

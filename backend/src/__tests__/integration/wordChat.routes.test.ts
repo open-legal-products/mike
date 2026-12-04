@@ -223,6 +223,7 @@ vi.mock("../../middleware/auth", () => ({
 }));
 
 import { app } from "../../app";
+import { MAX_STREAM_RUNS, startStreamRun } from "../../lib/streamRuns";
 
 const DOCUMENT_ID = "123e4567-e89b-42d3-a456-426614174000";
 const CHAT_ID = "41eb8f61-d7af-454e-b680-cd28bd65c742";
@@ -1117,6 +1118,19 @@ describe("server-owned Word turns", () => {
     held.release();
     expect((await firstDone).text).toContain("data: [DONE]");
     expect(runLLMStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a turn with server_busy, not turn_in_progress, when no run can be registered", async () => {
+    for (let i = 0; i < MAX_STREAM_RUNS; i++) {
+      startStreamRun({ id: `filler-${i}`, key: `filler:${i}`, userId: "u9", forcedStopFrames: [] });
+    }
+    const res = await send();
+    expect(res.status).toBe(429);
+    expect(res.body).toEqual({
+      code: "server_busy",
+      detail: "Mike is answering too many requests right now. Try again in a minute.",
+    });
+    expect(runLLMStream).not.toHaveBeenCalled();
   });
 
   it("answers 404 for another user, another document, and an unknown turn", async () => {

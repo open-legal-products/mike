@@ -173,6 +173,8 @@ export const CODE_KINDS: Readonly<Record<string, UserErrorKind>> = {
     upload_session_control_rate_limit: "rate_limited",
     upload_session_poll_rate_limit: "rate_limited",
     upload_session_rate_limit_exceeded: "rate_limited",
+    // The server holds as many streaming answers as it can.
+    server_busy: "rate_limited",
     // Size limits
     request_too_large: "payload_too_large",
     upload_file_too_large: "payload_too_large",

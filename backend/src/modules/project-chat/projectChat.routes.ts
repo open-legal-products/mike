@@ -3,6 +3,7 @@ import { abortable } from "../../lib/abortable";
 import {
     attachAssistantTurnSse,
     startAssistantTurnRun,
+    turnRefusal,
 } from "../../lib/assistantTurnRuns";
 import { stopOutcomeFrame } from "../../lib/streamRuns";
 // HTTP layer for the project-chat module.
@@ -190,9 +191,10 @@ projectChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
             assistantMessageId: turnMessageId,
         });
         if (!run) {
-            return void res.status(409).json({
-                code: "turn_in_progress",
-                detail: "A response is already being generated for this chat.",
+            const refusal = turnRefusal(chatId);
+            return void res.status(refusal.status).json({
+                code: refusal.code,
+                detail: refusal.detail,
             });
         }
         const stream = attachAssistantTurnSse(res, run);

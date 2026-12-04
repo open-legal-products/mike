@@ -5,6 +5,12 @@ import {
     FINISHED_RUN_RETENTION_MS,
     IDLE_RUN_TIMEOUT_MS,
     MAX_RUN_LIFETIME_MS,
+    MAX_REPLAY_BYTES,
+    MAX_REPLAY_FRAMES,
+    MAX_STREAM_FRAME_BYTES,
+    MAX_STREAM_RUNS,
+    MAX_STREAM_SUBSCRIBERS,
+    MAX_SUBSCRIBER_QUEUE_BYTES,
     STOPPED_RUN_GRACE_MS,
     attachStreamRunSse,
     getActiveStreamRun,
@@ -12,6 +18,7 @@ import {
     resetStreamRunsForTests,
     startStreamRun,
     stopOutcomeFrame,
+    streamRunRefusal,
 } from "./streamRuns";
 
 /** An Express response reduced to what SSE streaming touches. */
@@ -33,6 +40,8 @@ function fakeResponse() {
             res.writableEnded = true;
         },
         on: emitter.on.bind(emitter),
+        off: emitter.off.bind(emitter),
+        destroy() { emitter.emit("close"); },
         close() {
             emitter.emit("close");
         },
@@ -235,7 +244,7 @@ describe("stream runs", () => {
         const hung = start("run-hung", "review:hung");
         const events: string[] = [];
         hung.subscribe(1, {
-            write: (chunk) => events.push(chunk),
+            write: (chunk) => { events.push(chunk); },
             end: () => events.push("end"),
         });
 
@@ -420,5 +429,184 @@ describe("stream runs", () => {
             vi.advanceTimersByTime(IDLE_RUN_TIMEOUT_MS + 1);
             expect(stopOutcomeFrame(run)).toContain('"type":"error"');
         });
+    });
+});
+
+
+describe("bounded stream resources", () => {
+    it("refuses a replay gap instead of silently delivering an incomplete answer", () => {
+        const run = start();
+        for (let i = 0; i < 40; i++) run.write(`data: ${"x".repeat(64 * 1024)}\n\n`);
+        const stale = fakeResponse();
+        attachStreamRunSse(stale as unknown as Response, run, 1);
+        expect(stale.writableEnded).toBe(true);
+        expect(stale.chunks.join("")).toContain("stream_replay_unavailable");
+        const recent: string[] = [];
+        run.subscribe(run.seq - 10, { write: line => { recent.push(line); }, end() {} });
+        expect(recent.length).toBe(11);
+        expect(Buffer.byteLength(recent.join(""))).toBeLessThan(MAX_REPLAY_BYTES);
+    });
+
+    it("waits for drain, then delivers queued chunks in order", () => {
+        const run = start();
+        const res = new EventEmitter() as EventEmitter & Record<string, any>;
+        const chunks: string[] = [];
+        res.setHeader = res.flushHeaders = () => {};
+        res.end = vi.fn(); res.destroy = vi.fn();
+        res.write = vi.fn((line: string) => { chunks.push(line); return chunks.length > 1; });
+        attachStreamRunSse(res as unknown as Response, run);
+        run.write("data: first\n\n"); run.write("data: second\n\n");
+        run.finish();
+        expect(chunks).toHaveLength(1); expect(res.end).not.toHaveBeenCalled();
+        res.emit("drain");
+        expect(chunks).toHaveLength(2); expect(chunks[1]).toContain("second");
+        expect(res.end).toHaveBeenCalledOnce();
+        expect(res.listenerCount("drain")).toBe(0);
+    });
+
+    it("disconnects a slow reader within a bounded queue without aborting the run", () => {
+        const run = start();
+        const res = new EventEmitter() as EventEmitter & Record<string, any>;
+        res.setHeader = res.flushHeaders = res.end = () => {};
+        res.write = vi.fn(() => false); res.destroy = vi.fn();
+        attachStreamRunSse(res as unknown as Response, run);
+        for (let i = 0; i < 10; i++) run.write(`data: ${"x".repeat(MAX_SUBSCRIBER_QUEUE_BYTES / 4)}\n\n`);
+        expect(res.write).toHaveBeenCalledOnce();
+        expect(res.destroy).toHaveBeenCalledOnce();
+        expect(run.signal.aborted).toBe(false);
+        expect(res.listenerCount("drain")).toBe(0);
+    });
+
+    describe("a reader reattaching to a long answer", () => {
+        // A socket as Node gives one: write() returns false once 16 KiB are
+        // buffered, and "drain" fires when the client has read them.
+        function socketResponse() {
+            const res = new EventEmitter() as EventEmitter & Record<string, any>;
+            const chunks: string[] = [];
+            let buffered = 0;
+            res.chunks = chunks;
+            res.setHeader = res.flushHeaders = () => {};
+            res.end = vi.fn(); res.destroy = vi.fn();
+            res.write = vi.fn((chunk: string) => {
+                chunks.push(chunk);
+                buffered += Buffer.byteLength(chunk);
+                return buffered < 16 * 1024;
+            });
+            res.read = () => {
+                while (buffered > 0) {
+                    buffered = 0;
+                    res.emit("drain");
+                }
+            };
+            return res;
+        }
+        const frame = (i: number) => `data: ${String(i).padStart(8, "0")}${"x".repeat(8 * 1024 - 16)}\n\n`;
+        const ids = (chunks: string[]) => chunks.map((chunk) => Number(/^id: (\d+)/.exec(chunk)?.[1]));
+
+        it("receives the whole replay past 320 KiB, then the live answer", () => {
+            const run = start();
+            for (let i = 1; i <= 50; i++) run.write(frame(i));
+            expect(50 * 8 * 1024).toBeGreaterThan(320 * 1024);
+
+            const res = socketResponse();
+            attachStreamRunSse(res as unknown as Response, run, 1);
+            expect(res.destroy).not.toHaveBeenCalled();
+            res.read();
+            expect(ids(res.chunks)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
+
+            run.write(frame(51));
+            run.finish();
+            res.read();
+            expect(ids(res.chunks).at(-1)).toBe(51);
+            expect(res.end).toHaveBeenCalledOnce();
+            expect(res.destroy).not.toHaveBeenCalled();
+        });
+
+        it("receives the full 2 MiB replay", () => {
+            const run = start();
+            for (let i = 1; i <= 400; i++) run.write(frame(i));
+            const retained = Math.floor(MAX_REPLAY_BYTES / (Buffer.byteLength(frame(1)) + 32));
+            const first = run.seq - retained + 1;
+
+            const res = socketResponse();
+            attachStreamRunSse(res as unknown as Response, run, first);
+            res.read();
+            expect(res.destroy).not.toHaveBeenCalled();
+            expect(res.chunks.join("")).not.toContain("stream_replay_unavailable");
+            expect(ids(res.chunks)).toEqual(Array.from({ length: retained }, (_, i) => first + i));
+            expect(Buffer.byteLength(res.chunks.join(""))).toBeGreaterThan(MAX_REPLAY_BYTES - 16 * 1024);
+        });
+
+        it("still drops a reader that stops reading once the live queue is full", () => {
+            const run = start();
+            for (let i = 1; i <= 50; i++) run.write(frame(i));
+            const res = socketResponse();
+            attachStreamRunSse(res as unknown as Response, run, 1);
+            // The reader never drains: the replay waits, and live frames pile
+            // up behind it until they pass the per-reader ceiling.
+            const live = Math.ceil(MAX_SUBSCRIBER_QUEUE_BYTES / (8 * 1024)) + 1;
+            for (let i = 0; i < live; i++) run.write(frame(51 + i));
+            expect(res.destroy).toHaveBeenCalledOnce();
+            expect(run.signal.aborted).toBe(false);
+            expect(res.listenerCount("drain")).toBe(0);
+        });
+    });
+
+    it("evicts the oldest frames once a run holds its frame-count ceiling", () => {
+        const run = start();
+        for (let i = 0; i < MAX_REPLAY_FRAMES + 5; i++) run.write(`data: ${i}\n\n`);
+        const seen: string[] = [];
+        run.subscribe(6, { write: (line) => { seen.push(line); }, end() {} });
+        expect(seen).toHaveLength(MAX_REPLAY_FRAMES);
+        expect(seen[0]).toMatch(/^id: 6\n/);
+        const stale = fakeResponse();
+        attachStreamRunSse(stale as unknown as Response, run, 5);
+        expect(stale.chunks.join("")).toContain("stream_replay_unavailable");
+    });
+
+    it("stops a run with reason capacity when one frame is over the per-frame ceiling", () => {
+        const run = start();
+        expect(run.write(`data: ${"x".repeat(MAX_STREAM_FRAME_BYTES)}\n\n`)).toBe(false);
+        expect(run.stopReason).toBe("capacity");
+        expect(run.signal.aborted).toBe(true);
+    });
+
+    it("tells a subscriber past the per-run ceiling that the replay is unavailable", () => {
+        const run = start();
+        run.write("data: one\n\n");
+        for (let i = 0; i < MAX_STREAM_SUBSCRIBERS; i++) {
+            run.subscribe(1, { write: () => {}, end() {} });
+        }
+        const extra = fakeResponse();
+        attachStreamRunSse(extra as unknown as Response, run, 1);
+        expect(extra.chunks.join("")).toContain("stream_replay_unavailable");
+        expect(extra.writableEnded).toBe(true);
+    });
+
+    it("disconnects a reader whose socket stays blocked for 30 seconds", () => {
+        vi.useFakeTimers();
+        const run = start();
+        const res = new EventEmitter() as EventEmitter & Record<string, any>;
+        res.setHeader = res.flushHeaders = res.end = () => {};
+        res.write = vi.fn(() => false); res.destroy = vi.fn();
+        attachStreamRunSse(res as unknown as Response, run);
+        run.write("data: one\n\n");
+        vi.advanceTimersByTime(29_999);
+        expect(res.destroy).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(res.destroy).toHaveBeenCalledOnce();
+        expect(run.signal.aborted).toBe(false);
+    });
+
+    it("tells a full registry apart from a run already generating under the key", () => {
+        const first = start("run-a", "chat:a");
+        expect(startStreamRun({ id: "run-a2", key: "chat:a", userId: "u1", forcedStopFrames })).toBeNull();
+        expect(streamRunRefusal("chat:a")).toBe("in_progress");
+        for (let i = 1; i < MAX_STREAM_RUNS; i++) start(`run-${i}`, `chat:${i}`);
+        expect(startStreamRun({ id: "run-x", key: "chat:x", userId: "u1", forcedStopFrames })).toBeNull();
+        expect(streamRunRefusal("chat:x")).toBe("capacity");
+        expect(streamRunRefusal("chat:a")).toBe("in_progress");
+        first.finish();
+        expect(startStreamRun({ id: "run-y", key: "chat:y", userId: "u1", forcedStopFrames })).not.toBeNull();
     });
 });
