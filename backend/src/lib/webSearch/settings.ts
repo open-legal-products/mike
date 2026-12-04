@@ -1,3 +1,6 @@
+import { isDesktopBackend } from "../desktop";
+
+/** Search services that run on an API key. */
 export const WEB_SEARCH_BACKENDS = ["brave", "tavily", "deepseek"] as const;
 
 export type WebSearchBackend = (typeof WEB_SEARCH_BACKENDS)[number];
@@ -5,16 +8,47 @@ export type WebSearchBackend = (typeof WEB_SEARCH_BACKENDS)[number];
 export const isWebSearchBackend = (value: string): value is WebSearchBackend =>
     (WEB_SEARCH_BACKENDS as readonly string[]).includes(value);
 
+/** Search services that need no key. Offered on desktop only. */
+export const KEYLESS_WEB_SEARCH_BACKENDS = ["duckduckgo"] as const;
+
+export type KeylessWebSearchBackend =
+    (typeof KEYLESS_WEB_SEARCH_BACKENDS)[number];
+
+/** Every search service Mike can run itself, keyed or not. */
+export type WebSearchService = WebSearchBackend | KeylessWebSearchBackend;
+
+export const isKeylessWebSearchBackend = (
+    value: string,
+): value is KeylessWebSearchBackend =>
+    (KEYLESS_WEB_SEARCH_BACKENDS as readonly string[]).includes(value);
+
 export const WEB_SEARCH_FAMILY_CHOICES = {
     claude: ["provider", ...WEB_SEARCH_BACKENDS, "off"],
     openai: ["provider", ...WEB_SEARCH_BACKENDS, "off"],
     other: [...WEB_SEARCH_BACKENDS, "off"],
 } as const;
 
+// A web deployment searches from one server address, which DuckDuckGo would
+// soon block; the desktop app searches from each person's own. The desktop
+// app never uses the model provider's search.
+export const DESKTOP_WEB_SEARCH_FAMILY_CHOICES = {
+    claude: ["duckduckgo", ...WEB_SEARCH_BACKENDS, "off"],
+    openai: ["duckduckgo", ...WEB_SEARCH_BACKENDS, "off"],
+    other: ["duckduckgo", ...WEB_SEARCH_BACKENDS, "off"],
+} as const;
+
 export type WebSearchFamily = keyof typeof WEB_SEARCH_FAMILY_CHOICES;
 
+export type WebSearchChoice<F extends WebSearchFamily = WebSearchFamily> =
+    | (typeof WEB_SEARCH_FAMILY_CHOICES)[F][number]
+    | (typeof DESKTOP_WEB_SEARCH_FAMILY_CHOICES)[F][number];
+
 export type WebSearchSettings = { enabled: boolean } & {
-    [F in WebSearchFamily]: (typeof WEB_SEARCH_FAMILY_CHOICES)[F][number];
+    [F in WebSearchFamily]: WebSearchChoice<F>;
+};
+
+export type WebSearchFamilyChoices = {
+    readonly [F in WebSearchFamily]: readonly WebSearchChoice<F>[];
 };
 
 export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
@@ -23,6 +57,40 @@ export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
     openai: "provider",
     other: "off",
 };
+
+/** Search works on desktop from first launch, with nothing to set up. */
+export const DESKTOP_WEB_SEARCH_SETTINGS: WebSearchSettings = {
+    enabled: true,
+    claude: "duckduckgo",
+    openai: "duckduckgo",
+    other: "duckduckgo",
+};
+
+/** The choices this backend offers each model family. */
+export function webSearchFamilyChoices(): WebSearchFamilyChoices {
+    return isDesktopBackend()
+        ? DESKTOP_WEB_SEARCH_FAMILY_CHOICES
+        : WEB_SEARCH_FAMILY_CHOICES;
+}
+
+/** What someone who has chosen nothing gets on this backend. */
+export function defaultWebSearchSettings(): WebSearchSettings {
+    return isDesktopBackend()
+        ? DESKTOP_WEB_SEARCH_SETTINGS
+        : DEFAULT_WEB_SEARCH_SETTINGS;
+}
+
+/**
+ * The settings as the API returns them. The desktop backend adds the choices
+ * it offers, which differ from the web's; a web response is the settings alone.
+ */
+export function webSearchSettingsResponse(
+    settings: WebSearchSettings,
+): WebSearchSettings & { choices?: WebSearchFamilyChoices } {
+    return isDesktopBackend()
+        ? { ...settings, choices: DESKTOP_WEB_SEARCH_FAMILY_CHOICES }
+        : settings;
+}
 
 const WEB_SEARCH_FAMILIES = Object.keys(
     WEB_SEARCH_FAMILY_CHOICES,
@@ -37,7 +105,7 @@ export function isWebSearchChoice<F extends WebSearchFamily>(
     family: F,
     value: unknown,
 ): value is WebSearchSettings[F] {
-    return (WEB_SEARCH_FAMILY_CHOICES[family] as readonly unknown[]).includes(
+    return (webSearchFamilyChoices()[family] as readonly unknown[]).includes(
         value,
     );
 }
@@ -46,9 +114,11 @@ export function isWebSearchChoice<F extends WebSearchFamily>(
  * Settings from a stored JSON value, which holds only the choices that differ
  * from the default (a person's in user_profiles.web_search, an
  * organization's in organizations.web_search). Anything missing or no longer
- * valid reads as its default.
+ * valid reads as its default. On desktop that includes "provider", which
+ * reads as DuckDuckGo.
  */
 export function webSearchSettingsFromStored(stored: unknown): WebSearchSettings {
+    const defaults = defaultWebSearchSettings();
     const record =
         stored && typeof stored === "object" && !Array.isArray(stored)
             ? (stored as Record<string, unknown>)
@@ -59,13 +129,13 @@ export function webSearchSettingsFromStored(stored: unknown): WebSearchSettings 
         const value = record[family];
         return isWebSearchChoice(family, value)
             ? value
-            : DEFAULT_WEB_SEARCH_SETTINGS[family];
+            : defaults[family];
     };
     return {
         enabled:
             typeof record.enabled === "boolean"
                 ? record.enabled
-                : DEFAULT_WEB_SEARCH_SETTINGS.enabled,
+                : defaults.enabled,
         claude: choice("claude"),
         openai: choice("openai"),
         other: choice("other"),
@@ -76,9 +146,10 @@ export function webSearchSettingsFromStored(stored: unknown): WebSearchSettings 
 export function webSearchSettingsToStored(
     settings: WebSearchSettings,
 ): Record<string, unknown> {
+    const defaults = defaultWebSearchSettings();
     const stored: Record<string, unknown> = {};
     for (const field of WEB_SEARCH_FIELDS) {
-        if (settings[field] !== DEFAULT_WEB_SEARCH_SETTINGS[field])
+        if (settings[field] !== defaults[field])
             stored[field] = settings[field];
     }
     return stored;
@@ -123,7 +194,7 @@ export function parseWebSearchUpdate(
         if (!isWebSearchChoice(family, value)) {
             return {
                 ok: false,
-                detail: `${family} must be one of: ${WEB_SEARCH_FAMILY_CHOICES[family].join(", ")}`,
+                detail: `${family} must be one of: ${webSearchFamilyChoices()[family].join(", ")}`,
             };
         }
         Object.assign(update, { [family]: value });

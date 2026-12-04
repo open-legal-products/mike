@@ -29,6 +29,7 @@ import {
   type OrgPreferencesUpdate,
   type WebSearchBackend,
   type WebSearchSettings,
+  type WebSearchSettingsResponse,
 } from "@/app/lib/mikeApi";
 import { notifyError } from "@/app/lib/userFacingError";
 
@@ -60,6 +61,13 @@ const SEARCH_SERVICE_OPTIONS: SettingsSelectOption[] = WEB_SEARCH_BACKENDS.map(
   },
 );
 
+const DUCKDUCKGO_OPTION: SettingsSelectOption = {
+  value: "duckduckgo",
+  label: "DuckDuckGo",
+  description:
+    "Mike searches DuckDuckGo from this computer. No API key needed. Works with any model.",
+};
+
 type Field = keyof WebSearchSettings;
 
 type Family = Exclude<Field, "enabled">;
@@ -86,8 +94,10 @@ const PROVIDER_FAMILIES: Array<{
  * own in Personal, the organization's in its workspace.
  */
 export interface WebSearchStore {
-  load: (signal: AbortSignal) => Promise<WebSearchSettings>;
-  save: (update: Partial<WebSearchSettings>) => Promise<WebSearchSettings>;
+  load: (signal: AbortSignal) => Promise<WebSearchSettingsResponse>;
+  save: (
+    update: Partial<WebSearchSettings>,
+  ) => Promise<WebSearchSettingsResponse>;
   /** The keys that decide which model families can search; unknown while loading. */
   apiKeys: ApiKeyState | undefined;
   hasSavedKey: (service: WebSearchBackend) => boolean;
@@ -101,6 +111,19 @@ const OFF_OPTION = {
   label: "Off",
   description: "These models won't search the web.",
 };
+
+/** The options for the choices a backend sent, in its order. */
+function optionsFor(
+  choices: readonly string[],
+  providerOption?: SettingsSelectOption,
+): SettingsSelectOption[] {
+  return choices.flatMap((choice) => {
+    if (choice === "provider") return providerOption ? [providerOption] : [];
+    if (choice === "duckduckgo") return [DUCKDUCKGO_OPTION];
+    if (choice === "off") return [OFF_OPTION];
+    return SEARCH_SERVICE_OPTIONS.filter((option) => option.value === choice);
+  });
+}
 
 function saveAction(field: Field, next: WebSearchSettings[Field]): string {
   if (field === "enabled") {
@@ -159,7 +182,9 @@ export function OrganizationWebSearchSection({
 
 function WebSearchCard({ store }: { store: WebSearchStore }) {
   const { apiKeys } = store;
-  const [settings, setSettings] = useState<WebSearchSettings | null>(null);
+  const [settings, setSettings] = useState<WebSearchSettingsResponse | null>(
+    null,
+  );
   const [loadError, setLoadError] = useState(false);
   const [loadVersion, setLoadVersion] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -220,21 +245,25 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
     setSaving(false);
   };
 
+  // Sent only by the desktop backend, which searches DuckDuckGo and never
+  // uses the model provider's search.
+  const choices = settings?.choices;
   const providerFamilies = PROVIDER_FAMILIES.filter(
     ({ family }) => apiKeys && isProviderAvailable(family, apiKeys),
-  ).map(({ family, label, provider }) => ({
-    family,
-    label,
-    options: [
-      {
-        value: "provider",
-        label: provider.label,
-        description: `${provider.runs} runs the search. Billed to ${store.owner} ${provider.key} API key.`,
-      },
-      ...SEARCH_SERVICE_OPTIONS,
-      OFF_OPTION,
-    ],
-  }));
+  ).map(({ family, label, provider }) => {
+    const providerOption = {
+      value: "provider",
+      label: provider.label,
+      description: `${provider.runs} runs the search. Billed to ${store.owner} ${provider.key} API key.`,
+    };
+    return {
+      family,
+      label,
+      options: choices
+        ? optionsFor(choices[family], providerOption)
+        : [providerOption, ...SEARCH_SERVICE_OPTIONS, OFF_OPTION],
+    };
+  });
   const families: Array<{
     family: Family;
     label: string;
@@ -244,7 +273,9 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
     {
       family: "other",
       label: providerFamilies.length > 0 ? "Other models" : "All models",
-      options: [...SEARCH_SERVICE_OPTIONS, OFF_OPTION],
+      options: choices
+        ? optionsFor(choices.other)
+        : [...SEARCH_SERVICE_OPTIONS, OFF_OPTION],
     },
   ];
   const chosenServices =

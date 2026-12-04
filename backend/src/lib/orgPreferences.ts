@@ -18,6 +18,7 @@ import { teamOrgIdOf } from "./personalOrgs";
 import type { Db } from "./supabase";
 import {
     DEFAULT_WEB_SEARCH_SETTINGS,
+    defaultWebSearchSettings,
     webSearchSettingsFromStored,
     type WebSearchSettings,
 } from "./webSearch/settings";
@@ -124,7 +125,11 @@ export async function loadOrgPreferences(
         .eq("id", orgId)
         .maybeSingle();
     if (error) {
-        if (isOrgPreferencesNotMigrated(error)) return DEFAULT_ORG_PREFERENCES;
+        if (isOrgPreferencesNotMigrated(error))
+            return {
+                ...DEFAULT_ORG_PREFERENCES,
+                web_search: defaultWebSearchSettings(),
+            };
         throw new Error("Failed to read the organization's preferences");
     }
     return data ? orgPreferencesFromRow(data) : null;

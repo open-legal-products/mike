@@ -43,7 +43,10 @@ import {
 } from "../../lib/orgs";
 import { sendOrgFailure } from "../../lib/orgFailure";
 import { configuredApiPublicUrl } from "../../lib/runtimeConfig";
-import { isWebSearchBackend } from "../../lib/webSearch";
+import {
+    isWebSearchBackend,
+    webSearchSettingsResponse,
+} from "../../lib/webSearch";
 import type { ConnectorOwner } from "../../lib/connectorOwner";
 import {
     PERSONAL_WORKSPACE,
@@ -437,7 +440,7 @@ userRouter.get("/web-search", requireAuth, asyncRoute(async (_req, res) => {
     const result = await getWebSearchSettings(createServerSupabase(), userId);
     if (!result.ok) return void sendServiceFailure(res, result);
     res.setHeader("Cache-Control", "private, no-store");
-    res.json(result.data);
+    res.json(webSearchSettingsResponse(result.data));
 }));
 
 // PUT /user/web-search
@@ -453,7 +456,7 @@ userRouter.put("/web-search", requireAuth, asyncRoute(async (req, res) => {
     );
     if (!result.ok) return void sendServiceFailure(res, result);
     res.setHeader("Cache-Control", "private, no-store");
-    res.json(result.data);
+    res.json(webSearchSettingsResponse(result.data));
 }));
 
 // POST /user/onboarding

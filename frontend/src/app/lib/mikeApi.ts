@@ -1078,9 +1078,16 @@ export const WEB_SEARCH_BACKENDS = ["brave", "tavily", "deepseek"] as const;
 
 export type WebSearchBackend = (typeof WEB_SEARCH_BACKENDS)[number];
 
-export type ProviderFamilyChoice = "provider" | WebSearchBackend | "off";
+/** A search service that needs no key; only the desktop app offers one. */
+export type KeylessWebSearchBackend = "duckduckgo";
 
-export type OtherFamilyChoice = WebSearchBackend | "off";
+export type ProviderFamilyChoice =
+    | "provider"
+    | WebSearchBackend
+    | KeylessWebSearchBackend
+    | "off";
+
+export type OtherFamilyChoice = WebSearchBackend | KeylessWebSearchBackend | "off";
 
 export type WebSearchSettings = {
     enabled: boolean;
@@ -1089,16 +1096,28 @@ export type WebSearchSettings = {
     other: OtherFamilyChoice;
 };
 
+/** The choices a backend offers each family, when they differ from the web's. */
+export type WebSearchChoices = {
+    claude: ProviderFamilyChoice[];
+    openai: ProviderFamilyChoice[];
+    other: OtherFamilyChoice[];
+};
+
+/** The desktop backend adds `choices`; a web deployment sends the settings alone. */
+export type WebSearchSettingsResponse = WebSearchSettings & {
+    choices?: WebSearchChoices;
+};
+
 export async function getWebSearchSettings(
     signal?: AbortSignal,
-): Promise<WebSearchSettings> {
-    return apiRequest<WebSearchSettings>("settings.profile", "/user/web-search", { signal });
+): Promise<WebSearchSettingsResponse> {
+    return apiRequest<WebSearchSettingsResponse>("settings.profile", "/user/web-search", { signal });
 }
 
 export async function updateWebSearchSettings(
     update: Partial<WebSearchSettings>,
-): Promise<WebSearchSettings> {
-    return apiRequest<WebSearchSettings>("settings.profile", "/user/web-search", {
+): Promise<WebSearchSettingsResponse> {
+    return apiRequest<WebSearchSettingsResponse>("settings.profile", "/user/web-search", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(update),

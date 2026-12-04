@@ -187,8 +187,10 @@ async function readThroughSearchService(
     url: string,
     { signal, account }: ReadOptions,
 ): Promise<WebPage | null> {
-    const service = account ? SEARCH_SERVICES[account.backend] : null;
-    if (!account || !service?.read) return null;
+    // A keyless service reads no pages; Mike reads them itself.
+    if (!account || account.apiKey === null) return null;
+    const service = SEARCH_SERVICES[account.backend];
+    if (!service.read) return null;
     // A private or internal address must not reach a third-party reader,
     // which would otherwise fetch or log it.
     await assertPublicAddress(url);

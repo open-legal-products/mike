@@ -100,3 +100,58 @@ describe("WebSearchSection", () => {
     expect(toggle()).toHaveAttribute("aria-checked", "false");
   });
 });
+
+describe("WebSearchSection on the desktop app", () => {
+  const DESKTOP_CHOICES = {
+    claude: ["duckduckgo", "brave", "tavily", "deepseek", "off"],
+    openai: ["duckduckgo", "brave", "tavily", "deepseek", "off"],
+    other: ["duckduckgo", "brave", "tavily", "deepseek", "off"],
+  } as const;
+  const DESKTOP = {
+    enabled: true,
+    claude: "duckduckgo",
+    openai: "duckduckgo",
+    other: "duckduckgo",
+    choices: DESKTOP_CHOICES,
+  } as never;
+
+  beforeEach(() => {
+    keys.configured = ["claude"];
+    vi.mocked(updateWebSearchSettings).mockReset();
+    vi.mocked(getWebSearchSettings).mockResolvedValue(DESKTOP);
+  });
+
+  it("searches DuckDuckGo with no key and offers no provider search", async () => {
+    render(<WebSearchSection />);
+
+    expect(await screen.findByRole("button", { name: "Claude models" })).toHaveTextContent(
+      "DuckDuckGo",
+    );
+    expect(toggle()).toHaveAttribute("aria-checked", "true");
+    expect(trigger("Other models")).toHaveTextContent("DuckDuckGo");
+    expect(screen.queryByText("Anthropic Search")).toBeNull();
+    expect(screen.queryByLabelText(/API Key/)).toBeNull();
+
+    fireEvent(
+      trigger("Claude models"),
+      new MouseEvent("pointerdown", { bubbles: true, cancelable: true }),
+    );
+    const options = (await screen.findAllByRole("menuitemradio")).map(
+      (option) => option.textContent,
+    );
+    expect(options).toHaveLength(5);
+    expect(options[0]).toContain("DuckDuckGo");
+    expect(options.join(" ")).not.toContain("Anthropic Search");
+  });
+
+  it("still asks for a key when a keyed service is chosen", async () => {
+    vi.mocked(getWebSearchSettings).mockResolvedValue({
+      ...(DESKTOP as object),
+      other: "brave",
+    } as never);
+    render(<WebSearchSection />);
+
+    expect(await screen.findByLabelText("Brave Search API Key")).toBeInTheDocument();
+    expect(trigger("Claude models")).toHaveTextContent("DuckDuckGo");
+  });
+});
