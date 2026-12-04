@@ -452,6 +452,26 @@ describe("useAssistantChat retry", () => {
         expect(toast?.supportHref).toBeUndefined();
     });
 
+    it("leaves a rejected API key to the key notice alone", async () => {
+        fetchMock.mockResolvedValueOnce(
+            sseResponse([
+                'data: {"type":"error","message":"The OpenAI API key was rejected.","safe_to_display":true,"code":"invalid_api_key"}\n\n',
+            ]),
+        );
+        const { result } = renderHook(() => ({
+            chat: useAssistantChat(),
+            toasts: useToasts(),
+        }));
+        await act(async () => {
+            await result.current.chat.handleChat(userMessage());
+        });
+
+        // The surface draws this as "API key rejected"; a toast beside it
+        // would say the same thing twice.
+        expect(result.current.chat.rejectedApiKey).not.toBeNull();
+        expect(result.current.toasts).toHaveLength(0);
+    });
+
     it("still offers a retry for an unsafe server failure", async () => {
         fetchMock.mockResolvedValueOnce(
             sseResponse([
