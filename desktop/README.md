@@ -83,9 +83,9 @@ It writes `pi-compare.md` and `pi-compare.json` (`pi-compare-fixture.*` with
 Set `MIKE_E2E_VIDEO_DIR=/some/dir` to record each window the suites launch
 through Playwright (`e2e:pi-*`, `e2e:workspace-pi`, `e2e:pi`) as a `.webm`;
 the paths are printed at the end. Recording needs Playwright's ffmpeg, once:
-`npx playwright-core install ffmpeg` from `desktop/`. A video is only
-complete when its launch closes normally: the launches `e2e:pi-recovery` kills
-on purpose are listed as possibly cut short.
+`npx playwright-core install ffmpeg` from `desktop/`. Frames are taken
+from the page four times a second and encoded when the suite ends, so a launch
+`e2e:pi-recovery` kills on purpose still has a video up to the kill.
 
 `dist:shell` builds the portable shell; `dist:win` targets Windows x64.
 `e2e:pi` exercises the standalone chat in that smaller package. On the full

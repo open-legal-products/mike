@@ -34,6 +34,11 @@ function modelResponse(body, response) {
     id: "turn", object: "chat.completion.chunk", created: 1, model,
     choices: [{ index: 0, delta, finish_reason: finish }],
   })}\n\n`);
+  // A one-shot request, such as the chat title, which Pi also streams.
+  if (!body.tools?.length) {
+    chunk({ role: "assistant", content: "Workspace workflows" }, "stop");
+    return response.end("data: [DONE]\n\n");
+  }
   const result = body.messages.find((message) => message.role === "tool" && message.tool_call_id === toolId);
   if (result) {
     const workflows = JSON.parse(result.content);
@@ -61,7 +66,7 @@ const modelServer = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
-    if (body.stream) streamedRequests.push(request.headers["user-agent"]);
+    if (body.stream && body.tools?.length) streamedRequests.push(request.headers["user-agent"]);
     modelResponse(body, response);
   } catch (error) {
     fixtureFailure = error;

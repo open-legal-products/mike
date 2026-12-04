@@ -130,6 +130,16 @@ export async function startModelFixture(model = "local-fixture") {
           choices: [{ index: 0, message: { role: "assistant", content: "Fixture chat" }, finish_reason: "stop" }],
         }));
       }
+      // A one-shot request, such as a chat title, which Pi also streams. A
+      // chat step always offers tools.
+      if (!body.tools?.length) {
+        response.writeHead(200, { "Content-Type": "text/event-stream" });
+        response.write(`data: ${JSON.stringify({
+          id: "title", object: "chat.completion.chunk", created: 1, model,
+          choices: [{ index: 0, delta: { role: "assistant", content: "Fixture chat" }, finish_reason: "stop" }],
+        })}\n\n`);
+        return response.end("data: [DONE]\n\n");
+      }
       fixture.streamed.push({ userAgent: request.headers["user-agent"], body });
       const turn = fixture.turns.shift() ?? fixture.respond;
       if (!turn) throw new Error("The model fixture received a turn the test did not script");
