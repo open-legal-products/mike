@@ -1198,6 +1198,12 @@ export type ApiKeyStatus = Record<ApiKeyProvider, boolean> & {
     sources?: Partial<Record<ApiKeyProvider, ApiKeySource>>;
     enabled?: Partial<Record<ApiKeyProvider, boolean>>;
     settings?: ApiKeySettings;
+    /**
+     * The providers this backend offers, when they differ from the web's:
+     * the desktop backend sends them; a web deployment does not, and offers
+     * every one.
+     */
+    providers?: ApiKeyProvider[];
 };
 
 export interface OllamaModelOption {

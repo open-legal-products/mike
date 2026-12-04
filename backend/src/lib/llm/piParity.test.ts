@@ -152,11 +152,7 @@ const VERTEX = { vertex: SERVICE_ACCOUNT, providerSettings: { vertex: { location
 
 const CUSTOM = { custom: "ck-123456789", providerSettings: { custom: { baseUrl: "https://llm.example.com/v1" } } };
 
-/**
- * Every provider but the Vercel AI Gateway, which the web reaches through
- * the gateway's own protocol and Pi through its Chat Completions endpoint
- * (pi.providers.test.ts checks what Pi sends it).
- */
+/** Every provider the desktop app offers. */
 const CASES: Array<[string, UserApiKeys, ReasoningLevel]> = [
   ["gpt-6.1-sol", { openai: "sk-openai-123456" }, "medium"],
   ["claude-opus-5-5", { claude: "sk-ant-123456" }, "high"],
@@ -273,7 +269,6 @@ const SESSION_CASES: Array<[string, string, UserApiKeys, Record<string, string>?
   ["OpenRouter", "openrouter/anthropic/claude-sonnet-5-5", { openrouter: "or-key-123456" }],
   ["OpenCode Go", "opencode-go/glm-5.2", { "opencode-go": "oc-key-123456" }],
   ["OpenCode Go Messages", "opencode-go/minimax-m3", { "opencode-go": "oc-key-123456" }],
-  ["Vercel AI Gateway", "vercel/anthropic/claude-sonnet-5-5", { vercel: "v-key-123456" }],
   ["xAI", "xai/grok-4.3", { xai: "x-key-123456" }],
   ["Mistral", "mistral-large-4", { mistral: "m-key-123456" }],
   ["Gemini", "gemini-3.8-flash", { gemini: "g-key-123456" }],

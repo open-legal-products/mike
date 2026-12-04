@@ -51,8 +51,6 @@ beforeEach(() => {
     "MISTRAL_API_KEY",
     "XAI_API_KEY",
     "OPENROUTER_API_KEY",
-    "AI_GATEWAY_API_KEY",
-    "VERCEL_AI_GATEWAY_API_KEY",
     "OPENCODE_API_KEY",
     "AZURE_API_KEY",
     "AZURE_OPENAI_ENDPOINT",
@@ -177,15 +175,6 @@ const CASES: Array<{
     url: "https://openrouter.ai/api/v1/chat/completions",
     auth: ["authorization", "Bearer or-key-123456"],
     missingKey: "The OpenRouter API key is not configured.",
-  },
-  {
-    name: "Vercel AI Gateway",
-    model: "vercel/anthropic/claude-sonnet-5-5",
-    apiKeys: { vercel: "v-key-123456" },
-    wire: "completions",
-    url: "https://ai-gateway.vercel.sh/v1/chat/completions",
-    auth: ["authorization", "Bearer v-key-123456"],
-    missingKey: "The Vercel AI Gateway API key is not configured.",
   },
   {
     name: "OpenCode Go (Chat Completions)",
@@ -379,39 +368,18 @@ describe("OpenRouter requests", () => {
   });
 });
 
-describe("Vercel AI Gateway requests", () => {
-  const VERCEL = { vercel: "v-key-123456" };
+describe("the Vercel AI Gateway", () => {
+  it("is refused as not offered on the desktop, with its key, before anything is sent", async () => {
+    vi.stubEnv("AI_GATEWAY_API_KEY", "v-env-key-123456");
+    const server = await provider((_request, res) => completionsAnswer(res, "never"));
+    const refusal = "Vercel AI Gateway models are not available in the desktop app. Select another model.";
 
-  it("ask for providers that do not train on prompts, unless retention is allowed", async () => {
-    const denied = await firstRequest("completions", turn("vercel/openai/gpt-6.1-sol", VERCEL, { reasoning: "medium" }));
-    vi.stubEnv("LLM_PROVIDER_DATA_RETENTION", "allow");
-    const allowed = await firstRequest("completions", turn("vercel/openai/gpt-6.1-sol", VERCEL));
-
-    expect(denied.body).toMatchObject({
-      model: "openai/gpt-6.1-sol",
-      reasoning: { effort: "medium" },
-      providerOptions: { gateway: { disallowPromptTraining: true } },
-    });
-    expect(allowed.body).not.toHaveProperty("providerOptions");
-  });
-
-  it("cache an Anthropic model's last message only", async () => {
-    const claude = await firstRequest("completions", turn("vercel/anthropic/claude-sonnet-5-5", VERCEL, { conversationId: "c" }));
-    const gpt = await firstRequest("completions", turn("vercel/openai/gpt-6.1-sol", VERCEL, { conversationId: "c" }));
-
-    expect(JSON.stringify(claude.body.messages)).toContain("cache_control");
-    expect(JSON.stringify(gpt.body.messages)).not.toContain("cache_control");
-  });
-
-  it.each([
-    ["https://gateway.example/v4/ai", "https://gateway.example/v1/chat/completions"],
-    ["https://proxy.example/vercel/v3/ai/", "https://proxy.example/vercel/v1/chat/completions"],
-  ])("use the configured gateway %s, and any path in front of its version", async (configured, sent) => {
-    vi.stubEnv("VERCEL_AI_GATEWAY_BASE_URL", configured);
-
-    await firstRequest("completions", turn("vercel/openai/gpt-6.1-sol", VERCEL));
-
-    expect(originals[0]).toBe(sent);
+    await expect(streamPi(turn("vercel/openai/gpt-6.1-sol", { vercel: "v-key-123456" }))).rejects.toThrow(refusal);
+    await expect(
+      completePiText({ model: "vercel/openai/gpt-6.1-sol", user: "u", apiKeys: { vercel: "v-key-123456" } }),
+    ).rejects.toThrow(refusal);
+    expect(server.requests).toHaveLength(0);
+    expect(originals).toHaveLength(0);
   });
 });
 

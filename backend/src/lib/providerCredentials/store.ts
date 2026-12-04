@@ -26,6 +26,7 @@ import {
     normalizeVertexLocation,
 } from "../llm/cloudProviders";
 import { WEB_SEARCH_BACKENDS } from "../webSearch";
+import { isDesktopBackend, isProviderOffered } from "../desktop";
 import {
     type ConnectorOwner,
     personalConnectorOwner,
@@ -121,6 +122,7 @@ export function normalizeProviderSettings(
 }
 
 function envApiKey(provider: ApiKeyProvider): string | null {
+    if (!isProviderOffered(provider)) return null;
     switch (provider) {
         case "claude":
             return (
@@ -235,8 +237,9 @@ function decrypt(row: EncryptedKeyRow): string | null {
     }
 }
 
+/** A provider this backend offers: one it does not is as unknown as a misspelt one. */
 function isProvider(value: string): value is ApiKeyProvider {
-    return (PROVIDERS as string[]).includes(value);
+    return (PROVIDERS as string[]).includes(value) && isProviderOffered(value);
 }
 
 export function normalizeApiKeyProvider(value: string): ApiKeyProvider | null {
@@ -359,6 +362,7 @@ function envApiKeyStatus(): ApiKeyStatus {
             status.sources[provider] = "env";
         }
     }
+    if (isDesktopBackend()) status.providers = PROVIDERS.filter(isProviderOffered);
     return status;
 }
 

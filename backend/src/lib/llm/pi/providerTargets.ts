@@ -16,7 +16,6 @@ import {
   isOpenCodeGoMessagesModel,
   openCodeGoModelId,
   openRouterModelId,
-  vercelModelId,
   xaiModelId,
 } from "../models";
 import {
@@ -27,7 +26,6 @@ import {
   requiredKey,
   routerKey,
   unsupportedOpenCodeGoModel,
-  vercelGatewayBaseUrl,
 } from "../providerConfig";
 import { providerDataRetentionAllowed, streamChunkTimeouts } from "../../runtimeConfig";
 import type { Provider } from "../types";
@@ -207,59 +205,6 @@ const openRouterTarget: TargetBuilder = ({ model, apiKeys }) => {
 };
 
 /**
- * The gateway options the web's gateway model sends: no prompt training
- * unless retention is allowed, and the conversation as OpenAI's and Azure's
- * prompt cache key, which the gateway passes to those providers.
- */
-function gatewayOptions(allowRetention: boolean, sessionId: string | undefined): Payload {
-  const providerOptions = {
-    ...(allowRetention ? {} : { gateway: { disallowPromptTraining: true } }),
-    ...(sessionId
-      ? { openai: { promptCacheKey: sessionId }, azure: { promptCacheKey: sessionId } }
-      : {}),
-  };
-  return Object.keys(providerOptions).length ? { providerOptions } : {};
-}
-
-/**
- * The Vercel AI Gateway's OpenAI-compatible Chat Completions endpoint. The
- * web's gateway.chat() speaks the gateway's own protocol, which Pi has no
- * API for; Chat Completions is the gateway's documented surface for every
- * model and takes the same gateway options (providerOptions.gateway).
- */
-const vercelTarget: TargetBuilder = ({ model, apiKeys }) => {
-  const key = routerKey("vercel", apiKeys);
-  const configured = vercelGatewayBaseUrl();
-  const allowRetention = providerDataRetentionAllowed();
-  const id = vercelModelId(model);
-  return {
-    ...DEFAULTS,
-    provider: "vercel",
-    label: "Vercel AI Gateway",
-    modelId: model,
-    keySource: keySourceFor(apiKeys, "vercel"),
-    api: "openai-completions",
-    model: compatibleModel({
-      id,
-      // The web sends the gateway's own protocol to the configured URL,
-      // /v4/ai by default; Chat Completions is /v1 beside it, under the
-      // same host and any path a proxy in front of the gateway adds.
-      baseUrl: `${configured ? configured.replace(/\/v\d+\/ai$/, "") : "https://ai-gateway.vercel.sh"}/v1`,
-    }),
-    apiKey: key,
-    headers: { ...NO_AMBIENT_OPENAI_HEADERS },
-    supportsReasoning: false,
-    patchPayload: (payload, step) => ({
-      // The gateway documents cache_control on messages for Anthropic models.
-      ...(step.sessionId && id.startsWith("anthropic/") ? withLastUserBreakpoint(payload) : payload),
-      ...STREAM_USAGE,
-      reasoning: { effort: step.request.reasoning ?? "none" },
-      ...gatewayOptions(allowRetention, step.sessionId),
-    }),
-  };
-};
-
-/**
  * OpenCode Go: Messages models (MiniMax, Qwen) through an Anthropic-style
  * endpoint and Chat Completions models (GLM, Kimi, DeepSeek, ...) through
  * an OpenAI-style one, both without reasoning controls, as on the web.
@@ -390,14 +335,13 @@ const azureFoundryTarget: TargetBuilder = ({ pi, model, apiKeys }) => {
 };
 
 export const PROVIDER_TARGETS: Record<
-  Exclude<Provider, "openai" | "claude" | "custom" | "openai-compatible" | "ollama">,
+  Exclude<Provider, "openai" | "claude" | "custom" | "openai-compatible" | "ollama" | "vercel">,
   TargetBuilder
 > = {
   gemini: geminiTarget,
   mistral: mistralTarget,
   xai: xaiTarget,
   openrouter: openRouterTarget,
-  vercel: vercelTarget,
   "opencode-go": openCodeGoTarget,
   azure: azureTarget,
   "azure-foundry": azureFoundryTarget,
