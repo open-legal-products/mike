@@ -36,6 +36,8 @@ import {
 } from "./messages";
 import type { PiTarget } from "./models";
 import type { StepHandlers } from "./sink";
+import { TurnSearch } from "./webSearch";
+import { providerDataRetentionAllowed } from "../../runtimeConfig";
 
 /** Pi's usage as Mike reports it: input counts the cached prompt too. */
 export function tokenUsage(usage: PiAi.Usage): TokenUsage | null {
@@ -268,14 +270,33 @@ export async function runPiTurn(
     const tokens = tokenUsage(usage);
     if (tokens) callbacks?.onUsage?.(tokens, finish);
   };
+  const search =
+    params.providerWebSearch && target.webSearch
+      ? new TurnSearch({
+          kind: target.webSearch,
+          maxSearches: params.providerWebSearch.maxSearches,
+          // OpenAI keeps responses where retention is allowed (no store:false).
+          stored: target.webSearch === "openai" && providerDataRetentionAllowed(),
+        })
+      : null;
   const step = (
     iteration: number,
     system: string,
     toolsForbidden: boolean,
     stepMessages: PiAi.Message[],
     handlers: StepHandlers,
-  ) =>
-    runStep(pi, target, {
+    /** The follow-up step defines the search tool only once the turn has searched. */
+    followUp = false,
+  ) => {
+    const defineSearch = !!search && (!followUp || search.searched);
+    const patchPayload =
+      source || search
+        ? (payload: Record<string, unknown>) => {
+            const body = source ? source.patchPayload(payload) : payload;
+            return search ? search.patch(body, defineSearch) : body;
+          }
+        : undefined;
+    return runStep(pi, target, {
       context: {
         systemPrompt: system,
         messages: stepMessages,
@@ -284,10 +305,13 @@ export async function runPiTurn(
       request: { reasoning, maxTokens, toolsForbidden },
       sessionId: params.conversationId ?? undefined,
       signal,
-      ...(source ? { patchPayload: source.patchPayload } : {}),
+      ...(patchPayload ? { patchPayload } : {}),
+      // The follow-up's search is not reported, as on the web.
+      ...(search && !followUp ? { search: () => search.step() } : {}),
       handlers,
       onRawEvent: rawEvents(iteration),
     });
+  };
 
   let fullText = "";
   let iteration = 0;
@@ -318,6 +342,7 @@ export async function runPiTurn(
           },
           onReasoningDelta: callbacks?.onReasoningDelta,
           onReasoningEnd: callbacks?.onReasoningBlockEnd,
+          onWebSearch: callbacks?.onWebSearch,
           // A call on a step that forbids them is never announced; see below.
           ...(toolsForbidden
             ? {}
@@ -427,6 +452,7 @@ export async function runPiTurn(
           callbacks?.onToolCallStart?.(entry.call);
         },
       },
+      true,
     );
     try {
       await answerCalls(own, params.runTools, signal);

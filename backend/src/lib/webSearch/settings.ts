@@ -30,27 +30,35 @@ export const WEB_SEARCH_FAMILY_CHOICES = {
 
 // A web deployment searches from one server address, which DuckDuckGo would
 // soon block; the desktop app searches from each person's own. The desktop
-// app's Pi layer has no provider search, so it never uses the model
-// provider's.
+// app's Pi layer runs the provider's own search for Claude, OpenAI and
+// OpenRouter models (see llm/pi/webSearch.ts), so those families offer it
+// first; OpenRouter models are a family of their own there.
 export const DESKTOP_WEB_SEARCH_FAMILY_CHOICES = {
-    claude: ["duckduckgo", ...WEB_SEARCH_BACKENDS, "off"],
-    openai: ["duckduckgo", ...WEB_SEARCH_BACKENDS, "off"],
+    claude: ["provider", "duckduckgo", ...WEB_SEARCH_BACKENDS, "off"],
+    openai: ["provider", "duckduckgo", ...WEB_SEARCH_BACKENDS, "off"],
+    openrouter: ["provider", "duckduckgo", ...WEB_SEARCH_BACKENDS, "off"],
     other: ["duckduckgo", ...WEB_SEARCH_BACKENDS, "off"],
 } as const;
 
-export type WebSearchFamily = keyof typeof WEB_SEARCH_FAMILY_CHOICES;
+/** Every model family either backend knows; "openrouter" is the desktop's alone. */
+export type WebSearchFamily = keyof typeof DESKTOP_WEB_SEARCH_FAMILY_CHOICES;
+
+/** The families the web offers, which every settings value carries. */
+type SharedFamily = keyof typeof WEB_SEARCH_FAMILY_CHOICES;
 
 export type WebSearchChoice<F extends WebSearchFamily = WebSearchFamily> =
-    | (typeof WEB_SEARCH_FAMILY_CHOICES)[F][number]
+    | (F extends SharedFamily
+          ? (typeof WEB_SEARCH_FAMILY_CHOICES)[F][number]
+          : never)
     | (typeof DESKTOP_WEB_SEARCH_FAMILY_CHOICES)[F][number];
 
 export type WebSearchSettings = { enabled: boolean } & {
-    [F in WebSearchFamily]: WebSearchChoice<F>;
-};
+    [F in SharedFamily]: WebSearchChoice<F>;
+} & { openrouter?: WebSearchChoice<"openrouter"> };
 
 export type WebSearchFamilyChoices = {
-    readonly [F in WebSearchFamily]: readonly WebSearchChoice<F>[];
-};
+    readonly [F in SharedFamily]: readonly WebSearchChoice<F>[];
+} & { readonly openrouter?: readonly WebSearchChoice<"openrouter">[] };
 
 export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
     enabled: false,
@@ -59,11 +67,15 @@ export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
     other: "off",
 };
 
-/** Search works on desktop from first launch, with nothing to set up. */
+/**
+ * Search works on desktop from first launch, with nothing to set up: the
+ * model provider's own search where it has one, DuckDuckGo otherwise.
+ */
 export const DESKTOP_WEB_SEARCH_SETTINGS: WebSearchSettings = {
     enabled: true,
-    claude: "duckduckgo",
-    openai: "duckduckgo",
+    claude: "provider",
+    openai: "provider",
+    openrouter: "provider",
     other: "duckduckgo",
 };
 
@@ -93,30 +105,39 @@ export function webSearchSettingsResponse(
         : settings;
 }
 
-const WEB_SEARCH_FAMILIES = Object.keys(
-    WEB_SEARCH_FAMILY_CHOICES,
-) as WebSearchFamily[];
+/** The families this backend offers, in the order it lists them. */
+function webSearchFamilies(): WebSearchFamily[] {
+    return Object.keys(webSearchFamilyChoices()) as WebSearchFamily[];
+}
 
-/** Every field a web search update may name. */
-export const WEB_SEARCH_FIELDS = ["enabled", ...WEB_SEARCH_FAMILIES] as const;
+/** Every field a web search value may hold, on either backend. */
+export const WEB_SEARCH_FIELDS = [
+    "enabled",
+    ...(Object.keys(DESKTOP_WEB_SEARCH_FAMILY_CHOICES) as WebSearchFamily[]),
+] as const;
 
 export type WebSearchField = (typeof WEB_SEARCH_FIELDS)[number];
+
+/** The fields an update to this backend may name. */
+function webSearchFields(): WebSearchField[] {
+    return ["enabled", ...webSearchFamilies()];
+}
 
 export function isWebSearchChoice<F extends WebSearchFamily>(
     family: F,
     value: unknown,
-): value is WebSearchSettings[F] {
-    return (webSearchFamilyChoices()[family] as readonly unknown[]).includes(
-        value,
-    );
+): value is NonNullable<WebSearchSettings[F]> {
+    const choices = webSearchFamilyChoices()[family] as
+        | readonly unknown[]
+        | undefined;
+    return !!choices?.includes(value);
 }
 
 /**
  * Settings from a stored JSON value, which holds only the choices that differ
  * from the default (a person's in user_profiles.web_search, an
  * organization's in organizations.web_search). Anything missing or no longer
- * valid reads as its default. On desktop that includes "provider", which
- * reads as DuckDuckGo.
+ * valid reads as its default.
  */
 export function webSearchSettingsFromStored(stored: unknown): WebSearchSettings {
     const defaults = defaultWebSearchSettings();
@@ -132,7 +153,7 @@ export function webSearchSettingsFromStored(stored: unknown): WebSearchSettings 
             ? value
             : defaults[family];
     };
-    return {
+    const settings: WebSearchSettings = {
         enabled:
             typeof record.enabled === "boolean"
                 ? record.enabled
@@ -141,6 +162,11 @@ export function webSearchSettingsFromStored(stored: unknown): WebSearchSettings 
         openai: choice("openai"),
         other: choice("other"),
     };
+    // Only the desktop backend has an OpenRouter family.
+    if (webSearchFamilyChoices().openrouter) {
+        settings.openrouter = choice("openrouter");
+    }
+    return settings;
 }
 
 /** The stored form of `settings`: only the choices that differ from the default. */
@@ -169,8 +195,9 @@ export function parseWebSearchUpdate(
         return { ok: false, detail: "Expected a JSON object" };
     }
     const raw = body as Record<string, unknown>;
+    const fields = webSearchFields();
     const unsupported = Object.keys(raw).find(
-        (key) => !(WEB_SEARCH_FIELDS as readonly string[]).includes(key),
+        (key) => !(fields as readonly string[]).includes(key),
     );
     if (unsupported) {
         return {
@@ -178,10 +205,10 @@ export function parseWebSearchUpdate(
             detail: `Unsupported web search field: ${unsupported}`,
         };
     }
-    if (WEB_SEARCH_FIELDS.every((field) => raw[field] === undefined)) {
+    if (fields.every((field) => raw[field] === undefined)) {
         return {
             ok: false,
-            detail: `Expected one of: ${WEB_SEARCH_FIELDS.join(", ")}`,
+            detail: `Expected one of: ${fields.join(", ")}`,
         };
     }
     if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
@@ -189,13 +216,13 @@ export function parseWebSearchUpdate(
     }
     const update: Partial<WebSearchSettings> =
         raw.enabled !== undefined ? { enabled: raw.enabled } : {};
-    for (const family of WEB_SEARCH_FAMILIES) {
+    for (const family of webSearchFamilies()) {
         const value = raw[family];
         if (value === undefined) continue;
         if (!isWebSearchChoice(family, value)) {
             return {
                 ok: false,
-                detail: `${family} must be one of: ${webSearchFamilyChoices()[family].join(", ")}`,
+                detail: `${family} must be one of: ${webSearchFamilyChoices()[family]?.join(", ")}`,
             };
         }
         Object.assign(update, { [family]: value });

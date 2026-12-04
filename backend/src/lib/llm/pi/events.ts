@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { streamChunkTimeouts } from "../../runtimeConfig";
 import { isDeterministicProviderQuota, isNetworkFailureChain } from "../providerErrors";
 import { streamAbortedError, withSseFixups } from "../shared";
+import type { ProviderWebSearchEvent } from "../types";
 import {
   PiProviderError,
   piRequestError,
@@ -17,6 +18,7 @@ import { tolerantSink } from "./localModels";
 import { targetSecrets, type PiTarget, type StepRequest } from "./models";
 import { apiOptions } from "./options";
 import { handlerSink, type StepHandlers } from "./sink";
+import type { StepSearch } from "./webSearch";
 
 /**
  * The step's deadlines: the first chunk within firstChunkMs (headers
@@ -58,6 +60,8 @@ export type StepCall = {
   onRawEvent?: (data: unknown) => void;
   /** This step's own last edit of the request body. */
   patchPayload?: (payload: Record<string, unknown>) => Record<string, unknown>;
+  /** A fresh reader of the provider's own search, for each attempt; see webSearch.ts. */
+  search?: () => StepSearch;
 };
 
 /**
@@ -269,6 +273,18 @@ async function attemptStep(
   const streamed = new StreamedBlocks();
   let emitted = false;
   let settled = false;
+  const search = step.search?.();
+  // Search events go out in their place among the blocks Pi streams.
+  const reportSearch = (events: readonly ProviderWebSearchEvent[]) => {
+    for (const event of events) {
+      emitted = true;
+      step.handlers.onWebSearch?.(event);
+    }
+  };
+  const finished = (message: PiAi.AssistantMessage) => {
+    if (search) reportSearch(search.finish(message));
+    return message;
+  };
   const anthropic = target.api === "anthropic-messages";
   const send = async (input: RequestInfo | URL, init?: RequestInit) =>
     withSseFixups(await (target.transport ?? globalThis.fetch)(input, init));
@@ -312,10 +328,17 @@ async function attemptStep(
       },
       onProviderStreamEvent: (event: unknown) => {
         filters.observe(event);
+        // A provider-run search is the model's activity, as a provider-run
+        // tool call is on the web: it holds off the chunk deadline.
+        if (search?.observe(event)) {
+          deadlines.rearm();
+          sink.activity();
+        }
         step.onRawEvent?.(event);
       },
     } as never);
     for await (const event of stream) {
+      if (search && "contentIndex" in event) reportSearch(search.take(event.contentIndex));
       switch (event.type) {
         case "text_start":
           sink.reasoningEnd();
@@ -396,14 +419,14 @@ async function attemptStep(
         exchange.fetchError === undefined &&
         (exchange.status ?? 200) < 400
       ) {
-        return filters.asFiltered(sink.finish(message));
+        return finished(filters.asFiltered(sink.finish(message)));
       }
       if (target.api === "bedrock-converse-stream") recordBedrockAnswer(message, exchange);
       const error = piRequestError(message, exchange, targetSecrets(target));
       throw new StepFailure(error, !emitted && isRetryable(error, exchange));
     }
-    const finished = sink.finish(message);
-    return filters.filtered(finished) ? filters.asFiltered(finished) : finished;
+    const ended = sink.finish(message);
+    return finished(filters.filtered(ended) ? filters.asFiltered(ended) : ended);
   } finally {
     if (!settled) deadlines.cancel();
     deadlines.dispose();

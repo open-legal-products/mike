@@ -20,6 +20,7 @@ import { ProviderConfigurationError, type ProviderKeySource } from "../providerE
 import { apiKeyForConfiguredModel, tolerateTextToolCalls } from "../registry";
 import type { ConfiguredModel, Provider, ReasoningLevel, UserApiKeys } from "../types";
 import { COMPATIBLE_PROVIDER, MIKE_PROVIDERS, type LoadedPi, type PiAi } from "./load";
+import type { ProviderSearchKind } from "./webSearch";
 
 export type PiApi =
   | "openai-responses"
@@ -93,6 +94,11 @@ export type PiTarget = {
   sourceCachePoint?: "anthropic" | "bedrock";
   /** The adapter's own output ceiling for a reasoning level; see maxOutputTokensFor. */
   defaultMaxTokens?: (reasoning: ReasoningLevel) => number | undefined;
+  /**
+   * The provider's own web search, used when a turn asks for it
+   * (providerWebSearch); see webSearch.ts.
+   */
+  webSearch?: ProviderSearchKind;
 };
 
 /**
@@ -231,6 +237,7 @@ function openaiTarget({ pi, model, apiKeys }: TargetContext): PiTarget {
     courtlistenerCitationReminder: true,
     tolerateTextToolCalls: false,
     patchPayload: storeAsTheWebDoes(),
+    webSearch: "openai",
   };
 }
 
@@ -281,6 +288,9 @@ function claudeTarget({ pi, model, apiKeys }: TargetContext): PiTarget {
     courtlistenerCitationReminder: false,
     tolerateTextToolCalls: false,
     sourceCachePoint: "anthropic",
+    // Only Anthropic itself runs the search, as on the web; Foundry, Vertex
+    // and OpenCode Go do not get it.
+    webSearch: "anthropic",
   };
 }
 

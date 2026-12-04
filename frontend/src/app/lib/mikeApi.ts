@@ -1093,6 +1093,8 @@ export type WebSearchSettings = {
     enabled: boolean;
     claude: ProviderFamilyChoice;
     openai: ProviderFamilyChoice;
+    /** OpenRouter models' own choice; only the desktop backend has one. */
+    openrouter?: ProviderFamilyChoice;
     other: OtherFamilyChoice;
 };
 
@@ -1100,6 +1102,7 @@ export type WebSearchSettings = {
 export type WebSearchChoices = {
     claude: ProviderFamilyChoice[];
     openai: ProviderFamilyChoice[];
+    openrouter?: ProviderFamilyChoice[];
     other: OtherFamilyChoice[];
 };
 

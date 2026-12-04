@@ -250,7 +250,7 @@ describe("OpenAI requests", () => {
     expect(text.join("")).toBe("partial");
   });
 
-  it("send no native web search tool on the desktop", async () => {
+  it("send OpenAI's own web search tool when the turn asks for it", async () => {
     const server = await provider((_request, res) => responsesAnswer(res, "ok"));
     vi.stubEnv("OPENAI_BASE_URL", `${server.url}/v1`);
 
@@ -258,7 +258,8 @@ describe("OpenAI requests", () => {
       turn({ apiKeys: { openai: "sk-user" }, providerWebSearch: { maxSearches: 3 } }),
     );
 
-    expect(server.requests[0].body.tools).toBeUndefined();
+    expect(server.requests[0].body.tools).toEqual([{ type: "web_search" }]);
+    expect(server.requests[0].body.include).toContain("web_search_call.action.sources");
   });
 });
 

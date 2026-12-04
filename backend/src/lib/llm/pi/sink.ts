@@ -1,3 +1,4 @@
+import type { ProviderWebSearchEvent } from "../types";
 import type { PiAi } from "./load";
 
 /** Where one step's output goes, in order. */
@@ -22,6 +23,8 @@ export type StepHandlers = {
   onReasoningEnd?: () => void;
   onToolInputStart?: (call: { id: string; name: string }) => void;
   onToolCall?: (call: PiAi.ToolCall) => void;
+  /** The provider's own search; reported by the step itself, not the sink. */
+  onWebSearch?: (event: ProviderWebSearchEvent) => void;
 };
 
 /**

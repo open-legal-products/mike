@@ -123,9 +123,9 @@ describe("an organization's web search on the desktop backend", () => {
     beforeEach(() => vi.stubEnv("MIKE_DESKTOP_BACKEND", "1"));
     afterEach(() => vi.unstubAllEnvs());
 
-    it("names the choices desktop offers, without the provider's search", async () => {
+    it("names the choices desktop offers, the provider's search among them", async () => {
         mocks.role = "member";
-        const { db } = fakeDb({ web_search: { claude: "provider" } });
+        const { db } = fakeDb({ web_search: { claude: "duckduckgo" } });
         const result = await getOrgPreferences(db, { userId: "u1", orgId: "org-1" });
         expect(result).toMatchObject({
             ok: true,
@@ -133,16 +133,13 @@ describe("an organization's web search on the desktop backend", () => {
                 web_search: {
                     enabled: true,
                     claude: "duckduckgo",
-                    openai: "duckduckgo",
+                    openai: "provider",
+                    openrouter: "provider",
                     other: "duckduckgo",
                     choices: DESKTOP_WEB_SEARCH_FAMILY_CHOICES,
                 },
             },
         });
-        const choices = result.ok
-            ? (result.preferences.web_search as { choices?: Record<string, readonly string[]> }).choices
-            : undefined;
-        expect(Object.values(choices ?? {}).flat()).not.toContain("provider");
     });
 
     it("answers a save with the same choices, and stores none of them", async () => {
@@ -158,13 +155,18 @@ describe("an organization's web search on the desktop backend", () => {
         });
     });
 
-    it("refuses the provider's search", async () => {
+    it("accepts the provider's search for a family that has one, and refuses it for other models", async () => {
         mocks.role = "admin";
-        const { db, updates } = fakeDb({ web_search: {} });
+        const { db, updates } = fakeDb({ web_search: { openai: "brave" } });
         await expect(
-            update(db, { web_search: { openai: "provider" } }),
+            update(db, { web_search: { other: "provider" } }),
         ).resolves.toMatchObject({ ok: false, kind: "validation" });
         expect(updates).toEqual([]);
+        await expect(
+            update(db, { web_search: { openai: "provider" } }),
+        ).resolves.toMatchObject({ ok: true });
+        // Back at the default, so nothing is stored.
+        expect(updates[0].web_search).toEqual({});
     });
 });
 

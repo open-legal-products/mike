@@ -1,6 +1,6 @@
 // The packaged Mac workspace against a real provider's API, through Pi: a
 // rejected key, a plain answer, a workspace question, web search on a fresh
-// install with nothing set up, a question about an uploaded document with
+// install with nothing set up (the provider's own search where it has one), a question about an uploaded document with
 // citations, a follow-up, Stop, a project chat, and the history after
 // quitting and reopening.
 //
@@ -44,6 +44,9 @@ const agreement = textPdf([
   "4. Governing law. This Agreement is governed by the laws of Scotland.",
 ]);
 const timings = [];
+// Providers whose own search the desktop app uses by default
+// (DESKTOP_WEB_SEARCH_SETTINGS in backend/src/lib/webSearch/settings.ts).
+const PROVIDER_SEARCH = new Set(["openai", "anthropic", "openrouter"]);
 
 let app;
 let page;
@@ -108,23 +111,26 @@ try {
   console.log("The model named workflows installed in this workspace.");
 
   // 5. Web search on a fresh install: nothing in Settings was touched.
-  // DuckDuckGo may refuse automated searches, so one of two outcomes must
-  // happen, and which one is reported: an answer with a source link, or the
-  // app's "search unavailable" notice with the turn still ending normally.
+  // OpenAI, Anthropic and OpenRouter models search with the provider's own
+  // search by default, so they must answer with a source link. Other models
+  // search DuckDuckGo, which may refuse automated searches, so for them the
+  // app's "search unavailable" notice with the turn ending normally also passes.
   await newChat();
   const sent = Date.now();
   await send(page, "Search the web for the official website of the UK Supreme Court and give me its address with a source link.");
   await page.waitForURL(/\/assistant\/chat\/[^/]+$/, deadline);
   const search = await webSearchOutcome(page, conversation());
-  if (search.outcome === "other") {
+  const providerSearch = PROVIDER_SEARCH.has(provider.id);
+  if (search.outcome === "other" || (providerSearch && search.outcome !== "answered-with-source")) {
     await screenshot(page, "live-07-web-search-unexpected");
-    throw new Error(`Web search ended in neither expected outcome: ${JSON.stringify(search)}`);
+    throw new Error(`Web search ended in an unexpected outcome: ${JSON.stringify(search)}`);
   }
+  if (providerSearch) assert.ok(search.sources >= 1, "the provider's search answer links at least one source");
   const searchOutcome = search.outcome;
   timings.push({ name: `web search (${searchOutcome})`, completeMs: Date.now() - sent });
   await screenshot(page, `live-07-web-search-${searchOutcome}`);
   console.log(searchOutcome === "answered-with-source"
-    ? "Web search returned an answer with a source link."
+    ? `Web search (${providerSearch ? `${provider.key}'s own search` : "DuckDuckGo"}) returned an answer with ${search.sources} source link(s).`
     : "Web search was unavailable; the app said so and the turn ended normally.");
 
   // 6. A question about an uploaded document, answered with citations.

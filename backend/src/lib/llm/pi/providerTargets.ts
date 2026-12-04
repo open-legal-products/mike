@@ -201,6 +201,8 @@ const openRouterTarget: TargetBuilder = ({ model, apiKeys }) => {
       ...(step.request.oneShot ? {} : { reasoning: { effort: step.request.reasoning ?? "none" } }),
       ...(allowRetention ? {} : { provider: { data_collection: "deny" } }),
     }),
+    // OpenRouter's own server tool; the web's OpenRouter adapter has none.
+    webSearch: "openrouter",
   };
 };
 

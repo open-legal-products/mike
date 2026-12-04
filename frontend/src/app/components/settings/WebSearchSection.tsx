@@ -73,7 +73,7 @@ type Field = keyof WebSearchSettings;
 type Family = Exclude<Field, "enabled">;
 
 const PROVIDER_FAMILIES: Array<{
-  family: "claude" | "openai";
+  family: "claude" | "openai" | "openrouter";
   label: string;
   provider: { label: string; runs: string; key: string };
 }> = [
@@ -86,6 +86,12 @@ const PROVIDER_FAMILIES: Array<{
     family: "openai",
     label: "OpenAI models",
     provider: { label: "OpenAI Search", runs: "OpenAI", key: "OpenAI" },
+  },
+  // Offered only by the desktop backend, which lists it in its choices.
+  {
+    family: "openrouter",
+    label: "OpenRouter models",
+    provider: { label: "OpenRouter Search", runs: "OpenRouter", key: "OpenRouter" },
   },
 ];
 
@@ -194,6 +200,7 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
     enabled: 0,
     claude: 0,
     openai: 0,
+    openrouter: 0,
     other: 0,
   });
   const retryRef = useRef<
@@ -245,22 +252,26 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
     setSaving(false);
   };
 
-  // Sent only by the desktop backend, which searches DuckDuckGo and never
-  // uses the model provider's search.
+  // Sent only by the desktop backend, whose choices differ from the web's:
+  // DuckDuckGo for any model, and an OpenRouter family of its own.
   const choices = settings?.choices;
   const providerFamilies = PROVIDER_FAMILIES.filter(
-    ({ family }) => apiKeys && isProviderAvailable(family, apiKeys),
+    ({ family }) =>
+      apiKeys &&
+      isProviderAvailable(family, apiKeys) &&
+      (family !== "openrouter" || !!choices?.openrouter),
   ).map(({ family, label, provider }) => {
     const providerOption = {
       value: "provider",
       label: provider.label,
       description: `${provider.runs} runs the search. Billed to ${store.owner} ${provider.key} API key.`,
     };
+    const offered = choices?.[family];
     return {
       family,
       label,
-      options: choices
-        ? optionsFor(choices[family], providerOption)
+      options: offered
+        ? optionsFor(offered, providerOption)
         : [providerOption, ...SEARCH_SERVICE_OPTIONS, OFF_OPTION],
     };
   });
@@ -338,7 +349,7 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
                   id={`web-search-${family}`}
                   label={label}
                   options={options}
-                  value={settings[family]}
+                  value={settings[family] ?? "provider"}
                   onChange={(next) =>
                     void save(family, next as WebSearchSettings[Family])
                   }

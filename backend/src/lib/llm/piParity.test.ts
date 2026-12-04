@@ -311,3 +311,32 @@ it.each(SESSION_CASES)("%s gets the conversation id only where the web sends it"
       .concat(JSON.stringify(request.body).includes(CONVERSATION) ? ["body"] : []);
   expect(carries(seen[1])).toEqual(carries(seen[0]));
 });
+
+/** The provider's own search tools in a request: whatever is not a function. */
+const serverTools = (request: LoopbackRequest) =>
+  ((request.body.tools as Array<Record<string, unknown>> | undefined) ?? []).filter(
+    (tool) => tool.type !== "function" && !("input_schema" in tool),
+  );
+
+/** Every provider the web gives its own search, at the levels above. */
+const SEARCH_CASES = CASES.filter(([model]) => /^(gpt-|claude-)/.test(model));
+
+describe.each([
+  ["provider data retention denied", undefined],
+  ["provider data retention allowed", "allow"],
+])("with the provider's web search and %s", (_name, retention) => {
+  it.each(SEARCH_CASES)("%s at %s asks for the search as the web does", async (model, apiKeys, reasoning) => {
+    if (retention) vi.stubEnv("LLM_PROVIDER_DATA_RETENTION", retention);
+    const seen = await provider();
+    const searching = { ...turn(model, apiKeys, reasoning), providerWebSearch: { maxSearches: 4 } };
+
+    await streamWithProvider(searching).catch(() => undefined);
+    const fitted = normalizeReasoningLevelForModel(model, reasoning);
+    await streamPi({ ...searching, reasoning: fitted ?? reasoning }).catch(() => undefined);
+
+    expect(seen).toHaveLength(2);
+    expect(serverTools(seen[1].request)).toEqual(serverTools(seen[0].request));
+    expect(serverTools(seen[1].request)).toHaveLength(1);
+    expect(promises(seen[1], Boolean(retention))).toEqual(promises(seen[0], Boolean(retention)));
+  });
+});

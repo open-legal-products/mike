@@ -22,46 +22,50 @@ const MODELS = ["claude-sonnet-5-5", "gpt-6.1-sol", "gemini-3.8-flash"] as const
 afterEach(() => vi.unstubAllEnvs());
 
 describe("web search on the desktop backend", () => {
-    it("searches DuckDuckGo for every model with nothing set up", () => {
+    it("uses the provider's own search for Claude, OpenAI and OpenRouter models, DuckDuckGo for the rest", () => {
         desktop();
         const settings = webSearchSettingsFromStored(null);
 
         expect(settings).toEqual({
             enabled: true,
-            claude: "duckduckgo",
-            openai: "duckduckgo",
+            claude: "provider",
+            openai: "provider",
+            openrouter: "provider",
             other: "duckduckgo",
         });
-        for (const model of MODELS) {
+        for (const model of ["claude-sonnet-5-5", "gpt-6.1-sol", "openrouter/anthropic/claude-sonnet-5-5"]) {
+            expect(webSearchPlanFor(settings, model, {})).toBe("provider");
+        }
+        for (const model of ["gemini-3.8-flash", "mistral-large-4", "xai/grok-4.3", "azure/gpt-6.1-sol"]) {
             expect(webSearchPlanFor(settings, model, {})).toBe("duckduckgo");
             expect(webSearchPlanFor(settings, model, null)).toBe("duckduckgo");
         }
+        expect(webSearchAccountFor("provider", {})).toBeNull();
         expect(webSearchAccountFor("duckduckgo", {})).toEqual({
             backend: "duckduckgo",
             apiKey: null,
         });
     });
 
-    it("reads a stored choice of the provider's search as DuckDuckGo", () => {
+    it("keeps a stored choice of DuckDuckGo or a keyed service for each family", () => {
         desktop();
         const settings = webSearchSettingsFromStored({
-            enabled: true,
-            claude: "provider",
-            openai: "provider",
+            claude: "duckduckgo",
+            openai: "brave",
+            openrouter: "off",
         });
 
-        expect(settings).toEqual(DESKTOP_WEB_SEARCH_SETTINGS);
-        expect(webSearchPlanFor(settings, "claude-sonnet-5-5", { brave: "k" })).toBe(
-            "duckduckgo",
-        );
+        expect(webSearchPlanFor(settings, "claude-sonnet-5-5", {})).toBe("duckduckgo");
+        expect(webSearchPlanFor(settings, "gpt-6.1-sol", { brave: "k" })).toBe("brave");
+        expect(webSearchPlanFor(settings, "openrouter/openai/gpt-6.1-sol", {})).toBeNull();
     });
 
-    it("never plans the provider's search, even from settings built elsewhere", () => {
+    it("reads settings without an OpenRouter choice at its default", () => {
         desktop();
         const settings: WebSearchSettings = { ...DEFAULT_WEB_SEARCH_SETTINGS, enabled: true };
 
-        expect(webSearchPlanFor(settings, "claude-sonnet-5-5", {})).toBe("duckduckgo");
-        expect(webSearchPlanFor(settings, "gpt-6.1-sol", {})).toBe("duckduckgo");
+        expect(webSearchPlanFor(settings, "openrouter/openai/gpt-6.1-sol", {})).toBe("provider");
+        expect(webSearchPlanFor(settings, "claude-sonnet-5-5", {})).toBe("provider");
     });
 
     it("keeps a choice to turn search off, and a keyed service with its key", () => {
@@ -95,22 +99,29 @@ describe("web search on the desktop backend", () => {
         ).toEqual({ enabled: false });
     });
 
-    it("accepts DuckDuckGo from the settings API and refuses the provider's search", () => {
+    it("accepts the provider's search where the provider has one, and DuckDuckGo anywhere", () => {
         desktop();
         expect(parseWebSearchUpdate({ claude: "duckduckgo", other: "duckduckgo" })).toEqual({
             ok: true,
             update: { claude: "duckduckgo", other: "duckduckgo" },
         });
-        expect(parseWebSearchUpdate({ openai: "provider" })).toMatchObject({ ok: false });
+        expect(parseWebSearchUpdate({ openai: "provider", openrouter: "brave" })).toEqual({
+            ok: true,
+            update: { openai: "provider", openrouter: "brave" },
+        });
+        expect(parseWebSearchUpdate({ other: "provider" })).toMatchObject({ ok: false });
     });
 
-    it("tells the client which choices it offers", () => {
+    it("tells the client which choices it offers, the provider's search first", () => {
         desktop();
         expect(webSearchSettingsResponse(DESKTOP_WEB_SEARCH_SETTINGS)).toEqual({
             ...DESKTOP_WEB_SEARCH_SETTINGS,
             choices: webSearchFamilyChoices(),
         });
-        expect(webSearchFamilyChoices().claude).not.toContain("provider");
+        for (const family of ["claude", "openai", "openrouter"] as const) {
+            expect(webSearchFamilyChoices()[family]?.[0]).toBe("provider");
+        }
+        expect(webSearchFamilyChoices().other).not.toContain("provider");
     });
 });
 
@@ -138,5 +149,12 @@ describe("web search on a web deployment", () => {
         expect(webSearchAccountFor("duckduckgo", { brave: "k" })).toBeNull();
         const settings = { ...DEFAULT_WEB_SEARCH_SETTINGS, enabled: true };
         expect(webSearchSettingsResponse(settings)).toBe(settings);
+        // OpenRouter models are "other" models on the web, which has no
+        // OpenRouter family and takes no choice for one.
+        expect(webSearchSettingsFromStored({ openrouter: "provider" })).toEqual(DEFAULT_WEB_SEARCH_SETTINGS);
+        expect(parseWebSearchUpdate({ openrouter: "provider" })).toMatchObject({ ok: false });
+        expect(
+            webSearchPlanFor({ ...settings, other: "brave" }, "openrouter/openai/gpt-6.1-sol", { brave: "k" }),
+        ).toBe("brave");
     });
 });

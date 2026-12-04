@@ -24,7 +24,7 @@ vi.mock("@/app/contexts/UserProfileContext", () => ({
   useUserProfile: () => ({
     profile: {
       apiKeys: Object.fromEntries(
-        ["claude", "openai", "brave", "tavily", "deepseek"].map((provider) => [
+        ["claude", "openai", "openrouter", "brave", "tavily", "deepseek"].map((provider) => [
           provider,
           {
             configured: keys.configured.includes(provider),
@@ -103,14 +103,16 @@ describe("WebSearchSection", () => {
 
 describe("WebSearchSection on the desktop app", () => {
   const DESKTOP_CHOICES = {
-    claude: ["duckduckgo", "brave", "tavily", "deepseek", "off"],
-    openai: ["duckduckgo", "brave", "tavily", "deepseek", "off"],
+    claude: ["provider", "duckduckgo", "brave", "tavily", "deepseek", "off"],
+    openai: ["provider", "duckduckgo", "brave", "tavily", "deepseek", "off"],
+    openrouter: ["provider", "duckduckgo", "brave", "tavily", "deepseek", "off"],
     other: ["duckduckgo", "brave", "tavily", "deepseek", "off"],
   } as const;
   const DESKTOP = {
     enabled: true,
-    claude: "duckduckgo",
-    openai: "duckduckgo",
+    claude: "provider",
+    openai: "provider",
+    openrouter: "provider",
     other: "duckduckgo",
     choices: DESKTOP_CHOICES,
   } as never;
@@ -121,27 +123,61 @@ describe("WebSearchSection on the desktop app", () => {
     vi.mocked(getWebSearchSettings).mockResolvedValue(DESKTOP);
   });
 
-  it("searches DuckDuckGo with no key and offers no provider search", async () => {
+  it("uses the provider's own search by default, and DuckDuckGo for other models", async () => {
     render(<WebSearchSection />);
 
     expect(await screen.findByRole("button", { name: "Claude models" })).toHaveTextContent(
-      "DuckDuckGo",
+      "Anthropic Search",
     );
     expect(toggle()).toHaveAttribute("aria-checked", "true");
     expect(trigger("Other models")).toHaveTextContent("DuckDuckGo");
-    expect(screen.queryByText("Anthropic Search")).toBeNull();
     expect(screen.queryByLabelText(/API Key/)).toBeNull();
 
-    fireEvent(
-      trigger("Claude models"),
-      new MouseEvent("pointerdown", { bubbles: true, cancelable: true }),
+    const options = await menuOf("Claude models");
+    expect(options).toHaveLength(6);
+    expect(options[0]).toContain("Anthropic Search");
+    expect(
+      screen.getByText("Anthropic runs the search. Billed to your Claude API key."),
+    ).toBeInTheDocument();
+    expect(options[1]).toContain("DuckDuckGo");
+  });
+
+  it("offers OpenRouter's own search for OpenRouter models once its key is set up", async () => {
+    keys.configured = ["claude", "openai", "openrouter"];
+    render(<WebSearchSection />);
+
+    expect(await screen.findByRole("button", { name: "OpenRouter models" })).toHaveTextContent(
+      "OpenRouter Search",
     );
-    const options = (await screen.findAllByRole("menuitemradio")).map(
-      (option) => option.textContent,
-    );
-    expect(options).toHaveLength(5);
-    expect(options[0]).toContain("DuckDuckGo");
-    expect(options.join(" ")).not.toContain("Anthropic Search");
+    expect(trigger("OpenAI models")).toHaveTextContent("OpenAI Search");
+    const options = await menuOf("OpenRouter models");
+    expect(options[0]).toContain("OpenRouter Search");
+    expect(
+      screen.getByText("OpenRouter runs the search. Billed to your OpenRouter API key."),
+    ).toBeInTheDocument();
+  });
+
+  it("does not list OpenRouter models without an OpenRouter key", async () => {
+    render(<WebSearchSection />);
+
+    await screen.findByRole("button", { name: "Claude models" });
+    expect(screen.queryByRole("button", { name: "OpenRouter models" })).toBeNull();
+  });
+
+  it("saves a change to the OpenRouter models' search", async () => {
+    keys.configured = ["openrouter"];
+    vi.mocked(updateWebSearchSettings).mockResolvedValue({
+      ...(DESKTOP as object),
+      openrouter: "duckduckgo",
+    } as never);
+    render(<WebSearchSection />);
+    await screen.findByRole("button", { name: "OpenRouter models" });
+
+    await menuOf("OpenRouter models");
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /DuckDuckGo/ }));
+
+    expect(updateWebSearchSettings).toHaveBeenCalledWith({ openrouter: "duckduckgo" });
+    await waitFor(() => expect(trigger("OpenRouter models")).toHaveTextContent("DuckDuckGo"));
   });
 
   it("still asks for a key when a keyed service is chosen", async () => {
@@ -152,6 +188,35 @@ describe("WebSearchSection on the desktop app", () => {
     render(<WebSearchSection />);
 
     expect(await screen.findByLabelText("Brave Search API Key")).toBeInTheDocument();
-    expect(trigger("Claude models")).toHaveTextContent("DuckDuckGo");
+    expect(trigger("Claude models")).toHaveTextContent("Anthropic Search");
   });
 });
+
+describe("WebSearchSection on a web deployment", () => {
+  beforeEach(() => {
+    vi.mocked(getWebSearchSettings).mockResolvedValue({ ...OFF, enabled: true });
+  });
+
+  it("has no OpenRouter row even with an OpenRouter key, and no DuckDuckGo", async () => {
+    keys.configured = ["claude", "openrouter"];
+    render(<WebSearchSection />);
+
+    expect(await screen.findByRole("button", { name: "Claude models" })).toHaveTextContent(
+      "Anthropic Search",
+    );
+    expect(screen.queryByRole("button", { name: "OpenRouter models" })).toBeNull();
+    const options = await menuOf("Other models");
+    expect(options.join(" ")).not.toContain("DuckDuckGo");
+    expect(options.join(" ")).not.toContain("OpenRouter Search");
+  });
+});
+
+async function menuOf(name: string) {
+  fireEvent(
+    trigger(name),
+    new MouseEvent("pointerdown", { bubbles: true, cancelable: true }),
+  );
+  return (await screen.findAllByRole("menuitemradio")).map(
+    (option) => option.textContent,
+  );
+}
