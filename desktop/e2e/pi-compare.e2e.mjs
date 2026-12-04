@@ -44,7 +44,7 @@ if (!Number.isInteger(rounds) || rounds < 1) throw new Error("MIKE_E2E_COMPARE_R
 const provider = fixtureMode
   ? { id: "fixture", key: "Local fixture", group: "Local", model: "Local Fixture", pickName: "Local Fixture" }
   : liveProviderFromEnv();
-if (!fixtureMode && !provider.key) {
+if (!fixtureMode && !provider.secret) {
   console.log("Skipped: set MIKE_E2E_PROVIDER_KEY (or MIKE_E2E_OPENAI_KEY), or pass --fixture to compare without a key.");
   process.exit(0);
 }
@@ -298,7 +298,7 @@ async function session(layer, round) {
   const launch = { layer, round, cold, readyMs, backendRssMbAfterStart: rssMb(app) };
   console.log(`Round ${round} ${LAYER_NAMES[layer]}: assistant ready ${readyMs} ms${cold ? " (fresh install)" : ""}.`);
   if (cold && !fixtureMode) {
-    const dialog = await saveProviderKey(page, ORIGIN, provider, provider.key);
+    const dialog = await saveProviderKey(page, ORIGIN, provider, provider.secret);
     await dialog.getByRole("button", { name: "Close" }).click();
     await page.goto(`${ORIGIN}/assistant`);
   }

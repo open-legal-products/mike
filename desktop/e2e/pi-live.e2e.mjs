@@ -25,7 +25,7 @@ import { textPdf } from "./text-pdf.mjs";
 import { printVideos } from "./video.mjs";
 
 const provider = liveProviderFromEnv();
-const { key, model } = provider;
+const { secret: key, model } = provider;
 if (!key) {
   console.log(`Skipped: set MIKE_E2E_PROVIDER_KEY (or MIKE_E2E_OPENAI_KEY for openai) to run the live ${provider.key} suite.`);
   process.exit(0);

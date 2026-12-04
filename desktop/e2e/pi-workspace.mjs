@@ -196,9 +196,14 @@ export async function webSearchOutcome(page, conversation, timeout = 180_000) {
   const searched = conversation.getByText(/^Searched the web/);
   const unavailable = conversation.getByText(SEARCH_UNAVAILABLE);
   const failed = conversation.getByText("Sorry, something went wrong.", { exact: true });
-  await sources.or(searched).or(unavailable).or(failed).first().waitFor({ timeout });
+  // The turn's activity is folded away once it finishes, so wait for the
+  // answer's Copy button, not for a search label.
+  await conversation.getByRole("button", { name: "Copy response", exact: true }).or(failed).last().waitFor({ timeout });
   await page.getByRole("button", { name: "Stop response", exact: true }).waitFor({ state: "hidden", timeout });
   if (await failed.count()) throw new Error("The web search turn failed instead of answering or saying search was unavailable");
+  // A finished turn folds its activity away; the search labels are inside.
+  const steps = conversation.getByRole("button", { name: /^Completed in \d+ steps?$/ }).last();
+  if (await steps.count() && (await steps.getAttribute("aria-expanded")) !== "true") await steps.click();
   const seen = {
     sources: await sources.count(),
     searched: await searched.count(),

@@ -58,7 +58,7 @@ const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
  * The provider, model and key the environment asks for. The key is returned
- * for typing into Settings only; never print it.
+ * as `secret`, for typing into Settings only; never print it.
  */
 export function liveProviderFromEnv(env = process.env) {
   const id = env.MIKE_E2E_PROVIDER || "openai";
@@ -71,7 +71,8 @@ export function liveProviderFromEnv(env = process.env) {
     id,
     ...entry,
     router,
-    key,
+    // The provider's key. `key` stays the provider's name in Settings.
+    secret: key,
     model,
     group: env.MIKE_E2E_MODEL_GROUP || entry.group,
     // A router's row also shows its source after the name.
