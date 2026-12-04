@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Mike</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --fg: #1c1c1e;
+        --muted: #6e6e73;
+        --card: #ffffff;
+        --bg: #f2f2f4;
+        --accent: #1a56db;
+        --border: rgba(0, 0, 0, 0.12);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --fg: #f2f2f4;
+          --muted: #98989e;
+          --card: #1f1f23;
+          --bg: #141417;
+          --accent: #6ea8ff;
+          --border: rgba(255, 255, 255, 0.14);
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          14px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          "SF Pro Text",
+          sans-serif;
+        /* The whole page is draggable chrome except the card. */
+        -webkit-app-region: drag;
+        user-select: none;
+      }
+      main {
+        -webkit-app-region: no-drag;
+        width: min(460px, calc(100vw - 48px));
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 28px;
+        box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+        max-height: calc(100vh - 48px);
+        overflow-y: auto;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 18px;
+        font-weight: 600;
+      }
+      h1 + h2 {
+        margin-top: 12px;
+      }
+      h2 {
+        margin: 18px 0 4px;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0 0 12px;
+        color: var(--muted);
+      }
+      .folder {
+        margin: 0 0 6px;
+        padding: 8px 11px;
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--fg) 6%, transparent);
+        color: var(--fg);
+        font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
+        overflow-wrap: anywhere;
+        user-select: text;
+      }
+      .check {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0 0 6px;
+        color: var(--fg);
+        cursor: pointer;
+      }
+      .check input {
+        margin: 0;
+        accent-color: var(--accent);
+      }
+      .links {
+        display: flex;
+        gap: 16px;
+      }
+      .problem {
+        color: var(--fg);
+      }
+      .reveal {
+        margin: 0 0 12px;
+        font-size: 12px;
+      }
+      a {
+        color: var(--accent);
+        cursor: pointer;
+      }
+      .row {
+        display: flex;
+        gap: 10px;
+        margin-top: 16px;
+        justify-content: flex-end;
+      }
+      button {
+        font: inherit;
+        padding: 8px 16px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: transparent;
+        color: var(--fg);
+        cursor: pointer;
+      }
+      button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      button:focus-visible, a:focus-visible {
+        outline: 3px solid var(--accent);
+        outline-offset: 4px;
+      }
+      .status {
+        min-height: 20px;
+        margin-top: 12px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1 id="title">Set up Mike on this Mac</h1>
+      <h2>Your files</h2>
+      <p>Mike keeps your workspace in this folder. It holds the database, the documents you add and the logs.</p>
+      <div class="folder" id="folder"></div>
+      <p class="reveal"><a id="reveal" href="#">Show in Finder</a></p>
+      <p>Documents you add are copied into this folder. They stay on this computer.</p>
+      <h2>Saved files</h2>
+      <p>Files you download from Mike are saved in this folder.</p>
+      <div class="folder" id="save-folder"></div>
+      <p class="reveal links">
+        <a id="reveal-save" href="#" hidden>Show in Finder</a>
+        <a id="choose" href="#">Choose folder…</a>
+      </p>
+      <p class="problem" id="save-problem" hidden>Mike cannot save files to this folder, so it asks where to save each download. Choose another folder.</p>
+      <section id="login" hidden>
+        <h2>Starting Mike</h2>
+        <label class="check"><input type="checkbox" id="open-at-login" /> Open Mike when you log in</label>
+        <p id="login-note"></p>
+      </section>
+      <div class="row" id="actions"></div>
+      <div class="status" id="status"></div>
+    </main>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const revisit = params.get("revisit") === "1";
+      const api = window.mikeDesktop.fileAccess;
+      const status = document.getElementById("status");
+      if (revisit) {
+        document.getElementById("title").textContent = "Mike on this Mac";
+        document.title = "Mike on this Mac";
+      }
+      const link = (id, onClick) => document.getElementById(id).addEventListener("click", (event) => {
+        event.preventDefault();
+        onClick();
+      });
+
+      // The login item: shown only where Mike supports it (macOS). On first
+      // run the toggle starts on and continuing confirms it; on revisit it
+      // shows what macOS reports and each change applies at once.
+      const loginSupported = params.has("openAtLogin");
+      const toggle = document.getElementById("open-at-login");
+      const loginNote = document.getElementById("login-note");
+      const LOGIN_TEXT = {
+        on: "Your workspace starts with your Mac, so it is ready when you need it.",
+        "requires-approval": "macOS needs your approval. Open System Settings, choose General, then Login Items, and allow Mike.",
+      };
+      const showLogin = (state) => {
+        toggle.checked = state.openAtLogin;
+        loginNote.textContent = LOGIN_TEXT[state.status] ?? LOGIN_TEXT.on;
+      };
+      if (loginSupported) {
+        document.getElementById("login").hidden = false;
+        showLogin({ openAtLogin: params.get("openAtLogin") === "1", status: params.get("loginStatus") });
+      }
+      const confirmLogin = async () => {
+        if (loginSupported) await api.setOpenAtLogin(toggle.checked);
+      };
+      toggle.addEventListener("change", async () => {
+        if (!revisit) return;
+        const wanted = toggle.checked;
+        toggle.disabled = true;
+        try {
+          const state = await api.setOpenAtLogin(wanted);
+          showLogin(state);
+          status.textContent = state.openAtLogin === wanted ? "" : "macOS did not change this setting.";
+        } finally {
+          toggle.disabled = false;
+        }
+      });
+
+      document.getElementById("folder").textContent = params.get("dataFolder") ?? "";
+      link("reveal", () => api.showFolder("data"));
+
+      // The folder for saved files. Choosing one records it at once; on
+      // first run Continue records the folder shown.
+      let saveFolder = params.get("saveFolder") ?? "";
+      let problemSeen = false;
+      const showSaveFolder = ({ path, exists, problem }) => {
+        saveFolder = path;
+        document.getElementById("save-folder").textContent = path;
+        document.getElementById("reveal-save").hidden = !exists;
+        document.getElementById("save-problem").hidden = !problem;
+        if (problem) problemSeen = true;
+      };
+      showSaveFolder({
+        path: saveFolder,
+        exists: params.get("saveFolderExists") === "1",
+        problem: params.get("saveFolderProblem") || null,
+      });
+      link("reveal-save", () => api.showFolder("save"));
+      link("choose", async () => {
+        const picked = await api.pickSaveFolder(saveFolder);
+        if (picked) showSaveFolder(await api.setSaveFolder(picked));
+      });
+
+      const actions = document.getElementById("actions");
+      const primary = document.createElement("button");
+      primary.type = "button";
+      primary.className = "primary";
+      primary.textContent = revisit ? "Done" : "Continue";
+      primary.addEventListener("click", async () => {
+        primary.disabled = true;
+        try {
+          if (!revisit) {
+            const result = await api.setSaveFolder(saveFolder);
+            const firstProblem = result.problem && !problemSeen;
+            showSaveFolder(result);
+            if (firstProblem) return;
+            await confirmLogin();
+          }
+          await api.continue();
+        } finally {
+          primary.disabled = false;
+        }
+      });
+      actions.append(primary);
+    </script>
+  </body>
+</html>

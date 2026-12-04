@@ -14,6 +14,17 @@
    primitives in @mike/ui live outside it and are registered here. */
 @source "../../../packages/ui/src";
 
+/* The desktop app draws its window controls over the top of the page. It sets
+   --desktop-titlebar-inset to the height of the strip it wants kept clear and
+   --desktop-titlebar-controls-inset to the width of those controls, and it
+   shows the strip's Back and Forward buttons. Anything sized to the window
+   uses --app-viewport-height. */
+:root {
+    --desktop-titlebar-inset: 0px;
+    --desktop-titlebar-controls-inset: 0px;
+    --app-viewport-height: calc(100dvh - var(--desktop-titlebar-inset));
+}
+
 /* Table surfaces are transparent. Sticky layers retain an opaque page-color
    backing so content scrolling beneath them never shows through. */
 .table-surface {

@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <title>Mike</title>
@@ -137,8 +137,17 @@
       document.getElementById("cloud").addEventListener("click", () => {
         window.mikeDesktop.chooseCloud();
       });
-      document.getElementById("local").addEventListener("click", () => {
-        window.mikeDesktop.startLocal();
+      const local = document.getElementById("local");
+      window.mikeDesktop.localAvailable().then((available) => {
+        if (available) {
+          local.addEventListener("click", () => window.mikeDesktop.startLocal());
+        } else {
+          local.id = "pi";
+          local.querySelector("h2").textContent = "Desktop assistant";
+          local.querySelector("p").textContent = "Chat with your model using Pi. Your conversation is saved on this computer.";
+          document.querySelector(".sub").textContent = "Choose a workspace. You can switch from the Mike menu.";
+          local.addEventListener("click", () => window.mikeDesktop.startPi());
+        }
       });
       document.getElementById("server").addEventListener("click", () => {
         window.mikeDesktop.openConnect();

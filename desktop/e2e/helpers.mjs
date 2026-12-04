@@ -26,6 +26,10 @@ import path from "node:path";
 export const MAC_DIST_DIR = process.arch === "arm64" ? "mac-arm64" : "mac";
 
 export function packagedAppBinary(desktopDir) {
+  if (process.platform === "win32") {
+    const directory = process.arch === "x64" ? "win-unpacked" : `win-${process.arch}-unpacked`;
+    return path.join(desktopDir, "dist", directory, "Mike.exe");
+  }
   return path.join(
     desktopDir,
     "dist",
@@ -35,6 +39,31 @@ export function packagedAppBinary(desktopDir) {
     "MacOS",
     "Mike",
   );
+}
+
+// After a run that was killed, macOS stops the next launch of the same app to
+// ask whether to reopen its windows, and no window opens until someone
+// answers. Every suite launches with this so one failed run cannot stall the
+// next.
+export const LAUNCH_ARGS = process.platform === "darwin" ? ["-ApplePersistenceIgnoreState", "YES"] : [];
+
+// desktop/src/pages/file-access.html, the set-up screen shown once before the
+// local workspace opens on macOS. Continue records the folder shown for saved
+// files and "Open Mike when you log in". Under any suite neither reaches the
+// real machine: the proposed folder is MIKE_DOWNLOAD_DIR, or lies inside
+// MIKE_USER_DATA_DIR; "Choose folder…" answers from MIKE_E2E_PICK_FOLDER; the
+// login item is a file named by MIKE_E2E_LOGIN_ITEM, or memory
+// (desktop/src/file-access.js, desktop/src/login-item.js).
+export const FILE_ACCESS_HEADING = "Set up Mike on this Mac";
+export const FILE_ACCESS_REVISIT_HEADING = "Mike on this Mac";
+export const FILE_ACCESS_CONTINUE = "Continue";
+export const CHOOSE_FOLDER = "Choose folder…";
+export const OPEN_AT_LOGIN = "Open Mike when you log in";
+
+/** Continue on the set-up screen, which must be showing. */
+export async function continueSetup(page) {
+  await page.getByRole("heading", { name: FILE_ACCESS_HEADING }).waitFor({ timeout: 120_000 });
+  await page.getByRole("button", { name: FILE_ACCESS_CONTINUE, exact: true }).click();
 }
 
 // frontend/src/app/components/auth/passwordPolicy.ts. Signup rejects anything

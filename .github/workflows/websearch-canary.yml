@@ -1,0 +1,47 @@
+# Daily check that DuckDuckGo still answers the desktop app's keyless web
+# search (backend/src/lib/webSearch/duckduckgo.ts). It depends on a third
+# party, so it runs on a schedule and by hand only, never on a pull request,
+# and a failure here never blocks a merge. A red run means DuckDuckGo blocked
+# the runner or changed its pages; check whether the app's searches fail too.
+# GitHub's runners share addresses that DuckDuckGo may block on its own, so
+# one red run is a prompt to look, not proof that users are affected.
+name: Web search canary
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: websearch-canary
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  duckduckgo:
+    # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
+    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    name: DuckDuckGo search
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Build the backend
+        working-directory: backend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run three real searches
+        run: node scripts/websearch-canary.mjs

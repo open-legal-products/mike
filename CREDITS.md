@@ -49,6 +49,7 @@ infrastructure, and development workflow, including optional local integrations.
 
 | Project | How Mike uses it |
 | --- | --- |
+| [Pi](https://github.com/earendil-works/pi) | Desktop model streaming and recovery of local chat writes. |
 | [AI SDK](https://github.com/vercel/ai) | Language-model integrations, streaming, and tool calls. |
 | [Pi](https://github.com/earendil-works/pi) (`pi-schema`, `pi-codemode`) and [quickjs-wasi](https://github.com/vercel-labs/quickjs-wasi) | Checking tool-call arguments against their schemas, and the sandbox that runs `run_script`. |
 | [Model Context Protocol TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) | Connections to MCP tools and servers. |

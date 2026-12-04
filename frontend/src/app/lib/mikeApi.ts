@@ -1078,27 +1078,49 @@ export const WEB_SEARCH_BACKENDS = ["brave", "tavily", "deepseek"] as const;
 
 export type WebSearchBackend = (typeof WEB_SEARCH_BACKENDS)[number];
 
-export type ProviderFamilyChoice = "provider" | WebSearchBackend | "off";
+/** A search service that needs no key; only the desktop app offers one. */
+export type KeylessWebSearchBackend = "duckduckgo";
 
-export type OtherFamilyChoice = WebSearchBackend | "off";
+export type ProviderFamilyChoice =
+    | "provider"
+    | WebSearchBackend
+    | KeylessWebSearchBackend
+    | "off";
+
+export type OtherFamilyChoice = WebSearchBackend | KeylessWebSearchBackend | "off";
 
 export type WebSearchSettings = {
     enabled: boolean;
     claude: ProviderFamilyChoice;
     openai: ProviderFamilyChoice;
+    /** OpenRouter models' own choice; only the desktop backend has one. */
+    openrouter?: ProviderFamilyChoice;
     other: OtherFamilyChoice;
+};
+
+/** The choices a backend offers each family, when they differ from the web's. */
+export type WebSearchChoices = {
+    claude: ProviderFamilyChoice[];
+    openai: ProviderFamilyChoice[];
+    openrouter?: ProviderFamilyChoice[];
+    other: OtherFamilyChoice[];
+};
+
+/** The desktop backend adds `choices`; a web deployment sends the settings alone. */
+export type WebSearchSettingsResponse = WebSearchSettings & {
+    choices?: WebSearchChoices;
 };
 
 export async function getWebSearchSettings(
     signal?: AbortSignal,
-): Promise<WebSearchSettings> {
-    return apiRequest<WebSearchSettings>("settings.profile", "/user/web-search", { signal });
+): Promise<WebSearchSettingsResponse> {
+    return apiRequest<WebSearchSettingsResponse>("settings.profile", "/user/web-search", { signal });
 }
 
 export async function updateWebSearchSettings(
     update: Partial<WebSearchSettings>,
-): Promise<WebSearchSettings> {
-    return apiRequest<WebSearchSettings>("settings.profile", "/user/web-search", {
+): Promise<WebSearchSettingsResponse> {
+    return apiRequest<WebSearchSettingsResponse>("settings.profile", "/user/web-search", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(update),
@@ -1179,6 +1201,12 @@ export type ApiKeyStatus = Record<ApiKeyProvider, boolean> & {
     sources?: Partial<Record<ApiKeyProvider, ApiKeySource>>;
     enabled?: Partial<Record<ApiKeyProvider, boolean>>;
     settings?: ApiKeySettings;
+    /**
+     * The providers this backend offers, when they differ from the web's:
+     * the desktop backend sends them; a web deployment does not, and offers
+     * every one.
+     */
+    providers?: ApiKeyProvider[];
 };
 
 export interface OllamaModelOption {
@@ -2027,7 +2055,7 @@ export interface OrgPreferences {
     subagent_reasoning: NonNullable<Message["reasoning"]> | null;
     quick_actions_visible: boolean;
     response_details_visible: boolean;
-    web_search: WebSearchSettings;
+    web_search: WebSearchSettingsResponse;
 }
 
 /** A change to an organization's preferences; `web_search` merges. */

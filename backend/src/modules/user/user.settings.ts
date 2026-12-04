@@ -14,7 +14,7 @@ import {
 } from "./user.responseStyle";
 import { loadWebSearchSettings } from "./user.webSearch";
 import {
-    DEFAULT_WEB_SEARCH_SETTINGS,
+    defaultWebSearchSettings,
     type WebSearchSettings,
 } from "../../lib/webSearch";
 import { AppError } from "../../lib/appError";
@@ -120,7 +120,7 @@ export async function getUserModelSettings(
         }),
         loadWebSearchSettings(client, userId).catch((error: unknown) => {
             reportSettingsReadFailure("web search settings load failed", error);
-            return DEFAULT_WEB_SEARCH_SETTINGS;
+            return defaultWebSearchSettings();
         }),
         // The CourtListener switch is per workspace, like the connector.
         // Research is an enhancement: a failed read leaves it off.

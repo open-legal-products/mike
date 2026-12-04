@@ -32,6 +32,21 @@ cp backend/scripts/check-node-version.cjs "$APP/backend/scripts/"
 cp -R backend/migrations "$APP/backend/migrations"
 (cd "$APP/backend" && npm ci --omit=dev --no-audit --no-fund >/dev/null)
 
+# The desktop backend runs every model on Pi; only the web's model layer
+# loads the AI SDK. npm uninstall also drops the packages only it needed.
+echo "==> backend: leave out the AI SDK"
+AI_SDK_PACKAGES=$(cd "$APP/backend" && node -p 'Object.keys(require("./package.json").dependencies).filter((name) => name === "ai" || name.startsWith("@ai-sdk/") || name === "@openrouter/ai-sdk-provider").join(" ")')
+# shellcheck disable=SC2086 # one word per package
+[ -z "$AI_SDK_PACKAGES" ] || (cd "$APP/backend" && npm uninstall --omit=dev --no-audit --no-fund $AI_SDK_PACKAGES >/dev/null)
+# npm leaves the emptied scope folders (@ai-sdk) behind.
+find "$APP/backend/node_modules" -mindepth 1 -maxdepth 1 -type d -name '@*' -empty -delete
+AI_SDK_LEFT=$(find "$APP/backend" -type d \( -path '*/node_modules/ai' -o -path '*/node_modules/@ai-sdk' -o -path '*/node_modules/@openrouter/ai-sdk-provider' \) -prune -print)
+if [ -n "$AI_SDK_LEFT" ]; then
+  echo "the staged backend still holds the AI SDK:" >&2
+  echo "$AI_SDK_LEFT" >&2
+  exit 1
+fi
+
 # The standalone output is traced from the repository root, so it holds
 # frontend/server.js next to the node_modules it needs (see
 # desktop/src/local/config.js).

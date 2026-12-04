@@ -229,6 +229,16 @@ export type StreamChatParams = {
 
 export type StreamFollowUp = { instruction: string; tool: string };
 
+/** A one-shot completion: one prompt, the model's text back. */
+export type CompleteProviderParams = {
+    model: string;
+    systemPrompt?: string;
+    user: string;
+    maxTokens?: number;
+    abortSignal?: AbortSignal;
+    apiKeys?: UserApiKeys;
+};
+
 export type StreamChatResult = {
     fullText: string;
 };

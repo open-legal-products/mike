@@ -21,6 +21,7 @@ import type { OrgResult } from "../../lib/orgs";
 import type { Db } from "../../lib/supabase";
 import {
     parseWebSearchUpdate,
+    webSearchSettingsResponse,
     webSearchSettingsToStored,
     type WebSearchSettings,
 } from "../../lib/webSearch";
@@ -116,6 +117,18 @@ export function parseOrgPreferencesUpdate(
     return { ok: true, update: { columns, webSearch } };
 }
 
+/**
+ * The preferences as the API returns them. On desktop `web_search` also names
+ * the choices that backend offers, as a person's own settings do, so the
+ * organization's card does not offer the provider's search it would refuse.
+ */
+function preferencesResponse(preferences: OrgPreferences): OrgPreferences {
+    return {
+        ...preferences,
+        web_search: webSearchSettingsResponse(preferences.web_search),
+    };
+}
+
 /** How often a web search change re-merges after losing a race. */
 const WEB_SEARCH_WRITE_ATTEMPTS = 3;
 
@@ -132,7 +145,7 @@ export async function getOrgPreferences(
     try {
         const preferences = await loadOrgPreferences(db, params.orgId);
         if (!preferences) return { ok: false, kind: "not_found" };
-        return { ok: true, preferences };
+        return { ok: true, preferences: preferencesResponse(preferences) };
     } catch (error) {
         return {
             ok: false,
@@ -237,5 +250,5 @@ export async function updateOrgPreferences(
             detail: { fields: changed },
         });
 
-    return { ok: true, preferences };
+    return { ok: true, preferences: preferencesResponse(preferences) };
 }

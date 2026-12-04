@@ -25,6 +25,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  LAUNCH_ARGS,
   completeOnboardingIfRequired,
   dismissFirstRunOverlay,
   packagedAppBinary,
@@ -83,7 +84,7 @@ const shot = async (page, name) => {
 
 const app = spawn(
   APP_BINARY,
-  [`--remote-debugging-port=${CDP_PORT}`, `--server-url=${SERVER_URL}`],
+  [`--remote-debugging-port=${CDP_PORT}`, `--server-url=${SERVER_URL}`, ...LAUNCH_ARGS],
   {
     stdio: "ignore",
     detached: false,

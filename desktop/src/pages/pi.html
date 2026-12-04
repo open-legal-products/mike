@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pi workspace · Mike</title>
+    <link rel="stylesheet" href="pi.css" />
+    <script src="pi.js" defer></script>
+  </head>
+  <body>
+    <header class="titlebar">
+      <h1>Mike <span id="chat-title">Pi workspace</span></h1>
+      <nav aria-label="Workspace">
+        <button type="button" id="new-chat" disabled>New chat</button>
+        <button type="button" id="history" aria-haspopup="dialog" disabled>History</button>
+        <button type="button" id="workspace">Change workspace</button>
+      </nav>
+    </header>
+    <dialog id="history-dialog" aria-labelledby="history-title">
+      <header>
+        <h2 id="history-title">Chat history</h2>
+        <button type="button" id="close-history">Close</button>
+      </header>
+      <ul id="chat-list"></ul>
+    </dialog>
+    <main>
+      <section id="transcript" aria-label="Conversation">
+        <div id="empty" hidden>
+          <h2>How can I help?</h2>
+          <p id="privacy"></p>
+        </div>
+        <ol id="messages" aria-label="Messages" aria-live="polite" aria-relevant="additions"></ol>
+      </section>
+      <div class="controls">
+        <details id="settings" hidden>
+          <summary><span id="model"></span></summary>
+          <form id="credentials">
+            <label for="key">Provider API key</label>
+            <p id="key-hint"></p>
+            <div class="key-row">
+              <input id="key" type="password" maxlength="4096" autocomplete="off" spellcheck="false" aria-describedby="key-hint" />
+              <button type="submit" id="use-key" disabled>Use key</button>
+            </div>
+          </form>
+        </details>
+        <div class="feedback">
+          <p id="status" role="status">Opening your conversation…</p>
+          <button id="refresh" type="button" hidden>Try again</button>
+        </div>
+        <form id="composer">
+          <label for="prompt" class="visually-hidden">Message Mike</label>
+          <textarea id="prompt" rows="2" maxlength="32000" placeholder="Message Mike…" disabled></textarea>
+          <button id="send" type="submit" disabled>Send</button>
+        </form>
+      </div>
+    </main>
+  </body>
+</html>

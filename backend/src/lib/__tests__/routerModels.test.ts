@@ -181,6 +181,48 @@ describe("resolveRequestedModel outside-selection behaviour", () => {
         expect(warn).toHaveBeenCalled();
         warn.mockRestore();
     });
+
+    describe("on the desktop", () => {
+        beforeEach(() => vi.stubEnv("MIKE_DESKTOP_BACKEND", "1"));
+        afterEach(() => vi.unstubAllEnvs());
+
+        it("refuses a saved Vercel AI Gateway model as not available, before any lookup", async () => {
+            const saved = db([{ model_id: "openai/gpt-5.4" }]);
+
+            await expect(
+                resolveRequestedModel(
+                    "vercel/openai/gpt-5.4",
+                    "",
+                    "user-1",
+                    saved as never,
+                    "throw",
+                ),
+            ).rejects.toThrow(
+                "Vercel AI Gateway models are not available in the desktop app. Select another model.",
+            );
+            await expect(
+                resolveRequestedModel(
+                    "vercel/openai/gpt-5.4",
+                    "gemini-3-flash-preview",
+                    "user-1",
+                    saved as never,
+                ),
+            ).resolves.toBe("gemini-3-flash-preview");
+            expect(saved.from).not.toHaveBeenCalled();
+        });
+
+        it("still offers every other router's saved models", async () => {
+            await expect(
+                resolveRequestedModel(
+                    "openrouter/openai/gpt-5.4",
+                    "",
+                    "user-1",
+                    db([{ model_id: "openai/gpt-5.4" }]) as never,
+                    "throw",
+                ),
+            ).resolves.toBe("openrouter/openai/gpt-5.4");
+        });
+    });
 });
 
 describe("router slugs", () => {

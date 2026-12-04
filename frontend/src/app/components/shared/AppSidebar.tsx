@@ -513,8 +513,8 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                     // Collapsed, it is as wide as one 28px control inside
                     // the 4px inset and the 1px border on each side.
                     isOpen
-                        ? "w-60 h-[calc(100dvh-1rem)] md:h-[calc(100dvh-1.5rem)]"
-                        : "max-md:hidden w-[38px] md:h-[calc(100dvh-1.5rem)] h-auto pointer-events-none md:pointer-events-auto",
+                        ? "w-60 h-[calc(var(--app-viewport-height)-1rem)] md:h-[calc(var(--app-viewport-height)-1.5rem)]"
+                        : "max-md:hidden w-[38px] md:h-[calc(var(--app-viewport-height)-1.5rem)] h-auto pointer-events-none md:pointer-events-auto",
                     // Collapsed, the ends are full semicircles. The radii are
                     // lengths, not rounded-full, so the change animates with
                     // the width.

@@ -3,26 +3,35 @@
   "productName": "Mike",
   "version": "0.1.0",
   "private": true,
-  "description": "Mike for Mac — desktop shell around the Mike web app",
+  "description": "Mike desktop assistant for macOS and Windows",
   "main": "src/main.js",
   "engines": {
     "node": ">=22.19.0"
   },
   "scripts": {
     "start": "electron .",
-    "dev": "MIKE_DESKTOP_DEV=1 electron .",
+    "dev": "electron .",
     "start:local": "electron . --local",
     "local:fetch": "bash scripts/fetch-local-stack.sh",
     "local:build": "bash scripts/build-local-stack.sh",
     "local:stage": "bash scripts/stage-local-stack.sh",
-    "dist": "electron-builder --mac --config electron-builder.json",
+    "dist": "node scripts/package-desktop.mjs",
+    "dist:shell": "electron-builder --config electron-builder.json --publish never",
+    "dist:win": "electron-builder --win --x64 --config electron-builder.json --publish never",
     "dist:local": "electron-builder --mac --config electron-builder.local.json",
-    "dist:signed": "electron-builder --mac --config electron-builder.release.json",
+    "dist:signed": "node scripts/package-desktop.mjs --signed",
+    "dist:shell:signed": "electron-builder --mac --config electron-builder.release.json",
     "dist:local:signed": "node scripts/make-signed-local-config.mjs && electron-builder --mac --config electron-builder.release.local.json",
     "e2e": "node e2e/app.e2e.mjs",
+    "e2e:workspace-pi": "node e2e/workspace-pi.e2e.mjs",
+    "e2e:pi": "node e2e/pi.e2e.mjs",
+    "e2e:pi-recovery": "node e2e/pi-recovery.e2e.mjs",
+    "e2e:pi-preview": "node e2e/pi-preview.e2e.mjs",
+    "e2e:pi-live": "node e2e/pi-live.e2e.mjs",
     "e2e:flows": "node e2e/flows.e2e.mjs",
     "e2e:local": "node e2e/local.e2e.mjs",
-    "test": "node --test src/local/*.test.js",
+    "e2e:file-access": "node e2e/file-access.e2e.mjs",
+    "test": "node --test \"src/**/*.test.*\"",
     "icon": "electron scripts/render-icon.js && bash scripts/make-icns.sh"
   },
   "devDependencies": {
@@ -31,6 +40,9 @@
     "playwright-core": "^1.61.1"
   },
   "dependencies": {
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
     "pg": "^8.23.0"
   }
 }

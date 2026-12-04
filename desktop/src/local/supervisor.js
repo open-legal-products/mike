@@ -220,6 +220,12 @@ function assertBackendNodeSupported(backendDir, env = {}) {
   }
 }
 
+function localModelPort() {
+  const port = Number(process.env.MIKE_E2E_OLLAMA_PORT);
+  return process.env.MIKE_USER_DATA_DIR && Number.isInteger(port) && port > 0 && port <= 65535
+    ? port : 11434;
+}
+
 async function startLocalStack(app, status = () => {}) {
   if (running) return { frontendUrl: FRONTEND_URL };
   if (booting) throw new Error("local stack is already starting");
@@ -353,10 +359,13 @@ async function startLocalStack(app, status = () => {}) {
         SUPABASE_SECRET_KEY: secrets.serviceRoleKey,
         STORAGE_DRIVER: "fs",
         STORAGE_FS_ROOT: dirs.storage,
+        MIKE_DESKTOP_BACKEND: "1",
+        MIKE_DESKTOP_PI_JOURNAL_DIR: path.join(dirs.root, "pi-turn-journal"),
         BACKEND_PUBLIC_URL: BACKEND_URL,
         DOWNLOAD_SIGNING_SECRET: secrets.downloadSigningSecret,
         USER_API_KEYS_ENCRYPTION_SECRET: secrets.userApiKeysEncryptionSecret,
-        OLLAMA_BASE_URL: "http://127.0.0.1:11434/v1",
+        // Packaged UI tests isolate both the user profile and the model server.
+        OLLAMA_BASE_URL: `http://127.0.0.1:${localModelPort()}/v1`,
         // The backend's per-IP rate limits (backend/src/app.ts) are sized for
         // a shared server where one IP is one client among many. Here every
         // request is 127.0.0.1 and there is exactly one user, so the server

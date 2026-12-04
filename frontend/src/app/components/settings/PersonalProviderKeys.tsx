@@ -17,6 +17,7 @@ import { SettingsHeading } from "@/app/components/settings/SettingsHeading";
 import { SettingsDescription } from "@/app/components/settings/SettingsText";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
 import { isMfaRequiredError, type ApiKeyProvider } from "@/app/lib/mikeApi";
+import { isProviderOffered } from "@/app/lib/offeredProviders";
 import { reportFault } from "@/app/lib/userFacingError";
 
 /**
@@ -51,7 +52,8 @@ export function PersonalProviderKeys({
     /** A sentence above the grids, where the page needs one. */
     intro?: ReactNode;
 }) {
-    const { profile, loading, updateApiKeyEnabled } = useUserProfile();
+    const { profile, loading, offeredProviders, updateApiKeyEnabled } =
+        useUserProfile();
     const [busyProvider, setBusyProvider] = useState<ApiKeyProvider | null>(null);
     const [toggleError, setToggleError] = useState<string | null>(null);
     const [pendingToggle, setPendingToggle] = useState<{ provider: ApiKeyProvider; enabled: boolean } | null>(null);
@@ -136,6 +138,7 @@ export function PersonalProviderKeys({
                 // known yet: every card waits in the second section.
                 const fields = MODEL_API_KEY_FIELDS.filter(
                     (field) =>
+                        isProviderOffered(field.provider, offeredProviders) &&
                         (!loading &&
                             profile?.apiKeys[field.provider]?.source ===
                                 "user") === section.active,

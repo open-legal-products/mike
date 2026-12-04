@@ -10,8 +10,8 @@ import {
     type ServiceResult,
 } from "../../lib/serviceResult";
 import {
-    DEFAULT_WEB_SEARCH_SETTINGS,
     WEB_SEARCH_FIELDS,
+    defaultWebSearchSettings,
     parseWebSearchUpdate,
     webSearchSettingsFromStored,
     type WebSearchSettings,
@@ -37,7 +37,7 @@ function isNotMigrated(error: unknown): boolean {
 
 /**
  * Reads the stored settings. A database that has not applied the migration
- * yet reads as the default (off) instead of failing every chat request.
+ * yet reads as the default instead of failing every chat request.
  */
 export async function loadWebSearchSettings(
     db: Db,
@@ -49,7 +49,7 @@ export async function loadWebSearchSettings(
         .eq("user_id", userId)
         .maybeSingle();
     if (error) {
-        if (isNotMigrated(error)) return DEFAULT_WEB_SEARCH_SETTINGS;
+        if (isNotMigrated(error)) return defaultWebSearchSettings();
         throw error;
     }
     return webSearchSettingsFromStored(
@@ -75,12 +75,12 @@ export const validateWebSearchPayload = parseWebSearchUpdate;
 function toStoredPatch(
     update: Partial<WebSearchSettings>,
 ): Record<string, unknown> {
+    const defaults = defaultWebSearchSettings();
     const patch: Record<string, unknown> = {};
     for (const field of WEB_SEARCH_FIELDS) {
         const value = update[field];
         if (value === undefined) continue;
-        patch[field] =
-            value === DEFAULT_WEB_SEARCH_SETTINGS[field] ? null : value;
+        patch[field] = value === defaults[field] ? null : value;
     }
     return patch;
 }
