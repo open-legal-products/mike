@@ -425,6 +425,37 @@ function loadShellPage(page, options) {
   return win?.loadFile(page, options);
 }
 
+// hiddenInset draws the traffic lights over the top-left of the page, where
+// the web app has its sidebar. The web app's shell reserves a strip of
+// --desktop-titlebar-inset at the top (0 in a browser); setting it here moves
+// the sidebar clear of the lights, and the strip becomes the window's drag
+// handle. 20px puts the lights midway between the window edge and the
+// sidebar. Only macOS draws controls over the page. The value is !important
+// because the web app's own 0px default would otherwise win the cascade.
+const TITLEBAR_INSET_CSS = `
+  :root { --desktop-titlebar-inset: 20px !important; }
+  [data-slot="desktop-titlebar"] { -webkit-app-region: drag; }
+`;
+// The pending insertCSS for the current document, or null when it has none.
+let titlebarInsetCss = null;
+
+function applyTitlebarInset() {
+  if (process.platform !== "darwin" || !win) return;
+  const contents = win.webContents;
+  if (!/^https?:/.test(contents.getURL())) return;
+  // Full screen hides the traffic lights, so there is nothing to clear.
+  const wanted = !win.isFullScreen();
+  if (wanted && !titlebarInsetCss) {
+    titlebarInsetCss = contents.insertCSS(TITLEBAR_INSET_CSS).catch(() => null);
+  } else if (!wanted && titlebarInsetCss) {
+    const inserted = titlebarInsetCss;
+    titlebarInsetCss = null;
+    void inserted
+      .then((key) => key && contents.removeInsertedCSS(key))
+      .catch(() => {});
+  }
+}
+
 function createWindow() {
   const { bounds } = loadSettings();
   win = new BrowserWindow({
@@ -438,7 +469,8 @@ function createWindow() {
     minHeight: 600,
     show: false,
     // Content draws up to the top edge behind inset traffic lights — the
-    // standard "modern mac app" look without touching the web app's CSS.
+    // standard "modern mac app" look. The web app leaves a strip clear for
+    // them; see applyProductChrome.
     titleBarStyle: isMac ? "hiddenInset" : "default",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -494,11 +526,17 @@ function createWindow() {
   // which resets the native regions to none.
   win.webContents.on("did-navigate", (_e, url) => {
     buildMenu(url);
+    // Inserted CSS does not outlive its document.
+    titlebarInsetCss = null;
     if (!isHttp(url)) return;
     void win.webContents
       .insertCSS("html, body { -webkit-app-region: no-drag; }")
       .catch(() => {});
+    applyTitlebarInset();
   });
+
+  win.on("enter-full-screen", applyTitlebarInset);
+  win.on("leave-full-screen", applyTitlebarInset);
 
   void connectOrExplain();
 }
