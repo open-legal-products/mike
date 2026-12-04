@@ -65,7 +65,7 @@ async function saveOpenAiKey(value) {
   if (await manage.isVisible()) {
     await manage.click();
     await dialog.getByRole("button", { name: "Clear", exact: true }).click();
-    await page.getByText("OpenAI API Key removed.").waitFor(deadline);
+    await add.waitFor(deadline);
   }
   await add.click();
   await dialog.getByRole("textbox", { name: "OpenAI API Key" }).fill(value);
