@@ -126,8 +126,13 @@ describe("useAssistantChat retry", () => {
         const retry = retryAction(result.current.toasts[0]);
         expect(retry).toBeDefined();
         unmount();
+        const toasts = renderHook(() => useToasts());
         await act(async () => { await retry?.onClick(); });
         expect(fetchMock).toHaveBeenCalledTimes(1);
+        // Leaving the chat says nothing about an answer still running.
+        const notice = toasts.result.current.find((toast) => toast.tone === "info");
+        expect(notice?.title).toBe("Chat closed");
+        expect(notice?.message).toBe("Open this chat again to retry.");
     });
 
     it("re-sends a failed first turn into the chat the stream created", async () => {
@@ -217,9 +222,10 @@ describe("useAssistantChat retry", () => {
         expect(result.current.chat.messages).toEqual([
             userMessage("question B"),
         ]);
-        expect(result.current.toasts.at(-1)?.message).toBe(
-            "This chat has changed. Send the message again from the chat it belongs to.",
-        );
+        expect(result.current.toasts.at(-1)).toMatchObject({
+            title: "This chat has changed",
+            message: "Send the message again from the chat it belongs to.",
+        });
     });
 
     it("ignores a stale retry while a newer turn is streaming", async () => {
@@ -260,9 +266,11 @@ describe("useAssistantChat retry", () => {
 
         expect(fetchMock).toHaveBeenCalledTimes(2);
         expect(liveSignal.aborted).toBe(false);
-        expect(result.current.toasts.at(-1)?.message).toBe(
-            "A newer message has replaced this one. Send it again if you still need an answer.",
-        );
+        expect(result.current.toasts.at(-1)).toMatchObject({
+            title: "Message replaced",
+            message:
+                "A newer message has replaced this one. Send it again if you still need an answer.",
+        });
 
         // The healthy turn keeps streaming into its own bubble.
         await act(async () => {

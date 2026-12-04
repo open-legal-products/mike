@@ -125,7 +125,7 @@ describe("AddinWorkspaceProvider", () => {
         act(() => announceWorkspaceGone());
 
         await waitFor(() => expect(result.current.workspaceId).toBe("personal"));
-        expect(notifyInfo).toHaveBeenCalledExactlyOnceWith(workspaceGoneMessage("Firm LLP"));
+        expect(notifyInfo).toHaveBeenCalledExactlyOnceWith("Organization unavailable", workspaceGoneMessage("Firm LLP"));
     });
 
     it("stays put, without a notice, when the organization is still listed", async () => {

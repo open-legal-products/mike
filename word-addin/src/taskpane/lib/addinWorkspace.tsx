@@ -91,7 +91,10 @@ export function AddinWorkspaceProvider({
     if (!goneNoticeRef.current || selection.workspaceId !== PERSONAL_WORKSPACE) {
       return;
     }
-    notifyInfo(workspaceGoneMessage(goneNoticeRef.current.name));
+    notifyInfo(
+      "Organization unavailable",
+      workspaceGoneMessage(goneNoticeRef.current.name),
+    );
     goneNoticeRef.current = null;
   }, [selection.workspaceId]);
 

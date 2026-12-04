@@ -219,7 +219,11 @@ describe("playbook rule form", () => {
     expect(lastRule(changed).fallbacks.map((p) => p.name)).toEqual([
       "Mutual cap",
     ]);
-    expect(screen.getByText("Removed Fallback 1.")).toBeVisible();
+    expect(screen.getByText("Fallback 1 removed")).toBeVisible();
+    // A notice with an action always has a message under its title.
+    expect(
+      screen.getByText("Its criteria went with it. Undo to put it back."),
+    ).toBeVisible();
 
     await openTab("Overview");
     await userEvent.type(screen.getByLabelText("Additional guidance"), "Later");

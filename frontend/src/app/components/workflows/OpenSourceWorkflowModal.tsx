@@ -11,7 +11,7 @@ import {
     FormTextInput,
 } from "@/app/components/ui/form-field";
 import { userFacingApiError } from "@/app/lib/userFacingError";
-import { LIQUID_GLASS_FLAT_CLASS } from "@mike/ui";
+import { LIQUID_GLASS_FLAT_CLASS, NoticeCardUI } from "@mike/ui";
 
 type OpenSourceContributorMode = "named" | "anonymous";
 type OpenSourceStatus = "idle" | "loading" | "complete";
@@ -330,9 +330,13 @@ export function OpenSourceWorkflowModal({
                     </div>
 
                     {error && (
-                        <p className="rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
-                            {error}
-                        </p>
+                        <NoticeCardUI
+                            role="alert"
+                            title="Workflow not submitted"
+                            message={error}
+                            onDismiss={() => setError(null)}
+                            dismissLabel="Dismiss warning"
+                        />
                     )}
                 </div>
             )}

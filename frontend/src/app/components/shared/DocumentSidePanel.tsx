@@ -3,8 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-    AlertCircle,
-    AlertTriangle,
     Check,
     Download,
     Eye,
@@ -20,7 +18,7 @@ import { DocumentPaneTitle } from "@/app/components/shared/DocumentPaneTitle";
 import { PdfView } from "@/app/components/shared/views/PdfView";
 import { DocxView } from "@/app/components/shared/views/DocxView";
 import { SpreadsheetView } from "@/app/components/shared/views/SpreadsheetView";
-import { CloseButton, PillButtonUI } from "@mike/ui";
+import { CloseButton, NoticeCardUI, PillButtonUI } from "@mike/ui";
 import type { Document } from "@/app/components/shared/types";
 import type { DocumentVersion } from "@/app/lib/mikeApi";
 import { cn } from "@/app/lib/utils";
@@ -29,7 +27,7 @@ import { reportFault,
     notifyError,
 } from "@/app/lib/userFacingError";
 import { resolveDocumentViewType } from "@/app/lib/documentViewType";
-import { textLayerWarning } from "@/app/lib/textLayerWarning";
+import { textLayerNotice } from "@/app/lib/textLayerWarning";
 import {
     LIQUID_FLOAT_PANEL_SURFACE_CLASS,
     LIQUID_GLASS_FLAT_CLASS,
@@ -280,7 +278,7 @@ export function DocumentSidePanel({
         selectedVersion?.page_count === undefined
             ? doc.page_count
             : selectedVersion.page_count;
-    const selectedTextLayerWarning = textLayerWarning(
+    const selectedTextLayerNotice = textLayerNotice(
         selectedPageCount,
         selectedVersion?.textless_page_count === undefined
             ? doc.textless_page_count
@@ -756,11 +754,14 @@ export function DocumentSidePanel({
                                         : "—"
                                 }
                             />
-                            {selectedTextLayerWarning && (
-                                <p className="flex items-start gap-1.5 rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-800">
-                                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                                    {selectedTextLayerWarning}
-                                </p>
+                            {selectedTextLayerNotice && (
+                                // Describes the file, so it cannot be closed.
+                                <NoticeCardUI
+                                    tone="info"
+                                    role="note"
+                                    title={selectedTextLayerNotice.title}
+                                    message={selectedTextLayerNotice.message}
+                                />
                             )}
                         </div>
                     </div>
@@ -833,6 +834,9 @@ export function DocumentSidePanel({
                                                     );
                                                 }}
                                                 aria-disabled={deleted}
+                                                aria-current={
+                                                    selected ? "true" : undefined
+                                                }
                                                 className={cn(
                                                     `group relative flex w-full flex-col overflow-hidden rounded-lg px-3 py-2 ${LIQUID_GLASS_FLAT_CLASS} ${LIQUID_GLASS_HOVER_CLASS} transition-all`,
                                                     deleted
@@ -985,10 +989,14 @@ export function DocumentSidePanel({
                     )}
 
                     {uploadError && (
-                        <div className="mx-4 mb-2 flex items-center gap-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-gray-900">
-                            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-600" />
-                            <span>{uploadError}</span>
-                        </div>
+                        <NoticeCardUI
+                            role="alert"
+                            className="mx-4 mb-2"
+                            title="New version not uploaded"
+                            message={uploadError}
+                            onDismiss={() => setUploadError(null)}
+                            dismissLabel="Dismiss warning"
+                        />
                     )}
 
                     <div

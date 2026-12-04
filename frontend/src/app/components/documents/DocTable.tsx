@@ -2784,6 +2784,8 @@ export function DocTable({
                         >
                             <div
                                 data-document-row
+                                data-slot="table-row"
+                                data-selected={isSelected ? "true" : undefined}
                                 data-document-id={doc.id}
                                 data-collection-row-key={`document:${doc.id}`}
                                 draggable={!catalog && renamingDocumentId !== doc.id}
@@ -3039,6 +3041,10 @@ export function DocTable({
                         >
                             <div
                                 data-folder-row
+                                data-slot="table-row"
+                                data-selected={
+                                    folderExplicitlySelected ? "true" : undefined
+                                }
                                 data-folder-id={folder.id}
                                 data-collection-row-key={`folder:${folder.id}`}
                                 draggable={!catalog && !isRenaming}
@@ -4374,6 +4380,7 @@ export function DocTable({
             <WarningPopup
                 open={!!documentRenameWarning}
                 onClose={() => setDocumentRenameWarning(null)}
+                title="Extension can't be changed"
                 message={documentRenameWarning}
             />
             <ConfirmPopup
@@ -4730,6 +4737,12 @@ export function DocTable({
                                                     <div key={doc.id}>
                                                         <div
                                                             data-document-row
+                                                            data-slot="table-row"
+                                                            data-selected={
+                                                                isSelected
+                                                                    ? "true"
+                                                                    : undefined
+                                                            }
                                                             data-document-id={doc.id}
                                                             data-collection-row-key={`document:${doc.id}`}
                                                             draggable={!catalog && renamingDocumentId !== doc.id}
@@ -5057,6 +5070,6 @@ function hasFilenameExtensionChange(previous: string, next: string) {
 function extensionChangeWarning(filename: string) {
     const extension = filenameExtension(filename);
     return extension
-        ? `File extensions cannot be changed here. Keep ${extension} at the end of the name.`
-        : "File extensions cannot be changed here.";
+        ? `Keep ${extension} at the end of the name.`
+        : "Keep the file's extension at the end of the name.";
 }

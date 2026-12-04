@@ -197,9 +197,17 @@ normal-size buttons), `text-[10px]` (badges, superscript citations),
 display style stays in one place. A plain page title is an `<h1>` passed as
 `PageHeader`'s children with `PAGE_HEADER_TITLE_CLASS` (from
 `shared/pageHeaderStyles.ts`), which is also what its breadcrumbs use. `PAGE_HEADER_ROW_CLASS` is what
-keeps that title on the line of the sidebar's logo text. The settings areas
-(`SettingsShell`) are titled by the same breadcrumbs ("Settings › Memory"),
-and each opens on an overview of its sections as cards (`SettingsOverview`).
+keeps that title on the line of the sidebar's logo text, with 12px above, below
+and at both sides at every screen size. From md up, the sidebar's own `md:mr-2`
+keeps every page 8px from it, whether it is a table, settings, a chat or a sheet,
+so a page never sets its own gap on that side. A page with a table is an
+`OpenPage` (from `shared/PageSheet.tsx`), which lines its header, toolbar and
+table up; only the tabular review, whose chat is a sheet beside it, is a
+`PageSheet`. What is inside a sheet starts at its outer edge, under its
+1px border (which it clips), so its title, toolbar and table sit where an open
+page's do. The settings areas (`SettingsShell`) are titled by the same breadcrumbs
+("Settings › Memory"), and each opens on an overview of its sections as cards
+(`SettingsOverview`).
 
 ## Spacing and radius
 
@@ -331,7 +339,7 @@ Use the lowest tier that communicates the required depth:
 | --- | --- | --- |
 | Flat | `liquid-glass-flat` | Solid-fill assistant response/message surfaces, tables, glass cards, and signup/login/onboarding cards. |
 | Subtle | `liquid-glass-subtle` | Modal inputs, dropdown triggers, tab pills, PageHeader actions, and search/select controls. |
-| Float | `liquid-glass-float` | Solid-fill open dropdowns/submenus, `AppSidebar`, page sheets (`PageSheet`), and persistent app/assistant/document/tabular side panels. Uses the original AppSidebar shadow depth. |
+| Float | `liquid-glass-float` | Solid-fill open dropdowns/submenus, `AppSidebar`, the tabular review's sheet (`PageSheet`), and persistent app/assistant/document/tabular side panels. Uses the original AppSidebar shadow depth. |
 | Modal | `liquid-glass-modal` | The modal frame only; modal contents use the appropriate general tier. |
 | Translucent | `liquid-glass-translucent` | Chat composer, ask-input surfaces, slash menus, and other translucent content overlays. |
 | Translucent even modifier | `liquid-glass-translucent-even` | A small translucent surface its buttons fill, such as the highlight bubble: no insets, and the same edge all round. Use `LIQUID_GLASS_TRANSLUCENT_EVEN_CLASS`. |
@@ -342,11 +350,17 @@ state treatment:
 
 | State | Class constant | Rendered class | Use for |
 | --- | --- | --- | --- |
-| General hover | `LIQUID_GLASS_HOVER_CLASS` | `liquid-glass-hover` | Liquid-glass controls and rows outside a modal. |
-| General selected | `LIQUID_GLASS_SELECTED_CLASS` | `liquid-glass-selected` | Selected liquid-glass controls and rows outside a modal. |
+| General hover | `LIQUID_GLASS_HOVER_CLASS` | `liquid-glass-hover` | Liquid-glass controls and rows outside a modal, plus table rows and FileDirectory's rows wherever they appear. |
+| General selected | `LIQUID_GLASS_SELECTED_CLASS` | `liquid-glass-selected` | Selected liquid-glass controls and rows outside a modal, plus selected table and FileDirectory rows. Selected rows that meet join into one block with rounded outer corners (`watchJoinedSelectedRows` in `TablePrimitive.tsx`). |
 | General pressed | `LIQUID_GLASS_PRESSED_CLASS` | `liquid-glass-pressed` | Momentary press feedback where needed. |
-| Modal row hover | `LIQUID_GLASS_MODAL_ROW_HOVER_CLASS` | `liquid-glass-modal-row-hover` | FileDirectory, Quick Actions, workflow picker, and other rows on a modal frame. |
+| Modal row hover | `LIQUID_GLASS_MODAL_ROW_HOVER_CLASS` | `liquid-glass-modal-row-hover` | Quick Actions, workflow picker, and other rows on a modal frame. |
 | Modal row selected | `LIQUID_GLASS_MODAL_ROW_SELECTED_CLASS` | `liquid-glass-modal-row-selected` | Selected rows on a modal frame. |
+
+In a table, a row's hover and selected fills have rounded ends, except where
+a selected row touches another selected row: those corners are square, so a run
+of selected rows reads as one block. A row rendered with `TableRow` gets this
+inside `TableScrollArea`; a hand-built row needs `data-slot="table-row"` and
+`data-selected` when selected. The tabular review's grid keeps square rows.
 
 The modal row pair is intentionally distinct because `liquid-glass-modal` has
 a darker resting fill. Do not use it for inputs or buttons merely because they
@@ -431,7 +445,7 @@ keep their own spacing and should not receive this attribute.
 | `CitationPillUI` | `shared/ui` | Canonical numbered citation control for web, tabular review, and Word. Uses neutral gray by default, red for verification errors, and blue for the selected state. |
 | `InputUI` | `shared/ui` | Canonical shadcn input for the web app and Word add-in. |
 | `form-field` | `components/ui` | `FormTextInput` (glass/minimal variants) and `FieldLabel` for app forms. |
-| `NoticeCardUI` | `shared/ui` | The one card every notice is drawn with: glass surface, tone icon (error/success/info), title, message, action row, close button. Do not use it directly in a screen; use one of the two wrappers below. |
+| `NoticeCardUI` | `shared/ui` | The one card every notice is drawn with: glass surface, tone icon (error/success/info), title, message, action row, optional close button. Floating notices go through one of the two wrappers below; a notice in the page's flow (a conflict in an editor, an error under a form, a status in a panel) renders it directly, and leaves out `onDismiss` when it cannot be closed. |
 | `WarningPopup` | `components/popups` | The `NoticeCardUI` for every warning. A component opens and closes it with `open` / `onClose`; `AppToasts` renders one per `notifyError`. |
 | `search-bar` | `components/ui` | Search input with clear button. Pass `label` for a meaningful accessible name. |
 | `dropdown` | `shared/ui` | The one dropdown for the web app and the Word add-in: Radix menu behaviour with the liquid-glass look. See "Dropdowns" below. |
@@ -575,7 +589,22 @@ rendering the same card. The card's dismiss control is the shared
 
 The title, message and supplementary content share one text column beside
 the icon. Callers should not add their own left padding to supplementary
-content.
+content. Every notice has a title: `title` is required on `NoticeCardUI`,
+`WarningPopup`, `showToast`, `notifySuccess` and `notifyInfo`. A notice with
+a sentence to say gets a short title and the sentence as its message
+("Memory update failed" / "Existing memory is unchanged."); a short
+confirmation ("You're back online") is a title alone, with no trailing
+period. A notice with buttons always has a message too, because a lone
+title beside an action row leaves the card looking half empty ("Fallback 2
+removed" / "Its criteria went with it. Undo to put it back."); `ToastInput`
+requires one whenever `actions` is set. The title and icon take the tone's colour (red for errors, green
+for success, blue for info) and the message stays black. Success and info
+use the -700 shades, which `globals.css` lightens for dark mode. Every boxed
+message in the page's flow is a `NoticeCardUI` too, not a tinted box of its
+own; a plain line of red text under a field stays a field error.
+
+The card has 12px of padding (`p-3`) on every side, and the close button is
+centred on the title's first line.
 
 Both appear in one column at the top centre of the page. `ToastViewportUI`
 owns that column, and a `WarningPopup` renders into it, so a popup and a
@@ -599,7 +628,8 @@ offline listener), calls `notifyError`; `AppToasts` draws what it raises with
 
 No two actions on one notice share a look. The last action in the row is the
 primary one and is a black pill (`WarningPopup`'s `primaryAction` always
-is); the one before it is a white pill; any further action is plain text.
+is); the one before it is plain text; a third action is a blue pill at
+the left of the row, apart from the two on the right.
 Contact support comes first in the row, so it is black only when it is the
 sole action. Style a custom action with
 `noticeActionClassName(noticeActionEmphasis(index, count))`.

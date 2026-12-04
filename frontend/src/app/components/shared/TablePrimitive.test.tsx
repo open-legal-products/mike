@@ -9,6 +9,7 @@ import {
     TableScrollArea,
     TablePrimaryCell,
     TableRow,
+    markJoinedSelectedRows,
     rowActionSelectionIds,
     selectionAnchorAfterRowSelection,
     selectionRangeIds,
@@ -136,6 +137,116 @@ describe("table filters", () => {
     });
 });
 
+describe("selected row joins", () => {
+    function rowNamed(name: string) {
+        return screen.getByText(name).closest('[data-slot="table-row"]')!;
+    }
+
+    function joins(name: string) {
+        const row = rowNamed(name);
+        return [
+            row.hasAttribute("data-joined-above") ? "above" : null,
+            row.hasAttribute("data-joined-below") ? "below" : null,
+        ].filter(Boolean);
+    }
+
+    function Rows({ selected }: { selected: string[] }) {
+        return (
+            <TableScrollArea>
+                {["One", "Two", "Three", "Four"].map((name) => (
+                    <TableRow key={name} selected={selected.includes(name)}>
+                        {name}
+                    </TableRow>
+                ))}
+            </TableScrollArea>
+        );
+    }
+
+    it("marks a row as a table row, and selected when it is", () => {
+        render(<Rows selected={["Two"]} />);
+        expect(rowNamed("Two")).toHaveAttribute("data-selected", "true");
+        expect(rowNamed("One")).not.toHaveAttribute("data-selected");
+    });
+
+    it("joins selected rows that meet, and leaves a lone one rounded", async () => {
+        const { rerender } = render(<Rows selected={["One", "Two", "Four"]} />);
+        expect(joins("One")).toEqual(["below"]);
+        expect(joins("Two")).toEqual(["above"]);
+        expect(joins("Three")).toEqual([]);
+        expect(joins("Four")).toEqual([]);
+
+        // Selecting the row between them joins all four.
+        rerender(<Rows selected={["One", "Two", "Three", "Four"]} />);
+        await vi.waitFor(() =>
+            expect(joins("Three")).toEqual(["above", "below"]),
+        );
+        expect(joins("Four")).toEqual(["above"]);
+
+        rerender(<Rows selected={["Four"]} />);
+        await vi.waitFor(() => expect(joins("Four")).toEqual([]));
+        expect(joins("One")).toEqual([]);
+    });
+
+    it("joins rows at different depths, but not ones with something between", () => {
+        render(
+            <TableScrollArea>
+                <div>
+                    <TableRow selected>Folder</TableRow>
+                    <div>
+                        <TableRow selected>Inside</TableRow>
+                    </div>
+                </div>
+                <div>
+                    <TableRow selected>Next</TableRow>
+                </div>
+            </TableScrollArea>,
+        );
+        expect(joins("Folder")).toEqual(["below"]);
+        expect(joins("Inside")).toEqual(["above", "below"]);
+
+        // A version list opened below "Inside" moves "Next" down.
+        const place = (name: string, top: number) => {
+            (rowNamed(name) as HTMLElement).getBoundingClientRect = () =>
+                ({ top, bottom: top + 40 }) as DOMRect;
+        };
+        place("Folder", 0);
+        place("Inside", 40);
+        place("Next", 160);
+        markJoinedSelectedRows(document.body);
+        expect(joins("Folder")).toEqual(["below"]);
+        expect(joins("Inside")).toEqual(["above"]);
+        expect(joins("Next")).toEqual([]);
+    });
+
+    // DocTable renders its documents before its folders and interleaves
+    // them with CSS `order`: rows join in the order they are shown.
+    it("joins rows in the order they are shown, not the document's", () => {
+        render(
+            <TableScrollArea>
+                <div>
+                    <TableRow selected>A.pdf</TableRow>
+                    <TableRow selected>Z.pdf</TableRow>
+                </div>
+                <div>
+                    <TableRow selected>M folder</TableRow>
+                </div>
+            </TableScrollArea>,
+        );
+        const place = (name: string, top: number) => {
+            (rowNamed(name) as HTMLElement).getBoundingClientRect = () =>
+                ({ top, bottom: top + 40 }) as DOMRect;
+        };
+        // Shown A, M, Z.
+        place("A.pdf", 0);
+        place("M folder", 40);
+        place("Z.pdf", 80);
+        markJoinedSelectedRows(document.body);
+        expect(joins("A.pdf")).toEqual(["below"]);
+        expect(joins("M folder")).toEqual(["above", "below"]);
+        expect(joins("Z.pdf")).toEqual(["above"]);
+    });
+});
+
 describe("table skeletons", () => {
     it("uses the same geometry as a table checkbox", () => {
         const { container } = render(<SkeletonCheckbox />);
@@ -165,11 +276,11 @@ describe("table surface", () => {
                 <div>Rows</div>
             </TableScrollArea>,
         );
-        // 3px + 1px border + the first cell's 12px = the title's 16px;
-        // 11px + 1px + 12px = 24px from md up.
-        expect(container.firstElementChild).toHaveClass(
-            "mx-[3px]",
-            "md:mx-[11px]",
+        // -1px + the surface's 1px border + the first cell's 12px = the
+        // title's 12px, at every screen size.
+        expect(container.firstElementChild).toHaveClass("-mx-px");
+        expect(container.firstElementChild!.className).not.toMatch(
+            /md:-?m[xlr]-/,
         );
     });
 
@@ -179,14 +290,12 @@ describe("table surface", () => {
                 <div>Rows</div>
             </TableScrollArea>,
         );
-        // The page header's own margins: the title's on the left, the
-        // buttons' on the right.
-        expect(container.firstElementChild).toHaveClass(
-            "mx-4",
-            "md:ml-6",
-            "md:mr-5",
+        // The page header's own 12px: the title's on the left, the buttons'
+        // on the right.
+        expect(container.firstElementChild).toHaveClass("mx-3");
+        expect(container.firstElementChild!.className).not.toMatch(
+            /md:m[xlr]-/,
         );
-        expect(container.firstElementChild).not.toHaveClass("md:mx-[11px]");
     });
 
     it("uses the table surface without a persistent liquid-glass class", () => {

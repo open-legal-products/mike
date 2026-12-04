@@ -36,7 +36,8 @@ interface WarningPopupAction {
 interface WarningPopupProps {
     open: boolean;
     onClose: () => void;
-    title?: ReactNode;
+    /** Required, as on every notice: a short headline. */
+    title: ReactNode;
     message?: ReactNode;
     children?: ReactNode;
     icon?: ReactNode;

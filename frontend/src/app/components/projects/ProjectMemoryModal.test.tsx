@@ -114,6 +114,19 @@ describe("ProjectMemoryModal", () => {
     );
   });
 
+  // The loaded card and editor fill the modal's body, so the skeleton does
+  // too: nothing should resize when memory arrives.
+  it("fills the body while memory loads", () => {
+    vi.mocked(getProjectMemory).mockReturnValue(new Promise(() => {}));
+    renderModal();
+
+    const skeleton = screen.getByLabelText("Loading project memory");
+    expect(skeleton).toHaveClass("flex", "min-h-0", "flex-1", "flex-col");
+    const block = skeleton.lastElementChild;
+    expect(block).toHaveClass("min-h-0", "flex-1");
+    expect(block).not.toHaveClass("h-80");
+  });
+
   it("lets viewers read memory without edit or delete controls", async () => {
     renderModal();
 
@@ -157,7 +170,7 @@ describe("ProjectMemoryModal", () => {
 
     const { unmount } = renderModal();
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The latest automatic update failed",
+      "Memory update failed",
     );
 
     await user.click(screen.getByRole("button", { name: "Dismiss warning" }));

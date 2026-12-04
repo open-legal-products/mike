@@ -75,7 +75,7 @@ describe("WarningPopup", () => {
         render(
             <>
                 <ToastViewportUI />
-                <WarningPopup open message="Upload failed." onClose={() => {}} />
+                <WarningPopup open title="Upload failed" onClose={() => {}} />
             </>,
         );
 
@@ -99,7 +99,7 @@ describe("WarningPopup", () => {
         );
         expect(cardShape(screen.getByRole("alert"))).toMatchInlineSnapshot(`
           [
-            "div.pointer-events-auto relative flex rounded-2xl px-2 py-2 text-xs liquid-glass-float focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-2|",
+            "div.pointer-events-auto relative flex rounded-2xl p-3 text-xs liquid-glass-float focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-2|",
             "div.flex min-w-0 flex-1 items-start gap-1.5 text-red-600|",
             "div.flex shrink-0 items-center h-5|",
             "svg.lucide lucide-circle-exclamation-point lucide-alert-circle lucide-circle-alert h-3 w-3 shrink-0 text-red-600|",
@@ -107,12 +107,12 @@ describe("WarningPopup", () => {
             "line.|",
             "line.|",
             "div.min-w-0 flex-1 [overflow-wrap:anywhere]|",
-            "div.text-sm font-medium mb-1|Save failed",
+            "div.pr-5 text-sm font-medium mb-1|Save failed",
             "div.text-black|Please try again.",
             "div.mt-2 flex flex-wrap items-center justify-end gap-1.5|",
             "button.inline-flex items-center justify-center gap-1.5 rounded-full font-medium transition active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 bg-gray-950/88 text-white shadow-[0_3px_9px_rgba(15,23,42,0.10),inset_1px_1px_0_rgba(255,255,255,0.22),inset_-1px_-1px_0_rgba(255,255,255,0.10),inset_-4px_-4px_9px_rgba(15,23,42,0.2)] hover:bg-gray-900/90 disabled:hover:bg-gray-950/88 h-7 px-3 text-xs leading-none has-[svg]:pl-2 has-[img]:pl-2|",
             "span.contents|Retry",
-            "button.inline-flex items-center justify-center gap-1.5 rounded-full font-medium transition active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 liquid-glass-flat liquid-glass-hover text-gray-700 p-0 text-[11px] leading-none h-4 w-4 shrink-0 absolute right-2 top-2|",
+            "button.inline-flex items-center justify-center gap-1.5 rounded-full font-medium transition active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100 liquid-glass-flat liquid-glass-hover text-gray-700 p-0 text-[11px] leading-none h-4 w-4 shrink-0 absolute right-3 top-3.5|",
             "span.contents|",
             "svg.lucide lucide-x h-2.5 w-2.5|",
             "path.|",

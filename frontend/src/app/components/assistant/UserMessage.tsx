@@ -2,10 +2,10 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Waypoints } from "lucide-react";
 import { PlaybookSkeuoIcon } from "../shared/AppSidebarSkeuoIcons";
 import { playbookPath } from "../playbooks/PlaybookTable";
 import { FileTypeIcon } from "../shared/FileTypeIcon";
+import { WorkflowSkeuoIcon } from "../shared/AppSidebarSkeuoIcons";
 import type { MessageFile } from "../shared/types";
 import { LIQUID_GLASS_FLAT_CLASS, ExcerptModalUI, ExcerptPillUI } from "@mike/ui";
 import {
@@ -68,14 +68,14 @@ export function UserMessage({
                                         aria-label={`Open workflow ${workflow.title}`}
                                         className="inline-flex min-w-0 items-center gap-1 rounded-full transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
                                     >
-                                        <Waypoints className="h-2.5 w-2.5 shrink-0" />
+                                        <WorkflowSkeuoIcon className="h-3.5 w-3.5 shrink-0" />
                                         <span className="max-w-[140px] truncate">
                                             {workflow.title}
                                         </span>
                                     </button>
                                 ) : (
                                     <>
-                                        <Waypoints className="h-2.5 w-2.5 shrink-0" />
+                                        <WorkflowSkeuoIcon className="h-3.5 w-3.5 shrink-0" />
                                         <span className="max-w-[140px] truncate">
                                             {workflow.title}
                                         </span>

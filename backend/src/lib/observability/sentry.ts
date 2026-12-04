@@ -50,7 +50,9 @@ const CONSOLE_MECHANISM = "auto.core.capture_console";
  * travels the same `tool-error` path and is not a failure at all.
  * @sentry 11.10 renamed the mechanism from `auto.vercelai.channel` to
  * `auto.ai.vercelai`; match both, and let sentry.transport.test.ts catch the
- * next rename against the real integration.
+ * next rename against the real integration. initSentry leaves the integration
+ * out (withoutVercelAI); this drop still applies if it is installed again, for
+ * example after a rename defeats that name check.
  */
 const VERCEL_AI_TOOL_ERROR_MECHANISM = /^auto\.(?:ai\.)?vercelai(?:\.|$)/;
 const NESTED_SEARCH_DEPTH = 2;
@@ -935,6 +937,21 @@ export function telemetryBudget(perDay: number, now: () => number = Date.now): T
   };
 }
 
+type Integrations = Extract<Sentry.NodeOptions["integrations"], unknown[]>;
+
+/**
+ * Sentry's VercelAI integration, a default whenever tracesSampleRate is set
+ * (0 included), taps each streamed model call on the AI SDK's `ai:telemetry`
+ * channel. When the SDK publishes a redacted copy of the call's result, as it
+ * does for an OpenAI request with tools, the tap locks the stream the caller
+ * still reads: "The ReadableStream is locked". Nothing it records leaves the
+ * process here (spans are dropped by the transport, its tool-error events by
+ * scrubEvent), so it is left out.
+ */
+function withoutVercelAI(own: Integrations): (defaults: Integrations) => Integrations {
+  return (defaults) => [...defaults.filter(({ name }) => name !== "VercelAI"), ...own];
+}
+
 /**
  * Initialise Sentry for this process. Safe to call more than once; returns
  * whether tracking is active. MUST run before Express/HTTP modules load so
@@ -985,7 +1002,7 @@ export function initSentry(
     attachStacktrace: true,
     // Bodies are stripped in beforeSend as well; not collecting them at all
     // means they never sit in memory on the event either.
-    integrations: [
+    integrations: withoutVercelAI([
       privacyBoundaryIntegration({
         acceptEvent: eventBudget({ repeatEventsPerDay: config.repeatEventsPerDay, eventsPerDay: config.eventsPerDay }),
         ...(sentryLogsEnabled(env) ? { telemetry: telemetryBudget(sentryLogsPerDay(env)) } : {}),
@@ -999,7 +1016,7 @@ export function initSentry(
       // exactly as an install without Sentry would (the API is restarted by
       // its supervisor, the worker thread is respawned by index.ts).
       Sentry.onUnhandledRejectionIntegration({ mode: "strict" }),
-    ],
+    ]),
     initialScope: {
       tags: { service: "mike-backend", role, install: config.install, build_mode: backendBuildMode(env, config.development), diagnostics_version: "2" },
     },

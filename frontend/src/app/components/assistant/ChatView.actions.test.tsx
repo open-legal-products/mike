@@ -484,9 +484,11 @@ describe("ChatView header actions", () => {
         const onNewChat = vi.fn();
         renderView(cancel, [], null, undefined, onNewChat);
 
+        // 12px from the top and the right: the middle of the group is then
+        // on the line of the sidebar's toggle.
         expect(
             document.querySelector('[data-slot="chat-header-actions"]'),
-        ).toHaveClass("top-[15px]", "right-5");
+        ).toHaveClass("top-3", "right-3");
         expect(
             document.querySelector('[data-slot="chat-messages-content"]'),
         ).toHaveStyle({ paddingTop: "76px" });
