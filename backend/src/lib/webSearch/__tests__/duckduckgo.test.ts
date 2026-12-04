@@ -3,13 +3,16 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const library = vi.hoisted(() => ({ search: vi.fn() }));
+const library = vi.hoisted(() => ({ search: vi.fn(), loaded: 0 }));
 const report = vi.hoisted(() => ({ reportSearchBackendFailure: vi.fn() }));
 
-vi.mock("duck-duck-scrape", () => ({
-    SafeSearchType: { STRICT: 0, MODERATE: -1, OFF: -2 },
-    search: library.search,
-}));
+vi.mock("duck-duck-scrape", () => {
+    library.loaded += 1;
+    return {
+        SafeSearchType: { STRICT: 0, MODERATE: -1, OFF: -2 },
+        search: library.search,
+    };
+});
 vi.mock("../failureReport", () => report);
 
 import {
@@ -32,6 +35,18 @@ const result = (n: number) => ({
 });
 
 describe("DuckDuckGo search", () => {
+    it("loads the scraping library only once a search runs", async () => {
+        expect(library.loaded).toBe(0);
+        library.search.mockResolvedValue({ noResults: true, vqd: "1", results: [] });
+
+        await duckduckgo.search("q", null, deps());
+
+        expect(library.loaded).toBe(1);
+        expect(DUCKDUCKGO_SEARCH_OPTIONS.safeSearch).toBe(
+            (await import("duck-duck-scrape")).SafeSearchType.MODERATE,
+        );
+    });
+
     beforeEach(() => {
         library.search.mockReset();
         report.reportSearchBackendFailure.mockReset();
@@ -64,6 +79,22 @@ describe("DuckDuckGo search", () => {
 
         await expect(duckduckgo.search("zzz", null, deps())).resolves.toEqual([]);
         expect(report.reportSearchBackendFailure).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["no results at all", []],
+        ["none it can read", [{ title: "Untitled", description: "no address" }]],
+    ])("reports a changed page format when the page has results and %s are parsed", async (_name, results) => {
+        library.search.mockResolvedValue({ noResults: false, vqd: "1", results });
+
+        const failure = await duckduckgo.search("secret matter", null, deps()).catch((caught: unknown) => caught);
+
+        expect(failure).toBeInstanceOf(DuckDuckGoSearchError);
+        expect(failure).toMatchObject({ failure: "parse" });
+        expect(report.reportSearchBackendFailure).toHaveBeenCalledWith("parse", {
+            backend: "duckduckgo",
+            libraryVersion: DUCK_DUCK_SCRAPE_VERSION,
+        });
     });
 
     it.each([

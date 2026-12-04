@@ -161,7 +161,7 @@ export const makePiDriver: MakeDriver = async (script: ScriptStep[], options = {
   let next = 0;
   const server = await startLoopbackProvider(async (_request, res) => {
     const step = script[next];
-    if (!(step?.kind === "fail" && step.error.status !== undefined)) next += 1;
+    if (!(step?.kind === "fail" && step.error.status !== undefined && !step.once)) next += 1;
     if (!step) {
       res.writeHead(500, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: { message: "the script has no step for this request" } }));

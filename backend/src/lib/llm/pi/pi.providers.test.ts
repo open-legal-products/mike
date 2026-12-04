@@ -403,12 +403,15 @@ describe("Vercel AI Gateway requests", () => {
     expect(JSON.stringify(gpt.body.messages)).not.toContain("cache_control");
   });
 
-  it("use the configured gateway's origin", async () => {
-    vi.stubEnv("VERCEL_AI_GATEWAY_BASE_URL", "https://gateway.example/v4/ai");
+  it.each([
+    ["https://gateway.example/v4/ai", "https://gateway.example/v1/chat/completions"],
+    ["https://proxy.example/vercel/v3/ai/", "https://proxy.example/vercel/v1/chat/completions"],
+  ])("use the configured gateway %s, and any path in front of its version", async (configured, sent) => {
+    vi.stubEnv("VERCEL_AI_GATEWAY_BASE_URL", configured);
 
     await firstRequest("completions", turn("vercel/openai/gpt-6.1-sol", VERCEL));
 
-    expect(originals[0]).toBe("https://gateway.example/v1/chat/completions");
+    expect(originals[0]).toBe(sent);
   });
 });
 

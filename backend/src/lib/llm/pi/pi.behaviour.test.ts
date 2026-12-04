@@ -168,6 +168,35 @@ describe("tool calls", () => {
     );
   });
 
+  it("never start once the user has stopped the turn, even when the stop came as the step ended", async () => {
+    const server = await provider((_request, res) => {
+      sseHead(res);
+      completionsChunk(res, chunk({ tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "read_document", arguments: '{"doc_id":"d"}' } }] }));
+      completionsChunk(res, chunk({}, "tool_calls", { usage: USAGE }));
+      completionsChunk(res, "[DONE]");
+      res.end();
+    });
+    declare(server);
+    const controller = new AbortController();
+    const runTools = vi.fn(async (calls: NormalizedToolCall[]) =>
+      calls.map((call) => ({ tool_use_id: call.id, content: "edited" })),
+    );
+
+    await expect(
+      streamPi(
+        turn({
+          tools: READ,
+          runTools,
+          abortSignal: controller.signal,
+          callbacks: { onToolCallStart: () => controller.abort() },
+        }),
+      ),
+    ).rejects.toThrow("Stream aborted.");
+
+    expect(runTools).not.toHaveBeenCalled();
+    expect(server.requests).toHaveLength(1);
+  });
+
   it("never run when the stream closes partway through their arguments", async () => {
     const server = await provider((_request, res) => {
       sseHead(res);
@@ -281,6 +310,12 @@ describe("Anthropic requests", () => {
 });
 
 describe("provider errors", () => {
+  it("leave the word Bearer alone where no token follows it", () => {
+    expect(redactSecrets("Authorization header must be a Bearer token, got Basic.", "sk-user-0123456789")).toBe(
+      "Authorization header must be a Bearer token, got Basic.",
+    );
+  });
+
   it("redact the key whole, in part, short, and any key-shaped token", () => {
     const key = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789";
     expect(redactSecrets(`Incorrect API key provided: ${key}.`, key)).toBe("Incorrect API key provided: [redacted].");
@@ -288,7 +323,7 @@ describe("provider errors", () => {
     expect(redactSecrets("bad key: k7Qz!", "k7Qz")).toBe("bad key: [redacted]!");
     expect(redactSecrets("the k7Qzx word", "k7Qz")).toBe("the k7Qzx word");
     expect(redactSecrets("other key sk-ant-api03-ZZZZZZZZZZZZZZZZ leaked", undefined)).toBe("other key [redacted] leaked");
-    expect(redactSecrets("Authorization: Bearer abc.def", undefined)).toBe("Authorization: Bearer [redacted]");
+    expect(redactSecrets("Authorization: Bearer ya29.a0AfB_byC3dEfGhIjK", undefined)).toBe("Authorization: Bearer [redacted]");
   });
 
   it("from a provider that echoes part of the key do not carry it", async () => {

@@ -22,6 +22,7 @@ import {
   call,
   callTools,
   fail,
+  failOnce,
   respond,
   say,
   stall,
@@ -498,6 +499,48 @@ export function defineContractSuite(
     });
 
     describe("tool failures", () => {
+      test("a tool's own abort, when the user did not stop the turn, is a failure, not a cancel", async () => {
+        const driver = await makeDriver([callTools(call("c1", "read_document", { doc_id: "doc-0" }))]);
+        const cause = new DOMException("tool transport reset", "AbortError");
+
+        const error = await caught(
+          driver.stream(
+            params({
+              runTools: async () => {
+                throw cause;
+              },
+            }),
+          ),
+        );
+
+        expect(error).toMatchObject({ name: "Error", message: "tool transport reset", cause });
+        expect(readsAsCancel(error)).toBe(false);
+        await tick();
+        expect(driver.requests).toHaveLength(1);
+      });
+
+      test("a tool that stops the turn and then fails reports its own failure", async () => {
+        const driver = await makeDriver([callTools(call("c1", "read_document", { doc_id: "doc-0" }))]);
+        const controller = new AbortController();
+        const failure = new Error("document lookup failed");
+
+        const error = await caught(
+          driver.stream(
+            params({
+              abortSignal: controller.signal,
+              runTools: async () => {
+                controller.abort();
+                throw failure;
+              },
+            }),
+          ),
+        );
+
+        expect(error).toBe(failure);
+        await tick();
+        expect(driver.requests).toHaveLength(1);
+      });
+
       test("a runTools failure ends the turn with the same error and no further step", async () => {
         class Pause extends Error {}
         const pause = new Pause("Waiting for user input.");
@@ -623,6 +666,32 @@ export function defineContractSuite(
         expect(driver.requests.map((q) => q.toolsAllowed)).toEqual([true, true, false]);
         expect(r.of("notice")).toEqual([]);
       });
+
+      test("a call on the step that forbids tools fails the turn, announced and run never", async () => {
+        const driver = await makeDriver([
+          respond("tool-calls", [say("Brief. "), call("c1", "read_document", { doc_id: "doc-0" })]),
+        ]);
+        const r = recorder();
+
+        const error = await caught(
+          driver.stream(
+            params({
+              maxIterations: 1,
+              finishWithoutToolsOnLastStep: true,
+              callbacks: r.callbacks,
+              runTools: r.runTools,
+            }),
+          ),
+        );
+
+        expect((error as Error).message).toBe(
+          "Model response contained a tool call even though tool choice was none.",
+        );
+        expect(r.events).toEqual([["text", "Brief. "]]);
+        expect(r.batches).toEqual([]);
+        await tick();
+        expect(driver.requests).toHaveLength(1);
+      });
     });
 
     describe("stop notices", () => {
@@ -722,7 +791,7 @@ export function defineContractSuite(
         expect(r.batches.map((b) => b.map((c) => c.id))).toEqual([["late"]]);
       });
 
-      test("reports its tokens with the follow-up finish reason", async () => {
+      test("reports its tokens with the follow-up finish reason, once its tool has run", async () => {
         const driver = await makeDriver([
           answer("Answer [1]."),
           callTools(call("late", "cite_sources", citeInput)),
@@ -734,6 +803,11 @@ export function defineContractSuite(
         );
 
         expect(r.of("usage").map((e) => e[2])).toEqual(["stop", FOLLOW_UP_FINISH_REASON]);
+        expect(r.events.map((e) => e[0]).filter((kind) => kind === "run" || kind === "usage")).toEqual([
+          "usage",
+          "run",
+          "usage",
+        ]);
       });
 
       test("runs no step when the check asks for nothing", async () => {
@@ -890,6 +964,28 @@ export function defineContractSuite(
         });
       });
 
+      test("reports a step's usage once its tools have run, and none for a batch that fails", async () => {
+        const driver = await makeDriver([
+          callTools(call("c1", "read_document", { doc_id: "doc-0" })),
+          callTools(call("c2", "read_document", { doc_id: "doc-1" })),
+        ]);
+        const r = recorder();
+        let batches = 0;
+        const runTools = async (calls: NormalizedToolCall[]) => {
+          if (++batches === 2) throw new Error("tool failed");
+          return r.runTools(calls);
+        };
+
+        await expect(
+          driver.stream(params({ callbacks: r.callbacks, runTools })),
+        ).rejects.toThrow("tool failed");
+
+        expect(r.events.filter((e) => e[0] === "run" || e[0] === "usage").map((e) => e[0])).toEqual([
+          "run",
+          "usage",
+        ]);
+      });
+
       test("reports a step cut off at the output limit as length", async () => {
         const driver = await makeDriver([respond("length", [say("Cut")])]);
         const r = recorder();
@@ -1006,6 +1102,20 @@ export function defineContractSuite(
 
         expect(readsAsCancel(error)).toBe(false);
         expect((error as Error).message).toContain("Stream aborted.");
+      });
+
+      test("a transient failure before any output is retried, and the turn goes on", async () => {
+        const driver = await makeDriver([
+          failOnce({ message: "overloaded", status: 503 }),
+          answer("Recovered."),
+        ]);
+        const r = recorder();
+
+        const result = await driver.stream(params({ callbacks: r.callbacks }));
+
+        expect(result.fullText).toBe("Recovered.");
+        expect(r.text()).toBe("Recovered.");
+        expect(driver.requests).toHaveLength(2);
       });
 
       for (const [status, guidance] of [

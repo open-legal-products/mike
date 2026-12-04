@@ -69,8 +69,8 @@ function withoutEchoes(text: string, key: string): string {
 }
 
 /**
- * Remove the request's own keys, any key-shaped token, and anything sent as
- * a bearer token from provider text: some providers echo the key they
+ * Remove the request's own keys, any key-shaped token, and any token-length
+ * value sent as a bearer token from provider text: some providers echo the key they
  * refused, whole or in part. A run of 8 or more key characters that occurs
  * in a key is taken for an echo of it; a key shorter than 8 characters is
  * removed only where it stands as a whole word, so a short key does not
@@ -78,7 +78,7 @@ function withoutEchoes(text: string, key: string): string {
  */
 export function redactSecrets(text: string, ...secrets: Array<string | undefined>): string {
   let out = text
-    .replace(/\bBearer\s+[^\s"',]+/gi, "Bearer [redacted]")
+    .replace(/\bBearer\s+[^\s"',]{16,}/gi, "Bearer [redacted]")
     .replace(KEY_SHAPED, "[redacted]");
   for (const secret of secrets) {
     const key = secret?.trim();
@@ -91,6 +91,30 @@ export function redactSecrets(text: string, ...secrets: Array<string | undefined
     }
   }
   return out;
+}
+
+/**
+ * The HTTP answer to a failed Bedrock request, which the AWS SDK reads
+ * without Mike's fetch: Pi records its status and error type as a
+ * diagnostic, and the provider's own sentence after the type's label in its
+ * message. Leaves `exchange` alone when it already holds an answer.
+ */
+export function recordBedrockAnswer(message: PiAi.AssistantMessage, exchange: ExchangeRecord): void {
+  if (exchange.status !== undefined) return;
+  const failure = (message.diagnostics ?? []).find(
+    (diagnostic) => (diagnostic as { type?: string }).type === "bedrock_response_failure",
+  ) as { details?: { status?: unknown; errorCode?: unknown; requestId?: unknown } } | undefined;
+  const status = failure?.details?.status;
+  if (typeof status !== "number") return;
+  const errorCode = typeof failure?.details?.errorCode === "string" ? failure.details.errorCode : undefined;
+  const text = message.errorMessage?.trim() ?? "";
+  const providerSentence = errorCode ? text.replace(/^[^:]+:\s*/, "") : text;
+  exchange.status = status;
+  exchange.body = JSON.stringify({ message: providerSentence });
+  exchange.headers = {
+    ...(errorCode ? { "x-amzn-errortype": errorCode } : {}),
+    ...(typeof failure?.details?.requestId === "string" ? { "x-amzn-requestid": failure.details.requestId } : {}),
+  };
 }
 
 /**

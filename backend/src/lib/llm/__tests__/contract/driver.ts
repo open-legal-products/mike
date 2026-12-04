@@ -45,8 +45,12 @@ export type ScriptStep =
       /** Defaults to DEFAULT_USAGE. */
       usage?: ScriptUsage;
     }
-  /** The request fails, before any output or after `partsBefore`. */
-  | { kind: "fail"; error: ScriptError; partsBefore?: ScriptPart[] }
+  /**
+   * The request fails, before any output or after `partsBefore`. An HTTP
+   * failure answers the layer's retries of the request too, unless it fails
+   * `once`: then a retry gets the next step.
+   */
+  | { kind: "fail"; error: ScriptError; partsBefore?: ScriptPart[]; once?: true }
   /** The model writes `partsBefore`, then goes silent until the request is aborted. */
   | { kind: "stall"; partsBefore?: ScriptPart[] };
 
@@ -127,6 +131,13 @@ export const fail = (error: ScriptError, partsBefore?: ScriptPart[]): ScriptStep
   kind: "fail",
   error,
   ...(partsBefore ? { partsBefore } : {}),
+});
+
+/** A transient HTTP failure: the next request, the layer's retry, gets the next step. */
+export const failOnce = (error: ScriptError & { status: number }): ScriptStep => ({
+  kind: "fail",
+  error,
+  once: true,
 });
 
 export const stall = (partsBefore?: ScriptPart[]): ScriptStep => ({

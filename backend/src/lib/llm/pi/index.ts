@@ -21,9 +21,9 @@ export async function streamPi(params: StreamChatParams): Promise<StreamChatResu
 export async function completePiText(params: CompleteProviderParams): Promise<string> {
   const pi = await loadPi();
   const target = resolvePiTarget(pi, params.model, params.apiKeys);
-  const reasoning = target.supportsReasoning
-    ? completionReasoningLevel(target.modelId, target.supportsReasoning)
-    : undefined;
+  // Sent through Pi's options or the target's own payload edit, whichever
+  // carries this provider's level.
+  const reasoning = completionReasoningLevel(target.modelId, target.reasoningControls);
   try {
     const message = await runStep(pi, target, {
       context: {
@@ -35,6 +35,7 @@ export async function completePiText(params: CompleteProviderParams): Promise<st
         // See completionMaxOutputTokens: thinking is output too.
         maxTokens: completionMaxOutputTokens(params.maxTokens, reasoning),
         toolsForbidden: false,
+        oneShot: true,
       },
       signal: params.abortSignal,
       handlers: {},

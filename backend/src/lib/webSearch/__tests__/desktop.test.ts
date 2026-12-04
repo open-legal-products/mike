@@ -14,8 +14,8 @@ import {
     type WebSearchSettings,
 } from "../settings";
 
-const desktop = () => vi.stubEnv("MIKE_DESKTOP_PI_JOURNAL_DIR", "/profile/pi");
-const web = () => vi.stubEnv("MIKE_DESKTOP_PI_JOURNAL_DIR", "");
+const desktop = () => vi.stubEnv("MIKE_DESKTOP_BACKEND", "1");
+const web = () => vi.stubEnv("MIKE_DESKTOP_BACKEND", "");
 
 const MODELS = ["claude-sonnet-5-5", "gpt-6.1-sol", "gemini-3.8-flash"] as const;
 
@@ -111,6 +111,34 @@ describe("web search on the desktop backend", () => {
             choices: webSearchFamilyChoices(),
         });
         expect(webSearchFamilyChoices().claude).not.toContain("provider");
+    });
+});
+
+describe("web search on a desktop backend put back on the AI SDK", () => {
+    const aiSdk = () => {
+        desktop();
+        vi.stubEnv("MIKE_DESKTOP_MODEL_LAYER", "ai-sdk");
+    };
+
+    it("keeps the provider's own search for Claude and OpenAI, and DuckDuckGo for the rest", () => {
+        aiSdk();
+        const settings = webSearchSettingsFromStored(null);
+
+        expect(settings).toEqual({ enabled: true, claude: "provider", openai: "provider", other: "duckduckgo" });
+        expect(webSearchPlanFor(settings, "claude-sonnet-5-5", {})).toBe("provider");
+        expect(webSearchPlanFor(settings, "gpt-6.1-sol", {})).toBe("provider");
+        expect(webSearchPlanFor(settings, "gemini-3.8-flash", {})).toBe("duckduckgo");
+    });
+
+    it("keeps a stored choice of the provider's search, and offers it", () => {
+        aiSdk();
+        const settings = webSearchSettingsFromStored({ claude: "provider", openai: "duckduckgo" });
+
+        expect(settings.claude).toBe("provider");
+        expect(settings.openai).toBe("duckduckgo");
+        expect(webSearchSettingsResponse(settings).choices?.claude).toContain("provider");
+        expect(webSearchSettingsResponse(settings).choices?.other).not.toContain("provider");
+        expect(parseWebSearchUpdate({ openai: "provider" })).toEqual({ ok: true, update: { openai: "provider" } });
     });
 });
 

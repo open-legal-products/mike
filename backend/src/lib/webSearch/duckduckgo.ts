@@ -1,4 +1,4 @@
-import { SafeSearchType, search } from "duck-duck-scrape";
+import type { SafeSearchType, search } from "duck-duck-scrape";
 
 import { abortable } from "../abortable";
 import { AppError } from "../appError";
@@ -15,7 +15,8 @@ export const DUCK_DUCK_SCRAPE_VERSION = "2.2.7";
 
 /** The options every DuckDuckGo search uses, the canary's included. */
 export const DUCKDUCKGO_SEARCH_OPTIONS = {
-    safeSearch: SafeSearchType.MODERATE,
+    // SafeSearchType.MODERATE, without loading the library to read it.
+    safeSearch: -1 as SafeSearchType.MODERATE,
 };
 
 const SEARCH_TIMEOUT_MS = 15_000;
@@ -87,30 +88,38 @@ export const duckduckgo: SearchService<null> = {
 
     async search(query, _apiKey, deps) {
         const signal = withTimeout(deps.signal, SEARCH_TIMEOUT_MS);
-        let found: Awaited<ReturnType<typeof search>>;
-        try {
-            // The library makes its own requests and takes no signal, so the
-            // wait is cut short instead.
-            found = await abortable(
-                search(query, DUCKDUCKGO_SEARCH_OPTIONS),
-                signal,
-            );
-        } catch (error) {
-            if (deps.signal?.aborted) throw error;
-            const kind = signal.aborted ? "network" : duckDuckGoFailureKind(error);
+        const failed = (kind: SearchBackendFailureKind) => {
             reportSearchBackendFailure(kind, {
                 backend: "duckduckgo",
                 libraryVersion: DUCK_DUCK_SCRAPE_VERSION,
             });
-            throw new DuckDuckGoSearchError(kind);
+            return new DuckDuckGoSearchError(kind);
+        };
+        let found: Awaited<ReturnType<typeof search>>;
+        try {
+            // Loaded on the first search: most backends never run one.
+            const library = await import("duck-duck-scrape");
+            // The library makes its own requests and takes no signal, so the
+            // wait is cut short instead.
+            found = await abortable(
+                library.search(query, DUCKDUCKGO_SEARCH_OPTIONS),
+                signal,
+            );
+        } catch (error) {
+            if (deps.signal?.aborted) throw error;
+            throw failed(signal.aborted ? "network" : duckDuckGoFailureKind(error));
         }
         if (found.noResults) return [];
-        return webResults<{ url?: unknown; title?: unknown; description?: unknown }>(
+        const results = webResults<{ url?: unknown; title?: unknown; description?: unknown }>(
             found.results,
             (result) => ({
                 title: plain(result.title, true),
                 snippet: plain(result.description, false),
             }),
-        ).slice(0, MAX_SEARCH_RESULTS);
+        );
+        // The page said it had results and none could be read: its format
+        // has changed under the library.
+        if (!results.length) throw failed("parse");
+        return results.slice(0, MAX_SEARCH_RESULTS);
     },
 };

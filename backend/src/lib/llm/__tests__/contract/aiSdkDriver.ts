@@ -192,7 +192,21 @@ function recordRequest(options: LanguageModelV3CallOptions): RecordedRequest {
 }
 
 export const makeAiSdkDriver: MakeDriver = async (script, options = {}) => {
-  const { MockLanguageModelV3 } = await import("ai/test");
+  const [{ MockLanguageModelV3 }, { APICallError }] = await Promise.all([
+    import("ai/test"),
+    import("@ai-sdk/provider"),
+  ]);
+  // The SDK's own error, which streamText retries, at once as its header asks.
+  const transientError = ({ message, status, body }: ScriptError) =>
+    new APICallError({
+      message,
+      url: "https://contract.test/v1",
+      requestBodyValues: {},
+      statusCode: status,
+      responseHeaders: { "retry-after-ms": "0" },
+      responseBody: body ?? "",
+      isRetryable: true,
+    });
   const steps = [...script];
   const requests: RecordedRequest[] = [];
   const nextStep = (callOptions: LanguageModelV3CallOptions) => {
@@ -204,6 +218,7 @@ export const makeAiSdkDriver: MakeDriver = async (script, options = {}) => {
   const model = new MockLanguageModelV3({
     doStream: async (callOptions) => {
       const step = nextStep(callOptions);
+      if (step.kind === "fail" && step.once) throw transientError(step.error);
       if (step.kind === "fail" && !step.partsBefore?.length) {
         throw providerError(step.error);
       }

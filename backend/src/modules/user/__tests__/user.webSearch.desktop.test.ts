@@ -11,7 +11,7 @@ function db(result: { data: unknown; error: unknown }) {
 }
 
 describe("web search settings on the desktop backend", () => {
-    beforeEach(() => vi.stubEnv("MIKE_DESKTOP_PI_JOURNAL_DIR", "/profile/pi"));
+    beforeEach(() => vi.stubEnv("MIKE_DESKTOP_BACKEND", "1"));
     afterEach(() => vi.unstubAllEnvs());
 
     it("reads a fresh profile, and one saved before DuckDuckGo, as searching DuckDuckGo", async () => {

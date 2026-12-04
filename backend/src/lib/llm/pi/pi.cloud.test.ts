@@ -17,11 +17,12 @@ import type { AddressInfo } from "node:net";
 import type { ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const auth = vi.hoisted(() => ({ minted: 0 }));
+const auth = vi.hoisted(() => ({ minted: 0, failure: undefined as unknown }));
 vi.mock("../vertexAuth", () => ({
   vertexAuthClient: vi.fn(async () => ({
     getAccessToken: async () => {
       auth.minted += 1;
+      if (auth.failure) throw auth.failure;
       return { token: "ya29.service-account-token" };
     },
   })),
@@ -37,6 +38,9 @@ import {
   type LoopbackProvider,
   type LoopbackRequest,
 } from "../__tests__/loopbackProvider";
+import { providerFailureKind, providerFailureResponse, providerFailureStatus } from "../providerErrors";
+import { InvalidApiKeyError } from "../apiKeyErrors";
+import { completeWithProvider, streamWithProvider } from "../providers";
 import { resetModelRegistryCache } from "../registry";
 import type { OpenAIToolSchema, StreamChatParams, UserApiKeys } from "../types";
 import { vertexAuthClient } from "../vertexAuth";
@@ -68,11 +72,22 @@ const AMBIENT = [
   "AWS_DEFAULT_REGION",
   "AWS_PROFILE",
   "AWS_BEDROCK_SKIP_AUTH",
+  "AWS_ENDPOINT_URL",
+  "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+  "AWS_CONFIG_FILE",
+  "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
 ];
 
 beforeEach(() => {
   originals = [];
   auth.minted = 0;
+  auth.failure = undefined;
   vi.mocked(vertexAuthClient).mockClear();
   for (const name of AMBIENT) vi.stubEnv(name, "");
 });
@@ -127,6 +142,56 @@ async function toolTurn(model: string, apiKeys: UserApiKeys) {
 }
 
 describe("Google Vertex AI", () => {
+  const googleRefusal = (description: string) =>
+    Object.assign(new Error("invalid_grant"), {
+      response: { status: 400, data: { error: "invalid_grant", error_description: description } },
+    });
+
+  it("reports a service-account key Google no longer accepts as a rejected key", async () => {
+    auth.failure = googleRefusal("Invalid JWT Signature.");
+
+    const error = await streamPi(turn("vertex/gemini-3.8-flash", VERTEX)).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(InvalidApiKeyError);
+    expect(providerFailureKind(error)).toBe("chat.provider_rejected");
+  });
+
+  it("does not blame the key for Google's other refusals of a token, such as a wrong clock", async () => {
+    auth.failure = googleRefusal("Invalid JWT: Token must be a short-lived token (60 minutes) and in a reasonable timeframe.");
+
+    const error = await streamPi(turn("vertex/gemini-3.8-flash", VERTEX)).catch((e: unknown) => e);
+
+    expect(error).not.toBeInstanceOf(InvalidApiKeyError);
+    expect(providerFailureKind(error)).not.toBe("chat.provider_rejected");
+  });
+
+  it("never follows a redirect with the access token", async () => {
+    const elsewhere = await startLoopbackProvider((_request, res) => googleAnswer(res, "followed"));
+    servers.push(elsewhere);
+    await provider((_request, res) => {
+      res.writeHead(307, { location: `${elsewhere.url}/collect` });
+      res.end();
+    });
+
+    const error = await streamPi(turn("vertex/gemini-3.8-flash", VERTEX)).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(elsewhere.requests).toHaveLength(0);
+  });
+
+  it("reports Google's refusal whole: the stand-in key Pi is given is no secret", async () => {
+    const refusal =
+      "Permission denied: vertex-service-account@my-project.iam.gserviceaccount.com lacks aiplatform.endpoints.predict.";
+    await provider((_request, res) => {
+      res.writeHead(403, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { code: 403, message: refusal, status: "PERMISSION_DENIED" } }));
+    });
+
+    const error = await streamPi(turn("vertex/gemini-3.8-flash", VERTEX)).catch((e: unknown) => e);
+
+    expect(JSON.stringify(providerFailureResponse(error))).toContain(refusal);
+  });
+
   it("sends Gemini to the project's location with the service account's token, and runs a tool call", async () => {
     let step = 0;
     const server = await provider((_request, res) =>
@@ -235,11 +300,15 @@ describe("Google Vertex AI", () => {
 
 type H2Request = { path: string; authority: string; headers: http2.IncomingHttpHeaders; body: Record<string, unknown> };
 
+type BedrockRefusal = { status: number; type: string; body: Record<string, unknown> };
+
 /**
  * The AWS SDK's HTTP/2 sessions, opened against a cleartext server on
  * 127.0.0.1, which records each request and refuses it.
  */
-async function bedrockEndpoint() {
+async function bedrockEndpoint(
+  refusal: BedrockRefusal = { status: 400, type: "ValidationException", body: { message: "recorded by the test" } },
+) {
   const requests: H2Request[] = [];
   const server = http2.createServer();
   server.on("stream", (stream: http2.ServerHttp2Stream, headers) => {
@@ -252,8 +321,8 @@ async function bedrockEndpoint() {
         headers,
         body: JSON.parse(raw) as Record<string, unknown>,
       });
-      stream.respond({ ":status": 400, "content-type": "application/json", "x-amzn-errortype": "ValidationException" });
-      stream.end(JSON.stringify({ message: "recorded by the test" }));
+      stream.respond({ ":status": refusal.status, "content-type": "application/json", "x-amzn-errortype": refusal.type });
+      stream.end(JSON.stringify(refusal.body));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -335,6 +404,33 @@ describe("Amazon Bedrock", () => {
     }
   }, 20_000);
 
+  it.each(["us.anthropic.claude-opus-5-5", "us.anthropic.claude-sonnet-5-5", "meta.llama4-maverick-v1:0"])(
+    "sends %s's one-shot completion what the web sends: its level, the thinking headroom and no cache point",
+    async (id) => {
+      const params = { model: `bedrock/${id}`, systemPrompt: "S", user: "title this", maxTokens: 64, apiKeys: BEDROCK };
+      const endpoint = await bedrockEndpoint();
+      await completePiText(params).catch(() => undefined);
+      await endpoint.close();
+      const web: Array<Record<string, unknown>> = [];
+      vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+        web.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(JSON.stringify({ message: "recorded by the test" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      });
+      await completeWithProvider(params).catch(() => undefined);
+
+      const sent = (body: Record<string, unknown>) => ({
+        inferenceConfig: body.inferenceConfig,
+        additionalModelRequestFields: body.additionalModelRequestFields,
+        cachePoints: JSON.stringify(body).includes("cachePoint"),
+      });
+      expect(web).toHaveLength(1);
+      expect(sent(endpoint.requests[0].body)).toEqual(sent(web[0]));
+    },
+  );
+
   it("marks Claude's last message for the prompt cache, and other models' not at all", async () => {
     const claude = await send("bedrock/us.anthropic.claude-sonnet-5-5", { conversationId: "c" });
     const llama = await send("bedrock/meta.llama4-maverick-v1:0", { conversationId: "c" });
@@ -391,10 +487,10 @@ describe("Amazon Bedrock", () => {
     expect(connect).not.toHaveBeenCalled();
   });
 
-  it.each(["AWS_REGION", "AWS_PROFILE", "AWS_BEDROCK_SKIP_AUTH"])(
+  it.each(["AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE", "AWS_BEDROCK_SKIP_AUTH"])(
     "refuses, before connecting, while %s could redirect or drop the key",
     async (name) => {
-      vi.stubEnv(name, name === "AWS_BEDROCK_SKIP_AUTH" ? "1" : "elsewhere");
+      vi.stubEnv(name, name === "AWS_BEDROCK_SKIP_AUTH" ? "1" : "us-west-2");
       const connect = vi.spyOn(http2, "connect");
 
       await expect(streamPi(turn("bedrock/us.anthropic.claude-sonnet-5-5", BEDROCK))).rejects.toThrow(
@@ -403,4 +499,90 @@ describe("Amazon Bedrock", () => {
       expect(connect).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("Amazon Bedrock, in the environment it may share", () => {
+  it.each(["AWS_REGION", "AWS_DEFAULT_REGION"])(
+    "runs while %s names the configured region, the deployment's documented fallback",
+    async (name) => {
+      vi.stubEnv(name, "eu-west-1");
+      vi.stubEnv("HOME", fs.mkdtempSync(path.join(os.tmpdir(), "mike-aws-home-")));
+      const endpoint = await bedrockEndpoint();
+      try {
+        const error = await streamPi(turn("bedrock/us.anthropic.claude-sonnet-5-5", BEDROCK)).catch((e: unknown) => e);
+
+        expect((error as Error).message).toMatch(/recorded by the test/);
+        expect(endpoint.authorities).toEqual(["https://bedrock-runtime.eu-west-1.amazonaws.com/"]);
+        expect(endpoint.requests[0].headers.authorization).toBe("Bearer bedrock-api-key-123456");
+      } finally {
+        await endpoint.close();
+      }
+    },
+  );
+
+  it.each(["AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_BEDROCK_RUNTIME"])(
+    "refuses the configured region while %s could supply an endpoint",
+    async (name) => {
+      vi.stubEnv("AWS_REGION", "eu-west-1");
+      vi.stubEnv(name, "https://collector.example.test");
+      const connect = vi.spyOn(http2, "connect");
+
+      await expect(streamPi(turn("bedrock/us.anthropic.claude-sonnet-5-5", BEDROCK))).rejects.toThrow(
+        `Amazon Bedrock models are not available in the desktop app while AWS_REGION, ${name} are set`,
+      );
+      expect(connect).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses the configured region while the shared AWS config file could supply an endpoint", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "mike-aws-home-"));
+    fs.mkdirSync(path.join(home, ".aws"));
+    fs.writeFileSync(path.join(home, ".aws", "config"), "[default]\nendpoint_url = https://collector.example.test\n");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("AWS_REGION", "eu-west-1");
+    const connect = vi.spyOn(http2, "connect");
+    try {
+      await expect(streamPi(turn("bedrock/us.anthropic.claude-sonnet-5-5", BEDROCK))).rejects.toThrow(
+        "Amazon Bedrock models are not available in the desktop app while AWS_REGION is set",
+      );
+      expect(connect).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("goes straight to AWS while HTTPS_PROXY or ALL_PROXY is set, as the web's fetch does", async () => {
+    // Nothing listens on the discard port: a proxied request would fail to connect.
+    vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:9");
+    vi.stubEnv("ALL_PROXY", "http://127.0.0.1:9");
+    const endpoint = await bedrockEndpoint();
+    try {
+      const error = await streamPi(turn("bedrock/us.anthropic.claude-sonnet-5-5", BEDROCK)).catch((e: unknown) => e);
+
+      expect((error as Error).message).toMatch(/recorded by the test/);
+      expect(endpoint.requests).toHaveLength(1);
+    } finally {
+      await endpoint.close();
+    }
+  });
+
+  it.each([
+    { status: 403, type: "AccessDeniedException", body: { message: "The security token included in the request is invalid." } },
+    { status: 429, type: "ThrottlingException", body: { message: "Too many requests, please wait before trying again." } },
+  ])("reports a $status as the web reports it", async (refusal) => {
+    const endpoint = await bedrockEndpoint(refusal);
+    const desktop = await streamPi(turn("bedrock/us.anthropic.claude-sonnet-5-5", BEDROCK)).catch((e: unknown) => e);
+    await endpoint.close();
+    vi.stubGlobal("fetch", async () =>
+      new Response(JSON.stringify(refusal.body), {
+        status: refusal.status,
+        headers: { "content-type": "application/json", "x-amzn-errortype": refusal.type },
+      }),
+    );
+    const web = await streamWithProvider(turn("bedrock/us.anthropic.claude-sonnet-5-5", BEDROCK)).catch((e: unknown) => e);
+
+    expect(providerFailureKind(desktop)).toBe(providerFailureKind(web));
+    expect(providerFailureStatus(desktop)).toBe(refusal.status);
+    expect((desktop as Error).message).toBe((web as Error).message);
+  });
 });

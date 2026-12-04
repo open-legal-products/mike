@@ -7,13 +7,20 @@
  * compared.
  */
 import type { ServerResponse } from "node:http";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./vertexAuth", () => ({
   vertexAuthClient: vi.fn(async () => ({
     getAccessToken: async () => ({ token: "ya29.service-account-token" }),
     getRequestHeaders: async () => new Headers({ authorization: "Bearer ya29.service-account-token" }),
   })),
+}));
+
+// The custom endpoint's egress guard resolves the host itself; here every
+// request goes to the loopback through the stubbed fetch.
+vi.mock("../mcp/client", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  guardedFetch: (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
 }));
 
 import {
@@ -70,7 +77,21 @@ async function provider(): Promise<Seen[]> {
   });
 }
 
-const AUTH_HEADERS = ["authorization", "x-api-key", "api-key", "x-goog-api-key"];
+/**
+ * Headers either layer's HTTP client sets for itself, which promise nothing
+ * to the provider: the transport's own, and each SDK's user agent.
+ */
+const TRANSPORT_HEADERS = new Set([
+  "accept",
+  "accept-encoding",
+  "accept-language",
+  "connection",
+  "content-length",
+  "content-type",
+  "host",
+  "sec-fetch-mode",
+  "user-agent",
+]);
 
 /**
  * The fields both layers must agree on. With retention allowed the web sends
@@ -82,8 +103,15 @@ function promises({ url, request }: Seen, retentionAllowed = false) {
   const config = body.generationConfig as Record<string, unknown> | undefined;
   const input = body.input as Array<{ role?: string }> | undefined;
   return {
-    url: url.replace(/[?&]beta=true/, ""),
-    auth: Object.fromEntries(AUTH_HEADERS.filter((name) => request.headers[name]).map((name) => [name, request.headers[name]])),
+    // Pi streams one-shot completions too, where the web asks for the
+    // whole answer; which of a provider's two endpoints is not compared.
+    url: url
+      .replace(/[?&]beta=true/, "")
+      .replace(/:streamGenerateContent\?alt=sse$/, ":generateContent")
+      .replace(/:streamRawPredict$/, ":rawPredict"),
+    headers: Object.fromEntries(
+      Object.entries(request.headers).filter(([name]) => !TRANSPORT_HEADERS.has(name)),
+    ),
     model: body.model,
     // Gemini
     thinkingConfig: config?.thinkingConfig,
@@ -91,7 +119,11 @@ function promises({ url, request }: Seen, retentionAllowed = false) {
     reasoning_effort: body.reasoning_effort,
     reasoning: body.reasoning,
     provider: body.provider,
+    // Output ceilings, per API
     max_tokens: body.max_tokens,
+    max_completion_tokens: body.max_completion_tokens,
+    max_output_tokens: body.max_output_tokens,
+    maxOutputTokens: config?.maxOutputTokens,
     // Responses
     store: body.store,
     include: retentionAllowed ? undefined : body.include,
@@ -118,7 +150,17 @@ const FOUNDRY = {
 };
 const VERTEX = { vertex: SERVICE_ACCOUNT, providerSettings: { vertex: { location: "europe-west4" } } };
 
+const CUSTOM = { custom: "ck-123456789", providerSettings: { custom: { baseUrl: "https://llm.example.com/v1" } } };
+
+/**
+ * Every provider but the Vercel AI Gateway, which the web reaches through
+ * the gateway's own protocol and Pi through its Chat Completions endpoint
+ * (pi.providers.test.ts checks what Pi sends it).
+ */
 const CASES: Array<[string, UserApiKeys, ReasoningLevel]> = [
+  ["gpt-6.1-sol", { openai: "sk-openai-123456" }, "medium"],
+  ["claude-opus-5-5", { claude: "sk-ant-123456" }, "high"],
+  ["claude-sonnet-5-5", { claude: "sk-ant-123456" }, "none"],
   ["gemini-3.8-flash", { gemini: "g-key-123456" }, "low"],
   ["gemini-3.8-flash", { gemini: "g-key-123456" }, "high"],
   ["gemini-2.5-pro", { gemini: "g-key-123456" }, "medium"],
@@ -139,7 +181,28 @@ const CASES: Array<[string, UserApiKeys, ReasoningLevel]> = [
   ["vertex/gemini-3.8-flash", VERTEX, "high"],
   ["vertex/claude-sonnet-5-5@20260101", VERTEX, "high"],
   ["vertex/meta/llama-4-maverick-17b-128e-instruct-maas", VERTEX, "none"],
+  ["custom/my-model", CUSTOM, "none"],
+  ["declared-model", {}, "none"],
+  ["ollama/llama4", {}, "none"],
 ];
+
+beforeEach(() => {
+  vi.stubEnv(
+    "MIKE_MODEL_CONFIG_JSON",
+    JSON.stringify({
+      models: [
+        {
+          id: "declared-model",
+          provider: "openai-compatible",
+          location: "cloud",
+          baseUrl: "https://llm.example.com/v1",
+          apiKey: "declared-key-123456",
+        },
+      ],
+    }),
+  );
+  resetModelRegistryCache();
+});
 
 const turn = (model: string, apiKeys: UserApiKeys, reasoning: ReasoningLevel): StreamChatParams => ({
   model,
@@ -168,12 +231,88 @@ describe.each([
   });
 });
 
-it("a one-shot completion sends what the web sends", async () => {
+it.each(CASES.filter(([model], index) => CASES.findIndex(([other]) => other === model) === index))(
+  "%s: a one-shot completion sends what the web sends",
+  async (model, apiKeys) => {
+    const seen = await provider();
+
+    const params = { model, systemPrompt: "S", user: "u", maxTokens: 64, apiKeys };
+    await completeWithProvider(params).catch(() => undefined);
+    await completePiText(params).catch(() => undefined);
+
+    expect(seen).toHaveLength(2);
+    expect(promises(seen[1])).toEqual(promises(seen[0]));
+    // Nothing reads a one-shot call's cache, so neither layer pays to write one.
+    expect(cacheMarks(seen[1].request.body)).toEqual([]);
+    expect(cacheMarks(seen[0].request.body)).toEqual([]);
+  },
+);
+
+/** Where a request body asks for a prompt-cache write. */
+function cacheMarks(value: unknown, path = ""): string[] {
+  if (Array.isArray(value)) return value.flatMap((item, index) => cacheMarks(item, `${path}[${index}]`));
+  if (!value || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, item]) =>
+    key === "cache_control" || key === "cachePoint" ? [`${path}.${key}`] : cacheMarks(item, `${path}.${key}`),
+  );
+}
+
+const CONVERSATION = "conv-private-0f3a9c";
+
+/** Endpoints whose host Pi's clients key session headers and cache keys on. */
+const SESSION_CASES: Array<[string, string, UserApiKeys, Record<string, string>?]> = [
+  ["OpenAI", "gpt-6.1-sol", { openai: "sk-openai-123456" }],
+  ["Azure OpenAI", "azure/gpt-6.1-sol", AZURE],
+  ["Claude", "claude-sonnet-5-5", { claude: "sk-ant-123456" }],
+  ["Claude through ANTHROPIC_BASE_URL at OpenRouter", "claude-sonnet-5-5", { claude: "sk-ant-123456" }, { ANTHROPIC_BASE_URL: "https://openrouter.ai/api/v1" }],
+  ["a declared model at OpenRouter", "declared-openrouter", {}],
+  ["a declared model at OpenAI", "declared-openai", {}],
+  ["a declared model at OpenCode", "declared-opencode", {}],
+  ["a custom endpoint at OpenRouter", "custom/anthropic/claude-sonnet-5-5", { custom: "ck-123456789", providerSettings: { custom: { baseUrl: "https://openrouter.ai/api/v1" } } }],
+  ["Ollama at OpenRouter", "ollama/llama4", {}, { OLLAMA_BASE_URL: "https://openrouter.ai/api/v1" }],
+  ["OpenRouter", "openrouter/anthropic/claude-sonnet-5-5", { openrouter: "or-key-123456" }],
+  ["OpenCode Go", "opencode-go/glm-5.2", { "opencode-go": "oc-key-123456" }],
+  ["OpenCode Go Messages", "opencode-go/minimax-m3", { "opencode-go": "oc-key-123456" }],
+  ["Vercel AI Gateway", "vercel/anthropic/claude-sonnet-5-5", { vercel: "v-key-123456" }],
+  ["xAI", "xai/grok-4.3", { xai: "x-key-123456" }],
+  ["Mistral", "mistral-large-4", { mistral: "m-key-123456" }],
+  ["Gemini", "gemini-3.8-flash", { gemini: "g-key-123456" }],
+  ["Azure AI Foundry", "azure-foundry/llama-4", FOUNDRY],
+  ["Azure AI Foundry Claude", "azure-foundry/claude-opus-5-5", FOUNDRY],
+  ["Vertex", "vertex/gemini-3.8-flash", VERTEX],
+];
+
+const declaredAt = (id: string, baseUrl: string, apiModel: string) => ({
+  id,
+  provider: "openai-compatible",
+  location: "cloud",
+  baseUrl,
+  apiModel,
+  apiKey: "declared-key-123456",
+});
+
+it.each(SESSION_CASES)("%s gets the conversation id only where the web sends it", async (_name, model, apiKeys, env = {}) => {
+  vi.stubEnv(
+    "MIKE_MODEL_CONFIG_JSON",
+    JSON.stringify({
+      models: [
+        declaredAt("declared-openrouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-5-5"),
+        declaredAt("declared-openai", "https://api.openai.com/v1", "gpt-6.1-sol"),
+        declaredAt("declared-opencode", "https://opencode.ai/zen/v1", "glm-5.2"),
+      ],
+    }),
+  );
+  for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+  resetModelRegistryCache();
   const seen = await provider();
+  const params = { ...turn(model, apiKeys, "none"), conversationId: CONVERSATION };
 
-  const params = { model: "azure/gpt-6.1-sol", user: "u", apiKeys: AZURE };
-  await completeWithProvider(params).catch(() => undefined);
-  await completePiText(params).catch(() => undefined);
+  await streamWithProvider(params).catch(() => undefined);
+  await streamPi(params).catch(() => undefined);
 
-  expect(promises(seen[1])).toEqual(promises(seen[0]));
+  expect(seen).toHaveLength(2);
+  const carries = ({ request }: Seen) =>
+    Object.entries(request.headers).filter(([, value]) => String(value).includes(CONVERSATION)).map(([name]) => name)
+      .concat(JSON.stringify(request.body).includes(CONVERSATION) ? ["body"] : []);
+  expect(carries(seen[1])).toEqual(carries(seen[0]));
 });

@@ -3,12 +3,18 @@
 // web enforces in providerDeadlines.ts, and retried as the AI SDK retries.
 import { randomUUID } from "node:crypto";
 import { streamChunkTimeouts } from "../../runtimeConfig";
-import { isDeterministicProviderQuota } from "../providerErrors";
+import { isDeterministicProviderQuota, isNetworkFailureChain } from "../providerErrors";
 import { streamAbortedError, withSseFixups } from "../shared";
-import { PiProviderError, piRequestError, recordingFetch, type ExchangeRecord } from "./errors";
+import {
+  PiProviderError,
+  piRequestError,
+  recordBedrockAnswer,
+  recordingFetch,
+  type ExchangeRecord,
+} from "./errors";
 import type { LoadedPi, PiAi } from "./load";
 import { tolerantSink } from "./localModels";
-import type { PiTarget, StepRequest } from "./models";
+import { targetSecrets, type PiTarget, type StepRequest } from "./models";
 import { apiOptions } from "./options";
 import { handlerSink, type StepHandlers } from "./sink";
 
@@ -90,6 +96,7 @@ const MAX_RETRY_AFTER_MS = 60_000;
  */
 const CONTENT_FILTER_REASONS = new Set([
   "content_filter",
+  "incomplete.content_filter",
   "refusal",
   "SAFETY",
   "IMAGE_SAFETY",
@@ -101,8 +108,74 @@ const CONTENT_FILTER_REASONS = new Set([
   "guardrail_intervened",
 ]);
 
+/** Steps FilterSignals found filtered, where Pi's own stop reason does not say so. */
+const filteredSteps = new WeakSet<PiAi.AssistantMessage>();
+
 export function isContentFilterStop(message: PiAi.AssistantMessage): boolean {
-  return CONTENT_FILTER_REASONS.has(message.rawStopReason ?? "");
+  return filteredSteps.has(message) || CONTENT_FILTER_REASONS.has(message.rawStopReason ?? "");
+}
+
+/**
+ * Content filters Pi does not report as one, read off the provider's events
+ * as the AI SDK reads them: an OpenAI Responses refusal, which Pi streams as
+ * an ordinary answer, and a Gemini prompt block, which Pi reports as a
+ * failure where the AI SDK ends the step with no answer.
+ */
+class FilterSignals {
+  private refused = false;
+  private blockReason: string | undefined;
+
+  constructor(private readonly api: PiTarget["api"]) {}
+
+  observe(event: unknown): void {
+    if (!event || typeof event !== "object") return;
+    const raw = event as {
+      type?: unknown;
+      item?: { type?: unknown; content?: unknown };
+      promptFeedback?: { blockReason?: unknown };
+    };
+    if (this.api === "openai-responses" || this.api === "azure-openai-responses") {
+      if (raw.type === "response.refusal.delta" || raw.type === "response.refusal.done") {
+        this.refused = true;
+      }
+      // A refusal handed over whole when its message ends, never streamed.
+      if (
+        raw.type === "response.output_item.done" &&
+        raw.item?.type === "message" &&
+        Array.isArray(raw.item.content) &&
+        raw.item.content.some((part: { type?: unknown } | null) => part?.type === "refusal")
+      ) {
+        this.refused = true;
+      }
+    }
+    if (this.api === "google-generative-ai" || this.api === "google-vertex") {
+      const reason = raw.promptFeedback?.blockReason;
+      if (
+        this.blockReason === undefined &&
+        typeof reason === "string" &&
+        reason &&
+        reason !== "BLOCK_REASON_UNSPECIFIED" &&
+        reason !== "BLOCKED_REASON_UNSPECIFIED"
+      ) {
+        this.blockReason = reason;
+      }
+    }
+  }
+
+  /** Whether the step ended in a filter Pi reported as something else. */
+  filtered(message: PiAi.AssistantMessage): boolean {
+    // A refusal next to a tool call leaves the call to run, as on the web.
+    return this.blockReason !== undefined || (this.refused && message.stopReason === "stop");
+  }
+
+  /** The step as the AI SDK ends it: normally, with what was written. */
+  asFiltered(message: PiAi.AssistantMessage): PiAi.AssistantMessage {
+    message.stopReason = "stop";
+    delete message.errorMessage;
+    if (this.blockReason !== undefined) message.rawStopReason = this.blockReason;
+    filteredSteps.add(message);
+    return message;
+  }
 }
 
 function retryDelayMs(error: unknown, attempt: number): number {
@@ -121,11 +194,16 @@ function retryDelayMs(error: unknown, attempt: number): number {
     : backoff;
 }
 
-/** A failure the AI SDK retries: a transient HTTP status, or no answer at all. */
+/**
+ * A failure the AI SDK retries: a transient HTTP status, or a network
+ * failure before any answer. Mike's own refusals on the way out (the custom
+ * endpoint's egress guard, a Vertex token that cannot be minted) fail the
+ * same way every time.
+ */
 function isRetryable(error: Error, exchange: ExchangeRecord): boolean {
   if (isDeterministicProviderQuota(error)) return false;
   if (error instanceof PiProviderError) return error.isRetryable;
-  return exchange.fetchError !== undefined && exchange.status === undefined;
+  return exchange.status === undefined && isNetworkFailureChain(exchange.fetchError);
 }
 
 function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
@@ -185,8 +263,10 @@ async function attemptStep(
   const exchange: ExchangeRecord = {};
   const deadlines = stepDeadlines(step.signal);
   const { options, patchPayload } = apiOptions(target, step.request);
+  const filters = new FilterSignals(target.api);
   const announced = new Set<number>();
   const rawArguments = new Map<number, string>();
+  const streamed = new StreamedBlocks();
   let emitted = false;
   let settled = false;
   const anthropic = target.api === "anthropic-messages";
@@ -216,10 +296,13 @@ async function attemptStep(
       // Anthropic continuation threads keep the conversation on Anthropic's
       // side between requests; every request here carries it whole.
       disableContinuation: true,
-      // Pi reads PI_CACHE_RETENTION otherwise; "long" would ask for 24 h
-      // OpenAI retention and 1 h Anthropic cache writes.
-      cacheRetention: "short",
-      ...(step.sessionId && target.sendSessionId !== false ? { sessionId: step.sessionId } : {}),
+      // Cache breakpoints only within a conversation, as the web marks them:
+      // a one-shot call (a title, an extraction) would pay for cache writes
+      // nothing reads. Pi reads PI_CACHE_RETENTION otherwise; "long" would
+      // ask for 24 h OpenAI retention and 1 h Anthropic cache writes. A
+      // tabular row's breakpoint is loop.ts's own.
+      cacheRetention: step.sessionId ? "short" : "none",
+      ...(step.sessionId && target.sendSessionId ? { sessionId: step.sessionId } : {}),
       onPayload: (payload: unknown) => {
         let body = payload as Record<string, unknown>;
         if (patchPayload) body = patchPayload(body);
@@ -227,7 +310,10 @@ async function attemptStep(
         if (step.patchPayload) body = step.patchPayload(body);
         return body;
       },
-      ...(step.onRawEvent ? { onProviderStreamEvent: step.onRawEvent } : {}),
+      onProviderStreamEvent: (event: unknown) => {
+        filters.observe(event);
+        step.onRawEvent?.(event);
+      },
     } as never);
     for await (const event of stream) {
       switch (event.type) {
@@ -238,8 +324,17 @@ async function attemptStep(
           deadlines.rearm();
           emitted = true;
           sink.activity();
+          streamed.append(event.contentIndex, event.delta);
           sink.text(event.delta);
           break;
+        case "text_end": {
+          const rest = streamed.unsent(event.contentIndex, event.content);
+          if (rest) {
+            emitted = true;
+            sink.text(rest);
+          }
+          break;
+        }
         case "thinking_start":
           sink.reasoningStart();
           break;
@@ -247,11 +342,19 @@ async function attemptStep(
           deadlines.rearm();
           emitted = true;
           sink.activity();
+          streamed.append(event.contentIndex, event.delta);
           sink.reasoningDelta(event.delta);
           break;
-        case "thinking_end":
+        case "thinking_end": {
+          const rest = streamed.unsent(event.contentIndex, event.content);
+          const block = event.partial.content[event.contentIndex];
+          if (rest && block?.type === "thinking" && !block.redacted) {
+            emitted = true;
+            sink.reasoningDelta(rest);
+          }
           sink.reasoningEnd();
           break;
+        }
         case "toolcall_start": {
           const block = event.partial.content[event.contentIndex];
           if (block?.type === "toolCall" && block.name) {
@@ -289,21 +392,44 @@ async function attemptStep(
       const stalled = deadlines.fired();
       if (stalled) throw stalled;
       if (
-        isContentFilterStop(message) &&
+        (isContentFilterStop(message) || filters.filtered(message)) &&
         exchange.fetchError === undefined &&
         (exchange.status ?? 200) < 400
       ) {
-        message.stopReason = "stop";
-        delete message.errorMessage;
-        return sink.finish(message);
+        return filters.asFiltered(sink.finish(message));
       }
-      const error = piRequestError(message, exchange, [target.apiKey, ...(target.secrets ?? [])]);
+      if (target.api === "bedrock-converse-stream") recordBedrockAnswer(message, exchange);
+      const error = piRequestError(message, exchange, targetSecrets(target));
       throw new StepFailure(error, !emitted && isRetryable(error, exchange));
     }
-    return sink.finish(message);
+    const finished = sink.finish(message);
+    return filters.filtered(finished) ? filters.asFiltered(finished) : finished;
   } finally {
     if (!settled) deadlines.cancel();
     deadlines.dispose();
+  }
+}
+
+/**
+ * The text each block has streamed so far. OpenAI Responses can hand over a
+ * block's final text at output_item.done without having streamed all of it
+ * (or any) as deltas; Pi then replaces the block's text, so the rest is sent
+ * at the block's end or it would be in the conversation but never shown.
+ */
+class StreamedBlocks {
+  private readonly sent = new Map<number, string>();
+
+  append(index: number, delta: string): void {
+    this.sent.set(index, (this.sent.get(index) ?? "") + delta);
+  }
+
+  /** What the block's final text adds to what has streamed, if it extends it. */
+  unsent(index: number, content: string): string {
+    const prefix = this.sent.get(index) ?? "";
+    this.sent.delete(index);
+    return content.length > prefix.length && content.startsWith(prefix)
+      ? content.slice(prefix.length)
+      : "";
   }
 }
 

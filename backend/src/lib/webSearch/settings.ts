@@ -1,4 +1,4 @@
-import { isDesktopBackend } from "../desktop";
+import { isDesktopBackend, usesDesktopPi } from "../desktop";
 
 /** Search services that run on an API key. */
 export const WEB_SEARCH_BACKENDS = ["brave", "tavily", "deepseek"] as const;
@@ -30,11 +30,21 @@ export const WEB_SEARCH_FAMILY_CHOICES = {
 
 // A web deployment searches from one server address, which DuckDuckGo would
 // soon block; the desktop app searches from each person's own. The desktop
-// app never uses the model provider's search.
+// app's Pi layer has no provider search, so it never uses the model
+// provider's.
 export const DESKTOP_WEB_SEARCH_FAMILY_CHOICES = {
     claude: ["duckduckgo", ...WEB_SEARCH_BACKENDS, "off"],
     openai: ["duckduckgo", ...WEB_SEARCH_BACKENDS, "off"],
     other: ["duckduckgo", ...WEB_SEARCH_BACKENDS, "off"],
+} as const;
+
+// A desktop backend put back on the AI SDK (MIKE_DESKTOP_MODEL_LAYER=ai-sdk,
+// for comparing the layers) keeps the provider's search for Claude and
+// OpenAI, as before Pi, so a comparison measures each layer as it shipped.
+const DESKTOP_AI_SDK_WEB_SEARCH_FAMILY_CHOICES = {
+    claude: ["provider", ...DESKTOP_WEB_SEARCH_FAMILY_CHOICES.claude],
+    openai: ["provider", ...DESKTOP_WEB_SEARCH_FAMILY_CHOICES.openai],
+    other: DESKTOP_WEB_SEARCH_FAMILY_CHOICES.other,
 } as const;
 
 export type WebSearchFamily = keyof typeof WEB_SEARCH_FAMILY_CHOICES;
@@ -66,18 +76,25 @@ export const DESKTOP_WEB_SEARCH_SETTINGS: WebSearchSettings = {
     other: "duckduckgo",
 };
 
+function desktopFamilyChoices(): WebSearchFamilyChoices {
+    return usesDesktopPi()
+        ? DESKTOP_WEB_SEARCH_FAMILY_CHOICES
+        : DESKTOP_AI_SDK_WEB_SEARCH_FAMILY_CHOICES;
+}
+
 /** The choices this backend offers each model family. */
 export function webSearchFamilyChoices(): WebSearchFamilyChoices {
     return isDesktopBackend()
-        ? DESKTOP_WEB_SEARCH_FAMILY_CHOICES
+        ? desktopFamilyChoices()
         : WEB_SEARCH_FAMILY_CHOICES;
 }
 
 /** What someone who has chosen nothing gets on this backend. */
 export function defaultWebSearchSettings(): WebSearchSettings {
-    return isDesktopBackend()
+    if (!isDesktopBackend()) return DEFAULT_WEB_SEARCH_SETTINGS;
+    return usesDesktopPi()
         ? DESKTOP_WEB_SEARCH_SETTINGS
-        : DEFAULT_WEB_SEARCH_SETTINGS;
+        : { ...DESKTOP_WEB_SEARCH_SETTINGS, claude: "provider", openai: "provider" };
 }
 
 /**
@@ -88,7 +105,7 @@ export function webSearchSettingsResponse(
     settings: WebSearchSettings,
 ): WebSearchSettings & { choices?: WebSearchFamilyChoices } {
     return isDesktopBackend()
-        ? { ...settings, choices: DESKTOP_WEB_SEARCH_FAMILY_CHOICES }
+        ? { ...settings, choices: desktopFamilyChoices() }
         : settings;
 }
 
@@ -114,8 +131,8 @@ export function isWebSearchChoice<F extends WebSearchFamily>(
  * Settings from a stored JSON value, which holds only the choices that differ
  * from the default (a person's in user_profiles.web_search, an
  * organization's in organizations.web_search). Anything missing or no longer
- * valid reads as its default. On desktop that includes "provider", which
- * reads as DuckDuckGo.
+ * valid reads as its default. On desktop's Pi layer that includes
+ * "provider", which reads as DuckDuckGo.
  */
 export function webSearchSettingsFromStored(stored: unknown): WebSearchSettings {
     const defaults = defaultWebSearchSettings();

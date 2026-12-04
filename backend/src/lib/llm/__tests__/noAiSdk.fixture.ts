@@ -31,13 +31,14 @@ function answer(url: string, body: Record<string, unknown>, res: http.ServerResp
   const data = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
   const named = (value: { type: string }) => `event: ${value.type}\n${data(value)}`;
   if (url.endsWith("/responses")) {
+    const response = { id: "r1", model: "gpt-6.1-sol", created_at: 0 };
     const item = { type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "ok", annotations: [] }] };
     return sse(res, [
-      named({ type: "response.created", response: { id: "r1", status: "in_progress", output: [] } } as never),
+      named({ type: "response.created", response: { ...response, status: "in_progress", output: [] } } as never),
       named({ type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } } as never),
       named({ type: "response.output_text.delta", output_index: 0, item_id: "m1", content_index: 0, delta: "ok" } as never),
       named({ type: "response.output_item.done", output_index: 0, item } as never),
-      named({ type: "response.completed", response: { id: "r1", status: "completed", output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } } as never),
+      named({ type: "response.completed", response: { ...response, status: "completed", output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } } as never),
     ]);
   }
   if (url.includes("/messages")) {
@@ -50,8 +51,20 @@ function answer(url: string, body: Record<string, unknown>, res: http.ServerResp
       named({ type: "message_stop" } as never),
     ]);
   }
+  if (!body.stream) {
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(
+      JSON.stringify({
+        id: "c",
+        object: "chat.completion",
+        created: 0,
+        model: "qwen3.6",
+        choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+      }),
+    );
+  }
   const chunk = (delta: object, finish: string | null) =>
-    data({ id: "c", choices: [{ index: 0, delta, finish_reason: finish }] });
+    data({ id: "c", object: "chat.completion.chunk", created: 0, model: "qwen3.6", choices: [{ index: 0, delta, finish_reason: finish }] });
   const answered = (body.messages as Array<{ role: string }> | undefined)?.some((m) => m.role === "tool");
   if (body.tools && !answered) {
     return sse(res, [

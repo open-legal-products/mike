@@ -104,8 +104,13 @@ const geminiTarget: TargetBuilder = ({ model, apiKeys }) => ({
   ),
   apiKey: requiredKey("Gemini", "GEMINI_API_KEY", apiKeys?.gemini),
   headers: {},
+  // The Google SDK's client metadata, which @ai-sdk/google does not send.
+  transport: (input, init) => {
+    const headers = new Headers(init?.headers);
+    headers.delete("x-goog-api-client");
+    return globalThis.fetch(input, { ...init, headers });
+  },
   supportsReasoning: true,
-  sendSessionId: false,
 });
 
 const mistralTarget: TargetBuilder = ({ model, apiKeys }) => ({
@@ -119,9 +124,6 @@ const mistralTarget: TargetBuilder = ({ model, apiKeys }) => ({
   apiKey: requiredKey("Mistral", "MISTRAL_API_KEY", apiKeys?.mistral),
   headers: {},
   supportsReasoning: true,
-  // With a session id Pi adds prompt_cache_key and x-affinity; the AI SDK
-  // sends neither.
-  sendSessionId: false,
   // Pi gives Mistral 60 s for response headers; the step's first-chunk
   // deadline is the one that applies, as on the web.
   requestOptions: { timeoutMs: streamChunkTimeouts().firstChunkMs + 5_000 },
@@ -148,7 +150,6 @@ const xaiTarget: TargetBuilder = ({ model, apiKeys }) => {
     apiKey: requiredKey("xAI", "XAI_API_KEY", apiKeys?.xai),
     headers: { ...NO_AMBIENT_OPENAI_HEADERS, ...NO_SESSION_HEADERS },
     supportsReasoning: false,
-    sendSessionId: false,
     patchPayload: (payload, step) => {
       const { reasoning: _reasoning, store: _store, include: _include, prompt_cache_key: _key, ...rest } = payload;
       const effort = xaiEffort(id, step.request.reasoning ?? "none");
@@ -194,16 +195,31 @@ const openRouterTarget: TargetBuilder = ({ model, apiKeys }) => {
       ...(referer ? { "HTTP-Referer": referer } : {}),
     },
     supportsReasoning: false,
-    // Pi would send it as x-session-id; the web sends no session.
-    sendSessionId: false,
     patchPayload: (payload, step) => ({
       ...(step.sessionId ? withLastUserBreakpoint(payload) : payload),
       ...STREAM_USAGE,
-      reasoning: { effort: step.request.reasoning ?? "none" },
+      // The web's one-shot completion sends OpenRouter no level: its adapter
+      // reads the level only from the turn's own provider options.
+      ...(step.request.oneShot ? {} : { reasoning: { effort: step.request.reasoning ?? "none" } }),
       ...(allowRetention ? {} : { provider: { data_collection: "deny" } }),
     }),
   };
 };
+
+/**
+ * The gateway options the web's gateway model sends: no prompt training
+ * unless retention is allowed, and the conversation as OpenAI's and Azure's
+ * prompt cache key, which the gateway passes to those providers.
+ */
+function gatewayOptions(allowRetention: boolean, sessionId: string | undefined): Payload {
+  const providerOptions = {
+    ...(allowRetention ? {} : { gateway: { disallowPromptTraining: true } }),
+    ...(sessionId
+      ? { openai: { promptCacheKey: sessionId }, azure: { promptCacheKey: sessionId } }
+      : {}),
+  };
+  return Object.keys(providerOptions).length ? { providerOptions } : {};
+}
 
 /**
  * The Vercel AI Gateway's OpenAI-compatible Chat Completions endpoint. The
@@ -225,18 +241,20 @@ const vercelTarget: TargetBuilder = ({ model, apiKeys }) => {
     api: "openai-completions",
     model: compatibleModel({
       id,
-      baseUrl: `${configured ? new URL(configured).origin : "https://ai-gateway.vercel.sh"}/v1`,
+      // The web sends the gateway's own protocol to the configured URL,
+      // /v4/ai by default; Chat Completions is /v1 beside it, under the
+      // same host and any path a proxy in front of the gateway adds.
+      baseUrl: `${configured ? configured.replace(/\/v\d+\/ai$/, "") : "https://ai-gateway.vercel.sh"}/v1`,
     }),
     apiKey: key,
     headers: { ...NO_AMBIENT_OPENAI_HEADERS },
     supportsReasoning: false,
-    sendSessionId: false,
     patchPayload: (payload, step) => ({
       // The gateway documents cache_control on messages for Anthropic models.
       ...(step.sessionId && id.startsWith("anthropic/") ? withLastUserBreakpoint(payload) : payload),
       ...STREAM_USAGE,
       reasoning: { effort: step.request.reasoning ?? "none" },
-      ...(allowRetention ? {} : { providerOptions: { gateway: { disallowPromptTraining: true } } }),
+      ...gatewayOptions(allowRetention, step.sessionId),
     }),
   };
 };
@@ -254,8 +272,7 @@ const openCodeGoTarget: TargetBuilder = ({ model, apiKeys }) => {
     label: "OpenCode Go",
     modelId: model,
     supportsReasoning: false,
-    // Pi would send it as x-opencode-session; the web sends no session.
-    sendSessionId: false,
+    reasoningControls: false as const,
   };
   if (isOpenCodeGoMessagesModel(model)) {
     const apiKey = routerKey("opencode-go", apiKeys);
@@ -319,6 +336,7 @@ const azureTarget: TargetBuilder = ({ model, apiKeys }) => {
     }),
     apiKey: credentials.apiKey,
     headers: { ...NO_AMBIENT_OPENAI_HEADERS, ...NO_SESSION_HEADERS },
+    sendSessionId: true,
     requestOptions: {
       azureBaseUrl: `${azureClientTarget(credentials.endpoint).baseURL}/v1`,
       azureApiVersion: "v1",
@@ -367,6 +385,7 @@ const azureFoundryTarget: TargetBuilder = ({ pi, model, apiKeys }) => {
     // header; both are sent, as on the web.
     headers: { ...NO_AMBIENT_OPENAI_HEADERS, "api-key": credentials.apiKey },
     supportsReasoning: false,
+    reasoningControls: false,
   };
 };
 

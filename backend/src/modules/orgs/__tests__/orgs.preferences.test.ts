@@ -120,7 +120,7 @@ describe("getOrgPreferences", () => {
 });
 
 describe("an organization's web search on the desktop backend", () => {
-    beforeEach(() => vi.stubEnv("MIKE_DESKTOP_PI_JOURNAL_DIR", "/profile/pi"));
+    beforeEach(() => vi.stubEnv("MIKE_DESKTOP_BACKEND", "1"));
     afterEach(() => vi.unstubAllEnvs());
 
     it("names the choices desktop offers, without the provider's search", async () => {

@@ -155,6 +155,9 @@ function callClassifier(
   };
 }
 
+/** The AI SDK's ToolChoiceViolationError message, which callers see as the turn's failure. */
+const TOOL_CHOICE_VIOLATION = "Model response contained a tool call even though tool choice was none.";
+
 class RunToolsFailure {
   constructor(readonly error: unknown) {}
 }
@@ -173,6 +176,9 @@ async function answerCalls(
   const outputs = new Map<string, string>();
   if (valid.length) {
     if (!runTools) return null;
+    // A stop pressed while the step ended still stops its tools from
+    // starting (the web's step loop starts them regardless).
+    if (signal?.aborted) throw streamAbortedError();
     let results;
     // A stop ends the turn at once, as streamText's does: the batch is left
     // to finish on its own (streaming.ts records what it ran).
@@ -196,16 +202,16 @@ async function answerCalls(
 
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return work;
-  if (signal.aborted) {
-    work.catch(() => {});
-    return Promise.reject(streamAbortedError());
-  }
   return new Promise<T>((resolve, reject) => {
+    // A batch that fails as the stop arrives (a tool that stops the turn
+    // itself, then throws) reports its own failure, as streamText's does:
+    // the stop waits for the batch's settled rejection to land first.
     const onAbort = () => {
       work.catch(() => {});
-      reject(streamAbortedError());
+      setTimeout(() => reject(streamAbortedError()), 0);
     };
-    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
     work.then(
       (value) => {
         signal.removeEventListener("abort", onAbort);
@@ -294,14 +300,15 @@ export async function runPiTurn(
       iteration += 1;
       ids = new CallIds();
       const reported = new Map<string, ClassifiedCall>();
+      // Withdrawing the tools instead would break providers that reject a
+      // history of calls to a tool the request no longer defines.
+      const toolsForbidden = !!params.finishWithoutToolsOnLastStep && iteration === maxIterations;
       const message = await step(
         iteration - 1,
         target.courtlistenerCitationReminder && courtlistenerUsed
           ? withCourtlistenerCitationReminder(params.systemPrompt)
           : params.systemPrompt,
-        // Withdrawing the tools instead would break providers that reject a
-        // history of calls to a tool the request no longer defines.
-        !!params.finishWithoutToolsOnLastStep && iteration === maxIterations,
+        toolsForbidden,
         messages,
         {
           onActivity: callbacks?.onActivity,
@@ -311,28 +318,41 @@ export async function runPiTurn(
           },
           onReasoningDelta: callbacks?.onReasoningDelta,
           onReasoningEnd: callbacks?.onReasoningBlockEnd,
-          onToolInputStart: (call) =>
-            callbacks?.onToolInputStart?.({ id: ids.expose(call.id), name: call.name }),
-          onToolCall: (piCall) => {
-            const entry = classify(piCall);
-            reported.set(piCall.id, entry);
-            callbacks?.onToolCallStart?.(entry.call);
-          },
+          // A call on a step that forbids them is never announced; see below.
+          ...(toolsForbidden
+            ? {}
+            : {
+                onToolInputStart: (call: { id: string; name: string }) =>
+                  callbacks?.onToolInputStart?.({ id: ids.expose(call.id), name: call.name }),
+                onToolCall: (piCall: PiAi.ToolCall) => {
+                  const entry = classify(piCall);
+                  reported.set(piCall.id, entry);
+                  callbacks?.onToolCallStart?.(entry.call);
+                },
+              }),
         },
       );
+      const calls = messageToolCalls(message);
+      // streamText fails the step with its ToolChoiceViolationError, and
+      // runs none of the calls.
+      if (toolsForbidden && calls.length) throw new Error(TOOL_CHOICE_VIOLATION);
       messages.push(message);
       lastFinishReason = finishReason(message);
       lastRawFinishReason = message.rawStopReason;
-      forwardUsage(message.usage, lastFinishReason);
 
-      const calls = messageToolCalls(message);
-      if (!calls.length) break;
+      if (!calls.length) {
+        forwardUsage(message.usage, lastFinishReason);
+        break;
+      }
       if (calls.some((call) => isCourtlistenerCitationTool(call.name))) courtlistenerUsed = true;
       const answered = await answerCalls(
         calls.map((call) => reported.get(call.id) ?? classify(call)),
         params.runTools,
         signal,
       );
+      // After the step's tools, as streamText reports a step's usage: a
+      // failed or stopped batch ends the turn with none.
+      forwardUsage(message.usage, lastFinishReason);
       if (!answered) break;
       messages.push(...answered);
       if (signal?.aborted) throw streamAbortedError();
@@ -408,12 +428,12 @@ export async function runPiTurn(
         },
       },
     );
-    forwardUsage(message.usage, FOLLOW_UP_FINISH_REASON);
     try {
       await answerCalls(own, params.runTools, signal);
     } catch (error) {
       throw error instanceof RunToolsFailure ? error.error : error;
     }
+    forwardUsage(message.usage, FOLLOW_UP_FINISH_REASON);
     if (signal?.aborted) throw streamAbortedError();
   }
 }

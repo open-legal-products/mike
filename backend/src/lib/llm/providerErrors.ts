@@ -291,6 +291,15 @@ function isNetworkFailure(error: object): boolean {
   return (typeof code === "string" && NETWORK_FAILURE_CODES.has(code)) || message === "fetch failed";
 }
 
+/** A request that never reached the provider, or lost it: the network's failure, not ours. */
+export function isNetworkFailureChain(error: unknown): boolean {
+  for (const current of failureChain(error)) {
+    if (current instanceof UserFacingError) return false;
+    if (isNetworkFailure(current)) return true;
+  }
+  return false;
+}
+
 /**
  * The `error_kind` a failed model call reports under: what the provider did,
  * not what we did with it. Rejected key or forbidden model, out of credits,

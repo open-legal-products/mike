@@ -38,6 +38,8 @@ export type StepRequest = {
   maxTokens: number | undefined;
   /** Forbid tool calls on this step while keeping the tools defined. */
   toolsForbidden: boolean;
+  /** A one-shot completion (completeWithProvider), not a step of a turn. */
+  oneShot?: true;
 };
 
 /** What a target's own payload edit may depend on. */
@@ -59,8 +61,14 @@ export type PiTarget = {
   headers: Record<string, string | null>;
   /** Transport for the request, when it must not be the global fetch. */
   transport?: typeof fetch;
-  /** Send the reasoning level upstream; see options.ts. */
+  /** Send the reasoning level upstream through Pi's options; see options.ts. */
   supportsReasoning: boolean;
+  /**
+   * False where the web's adapter takes no reasoning level at all (its
+   * supportsReasoning is false): a one-shot completion then asks for none,
+   * where others send the lowest level the model accepts, as the web does.
+   */
+  reasoningControls?: false;
   /** Send stored reasoning on earlier assistant turns; see ConfiguredModel. */
   replayReasoning: boolean;
   /** OpenAI's CourtListener tools require an extra instruction after use. */
@@ -71,8 +79,12 @@ export type PiTarget = {
   requestOptions?: Record<string, unknown>;
   /** A last edit of each request body, after the step's own. */
   patchPayload?: (payload: Record<string, unknown>, step: PayloadContext) => Record<string, unknown>;
-  /** Pass the conversation id to Pi; false where the web sends no cache key. */
-  sendSessionId?: boolean;
+  /**
+   * Hand Pi the conversation id, which it sends upstream: only where the web
+   * sends it too (as OpenAI's prompt_cache_key). Pi's clients otherwise add
+   * it as session headers or a cache key by the endpoint's host.
+   */
+  sendSessionId?: true;
   /** Retries after a transient failure; 0 where the SDK below Pi retries. */
   retries?: number;
   /** Credentials besides apiKey to redact from provider errors. */
@@ -117,6 +129,16 @@ export function storeAsTheWebDoes(): PiTarget["patchPayload"] {
 
 /** Pi refuses to send a request without a key; a keyless endpoint gets this one and no Authorization header. */
 const KEYLESS_PLACEHOLDER = "keyless";
+
+/** Stands in for the key Pi requires; Vertex's transport replaces it with the access token. */
+export const VERTEX_KEY_PLACEHOLDER = "mike-vertex-service-account";
+
+/** The keys a request needs redacted from provider errors: never a placeholder, which no one can use. */
+export function targetSecrets(target: PiTarget): string[] {
+  return [target.apiKey, ...(target.secrets ?? [])].filter(
+    (key) => key !== KEYLESS_PLACEHOLDER && key !== VERTEX_KEY_PLACEHOLDER,
+  );
+}
 
 export type TargetContext = { pi: LoadedPi; model: string; apiKeys?: UserApiKeys };
 export type TargetBuilder = (context: TargetContext) => PiTarget;
@@ -203,6 +225,7 @@ function openaiTarget({ pi, model, apiKeys }: TargetContext): PiTarget {
     },
     apiKey,
     headers: { ...NO_AMBIENT_OPENAI_HEADERS, ...NO_SESSION_HEADERS },
+    sendSessionId: true,
     supportsReasoning: true,
     replayReasoning: false,
     courtlistenerCitationReminder: true,
@@ -287,6 +310,9 @@ export function compatibleModel(args: {
       supportsDeveloperRole: false,
       supportsReasoningEffort: false,
       maxTokensField: args.maxTokensField ?? "max_tokens",
+      // Whatever the host, as @ai-sdk/openai-compatible sends neither.
+      sendSessionAffinityHeaders: false,
+      promptCacheKeyMode: "disabled",
     },
   };
 }
@@ -325,6 +351,7 @@ function customTarget({ model, apiKeys }: TargetContext): PiTarget {
     transport: (input, init) =>
       withCustomEndpointGuard((guarded) => guarded(input, init)),
     supportsReasoning: false,
+    reasoningControls: false,
     replayReasoning: false,
     courtlistenerCitationReminder: false,
     tolerateTextToolCalls: false,
@@ -347,6 +374,7 @@ function configuredTarget({ model, apiKeys }: TargetContext): PiTarget {
     // An endpoint declared without auth gets no Authorization header at all.
     ...keyHeaders(apiKeyForConfiguredModel(configured, apiKeys)),
     supportsReasoning: false,
+    reasoningControls: false,
     replayReasoning: configured.replayReasoning === true,
     courtlistenerCitationReminder: false,
     tolerateTextToolCalls: tolerateTextToolCalls(configured),
@@ -365,6 +393,7 @@ function ollamaTarget({ model }: TargetContext): PiTarget {
     model: compatibleModel({ id: ollamaModelName(model), baseUrl: ollamaBaseUrl() }),
     ...keyHeaders(authorization?.replace(/^Bearer /, "")),
     supportsReasoning: false,
+    reasoningControls: false,
     replayReasoning: false,
     courtlistenerCitationReminder: false,
     tolerateTextToolCalls: false,

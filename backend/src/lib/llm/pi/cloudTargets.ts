@@ -3,6 +3,10 @@
 // token minted from the configured service-account key (vertexAuth.ts),
 // Bedrock with the configured API key as a bearer token. Neither reaches
 // google-auth's application default credentials or the AWS credential chain.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 import {
   bedrockCredentials,
   bedrockServiceUrl,
@@ -15,6 +19,7 @@ import {
   vertexModelId,
   vertexModelProtocol,
 } from "../models";
+import { InvalidApiKeyError } from "../apiKeyErrors";
 import { keyNotConfigured, keySourceFor } from "../providerConfig";
 import { ProviderConfigurationError } from "../providerErrors";
 import type { ReasoningLevel } from "../types";
@@ -26,6 +31,7 @@ import {
   compatibleModel,
   describedModel,
   NO_AMBIENT_OPENAI_HEADERS,
+  VERTEX_KEY_PLACEHOLDER,
   type PiTarget,
   type TargetBuilder,
 } from "./models";
@@ -39,30 +45,49 @@ const DEFAULTS = {
   tolerateTextToolCalls: false,
 } as const;
 
-/** Stands in for the key Pi requires; the transport replaces it with the access token. */
-const VERTEX_KEY_PLACEHOLDER = "mike-vertex-service-account";
-
 function vertexHost(location: string): string {
   if (location === "global") return "aiplatform.googleapis.com";
   if (location === "eu" || location === "us") return `aiplatform.${location}.rep.googleapis.com`;
   return `${location}-aiplatform.googleapis.com`;
 }
 
-/** Requests authorized with the service account's token, without the SDK's own key or metadata headers. */
+/**
+ * Google's answer when the service account's private key is not the one it
+ * holds (deleted, or never valid). Its invalid_grant also covers a wrong
+ * clock, which is not the key's fault, so only this description counts.
+ */
+function isRejectedSigningKey(error: unknown): boolean {
+  const response = (error as { response?: { status?: number; data?: { error?: string; error_description?: string } } } | null)
+    ?.response;
+  return (
+    response?.status === 400 &&
+    response.data?.error === "invalid_grant" &&
+    /^invalid jwt signature\.?$/i.test(response.data.error_description?.trim() ?? "")
+  );
+}
+
+/**
+ * Requests authorized with the service account's token, without the SDK's
+ * own key, metadata or version headers (Claude's version is in its body).
+ */
 function vertexTransport(
   credentials: VertexCredentials,
   rewrite: (url: URL) => URL = (url) => url,
 ): typeof fetch {
   return async (input, init) => {
-    const { token } = await (await vertexAuthClient(credentials)).getAccessToken();
+    const { token } = await (await vertexAuthClient(credentials)).getAccessToken().catch((error: unknown) => {
+      throw isRejectedSigningKey(error) ? new InvalidApiKeyError("Google Vertex AI", { cause: error }) : error;
+    });
     if (!token) {
       throw new Error("Google Vertex AI did not issue an access token for the configured service account.");
     }
     const headers = new Headers(init?.headers);
-    for (const name of ["x-goog-api-key", "x-goog-api-client", "x-api-key"]) headers.delete(name);
+    for (const name of ["x-goog-api-key", "x-goog-api-client", "x-api-key", "anthropic-version"]) headers.delete(name);
     headers.set("authorization", `Bearer ${token}`);
     const url = rewrite(new URL(input instanceof Request ? input.url : String(input)));
-    return globalThis.fetch(url, { ...init, headers });
+    // The token goes only where the request was addressed, never on to
+    // wherever a redirect points.
+    return globalThis.fetch(url, { ...init, headers, redirect: "error" });
   };
 }
 
@@ -89,7 +114,6 @@ export const vertexTarget: TargetBuilder = ({ pi, model, apiKeys }): PiTarget =>
     modelId: model,
     keySource: keySourceFor(apiKeys, "vertex"),
     apiKey: VERTEX_KEY_PLACEHOLDER,
-    sendSessionId: false,
   };
   const protocol = vertexModelProtocol(model);
   if (protocol === "anthropic") {
@@ -118,6 +142,7 @@ export const vertexTarget: TargetBuilder = ({ pi, model, apiKeys }): PiTarget =>
       headers: { ...NO_AMBIENT_OPENAI_HEADERS },
       transport: vertexTransport(credentials),
       supportsReasoning: false,
+      reasoningControls: false,
       // @ai-sdk/google-vertex/maas's own ceiling for these two models.
       defaultMaxTokens: () =>
         /^meta\/llama-4-(?:maverick-17b-128e|scout-17b-16e)-instruct-maas$/.test(upstreamId) ? 8_192 : undefined,
@@ -141,10 +166,40 @@ export const vertexTarget: TargetBuilder = ({ pi, model, apiKeys }): PiTarget =>
 /**
  * Settings Pi's Bedrock client would take from the environment over the
  * configured region and endpoint: a region or profile makes it resolve the
- * endpoint itself (from AWS_ENDPOINT_URL* or ~/.aws/config, where the key
- * could be sent elsewhere), and skip-auth drops the key.
+ * endpoint itself, from AWS_ENDPOINT_URL* or the shared config file, where
+ * the key could be sent elsewhere; skip-auth drops the key.
  */
-const AMBIENT_AWS_SETTINGS = ["AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE", "AWS_BEDROCK_SKIP_AUTH"];
+const AMBIENT_AWS_SETTINGS = ["AWS_PROFILE", "AWS_BEDROCK_SKIP_AUTH"];
+const AMBIENT_AWS_REGIONS = ["AWS_REGION", "AWS_DEFAULT_REGION"];
+const AMBIENT_AWS_ENDPOINTS = ["AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_BEDROCK_RUNTIME"];
+
+/** Whether the shared AWS config file can give the SDK an endpoint of its own. */
+function sharedConfigSetsEndpoint(): boolean {
+  if (process.env.AWS_IGNORE_CONFIGURED_ENDPOINT_URLS?.trim().toLowerCase() === "true") return false;
+  const file = process.env.AWS_CONFIG_FILE || path.join(os.homedir(), ".aws", "config");
+  try {
+    return /^\s*(?:endpoint_url|services)\s*=/m.test(fs.readFileSync(file, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The environment settings that could take the configured key elsewhere. A
+ * region (the deployment's documented AWS_REGION fallback, or a shell's)
+ * is harmless when it names the configured region and no endpoint setting
+ * is there for the SDK to resolve instead; without one, Pi pins the
+ * configured region's endpoint and endpoint settings are never read.
+ */
+function ambientAwsSettings(region: string): string[] {
+  const set = (names: string[]) => names.filter((name) => process.env[name]);
+  const regions = set(AMBIENT_AWS_REGIONS);
+  if (!regions.length) return set(AMBIENT_AWS_SETTINGS);
+  const endpoints = set(AMBIENT_AWS_ENDPOINTS);
+  const redirected =
+    regions.some((name) => process.env[name] !== region) || endpoints.length > 0 || sharedConfigSetsEndpoint();
+  return [...(redirected ? [...regions, ...endpoints] : []), ...set(AMBIENT_AWS_SETTINGS)];
+}
 
 const CLAUDE_WITHOUT_THINKING = /claude-(?:instant|v?2|3-(?:5-)?(?:haiku|sonnet|opus))(?=[-.:]|$)/;
 
@@ -234,7 +289,7 @@ export const bedrockTarget: TargetBuilder = ({ pi, model, apiKeys }) => {
       "Set AWS_BEARER_TOKEN_BEDROCK and BEDROCK_AWS_REGION, or the user adds a key and region.",
     );
   }
-  const ambient = AMBIENT_AWS_SETTINGS.filter((name) => process.env[name]);
+  const ambient = ambientAwsSettings(credentials.region);
   if (ambient.length) {
     throw new ProviderConfigurationError(
       `Amazon Bedrock models are not available in the desktop app while ${ambient.join(", ")} ${ambient.length > 1 ? "are" : "is"} set in its environment. Select another model.`,
@@ -255,14 +310,17 @@ export const bedrockTarget: TargetBuilder = ({ pi, model, apiKeys }) => {
       MIKE_PROVIDERS.bedrock,
       upstreamId,
       // A region-standard endpoint, which Pi pins only while no region or
-      // profile is set in the environment (see AMBIENT_AWS_SETTINGS).
+      // profile is set in the environment; otherwise the AWS SDK resolves
+      // the same one from the same region (see ambientAwsSettings).
       bedrockServiceUrl("bedrock-runtime", credentials.region),
       shape ? { maxTokens: shape.ceiling } : {},
     ),
     apiKey: credentials.apiKey,
     headers: {},
+    // Pi routes Bedrock through HTTPS_PROXY / ALL_PROXY from the
+    // environment; the web's fetch ignores them, and so does this request.
+    requestOptions: { env: { no_proxy: "*", NO_PROXY: "*" } },
     supportsReasoning: false,
-    sendSessionId: false,
     // The AWS SDK retries on its own.
     retries: 0,
     ...(shape

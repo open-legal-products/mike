@@ -4,7 +4,8 @@
  * test files around this one import the AI SDK, so the check runs in a
  * fresh Node process (tsx, as `npm run dev` runs the backend): a module
  * resolve hook records every module the process loads, and the report must
- * name no `ai` or `@ai-sdk/*` file.
+ * name no `ai` or `@ai-sdk/*` file. The same turns under
+ * MIKE_DESKTOP_MODEL_LAYER=ai-sdk must list them, and no Pi module.
  */
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -26,7 +27,7 @@ async function report(env: Record<string, string>) {
       PATH: process.env.PATH ?? "",
       HOME: process.env.HOME ?? "",
       NODE_ENV: "test",
-      MIKE_DESKTOP_PI_JOURNAL_DIR: path.join(dir, "pi"),
+      MIKE_DESKTOP_BACKEND: "1",
       FIXTURE_REPORT: reportFile,
       ...env,
     },
@@ -55,6 +56,16 @@ describe("the desktop model layer", () => {
     expect(completed).toBe("ok");
     expect(pi.length).toBeGreaterThan(0);
     expect(aiSdk).toEqual([]);
+  }, 60_000);
+
+  it("answers through the AI SDK, and not Pi, under MIKE_DESKTOP_MODEL_LAYER=ai-sdk", async () => {
+    const { streamed, ran, completed, aiSdk, pi } = await report({ MIKE_DESKTOP_MODEL_LAYER: "ai-sdk" });
+
+    expect(streamed).toBe("ok,ok,ok");
+    expect(ran).toEqual(["read_document"]);
+    expect(completed).toBe("ok");
+    expect(aiSdk.length).toBeGreaterThan(0);
+    expect(pi).toEqual([]);
   }, 60_000);
 
   it("is checked by a report that does list the AI SDK once it is loaded", async () => {

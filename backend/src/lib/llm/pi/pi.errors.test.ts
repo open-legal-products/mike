@@ -9,7 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UserFacingError } from "../../userFacingError";
 import {
   completionsAnswer,
+  completionsChunk,
   responsesAnswer,
+  sseHead,
   startLoopbackProvider,
   type LoopbackProvider,
   type LoopbackRequest,
@@ -69,7 +71,7 @@ async function failure(pending: Promise<unknown>): Promise<Error> {
 }
 
 beforeEach(() => {
-  vi.stubEnv("MIKE_DESKTOP_PI_JOURNAL_DIR", "/desktop/profile/pi");
+  vi.stubEnv("MIKE_DESKTOP_BACKEND", "1");
 });
 
 afterEach(async () => {
@@ -238,6 +240,43 @@ describe("streamWithProvider's retries run on the desktop layer", () => {
 
     expect(result.fullText).toBe("plain answer");
     expect(server.requests.map((r) => !!r.body.tools)).toEqual([true, false]);
+  });
+
+  it("retries nothing once output has streamed: the retry would show it twice", async () => {
+    const server = await startLoopbackProvider((request, res) => {
+      if (!request.body.tools) return completionsAnswer(res, "plain answer");
+      sseHead(res);
+      completionsChunk(res, {
+        id: "c",
+        object: "chat.completion.chunk",
+        model: "tiny",
+        choices: [{ index: 0, delta: { content: "Let me look. " }, finish_reason: null }],
+      });
+      completionsChunk(res, { error: { message: "registry.ollama.ai/library/tiny does not support tools" } });
+      res.end();
+    });
+    servers.push(server);
+    vi.stubEnv("OLLAMA_BASE_URL", `${server.url}/v1`);
+    const deltas: string[] = [];
+
+    await failure(
+      streamWithProvider(
+        turn({
+          model: "ollama/tiny",
+          tools: [
+            {
+              type: "function",
+              function: { name: "read_document", description: "Read", parameters: { type: "object" } },
+            },
+          ],
+          runTools: async () => [],
+          callbacks: { onContentDelta: (text) => deltas.push(text) },
+        }),
+      ),
+    );
+
+    expect(deltas.join("")).toBe("Let me look. ");
+    expect(server.requests).toHaveLength(1);
   });
 
   it("MIKE_DESKTOP_MODEL_LAYER=ai-sdk puts the desktop app back on the AI SDK", async () => {
