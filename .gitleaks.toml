@@ -47,3 +47,11 @@ regexes = ['''^AKIAABCDEFGHIJKLMNOP$''']
 [[allowlists]]
 description = "scripts/local-secrets.test.sh fixture (first committed as cae936e57 on fix/hoogvliets-hardening-stack): a fake 64-hex DOWNLOAD_SIGNING_SECRET used to prove a real operator value is left alone; the branch since uses a low-entropy fixture, but the old blob stays in history"
 regexes = ['''^0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef$''']
+
+[[allowlists]]
+description = "Pi provider request fixtures: fake OpenCode Go, Azure OpenAI and Azure AI Foundry keys used to prove which auth header each request carries (backend/src/lib/llm/pi/pi.providers.test.ts)"
+regexes = [
+    '''^oc-key-123456$''',
+    '''^az-key-123456$''',
+    '''^af-key-123456$''',
+]

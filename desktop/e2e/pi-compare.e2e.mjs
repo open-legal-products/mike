@@ -261,6 +261,21 @@ const SCENARIOS = [
   },
 ];
 
+async function setWebSearch(page, on) {
+  await page.goto(`${ORIGIN}/settings/features`);
+  const toggle = page.getByRole("switch", { name: "Enable web search", exact: true });
+  await toggle.waitFor(deadline);
+  if ((await toggle.isChecked()) !== on) {
+    await toggle.click();
+    await page.waitForFunction(
+      ([name, want]) => document.querySelector(`[aria-label="${name}"]`)?.getAttribute("aria-checked") === String(want)
+        && document.querySelector(`[aria-label="${name}"]`)?.getAttribute("aria-busy") !== "true",
+      ["Enable web search", on], deadline,
+    );
+  }
+  await page.goto(`${ORIGIN}/assistant`);
+}
+
 const SEARCH_PROMPT = "Search the web for the official website of the UK Supreme Court and give me its address with a source link.";
 
 // ---------------------------------------------------------------------------
@@ -302,6 +317,10 @@ async function session(layer, round) {
     await dialog.getByRole("button", { name: "Close" }).click();
     await page.goto(`${ORIGIN}/assistant`);
   }
+  // The layers search differently (DuckDuckGo tools on Pi, the provider's own
+  // search on the AI SDK), which changes the request itself. Off for the timed
+  // scenarios, so they compare the layers and nothing else.
+  if (!fixtureMode) await setWebSearch(page, false);
   await chooseModel(page, provider.group, provider.pickName);
 
   for (const scenario of SCENARIOS) {
@@ -335,6 +354,8 @@ async function session(layer, round) {
   // layer, untimed against the rest, and only its outcome is kept.
   if (cold && !fixtureMode) {
     try {
+      await setWebSearch(page, true);
+      await chooseModel(page, provider.group, provider.pickName);
       await newChat(page);
       await setReasoning(page, "lowest");
       const sent = Date.now();
@@ -469,7 +490,7 @@ function report() {
     "",
     ...(results.search.length
       ? ["## Web search (a search comparison, not a layer comparison)", "",
-        "Asked once per layer and not timed against the rest: the two layers search differently.", "",
+        "Web search is off for every timed scenario above. Here it is on, asked once per layer: the two layers search differently.", "",
         "| Layer | Outcome | Time |", "| --- | --- | --- |",
         ...results.search.map((entry) => `| ${LAYER_NAMES[entry.layer]} | ${entry.outcome}${entry.error ? ` (${entry.error})` : ""} | ${seconds(entry.totalMs)} s |`), ""]
       : []),

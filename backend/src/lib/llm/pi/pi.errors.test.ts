@@ -4,7 +4,7 @@
  * report exactly as the AI SDK's errors do on the web.
  */
 import type { ServerResponse } from "node:http";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UserFacingError } from "../../userFacingError";
 import {
@@ -69,6 +69,12 @@ async function failure(pending: Promise<unknown>): Promise<Error> {
   }
   throw new Error("expected the call to fail");
 }
+
+// Loading Pi takes longer than the short deadlines these tests set.
+beforeAll(async () => {
+  const { preloadPiModelLayer } = await import("./load.js");
+  await preloadPiModelLayer();
+}, 120_000);
 
 beforeEach(() => {
   vi.stubEnv("MIKE_DESKTOP_BACKEND", "1");
