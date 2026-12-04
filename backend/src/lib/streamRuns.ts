@@ -30,6 +30,19 @@ import { streamRunDeadlines } from "./runtimeConfig";
  */
 
 export const FINISHED_RUN_RETENTION_MS = 60_000;
+export const MAX_REPLAY_BYTES = 2 * 1024 * 1024;
+export const MAX_REPLAY_FRAMES = 10_000;
+export const MAX_STREAM_FRAME_BYTES = 256 * 1024;
+export const MAX_STREAM_REGISTRY_BYTES = 128 * 1024 * 1024;
+export const MAX_STREAM_RUNS = 256;
+export const MAX_STREAM_SUBSCRIBERS = 8;
+/**
+ * What may pile up live behind one reader that does not keep up. The replay
+ * a reader is sent on attaching is not counted: it is bounded by the run's own
+ * MAX_REPLAY_BYTES.
+ */
+export const MAX_SUBSCRIBER_QUEUE_BYTES = 256 * 1024;
+let registryBytes = 0;
 /**
  * Defaults for the two run deadlines (see `streamRunDeadlines` in
  * runtimeConfig.ts for the env overrides). The idle deadline catches a hung
@@ -41,11 +54,13 @@ export const MAX_RUN_LIFETIME_MS = 4 * 60 * 60_000;
 export const IDLE_RUN_TIMEOUT_MS = 5 * 60_000;
 
 /** Why a run was stopped. Only "user" is an explicit cancel. */
-export type StreamStopReason = "user" | "idle" | "max_lifetime";
+export type StreamStopReason = "user" | "idle" | "max_lifetime" | "capacity";
 
 /** The terminal SSE records for a run that hit one of its deadlines. */
 export function deadlineMessage(reason: Exclude<StreamStopReason, "user">): string {
-    return reason === "idle"
+    return reason === "capacity"
+        ? "The stream reached its resource limit. Reload the saved result or try a smaller request."
+        : reason === "idle"
         ? "The request timed out because it stopped responding. Please try again."
         : "The request ran longer than the maximum allowed time and was stopped.";
 }
@@ -89,10 +104,10 @@ export const STOPPED_RUN_GRACE_MS = 30_000;
  */
 type ReplayPredicate = () => boolean;
 
-type Frame = { seq: number; line: string; replay: ReplayPredicate };
+type Frame = { seq: number; line: string; replay: ReplayPredicate; bytes: number };
 
 export type StreamRunSubscriber = {
-    write: (chunk: string) => void;
+    write: (chunk: string) => void | boolean;
     end: () => void;
 };
 
@@ -146,7 +161,8 @@ export type StreamRun<Meta = Record<string, unknown>> = {
 };
 
 type RunRecord<Meta> = StreamRun<Meta> & {
-    frames: Frame[];
+    frames: Map<number, Frame>;
+    replayBytes: number;
     subscribers: Set<StreamRunSubscriber>;
     controller: AbortController;
     retention: ReturnType<typeof setTimeout> | null;
@@ -168,6 +184,9 @@ function frameChunk(frame: Frame): string {
 }
 
 function remove(run: StoredRun) {
+    registryBytes -= run.replayBytes;
+    run.replayBytes = 0;
+    run.frames.clear();
     if (run.retention) clearTimeout(run.retention);
     if (run.lifetime) clearTimeout(run.lifetime);
     if (run.grace) clearTimeout(run.grace);
@@ -180,7 +199,8 @@ function remove(run: StoredRun) {
  * Register a run under `key`. Returns null when a run is still generating
  * under that key: two concurrent writers on one chat thread interleave their
  * rows, and two concurrent generations on one review fight over its cells, so
- * the server refuses the one that did not know.
+ * the server refuses the one that did not know. Also returns null when the
+ * registry is full; `streamRunRefusal` tells the two apart.
  *
  * A FINISHED run keeps its key entry until the retention window closes (that
  * is how a client reconnecting just after the end still finds the terminal
@@ -198,8 +218,11 @@ export function startStreamRun<Meta = Record<string, unknown>>(args: {
      */
     forcedStopFrames: readonly string[];
 }): StreamRun<Meta> | null {
-    const current = runsByKey.get(args.key);
-    if (current && !current.finished) return null;
+    if (streamRunRefusal(args.key) === "in_progress") return null;
+    for (const retained of runs.values()) {
+        if (retained.finished && registryFull()) remove(retained);
+    }
+    if (registryFull()) return null;
     const controller = new AbortController();
     let seq = 0;
     let finished = false;
@@ -230,7 +253,8 @@ export function startStreamRun<Meta = Record<string, unknown>>(args: {
         get stopReason() {
             return stopReason;
         },
-        frames: [],
+        frames: new Map(),
+        replayBytes: 0,
         subscribers: new Set(),
         controller,
         retention: null,
@@ -242,6 +266,11 @@ export function startStreamRun<Meta = Record<string, unknown>>(args: {
         },
         write(line: string, opts?: StreamRunWriteOptions) {
             if (finished) return false;
+            const bytes = Buffer.byteLength(line) + 32;
+            if (bytes > MAX_STREAM_FRAME_BYTES) {
+                run.stop("capacity");
+                return false;
+            }
             // Transport keep-alives do not prove useful work is progressing.
             if (!line.startsWith(":")) run.touch();
             // SSE COMMENT lines (`: tool-wait`) are not records: they carry
@@ -254,7 +283,7 @@ export function startStreamRun<Meta = Record<string, unknown>>(args: {
             if (line.startsWith(":")) {
                 for (const subscriber of [...run.subscribers]) {
                     try {
-                        subscriber.write(line);
+                        if (subscriber.write(line) === false) run.subscribers.delete(subscriber);
                     } catch {
                         run.subscribers.delete(subscriber);
                     }
@@ -262,12 +291,24 @@ export function startStreamRun<Meta = Record<string, unknown>>(args: {
                 return true;
             }
             seq += 1;
-            const frame = { seq, line, replay: opts?.replay ?? alwaysReplay };
-            run.frames.push(frame);
+            const frame = { seq, line, replay: opts?.replay ?? alwaysReplay, bytes };
+            while (run.frames.size && (run.replayBytes + bytes > MAX_REPLAY_BYTES || run.frames.size >= MAX_REPLAY_FRAMES || registryBytes + bytes > MAX_STREAM_REGISTRY_BYTES)) {
+                const removed = run.frames.values().next().value!;
+                run.frames.delete(removed.seq);
+                run.replayBytes -= removed.bytes;
+                registryBytes -= removed.bytes;
+            }
+            if (registryBytes + bytes > MAX_STREAM_REGISTRY_BYTES) {
+                run.stop("capacity");
+                return false;
+            }
+            run.frames.set(frame.seq, frame);
+            run.replayBytes += bytes;
+            registryBytes += bytes;
             const chunk = frameChunk(frame);
             for (const subscriber of [...run.subscribers]) {
                 try {
-                    subscriber.write(chunk);
+                    if (subscriber.write(chunk) === false) run.subscribers.delete(subscriber);
                 } catch {
                     run.subscribers.delete(subscriber);
                 }
@@ -318,9 +359,16 @@ export function startStreamRun<Meta = Record<string, unknown>>(args: {
             run.grace.unref?.();
         },
         subscribe(from: number, subscriber: StreamRunSubscriber) {
-            for (const frame of run.frames) {
-                if (frame.seq >= from && frame.replay())
-                    subscriber.write(frameChunk(frame));
+            if (run.subscribers.size >= MAX_STREAM_SUBSCRIBERS || (run.frames.size && run.frames.values().next().value!.seq > 1 && from < run.frames.values().next().value!.seq)) {
+                subscriber.write(`data: ${JSON.stringify({ type: "error", code: "stream_replay_unavailable", message: "This stream can no longer be replayed. Reload the saved result.", safe_to_display: true })}\n\n`);
+                subscriber.end();
+                return () => {};
+            }
+            for (const frame of run.frames.values()) {
+                if (frame.seq >= from && frame.replay() && subscriber.write(frameChunk(frame)) === false) {
+                    subscriber.end();
+                    return () => {};
+                }
             }
             if (finished) {
                 subscriber.end();
@@ -339,6 +387,31 @@ export function startStreamRun<Meta = Record<string, unknown>>(args: {
     runsByKey.set(run.key, run as StoredRun);
     return run;
 }
+
+function registryFull() {
+    return runs.size >= MAX_STREAM_RUNS || registryBytes >= MAX_STREAM_REGISTRY_BYTES;
+}
+
+/**
+ * Why `startStreamRun` would refuse a run under `key` now: another run is
+ * still generating under it, or this process holds as many runs as it can.
+ * Ask straight after the refusal, before awaiting anything.
+ */
+export function streamRunRefusal(key: string): "in_progress" | "capacity" | null {
+    const current = runsByKey.get(key);
+    if (current && !current.finished) return "in_progress";
+    return registryFull() ? "capacity" : null;
+}
+
+/**
+ * The answer for a run refused because this process holds as many runs as it
+ * can. Nothing was generated, so the client may send it again shortly.
+ */
+export const STREAM_CAPACITY_REFUSAL = {
+    status: 429,
+    code: "server_busy",
+    detail: "Mike is answering too many requests right now. Try again in a minute.",
+} as const;
 
 /** The run with this id, generating or retained. */
 export function getStreamRun<Meta = Record<string, unknown>>(
@@ -391,22 +464,81 @@ export function attachStreamRunSse(
     res.flushHeaders();
 
     let ended = false;
-    const detach = run.subscribe(from, {
+    let blocked = false;
+    let finishing = false;
+    // Live chunks waiting, counted against MAX_SUBSCRIBER_QUEUE_BYTES.
+    let queuedBytes = 0;
+    // The replay sent on attaching, queued ahead of every live chunk. It is
+    // bounded by the run's MAX_REPLAY_BYTES, so it is not counted above: a
+    // reader that reattaches to a long answer must not be dropped for it.
+    let replayQueuedBytes = 0;
+    let replaying = true;
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    const queue: string[] = [];
+    let detach = () => {};
+    const close = () => {
+        if (ended) return;
+        ended = true;
+        queue.length = 0;
+        queuedBytes = 0;
+        replayQueuedBytes = 0;
+        clearTimeout(stallTimer);
+        res.off("drain", drain);
+        detach();
+    };
+    const watchStall = () => {
+        if (stallTimer) return;
+        stallTimer = setTimeout(() => { close(); res.destroy(); }, 30_000);
+        stallTimer.unref?.();
+    };
+    const drain = () => {
+        if (ended) return;
+        blocked = false;
+        clearTimeout(stallTimer);
+        stallTimer = undefined;
+        while (queue.length && !blocked) {
+            const chunk = queue.shift()!;
+            if (replayQueuedBytes > 0) replayQueuedBytes -= Buffer.byteLength(chunk);
+            else queuedBytes -= Buffer.byteLength(chunk);
+            blocked = res.write(chunk) === false;
+        }
+        if (blocked) watchStall();
+        if (!blocked && !queue.length && finishing) { close(); res.end(); }
+    };
+    res.on("drain", drain);
+    res.on("close", close);
+    detach = run.subscribe(from, {
         write: (chunk) => {
-            if (ended || res.writableEnded) return;
-            if (include && !include(chunk)) return;
-            res.write(chunk);
+            if (ended || res.writableEnded) return false;
+            if (include && !include(chunk)) return true;
+            if (!blocked) {
+                blocked = res.write(chunk) === false;
+                if (blocked) watchStall();
+                return true;
+            }
+            const bytes = Buffer.byteLength(chunk);
+            if (replaying) {
+                queue.push(chunk);
+                replayQueuedBytes += bytes;
+                return true;
+            }
+            if (queuedBytes + bytes > MAX_SUBSCRIBER_QUEUE_BYTES) {
+                close();
+                res.destroy();
+                return false;
+            }
+            queue.push(chunk);
+            queuedBytes += bytes;
+            return true;
         },
         end: () => {
-            if (ended) return;
-            ended = true;
-            res.end();
+            finishing = true;
+            if (!blocked && !queue.length && !ended) { close(); res.end(); }
         },
     });
-    res.on("close", () => {
-        ended = true;
-        detach();
-    });
+    replaying = false;
+    // subscribe can close synchronously while replaying.
+    if (ended) detach();
 
     return {
         signal: run.signal,

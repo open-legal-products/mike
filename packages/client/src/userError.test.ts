@@ -157,6 +157,16 @@ describe("describeError", () => {
         expect(described.message).toBe("Slow down.");
     });
 
+    it("treats a busy server as a retryable rate limit and keeps its wording", () => {
+        const detail = "Mike is answering too many requests right now. Try again in a minute.";
+        const described = describeError(
+            new FakeApiError({ status: 429, code: "server_busy", message: detail }),
+        );
+        expect(described.kind).toBe("rate_limited");
+        expect(described.retryable).toBe(true);
+        expect(described.message).toBe(detail);
+    });
+
     it("prefers a call-site codeMessages entry over everything", () => {
         const described = describeError(
             new FakeApiError({

@@ -19,12 +19,15 @@ import {
     getActiveStreamRun,
     startStreamRun,
     stopOutcomeFrame,
+    STREAM_CAPACITY_REFUSAL,
+    streamRunRefusal,
 } from "../../lib/streamRuns";
 import {
     attachAssistantTurnSse,
     getActiveAssistantTurn,
     getAssistantTurnRun,
     startAssistantTurnRun,
+    turnRefusal,
 } from "../../lib/assistantTurnRuns";
 import { openAssistantSse } from "../../lib/assistantSse";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
@@ -504,8 +507,9 @@ tabularRouter.post("/:reviewId/generate", requireAuth, asyncRoute(async (req, re
     if (!asyncPath && !run) {
         // The lease was free but the previous run for this review has not let
         // go of its frame buffer yet (it releases the lease just before it
-        // finishes). Hand the lease straight back and answer like any other
-        // concurrent run.
+        // finishes), or this process holds as many runs as it can. Hand the
+        // lease straight back and say which.
+        const busy = streamRunRefusal(reviewRunKey(reviewId)) !== "in_progress";
         await finishGeneration(
             db,
             reviewId,
@@ -513,6 +517,12 @@ tabularRouter.post("/:reviewId/generate", requireAuth, asyncRoute(async (req, re
             console,
             "[tabular/generate]",
         );
+        if (busy) {
+            return void res.status(STREAM_CAPACITY_REFUSAL.status).json({
+                code: STREAM_CAPACITY_REFUSAL.code,
+                detail: STREAM_CAPACITY_REFUSAL.detail,
+            });
+        }
         return void res.status(409).json({
             code: "review_running",
             detail: "This tabular review is already running elsewhere.",
@@ -1075,10 +1085,11 @@ tabularRouter.post("/:reviewId/chat", requireAuth, asyncRoute(async (req, res) =
         // Refused before the first SSE byte, so the caller gets a status code
         // rather than an error frame — but the user turn is already stored,
         // so the fence this request opened has to be handed back here.
+        const refusal = turnRefusal(chatId, "tabular");
         await releaseMemoryFence();
-        return void res.status(409).json({
-            code: "turn_in_progress",
-            detail: "A response is already being generated for this chat.",
+        return void res.status(refusal.status).json({
+            code: refusal.code,
+            detail: refusal.detail,
         });
     }
 

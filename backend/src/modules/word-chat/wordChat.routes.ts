@@ -9,6 +9,7 @@ import {
   getActiveAssistantTurn,
   getAssistantTurnRun,
   startAssistantTurnRun,
+  turnRefusal,
 } from "../../lib/assistantTurnRuns";
 import { stopOutcomeFrame } from "../../lib/streamRuns";
 // HTTP layer for the word-chat module — the Word task pane's chat surface.
@@ -753,9 +754,10 @@ wordChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
     persistChat,
   });
   if (!run) {
-    return void res.status(409).json({
-      code: "turn_in_progress",
-      detail: "A response is already being generated for this chat.",
+    const refusal = turnRefusal(chatId, "word");
+    return void res.status(refusal.status).json({
+      code: refusal.code,
+      detail: refusal.detail,
     });
   }
 

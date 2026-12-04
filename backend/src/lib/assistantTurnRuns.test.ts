@@ -17,6 +17,8 @@ function fakeResponse() {
   const emitter = new EventEmitter();
   const chunks: string[] = [];
   const res = {
+    off: emitter.off.bind(emitter),
+    destroy: vi.fn(),
     headers: {} as Record<string, string>,
     writableEnded: false,
     setHeader(name: string, value: string) {
