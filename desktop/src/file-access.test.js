@@ -1,91 +1,111 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
 const {
   decideDownload,
+  defaultSaveFolder,
   fileAccessScreenDue,
-  folderReadable,
-  outcomePatch,
-  probeFolder,
-  recordedOutcome,
+  folderWriteProblem,
+  folderWriteProblemAsync,
+  pickFolder,
+  problemPatch,
+  recordedSaveFolder,
+  saveFolderPatch,
+  saveFolderProblem,
 } = require("./file-access");
 const { loginChoicePatch } = require("./login-item");
 
 const failing = (code) => () => {
   throw Object.assign(new Error(code), { code });
 };
-const fakeFs = (opendirSync) => ({ opendirSync });
-const readableDir = () => ({ readSync: () => null, closeSync: () => {} });
-const fakeFsp = (opendir) => ({ opendir });
-const noEnv = {};
+// What saveSettings does with a patch: merge, then drop undefined keys.
+const merged = (settings, patch) => JSON.parse(JSON.stringify({ ...settings, ...patch }));
 
-test("an answer is recorded with its time and read back from settings", () => {
-  const now = new Date("2026-12-04T10:00:00Z");
-  for (const outcome of ["granted", "denied", "skipped"]) {
-    const settings = { serverUrl: "x", ...outcomePatch(outcome, now) };
-    assert.deepEqual(settings.downloadsAccess, { outcome, decidedAt: "2026-12-04T10:00:00.000Z" });
-    assert.equal(recordedOutcome(settings), outcome);
-  }
-  assert.throws(() => outcomePatch("maybe"), /Unknown Downloads access outcome/);
-  assert.equal(recordedOutcome({}), null);
-  assert.equal(recordedOutcome({ downloadsAccess: { outcome: "maybe" } }), null);
-  assert.equal(recordedOutcome(undefined), null);
+test("the proposed folder is Mike in the home folder", () => {
+  assert.equal(defaultSaveFolder({ home: "/Users/sam", env: {} }), "/Users/sam/Mike");
 });
 
-test("the screen shows on macOS until the person has answered", () => {
+test("under a test profile the proposed folder stays inside it, never the real home", () => {
+  assert.equal(defaultSaveFolder({ home: "/Users/sam", env: { MIKE_USER_DATA_DIR: "/tmp/profile" } }), "/tmp/profile/home/Mike");
+  assert.equal(
+    defaultSaveFolder({ home: "/Users/sam", env: { MIKE_USER_DATA_DIR: "/tmp/profile", MIKE_DOWNLOAD_DIR: "/tmp/artifacts/downloads" } }),
+    "/tmp/artifacts/downloads",
+  );
+});
+
+test("a chosen folder is recorded with its time, replacing the old Downloads answer", () => {
+  const now = new Date("2026-12-04T10:00:00Z");
+  const before = { serverUrl: "x", downloadsAccess: { outcome: "granted" }, saveFolderProblem: { path: "/old", code: "EPERM" } };
+  const after = merged(before, saveFolderPatch("/Users/sam/Mike", now));
+  assert.deepEqual(after, { serverUrl: "x", saveFolder: { path: "/Users/sam/Mike", decidedAt: "2026-12-04T10:00:00.000Z" } });
+  assert.equal(recordedSaveFolder(after), "/Users/sam/Mike");
+  assert.equal(recordedSaveFolder({}), null);
+  assert.equal(recordedSaveFolder({ saveFolder: { path: "relative/Mike" } }), null);
+  assert.throws(() => saveFolderPatch("Mike"), /absolute path/);
+});
+
+test("the screen stays due until a folder and the login choice are recorded", () => {
+  const folder = saveFolderPatch("/Users/sam/Mike");
+  const login = loginChoicePatch(true);
   assert.equal(fileAccessScreenDue({}, "darwin"), true);
-  assert.equal(fileAccessScreenDue({ mode: "local", serverUrl: "http://localhost:42815" }, "darwin"), true);
-  for (const outcome of ["granted", "denied", "skipped"]) {
-    assert.equal(fileAccessScreenDue({ ...outcomePatch(outcome), ...loginChoicePatch(true) }, "darwin"), false);
-  }
+  assert.equal(fileAccessScreenDue(folder, "darwin"), true);
+  assert.equal(fileAccessScreenDue(login, "darwin"), true);
+  assert.equal(fileAccessScreenDue({ ...folder, ...login }, "darwin"), false);
+  // Installations that answered the earlier Downloads question are asked once more.
+  assert.equal(fileAccessScreenDue({ downloadsAccess: { outcome: "granted" }, ...login }, "darwin"), true);
   for (const platform of ["win32", "linux"]) assert.equal(fileAccessScreenDue({}, platform), false);
 });
 
-test("downloads go to the folder only with access, and to the save dialog otherwise", () => {
-  const unread = () => assert.fail("the folder is read only when access was granted");
-  assert.deepEqual(decideDownload({ platform: "darwin", outcome: "granted", readable: () => true }), { saveTo: "folder" });
-  assert.deepEqual(decideDownload({ platform: "darwin", outcome: "skipped", readable: unread }), { saveTo: "dialog" });
-  assert.deepEqual(decideDownload({ platform: "darwin", outcome: "denied", readable: unread }), { saveTo: "dialog" });
-  // Cloud and self-hosted workspaces never see the screen and keep the old behaviour.
-  assert.deepEqual(decideDownload({ platform: "darwin", outcome: null, readable: unread }), { saveTo: "folder" });
-  for (const outcome of ["granted", "denied", "skipped", null]) {
-    assert.deepEqual(decideDownload({ platform: "win32", outcome, readable: unread }), { saveTo: "folder" });
-  }
+test("downloads save silently to the chosen folder, and to Downloads when none was chosen", () => {
+  const writable = () => null;
+  assert.deepEqual(decideDownload({ folder: "/Users/sam/Mike", fallback: "/Users/sam/Downloads", writeProblem: writable }),
+    { saveTo: "folder", dir: "/Users/sam/Mike" });
+  const unchecked = () => assert.fail("without a chosen folder nothing is checked, as before");
+  assert.deepEqual(decideDownload({ folder: null, fallback: "/Users/sam/Downloads", writeProblem: unchecked }),
+    { saveTo: "folder", dir: "/Users/sam/Downloads" });
 });
 
-test("access turned off after it was granted falls back to the save dialog and is recorded", () => {
-  assert.deepEqual(decideDownload({ platform: "darwin", outcome: "granted", readable: () => false }), { saveTo: "dialog", record: "denied" });
-  for (const code of ["EPERM", "EACCES"]) {
-    assert.equal(folderReadable("/Downloads", { fsImpl: fakeFs(failing(code)), env: noEnv }), false);
+test("a folder Mike cannot write to falls back to the save dialog and keeps the problem", () => {
+  for (const code of ["EPERM", "EACCES", "ENOENT", "EROFS"]) {
+    assert.deepEqual(
+      decideDownload({ folder: "/Volumes/Gone/Mike", fallback: "/Users/sam/Downloads", writeProblem: () => code }),
+      { saveTo: "dialog", dir: "/Users/sam/Downloads", problem: code },
+    );
   }
-  assert.equal(folderReadable("/Downloads", { fsImpl: fakeFs(readableDir), env: noEnv }), true);
-  // A missing folder is created by the save, not a permission problem.
-  assert.equal(folderReadable("/Downloads", { fsImpl: fakeFs(failing("ENOENT")), env: noEnv }), true);
-  const readFails = () => ({ readSync: failing("EPERM"), closeSync: () => {} });
-  assert.equal(folderReadable("/Downloads", { fsImpl: fakeFs(readFails), env: noEnv }), false);
+  const settings = merged(saveFolderPatch("/Volumes/Gone/Mike"), problemPatch("/Volumes/Gone/Mike", "EPERM"));
+  assert.equal(saveFolderProblem(settings), "EPERM");
+  // A problem with a folder no longer chosen is not shown, and a good save clears it.
+  assert.equal(saveFolderProblem(merged(settings, saveFolderPatch("/Users/sam/Mike"))), null);
+  assert.equal(saveFolderProblem(merged(settings, problemPatch("/Volumes/Gone/Mike", null))), null);
 });
 
-test("allowing access reads the folder, and a refused read records denied", async () => {
-  let closed = 0;
-  const dir = { read: async () => null, close: async () => { closed += 1; } };
-  assert.equal(await probeFolder("/Downloads", { fsp: fakeFsp(async () => dir), env: noEnv }), "granted");
-  assert.equal(closed, 1);
-  for (const code of ["EPERM", "EACCES"]) {
-    assert.equal(await probeFolder("/Downloads", { fsp: fakeFsp(async () => failing(code)()), env: noEnv }), "denied");
-  }
-  const readRefused = { read: async () => failing("EPERM")(), close: async () => { closed += 1; } };
-  assert.equal(await probeFolder("/Downloads", { fsp: fakeFsp(async () => readRefused), env: noEnv }), "denied");
-  assert.equal(closed, 2);
-  assert.equal(await probeFolder("/Downloads", { fsp: fakeFsp(async () => failing("ENOENT")()), env: noEnv }), "granted");
+test("the write check creates the folder and reports the refusal's code", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mike-save-folder-"));
+  const folder = path.join(root, "nested", "Mike");
+  assert.equal(folderWriteProblem(folder), null);
+  assert.deepEqual(fs.readdirSync(folder), [], "the check leaves nothing behind");
+  assert.equal(await folderWriteProblemAsync(path.join(root, "other")), null);
+  fs.rmSync(root, { recursive: true, force: true });
+  const refusing = { mkdirSync: () => {}, writeFileSync: failing("EPERM"), rmSync: () => {} };
+  assert.equal(folderWriteProblem("/Users/sam/Desktop/Mike", refusing), "EPERM");
+  assert.equal(folderWriteProblem("/Volumes/Gone/Mike", { ...refusing, mkdirSync: failing("EACCES") }), "EACCES");
+  const refusingAsync = { mkdir: async () => {}, writeFile: async () => failing("EACCES")(), rm: async () => {} };
+  assert.equal(await folderWriteProblemAsync("/Users/sam/Documents/Mike", refusingAsync), "EACCES");
 });
 
-test("e2e answers for macOS instead of reading the folder", async () => {
-  const untouched = fakeFsp(async () => assert.fail("the stubbed probe must not read the folder"));
-  const untouchedSync = fakeFs(() => assert.fail("the stubbed check must not read the folder"));
-  for (const answer of ["granted", "denied"]) {
-    const env = { MIKE_E2E_DOWNLOADS_ACCESS: answer };
-    assert.equal(await probeFolder("/Downloads", { fsp: untouched, env }), answer);
-    assert.equal(folderReadable("/Downloads", { fsImpl: untouchedSync, env }), answer === "granted");
-  }
-  const ignored = { MIKE_E2E_DOWNLOADS_ACCESS: "yes" };
-  assert.equal(await probeFolder("/Downloads", { fsp: fakeFsp(async () => failing("EPERM")()), env: ignored }), "denied");
+test("the folder picker returns the pick, or null when cancelled", async () => {
+  const opened = [];
+  const panel = (result) => async (options) => { opened.push(options); return result; };
+  assert.equal(await pickFolder({ current: "/Users/sam/Mike", env: {}, showOpenDialog: panel({ canceled: false, filePaths: ["/Users/sam/Cases"] }) }), "/Users/sam/Cases");
+  assert.deepEqual(opened[0].properties, ["openDirectory", "createDirectory"]);
+  assert.equal(opened[0].defaultPath, "/Users/sam/Mike");
+  assert.equal(await pickFolder({ current: "/x", env: {}, showOpenDialog: panel({ canceled: true, filePaths: [] }) }), null);
+});
+
+test("under test the picker answers from MIKE_E2E_PICK_FOLDER without opening a panel", async () => {
+  const noPanel = async () => assert.fail("the native panel was opened under test");
+  assert.equal(await pickFolder({ current: "/x", env: { MIKE_E2E_PICK_FOLDER: "/tmp/picked" }, showOpenDialog: noPanel }), "/tmp/picked");
+  assert.equal(await pickFolder({ current: "/x", env: { MIKE_E2E_PICK_FOLDER: "" }, showOpenDialog: noPanel }), null);
 });

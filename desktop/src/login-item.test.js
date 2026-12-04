@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { applyLoginChoice, loginChoicePatch, loginItem, recordedLoginChoice } = require("./login-item");
-const { fileAccessScreenDue, outcomePatch } = require("./file-access");
+const { fileAccessScreenDue, saveFolderPatch } = require("./file-access");
 
 // An app whose login item API must never be reached.
 const untouchable = (isPackaged = true) => ({
@@ -40,13 +40,12 @@ test("a choice is recorded as true or false and read back", () => {
 });
 
 test("the set-up screen stays due until both questions are answered", () => {
-  const downloads = outcomePatch("granted");
+  const folder = saveFolderPatch("/Users/sam/Mike");
   const login = loginChoicePatch(false);
   assert.equal(fileAccessScreenDue({}, "darwin"), true);
-  // Someone who answered the Downloads question before this was added.
-  assert.equal(fileAccessScreenDue(downloads, "darwin"), true);
+  assert.equal(fileAccessScreenDue(folder, "darwin"), true);
   assert.equal(fileAccessScreenDue(login, "darwin"), true);
-  assert.equal(fileAccessScreenDue({ ...downloads, ...login }, "darwin"), false);
+  assert.equal(fileAccessScreenDue({ ...folder, ...login }, "darwin"), false);
   assert.equal(fileAccessScreenDue({}, "win32"), false);
 });
 

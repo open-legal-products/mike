@@ -95,6 +95,13 @@
         margin: 0;
         accent-color: var(--accent);
       }
+      .links {
+        display: flex;
+        gap: 16px;
+      }
+      .problem {
+        color: var(--fg);
+      }
       .reveal {
         margin: 0 0 12px;
         font-size: 12px;
@@ -143,8 +150,14 @@
       <div class="folder" id="folder"></div>
       <p class="reveal"><a id="reveal" href="#">Show in Finder</a></p>
       <p>Documents you add are copied into this folder. They stay on this computer.</p>
-      <h2>Downloads</h2>
-      <p id="downloads"></p>
+      <h2>Saved files</h2>
+      <p>Files you download from Mike are saved in this folder.</p>
+      <div class="folder" id="save-folder"></div>
+      <p class="reveal links">
+        <a id="reveal-save" href="#" hidden>Show in Finder</a>
+        <a id="choose" href="#">Choose folder…</a>
+      </p>
+      <p class="problem" id="save-problem" hidden>Mike cannot save files to this folder, so it asks where to save each download. Choose another folder.</p>
       <section id="login" hidden>
         <h2>Starting Mike</h2>
         <label class="check"><input type="checkbox" id="open-at-login" /> Open Mike when you log in</label>
@@ -162,6 +175,10 @@
         document.getElementById("title").textContent = "Mike on this Mac";
         document.title = "Mike on this Mac";
       }
+      const link = (id, onClick) => document.getElementById(id).addEventListener("click", (event) => {
+        event.preventDefault();
+        onClick();
+      });
 
       // The login item: shown only where Mike supports it (macOS). On first
       // run the toggle starts on and continuing confirms it; on revisit it
@@ -196,65 +213,53 @@
           toggle.disabled = false;
         }
       });
+
       document.getElementById("folder").textContent = params.get("dataFolder") ?? "";
-      document.getElementById("reveal").addEventListener("click", (event) => {
-        event.preventDefault();
-        api.showDataFolder();
+      link("reveal", () => api.showFolder("data"));
+
+      // The folder for saved files. Choosing one records it at once; on
+      // first run Continue records the folder shown.
+      let saveFolder = params.get("saveFolder") ?? "";
+      let problemSeen = false;
+      const showSaveFolder = ({ path, exists, problem }) => {
+        saveFolder = path;
+        document.getElementById("save-folder").textContent = path;
+        document.getElementById("reveal-save").hidden = !exists;
+        document.getElementById("save-problem").hidden = !problem;
+        if (problem) problemSeen = true;
+      };
+      showSaveFolder({
+        path: saveFolder,
+        exists: params.get("saveFolderExists") === "1",
+        problem: params.get("saveFolderProblem") || null,
+      });
+      link("reveal-save", () => api.showFolder("save"));
+      link("choose", async () => {
+        const picked = await api.pickSaveFolder(saveFolder);
+        if (picked) showSaveFolder(await api.setSaveFolder(picked));
       });
 
-      const TEXT = {
-        "": "Mike saves files you download to your Downloads folder. macOS needs your permission for that. If you choose Not now, Mike asks where to save each download.",
-        granted: "Mike saves files you download to your Downloads folder.",
-        skipped: "Mike asks where to save each download. Allow access to save them to your Downloads folder.",
-        denied: "Mike cannot open your Downloads folder, so it asks where to save each download. To change this, open System Settings, choose Privacy & Security, then Files and Folders, and turn on Downloads Folder for Mike.",
-      };
-
-      const button = (label, primary, onClick) => {
-        const element = document.createElement("button");
-        element.type = "button";
-        element.textContent = label;
-        if (primary) element.className = "primary";
-        element.addEventListener("click", async () => {
-          for (const each of document.querySelectorAll("#actions button")) each.disabled = true;
-          try {
-            await onClick();
-          } finally {
-            for (const each of document.querySelectorAll("#actions button")) each.disabled = false;
+      const actions = document.getElementById("actions");
+      const primary = document.createElement("button");
+      primary.type = "button";
+      primary.className = "primary";
+      primary.textContent = revisit ? "Done" : "Continue";
+      primary.addEventListener("click", async () => {
+        primary.disabled = true;
+        try {
+          if (!revisit) {
+            const result = await api.setSaveFolder(saveFolder);
+            const firstProblem = result.problem && !problemSeen;
+            showSaveFolder(result);
+            if (firstProblem) return;
+            await confirmLogin();
           }
-        });
-        return element;
-      };
-
-      const allow = async () => {
-        if (!revisit) await confirmLogin();
-        status.textContent = "Checking access to Downloads…";
-        const outcome = await api.allow();
-        status.textContent = "";
-        if (outcome === "granted" && !revisit) return api.continue();
-        render(outcome);
-      };
-
-      function render(outcome) {
-        document.getElementById("downloads").textContent = TEXT[outcome] ?? TEXT[""];
-        const actions = document.getElementById("actions");
-        actions.replaceChildren();
-        if (!revisit && !outcome) {
-          actions.append(
-            button("Not now", false, async () => { await confirmLogin(); await api.skip(); }),
-            button("Allow access to Downloads", true, allow),
-          );
-        } else if (!revisit) {
-          actions.append(button("Continue", true, async () => { await confirmLogin(); await api.continue(); }));
-        } else if (outcome === "granted") {
-          actions.append(button("Done", true, () => api.continue()));
-        } else {
-          actions.append(
-            button("Done", false, () => api.continue()),
-            button(outcome === "denied" ? "Check again" : "Allow access to Downloads", true, allow),
-          );
+          await api.continue();
+        } finally {
+          primary.disabled = false;
         }
-      }
-      render(params.get("outcome") ?? "");
+      });
+      actions.append(primary);
     </script>
   </body>
 </html>

@@ -31,10 +31,10 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
   } : {}),
   ...(process.isMainFrame && location.protocol === "file:" && location.pathname.endsWith("/file-access.html") ? {
     fileAccess: {
-      allow: () => ipcRenderer.invoke("mike:file-access-allow"),
-      skip: () => ipcRenderer.invoke("mike:file-access-skip"),
+      pickSaveFolder: (current) => ipcRenderer.invoke("mike:pick-save-folder", current),
+      setSaveFolder: (folder) => ipcRenderer.invoke("mike:set-save-folder", folder),
       continue: () => ipcRenderer.invoke("mike:file-access-continue"),
-      showDataFolder: () => ipcRenderer.invoke("mike:show-data-folder"),
+      showFolder: (which) => ipcRenderer.invoke("mike:show-folder", which),
       setOpenAtLogin: (open) => ipcRenderer.invoke("mike:set-open-at-login", open),
     },
   } : {}),

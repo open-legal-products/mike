@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
-import { FILE_ACCESS_NOT_NOW, LAUNCH_ARGS, completeOnboardingIfRequired, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
+import { LAUNCH_ARGS, completeOnboardingIfRequired, continueSetup, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
 import { printVideos, recordLaunch, videoOptions } from "./video.mjs";
 
 const model = "local-fixture";
@@ -96,7 +96,7 @@ try {
   await page.screenshot({ scale: "css", animations: "disabled", caret: "hide", path: path.join(artifactDirectory, "workspace-welcome.png") });
   console.log("Original Mac workspace chooser opened.");
   await local.click();
-  await page.getByRole("button", { name: FILE_ACCESS_NOT_NOW, exact: true }).click(deadline);
+  await continueSetup(page);
   await page.getByRole("button", { name: "Continue on this Mac" }).click(deadline);
   await completeOnboardingIfRequired(page);
   await dismissFirstRunOverlay(page);

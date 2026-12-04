@@ -314,22 +314,28 @@ function collisionFreeSavePath(dir, filename) {
   return candidate;
 }
 
+// Where downloads go when no folder was chosen on the set-up screen.
 // MIKE_DOWNLOAD_DIR exists for e2e artifact capture.
-const downloadDir = () => process.env.MIKE_DOWNLOAD_DIR || app.getPath("downloads");
+const fallbackDownloadDir = () => process.env.MIKE_DOWNLOAD_DIR || app.getPath("downloads");
+const proposedSaveFolder = () => fileAccess.defaultSaveFolder({ home: app.getPath("home") });
 
 function setupDownloads() {
   session.defaultSession.on("will-download", (_event, item) => {
-    // No save dialog when Mike may use the Downloads folder: the flow starts
-    // from an in-app "download" affordance, and a native prompt would be a
-    // worse experience than the browser it replaces. Without that access
-    // (see file-access.js) the person chooses where each download goes.
-    const dir = downloadDir();
+    // No save dialog: the flow starts from an in-app "download" affordance,
+    // and a native prompt would be a worse experience than the browser it
+    // replaces. The exception is a chosen folder Mike cannot write to (see
+    // file-access.js): then the person picks where this download goes.
+    const settings = loadSettings();
+    const folder = fileAccess.recordedSaveFolder(settings);
     const decision = fileAccess.decideDownload({
-      platform: process.platform,
-      outcome: fileAccess.recordedOutcome(loadSettings()),
-      readable: () => fileAccess.folderReadable(dir),
+      folder,
+      fallback: fallbackDownloadDir(),
+      writeProblem: (dir) => fileAccess.folderWriteProblem(dir),
     });
-    if (decision.record) saveSettings(fileAccess.outcomePatch(decision.record));
+    if (folder && (decision.problem ?? null) !== fileAccess.saveFolderProblem(settings)) {
+      saveSettings(fileAccess.problemPatch(folder, decision.problem));
+    }
+    const dir = decision.dir;
     let savePath = null;
     if (decision.saveTo === "dialog") {
       // Leaving the save path unset makes Electron show the save dialog.
@@ -705,10 +711,13 @@ async function showFileAccessPage({ revisit }) {
   // On revisit the login item shows what macOS reports, since it can be
   // removed in System Settings; on first run it starts on.
   const login = revisit ? item.get() : { openAtLogin: loginItems.recordedLoginChoice(settings) ?? true, status: "" };
+  const saveFolder = fileAccess.recordedSaveFolder(settings) ?? proposedSaveFolder();
   await loadShellPage(FILE_ACCESS_PAGE, {
     query: {
       dataFolder: dataPaths(app).root,
-      outcome: fileAccess.recordedOutcome(settings) ?? "",
+      saveFolder,
+      saveFolderExists: fs.existsSync(saveFolder) ? "1" : "0",
+      saveFolderProblem: fileAccess.saveFolderProblem(settings) ?? "",
       ...(item.supported ? { openAtLogin: login.openAtLogin ? "1" : "0", loginStatus: login.status ?? "" } : {}),
       ...(revisit ? { revisit: "1" } : {}),
     },
@@ -781,13 +790,23 @@ const fromFileAccessPage = (event) => {
   url.hash = "";
   return url.href === FILE_ACCESS_URL;
 };
-ipcMain.handle("mike:file-access-allow", async (event) => {
+// The system folder picker. Picking a folder there also grants Mike access
+// to it, so macOS asks nothing more for the rest of this session.
+ipcMain.handle("mike:pick-save-folder", async (event, current) => {
   if (!fromFileAccessPage(event)) return null;
-  // On first use this read is what makes macOS show its prompt, and it
-  // resolves once the person has answered it.
-  const outcome = await fileAccess.probeFolder(downloadDir());
-  saveSettings(fileAccess.outcomePatch(outcome));
-  return outcome;
+  return fileAccess.pickFolder({
+    current: typeof current === "string" ? current : proposedSaveFolder(),
+    showOpenDialog: (options) => dialog.showOpenDialog(win, options),
+  });
+});
+// Records the folder (taking effect for the next download) and reports
+// whether Mike can write to it, creating it if needed.
+ipcMain.handle("mike:set-save-folder", async (event, folder) => {
+  if (!fromFileAccessPage(event)) return null;
+  if (typeof folder !== "string" || !path.isAbsolute(folder)) throw new Error("Choose a folder.");
+  const problem = await fileAccess.folderWriteProblemAsync(folder);
+  saveSettings({ ...fileAccess.saveFolderPatch(folder), ...fileAccess.problemPatch(folder, problem) });
+  return { path: folder, problem, exists: fs.existsSync(folder) };
 });
 ipcMain.handle("mike:set-open-at-login", (event, openAtLogin) => {
   if (!fromFileAccessPage(event)) return null;
@@ -800,11 +819,6 @@ ipcMain.handle("mike:set-open-at-login", (event, openAtLogin) => {
     return currentLoginItem().get();
   }
 });
-ipcMain.handle("mike:file-access-skip", (event) => {
-  if (!fromFileAccessPage(event)) return;
-  if (!fileAccess.recordedOutcome(loadSettings())) saveSettings(fileAccess.outcomePatch("skipped"));
-  return startLocalAndLoad();
-});
 ipcMain.handle("mike:file-access-continue", (event) => {
   if (!fromFileAccessPage(event)) return;
   const back = fileAccessReturnUrl;
@@ -812,11 +826,21 @@ ipcMain.handle("mike:file-access-continue", (event) => {
   if (back && isAppOrigin(back)) return win?.loadURL(back);
   return connectOrExplain();
 });
-ipcMain.handle("mike:show-data-folder", (event) => {
+// "data" is the workspace folder, created if missing; "save" is the folder
+// for saved files, recorded or proposed, shown only once it exists.
+ipcMain.handle("mike:show-folder", (event, which) => {
   if (!fromFileAccessPage(event)) return;
-  const { dataPaths } = require("./local/config");
-  const folder = dataPaths(app).root;
-  fs.mkdirSync(folder, { recursive: true });
+  let folder;
+  if (which === "data") {
+    const { dataPaths } = require("./local/config");
+    folder = dataPaths(app).root;
+    fs.mkdirSync(folder, { recursive: true });
+  } else if (which === "save") {
+    folder = fileAccess.recordedSaveFolder(loadSettings()) ?? proposedSaveFolder();
+    if (!fs.existsSync(folder)) return;
+  } else {
+    return;
+  }
   openExternalOrCapture(pathToFileURL(folder).href);
 });
 ipcMain.handle("mike:start-pi", (event) => {

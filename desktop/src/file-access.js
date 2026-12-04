@@ -1,103 +1,134 @@
-// The first-run explanation of what Mike keeps on this Mac, and the answer to
-// its one question: may Mike save downloads straight to the Downloads folder?
+// The set-up screen's folder question: where Mike saves the files a person
+// downloads from it. It proposes a "Mike" folder in the home folder, which
+// macOS does not guard, and the person can choose another one through the
+// system folder picker, which grants Mike access to what was picked.
 //
-// The app is not sandboxed, so macOS only gates its protected folders
-// (Downloads among them) through its own privacy prompt, shown the first time
-// the app reads one. Asking upfront means reading the folder when the person
-// chooses to, and remembering what came of it in settings.json.
+// The answer lives in settings.json as saveFolder: { path, decidedAt }. A
+// later save that cannot write there goes through the save dialog instead,
+// and the problem is kept as saveFolderProblem for the screen to show.
 
 const fs = require("fs");
+const path = require("path");
 const { recordedLoginChoice } = require("./login-item");
 
-const OUTCOMES = new Set(["granted", "denied", "skipped"]);
-const SETTINGS_KEY = "downloadsAccess";
-
-/** The recorded answer, or null when the person has not been asked yet. */
-function recordedOutcome(settings) {
-  const outcome = settings?.[SETTINGS_KEY]?.outcome;
-  return OUTCOMES.has(outcome) ? outcome : null;
+/**
+ * The folder the screen proposes. MIKE_DOWNLOAD_DIR (e2e) replaces it, and
+ * under any packaged suite (MIKE_USER_DATA_DIR set) it lies inside that test
+ * profile, so no test run creates a real ~/Mike.
+ */
+function defaultSaveFolder({ home, env = process.env }) {
+  if (env.MIKE_DOWNLOAD_DIR) return env.MIKE_DOWNLOAD_DIR;
+  if (env.MIKE_USER_DATA_DIR) return path.join(env.MIKE_USER_DATA_DIR, "home", "Mike");
+  return path.join(home, "Mike");
 }
 
-/** The settings patch that records an answer. */
-function outcomePatch(outcome, now = new Date()) {
-  if (!OUTCOMES.has(outcome)) throw new Error(`Unknown Downloads access outcome: ${outcome}`);
-  return { [SETTINGS_KEY]: { outcome, decidedAt: now.toISOString() } };
+/** The recorded folder, or null when the person has not chosen one yet. */
+function recordedSaveFolder(settings) {
+  const folder = settings?.saveFolder?.path;
+  return typeof folder === "string" && path.isAbsolute(folder) ? folder : null;
 }
 
 /**
- * macOS only, until the person has answered both questions on the set-up
- * screen: Downloads access and opening at login.
+ * The settings patch that records a folder. It also drops the answer the
+ * earlier version of the screen stored about the Downloads folder, and any
+ * problem seen with the previous folder.
+ */
+function saveFolderPatch(folder, now = new Date()) {
+  if (typeof folder !== "string" || !path.isAbsolute(folder)) throw new Error(`The folder must be an absolute path, got ${folder}`);
+  return { saveFolder: { path: folder, decidedAt: now.toISOString() }, saveFolderProblem: undefined, downloadsAccess: undefined };
+}
+
+/** The problem last seen saving to the recorded folder, if it is still that folder. */
+function saveFolderProblem(settings) {
+  const problem = settings?.saveFolderProblem;
+  const folder = recordedSaveFolder(settings);
+  return folder && problem?.path === folder && typeof problem.code === "string" ? problem.code : null;
+}
+
+/** Keep (or with no code, clear) the problem seen saving to `folder`. */
+const problemPatch = (folder, code, now = new Date()) =>
+  ({ saveFolderProblem: code ? { path: folder, code, at: now.toISOString() } : undefined });
+
+/**
+ * macOS only, until the person has chosen a folder and answered "Open Mike
+ * when you log in". An answer from the earlier Downloads question does not
+ * count, so those installations are asked once more.
  */
 function fileAccessScreenDue(settings, platform) {
-  return platform === "darwin" && (recordedOutcome(settings) === null || recordedLoginChoice(settings) === null);
+  return platform === "darwin" && (recordedSaveFolder(settings) === null || recordedLoginChoice(settings) === null);
 }
 
-const isPermissionError = (error) => error?.code === "EPERM" || error?.code === "EACCES";
-
-// Packaged e2e runs answer for macOS, so no real privacy prompt can appear on
-// the test machine: "granted" or "denied" replaces every read of the folder.
-function accessOverride(env = process.env) {
-  const value = env.MIKE_E2E_DOWNLOADS_ACCESS;
-  return value === "granted" || value === "denied" ? value : null;
-}
+const errorCode = (error) => (typeof error?.code === "string" ? error.code : "EUNKNOWN");
+const checkFile = (folder) => path.join(folder, `.mike-write-check-${process.pid}`);
 
 /**
- * Read one entry of the folder: the read macOS gates. A missing folder is no
- * permission problem; saving a download creates it.
+ * Whether Mike can save into the folder: create it if missing, then write and
+ * remove a small file. Returns null, or the error code that stopped it
+ * (EPERM or EACCES when macOS or the file system refuses, ENOENT or EROFS
+ * when the volume is gone or read-only).
  */
-async function probeFolder(dir, { fsp = fs.promises, env = process.env } = {}) {
-  const override = accessOverride(env);
-  if (override) return override;
-  let handle;
+function folderWriteProblem(folder, fsImpl = fs) {
   try {
-    handle = await fsp.opendir(dir);
-    await handle.read();
-    return "granted";
+    fsImpl.mkdirSync(folder, { recursive: true });
+    fsImpl.writeFileSync(checkFile(folder), "");
+    fsImpl.rmSync(checkFile(folder), { force: true });
+    return null;
   } catch (error) {
-    return isPermissionError(error) ? "denied" : "granted";
-  } finally {
-    await handle?.close().catch(() => {});
+    return errorCode(error);
   }
 }
 
-/** The same read, synchronously, for the download handler. */
-function folderReadable(dir, { fsImpl = fs, env = process.env } = {}) {
-  const override = accessOverride(env);
-  if (override) return override === "granted";
-  let handle;
+/** The same check without blocking the main process, for the screen. */
+async function folderWriteProblemAsync(folder, fsp = fs.promises) {
   try {
-    handle = fsImpl.opendirSync(dir);
-    handle.readSync();
-    return true;
+    await fsp.mkdir(folder, { recursive: true });
+    await fsp.writeFile(checkFile(folder), "");
+    await fsp.rm(checkFile(folder), { force: true });
+    return null;
   } catch (error) {
-    return !isPermissionError(error);
-  } finally {
-    try { handle?.closeSync(); } catch { /* already closed */ }
+    return errorCode(error);
   }
 }
 
 /**
- * Where a download goes: "folder" saves it to the Downloads folder without a
- * dialog, as Mike always has; "dialog" lets the person choose, which macOS
- * accepts without access to Downloads. `record` is an outcome to store, set
- * when access granted earlier has since been turned off in System Settings.
- * Someone never asked (a cloud or self-hosted workspace) keeps the old
- * behaviour.
+ * Where a download goes. Without a chosen folder (a cloud or self-hosted
+ * workspace, or a platform without the screen) it is saved to `fallback`,
+ * the Downloads folder, as Mike always has. With one it is saved there when
+ * Mike can write to it; otherwise the save dialog asks, opening in
+ * `fallback`, and `problem` is the error code to keep for the screen.
  */
-function decideDownload({ platform, outcome, readable }) {
-  if (platform !== "darwin") return { saveTo: "folder" };
-  if (outcome === "denied" || outcome === "skipped") return { saveTo: "dialog" };
-  if (outcome === "granted" && !readable()) return { saveTo: "dialog", record: "denied" };
-  return { saveTo: "folder" };
+function decideDownload({ folder, fallback, writeProblem }) {
+  if (!folder) return { saveTo: "folder", dir: fallback };
+  const problem = writeProblem(folder);
+  if (problem) return { saveTo: "dialog", dir: fallback, problem };
+  return { saveTo: "folder", dir: folder };
+}
+
+/**
+ * The folder picker's answer. MIKE_E2E_PICK_FOLDER stands in for the panel
+ * under test: a path is the folder picked, an empty value is Cancel.
+ * Returns the folder, or null when cancelled.
+ */
+async function pickFolder({ current, env = process.env, showOpenDialog }) {
+  if (env.MIKE_E2E_PICK_FOLDER !== undefined) return env.MIKE_E2E_PICK_FOLDER || null;
+  const result = await showOpenDialog({
+    title: "Choose where Mike saves files",
+    buttonLabel: "Choose",
+    defaultPath: current,
+    properties: ["openDirectory", "createDirectory"],
+  });
+  return result.canceled || !result.filePaths?.length ? null : result.filePaths[0];
 }
 
 module.exports = {
-  accessOverride,
   decideDownload,
+  defaultSaveFolder,
   fileAccessScreenDue,
-  folderReadable,
-  isPermissionError,
-  outcomePatch,
-  probeFolder,
-  recordedOutcome,
+  folderWriteProblem,
+  folderWriteProblemAsync,
+  pickFolder,
+  problemPatch,
+  recordedSaveFolder,
+  saveFolderPatch,
+  saveFolderProblem,
 };

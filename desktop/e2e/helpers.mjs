@@ -48,17 +48,23 @@ export function packagedAppBinary(desktopDir) {
 export const LAUNCH_ARGS = process.platform === "darwin" ? ["-ApplePersistenceIgnoreState", "YES"] : [];
 
 // desktop/src/pages/file-access.html, the set-up screen shown once before the
-// local workspace opens on macOS. "Not now" reads no folder; "Allow" reads
-// the Downloads folder, so a suite that clicks it sets
-// MIKE_E2E_DOWNLOADS_ACCESS to answer for macOS instead of the machine's real
-// privacy prompt. Either button confirms "Open Mike when you log in", which
-// under any suite reaches only a stub (desktop/src/login-item.js): a file
-// named by MIKE_E2E_LOGIN_ITEM, or memory whenever MIKE_USER_DATA_DIR is set.
+// local workspace opens on macOS. Continue records the folder shown for saved
+// files and "Open Mike when you log in". Under any suite neither reaches the
+// real machine: the proposed folder is MIKE_DOWNLOAD_DIR, or lies inside
+// MIKE_USER_DATA_DIR; "Choose folder…" answers from MIKE_E2E_PICK_FOLDER; the
+// login item is a file named by MIKE_E2E_LOGIN_ITEM, or memory
+// (desktop/src/file-access.js, desktop/src/login-item.js).
 export const FILE_ACCESS_HEADING = "Set up Mike on this Mac";
 export const FILE_ACCESS_REVISIT_HEADING = "Mike on this Mac";
-export const FILE_ACCESS_NOT_NOW = "Not now";
-export const FILE_ACCESS_ALLOW = "Allow access to Downloads";
+export const FILE_ACCESS_CONTINUE = "Continue";
+export const CHOOSE_FOLDER = "Choose folder…";
 export const OPEN_AT_LOGIN = "Open Mike when you log in";
+
+/** Continue on the set-up screen, which must be showing. */
+export async function continueSetup(page) {
+  await page.getByRole("heading", { name: FILE_ACCESS_HEADING }).waitFor({ timeout: 120_000 });
+  await page.getByRole("button", { name: FILE_ACCESS_CONTINUE, exact: true }).click();
+}
 
 // frontend/src/app/components/auth/passwordPolicy.ts. Signup rejects anything
 // shorter client-side, so a suite carrying a too-short password would sit on
