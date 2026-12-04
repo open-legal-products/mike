@@ -175,6 +175,30 @@ test("shows a full-pane workflow list and opens skill details", async ({
   ).toHaveCount(0);
 });
 
+test("opening a workflow and leaving it saves nothing", async ({
+  addin,
+  page,
+}) => {
+  await openWorkflows(addin, WORKFLOWS);
+  const saves: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "PATCH") saves.push(request.url());
+  });
+
+  await page
+    .getByRole("button", { name: /Summarize document.*Litigation/ })
+    .click();
+  await expect(page.locator(".workflow-editor-content")).toBeVisible();
+  // Leaving flushes a pending save at once, so an edit the editor reported on
+  // its own while mounting would be requested here.
+  await page
+    .getByTestId("floating-header")
+    .getByRole("button", { name: "Back to workflows" })
+    .click();
+  await expect(page.getByPlaceholder("Search workflows...")).toBeVisible();
+  expect(saves).toEqual([]);
+});
+
 test("creates an assistant workflow and edits its Markdown with Tiptap", async ({
   addin,
   page,
@@ -317,6 +341,11 @@ test("opens and saves editable workflow metadata from the header", async ({
   await page
     .getByRole("button", { name: /Summarize document.*Litigation/ })
     .click();
+  // An edit to the instructions is what puts a save in flight behind the
+  // details dialog; opening a workflow saves nothing.
+  const editor = page.locator(".workflow-editor-content");
+  await expect(editor).toBeVisible();
+  await editor.fill("Summarize the document briefly.");
   await page.getByRole("button", { name: "Workflow actions" }).click();
   await page.getByRole("menuitem", { name: "Edit details" }).click();
 
