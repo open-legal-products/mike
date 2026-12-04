@@ -100,6 +100,14 @@ export const DropdownContent = React.forwardRef<
                     if (contentRef.current?.dataset.state === "open") {
                         event.preventDefault();
                     }
+                    // Nor take focus back from wherever the reader has put
+                    // it while the menu animated shut, such as a text box
+                    // they are typing in. Focus that was in the menu is on
+                    // the body by now, and still returns to the trigger.
+                    const focused = document.activeElement;
+                    if (focused && focused !== document.body) {
+                        event.preventDefault();
+                    }
                 }}
                 onPointerDownOutside={(event) => {
                     onPointerDownOutside?.(event);
