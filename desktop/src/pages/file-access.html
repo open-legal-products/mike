@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Mike</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --fg: #1c1c1e;
+        --muted: #6e6e73;
+        --card: #ffffff;
+        --bg: #f2f2f4;
+        --accent: #1a56db;
+        --border: rgba(0, 0, 0, 0.12);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --fg: #f2f2f4;
+          --muted: #98989e;
+          --card: #1f1f23;
+          --bg: #141417;
+          --accent: #6ea8ff;
+          --border: rgba(255, 255, 255, 0.14);
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          14px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          "SF Pro Text",
+          sans-serif;
+        /* The whole page is draggable chrome except the card. */
+        -webkit-app-region: drag;
+        user-select: none;
+      }
+      main {
+        -webkit-app-region: no-drag;
+        width: min(460px, calc(100vw - 48px));
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 28px;
+        box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 18px;
+        font-weight: 600;
+      }
+      h2 {
+        margin: 20px 0 6px;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0 0 12px;
+        color: var(--muted);
+      }
+      .folder {
+        margin: 0 0 6px;
+        padding: 8px 11px;
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--fg) 6%, transparent);
+        color: var(--fg);
+        font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
+        overflow-wrap: anywhere;
+        user-select: text;
+      }
+      .reveal {
+        margin: 0 0 12px;
+        font-size: 12px;
+      }
+      a {
+        color: var(--accent);
+        cursor: pointer;
+      }
+      .row {
+        display: flex;
+        gap: 10px;
+        margin-top: 16px;
+        justify-content: flex-end;
+      }
+      button {
+        font: inherit;
+        padding: 8px 16px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: transparent;
+        color: var(--fg);
+        cursor: pointer;
+      }
+      button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      button:focus-visible, a:focus-visible {
+        outline: 3px solid var(--accent);
+        outline-offset: 4px;
+      }
+      .status {
+        min-height: 20px;
+        margin-top: 12px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Your files on this Mac</h1>
+      <p>Mike keeps your workspace in this folder. It holds the database, the documents you add and the logs.</p>
+      <div class="folder" id="folder"></div>
+      <p class="reveal"><a id="reveal" href="#">Show in Finder</a></p>
+      <p>Documents you add are copied into this folder. They stay on this computer.</p>
+      <h2>Downloads</h2>
+      <p id="downloads"></p>
+      <div class="row" id="actions"></div>
+      <div class="status" id="status"></div>
+    </main>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const revisit = params.get("revisit") === "1";
+      const api = window.mikeDesktop.fileAccess;
+      const status = document.getElementById("status");
+      document.getElementById("folder").textContent = params.get("dataFolder") ?? "";
+      document.getElementById("reveal").addEventListener("click", (event) => {
+        event.preventDefault();
+        api.showDataFolder();
+      });
+
+      const TEXT = {
+        "": "Mike saves files you download to your Downloads folder. macOS needs your permission for that. If you choose Not now, Mike asks where to save each download.",
+        granted: "Mike saves files you download to your Downloads folder.",
+        skipped: "Mike asks where to save each download. Allow access to save them to your Downloads folder.",
+        denied: "Mike cannot open your Downloads folder, so it asks where to save each download. To change this, open System Settings, choose Privacy & Security, then Files and Folders, and turn on Downloads Folder for Mike.",
+      };
+
+      const button = (label, primary, onClick) => {
+        const element = document.createElement("button");
+        element.type = "button";
+        element.textContent = label;
+        if (primary) element.className = "primary";
+        element.addEventListener("click", async () => {
+          for (const each of document.querySelectorAll("#actions button")) each.disabled = true;
+          try {
+            await onClick();
+          } finally {
+            for (const each of document.querySelectorAll("#actions button")) each.disabled = false;
+          }
+        });
+        return element;
+      };
+
+      const allow = async () => {
+        status.textContent = "Checking access to Downloads…";
+        const outcome = await api.allow();
+        status.textContent = "";
+        if (outcome === "granted" && !revisit) return api.continue();
+        render(outcome);
+      };
+
+      function render(outcome) {
+        document.getElementById("downloads").textContent = TEXT[outcome] ?? TEXT[""];
+        const actions = document.getElementById("actions");
+        actions.replaceChildren();
+        if (!revisit && !outcome) {
+          actions.append(button("Not now", false, () => api.skip()), button("Allow access to Downloads", true, allow));
+        } else if (!revisit || outcome === "granted") {
+          actions.append(button(revisit ? "Done" : "Continue", true, () => api.continue()));
+        } else {
+          actions.append(
+            button("Done", false, () => api.continue()),
+            button(outcome === "denied" ? "Check again" : "Allow access to Downloads", true, allow),
+          );
+        }
+      }
+      render(params.get("outcome") ?? "");
+    </script>
+  </body>
+</html>

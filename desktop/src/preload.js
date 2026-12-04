@@ -29,6 +29,14 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
       setKey: (key) => ipcRenderer.invoke("mike:pi-setKey", key),
     },
   } : {}),
+  ...(process.isMainFrame && location.protocol === "file:" && location.pathname.endsWith("/file-access.html") ? {
+    fileAccess: {
+      allow: () => ipcRenderer.invoke("mike:file-access-allow"),
+      skip: () => ipcRenderer.invoke("mike:file-access-skip"),
+      continue: () => ipcRenderer.invoke("mike:file-access-continue"),
+      showDataFolder: () => ipcRenderer.invoke("mike:show-data-folder"),
+    },
+  } : {}),
   chooseCloud: () => ipcRenderer.invoke("mike:choose-cloud"),
   guestCredentials: () => ipcRenderer.invoke("mike:guest-credentials"),
   openConnect: () => ipcRenderer.invoke("mike:open-connect"),

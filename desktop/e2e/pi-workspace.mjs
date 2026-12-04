@@ -6,7 +6,7 @@ import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
-import { LAUNCH_ARGS, completeOnboardingIfRequired, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
+import { FILE_ACCESS_NOT_NOW, LAUNCH_ARGS, completeOnboardingIfRequired, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
 import { markKilled, recordLaunch, videoOptions } from "./video.mjs";
 
 export const ORIGIN = "http://localhost:42815";
@@ -23,18 +23,25 @@ export async function launchWorkspace(userData, env = {}, args = []) {
 }
 
 /**
- * First launch: chooser → local guest → assistant. Later launches open the
- * assistant directly, or the sign-in page when the previous run was killed
- * before Chromium wrote its session cookie to disk.
+ * First launch: chooser → file access screen → local guest → assistant. The
+ * screen is answered with "Not now", which reads no folder, so no macOS
+ * prompt can appear on the test machine. Later launches open the assistant
+ * directly, or the sign-in page when the previous run was killed before
+ * Chromium wrote its session cookie to disk.
  */
 export async function openAssistant(app) {
   const page = await app.firstWindow();
   const local = page.getByRole("button", { name: /Start on this Mac/ });
+  const notNow = page.getByRole("button", { name: FILE_ACCESS_NOT_NOW, exact: true });
   const guest = page.getByRole("button", { name: "Continue on this Mac" });
   const input = page.getByPlaceholder("How can I help?");
-  await local.or(guest).or(input).first().waitFor({ timeout: 120_000 });
+  await local.or(notNow).or(guest).or(input).first().waitFor({ timeout: 120_000 });
   if (await local.isVisible()) {
     await local.click({ timeout: 120_000 });
+    await notNow.or(guest).or(input).first().waitFor({ timeout: 120_000 });
+  }
+  if (await notNow.isVisible()) {
+    await notNow.click();
     await guest.or(input).first().waitFor({ timeout: 120_000 });
   }
   if (!(await input.isVisible())) {

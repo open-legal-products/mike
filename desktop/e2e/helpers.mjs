@@ -47,6 +47,14 @@ export function packagedAppBinary(desktopDir) {
 // next.
 export const LAUNCH_ARGS = process.platform === "darwin" ? ["-ApplePersistenceIgnoreState", "YES"] : [];
 
+// desktop/src/pages/file-access.html, shown once before the local workspace
+// opens on macOS. "Not now" reads no folder; "Allow" reads the Downloads
+// folder, so a suite that clicks it sets MIKE_E2E_DOWNLOADS_ACCESS to answer
+// for macOS instead of the machine's real privacy prompt.
+export const FILE_ACCESS_HEADING = "Your files on this Mac";
+export const FILE_ACCESS_NOT_NOW = "Not now";
+export const FILE_ACCESS_ALLOW = "Allow access to Downloads";
+
 // frontend/src/app/components/auth/passwordPolicy.ts. Signup rejects anything
 // shorter client-side, so a suite carrying a too-short password would sit on
 // the form staring at an error banner instead of failing usefully.

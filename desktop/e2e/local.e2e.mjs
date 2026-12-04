@@ -35,6 +35,8 @@ import { mkdirSync, rmSync, readFileSync, readdirSync, writeFileSync, existsSync
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  FILE_ACCESS_ALLOW,
+  FILE_ACCESS_HEADING,
   LAUNCH_ARGS,
   completeOnboardingIfRequired,
   dismissFirstRunOverlay,
@@ -175,6 +177,9 @@ const launchApp = () =>
     env: {
       ...process.env,
       MIKE_DOWNLOAD_DIR: DOWNLOAD_DIR,
+      // Answers for macOS when the file access screen reads the downloads
+      // folder, so downloads keep saving there without a dialog.
+      MIKE_E2E_DOWNLOADS_ACCESS: "granted",
       MIKE_E2E_CAPTURE_EXTERNAL: CAPTURE_FILE,
       MIKE_E2E_DOWNLOAD_LOG: DOWNLOAD_LOG,
       MIKE_USER_DATA_DIR: USER_DATA_DIR,
@@ -210,14 +215,20 @@ let app = launchApp();
 try {
   let { browser, page } = await connectApp();
 
-  // 1. First-run boot: the window shows the local-boot progress page while
-  //    the supervisor initdbs and starts six services, then lands on the
-  //    LOCAL frontend's /login. Generous timeout — this is a cold initdb.
+  // 1. First-run boot: the file access screen opens first and the stack boots
+  //    behind it. Allowing access continues to the local-boot progress page
+  //    while the supervisor initdbs and starts six services, then lands on
+  //    the LOCAL frontend's /login. Generous timeout — this is a cold initdb.
+  await page.getByRole("heading", { name: FILE_ACCESS_HEADING }).waitFor({ timeout: 60_000 });
+  await shot(page, "local-00-file-access");
+  await page.getByRole("button", { name: FILE_ACCESS_ALLOW, exact: true }).click();
   await page.waitForURL((url) => url.href.startsWith(FRONTEND_URL), {
     timeout: 180_000,
   });
   await page.waitForURL(/\/login/, { timeout: 30_000 });
-  console.log("✓ local stack booted from scratch; app routed to /login");
+  const { downloadsAccess } = JSON.parse(readFileSync(path.join(USER_DATA_DIR, "settings.json"), "utf8"));
+  assert(downloadsAccess?.outcome === "granted", `expected Downloads access granted, got ${JSON.stringify(downloadsAccess)}`);
+  console.log("✓ local stack booted from scratch behind the file access screen; app routed to /login");
   await shot(page, "local-01-login");
 
   // 2. Sign up — GoTrue autoconfirms, entirely offline. Because it
@@ -329,6 +340,7 @@ try {
     if (!entry) await sleep(400);
   }
   assert(entry, "download never completed via the shell handler");
+  assert(entry.via === "folder", `with access granted the download saves without a dialog, got via=${entry.via}`);
   assert(
     entry.url.includes("/download/signed/"),
     `expected a blob-token signed URL, got: ${entry.url}`,

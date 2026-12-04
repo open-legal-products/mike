@@ -20,12 +20,15 @@ const LOCAL_FRONTEND_URL = require("./local/config").FRONTEND_URL;
 const CONNECT_PAGE = path.join(__dirname, "pages", "connect.html");
 const LOCAL_BOOT_PAGE = path.join(__dirname, "pages", "local-boot.html");
 const WELCOME_PAGE = path.join(__dirname, "pages", "welcome.html");
+const FILE_ACCESS_PAGE = path.join(__dirname, "pages", "file-access.html");
+const FILE_ACCESS_URL = pathToFileURL(FILE_ACCESS_PAGE).href;
 const PI_PAGE = path.join(__dirname, "pages", "pi.html");
 const PI_URL = pathToFileURL(PI_PAGE).href;
 const isMac = process.platform === "darwin";
 const { workspaceMode } = require("./workspace");
+const fileAccess = require("./file-access");
 // Exact bundled file URLs: sibling paths and subframes receive no privileges.
-const shellPageUrls = new Set([CONNECT_PAGE, LOCAL_BOOT_PAGE, WELCOME_PAGE, PI_PAGE].map((page) => pathToFileURL(page).href));
+const shellPageUrls = new Set([CONNECT_PAGE, LOCAL_BOOT_PAGE, WELCOME_PAGE, PI_PAGE, FILE_ACCESS_PAGE].map((page) => pathToFileURL(page).href));
 function isShellPage(url) {
   try {
     const parsed = new URL(url);
@@ -310,39 +313,56 @@ function collisionFreeSavePath(dir, filename) {
   return candidate;
 }
 
+// MIKE_DOWNLOAD_DIR exists for e2e artifact capture.
+const downloadDir = () => process.env.MIKE_DOWNLOAD_DIR || app.getPath("downloads");
+
 function setupDownloads() {
   session.defaultSession.on("will-download", (_event, item) => {
-    // No save dialog on purpose: the flow starts from an in-app "download"
-    // affordance, and a native prompt would be a worse experience than the
-    // browser it replaces. MIKE_DOWNLOAD_DIR exists for e2e artifact capture.
-    const dir = process.env.MIKE_DOWNLOAD_DIR || app.getPath("downloads");
-    try {
-      fs.mkdirSync(dir, { recursive: true });
-    } catch {
-      /* setSavePath will surface the failure via "interrupted" below */
+    // No save dialog when Mike may use the Downloads folder: the flow starts
+    // from an in-app "download" affordance, and a native prompt would be a
+    // worse experience than the browser it replaces. Without that access
+    // (see file-access.js) the person chooses where each download goes.
+    const dir = downloadDir();
+    const decision = fileAccess.decideDownload({
+      platform: process.platform,
+      outcome: fileAccess.recordedOutcome(loadSettings()),
+      readable: () => fileAccess.folderReadable(dir),
+    });
+    if (decision.record) saveSettings(fileAccess.outcomePatch(decision.record));
+    let savePath = null;
+    if (decision.saveTo === "dialog") {
+      // Leaving the save path unset makes Electron show the save dialog.
+      item.setSaveDialogOptions({ defaultPath: path.join(dir, item.getFilename()) });
+    } else {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+      } catch {
+        /* setSavePath will surface the failure via "interrupted" below */
+      }
+      savePath = collisionFreeSavePath(dir, item.getFilename());
+      item.setSavePath(savePath);
     }
-    const savePath = collisionFreeSavePath(dir, item.getFilename());
-    item.setSavePath(savePath);
     item.once("done", (_e, state) => {
+      const savedTo = savePath ?? item.getSavePath();
       // Seam twin of MIKE_E2E_CAPTURE_EXTERNAL: an attached automation client
       // (Playwright over CDP) installs its own browser-level download
       // behavior, diverting the bytes away from setSavePath — so e2e can't
-      // watch the directory. This log records that the handler ran and where
-      // it saved (or would have, under automation).
+      // watch the directory. This log records that the handler ran, which
+      // way it went, and where it saved (or would have, under automation).
       const logFile = process.env.MIKE_E2E_DOWNLOAD_LOG;
       if (logFile) {
         try {
           fs.appendFileSync(
             logFile,
-            JSON.stringify({ state, savePath, url: item.getURL() }) + "\n",
+            JSON.stringify({ state, savePath: savedTo, via: decision.saveTo, url: item.getURL() }) + "\n",
           );
         } catch (err) {
           console.error("[mike-desktop] failed to log download", err);
         }
       }
-      reservedSavePaths.delete(savePath);
+      if (savePath) reservedSavePaths.delete(savePath);
       if (state === "completed") {
-        app.dock?.downloadFinished(savePath);
+        app.dock?.downloadFinished(savedTo);
       } else {
         console.error("[mike-desktop] download", state, item.getURL());
       }
@@ -626,16 +646,31 @@ async function showConnectPage(error) {
 // Boot the supervised local stack behind a progress page, then load the
 // local frontend. Loaded lazily: remote-mode users never pay for the
 // supervisor module.
+//
+// Until the person has seen the file access screen once, it stands in for the
+// progress page. The stack boots behind it, so reading it costs no time; the
+// person's answer then continues here, to the workspace if it is ready or to
+// the progress page if not.
 let localBootInFlight = null;
+let lastLocalStatus = null;
 async function startLocalAndLoad() {
   if (!win) return;
   const { startLocalStack, localStackRunning } = require("./local/supervisor");
-  if (localStackRunning()) return void (await win.loadURL(LOCAL_FRONTEND_URL));
-  await loadShellPage(LOCAL_BOOT_PAGE);
+  const askFirst = fileAccess.fileAccessScreenDue(loadSettings(), process.platform);
+  if (localStackRunning() && !askFirst) return void (await win.loadURL(LOCAL_FRONTEND_URL));
+  if (askFirst) {
+    await showFileAccessPage({ revisit: false });
+    if (localStackRunning()) return;
+  } else {
+    await loadShellPage(LOCAL_BOOT_PAGE);
+    if (localBootInFlight && lastLocalStatus) win?.webContents.send("mike:local-status", lastLocalStatus);
+  }
   if (localBootInFlight) return localBootInFlight;
+  lastLocalStatus = null;
   localBootInFlight = (async () => {
     try {
       await startLocalStack(app, (msg) => {
+        lastLocalStatus = msg;
         win?.webContents.send("mike:local-status", msg);
       });
       if (win && win.webContents.getURL() === pathToFileURL(LOCAL_BOOT_PAGE).href) {
@@ -651,6 +686,23 @@ async function startLocalAndLoad() {
     }
   })();
   await localBootInFlight;
+}
+
+// The file access screen: first run of the local workspace (revisit false),
+// or opened again from the Mike menu, which returns to the page it left.
+let fileAccessReturnUrl = null;
+async function showFileAccessPage({ revisit }) {
+  if (!win) return;
+  const { dataPaths } = require("./local/config");
+  const current = win.webContents.getURL();
+  fileAccessReturnUrl = revisit && isHttp(current) ? current : null;
+  await loadShellPage(FILE_ACCESS_PAGE, {
+    query: {
+      dataFolder: dataPaths(app).root,
+      outcome: fileAccess.recordedOutcome(loadSettings()) ?? "",
+      ...(revisit ? { revisit: "1" } : {}),
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -709,6 +761,42 @@ ipcMain.handle("mike:open-connect", (event) => {
 });
 ipcMain.handle("mike:open-workspaces", (event) => {
   if (fromShellPage(event)) return loadShellPage(WELCOME_PAGE);
+});
+
+// The file access screen's own channels: only that page may use them.
+const fromFileAccessPage = (event) => {
+  if (!fromShellPage(event)) return false;
+  const url = new URL(event.senderFrame.url);
+  url.search = "";
+  url.hash = "";
+  return url.href === FILE_ACCESS_URL;
+};
+ipcMain.handle("mike:file-access-allow", async (event) => {
+  if (!fromFileAccessPage(event)) return null;
+  // On first use this read is what makes macOS show its prompt, and it
+  // resolves once the person has answered it.
+  const outcome = await fileAccess.probeFolder(downloadDir());
+  saveSettings(fileAccess.outcomePatch(outcome));
+  return outcome;
+});
+ipcMain.handle("mike:file-access-skip", (event) => {
+  if (!fromFileAccessPage(event)) return;
+  if (!fileAccess.recordedOutcome(loadSettings())) saveSettings(fileAccess.outcomePatch("skipped"));
+  return startLocalAndLoad();
+});
+ipcMain.handle("mike:file-access-continue", (event) => {
+  if (!fromFileAccessPage(event)) return;
+  const back = fileAccessReturnUrl;
+  fileAccessReturnUrl = null;
+  if (back && isAppOrigin(back)) return win?.loadURL(back);
+  return connectOrExplain();
+});
+ipcMain.handle("mike:show-data-folder", (event) => {
+  if (!fromFileAccessPage(event)) return;
+  const { dataPaths } = require("./local/config");
+  const folder = dataPaths(app).root;
+  fs.mkdirSync(folder, { recursive: true });
+  openExternalOrCapture(pathToFileURL(folder).href);
 });
 ipcMain.handle("mike:start-pi", (event) => {
   if (!fromShellPage(event)) return;
@@ -778,6 +866,10 @@ function buildMenu(url = "") {
           accelerator: "CmdOrCtrl+,",
           click: () => navigate("/settings"),
         },
+        ...(isMac && currentMode() === "local" ? [{
+          label: "Files and Downloads…",
+          click: () => void showFileAccessPage({ revisit: true }),
+        }] : []),
         {
           label: "Change Server…",
           accelerator: "CmdOrCtrl+Shift+,",
