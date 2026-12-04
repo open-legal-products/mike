@@ -785,6 +785,49 @@ describe("ConnectorsPage suggested connectors", () => {
         ).toBeNull();
     });
 
+    it("adds the LibreJustice DCR preset with one click", async () => {
+        const librejustice = makeSummary({
+            id: "librejustice-1",
+            name: "LibreJustice",
+            serverUrl: "https://librejustice.fr/mcp",
+            authType: "oauth",
+        });
+        vi.mocked(createMcpConnector).mockResolvedValue({
+            connector: librejustice,
+            oauthRequired: true,
+        });
+        vi.mocked(refreshMcpConnectorTools).mockResolvedValue(librejustice);
+
+        render(<ConnectorsPage />);
+        await act(async () => {
+            await flushMicrotasks();
+        });
+
+        await act(async () => {
+            fireEvent.click(
+                screen.getByRole("button", {
+                    name: "Add LibreJustice connector",
+                }),
+            );
+            await flushMicrotasks();
+        });
+
+        expect(createMcpConnector).toHaveBeenCalledWith(
+            {
+                name: "LibreJustice",
+                serverUrl: "https://librejustice.fr/mcp",
+                bearerToken: null,
+            },
+            "personal",
+        );
+        expect(startMcpConnectorOAuth).toHaveBeenCalledWith("librejustice-1");
+        expect(refreshMcpConnectorTools).toHaveBeenCalledTimes(1);
+        // Once installed, the preset leaves Discover.
+        expect(
+            screen.queryByRole("button", { name: "Add LibreJustice connector" }),
+        ).toBeNull();
+    });
+
     it("does not offer to add a preset that is already configured", async () => {
         vi.mocked(listMcpConnectors).mockResolvedValue([
             makeSummary({
