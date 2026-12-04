@@ -41,6 +41,12 @@ export function packagedAppBinary(desktopDir) {
   );
 }
 
+// After a run that was killed, macOS stops the next launch of the same app to
+// ask whether to reopen its windows, and no window opens until someone
+// answers. Every suite launches with this so one failed run cannot stall the
+// next.
+export const LAUNCH_ARGS = process.platform === "darwin" ? ["-ApplePersistenceIgnoreState", "YES"] : [];
+
 // frontend/src/app/components/auth/passwordPolicy.ts. Signup rejects anything
 // shorter client-side, so a suite carrying a too-short password would sit on
 // the form staring at an error banner instead of failing usefully.

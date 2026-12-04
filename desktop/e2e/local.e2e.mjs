@@ -35,6 +35,7 @@ import { mkdirSync, rmSync, readFileSync, readdirSync, writeFileSync, existsSync
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  LAUNCH_ARGS,
   completeOnboardingIfRequired,
   dismissFirstRunOverlay,
   packagedAppBinary,
@@ -164,6 +165,7 @@ const args = [
   ...(DEV ? ["."] : []),
   `--remote-debugging-port=${CDP_PORT}`,
   "--local",
+  ...LAUNCH_ARGS,
 ];
 const launchApp = () =>
   spawn(APP_BINARY, args, {

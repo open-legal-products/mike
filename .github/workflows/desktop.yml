@@ -211,6 +211,12 @@ jobs:
       - name: Model tool call and saved answer through the full desktop workspace
         run: npm run e2e:workspace-pi --prefix desktop
 
+      - name: Interrupted, unsaved, stopped and refused turns through the full desktop workspace
+        run: npm run e2e:pi-recovery --prefix desktop
+
+      - name: Preview chat history from the full desktop workspace
+        run: npm run e2e:pi-preview --prefix desktop
+
       - name: Upload e2e artifacts (screenshots, summary)
         if: always()
         uses: actions/upload-artifact@v7

@@ -30,12 +30,30 @@ npm ci --prefix desktop
 npm run dist --prefix desktop
 npm run e2e:local --prefix desktop
 npm run e2e:workspace-pi --prefix desktop
+npm run e2e:pi-recovery --prefix desktop
+npm run e2e:pi-preview --prefix desktop
 ```
 
 `dist` fetches the native services, builds the backend and frontend, stages
 them, and packages `desktop/dist/mac-arm64/Mike.app`. The packaged tests use
 isolated workspaces. The Pi chat test selects a loopback model using the regular
 picker, calls Mike’s workflow tool, and reopens the saved answer.
+`e2e:pi-recovery` kills the app while an answer is streaming and again after
+the answer exists but before the database has it, then checks what the reopened
+chat shows; it also covers Stop and provider refusals. `e2e:pi-preview` opens
+earlier preview chats from the Mike menu.
+
+`e2e:pi-live` runs the same workspace against the real OpenAI API: a rejected
+key, a plain answer, web search, a document question with citations, a
+follow-up, Stop, a project chat and the history after a relaunch. It needs a
+key and is skipped without one:
+
+```sh
+MIKE_E2E_OPENAI_KEY=sk-... npm run e2e:pi-live --prefix desktop
+```
+
+The key is typed into Settings and stored only in the run's temporary
+workspace. All packaged suites write screenshots to `desktop/e2e/artifacts/`.
 
 `dist:shell` builds the portable shell; `dist:win` targets Windows x64.
 `e2e:pi` exercises the standalone chat in that smaller package. On the full

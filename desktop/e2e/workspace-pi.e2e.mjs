@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
-import { completeOnboardingIfRequired, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
+import { LAUNCH_ARGS, completeOnboardingIfRequired, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
 
 const model = "local-fixture";
 const toolId = "workflow-list-1";
@@ -78,6 +78,7 @@ try {
   await once(modelServer, "listening");
   const launch = () => electron.launch({
     executablePath: packagedAppBinary(path.join(import.meta.dirname, "..")),
+    args: LAUNCH_ARGS,
     env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_SERVER_URL: "", MIKE_E2E_OLLAMA_PORT: String(modelServer.address().port) },
   });
   app = await launch();

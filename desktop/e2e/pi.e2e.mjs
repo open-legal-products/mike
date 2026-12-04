@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
-import { packagedAppBinary } from "./helpers.mjs";
+import { LAUNCH_ARGS, packagedAppBinary } from "./helpers.mjs";
 import { replyWithText } from "./pi-response-fixture.mjs";
 
 const prompt = "Which document should I review?";
@@ -35,7 +35,7 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   const launch = (args = []) => electron.launch({
     executablePath: process.env.MIKE_E2E_BINARY || packagedAppBinary(path.join(import.meta.dirname, "..")),
-    args,
+    args: [...args, ...LAUNCH_ARGS],
     env: {
       ...process.env,
       MIKE_USER_DATA_DIR: userData,
