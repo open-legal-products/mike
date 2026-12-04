@@ -426,34 +426,53 @@ function loadShellPage(page, options) {
 }
 
 // hiddenInset draws the traffic lights over the top-left of the page, where
-// the web app has its sidebar. The web app's shell reserves a strip of
-// --desktop-titlebar-inset at the top (0 in a browser); setting it here moves
-// the sidebar clear of the lights, and the strip becomes the window's drag
-// handle. 20px puts the lights midway between the window edge and the
-// sidebar. Only macOS draws controls over the page. The value is !important
-// because the web app's own 0px default would otherwise win the cascade.
-const TITLEBAR_INSET_CSS = `
-  :root { --desktop-titlebar-inset: 20px !important; }
+// the web app has its sidebar. The web app's shell keeps a strip of
+// --desktop-titlebar-inset clear at the top (0 in a browser). Setting it here
+// moves the sidebar below the lights, makes the strip the window's drag
+// handle, and shows the strip's Back and Forward buttons to the right of the
+// lights. Only macOS draws controls over the page. The values are !important
+// because the web app's own defaults would otherwise win the cascade.
+const TITLEBAR_HEIGHT = 32;
+// Centres the 12px lights in the strip.
+const TRAFFIC_LIGHTS = { x: 20, y: (TITLEBAR_HEIGHT - 12) / 2 };
+// Full screen hides the lights, so the buttons move to the window's edge.
+const titlebarCss = (fullScreen) => `
+  :root {
+    --desktop-titlebar-inset: ${TITLEBAR_HEIGHT}px !important;
+    --desktop-titlebar-controls-inset: ${fullScreen ? 12 : 84}px !important;
+  }
   [data-slot="desktop-titlebar"] { -webkit-app-region: drag; }
+  [data-slot="desktop-history"] { display: flex !important; -webkit-app-region: no-drag; }
 `;
-// The pending insertCSS for the current document, or null when it has none.
-let titlebarInsetCss = null;
+// The CSS inserted into the current document, or null when it has none.
+let titlebarInset = null;
 
 function applyTitlebarInset() {
   if (process.platform !== "darwin" || !win) return;
   const contents = win.webContents;
-  if (!/^https?:/.test(contents.getURL())) return;
-  // Full screen hides the traffic lights, so there is nothing to clear.
-  const wanted = !win.isFullScreen();
-  if (wanted && !titlebarInsetCss) {
-    titlebarInsetCss = contents.insertCSS(TITLEBAR_INSET_CSS).catch(() => null);
-  } else if (!wanted && titlebarInsetCss) {
-    const inserted = titlebarInsetCss;
-    titlebarInsetCss = null;
-    void inserted
-      .then((key) => key && contents.removeInsertedCSS(key))
-      .catch(() => {});
-  }
+  if (!isHttp(contents.getURL())) return;
+  const fullScreen = win.isFullScreen();
+  if (titlebarInset?.fullScreen === fullScreen) return;
+  const previous = titlebarInset;
+  titlebarInset = {
+    fullScreen,
+    key: contents.insertCSS(titlebarCss(fullScreen)).catch(() => null),
+  };
+  void previous?.key
+    .then((key) => key && contents.removeInsertedCSS(key))
+    .catch(() => {});
+}
+
+// Back and Forward stay inside the workspace: older entries can be the
+// shell's own pages, which would restart the connection flow.
+function goHistory(offset) {
+  const contents = win?.webContents;
+  if (!contents || !isHttp(contents.getURL())) return;
+  const history = contents.navigationHistory;
+  const target = history.getEntryAtIndex(history.getActiveIndex() + offset);
+  if (!target || !isHttp(target.url)) return;
+  if (new URL(target.url).origin !== new URL(contents.getURL()).origin) return;
+  history.goToOffset(offset);
 }
 
 function createWindow() {
@@ -472,6 +491,7 @@ function createWindow() {
     // standard "modern mac app" look. The web app leaves a strip clear for
     // them; see applyProductChrome.
     titleBarStyle: isMac ? "hiddenInset" : "default",
+    ...(isMac ? { trafficLightPosition: TRAFFIC_LIGHTS } : {}),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -527,7 +547,7 @@ function createWindow() {
   win.webContents.on("did-navigate", (_e, url) => {
     buildMenu(url);
     // Inserted CSS does not outlive its document.
-    titlebarInsetCss = null;
+    titlebarInset = null;
     if (!isHttp(url)) return;
     void win.webContents
       .insertCSS("html, body { -webkit-app-region: no-drag; }")
@@ -828,6 +848,19 @@ function buildMenu(url = "") {
           accelerator: "CmdOrCtrl+Shift+H",
           click: () => navigate("/"),
         },
+        {
+          label: "Back",
+          enabled: inWebWorkspace,
+          accelerator: "CmdOrCtrl+[",
+          click: () => goHistory(-1),
+        },
+        {
+          label: "Forward",
+          enabled: inWebWorkspace,
+          accelerator: "CmdOrCtrl+]",
+          click: () => goHistory(1),
+        },
+        { type: "separator" },
         { role: "reload" },
         { role: "forceReload" },
         { type: "separator" },

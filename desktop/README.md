@@ -143,6 +143,11 @@ integration test skips in the ordinary unit suite.
 | ⌘,       | Settings (product settings page)|
 | ⌘⇧,      | Change Server… (connect screen) |
 | ⌘⇧H      | Home                            |
+| ⌘[       | Back                            |
+| ⌘]       | Forward                         |
+
+On macOS the web workspace also has Back and Forward buttons beside the window
+controls; they are part of the web app and hidden in a browser.
 
 Use Ctrl in place of ⌘ on Windows. These product shortcuts apply in the web workspace.
 

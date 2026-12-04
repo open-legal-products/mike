@@ -9,6 +9,7 @@ import { WorkspaceProvider } from "@/app/contexts/WorkspaceContext";
 import { SidebarContext } from "@/app/contexts/SidebarContext";
 import { PageChromeContext } from "@/app/contexts/PageChromeContext";
 import { AppSidebar } from "@/app/components/shared/AppSidebar";
+import { DesktopTitlebar } from "@/app/components/shared/DesktopTitlebar";
 import { useResponsiveSidebar } from "@/app/hooks/useResponsiveSidebar";
 import { useContentAreaInsets } from "@/app/hooks/useContentAreaInsets";
 import { preloadSidebarIcons } from "@/app/components/shared/AppSidebarSkeuoIcons";
@@ -102,14 +103,7 @@ export default function MikeLayout({
                 <PageChromeContext.Provider value={pageChromeValue}>
                     <SidebarContext.Provider value={sidebarValue}>
                         <div className="h-dvh flex flex-col bg-app-background">
-                            {/* Clears the desktop app's traffic lights, and
-                                is what the window is dragged by there. It has
-                                no height in a browser. */}
-                            <div
-                                aria-hidden
-                                data-slot="desktop-titlebar"
-                                className="h-(--desktop-titlebar-inset) shrink-0"
-                            />
+                            <DesktopTitlebar />
                             <div className="flex-1 flex min-h-0 min-w-0 overflow-visible">
                                 <AppSidebar
                                     isOpen={isSidebarOpen}

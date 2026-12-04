@@ -112,6 +112,26 @@ try {
   await page.getByText(expectedAnswer, { exact: true }).last().waitFor();
   await page.getByRole("button", { name: "Stop response", exact: true }).waitFor({ state: "hidden", ...deadline });
   const chatUrl = page.url();
+
+  // Back and Forward beside the window controls, which a browser would provide.
+  const back = page.getByRole("button", { name: "Back", exact: true });
+  const forward = page.getByRole("button", { name: "Forward", exact: true });
+  await back.waitFor();
+  assert.equal(await forward.isDisabled(), true, "nothing to go forward to yet");
+  await back.click();
+  await page.waitForURL(`${origin}/assistant`, deadline);
+  await page.getByPlaceholder("How can I help?").waitFor();
+  await page.screenshot({ scale: "css", animations: "disabled", caret: "hide", path: path.join(artifactDirectory, "workspace-back.png") });
+  await forward.click();
+  await page.waitForURL(chatUrl, deadline);
+  await page.getByText(expectedAnswer, { exact: true }).last().waitFor(deadline);
+  assert.equal(await forward.isDisabled(), true);
+  const menu = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
+    .flatMap((item) => item.submenu?.items ?? [])
+    .filter((item) => ["Back", "Forward"].includes(item.label))
+    .map((item) => `${item.label} ${item.accelerator} ${item.enabled}`));
+  assert.deepEqual(menu, ["Back CmdOrCtrl+[ true", "Forward CmdOrCtrl+] true"]);
+  console.log("Back and Forward work from the title bar and are in the View menu.");
   await page.screenshot({ scale: "css", animations: "disabled", caret: "hide", path: path.join(artifactDirectory, "workspace-tool-reply.png") });
   await app.close();
   app = await launch();
