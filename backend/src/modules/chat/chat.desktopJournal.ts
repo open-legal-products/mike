@@ -23,15 +23,24 @@ const interrupted = {
     safe_to_display: true,
 };
 
+// Load Pi only in the desktop backend; hosted installations take the
+// existing database path without initializing a journal or model runtime.
+function loadPiDurable() {
+    return Promise.all([
+        import("@earendil-works/pi-durable"),
+        import("@earendil-works/pi-durable/storage/jsonl/node"),
+        import("@earendil-works/chord/context"),
+    ]);
+}
+
+/** Load the journal at startup so the first turn does not wait for it. */
+export function preloadDesktopJournal(): Promise<unknown> {
+    return loadPiDurable();
+}
+
 async function openJournal(directory: string) {
-    // Load Pi only in the desktop backend; hosted installations take the
-    // existing database path without initializing a journal or model runtime.
     const [{ createSession, defineDoc }, { openNodeJsonlStorage }, { BACKGROUND_CONTEXT: ctx }] =
-        await Promise.all([
-            import("@earendil-works/pi-durable"),
-            import("@earendil-works/pi-durable/storage/jsonl/node"),
-            import("@earendil-works/chord/context"),
-        ]);
+        await loadPiDurable();
     const turn = defineDoc<JournalRecord>({
         kind: "mike.desktop.reserved-answer",
         scope: "session",

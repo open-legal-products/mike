@@ -7,6 +7,29 @@ import { aiSdkFetch } from "./aiSdk";
 
 type Protocol = "openai-responses" | "openai-completions";
 
+// Pi is ESM and only the desktop backend needs it. One shared load serves
+// every turn; a failed load is retried by the next caller.
+let piModules: ReturnType<typeof importPi> | undefined;
+function importPi() {
+  return Promise.all([
+    import("@earendil-works/pi-ai/utils/transcript"),
+    import("@earendil-works/pi-ai/api/openai-responses"),
+    import("@earendil-works/pi-ai/api/openai-completions"),
+  ]);
+}
+function loadPi() {
+  piModules ??= importPi().catch((error) => {
+    piModules = undefined;
+    throw error;
+  });
+  return piModules;
+}
+
+/** Load Pi at startup so the first turn does not wait for its modules. */
+export function preloadDesktopModelTransport(): Promise<unknown> {
+  return loadPi();
+}
+
 export function desktopModelFetch(protocol: Protocol): typeof fetch {
   if (!process.env.MIKE_DESKTOP_PI_JOURNAL_DIR) return aiSdkFetch;
 
@@ -29,7 +52,7 @@ export function desktopModelFetch(protocol: Protocol): typeof fetch {
       contextWindow: 0, maxTokens: 0,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     } satisfies Omit<Model<Protocol>, "api">;
-    const { normalizeContext } = await import("@earendil-works/pi-ai/utils/transcript");
+    const [{ normalizeContext }, responses, completions] = await loadPi();
     const context = normalizeContext({ messages: [] });
     let resolveResponse!: (response: Response) => void;
     let rejectResponse!: (error: unknown) => void;
@@ -87,8 +110,8 @@ export function desktopModelFetch(protocol: Protocol): typeof fetch {
       },
     };
     const events = protocol === "openai-responses"
-      ? (await import("@earendil-works/pi-ai/api/openai-responses")).stream({ ...model, api: protocol }, context, options)
-      : (await import("@earendil-works/pi-ai/api/openai-completions")).stream({ ...model, api: protocol }, context, options);
+      ? responses.stream({ ...model, api: protocol }, context, options)
+      : completions.stream({ ...model, api: protocol }, context, options);
 
     async function finish() {
       try {
