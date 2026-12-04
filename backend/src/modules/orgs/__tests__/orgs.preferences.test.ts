@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
     role: null as string | null,
@@ -16,6 +16,7 @@ import {
     parseOrgPreferencesUpdate,
     updateOrgPreferences,
 } from "../orgs.preferences";
+import { DESKTOP_WEB_SEARCH_FAMILY_CHOICES } from "../../../lib/webSearch";
 
 type Row = Record<string, unknown>;
 
@@ -103,6 +104,67 @@ describe("getOrgPreferences", () => {
         await expect(
             getOrgPreferences(db, { userId: "u1", orgId: "org-1" }),
         ).resolves.toEqual({ ok: false, kind: "not_found" });
+    });
+
+    it("names no web search choices on a web deployment", async () => {
+        mocks.role = "member";
+        const { db } = fakeDb({ web_search: { enabled: true } });
+        const result = await getOrgPreferences(db, { userId: "u1", orgId: "org-1" });
+        expect(result.ok && result.preferences.web_search).toEqual({
+            enabled: true,
+            claude: "provider",
+            openai: "provider",
+            other: "off",
+        });
+    });
+});
+
+describe("an organization's web search on the desktop backend", () => {
+    beforeEach(() => vi.stubEnv("MIKE_DESKTOP_PI_JOURNAL_DIR", "/profile/pi"));
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("names the choices desktop offers, without the provider's search", async () => {
+        mocks.role = "member";
+        const { db } = fakeDb({ web_search: { claude: "provider" } });
+        const result = await getOrgPreferences(db, { userId: "u1", orgId: "org-1" });
+        expect(result).toMatchObject({
+            ok: true,
+            preferences: {
+                web_search: {
+                    enabled: true,
+                    claude: "duckduckgo",
+                    openai: "duckduckgo",
+                    other: "duckduckgo",
+                    choices: DESKTOP_WEB_SEARCH_FAMILY_CHOICES,
+                },
+            },
+        });
+        const choices = result.ok
+            ? (result.preferences.web_search as { choices?: Record<string, readonly string[]> }).choices
+            : undefined;
+        expect(Object.values(choices ?? {}).flat()).not.toContain("provider");
+    });
+
+    it("answers a save with the same choices, and stores none of them", async () => {
+        mocks.role = "admin";
+        const { db, updates } = fakeDb({ web_search: {} });
+        const result = await update(db, { web_search: { other: "brave" } });
+        expect(updates[0].web_search).toEqual({ other: "brave" });
+        expect(result).toMatchObject({
+            ok: true,
+            preferences: {
+                web_search: { other: "brave", choices: DESKTOP_WEB_SEARCH_FAMILY_CHOICES },
+            },
+        });
+    });
+
+    it("refuses the provider's search", async () => {
+        mocks.role = "admin";
+        const { db, updates } = fakeDb({ web_search: {} });
+        await expect(
+            update(db, { web_search: { openai: "provider" } }),
+        ).resolves.toMatchObject({ ok: false, kind: "validation" });
+        expect(updates).toEqual([]);
     });
 });
 

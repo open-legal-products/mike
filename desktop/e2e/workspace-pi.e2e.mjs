@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
 import { LAUNCH_ARGS, completeOnboardingIfRequired, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
+import { printVideos, recordLaunch, videoOptions } from "./video.mjs";
 
 const model = "local-fixture";
 const toolId = "workflow-list-1";
@@ -76,11 +77,12 @@ try {
   await mkdir(artifactDirectory, { recursive: true });
   modelServer.listen(0, "127.0.0.1");
   await once(modelServer, "listening");
-  const launch = () => electron.launch({
+  const launch = async () => recordLaunch(await electron.launch({
     executablePath: packagedAppBinary(path.join(import.meta.dirname, "..")),
     args: LAUNCH_ARGS,
     env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_SERVER_URL: "", MIKE_E2E_OLLAMA_PORT: String(modelServer.address().port) },
-  });
+    ...videoOptions(),
+  }));
   app = await launch();
   page = await app.firstWindow();
   const local = page.getByRole("button", { name: /Start on this Mac/ });
@@ -168,5 +170,6 @@ try {
     modelServer.closeAllConnections();
     await new Promise((resolve) => modelServer.close(resolve));
     await rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await printVideos();
   }
 }

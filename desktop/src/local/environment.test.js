@@ -19,3 +19,12 @@ test("local services cannot inherit cloud keys, debug logging, or telemetry from
     assert.equal(env[key], undefined);
   }
 });
+
+test("only the developer switch to the previous model layer reaches the local services", () => {
+  const base = { HOME: "/Users/example", PATH: "/usr/bin" };
+  assert.equal(localEnvironment({}, { ...base, MIKE_DESKTOP_MODEL_LAYER: "ai-sdk" }).MIKE_DESKTOP_MODEL_LAYER, "ai-sdk");
+  for (const value of ["pi", "AI-SDK", "ai-sdk ", "", "ai-sdk;rm -rf /"]) {
+    assert.equal(localEnvironment({}, { ...base, MIKE_DESKTOP_MODEL_LAYER: value }).MIKE_DESKTOP_MODEL_LAYER, undefined, value);
+  }
+  assert.equal(localEnvironment({}, base).MIKE_DESKTOP_MODEL_LAYER, undefined);
+});

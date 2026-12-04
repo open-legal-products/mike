@@ -2046,7 +2046,7 @@ export interface OrgPreferences {
     subagent_reasoning: NonNullable<Message["reasoning"]> | null;
     quick_actions_visible: boolean;
     response_details_visible: boolean;
-    web_search: WebSearchSettings;
+    web_search: WebSearchSettingsResponse;
 }
 
 /** A change to an organization's preferences; `web_search` merges. */

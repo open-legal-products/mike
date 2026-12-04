@@ -9,6 +9,7 @@ import path from "node:path";
 import { _electron as electron } from "playwright-core";
 import { LAUNCH_ARGS, packagedAppBinary } from "./helpers.mjs";
 import { replyWithText } from "./pi-response-fixture.mjs";
+import { printVideos, recordLaunch, videoOptions } from "./video.mjs";
 
 const prompt = "Which document should I review?";
 const answer = "Please review the engagement letter.";
@@ -33,7 +34,7 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const launch = (args = []) => electron.launch({
+  const launch = async (args = []) => recordLaunch(await electron.launch({
     executablePath: process.env.MIKE_E2E_BINARY || packagedAppBinary(path.join(import.meta.dirname, "..")),
     args: [...args, ...LAUNCH_ARGS],
     env: {
@@ -44,7 +45,8 @@ try {
       MIKE_PI_MODEL: "gpt-4o-mini",
       MIKE_PI_API_KEY: "sk-local-fixture",
     },
-  });
+    ...videoOptions(),
+  }));
   app = await launch();
   let page = await app.firstWindow();
   await page.locator("#pi").click();
@@ -81,5 +83,6 @@ try {
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await printVideos();
   }
 }

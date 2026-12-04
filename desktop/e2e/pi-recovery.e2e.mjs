@@ -11,6 +11,7 @@ import {
   ARTIFACTS, chooseModel, deadline, modelReady, killWithoutCleanup, launchWorkspace, openAssistant, reply,
   screenshot, send, serviceProcess, startModelFixture, turnFinished,
 } from "./pi-workspace.mjs";
+import { isRecording, printVideos } from "./video.mjs";
 
 const interruptedNotice = "Mike closed before this response finished. You can continue the conversation.";
 const userData = await mkdtemp(path.join(tmpdir(), "Mike recovery "));
@@ -149,9 +150,15 @@ try {
   throw fixture.failure || error;
 } finally {
   try {
-    if (app) await killWithoutCleanup(app).catch(() => {});
+    // A recording is only finished by a clean close, so try one first.
+    const closed = app && isRecording() && await Promise.race([
+      app.close().then(() => true),
+      new Promise((resolve) => setTimeout(resolve, 30_000, false)),
+    ]).catch(() => false);
+    if (app && !closed) await killWithoutCleanup(app).catch(() => {});
   } finally {
     await fixture.close();
     await rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await printVideos();
   }
 }

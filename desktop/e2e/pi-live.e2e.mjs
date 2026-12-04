@@ -1,13 +1,16 @@
-// The packaged Mac workspace against the real OpenAI API, through Pi: a
-// rejected key, a plain answer, a workspace question, web search with a
-// source, a question about an uploaded document with citations, a follow-up,
-// Stop, a project chat, and the history after quitting and reopening.
+// The packaged Mac workspace against a real provider's API, through Pi: a
+// rejected key, a plain answer, a workspace question, web search on a fresh
+// install with nothing set up, a question about an uploaded document with
+// citations, a follow-up, Stop, a project chat, and the history after
+// quitting and reopening.
 //
 //   MIKE_E2E_OPENAI_KEY=sk-... npm run e2e:pi-live
+//   MIKE_E2E_PROVIDER=anthropic MIKE_E2E_PROVIDER_KEY=... npm run e2e:pi-live
 //
-// The key is typed into Settings like a user would and is stored only in the
-// run's temporary workspace, which is deleted afterwards. Without the
-// variable the suite is skipped.
+// Providers, models and the other variables are in live-providers.mjs. The
+// key is typed into Settings like a user would and is stored only in the
+// run's temporary workspace, which is deleted afterwards. Without a key the
+// suite is skipped.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -15,16 +18,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   ARTIFACTS, ORIGIN, chooseModel, deadline, launchWorkspace, modelReady, openAssistant,
-  screenshot, send, turnFinished,
+  screenshot, send, turnFinished, webSearchOutcome,
 } from "./pi-workspace.mjs";
+import { liveProviderFromEnv, rejectedKeyMessage, saveProviderKey } from "./live-providers.mjs";
 import { textPdf } from "./text-pdf.mjs";
+import { printVideos } from "./video.mjs";
 
-const key = process.env.MIKE_E2E_OPENAI_KEY;
+const provider = liveProviderFromEnv();
+const { key, model } = provider;
 if (!key) {
-  console.log("Skipped: set MIKE_E2E_OPENAI_KEY to run the live OpenAI suite.");
+  console.log(`Skipped: set MIKE_E2E_PROVIDER_KEY (or MIKE_E2E_OPENAI_KEY for openai) to run the live ${provider.key} suite.`);
   process.exit(0);
 }
-const model = process.env.MIKE_E2E_OPENAI_MODEL || "GPT-6 Luna";
+console.log(`Provider ${provider.id}, model ${model}${provider.confirmed ? "" : " (this provider's names are read from code; not yet run through this suite)"}.`);
 const live = { timeout: 180_000 };
 const userData = await mkdtemp(path.join(tmpdir(), "Mike live "));
 const journalRoot = path.join(userData, "local", "pi-turn-journal");
@@ -56,45 +62,33 @@ async function ask(name, prompt, firstText) {
   await turnFinished(page);
   timings.push({ name, firstTextMs: first, completeMs: Date.now() - sent });
 }
-async function saveOpenAiKey(value) {
-  await page.goto(`${ORIGIN}/settings/byok`);
-  const manage = page.getByRole("button", { name: "Manage OpenAI", exact: true });
-  const add = page.getByRole("button", { name: "Add OpenAI", exact: true });
-  await manage.or(add).first().waitFor(deadline);
-  const dialog = page.getByRole("dialog", { name: "OpenAI", exact: true });
-  if (await manage.isVisible()) {
-    await manage.click();
-    await dialog.getByRole("button", { name: "Clear", exact: true }).click();
-    await add.waitFor(deadline);
-  }
-  await add.click();
-  await dialog.getByRole("textbox", { name: "OpenAI API Key" }).fill(value);
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
-  await dialog.getByRole("button", { name: "Clear", exact: true }).waitFor(deadline);
-}
+const saveKey = (value) => saveProviderKey(page, ORIGIN, provider, value);
 
 try {
   app = await launchWorkspace(userData);
   page = await openAssistant(app);
 
   // 1. A key the provider rejects.
-  await saveOpenAiKey("sk-proj-not-a-real-key-0000000000000000000000000000");
+  await saveKey(provider.fakeKey);
   await page.goto(`${ORIGIN}/assistant`);
-  await chooseModel(page, "OpenAI", model);
+  await chooseModel(page, provider.group, provider.pickName);
   await send(page, "Hello");
-  await answer().getByText(/The OpenAI API key was rejected\./).first().waitFor(live);
+  await answer().getByText(rejectedKeyMessage(provider)).first().waitFor(live);
   await turnFinished(page);
   await screenshot(page, "live-01-rejected-key");
-  console.log("A rejected OpenAI key is reported in the conversation.");
+  console.log(`A rejected ${provider.key} key is reported in the conversation.`);
 
   // 2. The real key, saved through Settings. The field is masked once saved.
-  await saveOpenAiKey(key);
-  await page.getByRole("button", { name: "Dismiss notification" }).click();
+  const keyDialog = await saveKey(key);
+  const dismiss = page.getByRole("button", { name: "Dismiss notification" });
+  // Adding a router's model takes long enough for the notice to go by itself.
+  if (provider.router) await dismiss.click({ timeout: 5_000 }).catch(() => {});
+  else await dismiss.click();
   await screenshot(page, "live-02-key-saved");
-  await page.getByRole("dialog", { name: "OpenAI", exact: true }).getByRole("button", { name: "Close" }).click();
+  await keyDialog.getByRole("button", { name: "Close" }).click();
   await page.goto(`${ORIGIN}/assistant`);
   await page.getByRole("button", { name: "Choose model", exact: true }).click(deadline);
-  await page.getByRole("menuitem", { name: model, exact: true }).waitFor(deadline);
+  await page.getByRole("menuitem", { name: provider.pickName, exact: true }).waitFor(deadline);
   await screenshot(page, "live-03-model-picker");
   await page.keyboard.press("Escape");
 
@@ -104,7 +98,7 @@ try {
   assert.match(page.url(), /\/assistant\/chat\/[^/]+$/);
   assert.deepEqual(journals(), [], "a finished turn leaves no journal behind");
   await screenshot(page, "live-04-plain-answer");
-  console.log("A plain OpenAI answer streamed through Pi.");
+  console.log(`A plain ${provider.key} answer streamed through Pi.`);
 
   // 4. A question about the workspace. The model may answer from the workflow
   // list Mike gives it or call the lookup tool; section 6 requires a tool call.
@@ -113,23 +107,25 @@ try {
   await screenshot(page, "live-05-workspace-workflows");
   console.log("The model named workflows installed in this workspace.");
 
-  // 5. Web search with a source.
-  await page.goto(`${ORIGIN}/settings/features`);
-  const webSearch = page.getByRole("switch", { name: "Enable web search" });
-  await webSearch.waitFor(deadline);
-  if ((await webSearch.getAttribute("aria-checked")) !== "true") await webSearch.click();
-  await page.getByRole("button", { name: "OpenAI models" }).filter({ hasText: "OpenAI Search" }).waitFor(deadline);
-  await screenshot(page, "live-06-web-search-setting");
+  // 5. Web search on a fresh install: nothing in Settings was touched.
+  // DuckDuckGo may refuse automated searches, so one of two outcomes must
+  // happen, and which one is reported: an answer with a source link, or the
+  // app's "search unavailable" notice with the turn still ending normally.
   await newChat();
   const sent = Date.now();
   await send(page, "Search the web for the official website of the UK Supreme Court and give me its address with a source link.");
   await page.waitForURL(/\/assistant\/chat\/[^/]+$/, deadline);
-  await conversation().getByRole("link").first().waitFor(live);
-  await turnFinished(page);
-  timings.push({ name: "web search", completeMs: Date.now() - sent });
-  assert.match(await conversation().getByRole("link").first().getAttribute("href"), /^https?:\/\//);
-  await screenshot(page, "live-07-web-search-answer");
-  console.log("Web search returned an answer with a source link.");
+  const search = await webSearchOutcome(page, conversation());
+  if (search.outcome === "other") {
+    await screenshot(page, "live-07-web-search-unexpected");
+    throw new Error(`Web search ended in neither expected outcome: ${JSON.stringify(search)}`);
+  }
+  const searchOutcome = search.outcome;
+  timings.push({ name: `web search (${searchOutcome})`, completeMs: Date.now() - sent });
+  await screenshot(page, `live-07-web-search-${searchOutcome}`);
+  console.log(searchOutcome === "answered-with-source"
+    ? "Web search returned an answer with a source link."
+    : "Web search was unavailable; the app said so and the turn ended normally.");
 
   // 6. A question about an uploaded document, answered with citations.
   await newChat();
@@ -193,7 +189,7 @@ try {
   console.log("The conversation, its citations and the chosen model survive a relaunch.");
 
   console.table(timings);
-  console.log("Live OpenAI flows through the packaged Mac workspace passed.");
+  console.log(`Live ${provider.key} flows through the packaged Mac workspace passed.`);
 } catch (error) {
   await page?.screenshot({ path: path.join(ARTIFACTS, "live-failure.png"), timeout: 3000 }).catch(() => {});
   throw error;
@@ -202,5 +198,6 @@ try {
     await app?.close();
   } finally {
     await rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await printVideos();
   }
 }

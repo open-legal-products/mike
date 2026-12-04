@@ -7,17 +7,19 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
 import { LAUNCH_ARGS, completeOnboardingIfRequired, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
+import { markKilled, recordLaunch, videoOptions } from "./video.mjs";
 
 export const ORIGIN = "http://localhost:42815";
 export const ARTIFACTS = path.join(import.meta.dirname, "artifacts");
 export const deadline = { timeout: 90_000 };
 
-export function launchWorkspace(userData, env = {}, args = []) {
-  return electron.launch({
+export async function launchWorkspace(userData, env = {}, args = []) {
+  return recordLaunch(await electron.launch({
     executablePath: packagedAppBinary(path.join(import.meta.dirname, "..")),
     args: [...args, ...LAUNCH_ARGS],
     env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_SERVER_URL: "", ...env },
-  });
+    ...videoOptions(),
+  }));
 }
 
 /**
@@ -93,6 +95,7 @@ export function serviceProcess(app, pattern) {
 
 /** A power cut: nothing in the app or its services gets to clean up. */
 export async function killWithoutCleanup(app) {
+  markKilled(app);
   const main = app.process();
   const pids = [...descendants(main.pid), main.pid];
   for (const pid of pids) {
@@ -105,10 +108,11 @@ export async function killWithoutCleanup(app) {
 
 /**
  * A loopback stand-in for Ollama. Each streamed chat request is answered by
- * the next entry of `turns`: a function given `{ body, text, finish, response }`.
+ * the next entry of `turns`, or by `respond` when no turn is queued: a
+ * function given `{ body, text, finish, callTool, response }`.
  */
 export async function startModelFixture(model = "local-fixture") {
-  const fixture = { model, turns: [], streamed: [], failure: undefined };
+  const fixture = { model, turns: [], respond: undefined, streamed: [], failure: undefined };
   const server = createServer(async (request, response) => {
     try {
       if (request.url === "/v1/models") {
@@ -127,7 +131,7 @@ export async function startModelFixture(model = "local-fixture") {
         }));
       }
       fixture.streamed.push({ userAgent: request.headers["user-agent"], body });
-      const turn = fixture.turns.shift();
+      const turn = fixture.turns.shift() ?? fixture.respond;
       if (!turn) throw new Error("The model fixture received a turn the test did not script");
       let started = false;
       const write = (delta, finishReason = null) => {
@@ -142,6 +146,11 @@ export async function startModelFixture(model = "local-fixture") {
         body, response,
         text: (content) => write({ role: "assistant", content }),
         finish: () => { write({}, "stop"); response.end("data: [DONE]\n\n"); },
+        callTool: (id, name, args = {}) => {
+          write({ role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } }] });
+          write({}, "tool_calls");
+          response.end("data: [DONE]\n\n");
+        },
       });
     } catch (error) {
       fixture.failure = error;
@@ -160,3 +169,35 @@ export async function startModelFixture(model = "local-fixture") {
 }
 
 export const reply = (answer) => ({ text, finish }) => { text(answer); finish(); };
+
+// The labels of a failed search in the conversation (WebActivityBlock.tsx),
+// anchored so the model's own prose about search does not count.
+const SEARCH_UNAVAILABLE = /^Web search (?:failed for|unavailable$)/;
+
+/**
+ * Wait for a web search turn to end and say how it went: "answered-with-source"
+ * (a search ran and the answer links a source), "search-unavailable" (the app
+ * showed its search-unavailable notice, no search succeeded, and the turn
+ * ended normally), or "other" with what was seen. A turn that fails, or never
+ * ends, throws.
+ */
+export async function webSearchOutcome(page, conversation, timeout = 180_000) {
+  const sources = conversation.locator('a[href^="http://"], a[href^="https://"]');
+  const searched = conversation.getByText(/^Searched the web/);
+  const unavailable = conversation.getByText(SEARCH_UNAVAILABLE);
+  const failed = conversation.getByText("Sorry, something went wrong.", { exact: true });
+  await sources.or(searched).or(unavailable).or(failed).first().waitFor({ timeout });
+  await page.getByRole("button", { name: "Stop response", exact: true }).waitFor({ state: "hidden", timeout });
+  if (await failed.count()) throw new Error("The web search turn failed instead of answering or saying search was unavailable");
+  const seen = {
+    sources: await sources.count(),
+    searched: await searched.count(),
+    unavailable: await unavailable.count(),
+  };
+  if (seen.searched && seen.sources) return { outcome: "answered-with-source", ...seen };
+  if (seen.unavailable && !seen.searched) {
+    await page.getByPlaceholder("How can I help?").waitFor(deadline);
+    return { outcome: "search-unavailable", ...seen };
+  }
+  return { outcome: "other", ...seen };
+}

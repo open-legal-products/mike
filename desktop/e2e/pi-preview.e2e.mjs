@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { replyWithText } from "./pi-response-fixture.mjs";
 import { ARTIFACTS, launchWorkspace, openAssistant, screenshot } from "./pi-workspace.mjs";
+import { printVideos } from "./video.mjs";
 
 const prompt = "Which document should I review?";
 const answer = "Please review the engagement letter.";
@@ -67,5 +68,6 @@ try {
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await rm(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await printVideos();
   }
 }

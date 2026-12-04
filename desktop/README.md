@@ -43,17 +43,49 @@ the answer exists but before the database has it, then checks what the reopened
 chat shows; it also covers Stop and provider refusals. `e2e:pi-preview` opens
 earlier preview chats from the Mike menu.
 
-`e2e:pi-live` runs the same workspace against the real OpenAI API: a rejected
+`e2e:pi-live` runs the same workspace against a real provider: a rejected
 key, a plain answer, web search, a document question with citations, a
 follow-up, Stop, a project chat and the history after a relaunch. It needs a
 key and is skipped without one:
 
 ```sh
 MIKE_E2E_OPENAI_KEY=sk-... npm run e2e:pi-live --prefix desktop
+MIKE_E2E_PROVIDER=anthropic MIKE_E2E_PROVIDER_KEY=... npm run e2e:pi-live --prefix desktop
 ```
 
+`MIKE_E2E_PROVIDER` is `openai` (default), `anthropic`, `google`, `mistral`,
+`xai` or `openrouter`; `MIKE_E2E_MODEL` picks another row in the model picker.
+The table of providers, with the remaining variables, is at the top of
+`e2e/live-providers.mjs`; only OpenAI has been run end to end. The web search
+question is asked with nothing set up. DuckDuckGo may refuse automated
+searches, so the step passes on either an answer with a source link or the
+app's "search unavailable" notice with the turn ending normally, prints which,
+and names its screenshot after it.
+
 The key is typed into Settings and stored only in the run's temporary
-workspace. All packaged suites write screenshots to `desktop/e2e/artifacts/`.
+workspace; it is never printed, and the saved field is masked in screenshots.
+All packaged suites write screenshots to `desktop/e2e/artifacts/`.
+
+`e2e:pi-compare` times the same scripted session on both model layers
+(Pi, and the AI SDK through `MIKE_DESKTOP_MODEL_LAYER=ai-sdk`), alternating
+layers each round. It is manual and needs a provider key, as for `e2e:pi-live`;
+`--fixture` runs it against the loopback model with no key, to measure each
+layer's own overhead:
+
+```sh
+MIKE_E2E_OPENAI_KEY=sk-... npm run e2e:pi-compare --prefix desktop
+MIKE_E2E_COMPARE_ROUNDS=3 npm run e2e:pi-compare --prefix desktop -- --fixture
+```
+
+It writes `pi-compare.md` and `pi-compare.json` (`pi-compare-fixture.*` with
+`--fixture`) to `desktop/e2e/artifacts/`.
+
+Set `MIKE_E2E_VIDEO_DIR=/some/dir` to record each window the suites launch
+through Playwright (`e2e:pi-*`, `e2e:workspace-pi`, `e2e:pi`) as a `.webm`;
+the paths are printed at the end. Recording needs Playwright's ffmpeg, once:
+`npx playwright-core install ffmpeg` from `desktop/`. A video is only
+complete when its launch closes normally: the launches `e2e:pi-recovery` kills
+on purpose are listed as possibly cut short.
 
 `dist:shell` builds the portable shell; `dist:win` targets Windows x64.
 `e2e:pi` exercises the standalone chat in that smaller package. On the full

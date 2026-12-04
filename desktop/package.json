@@ -28,6 +28,7 @@
     "e2e:pi-recovery": "node e2e/pi-recovery.e2e.mjs",
     "e2e:pi-preview": "node e2e/pi-preview.e2e.mjs",
     "e2e:pi-live": "node e2e/pi-live.e2e.mjs",
+    "e2e:pi-compare": "node e2e/pi-compare.e2e.mjs",
     "e2e:flows": "node e2e/flows.e2e.mjs",
     "e2e:local": "node e2e/local.e2e.mjs",
     "test": "node --test \"src/**/*.test.*\"",

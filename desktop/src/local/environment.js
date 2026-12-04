@@ -6,6 +6,9 @@ function localEnvironment(overrides = {}, inherited = process.env) {
   for (const key of ["HOME", "PATH", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "USER", "LOGNAME", "SYSTEMROOT"]) {
     if (typeof inherited[key] === "string") env[key] = inherited[key];
   }
+  // A developer comparing model layers can run the backend on the previous
+  // one. Only that exact value passes; anything else leaves the default.
+  if (inherited.MIKE_DESKTOP_MODEL_LAYER === "ai-sdk") env.MIKE_DESKTOP_MODEL_LAYER = "ai-sdk";
   return {
     ...env,
     DOTENV_CONFIG_PATH: "/dev/null",
