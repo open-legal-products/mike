@@ -147,9 +147,6 @@ describe("Google Workspace routes", () => {
       expect(relay.headers["referrer-policy"]).toBe("no-referrer");
       const finish = `/user/integrations/${provider}/oauth/finish?state=s&code=c`;
       expect((await request(app).get(finish)).status).toBe(401);
-      mocks.auth = true;
-      mocks.mfa = false;
-      expect((await request(app).get(finish)).status).toBe(403);
       expect(mocks.complete).not.toHaveBeenCalled();
     },
   );
@@ -175,12 +172,9 @@ describe("Google Workspace routes", () => {
     ["post", "/user/integrations/google-calendar/oauth/start"],
     ["patch", "/user/integrations/gmail"],
     ["patch", "/user/integrations/google-calendar/tools/google_calendar_create_event"],
-  ] as const)("requires authentication and MFA for %s %s", async (method, path) => {
+  ] as const)("requires authentication for %s %s", async (method, path) => {
     mocks.auth = false;
     expect((await request(app)[method](path).send({ enabled: true })).status).toBe(401);
-    mocks.auth = true;
-    mocks.mfa = false;
-    expect((await request(app)[method](path).send({ enabled: true })).status).toBe(403);
     expect(mocks.start).not.toHaveBeenCalled();
     expect(mocks.settings).not.toHaveBeenCalled();
     expect(mocks.tool).not.toHaveBeenCalled();

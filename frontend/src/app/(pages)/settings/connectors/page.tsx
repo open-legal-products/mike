@@ -42,10 +42,6 @@ import {
   type GoogleConnectorProvider,
 } from "@/app/components/settings/useGoogleConnector";
 import { useGoogleDrivePicker } from "@/app/components/settings/useGoogleDrivePicker";
-import {
-  MfaVerificationPopup,
-  needsMfaVerification,
-} from "@/app/components/popups/MfaVerificationPopup";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
 import {
   PERSONAL_WORKSPACE,
@@ -58,7 +54,6 @@ import {
   createMcpConnector,
   deleteMcpConnector,
   getMcpConnector,
-  isMfaRequiredError,
   listMcpConnectors,
   refreshMcpConnectorTools,
   setMcpToolEnabled,
@@ -105,12 +100,11 @@ function connectorMessage(error: unknown, action: string): string {
   }).message;
 }
 
-type PendingMfaAction =
+type ConnectorAction =
   | { type: "create"; draft: AddDraft; surface: CreateSurface }
   | { type: "google-add"; provider: GoogleConnectorProvider }
-  // A Google or CourtListener settings change or delete; replayed as-is
-  // after verification.
-  | { type: "native-update"; retry: () => Promise<void> }
+  // A Google or CourtListener settings change or delete.
+  | { type: "native-update" }
   | { type: "write-approval"; connectorId: string; enabled: boolean }
   | { type: "read-only"; connectorId: string; enabled: boolean }
   | { type: "save"; connectorId: string }
@@ -434,8 +428,6 @@ function WorkspaceConnectors({
   const [error, setError] = useState<{ title: string; message: string } | null>(
     null,
   );
-  const [pendingMfaAction, setPendingMfaAction] =
-    useState<PendingMfaAction | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [addDraft, setAddDraft] = useState<AddDraft>(emptyAddDraft);
   const [addStep, setAddStep] = useState<AddStep>("form");
@@ -621,24 +613,16 @@ function WorkspaceConnectors({
     }
   };
 
-  const runSensitiveAction = async (
-    action: PendingMfaAction,
+  const runConnectorAction = async (
+    action: ConnectorAction,
     fn: () => Promise<void>,
   ) => {
     setError(null);
     setDetailError(null);
     setDetailSetupNotice(null);
     try {
-      if (await needsMfaVerification()) {
-        setPendingMfaAction(action);
-        return;
-      }
       await fn();
     } catch (err) {
-      if (isMfaRequiredError(err)) {
-        setPendingMfaAction(action);
-        return;
-      }
       if (
         isConnectorSetupError(err) &&
         action.type === "refresh" &&
@@ -703,7 +687,7 @@ function WorkspaceConnectors({
       );
       return;
     }
-    await runSensitiveAction({ type: "google-add", provider }, async () => {
+    await runConnectorAction({ type: "google-add", provider }, async () => {
       try {
         await connector.connect();
       } catch (err) {
@@ -718,20 +702,16 @@ function WorkspaceConnectors({
     });
   };
 
-  /**
-   * A change to a Google or CourtListener connector, under the usual MFA
-   * gate.
-   */
+  /** A change to a Google or CourtListener connector. */
   const runNativeUpdate = async (busy: string, change: () => Promise<void>) => {
-    const run = async () => {
+    await runConnectorAction({ type: "native-update" }, async () => {
       setBusyKey(busy);
       try {
         await change();
       } finally {
         setBusyKey(null);
       }
-    };
-    await runSensitiveAction({ type: "native-update", retry: run }, run);
+    });
   };
 
   const handleDeleteGoogle = (connector: GoogleConnector) =>
@@ -920,7 +900,7 @@ function WorkspaceConnectors({
     draft: AddDraft = addDraft,
     surface: CreateSurface = "modal",
   ) => {
-    await runSensitiveAction({ type: "create", draft, surface }, async () => {
+    await runConnectorAction({ type: "create", draft, surface }, async () => {
       const authorizeConnector = async (connectorId: string) => {
         if (surface === "page") setAuthorizingPresetUrl(draft.serverUrl);
         try {
@@ -1040,7 +1020,7 @@ function WorkspaceConnectors({
   const handleSaveSelectedConnector = async () => {
     if (!selectedConnector) return;
     const submittedDraft = detailDraft;
-    await runSensitiveAction(
+    await runConnectorAction(
       { type: "save", connectorId: selectedConnector.id },
       async () => {
         setBusyKey(`save:${selectedConnector.id}`);
@@ -1092,16 +1072,15 @@ function WorkspaceConnectors({
   const saveSelectedConnectorRef = useRef(handleSaveSelectedConnector);
   saveSelectedConnectorRef.current = handleSaveSelectedConnector;
   // The exact draft each autosave was attempted for, so the same payload is
-  // never sent twice. A failed save and a dismissed MFA prompt both leave the
-  // draft dirty; without this, either could re-enter the debounce window on a
-  // timer the user never asked for. Only a further edit re-arms it.
+  // never sent twice. A failed save leaves the draft dirty; without this, it
+  // could re-enter the debounce window on a timer the user never asked for.
+  // Only a further edit re-arms it.
   const autosaveAttemptRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!selectedConnector) return;
-    // Never autosave over an in-flight request, and never let the timer be
-    // what raises the MFA prompt again while one is already pending.
-    if (busyKey || pendingMfaAction) return;
+    // Never autosave over an in-flight request.
+    if (busyKey) return;
     const name = detailDraft.name.trim();
     const serverUrl = detailDraft.serverUrl.trim();
     // The same validity the Save button used to enforce.
@@ -1135,10 +1114,10 @@ function WorkspaceConnectors({
       void saveSelectedConnectorRef.current();
     }, AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [busyKey, detailDraft, pendingMfaAction, selectedConnector]);
+  }, [busyKey, detailDraft, selectedConnector]);
 
   const handleClearBearerToken = async (connectorId: string) => {
-    await runSensitiveAction({ type: "clear-token", connectorId }, async () => {
+    await runConnectorAction({ type: "clear-token", connectorId }, async () => {
       setBusyKey(`clear-token:${connectorId}`);
       setDetailError(null);
       setDetailSetupNotice(null);
@@ -1168,7 +1147,7 @@ function WorkspaceConnectors({
   };
 
   const handleRefresh = async (connectorId: string) => {
-    await runSensitiveAction({ type: "refresh", connectorId }, async () => {
+    await runConnectorAction({ type: "refresh", connectorId }, async () => {
       setBusyKey(`refresh:${connectorId}`);
       try {
         try {
@@ -1209,7 +1188,7 @@ function WorkspaceConnectors({
     connectorId: string,
     enabled: boolean,
   ) => {
-    await runSensitiveAction(
+    await runConnectorAction(
       { type: "connector-enabled", connectorId, enabled },
       async () => {
         setBusyKey(`connector:${connectorId}`);
@@ -1228,7 +1207,7 @@ function WorkspaceConnectors({
     connectorId: string,
     enabled: boolean,
   ) => {
-    await runSensitiveAction(
+    await runConnectorAction(
       { type: "write-approval", connectorId, enabled },
       async () => {
         setBusyKey(`approval:${connectorId}`);
@@ -1247,7 +1226,7 @@ function WorkspaceConnectors({
   };
 
   const handleReadOnly = async (connectorId: string, enabled: boolean) => {
-    await runSensitiveAction(
+    await runConnectorAction(
       { type: "read-only", connectorId, enabled },
       async () => {
         setBusyKey(`read-only:${connectorId}`);
@@ -1267,7 +1246,7 @@ function WorkspaceConnectors({
     toolId: string,
     enabled: boolean,
   ) => {
-    await runSensitiveAction(
+    await runConnectorAction(
       { type: "tool-enabled", connectorId, toolId, enabled },
       async () => {
         setBusyKey(`tool:${toolId}`);
@@ -1283,7 +1262,7 @@ function WorkspaceConnectors({
   };
 
   const handleDelete = async (connectorId: string) => {
-    await runSensitiveAction({ type: "delete", connectorId }, async () => {
+    await runConnectorAction({ type: "delete", connectorId }, async () => {
       setBusyKey(`delete:${connectorId}`);
       try {
         await deleteMcpConnector(connectorId);
@@ -1311,37 +1290,6 @@ function WorkspaceConnectors({
       await handleCreate(draft, "page");
     } finally {
       setInstallingPresetUrl(null);
-    }
-  };
-
-  const handleMfaVerified = async () => {
-    const action = pendingMfaAction;
-    setPendingMfaAction(null);
-    if (!action) return;
-    if (action.type === "create") {
-      await handleCreate(action.draft, action.surface);
-    }
-    if (action.type === "google-add") await handleAddGoogle(action.provider);
-    if (action.type === "native-update") await action.retry();
-    if (action.type === "read-only") await handleReadOnly(action.connectorId, action.enabled);
-    if (action.type === "write-approval") {
-      await handleRequireWriteApproval(action.connectorId, action.enabled);
-    }
-    if (action.type === "save") await handleSaveSelectedConnector();
-    if (action.type === "clear-token") {
-      await handleClearBearerToken(action.connectorId);
-    }
-    if (action.type === "refresh") await handleRefresh(action.connectorId);
-    if (action.type === "delete") await handleDelete(action.connectorId);
-    if (action.type === "connector-enabled") {
-      await handleConnectorEnabled(action.connectorId, action.enabled);
-    }
-    if (action.type === "tool-enabled") {
-      await handleToolEnabled(
-        action.connectorId,
-        action.toolId,
-        action.enabled,
-      );
     }
   };
 
@@ -1736,11 +1684,6 @@ function WorkspaceConnectors({
         }
       />
 
-      <MfaVerificationPopup
-        open={!!pendingMfaAction}
-        onCancel={() => setPendingMfaAction(null)}
-        onVerified={() => void handleMfaVerified()}
-      />
       <WarningPopup
         open={!!addError}
         title="Could not add connector"
