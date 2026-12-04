@@ -111,6 +111,23 @@ export async function killWithoutCleanup(app) {
   if (main.exitCode === null && main.signalCode === null) await once(main, "exit");
   // Children of the killed postmaster notice and exit on their own.
   await new Promise((resolve) => setTimeout(resolve, 2_000));
+  releaseSharedMemory(pids);
+}
+
+/**
+ * A killed postmaster leaves its shared-memory segment behind, and macOS
+ * allows only 32: once they are used up no database can start.
+ */
+function releaseSharedMemory(creators) {
+  let rows = "";
+  try { rows = execFileSync("ipcs", ["-m", "-a"], { encoding: "utf8" }); } catch { return; }
+  for (const row of rows.split("\n")) {
+    const fields = row.trim().split(/\s+/);
+    if (fields[0] !== "m") continue;
+    const [, id, , , , , , , attached, , creator] = fields;
+    if (attached !== "0" || !creators.includes(Number(creator))) continue;
+    try { execFileSync("ipcrm", ["-m", id]); } catch { /* already released */ }
+  }
 }
 
 /**

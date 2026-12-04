@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
       skip: () => ipcRenderer.invoke("mike:file-access-skip"),
       continue: () => ipcRenderer.invoke("mike:file-access-continue"),
       showDataFolder: () => ipcRenderer.invoke("mike:show-data-folder"),
+      setOpenAtLogin: (open) => ipcRenderer.invoke("mike:set-open-at-login", open),
     },
   } : {}),
   chooseCloud: () => ipcRenderer.invoke("mike:choose-cloud"),

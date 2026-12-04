@@ -47,13 +47,18 @@ export function packagedAppBinary(desktopDir) {
 // next.
 export const LAUNCH_ARGS = process.platform === "darwin" ? ["-ApplePersistenceIgnoreState", "YES"] : [];
 
-// desktop/src/pages/file-access.html, shown once before the local workspace
-// opens on macOS. "Not now" reads no folder; "Allow" reads the Downloads
-// folder, so a suite that clicks it sets MIKE_E2E_DOWNLOADS_ACCESS to answer
-// for macOS instead of the machine's real privacy prompt.
-export const FILE_ACCESS_HEADING = "Your files on this Mac";
+// desktop/src/pages/file-access.html, the set-up screen shown once before the
+// local workspace opens on macOS. "Not now" reads no folder; "Allow" reads
+// the Downloads folder, so a suite that clicks it sets
+// MIKE_E2E_DOWNLOADS_ACCESS to answer for macOS instead of the machine's real
+// privacy prompt. Either button confirms "Open Mike when you log in", which
+// under any suite reaches only a stub (desktop/src/login-item.js): a file
+// named by MIKE_E2E_LOGIN_ITEM, or memory whenever MIKE_USER_DATA_DIR is set.
+export const FILE_ACCESS_HEADING = "Set up Mike on this Mac";
+export const FILE_ACCESS_REVISIT_HEADING = "Mike on this Mac";
 export const FILE_ACCESS_NOT_NOW = "Not now";
 export const FILE_ACCESS_ALLOW = "Allow access to Downloads";
+export const OPEN_AT_LOGIN = "Open Mike when you log in";
 
 // frontend/src/app/components/auth/passwordPolicy.ts. Signup rejects anything
 // shorter client-side, so a suite carrying a too-short password would sit on

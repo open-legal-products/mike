@@ -7,6 +7,7 @@
 // chooses to, and remembering what came of it in settings.json.
 
 const fs = require("fs");
+const { recordedLoginChoice } = require("./login-item");
 
 const OUTCOMES = new Set(["granted", "denied", "skipped"]);
 const SETTINGS_KEY = "downloadsAccess";
@@ -23,9 +24,12 @@ function outcomePatch(outcome, now = new Date()) {
   return { [SETTINGS_KEY]: { outcome, decidedAt: now.toISOString() } };
 }
 
-/** macOS only, and only until the person has answered once. */
+/**
+ * macOS only, until the person has answered both questions on the set-up
+ * screen: Downloads access and opening at login.
+ */
 function fileAccessScreenDue(settings, platform) {
-  return platform === "darwin" && recordedOutcome(settings) === null;
+  return platform === "darwin" && (recordedOutcome(settings) === null || recordedLoginChoice(settings) === null);
 }
 
 const isPermissionError = (error) => error?.code === "EPERM" || error?.code === "EACCES";

@@ -27,6 +27,7 @@ const PI_URL = pathToFileURL(PI_PAGE).href;
 const isMac = process.platform === "darwin";
 const { workspaceMode } = require("./workspace");
 const fileAccess = require("./file-access");
+const loginItems = require("./login-item");
 // Exact bundled file URLs: sibling paths and subframes receive no privileges.
 const shellPageUrls = new Set([CONNECT_PAGE, LOCAL_BOOT_PAGE, WELCOME_PAGE, PI_PAGE, FILE_ACCESS_PAGE].map((page) => pathToFileURL(page).href));
 function isShellPage(url) {
@@ -688,18 +689,27 @@ async function startLocalAndLoad() {
   await localBootInFlight;
 }
 
-// The file access screen: first run of the local workspace (revisit false),
-// or opened again from the Mike menu, which returns to the page it left.
+// The set-up screen (file-access.html): first run of the local workspace
+// (revisit false), or opened again from the Mike menu, which returns to the
+// page it left.
+let loginItem = null;
+const currentLoginItem = () => (loginItem ??= loginItems.loginItem({ app }));
 let fileAccessReturnUrl = null;
 async function showFileAccessPage({ revisit }) {
   if (!win) return;
   const { dataPaths } = require("./local/config");
   const current = win.webContents.getURL();
   fileAccessReturnUrl = revisit && isHttp(current) ? current : null;
+  const settings = loadSettings();
+  const item = currentLoginItem();
+  // On revisit the login item shows what macOS reports, since it can be
+  // removed in System Settings; on first run it starts on.
+  const login = revisit ? item.get() : { openAtLogin: loginItems.recordedLoginChoice(settings) ?? true, status: "" };
   await loadShellPage(FILE_ACCESS_PAGE, {
     query: {
       dataFolder: dataPaths(app).root,
-      outcome: fileAccess.recordedOutcome(loadSettings()) ?? "",
+      outcome: fileAccess.recordedOutcome(settings) ?? "",
+      ...(item.supported ? { openAtLogin: login.openAtLogin ? "1" : "0", loginStatus: login.status ?? "" } : {}),
       ...(revisit ? { revisit: "1" } : {}),
     },
   });
@@ -778,6 +788,17 @@ ipcMain.handle("mike:file-access-allow", async (event) => {
   const outcome = await fileAccess.probeFolder(downloadDir());
   saveSettings(fileAccess.outcomePatch(outcome));
   return outcome;
+});
+ipcMain.handle("mike:set-open-at-login", (event, openAtLogin) => {
+  if (!fromFileAccessPage(event)) return null;
+  if (typeof openAtLogin !== "boolean") throw new Error("Open at login must be true or false.");
+  saveSettings(loginItems.loginChoicePatch(openAtLogin));
+  try {
+    return loginItems.applyLoginChoice(currentLoginItem(), openAtLogin);
+  } catch (err) {
+    console.error("[mike-desktop] failed to change the login item", err);
+    return currentLoginItem().get();
+  }
 });
 ipcMain.handle("mike:file-access-skip", (event) => {
   if (!fromFileAccessPage(event)) return;
@@ -867,7 +888,7 @@ function buildMenu(url = "") {
           click: () => navigate("/settings"),
         },
         ...(isMac && currentMode() === "local" ? [{
-          label: "Files and Downloads…",
+          label: "Files and Startup…",
           click: () => void showFileAccessPage({ revisit: true }),
         }] : []),
         {

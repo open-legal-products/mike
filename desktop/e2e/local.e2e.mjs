@@ -38,6 +38,7 @@ import {
   FILE_ACCESS_ALLOW,
   FILE_ACCESS_HEADING,
   LAUNCH_ARGS,
+  OPEN_AT_LOGIN,
   completeOnboardingIfRequired,
   dismissFirstRunOverlay,
   packagedAppBinary,
@@ -56,6 +57,7 @@ const DOWNLOAD_DIR = path.join(ARTIFACTS, "local-downloads");
 const CAPTURE_FILE = path.join(ARTIFACTS, "local-external-urls.txt");
 const USER_DATA_DIR = path.join(ARTIFACTS, "local-userdata");
 const DOWNLOAD_LOG = path.join(ARTIFACTS, "local-download-log.jsonl");
+const LOGIN_ITEM = path.join(ARTIFACTS, "local-login-item.json");
 const PDF_FIXTURE = path.join(here, "..", "..", "e2e", "fixtures", "test.pdf");
 const CDP_PORT = 9224;
 // desktop/src/local/config.js PORTS.postgres; secrets.json holds its password.
@@ -71,6 +73,7 @@ const DOC_NAME = `${DOC_BASE}.pdf`;
 // Fresh first-run every time.
 rmSync(USER_DATA_DIR, { recursive: true, force: true });
 rmSync(DOWNLOAD_LOG, { force: true });
+rmSync(LOGIN_ITEM, { force: true });
 mkdirSync(ARTIFACTS, { recursive: true });
 mkdirSync(DOWNLOAD_DIR, { recursive: true });
 
@@ -180,6 +183,8 @@ const launchApp = () =>
       // Answers for macOS when the file access screen reads the downloads
       // folder, so downloads keep saving there without a dialog.
       MIKE_E2E_DOWNLOADS_ACCESS: "granted",
+      // The login item stub: never the real one on the test machine.
+      MIKE_E2E_LOGIN_ITEM: LOGIN_ITEM,
       MIKE_E2E_CAPTURE_EXTERNAL: CAPTURE_FILE,
       MIKE_E2E_DOWNLOAD_LOG: DOWNLOAD_LOG,
       MIKE_USER_DATA_DIR: USER_DATA_DIR,
@@ -221,13 +226,17 @@ try {
   //    the LOCAL frontend's /login. Generous timeout — this is a cold initdb.
   await page.getByRole("heading", { name: FILE_ACCESS_HEADING }).waitFor({ timeout: 60_000 });
   await shot(page, "local-00-file-access");
+  assert(await page.getByRole("checkbox", { name: OPEN_AT_LOGIN }).isChecked(), "open at login starts on");
   await page.getByRole("button", { name: FILE_ACCESS_ALLOW, exact: true }).click();
   await page.waitForURL((url) => url.href.startsWith(FRONTEND_URL), {
     timeout: 180_000,
   });
   await page.waitForURL(/\/login/, { timeout: 30_000 });
-  const { downloadsAccess } = JSON.parse(readFileSync(path.join(USER_DATA_DIR, "settings.json"), "utf8"));
+  const { downloadsAccess, openAtLogin } = JSON.parse(readFileSync(path.join(USER_DATA_DIR, "settings.json"), "utf8"));
   assert(downloadsAccess?.outcome === "granted", `expected Downloads access granted, got ${JSON.stringify(downloadsAccess)}`);
+  assert(openAtLogin?.choice === true, `expected open at login confirmed, got ${JSON.stringify(openAtLogin)}`);
+  const loginItem = JSON.parse(readFileSync(LOGIN_ITEM, "utf8"));
+  assert(loginItem.openAtLogin === true && loginItem.changes.length === 1, `expected one login item change to on, got ${JSON.stringify(loginItem)}`);
   console.log("✓ local stack booted from scratch behind the file access screen; app routed to /login");
   await shot(page, "local-01-login");
 

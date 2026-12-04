@@ -8,6 +8,7 @@ const {
   probeFolder,
   recordedOutcome,
 } = require("./file-access");
+const { loginChoicePatch } = require("./login-item");
 
 const failing = (code) => () => {
   throw Object.assign(new Error(code), { code });
@@ -30,11 +31,11 @@ test("an answer is recorded with its time and read back from settings", () => {
   assert.equal(recordedOutcome(undefined), null);
 });
 
-test("the screen shows on macOS until the person has answered once", () => {
+test("the screen shows on macOS until the person has answered", () => {
   assert.equal(fileAccessScreenDue({}, "darwin"), true);
   assert.equal(fileAccessScreenDue({ mode: "local", serverUrl: "http://localhost:42815" }, "darwin"), true);
   for (const outcome of ["granted", "denied", "skipped"]) {
-    assert.equal(fileAccessScreenDue(outcomePatch(outcome), "darwin"), false);
+    assert.equal(fileAccessScreenDue({ ...outcomePatch(outcome), ...loginChoicePatch(true) }, "darwin"), false);
   }
   for (const platform of ["win32", "linux"]) assert.equal(fileAccessScreenDue({}, platform), false);
 });
