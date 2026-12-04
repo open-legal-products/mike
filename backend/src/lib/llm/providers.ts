@@ -1,27 +1,27 @@
-import { desktopModelFetch } from "./desktopPiFetch";
-import {
-  aiSdkFetch,
-  completeAiSdkText,
-  streamAiSdk,
-  type AiSdkAdapterConfig,
-} from "./aiSdk";
+import type { AiSdkAdapterConfig } from "./aiSdk";
 import {
   azureClientTarget,
   azureCredentials,
   azureFoundryCredentials,
   bedrockCredentials,
   bedrockServiceUrl,
-  CUSTOM_ENDPOINT_URL_LABEL,
   customEndpointCredentials,
   vertexCredentials,
 } from "./cloudProviders";
-import { guardedFetch } from "../mcp/client";
-import { isBlockedDestinationError } from "../blockedDestination";
-import { localModelToleranceMiddleware } from "./localModelMiddleware";
 import { ProviderConfigurationError, providerFailureResponse, type ProviderKeySource } from "./providerErrors";
 import {
-  ACCOUNT_MODEL_LABELS,
-  accountModelPrefix,
+  configuredModelKeySource,
+  configuredModelOrThrow,
+  keyNotConfigured,
+  keySourceFor,
+  ollamaAuthHeaders,
+  ollamaBaseUrl,
+  ollamaModelName,
+  requiredKey,
+  usableProviderFor,
+  withCustomEndpointGuard,
+} from "./providerConfig";
+import {
   azureDeploymentName,
   azureFoundryDeploymentName,
   bedrockModelId,
@@ -29,7 +29,6 @@ import {
   isAzureFoundryClaudeDeployment,
   isOpenCodeGoChatCompletionsModel,
   isOpenCodeGoMessagesModel,
-  isSafeAccountModel,
   normalizeReasoningLevelForModel,
   openCodeGoModelId,
   openRouterModelId,
@@ -39,14 +38,9 @@ import {
   vertexModelProtocol,
   xaiModelId,
 } from "./models";
-import {
-  apiKeyForConfiguredModel,
-  getConfiguredModel,
-  tolerateTextToolCalls,
-} from "./registry";
+import { apiKeyForConfiguredModel, tolerateTextToolCalls } from "./registry";
 import type {
-  ApiKeyName,
-  ConfiguredModel,
+  CompleteProviderParams,
   Provider,
   ReasoningLevel,
   StreamChatParams,
@@ -55,9 +49,10 @@ import type {
 } from "./types";
 import { REASONING_LEVELS } from "./types";
 import { vertexAuthClient } from "./vertexAuth";
-import { UserFacingError } from "../userFacingError";
-import { log, tpl } from "../log";
+import { isDesktopBackend } from "../desktop";
 import { providerDataRetentionAllowed } from "../runtimeConfig";
+
+export { ollamaAuthHeaders } from "./providerConfig";
 
 const OPENROUTER_BASE_URL =
   process.env.OPENROUTER_BASE_URL?.trim().replace(/\/+$/, "") ||
@@ -67,15 +62,6 @@ const OPENCODE_GO_BASE_URL =
   "https://opencode.ai/zen/go/v1";
 const VERCEL_GATEWAY_BASE_URL =
   process.env.VERCEL_AI_GATEWAY_BASE_URL?.trim().replace(/\/+$/, "");
-
-type CompleteProviderParams = {
-  model: string;
-  systemPrompt?: string;
-  user: string;
-  maxTokens?: number;
-  abortSignal?: AbortSignal;
-  apiKeys?: UserApiKeys;
-};
 
 type RouterProvider = Extract<
   Provider,
@@ -93,6 +79,31 @@ const ROUTER_KEY_ENV_HINTS: Record<RouterProvider, string> = {
   vercel: "AI_GATEWAY_API_KEY",
   "opencode-go": "OPENCODE_API_KEY",
 };
+
+// The AI SDK layer loads only when a request takes it, so the desktop app's
+// Pi layer never loads an AI SDK module.
+const aiSdkLayer = () => import("./aiSdk.js");
+
+const aiSdkFetch: typeof fetch = async (input, init) =>
+  (await aiSdkLayer()).aiSdkFetch(input, init);
+
+async function customEndpointFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  const { aiSdkFetch } = await aiSdkLayer();
+  return withCustomEndpointGuard((guarded) => aiSdkFetch(input, init, guarded));
+}
+
+async function withLocalModelTolerance(
+  model: Exclude<AiSdkAdapterConfig["model"], string>,
+): Promise<AiSdkAdapterConfig["model"]> {
+  const [{ wrapLanguageModel }, { localModelToleranceMiddleware }] = await Promise.all([
+    import("ai"),
+    import("./localModelMiddleware.js"),
+  ]);
+  return wrapLanguageModel({ model, middleware: localModelToleranceMiddleware() });
+}
 
 /**
  * Per-request settings asking a provider not to keep, or train on, what Mike
@@ -124,65 +135,6 @@ function noRetentionOptions(
   return providerDataRetentionAllowed()
     ? undefined
     : NO_RETENTION_OPTIONS[provider];
-}
-
-// Env aliases a provider also answers to. CLAUDE_API_KEY is accepted by
-// envApiKey("claude") in lib/providerCredentials/store.ts, which decides
-// whether Settings reports the key as configured — without the same alias here
-// a deployment that only sets CLAUDE_API_KEY showed a green key and then
-// failed every request with "not configured".
-const ENVIRONMENT_KEY_ALIASES: Record<string, string[]> = {
-  ANTHROPIC_API_KEY: ["CLAUDE_API_KEY"],
-};
-
-/**
- * A provider with no key: neither the user's own nor the deployment's. The
- * user is told where THEY can fix it; the environment variables that would
- * fix it are the operator's configuration, so they go to the server log,
- * never into a message every user of a hosted deployment can read.
- */
-function keyNotConfigured(label: string, operatorHint: string): UserFacingError {
-  log.warn(tpl`[llm] ${label} API key is not configured. ${operatorHint}`);
-  return new ProviderConfigurationError(
-    `The ${label} API key is not configured. Add your own key in Settings → API Keys or contact your administrator.`,
-  );
-}
-
-function requiredKey(
-  label: string,
-  environmentVariable: string,
-  override?: string | null,
-): string {
-  const key =
-    override?.trim() ||
-    process.env[environmentVariable]?.trim() ||
-    (ENVIRONMENT_KEY_ALIASES[environmentVariable] ?? [])
-      .map((alias) => process.env[alias]?.trim())
-      .find((value) => !!value) ||
-    "";
-  if (!key) {
-    throw keyNotConfigured(label, `Set ${environmentVariable}.`);
-  }
-  return key;
-}
-
-/**
- * Whose key a call for `provider` sends. The credential store lays saved
- * keys over the environment's, so `apiKeys[provider]` is often the
- * deployment's own key, and keySources says which (see UserApiKeys). An
- * empty entry means requiredKey, routerKey or the cloud credential helpers
- * fall back to the environment: the deployment's key too. A key without a
- * recorded origin (built outside the store) counts as the user's, the quiet
- * default: a refusal is then logged, never reported.
- */
-function keySourceFor(
-  apiKeys: UserApiKeys | undefined,
-  provider: ApiKeyName,
-): ProviderKeySource {
-  if (!apiKeys?.[provider]?.trim()) return "deployment";
-  const origin = apiKeys.keySources?.[provider];
-  if (origin === "env") return "deployment";
-  return origin === "org" ? "org" : "user";
 }
 
 function routerEnvironmentKey(provider: RouterProvider): string | undefined {
@@ -504,35 +456,6 @@ async function createVertexAdapter(
   return { ...base, model: vertex(upstreamId) };
 }
 
-/**
- * Egress for a user-supplied base URL: https only, never a private or
- * metadata address, pinned to the address that was validated.
- */
-async function customEndpointFetch(
-  input: RequestInfo | URL,
-  init?: RequestInit,
-): Promise<Response> {
-  try {
-    return await aiSdkFetch(input, init, (url, options) =>
-      guardedFetch(url, options, { label: CUSTOM_ENDPOINT_URL_LABEL }),
-    );
-  } catch (error) {
-    // The base URL passed the save-time checks but now resolves to a
-    // private or metadata address. That is the user's configuration to fix,
-    // so say so instead of surfacing an internal error (or retrying it as a
-    // network failure).
-    if (isBlockedDestinationError(error)) {
-      throw new UserFacingError(CUSTOM_ENDPOINT_BLOCKED_MESSAGE, {
-        cause: error,
-      });
-    }
-    throw error;
-  }
-}
-
-const CUSTOM_ENDPOINT_BLOCKED_MESSAGE =
-  "Your OpenAI-compatible endpoint's base URL does not resolve to a public address. Update it in Model Providers or select another model.";
-
 async function createCustomEndpointAdapter(
   model: string,
   apiKeys?: UserApiKeys,
@@ -561,27 +484,11 @@ async function createCustomEndpointAdapter(
   };
 }
 
-function configuredModelOrThrow(id: string): ConfiguredModel {
-  const configured = getConfiguredModel(id);
-  if (!configured) {
-    throw new Error(
-      `Model ${id} is not declared in MIKE_MODEL_CONFIG_JSON.`,
-    );
-  }
-  if (!configured.baseUrl?.trim()) {
-    throw new Error(`Configured model ${id} is missing a baseUrl.`);
-  }
-  return configured;
-}
-
 async function createConfiguredAdapter(
   id: string,
   apiKeys?: UserApiKeys,
 ): Promise<AiSdkAdapterConfig> {
-  const configured = configuredModelOrThrow(id);
-  if (configured.apiKeyProvider && apiKeys?.disabledProviders?.includes(configured.apiKeyProvider)) {
-    throw new ProviderConfigurationError("This model provider is turned off. Turn it on in Settings → API Keys or select another model.");
-  }
+  const configured = configuredModelOrThrow(id, apiKeys);
   const { createOpenAICompatible } = await import("@ai-sdk/openai-compatible");
   const apiKey = apiKeyForConfiguredModel(configured, apiKeys);
   const client = createOpenAICompatible({
@@ -602,16 +509,10 @@ async function createConfiguredAdapter(
     fetch: aiSdkFetch,
   });
   const base = client(configured.apiModel ?? configured.id);
-  const { wrapLanguageModel } = await import("ai");
   return {
     provider: "openai-compatible",
     label: configured.label || configured.id,
-    model: tolerateTextToolCalls(configured)
-      ? wrapLanguageModel({
-          model: base,
-          middleware: localModelToleranceMiddleware(),
-        })
-      : base,
+    model: tolerateTextToolCalls(configured) ? await withLocalModelTolerance(base) : base,
     modelId: configured.id,
     keySource: configuredModelKeySource(configured, apiKeys),
     supportsReasoning: false,
@@ -619,39 +520,10 @@ async function createConfiguredAdapter(
   };
 }
 
-/**
- * Whose key a declared model sends, in apiKeyForConfiguredModel's order: a
- * key written into the declaration is the deployment's, then the user's own
- * key for apiKeyProvider, then the deployment's apiKeyEnv.
- */
-function configuredModelKeySource(
-  configured: ConfiguredModel,
-  apiKeys?: UserApiKeys,
-): ProviderKeySource {
-  if (configured.apiKey?.trim() || !configured.apiKeyProvider) return "deployment";
-  return keySourceFor(apiKeys, configured.apiKeyProvider);
-}
-
 function unsupportedOpenCodeGoModel(model: string): Error {
   return new Error(
     `OpenCode Go model ${openCodeGoModelId(model)} requires a protocol Mike does not support yet. Select a model listed under Model Selections for OpenCode Go in Settings → API Keys.`,
   );
-}
-
-function ollamaBaseUrl(): string {
-  return (
-    process.env.OLLAMA_BASE_URL?.trim() || "http://localhost:11434/v1"
-  ).replace(/\/$/, "");
-}
-
-function ollamaModelName(model: string): string {
-  const tag = model.replace(/^ollama\/?/, "");
-  return tag || process.env.OLLAMA_MODEL?.trim() || "qwen3.6";
-}
-
-export function ollamaAuthHeaders(): Record<string, string> {
-  const key = process.env.OLLAMA_API_KEY?.trim();
-  return key ? { Authorization: `Bearer ${key}` } : {};
 }
 
 async function createProviderAdapter(
@@ -667,20 +539,7 @@ async function buildProviderAdapter(
   model: string,
   apiKeys?: UserApiKeys,
 ): Promise<AiSdkAdapterConfig> {
-  const provider = providerForModel(model);
-  if (apiKeys?.disabledProviders?.includes(provider)) {
-    throw new ProviderConfigurationError("This model provider is turned off. Turn it on in Settings → API Keys or select another model.");
-  }
-
-  // Last line of defence behind resolveModel and the save-time check: some
-  // SDKs (Vertex) put the model id into the request URL unencoded, so a
-  // malformed id must never reach an adapter, whatever path it came from.
-  const accountPrefix = accountModelPrefix(model);
-  if (accountPrefix === provider && !isSafeAccountModel(model)) {
-    throw new ProviderConfigurationError(
-      `This is not a valid ${ACCOUNT_MODEL_LABELS[accountPrefix]} model id. Choose a model saved in Model Providers.`,
-    );
-  }
+  const provider = usableProviderFor(model, apiKeys);
 
   if (provider === "claude") {
     return createAnthropicAdapter({
@@ -712,7 +571,7 @@ async function buildProviderAdapter(
     const { createOpenAI } = await import("@ai-sdk/openai");
     const openai = createOpenAI({
       apiKey: requiredKey("OpenAI", "OPENAI_API_KEY", apiKeys?.openai),
-      fetch: desktopModelFetch("openai-responses"),
+      fetch: aiSdkFetch,
     });
     return {
       provider,
@@ -791,7 +650,7 @@ async function buildProviderAdapter(
     name: "ollama",
     baseURL: ollamaBaseUrl(),
     headers: ollamaAuthHeaders(),
-    fetch: desktopModelFetch("openai-completions"),
+    fetch: aiSdkFetch,
   });
   return {
     provider,
@@ -802,6 +661,41 @@ async function buildProviderAdapter(
     keySource: "deployment",
     supportsReasoning: false,
   };
+}
+
+type ModelLayer = {
+  stream(params: StreamChatParams): Promise<StreamChatResult>;
+  complete(params: CompleteProviderParams): Promise<string>;
+};
+
+const aiSdkModelLayer: ModelLayer = {
+  async stream(params) {
+    const adapter = await createProviderAdapter(params.model, params.apiKeys);
+    return (await aiSdkLayer()).streamAiSdk(params, adapter);
+  },
+  async complete(params) {
+    const adapter = await createProviderAdapter(params.model, params.apiKeys);
+    return (await aiSdkLayer()).completeAiSdkText(params, adapter);
+  },
+};
+
+/**
+ * The desktop app's backend runs its model calls on Pi, the web's on the AI
+ * SDK. MIKE_DESKTOP_MODEL_LAYER=ai-sdk puts the desktop backend on the AI SDK
+ * too: a developer switch for measuring one layer against the other, never
+ * set in a release.
+ */
+export function usesPiModelLayer(): boolean {
+  return (
+    isDesktopBackend() &&
+    process.env.MIKE_DESKTOP_MODEL_LAYER?.trim().toLowerCase() !== "ai-sdk"
+  );
+}
+
+async function modelLayer(): Promise<ModelLayer> {
+  if (!usesPiModelLayer()) return aiSdkModelLayer;
+  const { completePiText, streamPi } = await import("./pi/index.js");
+  return { stream: streamPi, complete: completePiText };
 }
 
 export async function streamWithProvider(
@@ -833,32 +727,24 @@ export async function streamWithProvider(
       onWebSearch: marking(callbacks.onWebSearch),
     },
   };
+  const layer = await modelLayer();
   try {
-    return await streamAiSdk(
-      tracked,
-      await createProviderAdapter(params.model, params.apiKeys),
-    );
+    return await layer.stream(tracked);
   } catch (error) {
     const retryReasoning = fallbackReasoningLevelFromProviderError(
       error,
       normalizedParams.reasoning,
     );
     if (retryReasoning) {
-      return streamAiSdk(
-        { ...normalizedParams, reasoning: retryReasoning },
-        await createProviderAdapter(params.model, params.apiKeys),
-      );
+      return layer.stream({ ...normalizedParams, reasoning: retryReasoning });
     }
     if (shouldRetryWithoutWebSearch(error, params, streamed)) {
       params.callbacks?.onWebSearch?.({ kind: "unavailable" });
-      return streamAiSdk(
-        {
-          ...normalizedParams,
-          systemPrompt: `${normalizedParams.systemPrompt}\n\nWeb search is unavailable for this answer.`,
-          providerWebSearch: null,
-        },
-        await createProviderAdapter(params.model, params.apiKeys),
-      );
+      return layer.stream({
+        ...normalizedParams,
+        systemPrompt: `${normalizedParams.systemPrompt}\n\nWeb search is unavailable for this answer.`,
+        providerWebSearch: null,
+      });
     }
     if (
       providerForModel(params.model) === "ollama" &&
@@ -868,10 +754,7 @@ export async function streamWithProvider(
         error instanceof Error ? error.message : String(error),
       )
     ) {
-      return streamAiSdk(
-        { ...normalizedParams, tools: undefined, runTools: undefined },
-        await createProviderAdapter(params.model, params.apiKeys),
-      );
+      return layer.stream({ ...normalizedParams, tools: undefined, runTools: undefined });
     }
     throw error;
   }
@@ -940,8 +823,5 @@ export function fallbackReasoningLevelFromProviderError(
 export async function completeWithProvider(
   params: CompleteProviderParams,
 ): Promise<string> {
-  return completeAiSdkText(
-    params,
-    await createProviderAdapter(params.model, params.apiKeys),
-  );
+  return (await modelLayer()).complete(params);
 }

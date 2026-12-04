@@ -6,7 +6,8 @@ import path from "node:path";
 import { app } from "./app";
 import { createServerSupabase } from "./lib/supabase";
 import { preloadDesktopJournal, recoverDesktopChatTurns } from "./modules/chat/chat.service";
-import { preloadDesktopModelTransport } from "./lib/llm/desktopPiFetch";
+import { preloadPiModelLayer } from "./lib/llm/pi/load";
+import { usesPiModelLayer } from "./lib/llm/providers";
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
 import { manifestPublicKey } from "./lib/manifestSigning";
 import {
@@ -165,7 +166,10 @@ async function main(): Promise<void> {
       // work (node dist/worker.js).
       if (process.env.MIKE_DESKTOP_PI_JOURNAL_DIR) {
         // Best effort: a turn loads these itself if this has not finished.
-        void Promise.all([preloadDesktopModelTransport(), preloadDesktopJournal()]).catch(() => {});
+        void Promise.all([
+          usesPiModelLayer() ? preloadPiModelLayer() : undefined,
+          preloadDesktopJournal(),
+        ]).catch(() => {});
       }
     },
     undefined,
