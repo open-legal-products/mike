@@ -462,7 +462,8 @@ and `MIKE_BUILD_SENTRY_DISABLED`. A non-empty runtime `SENTRY_DSN` or
 `SENTRY_DISABLED` overrides the corresponding default; empty values preserve
 it. Leave `MIKE_VERSION` and `GIT_SHA` commented in the sample `.env` when
 using published images so their baked release identity survives `env_file`.
-Without a version the release is `mike@0.0.0` (plus `+<sha12>` if available).
+Without `MIKE_VERSION` the release uses the version from `/VERSION` stamped at
+build time; only a build that found neither is `mike@0.0.0`.
 
 Web app. One runtime setting on the Next server decides where every web-app
 report goes, the server's own and the browser's: the browser SDK always starts
@@ -510,6 +511,27 @@ produced by every runtime (`packages/client/src/sentryEvent.ts`,
 (`packages/client/src/releaseName.cjs`), so uploaded maps attach to the
 release the events carry.
 
+Every build resolves the parts itself, so a build with no arguments still
+reports a real version (`packages/client/src/releaseName.cjs`,
+`resolveBuildIdentity`; the backend's `npm run build` stamps the result into
+`dist/build-identity.json`, and `next.config.ts` and the add-in's
+`webpack.config.js` inline it into their bundles). In order:
+
+1. An explicit `SENTRY_RELEASE` names the whole release.
+2. `MIKE_VERSION` and `GIT_SHA`, given as build arguments or, for the backend
+   and the Next server, at runtime.
+3. The version in the checked-in `/VERSION` file, and the commit the build
+   platform exposes (`VERCEL_GIT_COMMIT_SHA`, `CF_PAGES_COMMIT_SHA`,
+   `WORKERS_CI_COMMIT_SHA`, `RENDER_GIT_COMMIT`, `RAILWAY_GIT_COMMIT_SHA`,
+   `GITHUB_SHA`, `SOURCE_COMMIT`) or, in a git checkout, its `HEAD` read from
+   `.git`.
+4. `0.0.0`, with no commit.
+
+A version that is not semver and a commit that is not a 7 to 40 character hex
+hash are ignored, and the next source is tried. The Docker build contexts have
+no `.git`, so an image built without `GIT_SHA` is `mike@<version>` with no
+commit.
+
 Where the parts come from:
 
 | Build | Release | Image tags |
@@ -517,12 +539,15 @@ Where the parts come from:
 | `v<VERSION>` tag, published by CI | `mike@2.1.0+<sha12>` | `2.1.0`, `latest` |
 | push to `main`, published by CI | `mike@2.1.0-dev.<run>+<sha12>` | `2.1.0-dev.<run>`, `main` |
 | your own `docker compose build` with `MIKE_VERSION=$(cat VERSION) GIT_SHA=$(git rev-parse HEAD)` | `mike@2.1.0+<sha12>` | local |
-| your own build without them | `mike@0.0.0+<sha12>` or `mike@0.0.0` | local |
+| your own `docker compose build` without them | `mike@2.1.0` (from `/VERSION`; no commit in the context) | local |
+| a platform build from the repository (Vercel and similar) | `mike@2.1.0+<sha12>` (platform commit variable) | n/a |
+| `npm run build` in a git checkout | `mike@2.1.0+<sha12>` (checkout `HEAD`) | n/a |
+| a build with no `/VERSION` and no version argument | `mike@0.0.0` | local |
 
-`0.0.0` is deliberate: a build that did not come from the release workflow is
-valid but visibly not a release, and the backend warns about it at boot in
-production. Set `MIKE_VERSION` and `GIT_SHA` as build arguments for images you
-build yourself; leave them unset at runtime when using published images so
+`0.0.0` means the version is unknown: valid but visibly not a release, and the
+backend warns about it at boot in production. Set `GIT_SHA` as a build
+argument for images you build yourself to add the commit; leave
+`MIKE_VERSION` and `GIT_SHA` unset at runtime when using published images so
 the baked identity is preserved. Runtime `SENTRY_RELEASE` overrides the whole
 string for the backend and Next server only. In a pulled web image the browser
 keeps its build-time release (`NEXT_PUBLIC_SENTRY_RELEASE`, or the baked
@@ -591,7 +616,7 @@ and `NODE_OPTIONS` in the Dockerfile), so backend frames already read
 
 The build plugin stamps each bundle with a debug ID and uploads the maps
 under it, so frames resolve regardless of the release name; the release tag on
-events still comes from `MIKE_VERSION` and `GIT_SHA`, or the explicit
+events still comes from the version and commit, or the explicit
 `SENTRY_RELEASE` override, as described above.
 
 #### Setting it up in Sentry

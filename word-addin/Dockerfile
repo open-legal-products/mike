@@ -3,8 +3,8 @@
 # The add-in bundles the packages it shares with the web app (packages/ui and
 # packages/client, reached through webpack aliases, tsconfig paths, and a
 # Tailwind @source entry), the web app's icons (frontend/public/icons, the
-# @icons alias), and the @mike/contracts declarations. Nothing else outside
-# word-addin/ is read.
+# @icons alias), the @mike/contracts declarations, and /VERSION for the
+# release name. Nothing else outside word-addin/ is read.
 # .github/workflows/docker-images.yml builds this file in CI so a new outside
 # dependency fails the pull request, not the next deploy.
 FROM node:22-slim AS build
@@ -17,6 +17,7 @@ COPY frontend/public/icons /frontend/public/icons
 COPY packages/contracts /packages/contracts
 COPY packages/ui /packages/ui
 COPY packages/client /packages/client
+COPY VERSION /VERSION
 
 ARG REACT_APP_WEB_APP_URL
 ARG WORD_ADDIN_PUBLIC_URL
@@ -26,7 +27,9 @@ ARG REACT_APP_SENTRY_DISABLED=
 ARG REACT_APP_SENTRY_INSTALL=
 ARG REACT_APP_SENTRY_ENVIRONMENT=
 ARG REACT_APP_SENTRY_RELEASE=
-# Release identity (docs/observability.md): mike@<version>+<sha12>.
+# Release identity (docs/observability.md): mike@<version>+<sha12>. Without
+# MIKE_VERSION, webpack.config.js reads /VERSION; without GIT_SHA there is no
+# commit (the context has no .git) and the release is mike@<version>.
 ARG MIKE_VERSION=
 ARG GIT_SHA=
 ENV REACT_APP_API_BASE_URL=/api \
