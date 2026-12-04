@@ -17,6 +17,10 @@ on:
     branches: [main]
   # Include stacked PRs whose base is another feature branch.
   pull_request:
+    # ready_for_review: a draft's checks are skipped until it is marked ready.
+    # closed: runs no job; the run only takes this workflow's concurrency
+    # group, which cancels the closed or merged PR's unfinished runs.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
 
 permissions:
   contents: read
@@ -27,13 +31,13 @@ permissions:
 # shared by every workflow). Pushes to main each get their own group (keyed by
 # sha) and are never cancelled.
 concurrency:
-  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   backend:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     name: Backend build and tests
     runs-on: ubuntu-latest
     defaults:
@@ -84,7 +88,7 @@ jobs:
 
   frontend:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     name: Frontend build and tests
     runs-on: ubuntu-latest
     defaults:

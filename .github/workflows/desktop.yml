@@ -36,6 +36,10 @@ on:
       - ".github/workflows/desktop.yml"
   # Include stacked PRs whose base is another feature branch (see #579).
   pull_request:
+    # ready_for_review: a draft's checks are skipped until it is marked ready.
+    # closed: runs no job; the run only takes this workflow's concurrency
+    # group, which cancels the closed or merged PR's unfinished runs.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
     paths:
       - "desktop/**"
       - "backend/**"
@@ -48,7 +52,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: desktop-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
@@ -90,7 +94,7 @@ jobs:
 
   unit:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     name: Desktop unit and upgrade tests
     runs-on: macos-15
     timeout-minutes: 20
@@ -135,7 +139,7 @@ jobs:
 
   packaged:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     name: Packaged app first run and returning user
     runs-on: macos-15
     timeout-minutes: 45
