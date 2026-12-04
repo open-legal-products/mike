@@ -131,7 +131,24 @@ try {
     .filter((item) => ["Back", "Forward"].includes(item.label))
     .map((item) => `${item.label} ${item.accelerator} ${item.enabled}`));
   assert.deepEqual(menu, ["Back CmdOrCtrl+[ true", "Forward CmdOrCtrl+] true"]);
-  console.log("Back and Forward work from the title bar and are in the View menu.");
+  // Two fingers: the wheel events a trackpad swipe produces.
+  await page.mouse.move(700, 400);
+  await page.mouse.wheel(-200, 0);
+  await page.waitForURL(`${origin}/assistant`, deadline);
+  await page.waitForTimeout(300);
+  await page.mouse.wheel(200, 0);
+  await page.waitForURL(chatUrl, deadline);
+  await page.getByText(expectedAnswer, { exact: true }).last().waitFor(deadline);
+  // Three fingers: the window's own event.
+  const swipe = (direction) => app.evaluate(({ BrowserWindow }, direction) => {
+    BrowserWindow.getAllWindows()[0].emit("swipe", {}, direction);
+  }, direction);
+  await swipe("left");
+  await page.waitForURL(`${origin}/assistant`, deadline);
+  await swipe("right");
+  await page.waitForURL(chatUrl, deadline);
+  await page.getByText(expectedAnswer, { exact: true }).last().waitFor(deadline);
+  console.log("Back and Forward work from the title bar and the swipe gesture and are in the View menu.");
   await page.screenshot({ scale: "css", animations: "disabled", caret: "hide", path: path.join(artifactDirectory, "workspace-tool-reply.png") });
   await app.close();
   app = await launch();

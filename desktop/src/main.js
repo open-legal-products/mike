@@ -555,6 +555,16 @@ function createWindow() {
     applyTitlebarInset();
   });
 
+  // The three-finger form of the trackpad's "swipe between pages" gesture;
+  // preload.js handles the two-finger form. Electron emits this on macOS
+  // only, and the platform check keeps it that way if that ever changes.
+  if (isMac) {
+    win.on("swipe", (_e, direction) => {
+      if (direction === "left") goHistory(-1);
+      else if (direction === "right") goHistory(1);
+    });
+  }
+
   win.on("enter-full-screen", applyTitlebarInset);
   win.on("leave-full-screen", applyTitlebarInset);
 
@@ -656,6 +666,12 @@ const fromMainFrame = (event) => Boolean(win && event.sender === win.webContents
 const fromShellPage = (event) =>
   fromMainFrame(event) && isShellPage(event.senderFrame?.url ?? "");
 
+// Sent by the preload for a two-finger swipe; see preload.js.
+ipcMain.on("mike:history-swipe", (event, offset) => {
+  if (!isMac || event.sender !== win?.webContents) return;
+  if (event.senderFrame !== event.sender.mainFrame) return;
+  if (offset === -1 || offset === 1) goHistory(offset);
+});
 ipcMain.handle("mike:get-server-url", () => serverUrl());
 ipcMain.handle("mike:set-server-url", (event, url) => {
   if (fromShellPage(event)) {

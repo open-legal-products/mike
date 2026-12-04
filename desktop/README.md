@@ -147,7 +147,8 @@ integration test skips in the ordinary unit suite.
 | ⌘]       | Forward                         |
 
 On macOS the web workspace also has Back and Forward buttons beside the window
-controls; they are part of the web app and hidden in a browser.
+controls; they are part of the web app and hidden in a browser. The trackpad's
+swipe-between-pages gesture does the same, on macOS only.
 
 Use Ctrl in place of ⌘ on Windows. These product shortcuts apply in the web workspace.
 
