@@ -1,0 +1,53 @@
+// Fail when the packaged Mac app outgrows its size budget, and print what
+// each part takes, so a dependency or packaging change that bloats the
+// download is noticed when it lands.
+//
+// Usage: node scripts/check-app-size.mjs [path/to/Mike.app]
+// (default: the dist:local output). Sizes are disk usage in MiB, as
+// `du -sm` reports them.
+import fs from "node:fs";
+import path from "node:path";
+
+const desktop = path.join(import.meta.dirname, "..");
+const app = path.resolve(process.argv[2] ?? path.join(desktop, "dist", process.arch === "arm64" ? "mac-arm64" : "mac", "Mike.app"));
+if (!fs.existsSync(path.join(app, "Contents"))) throw new Error(`No packaged app at ${app}; run dist:local first`);
+
+const MiB = 1024 * 1024;
+const resources = path.join(app, "Contents", "Resources");
+// Budgets sit a little above the sizes measured when they were set (total
+// 743, backend 85, frontend 152, shell 1). Raise one deliberately, with the
+// reason, when the app has to grow.
+const PARTS = [
+  { name: "Electron framework", dir: path.join(app, "Contents", "Frameworks") },
+  { name: "Shell (app.asar)", dir: path.join(resources, "app.asar"), budget: 10 },
+  { name: "Services (Postgres, PostgREST, GoTrue)", dir: path.join(resources, "local-stack", "bin") },
+  { name: "Backend", dir: path.join(resources, "local-stack", "app", "backend"), budget: 100 },
+  { name: "Frontend", dir: path.join(resources, "local-stack", "app", "frontend"), budget: 165 },
+];
+const TOTAL_BUDGET = 780;
+
+const counted = new Set();
+function diskUsage(target) {
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!stat || counted.has(stat.ino)) return 0;
+  counted.add(stat.ino);
+  let bytes = stat.blocks * 512;
+  if (stat.isDirectory()) for (const entry of fs.readdirSync(target)) bytes += diskUsage(path.join(target, entry));
+  return bytes;
+}
+
+const rows = PARTS.map((part) => ({ ...part, bytes: diskUsage(part.dir) }));
+// The parts are counted already, so this walk adds only what lies outside them.
+rows.push({ name: "Everything else", bytes: diskUsage(app) });
+rows.push({ name: "Total", bytes: rows.reduce((sum, row) => sum + row.bytes, 0), budget: TOTAL_BUDGET });
+
+const over = rows.filter((row) => row.budget !== undefined && row.bytes / MiB > row.budget);
+console.log(`Size of ${path.relative(process.cwd(), app) || app}`);
+for (const row of rows) {
+  const budget = row.budget === undefined ? "" : ` (budget ${row.budget})`;
+  console.log(`  ${row.name.padEnd(40)} ${(row.bytes / MiB).toFixed(0).padStart(5)} MiB${budget}${over.includes(row) ? "  OVER" : ""}`);
+}
+if (over.length > 0) {
+  console.error(`Over budget: ${over.map((row) => row.name).join(", ")}. Find what grew, or raise the budget in scripts/check-app-size.mjs with the reason.`);
+  process.exit(1);
+}

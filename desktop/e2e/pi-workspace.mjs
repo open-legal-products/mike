@@ -23,27 +23,22 @@ export async function launchWorkspace(userData, env = {}, args = []) {
 }
 
 /**
- * First launch: chooser → set-up screen → local guest → assistant. The
- * screen is answered with Continue; under MIKE_USER_DATA_DIR its folder lies
+ * First launch: set-up screen → local guest → assistant. The screen is
+ * answered with Continue; under MIKE_USER_DATA_DIR its folder lies
  * inside the test profile and its login item is a stub. Later launches open the assistant
  * directly, or the sign-in page when the previous run was killed before
  * Chromium wrote its session cookie to disk.
  */
 export async function openAssistant(app) {
   const page = await app.firstWindow();
-  const local = page.getByRole("button", { name: /Start on this Mac/ });
   const setup = page.getByRole("heading", { name: FILE_ACCESS_HEADING });
   const guest = page.getByRole("button", { name: "Continue on this Mac" });
   const input = page.getByPlaceholder("How can I help?");
-  await local.or(setup).or(guest).or(input).first().waitFor({ timeout: 120_000 });
-  if (await local.isVisible()) {
-    await local.click({ timeout: 120_000 });
-    await setup.or(guest).or(input).first().waitFor({ timeout: 120_000 });
-  }
-  if (await setup.isVisible()) {
-    await continueSetup(page);
-    await guest.or(input).first().waitFor({ timeout: 120_000 });
-  }
+  await setup.or(guest).or(input).first().waitFor({ timeout: 120_000 });
+  if (await setup.isVisible()) await continueSetup(page).catch(() => {});
+  // A caller may have pressed Continue itself, so the screen can go between
+  // the two checks above; either way wait for what follows it.
+  await guest.or(input).first().waitFor({ timeout: 120_000 });
   if (!(await input.isVisible())) {
     await guest.click(deadline);
     await completeOnboardingIfRequired(page);

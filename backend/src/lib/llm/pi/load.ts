@@ -51,6 +51,7 @@ async function importPi(): Promise<LoadedPi> {
     { mistralConversationsApi },
     { azureOpenAIResponsesApi },
     { bedrockConverseStreamApi },
+    { registerLazyBedrockProvider },
   ] = await Promise.all([
     import("@earendil-works/pi-ai"),
     import("@earendil-works/pi-ai/providers/openai"),
@@ -63,7 +64,11 @@ async function importPi(): Promise<LoadedPi> {
     import("@earendil-works/pi-ai/api/mistral-conversations.lazy"),
     import("@earendil-works/pi-ai/api/azure-openai-responses.lazy"),
     import("@earendil-works/pi-ai/api/bedrock-converse-stream.lazy"),
+    import("@earendil-works/pi-ai/lazy-bedrock-provider"),
   ]);
+  // Pi otherwise loads Bedrock through a computed specifier, which the
+  // desktop app's bundled backend cannot follow; this import is literal.
+  registerLazyBedrockProvider();
   const models = pi.createModels({ authContext: SEALED_AUTH_CONTEXT });
   models.setProvider(openaiProvider());
   models.setProvider(anthropicProvider());

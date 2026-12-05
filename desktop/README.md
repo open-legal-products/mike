@@ -2,12 +2,14 @@
 
 ## Apple Silicon app
 
-Choose **Start on this Mac**, then **Continue on this Mac**, to open the
-full Mike workspace. The assistant, project and document views, model picker,
-workflows, tabular reviews and history use the same frontend as the server
-deployment. Existing local accounts, documents, settings and conversations
-use their original data paths. **Use Mike Cloud** and the firm-server link
-connect to the selected deployment as before.
+The first launch opens the set-up screen, **Set up Mike on this Mac**;
+**Continue**, then **Continue on this Mac**, opens the full Mike workspace.
+The assistant, project and document views, model picker, workflows, tabular
+reviews and history use the same frontend as the server deployment. Existing
+local accounts, documents, settings and conversations use their original data
+paths. To use a Mike server that you or your firm runs instead, choose
+**Mike → Change Server…** (⌘⇧,). The app has no default server and does not
+open a Mike-hosted one.
 
 The bundled backend uses Pi for streaming OpenAI Responses and local Ollama
 chat completions. Select the model and configure credentials through Mike’s
@@ -31,7 +33,6 @@ npm run dist --prefix desktop
 npm run e2e:local --prefix desktop
 npm run e2e:workspace-pi --prefix desktop
 npm run e2e:pi-recovery --prefix desktop
-npm run e2e:pi-preview --prefix desktop
 ```
 
 `dist` fetches the native services, builds the backend and frontend, stages
@@ -40,8 +41,7 @@ isolated workspaces. The Pi chat test selects a loopback model using the regular
 picker, calls Mike’s workflow tool, and reopens the saved answer.
 `e2e:pi-recovery` kills the app while an answer is streaming and again after
 the answer exists but before the database has it, then checks what the reopened
-chat shows; it also covers Stop and provider refusals. `e2e:pi-preview` opens
-earlier preview chats from the Mike menu.
+chat shows; it also covers Stop and provider refusals.
 
 `e2e:pi-live` runs the same workspace against a real provider: a rejected
 key, a plain answer, web search, a document question with citations, a
@@ -67,24 +67,26 @@ workspace; it is never printed, and the saved field is masked in screenshots.
 All packaged suites write screenshots to `desktop/e2e/artifacts/`.
 
 Set `MIKE_E2E_VIDEO_DIR=/some/dir` to record each window the suites launch
-through Playwright (`e2e:pi-*`, `e2e:workspace-pi`, `e2e:pi`) as a `.webm`;
+through Playwright (`e2e:pi-*`, `e2e:workspace-pi`, `e2e:shell`, `e2e:file-access`) as a `.webm`;
 the paths are printed at the end. Recording needs Playwright's ffmpeg, once:
 `npx playwright-core install ffmpeg` from `desktop/`. Frames are taken
 from the page four times a second and encoded when the suite ends, so a launch
 `e2e:pi-recovery` kills on purpose still has a video up to the kill.
 
 `dist:shell` builds the portable shell; `dist:win` targets Windows x64.
-`e2e:pi` exercises the standalone chat in that smaller package. On the full
-Mac build, users with history from the earlier standalone Pi preview can
-open it from **Mike → Open Preview Chats**.
+A build without the bundled stack has nothing to run on the computer, so its
+first launch shows the connection screen, **Connect to a Mike server**, for a
+self-hosted server. `e2e:shell` checks that screen and a loopback server page
+in that smaller package.
 
 ## Full local workspace on Apple Silicon
 
 The self-contained build includes the web app, backend, database, authentication,
-filesystem storage and a validated workflow catalog. Choose **Start on this Mac**,
-then **Continue on this Mac** to open a persistent local workspace without creating
-a cloud account or filling out a practice questionnaire. Optional profile details
-remain in Settings. Cloud and firm-server connections remain available.
+filesystem storage and a validated workflow catalog. **Continue** on the set-up
+screen, then **Continue on this Mac**, opens a persistent local workspace without
+creating an account on any server or filling out a practice questionnaire.
+Optional profile details remain in Settings. Self-hosted server connections
+remain available from **Mike → Change Server…**.
 
 This build targets Apple Silicon. All local services bind to loopback; their
 environment excludes shell provider credentials and reporting configuration.
@@ -207,8 +209,13 @@ npm start -- --server-url=http://localhost:3000
 
 ### Overrides (automation / e2e)
 
-`--server-url=<url>` takes precedence over `MIKE_SERVER_URL`, `--pi`, `--local` and
-saved workspace settings. A fresh installation shows the workspace chooser.
+`--server-url=<url>` takes precedence over `MIKE_SERVER_URL`, `--local` and
+saved workspace settings. A fresh installation opens the local workspace, or
+the connection screen in a build without the bundled stack. Saved settings
+from earlier versions open the same, except a saved self-hosted server, which
+reopens that server. A saved Mike-hosted address is
+ignored and left in the file, and such an address is refused on the connect
+screen and at launch. `src/workspace.js` holds these rules.
 Settings live under Electron’s user data directory, normally
 `~/Library/Application Support/Mike` on macOS and `%APPDATA%\Mike` on Windows.
 Tests can select a separate profile with `MIKE_USER_DATA_DIR`.
@@ -268,7 +275,18 @@ MIKE_E2E_DEV=1 npm run e2e:local   # fresh-userData first-run e2e, dev mode
 npm run local:stage    # stage built app into local-stack/app for packaging
 npm run dist:local     # package Mike.app WITH the whole stack inside (ad-hoc signed)
 npm run e2e:local      # same first-run e2e against the PACKAGED app
+node scripts/check-app-size.mjs   # the packaged app's size per part, against its budget
 ```
+
+Packaging ships bundles, not dependency trees. `local:stage` bundles the
+backend with esbuild (`scripts/bundle-backend.mjs`): `dist/` holds `main.js`
+(the API and its worker threads) and the parser children `process.js` and
+`googleDriveExtractChild.js`, and `node_modules/` keeps only `pdfjs-dist` and
+the root of `@earendil-works/pi-codemode`, which load files beside their own
+modules, with their dependencies. The license files of the bundled packages ship
+beside the bundle (`dist/THIRD_PARTY_NOTICES.txt` in the backend). The bundles are not
+minified; a stack frame's line in `main.js` follows a `// node_modules/...` or
+`// dist/...` comment naming the module it comes from.
 
 Known limits (deliberate v1 scope): password reset by email needs an SMTP
 server, so it's unavailable in local mode (stated on the connect screen);

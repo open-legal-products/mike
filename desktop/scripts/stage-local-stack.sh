@@ -47,10 +47,18 @@ if [ -n "$AI_SDK_LEFT" ]; then
   exit 1
 fi
 
+echo "==> backend: bundle dist and keep only the packages loaded from disk"
+node desktop/scripts/bundle-backend.mjs "$APP/backend"
+
 # The standalone output is traced from the repository root, so it holds
 # frontend/server.js next to the node_modules it needs (see
 # desktop/src/local/config.js).
 echo "==> frontend (standalone server)"
 cp -R frontend/.next/standalone/. "$APP/frontend/"
+# Build traces, and the source maps, type declarations and docs of the traced
+# packages: the server loads none of them. License and notice files stay.
+find "$APP/frontend" -type f -name '*.nft.json' -delete
+find "$APP/frontend/frontend/node_modules" -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.md' \) \
+  ! -iname 'licen[cs]e*' ! -iname 'notice*' ! -iname 'copying*' ! -iname 'authors*' ! -iname 'third[-_]party*' -delete
 
 echo "==> staged into $APP"

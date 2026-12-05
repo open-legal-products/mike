@@ -14,21 +14,6 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
   // shell's own pages; localAvailable and onLocalStatus are read-only.
   localAvailable: () => ipcRenderer.invoke("mike:local-available"),
   startLocal: () => ipcRenderer.invoke("mike:start-local"),
-  openWorkspaces: () => ipcRenderer.invoke("mike:open-workspaces"),
-  startPi: () => ipcRenderer.invoke("mike:start-pi"),
-  // The main process also checks the exact bundled URL and sender frame.
-  ...(process.isMainFrame && location.protocol === "file:" && location.pathname.endsWith("/pi.html") ? {
-    pi: {
-      state: () => ipcRenderer.invoke("mike:pi-state"),
-      newChat: () => ipcRenderer.invoke("mike:pi-newChat"),
-      selectChat: (id) => ipcRenderer.invoke("mike:pi-selectChat", id),
-      onMenuAction: (callback) => {
-        ipcRenderer.on("mike:pi-menu", (_event, action) => callback(action));
-      },
-      send: (input) => ipcRenderer.invoke("mike:pi-send", input),
-      setKey: (key) => ipcRenderer.invoke("mike:pi-setKey", key),
-    },
-  } : {}),
   ...(process.isMainFrame && location.protocol === "file:" && location.pathname.endsWith("/file-access.html") ? {
     fileAccess: {
       pickSaveFolder: (current) => ipcRenderer.invoke("mike:pick-save-folder", current),
@@ -38,9 +23,7 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
       setOpenAtLogin: (open) => ipcRenderer.invoke("mike:set-open-at-login", open),
     },
   } : {}),
-  chooseCloud: () => ipcRenderer.invoke("mike:choose-cloud"),
   guestCredentials: () => ipcRenderer.invoke("mike:guest-credentials"),
-  openConnect: () => ipcRenderer.invoke("mike:open-connect"),
   onLocalStatus: (cb) =>
     ipcRenderer.on("mike:local-status", (_event, msg) => cb(String(msg))),
 });

@@ -138,8 +138,7 @@ async function done(page) {
 
 async function firstLaunchScreen(app, userData, name) {
   const page = await app.firstWindow();
-  await page.getByRole("button", { name: /Start on this Mac/ }).click({ timeout: 120_000 });
-  await page.getByRole("heading", { name: FILE_ACCESS_HEADING }).waitFor(deadline);
+  await page.getByRole("heading", { name: FILE_ACCESS_HEADING }).waitFor({ timeout: 120_000 });
   assert.equal(await page.locator("#folder").textContent(), path.join(userData, "local"), "the screen shows the real data folder");
   assert.equal(await shownFolder(page), defaultFolder(userData), "the proposed folder is Mike in the (test) home folder");
   assert.equal(await page.locator("#reveal-save").isVisible(), false, "Show in Finder waits until the folder exists");

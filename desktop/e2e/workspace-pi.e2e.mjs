@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
-import { LAUNCH_ARGS, completeOnboardingIfRequired, continueSetup, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
+import { FILE_ACCESS_HEADING, LAUNCH_ARGS, completeOnboardingIfRequired, continueSetup, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
 import { printVideos, recordLaunch, videoOptions } from "./video.mjs";
 
 const model = "local-fixture";
@@ -90,12 +90,11 @@ try {
   }));
   app = await launch();
   page = await app.firstWindow();
-  const local = page.getByRole("button", { name: /Start on this Mac/ });
-  await local.waitFor();
-  assert.equal(await page.getByRole("button").count(), 2);
-  await page.screenshot({ scale: "css", animations: "disabled", caret: "hide", path: path.join(artifactDirectory, "workspace-welcome.png") });
-  console.log("Original Mac workspace chooser opened.");
-  await local.click();
+  // The first launch opens the set-up screen of this Mac's workspace, with
+  // no other workspace to choose.
+  await page.getByRole("heading", { name: FILE_ACCESS_HEADING }).waitFor(deadline);
+  await page.screenshot({ scale: "css", animations: "disabled", caret: "hide", path: path.join(artifactDirectory, "workspace-setup.png") });
+  console.log("First launch opened the set-up screen of the Mac workspace.");
   await continueSetup(page);
   await page.getByRole("button", { name: "Continue on this Mac" }).click(deadline);
   await completeOnboardingIfRequired(page);
