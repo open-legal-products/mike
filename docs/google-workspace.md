@@ -51,8 +51,7 @@ instead. The button appears only when the server has the Picker configured
   encrypted. State expires after ten minutes. The backend owns the client
   secret and the refresh token.
 - **Google Picker:** the Picker runs in the browser, so
-  `POST /user/integrations/google-drive/picker-session` (signed in, MFA step-up
-  when enrolled) hands the browser a short-lived `drive.file` access token,
+  `POST /user/integrations/google-drive/picker-session` (signed in) hands the browser a short-lived `drive.file` access token,
   refreshed first when it is near expiry, together with the Picker browser key
   and app id. The response is `Cache-Control: no-store` and never includes the
   refresh token, which stays server-side. It answers 404 when the Picker is not
@@ -103,7 +102,7 @@ Code entry points:
 | Streamed HTTP limits and temporary files | `backend/src/lib/integrations/googleDriveHttp.ts` |
 | Configurable budgets | `backend/src/lib/integrations/googleDriveLimits.ts` |
 | Parser supervisor / child | `googleDriveExtract.ts` / `googleDriveExtractChild.ts` in the same directory |
-| Routes and MFA gates | `backend/src/modules/user/user.routes.ts` |
+| Routes | `backend/src/modules/user/user.routes.ts` |
 | Database lifecycle | `backend/migrations/20260921_02_google_drive_integration.sql` and `backend/schema.sql` |
 | Card and API calls | `frontend/src/app/(pages)/settings/connectors/page.tsx`, `frontend/src/app/lib/mikeApi.ts` |
 | Google Picker | `frontend/src/app/lib/googlePicker.ts`, `frontend/src/app/components/settings/useGoogleDrivePicker.ts` |
@@ -291,8 +290,7 @@ actual Cloud client, consent configuration and Workspace policy work together.
    `configured:true`, `schemaReady:true`, `connected:false`, and the exact
    registered redirect URI. These flags alone do not validate Google credentials
    or prove the lifecycle RPCs were deployed.
-2. **Consent:** choose Add on the Google Drive card. Complete Mike MFA if
-   enrolled, choose your test
+2. **Consent:** choose Add on the Google Drive card. Choose your test
    Google account, and approve access to the Drive files you use with Mike. Expect Google Drive under
    Installed, including after page reload and backend restart. No refresh token should appear
    in browser API responses; only the picker-session response carries a short-lived access token. If Google denies consent, close the popup and use
@@ -446,12 +444,12 @@ Locally, the recommended callback origin is `http://localhost:3000/api`: Next's 
 
 ### Technical approach and boundaries
 
-- `googleWorkspaceAuth.ts`: explicit provider-scoped, per-user PKCE OAuth state, offline access, encrypted credentials, identity from Google's authenticated userinfo endpoint, and refresh compare-and-set. OAuth callbacks relay to a fixed `FRONTEND_URL` gateway, where completion requires the authenticated Mike user who initiated that state (including MFA when enrolled). This also works when `API_PUBLIC_URL` is a separate API origin. OAuth states expire after ten minutes and are consumed atomically with token replacement. Disconnect removes pending states before a late callback can save credentials. Refresh cannot resurrect a disconnected/replaced grant.
+- `googleWorkspaceAuth.ts`: explicit provider-scoped, per-user PKCE OAuth state, offline access, encrypted credentials, identity from Google's authenticated userinfo endpoint, and refresh compare-and-set. OAuth callbacks relay to a fixed `FRONTEND_URL` gateway, where completion requires the authenticated Mike user who initiated that state. This also works when `API_PUBLIC_URL` is a separate API origin. OAuth states expire after ten minutes and are consumed atomically with token replacement. Disconnect removes pending states before a late callback can save credentials. Refresh cannot resurrect a disconnected/replaced grant.
 - `googleWorkspaceApi.ts`: allowlisted tools and strict argument schemas over Google's REST APIs. Message body conversion returns plain text; attachment content is omitted. Google responses have an 8 MiB / 30-second bound; message previews cap at 60,000 characters, thread reads at 20 messages/3,000 characters each, result pages at 25, and overall serialized tool results at 120,000 characters. Larger results require narrower searches. Truncation is explicit. Retrieved text is untrusted model context and may become part of the selected model's input and stored chat history, just like Drive.
 - `googleWorkspace.ts`: builds the assistant's tools from the grant: nothing while the connection is off, no switched-off tools, and no write tools unless Google granted write access. Each call re-checks those settings. A write runs directly unless the connection asks for permission; then `planGoogleWorkspaceCall` prepares the action (reading the item it changes, and the Calendar ETag) and returns an approval item bound to the current `grant_id`.
 - Approvals use the assistant's `ask_inputs` pause (`modules/chat/engine/tools/connectorApprovals.ts`), shared with MCP connectors. The approval item is stored on the paused assistant message. The client sends only `approve` or `reject`; the one-step `append_chat_ask_inputs_response` RPC that makes answers single-use records it, and only then does the server run the stored action. It refuses to run if the grant was replaced, write access was withdrawn, or the tool or connection was switched off. The result is appended to the same message and the turn continues. Surfaces without that continuation (the Word add-in, tabular review) refuse writes that need approval instead.
-- `useGoogleConnector.ts` and the connectors page: Google connectors use the same Discover card, Installed card, `ConnectorDetailsModal`, and **Could not add connector** warning as MCP connectors. OAuth cancellation covers the Google window, and MFA retries reopen it. A reconnect waits for a new grant rather than treating the existing connection as success.
-- RLS is enabled and browser roles have no direct grant/state table or lifecycle-RPC access. Mutation routes, including connector settings, require authentication, trusted-origin checks through existing auth middleware, and MFA when enrolled. Account deletion cascades both tables.
+- `useGoogleConnector.ts` and the connectors page: Google connectors use the same Discover card, Installed card, `ConnectorDetailsModal`, and **Could not add connector** warning as MCP connectors. OAuth cancellation covers the Google window. A reconnect waits for a new grant rather than treating the existing connection as success.
+- RLS is enabled and browser roles have no direct grant/state table or lifecycle-RPC access. Mutation routes, including connector settings, require authentication and trusted-origin checks through existing auth middleware. Account deletion cascades both tables.
 - Calendar patch/delete uses the ETag read when the action was prepared via `If-Match`, rejecting changes made in between. Entire recurring series are rejected. Gmail does not offer equivalent conditional draft writes: Mike checks draft message ID/history before execution, but a concurrent Gmail edit after that check can still race. Avoid editing a draft in Gmail while approving its replacement in Mike.
 - Writes are **at most once**, not exactly-once delivery. If a request fails after it reached Google, the outcome is reported as uncertain and never retried automatically; if the server stops after an approval is recorded but before its result is saved, the assistant is told the outcome is unknown. Inspect Google before asking again. Delete cannot retract a request already in flight.
 - Deleting Gmail or Calendar removes that local connection without Google-wide revocation, because revoking a shared OAuth client can invalidate the other services too. Remove all access in Google's account settings when desired. Drive uses the same local-only behavior. Google project-wide revocation would invalidate all services and OAuth clients sharing that grant.
@@ -469,7 +467,7 @@ Use two test Google accounts and synthetic mail/events; do not use real client i
 6. Create a draft, replace its content, and delete it. Try header-injection text, attachment-bearing draft replacement, and reply-draft replacement; all must be rejected safely.
 7. Create a calendar event with a test attendee, then edit and delete it. Verify invitation/update/cancellation notices. With approvals on, change an event directly in Calendar after the approval appears: approving must reject the stale version. Entire recurring-series edits must be rejected; a single occurrence is supported.
 8. Switch off a tool, then the whole connection: the assistant must lose those tools. With an approval pending, change Google accounts or delete the connection: approving must not run against either account. A second Mike user must not be able to answer the first user's approval.
-9. Cancel immediately after clicking Add, close the popup, and test with popup blocking. Confirm retry works without a dangling authorization. For MFA-enrolled users, test connection, reconnect, settings changes, and Delete through the verification prompt.
+9. Cancel immediately after clicking Add, close the popup, and test with popup blocking. Confirm retry works without a dangling authorization.
 10. Revoke the Google grant externally, then exercise token refresh: show reconnect guidance without exposing provider errors. Simulate a dropped mutation response: show an uncertain outcome and do not retry automatically.
 
 Live Google consent and external mutation checks are required in addition to mocked tests. They cannot pass until the real Cloud client's APIs, callbacks, audience, and scope settings are correct.

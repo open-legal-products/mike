@@ -445,7 +445,7 @@ describe("Google Drive callback and disconnect", () => {
 it.each([
     "/user/integrations/google-drive/oauth/start",
     "/user/integrations/google-drive/oauth/cancel",
-])("requires authentication and MFA on %s", async (path) => {
+])("requires authentication on %s", async (path) => {
     authState.allowed = false;
     expect(
         (
@@ -454,29 +454,15 @@ it.each([
                 .send({ state: "a".repeat(32) })
         ).status,
     ).toBe(401);
-    authState.allowed = true;
-    authState.mfa = false;
-    expect(
-        (
-            await request(app)
-                .post(path)
-                .send({ state: "a".repeat(32) })
-        ).status,
-    ).toBe(403);
     expect(startGoogleDriveOAuth).not.toHaveBeenCalled();
     expect(cancelGoogleDriveOAuth).not.toHaveBeenCalled();
 });
 
-it("requires authentication and MFA to disconnect Drive", async () => {
+it("requires authentication to disconnect Drive", async () => {
     authState.allowed = false;
     expect(
         (await request(app).delete("/user/integrations/google-drive")).status,
     ).toBe(401);
-    authState.allowed = true;
-    authState.mfa = false;
-    expect(
-        (await request(app).delete("/user/integrations/google-drive")).status,
-    ).toBe(403);
     expect(disconnectGoogleDrive).not.toHaveBeenCalled();
 });
 
@@ -492,12 +478,9 @@ describe("MCP read-only settings route", () => {
         expect(updateUserMcpConnector).toHaveBeenCalledWith("u1", "c1", { readOnly: true }, {});
     });
 
-    it("requires authentication and MFA before changing the mode", async () => {
+    it("requires authentication before changing the mode", async () => {
         authState.allowed = false;
         expect((await request(app).patch("/user/mcp-connectors/c1").send({ readOnly: false })).status).toBe(401);
-        authState.allowed = true;
-        authState.mfa = false;
-        expect((await request(app).patch("/user/mcp-connectors/c1").send({ readOnly: false })).status).toBe(403);
         expect(updateUserMcpConnector).not.toHaveBeenCalled();
     });
 });

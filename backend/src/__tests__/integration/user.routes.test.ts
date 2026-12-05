@@ -1049,7 +1049,7 @@ describe("user.routes", () => {
                 { enabled, updated_at: expect.any(String) },
             ]);
             expect(saveUserApiKey).not.toHaveBeenCalled();
-            expect(requireMfaIfEnrolled).toHaveBeenCalledOnce();
+            expect(requireMfaIfEnrolled).not.toHaveBeenCalled();
         });
 
         it("requires an existing saved key", async () => {
@@ -1064,12 +1064,6 @@ describe("user.routes", () => {
             expect(supabaseState.updates.user_api_keys).toBeUndefined();
         });
 
-        it("enforces MFA before changing a provider", async () => {
-            requireMfaIfEnrolled.mockImplementation((_req, res) => res.status(403).json({ code: "mfa_required" }));
-            const response = await request(app).patch("/user/api-keys/openai").send({ enabled: false });
-            expect(response.status).toBe(403);
-            expect(supabaseState.updates.user_api_keys).toBeUndefined();
-        });
     });
 
     // ── PUT /user/api-keys/:provider (crypto + MFA guard) ─────────────────
@@ -1156,7 +1150,7 @@ describe("user.routes", () => {
             });
         });
 
-        it("is rejected with 403 mfa_verification_required when MFA is unsatisfied", async () => {
+        it("saves without the MFA step-up guard", async () => {
             requireMfaIfEnrolled.mockImplementation(rejectMfa);
 
             const res = await request(app)
@@ -1164,13 +1158,9 @@ describe("user.routes", () => {
                 .set(...AUTH)
                 .send({ api_key: "sk-x" });
 
-            expect(res.status).toBe(403);
-            expect(res.body).toEqual({
-                code: "mfa_verification_required",
-                detail: "MFA verification required",
-            });
-            // Guarded: the crypto path is never reached.
-            expect(saveUserApiKey).not.toHaveBeenCalled();
+            expect(res.status).toBe(200);
+            expect(requireMfaIfEnrolled).not.toHaveBeenCalled();
+            expect(saveUserApiKey).toHaveBeenCalled();
         });
 
         it("saves a Bedrock key together with its normalized region", async () => {

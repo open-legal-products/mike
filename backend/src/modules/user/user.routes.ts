@@ -3,8 +3,9 @@ import { workspaceConnectorStatus, workspaceToolList } from "../../lib/integrati
 // HTTP layer for the user module. Handlers parse params/query/body, call the
 // service functions behind user.service.ts, and map their typed results onto
 // status codes, headers, and JSON bodies. The MFA step-up guard
-// (requireMfaIfEnrolled) is applied here, per route — keep it on every
-// mutating /user route so the service layer never has to know about MFA.
+// (requireMfaIfEnrolled) is applied here, per route, so the service layer
+// never has to know about MFA. It covers the login-MFA setting, exports, and
+// deleting the account or its data; keys and connectors do not carry it.
 
 import { safeError } from "../../lib/safeError";
 import { AppError, withKind, type ErrorKind } from "../../lib/appError";
@@ -520,7 +521,6 @@ userRouter.get("/api-keys", requireAuth, asyncRoute(async (_req, res) => {
 userRouter.put(
     "/api-keys/:provider",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         setOperation("settings.keys");
         const userId = res.locals.userId as string;
@@ -562,7 +562,6 @@ userRouter.put(
 userRouter.patch(
     "/api-keys/:provider",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         setOperation("settings.keys");
         const provider = normalizeApiKeyProvider(req.params.provider);
@@ -621,7 +620,6 @@ userRouter.get(
 userRouter.post(
     "/mcp-connectors",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         setOperation("mcp.connect");
         const owner = await connectorOwner(req, res);
@@ -673,7 +671,6 @@ userRouter.post(
 userRouter.patch(
     "/mcp-connectors/:connectorId",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         setOperation("settings.connectors");
         const userId = res.locals.userId as string;
@@ -729,7 +726,6 @@ userRouter.patch(
 userRouter.delete(
     "/mcp-connectors/:connectorId",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         setOperation("settings.connectors");
         const userId = res.locals.userId as string;
@@ -748,7 +744,6 @@ userRouter.delete(
 userRouter.post(
     "/mcp-connectors/:connectorId/oauth/start",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         setOperation("mcp.connect");
         const userId = res.locals.userId as string;
@@ -881,7 +876,6 @@ userRouter.get("/integrations/google-drive", requireAuth, async (req, res) => {
 userRouter.post(
     "/integrations/google-drive/oauth/start",
     requireAuth,
-    requireMfaIfEnrolled,
     async (req, res) => {
         setOperation("google.drive");
         const owner = await connectorOwner(req, res);
@@ -944,7 +938,6 @@ for (const provider of ["google-drive", "gmail", "google-calendar"]) {
 userRouter.get(
     "/integrations/google-drive/oauth/finish",
     requireAuth,
-    requireMfaIfEnrolled,
     async (req, res) => {
         setOperation("google.drive");
         const nonce = crypto.randomBytes(16).toString("base64");
@@ -995,7 +988,6 @@ userRouter.get(
 userRouter.delete(
     "/integrations/google-drive",
     requireAuth,
-    requireMfaIfEnrolled,
     async (req, res) => {
         setOperation("google.drive");
         const owner = await connectorOwner(req, res);
@@ -1018,7 +1010,6 @@ userRouter.delete(
 userRouter.post(
     "/integrations/google-drive/picker-session",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         setOperation("google.drive");
         res.set("Cache-Control", "no-store");
@@ -1062,7 +1053,6 @@ userRouter.post(
 userRouter.patch(
     "/integrations/google-drive",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         setOperation("google.drive");
         const userId = res.locals.userId as string;
@@ -1093,7 +1083,6 @@ userRouter.patch(
 userRouter.patch(
     "/integrations/google-drive/tools/:toolName",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         setOperation("google.drive");
         const userId = res.locals.userId as string;
@@ -1125,7 +1114,6 @@ userRouter.patch(
 userRouter.post(
     "/integrations/google-drive/oauth/cancel",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         setOperation("google.drive");
         const state = req.body?.state;
@@ -1203,7 +1191,6 @@ for (const provider of ["gmail", "google-calendar"] as const) {
     userRouter.post(
         `${path}/oauth/start`,
         requireAuth,
-        requireMfaIfEnrolled,
         asyncRoute(async (req, res) => {
             setOperation(operation);
             const owner = await connectorOwner(req, res);
@@ -1243,7 +1230,6 @@ for (const provider of ["gmail", "google-calendar"] as const) {
     userRouter.get(
         `${path}/oauth/finish`,
         requireAuth,
-        requireMfaIfEnrolled,
         asyncRoute(async (req, res) => {
             setOperation(operation);
             const nonce = crypto.randomBytes(16).toString("base64");
@@ -1289,7 +1275,6 @@ for (const provider of ["gmail", "google-calendar"] as const) {
     userRouter.post(
         `${path}/oauth/cancel`,
         requireAuth,
-        requireMfaIfEnrolled,
         asyncRoute(async (req, res) => {
             setOperation(operation);
             if (
@@ -1321,7 +1306,6 @@ for (const provider of ["gmail", "google-calendar"] as const) {
     userRouter.patch(
         path,
         requireAuth,
-        requireMfaIfEnrolled,
         asyncRoute(async (req, res) => {
             setOperation(operation);
             const body = req.body ?? {};
@@ -1352,7 +1336,6 @@ for (const provider of ["gmail", "google-calendar"] as const) {
     userRouter.patch(
         `${path}/tools/:toolName`,
         requireAuth,
-        requireMfaIfEnrolled,
         asyncRoute(async (req, res) => {
             setOperation(operation);
             const toolName = String(req.params.toolName);
@@ -1384,7 +1367,6 @@ for (const provider of ["gmail", "google-calendar"] as const) {
     userRouter.delete(
         path,
         requireAuth,
-        requireMfaIfEnrolled,
         asyncRoute(async (req, res) => {
             setOperation(operation);
             const owner = await connectorOwner(req, res);
@@ -1427,7 +1409,6 @@ userRouter.get(
 userRouter.patch(
     "/integrations/courtlistener",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         const parsed = readBooleanBodyField(req.body, "enabled");
         if (!parsed.ok)
@@ -1448,7 +1429,6 @@ userRouter.patch(
 userRouter.put(
     "/integrations/courtlistener/token",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         const token =
             typeof req.body?.token === "string" ? req.body.token.trim() : "";
@@ -1468,7 +1448,6 @@ userRouter.put(
 userRouter.delete(
     "/integrations/courtlistener/token",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         const owner = await connectorOwner(req, res);
         if (!owner) return;
@@ -1482,7 +1461,6 @@ userRouter.delete(
 userRouter.post(
     "/mcp-connectors/:connectorId/refresh-tools",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         setOperation("mcp.refresh");
         const userId = res.locals.userId as string;
@@ -1516,7 +1494,6 @@ userRouter.post(
 userRouter.patch(
     "/mcp-connectors/:connectorId/tools/:toolId",
     requireAuth,
-    requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         setOperation("settings.connectors");
         const userId = res.locals.userId as string;

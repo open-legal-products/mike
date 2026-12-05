@@ -1,0 +1,11 @@
+-- Migration date: 2026-12-01
+--
+-- Removing a member of a team organization fires
+-- cleanup_removed_org_member_overrides(), which reads auth.users to tell a
+-- removal from an account deletion. It ran as the caller, and the backend
+-- removes members as service_role, which Supabase does not let read
+-- auth.users (service_role has only USAGE on the auth schema): every such
+-- removal failed with "permission denied for table users". The function now
+-- runs as its owner, as org_members_protect_last_owner() already does for
+-- the same probe. Safe to re-run.
+alter function public.cleanup_removed_org_member_overrides() security definer;

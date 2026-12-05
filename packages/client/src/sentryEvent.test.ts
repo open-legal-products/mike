@@ -8,6 +8,9 @@ import {
     redactShaped,
     redactUrl,
     normalizeVersion,
+    normalizeCommit,
+    firstVersion,
+    firstCommit,
     releaseName,
     redactText,
     MIKE_SENTRY_DSN,
@@ -17,7 +20,11 @@ import {
     resolveDsn,
     UNVERSIONED,
 } from "./sentryEvent";
-import { releaseName as cjsReleaseName } from "./releaseName.cjs";
+import {
+    firstCommit as cjsFirstCommit,
+    firstVersion as cjsFirstVersion,
+    releaseName as cjsReleaseName,
+} from "./releaseName.cjs";
 
 describe("redactShaped", () => {
     it("filters secret-looking keys at any depth and leaves the rest", () => {
@@ -293,6 +300,24 @@ describe("releaseName", () => {
         );
     });
 
+    it("drops a commit that is not a hex hash, and lowercases one that is", () => {
+        expect(releaseName(undefined, "2.1.0", "main")).toBe("mike@2.1.0");
+        expect(releaseName(undefined, "2.1.0", "abc")).toBe("mike@2.1.0");
+        expect(releaseName(undefined, "2.1.0", "0123456789abcdef0123456789abcdef012345678")).toBe(
+            "mike@2.1.0",
+        );
+        expect(releaseName(undefined, "2.1.0", "ABCDEF1234567890")).toBe("mike@2.1.0+abcdef123456");
+        expect(normalizeCommit(" abcdef1 ")).toBe("abcdef1");
+        expect(normalizeCommit("abcdef")).toBe("");
+    });
+
+    it("takes the first valid version and commit, in the order given", () => {
+        expect(firstVersion("", "latest", "2.1.0", "3.0.0")).toBe("2.1.0");
+        expect(firstVersion(undefined, "0.0.0")).toBe("");
+        expect(firstCommit("", "HEAD", "abcdef1234567890")).toBe("abcdef1234567890");
+        expect(firstCommit(undefined)).toBe("");
+    });
+
     it("accepts a leading v and rejects build metadata in the version", () => {
         expect(normalizeVersion("v2.1.0")).toBe("2.1.0");
         expect(normalizeVersion(" 2.1.0-rc.1 ")).toBe("2.1.0-rc.1");
@@ -306,11 +331,16 @@ describe("releaseName", () => {
             [undefined, "2.1.0", "abcdef1234567890"],
             [undefined, "v2.1.0-dev.3", "abcdef1234567890"],
             [undefined, "garbage", "abc"],
+            [undefined, "2.1.0", "not-a-commit"],
+            [undefined, "2.1.0", "ABCDEF1234567890"],
             [undefined, undefined, undefined],
         ];
         for (const args of cases) {
             expect(cjsReleaseName(...args)).toBe(releaseName(...args));
         }
+        const candidates = ["", "latest", "v2.1.0", "abcdef1", "HEAD", "0.0.0", undefined];
+        expect(cjsFirstVersion(...candidates)).toBe(firstVersion(...candidates));
+        expect(cjsFirstCommit(...candidates)).toBe(firstCommit(...candidates));
     });
 });
 

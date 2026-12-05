@@ -553,8 +553,16 @@ The Express process also runs a durable upload-processing pool. By default,
 each backend replica claims up to 8 jobs concurrently while PostgreSQL limits
 each user to two active jobs across all replicas. Override these defaults with
 `UPLOAD_PROCESSING_CONCURRENCY` (capped at 64) and
-`UPLOAD_PROCESSING_MAX_RUNNING_PER_USER`; every claim loop polls the database,
-so raising the pool raises idle query load in proportion. Workers claim jobs
+`UPLOAD_PROCESSING_MAX_RUNNING_PER_USER`. One loop per replica claims for the
+whole pool, so the pool size does not change idle query load. When the API and
+the worker share a process (`WORKERS_MODE=thread` or `inline`), the API signals
+the worker as it queues a job and the worker signals itself when a retry comes
+due, so jobs are claimed at once and the empty queue is only polled as a
+backstop, slowing from once a second to once every 15 seconds. A standalone
+worker process (`WORKERS_MODE=none`) hears no signal and polls once a second.
+With several replicas, a job is claimed at once by the replica that queued it;
+only when that replica's pool is full does it wait for another replica's next
+poll, at most 15 seconds. Workers claim jobs
 with database leases, retry a failed file up to three times, and clean expired,
 cancelled, and terminally failed temporary objects. A single document
 conversion is killed after `UPLOAD_CONVERT_TIMEOUT_MS` (default 120000, clamped
@@ -831,8 +839,8 @@ these bundles, so browser errors are readable, and the release
 convenience tags for trying things out; production deployments pin a version,
 and a published version is never rebuilt (a fix is a new patch version).
 `docker compose up --build` still builds from the checkout for development and
-for anyone who patches the code; those images report as `mike@0.0.0...` unless
-you pass `MIKE_VERSION` and `GIT_SHA`. A local build reuses whatever
+for anyone who patches the code; those images report as `mike@<version>`
+from the checked-out `VERSION`, with no commit unless you pass `GIT_SHA`. A local build reuses whatever
 `node:22-slim` Docker has cached, and an old cached base can be older than
 the Node 22.19 the images need; run `docker compose build --pull` before `up` to
 refresh it. The backend image
