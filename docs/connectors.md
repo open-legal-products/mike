@@ -203,6 +203,10 @@ terms in LexRay first. Paste the key by itself in **Bearer token** and leave
 and enter it under **Details**. If your plan changes, use **Refresh** in the
 connector's Tools view to reload the tools available to your account.
 
+If Mike opens an authorization popup after you enter an API key, cancel and
+retry with a current key. You can also leave **Bearer token** blank to check
+the public connection first.
+
 To check the public connection in an Assistant chat in the same workspace,
 ask “Use LexRay's `search_instruments` tool to look up CELEX ID `32016R0679`
 with a limit of one result. Return the title and source link.” Check that Mike
