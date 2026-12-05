@@ -2,12 +2,14 @@
 
 ## Apple Silicon app
 
-Choose **Start on this Mac**, then **Continue on this Mac**, to open the
-full Mike workspace. The assistant, project and document views, model picker,
-workflows, tabular reviews and history use the same frontend as the server
-deployment. Existing local accounts, documents, settings and conversations
-use their original data paths. **Use Mike Cloud** and the firm-server link
-connect to the selected deployment as before.
+The first launch opens the set-up screen, **Set up Mike on this Mac**;
+**Continue**, then **Continue on this Mac**, opens the full Mike workspace.
+The assistant, project and document views, model picker, workflows, tabular
+reviews and history use the same frontend as the server deployment. Existing
+local accounts, documents, settings and conversations use their original data
+paths. To use a Mike server that you or your firm runs instead, choose
+**Mike → Change Server…** (⌘⇧,). The app has no default server and does not
+open a Mike-hosted one.
 
 The bundled backend uses Pi for streaming OpenAI Responses and local Ollama
 chat completions. Select the model and configure credentials through Mike’s
@@ -74,17 +76,21 @@ from the page four times a second and encoded when the suite ends, so a launch
 `e2e:pi-recovery` kills on purpose still has a video up to the kill.
 
 `dist:shell` builds the portable shell; `dist:win` targets Windows x64.
-`e2e:pi` exercises the standalone chat in that smaller package. On the full
+Without the bundled stack, the first launch opens the desktop assistant, a
+standalone chat; **Change workspace** there, or **Mike → Change Server…**,
+connects to a self-hosted server. `e2e:pi` exercises that chat in the smaller
+package. On the full
 Mac build, users with history from the earlier standalone Pi preview can
 open it from **Mike → Open Preview Chats**.
 
 ## Full local workspace on Apple Silicon
 
 The self-contained build includes the web app, backend, database, authentication,
-filesystem storage and a validated workflow catalog. Choose **Start on this Mac**,
-then **Continue on this Mac** to open a persistent local workspace without creating
-a cloud account or filling out a practice questionnaire. Optional profile details
-remain in Settings. Cloud and firm-server connections remain available.
+filesystem storage and a validated workflow catalog. **Continue** on the set-up
+screen, then **Continue on this Mac**, opens a persistent local workspace without
+creating an account on any server or filling out a practice questionnaire.
+Optional profile details remain in Settings. Self-hosted server connections
+remain available from **Mike → Change Server…**.
 
 This build targets Apple Silicon. All local services bind to loopback; their
 environment excludes shell provider credentials and reporting configuration.
@@ -208,7 +214,12 @@ npm start -- --server-url=http://localhost:3000
 ### Overrides (automation / e2e)
 
 `--server-url=<url>` takes precedence over `MIKE_SERVER_URL`, `--pi`, `--local` and
-saved workspace settings. A fresh installation shows the workspace chooser.
+saved workspace settings. A fresh installation opens the local workspace, or
+the desktop assistant in a build without the bundled stack. Saved settings
+from earlier versions reopen the local workspace (or assistant), except a saved
+self-hosted server, which reopens that server. A saved Mike-hosted address is
+ignored and left in the file, and such an address is refused on the connect
+screen and at launch. `src/workspace.js` holds these rules.
 Settings live under Electron’s user data directory, normally
 `~/Library/Application Support/Mike` on macOS and `%APPDATA%\Mike` on Windows.
 Tests can select a separate profile with `MIKE_USER_DATA_DIR`.

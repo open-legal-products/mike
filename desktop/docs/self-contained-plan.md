@@ -3,9 +3,8 @@
 **Goal.** A user downloads `Mike.app` and everything runs locally on their Mac —
 no Docker, no separate server, no cloud dependency (except LLM API calls, which
 are supplied per-user via Settings → API Keys, env vars, or a local Ollama).
-This complements the hosted default (`https://app.mikeoss.com`): hosted stays
-the zero-friction path; "Run locally on this Mac" becomes a third mode next to
-hosted and self-hosted-URL on the connect screen.
+The open-source app now opens this mode on first launch; connecting to a
+self-hosted server URL remains available from the connect screen.
 
 **Design principle preserved.** Shell-over-rewrite stands: the web app and the
 backend run byte-identical to the docker-compose stack. What changes is only

@@ -15,21 +15,19 @@ const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
 
-const DEFAULT_SERVER_URL = "https://app.mikeoss.com";
 const LOCAL_FRONTEND_URL = require("./local/config").FRONTEND_URL;
 const CONNECT_PAGE = path.join(__dirname, "pages", "connect.html");
 const LOCAL_BOOT_PAGE = path.join(__dirname, "pages", "local-boot.html");
-const WELCOME_PAGE = path.join(__dirname, "pages", "welcome.html");
 const FILE_ACCESS_PAGE = path.join(__dirname, "pages", "file-access.html");
 const FILE_ACCESS_URL = pathToFileURL(FILE_ACCESS_PAGE).href;
 const PI_PAGE = path.join(__dirname, "pages", "pi.html");
 const PI_URL = pathToFileURL(PI_PAGE).href;
 const isMac = process.platform === "darwin";
-const { workspaceMode } = require("./workspace");
+const { selfHostedServerUrl, workspaceMode } = require("./workspace");
 const fileAccess = require("./file-access");
 const loginItems = require("./login-item");
 // Exact bundled file URLs: sibling paths and subframes receive no privileges.
-const shellPageUrls = new Set([CONNECT_PAGE, LOCAL_BOOT_PAGE, WELCOME_PAGE, PI_PAGE, FILE_ACCESS_PAGE].map((page) => pathToFileURL(page).href));
+const shellPageUrls = new Set([CONNECT_PAGE, LOCAL_BOOT_PAGE, PI_PAGE, FILE_ACCESS_PAGE].map((page) => pathToFileURL(page).href));
 function isShellPage(url) {
   try {
     const parsed = new URL(url);
@@ -68,17 +66,13 @@ function saveSettings(patch) {
   return next;
 }
 
-// Precedence: --server-url= argv, then MIKE_SERVER_URL, then settings.json,
-// then default. The two overrides exist so automation (e2e against a shifted
-// compose stack) can retarget the packaged app without touching the user's
-// real settings file.
+// Precedence: --server-url= argv, then MIKE_SERVER_URL, then settings.json.
+// There is no default server. The two overrides exist so automation (e2e
+// against a shifted compose stack) can retarget the packaged app without
+// touching the user's real settings file.
 const serverUrlOverride = () => {
   const argv = process.argv.find((a) => a.startsWith("--server-url="));
-  const override =
-    argv?.slice("--server-url=".length) ?? process.env.MIKE_SERVER_URL;
-  return typeof override === "string" && override.trim()
-    ? override.trim().replace(/\/+$/, "")
-    : null;
+  return selfHostedServerUrl(argv?.slice("--server-url=".length) ?? process.env.MIKE_SERVER_URL);
 };
 
 let launchFlags = process.argv;
@@ -94,14 +88,11 @@ const serverUrl = () => {
   const override = serverUrlOverride();
   if (override) return override;
   // In local mode the product's origin is the supervised local frontend —
-  // returning it here keeps the origin fence, menu navigation, and the
-  // connect screen's prefill all pointed at the right place with no special
-  // cases downstream.
+  // returning it here keeps the origin fence and menu navigation pointed at
+  // the right place with no special cases downstream. With no server saved
+  // there is none: "" matches no origin.
   if (currentMode() === "local") return LOCAL_FRONTEND_URL;
-  const configured = loadSettings().serverUrl;
-  return typeof configured === "string" && configured.trim()
-    ? configured.trim()
-    : DEFAULT_SERVER_URL;
+  return selfHostedServerUrl(loadSettings().serverUrl) ?? "";
 };
 
 // ---------------------------------------------------------------------------
@@ -626,12 +617,8 @@ function localStackAvailable() {
 async function connectOrExplain() {
   if (!win) return;
   const mode = currentMode();
-  if (mode === "welcome") return loadShellPage(WELCOME_PAGE);
   if (mode === "pi") return loadShellPage(PI_PAGE);
-  if (mode === "local") {
-    if (localStackAvailable()) return startLocalAndLoad();
-    return showConnectPage("This build does not include the full local workspace.");
-  }
+  if (mode === "local") return startLocalAndLoad();
   const request = ++navigationId;
   const target = serverUrl();
   const reachable = isHttp(target) && await serverReachable(target);
@@ -743,16 +730,16 @@ ipcMain.on("mike:history-swipe", (event, offset) => {
   if (event.senderFrame !== event.sender.mainFrame) return;
   if (offset === -1 || offset === 1) goHistory(offset);
 });
-ipcMain.handle("mike:get-server-url", () => serverUrl());
+// The connect screen starts empty unless a self-hosted server is in use.
+ipcMain.handle("mike:get-server-url", () => (currentMode() === "remote" ? serverUrl() : ""));
 ipcMain.handle("mike:set-server-url", (event, url) => {
   if (fromShellPage(event)) {
-    if (typeof url !== "string" || !URL.canParse(url) || !isHttp(url.trim())) {
-      throw new Error("Enter a valid HTTP or HTTPS server address.");
-    }
+    const server = selfHostedServerUrl(url);
+    if (!server) throw new Error("Enter the HTTP or HTTPS address of a self-hosted Mike server.");
     // Choosing a URL is choosing remote mode — the two are one decision on
     // the connect screen, so flipping them together can't strand the app
     // pointed at a URL while local mode still owns the window.
-    chooseWorkspace({ serverUrl: url.trim().replace(/\/+$/, ""), mode: "remote" });
+    chooseWorkspace({ serverUrl: server, mode: "remote" });
   }
   return serverUrl();
 });
@@ -769,17 +756,13 @@ ipcMain.handle("mike:local-available", () => {
   // carries the stack (binaries fetched / resources staged).
   return localStackAvailable();
 });
-ipcMain.handle("mike:choose-cloud", (event) => {
-  if (!fromShellPage(event)) return;
-  // Recording the choice is what retires the first-run chooser.
-  chooseWorkspace({ mode: "remote", serverUrl: DEFAULT_SERVER_URL });
-  return connectOrExplain();
-});
-ipcMain.handle("mike:open-connect", (event) => {
-  if (fromShellPage(event)) return showConnectPage();
-});
+// The desktop assistant's "Change workspace": the full build returns to the
+// saved workspace; a build without it offers a self-hosted server.
 ipcMain.handle("mike:open-workspaces", (event) => {
-  if (fromShellPage(event)) return loadShellPage(WELCOME_PAGE);
+  if (!fromShellPage(event)) return;
+  if (!localStackAvailable()) return showConnectPage();
+  launchFlags = [];
+  return connectOrExplain();
 });
 
 // The file access screen's own channels: only that page may use them.
@@ -919,11 +902,6 @@ function buildMenu(url = "") {
           label: "Change Server…",
           accelerator: "CmdOrCtrl+Shift+,",
           click: () => void showConnectPage(),
-        },
-        {
-          label: "Switch Workspace…",
-          visible: !localStackAvailable(),
-          click: () => void loadShellPage(WELCOME_PAGE),
         },
         ...(localStackAvailable() && fs.existsSync(path.join(app.getPath("userData"), "pi", "main.jsonl")) ? [{
           label: "Open Preview Chats…",

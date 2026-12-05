@@ -91,8 +91,8 @@ async function folderWriteProblemAsync(folder, fsp = fs.promises) {
 }
 
 /**
- * Where a download goes. Without a chosen folder (a cloud or self-hosted
- * workspace, or a platform without the screen) it is saved to `fallback`,
+ * Where a download goes. Without a chosen folder (a self-hosted workspace,
+ * or a platform without the screen) it is saved to `fallback`,
  * the Downloads folder, as Mike always has. With one it is saved there when
  * Mike can write to it; otherwise the save dialog asks, opening in
  * `fallback`, and `problem` is the error code to keep for the screen.

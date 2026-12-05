@@ -20,7 +20,7 @@ test("only the bundled Pi page in the active window's main frame can use Pi", as
   let opened = false;
   const { handlers, event, bridge } = bind(async () => { opened = true; });
   for (const handle of handlers.values()) {
-    for (const url of ["https://app.mikeoss.com/", "file:///test/app.asar/src/pages/welcome.html"]) {
+    for (const url of ["https://mike.firm.example/", "file:///test/app.asar/src/pages/connect.html"]) {
       const oldUrl = event.senderFrame.url;
       event.senderFrame.url = url;
       await assert.rejects(handle(event), /Open the desktop assistant/);

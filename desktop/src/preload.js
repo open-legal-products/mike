@@ -38,9 +38,7 @@ contextBridge.exposeInMainWorld("mikeDesktop", {
       setOpenAtLogin: (open) => ipcRenderer.invoke("mike:set-open-at-login", open),
     },
   } : {}),
-  chooseCloud: () => ipcRenderer.invoke("mike:choose-cloud"),
   guestCredentials: () => ipcRenderer.invoke("mike:guest-credentials"),
-  openConnect: () => ipcRenderer.invoke("mike:open-connect"),
   onLocalStatus: (cb) =>
     ipcRenderer.on("mike:local-status", (_event, msg) => cb(String(msg))),
 });

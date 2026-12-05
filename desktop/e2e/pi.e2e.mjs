@@ -48,8 +48,8 @@ try {
     ...videoOptions(),
   }));
   app = await launch();
+  // Without the bundled stack the first launch opens the assistant itself.
   let page = await app.firstWindow();
-  await page.locator("#pi").click();
   await page.locator("#prompt").fill(prompt);
   await page.locator("#send").click();
   await page.locator("#messages").getByText(answer, { exact: true }).waitFor();
