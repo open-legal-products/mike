@@ -37,7 +37,7 @@ async function main(): Promise<void> {
     log.warn(tpl`[extraction] ${warning}`);
   }
   await enforceDocumentLifecycleMigration();
-  startAllWorkers();
+  startAllWorkers(undefined, { apiInProcess: false });
   console.log("Mike worker process running");
 }
 

@@ -26,6 +26,10 @@ on:
       - ".github/workflows/word-addin.yml"
   # Run on every PR, including stacked auth/API changes consumed by Word.
   pull_request:
+    # ready_for_review: a draft's checks are skipped until it is marked ready.
+    # closed: runs no job; the run only takes this workflow's concurrency
+    # group, which cancels the closed or merged PR's unfinished runs.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
   # Nightly development-stress run (see the job below). Offset from e2e.yml's
   # 03:47 so the two stress suites don't compete for runners.
   schedule:
@@ -38,7 +42,7 @@ permissions:
 # Don't pile up runs on rapid pushes to the same PR; pushes to main each get
 # their own group (keyed by sha) and are never cancelled.
 concurrency:
-  group: word-addin-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: word-addin-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
@@ -49,7 +53,7 @@ jobs:
     # path: it runs on push to main, nightly, on manual dispatch, and on PRs
     # labelled `stress` (takes effect on the next push; see e2e.yml for why
     # there is no `labeled` trigger).
-    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'stress'))
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'stress')) && github.event.action != 'closed' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
@@ -81,7 +85,7 @@ jobs:
 
   playwright:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     name: Typecheck and Playwright (chromium + webkit)
     runs-on: ubuntu-latest
     timeout-minutes: 30

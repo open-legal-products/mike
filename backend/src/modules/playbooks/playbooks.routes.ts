@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { Router, type Response } from "express";
-import { requireAuth, requireMfaIfEnrolled } from "../../middleware/auth";
+import { requireAuth } from "../../middleware/auth";
 import { sendInternalError } from "../../lib/httpError";
 import { pipeToResponse } from "../../lib/pipeToResponse";
 import { setOperation } from "../../lib/observability/sentry";
@@ -227,7 +227,7 @@ playbooksRouter.get("/runs", async (req, res) => {
  * to object storage, matching how documents are uploaded, so the API never
  * buffers the file.
  */
-playbooksRouter.post("/", requireMfaIfEnrolled, async (req, res) => {
+playbooksRouter.post("/", async (req, res) => {
   setOperation("playbooks.save");
   try {
     const body = req.body ?? {};
@@ -254,7 +254,6 @@ playbooksRouter.post("/", requireMfaIfEnrolled, async (req, res) => {
 
 playbooksRouter.post(
   "/import/upload-url",
-  requireMfaIfEnrolled,
   async (req, res) => {
     try {
       if (!storageEnabled) {
@@ -317,7 +316,7 @@ playbooksRouter.post(
   },
 );
 
-playbooksRouter.post("/import", requireMfaIfEnrolled, async (req, res) => {
+playbooksRouter.post("/import", async (req, res) => {
   setOperation("playbooks.import");
   const userId = res.locals.userId as string;
   // A playbookId replaces that playbook's content instead of adding a new
@@ -502,7 +501,6 @@ playbooksRouter.get("/:playbookId/shares", async (req, res) => {
 
 playbooksRouter.post(
   "/:playbookId/share",
-  requireMfaIfEnrolled,
   async (req, res) => {
     try {
       await sharePlaybook(
@@ -520,7 +518,6 @@ playbooksRouter.post(
 
 playbooksRouter.delete(
   "/:playbookId/shares/:shareId",
-  requireMfaIfEnrolled,
   async (req, res) => {
     try {
       await revokePlaybookShare(
@@ -554,7 +551,6 @@ playbooksRouter.get("/:playbookId/sources", async (req, res) => {
 /** A presigned PUT for a supplementary document, staged under the caller. */
 playbooksRouter.post(
   "/:playbookId/sources/upload-url",
-  requireMfaIfEnrolled,
   async (req, res) => {
     try {
       if (!storageEnabled) {
@@ -620,7 +616,6 @@ playbooksRouter.post(
 // document the caller can open ({documentId}).
 playbooksRouter.post(
   "/:playbookId/sources",
-  requireMfaIfEnrolled,
   async (req, res) => {
     const userId = res.locals.userId as string;
     const storageKey =
@@ -705,7 +700,6 @@ playbooksRouter.get("/:playbookId/sources/:sourceId/file", async (req, res) => {
 
 playbooksRouter.delete(
   "/:playbookId/sources/:sourceId",
-  requireMfaIfEnrolled,
   async (req, res) => {
     try {
       await deletePlaybookSource(
@@ -721,7 +715,7 @@ playbooksRouter.delete(
   },
 );
 
-playbooksRouter.put("/:playbookId", requireMfaIfEnrolled, async (req, res) => {
+playbooksRouter.put("/:playbookId", async (req, res) => {
   setOperation("playbooks.save");
   try {
     res.json(
@@ -808,7 +802,6 @@ playbooksRouter.get("/:playbookId/runs", async (req, res) => {
 
 playbooksRouter.delete(
   "/:playbookId",
-  requireMfaIfEnrolled,
   async (req, res) => {
     try {
       await deletePlaybook(

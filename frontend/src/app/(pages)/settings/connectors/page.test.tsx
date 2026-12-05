@@ -23,7 +23,6 @@ import {
     updateMcpConnector,
 } from "@/app/lib/mikeApi";
 import type { GoogleWorkspaceStatus } from "@mike/contracts";
-import { needsMfaVerification } from "@/app/components/popups/MfaVerificationPopup";
 
 // Replace only the network functions the OAuth popup flow drives; keep the real
 // MikeApiError / isMfaRequiredError so `instanceof` checks in the page behave.
@@ -111,7 +110,7 @@ vi.mock("@/app/components/settings/CourtListenerConnector", () => ({
     },
 }));
 
-// MFA gate off, and render nothing for the popup itself.
+// Render nothing for the popup the key field carries.
 vi.mock("@/app/components/popups/MfaVerificationPopup", () => ({
     MfaVerificationPopup: () => null,
     needsMfaVerification: vi.fn(),
@@ -188,7 +187,6 @@ describe("ConnectorsPage OAuth poll cancellation", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(createMcpConnector).mockResolvedValue({
             connector: makeSummary(),
@@ -479,7 +477,6 @@ describe("ConnectorsPage operator setup guidance", () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(startMcpConnectorOAuth).mockResolvedValue({
             authorizationUrl: null,
@@ -555,7 +552,6 @@ describe("ConnectorsPage suggested connectors", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useRealTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(startMcpConnectorOAuth).mockResolvedValue({
             authorizationUrl: null,
@@ -821,7 +817,6 @@ describe("ConnectorsPage details autosave", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([makeSummary()]);
         vi.mocked(getMcpConnector).mockResolvedValue(makeSummary());
         vi.mocked(refreshMcpConnectorTools).mockResolvedValue(makeSummary());
@@ -997,7 +992,6 @@ describe("Google Drive connection lifecycle", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(getGoogleDriveStatus).mockResolvedValue(ready);
         vi.mocked(startGoogleDriveOAuth).mockResolvedValue({
@@ -1279,7 +1273,6 @@ describe("Connector write approval settings", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(getGoogleWorkspaceStatus).mockImplementation(async (provider) =>
             provider === "gmail"
@@ -1435,7 +1428,6 @@ describe("Connector read-only mode", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(getGoogleDriveStatus).mockResolvedValue({ ...status, connected: false });
         vi.mocked(getGoogleWorkspaceStatus).mockResolvedValue({ ...status, connected: false });
@@ -1594,7 +1586,6 @@ describe("Google services the operator switched off", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useFakeTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(getGoogleDriveStatus).mockResolvedValue(driveStatus);
     });
@@ -1681,12 +1672,10 @@ describe("ConnectorsPage CourtListener", () => {
         render(<ConnectorsPage />);
         await act(flushMicrotasks);
         expect(discover().queryByRole("button", { name: "Add CourtListener connector" })).toBeNull();
-        // A connector write, so it passes the MFA gate first.
         await act(async () => {
             fireEvent.click(installed().getByRole("switch", { name: "CourtListener connector" }));
             await flushMicrotasks();
         });
-        expect(needsMfaVerification).toHaveBeenCalled();
         expect(courtListener.setEnabled).toHaveBeenCalledWith(false);
         fireEvent.click(installed().getByRole("button", { name: "Manage CourtListener" }));
         expect(screen.getByRole("dialog", { name: "CourtListener token" })).toBeTruthy();
@@ -1750,7 +1739,6 @@ describe("ConnectorsPage workspaces", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         vi.useRealTimers();
-        vi.mocked(needsMfaVerification).mockResolvedValue(false);
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(getGoogleWorkspaceStatus).mockResolvedValue({
             configured: true, available: true, schemaReady: true, connected: false,
