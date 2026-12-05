@@ -256,6 +256,32 @@ it('separates diagnostic probes and allowlists configuration field names', () =>
   expect(diagnosticEvent({ tags: { configuration_fields: 'SUPABASE_URL,private' } }).tags).toEqual({});
 });
 
+// MIKE-BACKEND-5M: the event named the field but not the mistake, so a
+// placeholder, a short value and a missing one were indistinguishable.
+it('allowlists a fixed reason code per configuration field, never a value', () => {
+  expect(diagnosticErrorTags({ configurationReasons: {
+    USER_API_KEYS_ENCRYPTION_SECRET: 'placeholder', DOWNLOAD_SIGNING_SECRET: 'too_short',
+    SUPABASE_URL: 'https://private.example', 'private-field': 'missing', FRONTEND_URL: 31, API_PUBLIC_URL: 'not_https:extra',
+  } })).toEqual({ configuration_reasons: 'DOWNLOAD_SIGNING_SECRET:too_short,USER_API_KEYS_ENCRYPTION_SECRET:placeholder' });
+  expect(diagnosticErrorTags({ configurationReasons: ['SUPABASE_URL:missing'] })).toEqual({});
+  const tag = 'DOWNLOAD_SIGNING_SECRET:missing,USER_API_KEYS_ENCRYPTION_SECRET:too_short';
+  expect(diagnosticEvent({ tags: { configuration_reasons: tag } }).tags).toEqual({ configuration_reasons: tag });
+  for (const bad of ['SUPABASE_URL:private', 'private:missing', 'SUPABASE_URL', 'SUPABASE_URL:missing:31', 'SUPABASE_URL:missing,private', 7]) {
+    expect(diagnosticEvent({ tags: { configuration_reasons: bad } }).tags).toEqual({});
+  }
+  // Every allowlisted field at once still fits one Sentry tag value.
+  const every = diagnosticErrorTags({ configurationReasons: Object.fromEntries('SUPABASE_URL SUPABASE_PUBLISHABLE_KEY SUPABASE_ANON_KEY SUPABASE_SECRET_KEY AUTH_HANDOFF_ENCRYPTION_SECRET DOWNLOAD_SIGNING_SECRET USER_API_KEYS_ENCRYPTION_SECRET MCP_CONNECTORS_ENCRYPTION_SECRET FRONTEND_URL API_PUBLIC_URL WORD_ADDIN_URL'.split(' ').map(field => [field, 'placeholder'])) }).configuration_reasons as string;
+  expect(every.length).toBeLessThanOrEqual(200);
+  expect(diagnosticEvent({ tags: { configuration_reasons: every } }).tags).toEqual({ configuration_reasons: every });
+});
+
+it('keeps the count of failed boots in a row as a bounded number', () => {
+  expect(diagnosticEvent({ tags: { boot_failure_count: 37 } }).tags).toEqual({ boot_failure_count: 37 });
+  for (const bad of [0, -1, 1.5, 100001, '37 private', Number.NaN]) {
+    expect(diagnosticEvent({ tags: { boot_failure_count: bad } }).tags).toEqual({});
+  }
+});
+
 
 it('retains a known storage operation and its dependency cause without object keys', () => {
   const error = { name: 'StorageOperationError', operation: 'HEAD', key: 'private-document', cause: { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } } };

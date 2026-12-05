@@ -310,6 +310,27 @@ function isSupabaseDemoKey(value: string | undefined): boolean {
   }
 }
 
+// Why validateRuntimeConfiguration rejected a setting, as a fixed code read
+// from its own message. Error reports carry the code beside the field name,
+// because the message itself (and the value, and its length) never leaves
+// the process: without it a placeholder, a short value and a missing one
+// looked the same from outside (MIKE-BACKEND-5M).
+const CONFIGURATION_REASONS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/ is still set to the \.env\.example placeholder/, "placeholder"],
+  [/ must contain at least \d+ characters/, "too_short"],
+  [/ is required/, "missing"],
+  [/ is a published Supabase demo key/, "demo_key"],
+  [/ must use https in production/, "not_https"],
+  [/ must be an absolute URL| must use http or https/, "malformed"],
+];
+
+function configurationReason(issue: string): string {
+  return (
+    CONFIGURATION_REASONS.find(([pattern]) => pattern.test(issue))?.[1] ??
+    "invalid"
+  );
+}
+
 /**
  * Fail before the HTTP listener starts when the authentication boundary is not
  * usable. This deliberately lives outside app.ts so unit tests can import the
@@ -452,6 +473,12 @@ export function validateRuntimeConfiguration(
           "For a local run over http, set NODE_ENV=development instead; " +
           "docker compose does this by default. See docs/deployment.md."
         : "";
+    // The first issue listed for a field is the one its reason describes.
+    const configurationReasons: Record<string, string> = {};
+    for (const issue of errors) {
+      const field = issue.match(/^[A-Z_]+/)?.[0];
+      if (field) configurationReasons[field] ??= configurationReason(issue);
+    }
     throw Object.assign(
       new Error(
         `Backend authentication configuration is invalid:\n- ${errors.join("\n- ")}${hint}`,
@@ -459,11 +486,9 @@ export function validateRuntimeConfiguration(
       {
         code: "configuration_invalid",
         // Field names only: never configuration values or validation prose.
-        configurationFields: [
-          ...new Set(
-            errors.map((issue) => issue.match(/^[A-Z_]+/)?.[0]).filter(Boolean),
-          ),
-        ],
+        configurationFields: Object.keys(configurationReasons),
+        // A fixed code per field (CONFIGURATION_REASONS), for the same reason.
+        configurationReasons,
       },
     );
   }
