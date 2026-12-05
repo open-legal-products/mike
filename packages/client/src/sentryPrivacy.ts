@@ -77,6 +77,10 @@ export const DIAGNOSTIC_VOCABULARY: Record<string, ReadonlySet<string>> = Object
   // Node's own process warnings (reported by the backend's 'warning' listener).
   warning_emitter: 'EventEmitter Socket TLSSocket ClientRequest ServerResponse AbortSignal Worker Redis',
   warning_event: 'abort data end error close finish drain readable connect ready timeout',
+  // The workflow sync job: whether its GitHub calls carried a token (never the token), and whether
+  // an install's existing catalog was kept when GitHub refused.
+  workflow_source_auth: 'token anonymous',
+  workflow_catalog: 'kept missing',
   warning_name: 'Warning DeprecationWarning ExperimentalWarning MaxListenersExceededWarning TimeoutOverflowWarning TimeoutNegativeWarning UnsupportedWarning',
 }).map(([key, values]) => [key, new Set(values.split(' '))]));
 const ENUMS = DIAGNOSTIC_VOCABULARY;
