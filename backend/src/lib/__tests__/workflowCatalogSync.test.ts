@@ -11,6 +11,7 @@ import { WorkflowSourceError } from "../workflowCatalogSource";
 import {
   syncWorkflowCatalog,
   syncWorkflowCatalogOrKeepExisting,
+  WorkflowAssetStorageRestrictedError,
 } from "../workflowCatalogSync";
 
 const storage = vi.hoisted(() => ({
@@ -152,6 +153,82 @@ describe("workflow catalog synchronization", () => {
       expect(JSON.stringify(args)).not.toContain("temporary_path");
       await expect(readdir(temporaryRoot)).resolves.toEqual([]);
     } finally {
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["Supabase Storage", { status: 402, statusCode: "402" }],
+    ["an S3-compatible store", { $metadata: { httpStatusCode: 402 } }],
+  ])(
+    "names a 402 from %s as the install's restricted storage and leaves the catalog alone",
+    async (_store, fields) => {
+      const refused = Object.assign(new Error("restricted"), fields);
+      storage.enabled = true;
+      storage.uploadFile.mockReset().mockRejectedValue(refused);
+      const bytes = await sourceArchive();
+      const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+        const value =
+          url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+        if (new URL(value).hostname === "api.github.com") {
+          return new Response(JSON.stringify({ sha: COMMIT }), { status: 200 });
+        }
+        return new Response(bytes, { status: 200 });
+      }) as typeof fetch;
+      const rpc = vi.fn();
+      const temporaryRoot = await mkdtemp(
+        path.join(tmpdir(), "catalog-sync-test-"),
+      );
+      try {
+        const failure = await syncWorkflowCatalog({ rpc } as never, {
+          temporaryRoot,
+          fetchImpl,
+        }).catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(WorkflowAssetStorageRestrictedError);
+        expect((failure as Error).message).toContain("HTTP 402");
+        expect((failure as Error).cause).toBe(refused);
+        expect(rpc).not.toHaveBeenCalled();
+        await expect(readdir(temporaryRoot)).resolves.toEqual([]);
+      } finally {
+        storage.uploadFile.mockReset().mockResolvedValue(undefined);
+        await rm(temporaryRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("names the upload step on any other storage failure and keeps its status", async () => {
+    const refused = Object.assign(new Error("unavailable"), {
+      status: 503,
+      statusCode: "503",
+    });
+    storage.enabled = true;
+    storage.uploadFile.mockReset().mockRejectedValue(refused);
+    const bytes = await sourceArchive();
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+      const value =
+        url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+      if (new URL(value).hostname === "api.github.com") {
+        return new Response(JSON.stringify({ sha: COMMIT }), { status: 200 });
+      }
+      return new Response(bytes, { status: 200 });
+    }) as typeof fetch;
+    const temporaryRoot = await mkdtemp(
+      path.join(tmpdir(), "catalog-sync-test-"),
+    );
+    try {
+      const failure = await syncWorkflowCatalog({ rpc: vi.fn() } as never, {
+        temporaryRoot,
+        fetchImpl,
+      }).catch((error: unknown) => error);
+      expect(failure).not.toBeInstanceOf(WorkflowAssetStorageRestrictedError);
+      expect((failure as Error).cause).toBe(refused);
+      // What the Sentry event carries: the step and the store's status.
+      expect(diagnosticErrorTags(failure)).toMatchObject({
+        storage_operation: "upload",
+        dependency_status: 503,
+      });
+    } finally {
+      storage.uploadFile.mockReset().mockResolvedValue(undefined);
       await rm(temporaryRoot, { recursive: true, force: true });
     }
   });
