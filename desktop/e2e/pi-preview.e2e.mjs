@@ -56,7 +56,7 @@ try {
   assert.equal(await page.locator("#messages").getByText(prompt, { exact: true }).count(), 1);
   assert.equal(modelCalls, 1, "opening the saved preview chat did not call the model");
   await screenshot(page, "preview-03-preview-chats-from-menu");
-  await page.getByRole("button", { name: "Change workspace", exact: true }).click();
+  await page.getByRole("button", { name: "Open workspace", exact: true }).click();
   await openAssistant(app);
   console.log("Preview history is reachable from the Mike menu, and the workspace from the preview.");
 } catch (error) {

@@ -211,9 +211,14 @@ pi.onMenuAction((action) => {
   if (action === "newChat") switchChat();
   if (action === "history") openHistory();
 });
+// With the workspace bundled the button returns to it; without, it is the
+// way to a server the person runs.
+window.mikeDesktop.localAvailable().then((available) => {
+  if (available) byId("workspace").textContent = "Open workspace";
+}).catch(() => {});
 byId("workspace").addEventListener("click", () => {
   window.mikeDesktop.openWorkspaces().catch(() => {
-    showError("Mike couldn’t open workspace settings. Try changing workspace again.");
+    showError("Mike couldn’t open that. Try again.");
   });
 });
 
