@@ -23,9 +23,18 @@ export const UPSTREAM_UNAVAILABLE_CODE = "upstream_unavailable";
 export const UPSTREAM_UNAVAILABLE_MESSAGE =
     "The server is temporarily unreachable. Please try again shortly.";
 
+/**
+ * The Next gateway has no usable API_BASE_URL (503). Waiting will not fix
+ * it: whoever runs the server has to set the variable and restart it.
+ */
+export const GATEWAY_MISCONFIGURED_CODE = "gateway_misconfigured";
+export const GATEWAY_MISCONFIGURED_MESSAGE =
+    "This server isn't set up to reach the Mike API yet. Please contact your administrator.";
+
 const REPORTED_UPSTREAM_MESSAGES: Readonly<Record<string, string>> = {
     [SCHEMA_OUT_OF_DATE_CODE]: SCHEMA_OUT_OF_DATE_MESSAGE,
     [UPSTREAM_UNAVAILABLE_CODE]: UPSTREAM_UNAVAILABLE_MESSAGE,
+    [GATEWAY_MISCONFIGURED_CODE]: GATEWAY_MISCONFIGURED_MESSAGE,
 };
 
 /**

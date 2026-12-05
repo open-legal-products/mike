@@ -46,6 +46,7 @@ vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
 }));
 
 vi.mock("@/app/contexts/AuthContext", () => ({
+    SESSION_TOAST_KEY: "auth-session",
     useAuth: () => ({
         isAuthenticated: false,
         authLoading: false,

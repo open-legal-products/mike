@@ -76,6 +76,37 @@ and optional bulk-data checks.
 Install LibreOffice and restart the backend so its conversion command is
 available on the process path.
 
+## Every page says the server isn't set up to reach the Mike API
+
+The web app loads, but nothing signs in or loads data, and every `/api`
+request answers `503` with `"code": "gateway_misconfigured"`. The frontend
+server was started without a usable `API_BASE_URL`, the address it forwards
+`/api` requests to. It logs the reason when it starts and on each failed
+request:
+
+```text
+[api-gateway] API_BASE_URL is required at runtime. Every /api request will answer 503 until ...
+```
+
+- `API_BASE_URL is required at runtime.`: the variable is unset or empty in a
+  production server (`next start`, the Docker image). Set it to the backend's
+  origin as the frontend server reaches it, for example
+  `API_BASE_URL=http://localhost:3001` in `frontend/.env.local`, or
+  `http://backend:3001` in Compose, then restart the frontend. A root `.env`
+  is read by Docker Compose, not by `next start`.
+- `API_BASE_URL must be a full URL.` or `must use http or https.`: the value
+  has no scheme (`localhost:3001`, `backend`) or the wrong one. Write it as
+  `http://host:port` or `https://host`.
+- `API_BASE_URL must not contain a username or password.`: the value has
+  credentials in it (`http://user:pass@host`), which Node's `fetch` refuses.
+  Remove them.
+- `API_BASE_URL must not contain a query or fragment.`: the value ends in
+  `?…` or `#…`. The request path is appended to the value, so it would land
+  in the query or fragment. A path prefix (`https://host/api`) is fine.
+
+The variable is read when the server runs, not when it is built, so no
+rebuild is needed.
+
 ## Sentry receives no events
 
 - The backend logs `[sentry] enabled for api` at boot when reporting is active.
