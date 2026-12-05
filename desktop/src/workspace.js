@@ -1,7 +1,7 @@
 // Which workspace a launch opens. This app runs Mike on this computer, or
 // connects to a Mike server that the person or their firm runs. It never opens
-// a Mike-hosted server: saved settings that point at one fall back to this
-// computer, and the connection screen refuses one.
+// a Mike-hosted server: saved settings that point at one are ignored, and the
+// connection screen refuses one.
 const MIKE_HOSTED_DOMAIN = "mikeoss.com";
 
 // The address as the app stores it, or null when it is not an http(s)
@@ -15,16 +15,16 @@ function selfHostedServerUrl(value) {
   return value.trim().replace(/\/+$/, "");
 }
 
-// The full build opens the local workspace; a build without the bundled stack
-// opens the desktop assistant. Older installations saved just a URL, and a
-// saved self-hosted server reopens with its existing login session.
+// The full build opens the local workspace. A build without the bundled stack
+// has nothing to open on this computer, so it shows the connection screen
+// ("connect") until a server is saved. Older installations saved just a URL,
+// and a saved self-hosted server reopens with its existing login session.
+// Settings and flags left by the earlier standalone assistant (mode "pi",
+// --pi, --pi-preview) count as no choice.
 function workspaceMode(settings, argv, serverOverride, fullWorkspaceAvailable) {
   if (serverOverride) return "remote";
-  // Preview installations can still reopen their separate local transcript
-  // through the explicit flag.
-  if (argv.includes("--pi-preview")) return "pi";
-  const onThisComputer = fullWorkspaceAvailable ? "local" : "pi";
-  if (argv.includes("--pi") || argv.includes("--local")) return onThisComputer;
+  const onThisComputer = fullWorkspaceAvailable ? "local" : "connect";
+  if (argv.includes("--local")) return onThisComputer;
   const remote = settings.mode === "remote" || settings.mode === undefined;
   if (remote && selfHostedServerUrl(settings.serverUrl)) return "remote";
   return onThisComputer;

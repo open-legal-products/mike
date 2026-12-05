@@ -33,7 +33,6 @@ npm run dist --prefix desktop
 npm run e2e:local --prefix desktop
 npm run e2e:workspace-pi --prefix desktop
 npm run e2e:pi-recovery --prefix desktop
-npm run e2e:pi-preview --prefix desktop
 ```
 
 `dist` fetches the native services, builds the backend and frontend, stages
@@ -42,8 +41,7 @@ isolated workspaces. The Pi chat test selects a loopback model using the regular
 picker, calls Mike’s workflow tool, and reopens the saved answer.
 `e2e:pi-recovery` kills the app while an answer is streaming and again after
 the answer exists but before the database has it, then checks what the reopened
-chat shows; it also covers Stop and provider refusals. `e2e:pi-preview` opens
-earlier preview chats from the Mike menu.
+chat shows; it also covers Stop and provider refusals.
 
 `e2e:pi-live` runs the same workspace against a real provider: a rejected
 key, a plain answer, web search, a document question with citations, a
@@ -69,19 +67,17 @@ workspace; it is never printed, and the saved field is masked in screenshots.
 All packaged suites write screenshots to `desktop/e2e/artifacts/`.
 
 Set `MIKE_E2E_VIDEO_DIR=/some/dir` to record each window the suites launch
-through Playwright (`e2e:pi-*`, `e2e:workspace-pi`, `e2e:pi`) as a `.webm`;
+through Playwright (`e2e:pi-*`, `e2e:workspace-pi`, `e2e:shell`, `e2e:file-access`) as a `.webm`;
 the paths are printed at the end. Recording needs Playwright's ffmpeg, once:
 `npx playwright-core install ffmpeg` from `desktop/`. Frames are taken
 from the page four times a second and encoded when the suite ends, so a launch
 `e2e:pi-recovery` kills on purpose still has a video up to the kill.
 
 `dist:shell` builds the portable shell; `dist:win` targets Windows x64.
-Without the bundled stack, the first launch opens the desktop assistant, a
-standalone chat; **Connect to a server…** there, or **Mike → Change Server…**,
-connects to a self-hosted server. `e2e:pi` exercises that chat in the smaller
-package. On the full
-Mac build, users with history from the earlier standalone Pi preview can
-open it from **Mike → Open Preview Chats**.
+A build without the bundled stack has nothing to run on the computer, so its
+first launch shows the connection screen, **Connect to a Mike server**, for a
+self-hosted server. `e2e:shell` checks that screen and a loopback server page
+in that smaller package.
 
 ## Full local workspace on Apple Silicon
 
@@ -213,11 +209,11 @@ npm start -- --server-url=http://localhost:3000
 
 ### Overrides (automation / e2e)
 
-`--server-url=<url>` takes precedence over `MIKE_SERVER_URL`, `--pi`, `--local` and
+`--server-url=<url>` takes precedence over `MIKE_SERVER_URL`, `--local` and
 saved workspace settings. A fresh installation opens the local workspace, or
-the desktop assistant in a build without the bundled stack. Saved settings
-from earlier versions reopen the local workspace (or assistant), except a saved
-self-hosted server, which reopens that server. A saved Mike-hosted address is
+the connection screen in a build without the bundled stack. Saved settings
+from earlier versions open the same, except a saved self-hosted server, which
+reopens that server. A saved Mike-hosted address is
 ignored and left in the file, and such an address is refused on the connect
 screen and at launch. `src/workspace.js` holds these rules.
 Settings live under Electron’s user data directory, normally

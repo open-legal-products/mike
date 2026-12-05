@@ -20,7 +20,12 @@
 #              blob-token download → guest ×2), quit, and the returning-user
 #              relaunch on the same workspace.
 #
-# Those jobs use macOS runners because the stack is darwin/arm64 only (the fetch
+# The shell job packages the app without the bundled stack (dist:shell) on
+# macOS and Windows and runs e2e/shell.e2e.mjs: the connection screen a
+# first launch shows there, and a loopback page standing in for a
+# self-hosted server.
+#
+# The local stack jobs use macOS runners because the stack is darwin/arm64 only (the fetch
 # script pulls darwin-arm64 Postgres/PostgREST and builds GoTrue for it).
 # No secrets, no external services: everything binds to loopback.
 name: Desktop
@@ -52,9 +57,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
-  pi:
+  shell:
     if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
-    name: Packaged Pi assistant (${{ matrix.os }})
+    name: Packaged shell (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -86,7 +91,7 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
           $binary = Get-Item (Join-Path $installationDir "Mike.exe")
           "MIKE_E2E_BINARY=$($binary.FullName)" >> $env:GITHUB_ENV
-      - run: npm run e2e:pi
+      - run: npm run e2e:shell
 
   unit:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
@@ -213,9 +218,6 @@ jobs:
 
       - name: Interrupted, unsaved, stopped and refused turns through the full desktop workspace
         run: npm run e2e:pi-recovery --prefix desktop
-
-      - name: Preview chat history from the full desktop workspace
-        run: npm run e2e:pi-preview --prefix desktop
 
       - name: Upload e2e artifacts (screenshots, summary)
         if: always()

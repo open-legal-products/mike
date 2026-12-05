@@ -1,4 +1,4 @@
-// Electron host for the Pi assistant and Mike workspaces.
+// Electron host for Mike workspaces.
 
 const {
   app,
@@ -20,14 +20,12 @@ const CONNECT_PAGE = path.join(__dirname, "pages", "connect.html");
 const LOCAL_BOOT_PAGE = path.join(__dirname, "pages", "local-boot.html");
 const FILE_ACCESS_PAGE = path.join(__dirname, "pages", "file-access.html");
 const FILE_ACCESS_URL = pathToFileURL(FILE_ACCESS_PAGE).href;
-const PI_PAGE = path.join(__dirname, "pages", "pi.html");
-const PI_URL = pathToFileURL(PI_PAGE).href;
 const isMac = process.platform === "darwin";
 const { selfHostedServerUrl, workspaceMode } = require("./workspace");
 const fileAccess = require("./file-access");
 const loginItems = require("./login-item");
 // Exact bundled file URLs: sibling paths and subframes receive no privileges.
-const shellPageUrls = new Set([CONNECT_PAGE, LOCAL_BOOT_PAGE, PI_PAGE, FILE_ACCESS_PAGE].map((page) => pathToFileURL(page).href));
+const shellPageUrls = new Set([CONNECT_PAGE, LOCAL_BOOT_PAGE, FILE_ACCESS_PAGE].map((page) => pathToFileURL(page).href));
 function isShellPage(url) {
   try {
     const parsed = new URL(url);
@@ -79,7 +77,7 @@ let launchFlags = process.argv;
 const currentMode = () => workspaceMode(loadSettings(), launchFlags, serverUrlOverride(), localStackAvailable());
 
 function chooseWorkspace(settings) {
-  // An explicit choice in the app supersedes the launcher's --pi/--local.
+  // An explicit choice in the app supersedes the launcher's --local.
   launchFlags = [];
   saveSettings(settings);
 }
@@ -617,7 +615,7 @@ function localStackAvailable() {
 async function connectOrExplain() {
   if (!win) return;
   const mode = currentMode();
-  if (mode === "pi") return loadShellPage(PI_PAGE);
+  if (mode === "connect") return showConnectPage();
   if (mode === "local") return startLocalAndLoad();
   const request = ++navigationId;
   const target = serverUrl();
@@ -756,15 +754,6 @@ ipcMain.handle("mike:local-available", () => {
   // carries the stack (binaries fetched / resources staged).
   return localStackAvailable();
 });
-// The desktop assistant's workspace button: the full build returns to the
-// saved workspace; a build without it offers a self-hosted server.
-ipcMain.handle("mike:open-workspaces", (event) => {
-  if (!fromShellPage(event)) return;
-  if (!localStackAvailable()) return showConnectPage();
-  launchFlags = [];
-  return connectOrExplain();
-});
-
 // The file access screen's own channels: only that page may use them.
 const fromFileAccessPage = (event) => {
   if (!fromShellPage(event)) return false;
@@ -826,22 +815,6 @@ ipcMain.handle("mike:show-folder", (event, which) => {
   }
   openExternalOrCapture(pathToFileURL(folder).href);
 });
-ipcMain.handle("mike:start-pi", (event) => {
-  if (!fromShellPage(event)) return;
-  chooseWorkspace({ mode: "pi" });
-  return loadShellPage(PI_PAGE);
-});
-
-const piBridge = require("./pi-bridge").registerPiBridge({
-  ipcMain,
-  getWindow: () => win,
-  pageUrl: PI_URL,
-  openRuntime: async () => {
-    const { openPiRuntime } = await import("./pi/runtime.mjs");
-    return openPiRuntime(app.getPath("userData"));
-  },
-});
-
 ipcMain.handle("mike:guest-credentials", (event) => {
   // The one bridge call the PRODUCT may make (everything above is
   // shell-pages-only): the login page asks for the local guest account and
@@ -878,7 +851,6 @@ function navigate(pathname) {
 
 function buildMenu(url = "") {
   const inWebWorkspace = isHttp(url);
-  const inPi = url === PI_URL;
   const template = [
     {
       label: isMac ? app.name : "Mike",
@@ -903,10 +875,6 @@ function buildMenu(url = "") {
           accelerator: "CmdOrCtrl+Shift+,",
           click: () => void showConnectPage(),
         },
-        ...(localStackAvailable() && fs.existsSync(path.join(app.getPath("userData"), "pi", "main.jsonl")) ? [{
-          label: "Open Preview Chats…",
-          click: () => void loadShellPage(PI_PAGE),
-        }] : []),
         { type: "separator" },
         ...(isMac ? [
           { role: "services" },
@@ -924,9 +892,9 @@ function buildMenu(url = "") {
       submenu: [
         {
           label: "New Chat",
-          enabled: inWebWorkspace || inPi,
+          enabled: inWebWorkspace,
           accelerator: "CmdOrCtrl+N",
-          click: () => inPi ? win?.webContents.send("mike:pi-menu", "newChat") : navigate("/assistant"),
+          click: () => navigate("/assistant"),
         },
         { type: "separator" },
         {
@@ -961,9 +929,9 @@ function buildMenu(url = "") {
         },
         {
           label: "History",
-          enabled: inWebWorkspace || inPi,
+          enabled: inWebWorkspace,
           accelerator: "CmdOrCtrl+6",
-          click: () => inPi ? win?.webContents.send("mike:pi-menu", "history") : navigate("/history"),
+          click: () => navigate("/history"),
         },
         { type: "separator" },
         { role: "close" },
@@ -1057,8 +1025,8 @@ if (!app.requestSingleInstanceLock()) {
     if (!isMac) app.quit();
   });
 
-  // Flush the Pi journal and stop any supervised services before releasing
-  // the installation's single-instance lock.
+  // Stop any supervised services before releasing the installation's
+  // single-instance lock.
   let quitting = false;
   let stopped = false;
   app.on("before-quit", (event) => {
@@ -1068,14 +1036,10 @@ if (!app.requestSingleInstanceLock()) {
       event.preventDefault();
       return;
     }
-    const piClosed = piBridge.close();
-    if (!piClosed && !supervisor.localStackActive()) return;
+    if (!supervisor.localStackActive()) return;
     event.preventDefault();
     quitting = true;
-    void Promise.allSettled([
-      piClosed,
-      supervisor.stopLocalStack(),
-    ]).then(() => {
+    void Promise.allSettled([supervisor.stopLocalStack()]).then(() => {
       stopped = true;
       app.quit();
     });

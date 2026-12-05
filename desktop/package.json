@@ -3,7 +3,7 @@
   "productName": "Mike",
   "version": "0.1.0",
   "private": true,
-  "description": "Mike desktop assistant for macOS and Windows",
+  "description": "Mike desktop app for macOS and Windows",
   "main": "src/main.js",
   "engines": {
     "node": ">=22.19.0"
@@ -24,9 +24,8 @@
     "dist:local:signed": "node scripts/make-signed-local-config.mjs && electron-builder --mac --config electron-builder.release.local.json",
     "e2e": "node e2e/app.e2e.mjs",
     "e2e:workspace-pi": "node e2e/workspace-pi.e2e.mjs",
-    "e2e:pi": "node e2e/pi.e2e.mjs",
+    "e2e:shell": "node e2e/shell.e2e.mjs",
     "e2e:pi-recovery": "node e2e/pi-recovery.e2e.mjs",
-    "e2e:pi-preview": "node e2e/pi-preview.e2e.mjs",
     "e2e:pi-live": "node e2e/pi-live.e2e.mjs",
     "e2e:flows": "node e2e/flows.e2e.mjs",
     "e2e:local": "node e2e/local.e2e.mjs",
@@ -40,9 +39,6 @@
     "playwright-core": "^1.61.1"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0",
     "pg": "^8.23.0"
   }
 }
