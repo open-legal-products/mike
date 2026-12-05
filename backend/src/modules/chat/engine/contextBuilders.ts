@@ -423,7 +423,7 @@ export function priorCitationLines(
   for (const citation of stored as Record<string, unknown>[]) {
     if (lines.length >= MAX_REPLAYED_CITATIONS) break;
     if (!citation || typeof citation !== "object") continue;
-    if (typeof citation.ref !== "number") continue;
+    if (typeof citation.ref !== "number" || citation.verified === false) continue;
     const slug =
       typeof citation.document_id === "string"
         ? slugByDocumentId.get(citation.document_id)
