@@ -172,7 +172,9 @@ test("an organization with chats on the device explains, and the server's refusa
   const body = (await sent).postDataJSON() as Record<string, unknown>;
   expect(body).toMatchObject({ org_id: ORG, storage: "local" });
   await expect(
-    page.getByText(/Chats in an organization's workspace are saved to your account/),
+    page
+      .getByTestId("messages-container")
+      .getByText(/Chats in an organization's workspace are saved to your account/),
   ).toBeVisible();
 });
 
