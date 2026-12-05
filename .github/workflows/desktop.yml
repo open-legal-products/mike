@@ -14,7 +14,7 @@
 #              migration or schema.sql change re-runs it.
 #
 #   packaged   the whole pipeline a release would run — fetch binaries,
-#              build backend + standalone frontend, stage, package Mike.app
+#              build backend + standalone frontend, stage, package MikeOSS.app
 #              (ad-hoc signed), check it against its size budget
 #              (scripts/check-app-size.mjs) — then e2e/local.e2e.mjs drives the PACKAGED app:
 #              cold first run (initdb → signup → project → upload →
@@ -204,7 +204,7 @@ jobs:
         env:
           MIKE_WORKFLOWS_GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Stage the stack and package Mike.app (ad-hoc signed)
+      - name: Stage the stack and package MikeOSS.app (ad-hoc signed)
         run: |
           npm run local:stage --prefix desktop
           npm run dist:local --prefix desktop
@@ -216,7 +216,7 @@ jobs:
       - name: Audit packaged PostgREST linkage
         run: |
           MAC_DIST_DIR=$(node -p 'process.arch === "arm64" ? "mac-arm64" : "mac"')
-          MIKE_NATIVE_BIN="$PWD/desktop/dist/$MAC_DIST_DIR/Mike.app/Contents/Resources/local-stack/bin" node --test --test-name-pattern='actual PostgREST input' desktop/src/local/postgrest-linkage.test.js
+          MIKE_NATIVE_BIN="$PWD/desktop/dist/$MAC_DIST_DIR/MikeOSS.app/Contents/Resources/local-stack/bin" node --test --test-name-pattern='actual PostgREST input' desktop/src/local/postgrest-linkage.test.js
 
       - name: Packaged first-run + returning-user e2e
         run: npm run e2e:local --prefix desktop

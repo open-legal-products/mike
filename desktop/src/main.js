@@ -995,9 +995,12 @@ function buildMenu(url = "") {
 // own running Mike.app for the instance lock (and lose, quitting instantly)
 // and would read/write their real window bounds. Must precede requestSingle-
 // InstanceLock — the lock lives in userData.
-if (process.env.MIKE_USER_DATA_DIR) {
-  app.setPath("userData", process.env.MIKE_USER_DATA_DIR);
-}
+// The app is named MikeOSS, but its data stays in the "Mike" folder that
+// existing installations already use.
+app.setPath(
+  "userData",
+  process.env.MIKE_USER_DATA_DIR || path.join(app.getPath("appData"), "Mike"),
+);
 
 // One dock icon, one window; a second launch focuses the first instance.
 if (!app.requestSingleInstanceLock()) {

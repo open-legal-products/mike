@@ -1,6 +1,6 @@
 {
   "appId": "com.openlegalproducts.mike",
-  "productName": "Mike",
+  "productName": "MikeOSS",
   "directories": {
     "output": "dist"
   },
