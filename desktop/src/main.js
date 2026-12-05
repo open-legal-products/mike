@@ -756,7 +756,7 @@ ipcMain.handle("mike:local-available", () => {
   // carries the stack (binaries fetched / resources staged).
   return localStackAvailable();
 });
-// The desktop assistant's "Change workspace": the full build returns to the
+// The desktop assistant's workspace button: the full build returns to the
 // saved workspace; a build without it offers a self-hosted server.
 ipcMain.handle("mike:open-workspaces", (event) => {
   if (!fromShellPage(event)) return;

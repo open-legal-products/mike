@@ -77,7 +77,7 @@ from the page four times a second and encoded when the suite ends, so a launch
 
 `dist:shell` builds the portable shell; `dist:win` targets Windows x64.
 Without the bundled stack, the first launch opens the desktop assistant, a
-standalone chat; **Change workspace** there, or **Mike → Change Server…**,
+standalone chat; **Connect to a server…** there, or **Mike → Change Server…**,
 connects to a self-hosted server. `e2e:pi` exercises that chat in the smaller
 package. On the full
 Mac build, users with history from the earlier standalone Pi preview can
