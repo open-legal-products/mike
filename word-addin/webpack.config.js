@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-var-requires */
 const path = require("path");
 // Release identity shared with the web app and its Next build config.
-const { releaseName } = require(
+const { releaseName, resolveBuildIdentity } = require(
   path.resolve(__dirname, "..", "packages", "client", "src", "releaseName.cjs"),
 );
 const fs = require("fs");
@@ -30,6 +30,19 @@ module.exports = async (_env, options) => {
     }
     process.loadEnvFile(localEnvPath);
   }
+
+  // The version and commit the bundle is stamped with: the build arguments
+  // when given, else the checked-in VERSION file and the build platform's
+  // commit or the checkout's HEAD (packages/client/src/releaseName.cjs).
+  const identity = resolveBuildIdentity({
+    ...process.env,
+    MIKE_VERSION: process.env.REACT_APP_MIKE_VERSION || process.env.MIKE_VERSION,
+    GIT_SHA: process.env.REACT_APP_GIT_SHA || process.env.GIT_SHA,
+  });
+  // EnvironmentPlugin prefers a variable that is set, even to "" (the
+  // Dockerfile sets both), over its default, so the identity goes there.
+  process.env.REACT_APP_MIKE_VERSION = identity.version;
+  process.env.REACT_APP_GIT_SHA = identity.gitSha;
 
   if (!isDev) {
     const required = [
@@ -145,8 +158,8 @@ module.exports = async (_env, options) => {
           release: {
             name: releaseName(
               process.env.REACT_APP_SENTRY_RELEASE,
-              process.env.REACT_APP_MIKE_VERSION,
-              process.env.REACT_APP_GIT_SHA,
+              identity.version,
+              identity.gitSha,
             ),
           },
           telemetry: false,
@@ -267,8 +280,8 @@ module.exports = async (_env, options) => {
         REACT_APP_SENTRY_ENVIRONMENT:
           process.env.REACT_APP_SENTRY_ENVIRONMENT || "",
         REACT_APP_SENTRY_RELEASE: process.env.REACT_APP_SENTRY_RELEASE || "",
-        REACT_APP_GIT_SHA: process.env.REACT_APP_GIT_SHA || "",
-        REACT_APP_MIKE_VERSION: process.env.REACT_APP_MIKE_VERSION || "",
+        REACT_APP_GIT_SHA: identity.gitSha,
+        REACT_APP_MIKE_VERSION: identity.version,
         REACT_APP_SENTRY_MAX_REPEAT_EVENTS_PER_DAY: process.env.REACT_APP_SENTRY_MAX_REPEAT_EVENTS_PER_DAY || "",
         REACT_APP_SENTRY_TRACES_SAMPLE_RATE:
           process.env.REACT_APP_SENTRY_TRACES_SAMPLE_RATE || "",

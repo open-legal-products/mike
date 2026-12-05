@@ -4,7 +4,8 @@
 # under /app: the frontend at /app/frontend plus the sibling directories
 # production code reaches through tsconfig `paths` aliases, `@mike/contracts`
 # -> /app/packages/contracts, `@mike/ui` -> /app/packages/ui and
-# `@mike/client` -> /app/packages/client. Nothing else. The layout matters:
+# `@mike/client` -> /app/packages/client, plus /app/VERSION for the release
+# name. Nothing else. The layout matters:
 # next.config.ts sets the Turbopack root to the frontend's parent directory,
 # which must contain the packages. `next build` type-checks
 # tsconfig.build.json, which leaves test files -- and their imports of shared
@@ -37,7 +38,9 @@ ARG NEXT_PUBLIC_SENTRY_RELEASE=
 # Release identity: the product version (VERSION, or VERSION-dev.<run> for a
 # main build) and the commit, both from the publish workflow. Together they
 # make the release `mike@<version>+<sha12>` for the browser bundle (inlined)
-# and the Next server; a local build without them is `mike@0.0.0...`.
+# and the Next server. Without MIKE_VERSION, next.config.ts reads /app/VERSION;
+# without GIT_SHA the build has no commit (the context has no .git), so a
+# local build is `mike@<version>`.
 ARG MIKE_VERSION=
 ARG GIT_SHA=
 ENV NEXT_PUBLIC_SENTRY_DSN=$NEXT_PUBLIC_SENTRY_DSN \
@@ -56,6 +59,7 @@ COPY frontend/ ./
 COPY packages/contracts /app/packages/contracts
 COPY packages/ui /app/packages/ui
 COPY packages/client /app/packages/client
+COPY VERSION /app/VERSION
 
 # Sentry source-map upload (docs/observability.md). Needs all three; the token
 # is a build secret so it never lands in an image layer.

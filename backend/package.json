@@ -8,7 +8,7 @@
   "scripts": {
     "predev": "node scripts/check-node-version.cjs",
     "dev": "tsx watch src/index.ts",
-    "build": "tsc",
+    "build": "tsc && node ../packages/client/src/releaseName.cjs dist/build-identity.json",
     "typecheck:test": "tsc -p tsconfig.test.json",
     "typecheck:contracts": "tsc -p ../packages/contracts/tsconfig.json",
     "prestart": "node scripts/check-node-version.cjs",

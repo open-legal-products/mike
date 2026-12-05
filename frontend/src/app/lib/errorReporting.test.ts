@@ -419,6 +419,28 @@ describe("development builds", () => {
 });
 
 describe("release tagging", () => {
+    it("falls back on the server to the identity next.config.ts stamped into the build", () => {
+        const server = (env: Record<string, string>) =>
+            serverSentryOptions("server", {
+                NODE_ENV: "test",
+                SENTRY_DSN: "https://k@o.ingest.sentry.io/1",
+                ...env,
+            } as NodeJS.ProcessEnv).release;
+        vi.stubEnv("NEXT_PUBLIC_MIKE_VERSION", "2.1.0");
+        vi.stubEnv("NEXT_PUBLIC_GIT_SHA", "abcdef1234567890");
+        try {
+            expect(server({})).toBe("mike@2.1.0+abcdef123456");
+            expect(server({ MIKE_VERSION: "", GIT_SHA: "" })).toBe("mike@2.1.0+abcdef123456");
+            expect(server({ MIKE_VERSION: "2.2.0", GIT_SHA: "0123456789abcdef" })).toBe(
+                "mike@2.2.0+0123456789ab",
+            );
+            expect(server({ MIKE_VERSION: "latest", GIT_SHA: "main" })).toBe("mike@2.1.0+abcdef123456");
+        } finally {
+            vi.unstubAllEnvs();
+        }
+        expect(server({})).toBe("mike@0.0.0");
+    });
+
     it("builds mike@<version>+<sha12> for both the browser and the server options", () => {
         expect(
             browserSentryOptions({

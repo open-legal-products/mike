@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import path from "node:path";
 import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs/config";
@@ -10,8 +11,30 @@ import { securityHeaders } from "./src/app/lib/securityHeaders";
 // @mike/client (packages/ui, packages/client), live there.
 const REPO_ROOT = path.resolve(__dirname, "..");
 
+// The version and commit this build is stamped with: MIKE_VERSION and
+// GIT_SHA when given, else the checked-in VERSION file and the build
+// platform's commit or the checkout's HEAD. Loaded by source path, as the
+// Word webpack config does (packages/client/README.md): it reads files, so it
+// is not part of the package's browser-safe entry point.
+const { resolveBuildIdentity } = createRequire(__filename)(
+    path.join(REPO_ROOT, "packages", "client", "src", "releaseName.cjs"),
+) as {
+    resolveBuildIdentity: (env: NodeJS.ProcessEnv) => { version: string; gitSha: string };
+};
+const identity = resolveBuildIdentity({
+    ...process.env,
+    MIKE_VERSION: process.env.MIKE_VERSION || process.env.NEXT_PUBLIC_MIKE_VERSION,
+    GIT_SHA: process.env.GIT_SHA || process.env.NEXT_PUBLIC_GIT_SHA,
+});
+
 const nextConfig: NextConfig = {
     /* config options here */
+    // Inlined into the browser bundle (instrumentation-client.ts) and the
+    // Next server (errorReporting.ts), so both name the same release.
+    env: {
+        NEXT_PUBLIC_MIKE_VERSION: identity.version,
+        NEXT_PUBLIC_GIT_SHA: identity.gitSha,
+    },
     // Docker and the desktop app package the generated server and its traced dependencies.
     ...(process.env.NEXT_OUTPUT_STANDALONE === "1"
         ? {
@@ -115,11 +138,11 @@ const sourceMapUploadConfigured = Boolean(
 // The release the maps are uploaded under must be the string the SDKs tag
 // events with (packages/client/src/sentryEvent.ts reads the same
 // variables at runtime), or Sentry files the maps under a release no event
-// carries. MIKE_VERSION and GIT_SHA are the image build arguments.
+// carries.
 const release = releaseName(
     process.env.SENTRY_RELEASE ?? process.env.NEXT_PUBLIC_SENTRY_RELEASE,
-    process.env.MIKE_VERSION,
-    process.env.GIT_SHA,
+    identity.version,
+    identity.gitSha,
 );
 
 export default withSentryConfig(nextConfig, {

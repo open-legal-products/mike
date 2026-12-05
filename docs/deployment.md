@@ -831,8 +831,8 @@ these bundles, so browser errors are readable, and the release
 convenience tags for trying things out; production deployments pin a version,
 and a published version is never rebuilt (a fix is a new patch version).
 `docker compose up --build` still builds from the checkout for development and
-for anyone who patches the code; those images report as `mike@0.0.0...` unless
-you pass `MIKE_VERSION` and `GIT_SHA`. A local build reuses whatever
+for anyone who patches the code; those images report as `mike@<version>`
+from the checked-out `VERSION`, with no commit unless you pass `GIT_SHA`. A local build reuses whatever
 `node:22-slim` Docker has cached, and an old cached base can be older than
 the Node 22.19 the images need; run `docker compose build --pull` before `up` to
 refresh it. The backend image
