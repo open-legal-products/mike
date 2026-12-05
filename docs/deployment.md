@@ -363,6 +363,14 @@ job exits. Run this as a release job before directing traffic to the new
 backend; backend startup itself only reads the database. Docker Compose runs
 this sequence automatically for local/self-hosted deployments.
 
+The commit lookup uses GitHub's REST API, which allows 60 anonymous requests
+an hour per source address. Set `MIKE_WORKFLOWS_GITHUB_TOKEN` (a token with no
+scopes is enough) when the job reports that the limit is exhausted. If GitHub
+refuses, cannot be reached, or cuts a response off after answering, and
+`mike_workflows` already holds active workflows, the job keeps them, logs a
+warning and exits 0, so the backend starts on the previous catalog. On a first
+install, with no active workflows, the job still fails.
+
 ## Document parsing resources
 
 Indexing, chat reads, tabular sources, and legacy text precomputation share one
