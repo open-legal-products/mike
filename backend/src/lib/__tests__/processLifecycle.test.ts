@@ -1,9 +1,13 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { AddressInfo } from "node:net";
 import * as Sentry from "@sentry/node";
 import express from "express";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  isReported,
   reportError,
   resetSentryForTests,
   scrubEvent,
@@ -12,6 +16,7 @@ import { diagnosticEvent } from "../observability/sentryPrivacy";
 import { validateRuntimeConfiguration } from "../runtimeConfig";
 import {
   closeHttpServer,
+  createBootReportMarker,
   createShutdown,
   failBoot,
   listenOrFail,
@@ -166,6 +171,257 @@ describe("failBoot (MIKE-BACKEND-2 / -3)", () => {
       "Failure in boot / runtime-config / configuration_invalid",
     );
     expect(JSON.stringify(event)).not.toMatch(/PRIVATE|https in production/);
+  });
+});
+
+// MIKE-BACKEND-5M: a backend that refuses to boot is
+// restarted by its supervisor, and each restart is a new process with an
+// empty in-memory Sentry budget, so one install with a placeholder secret
+// sent a fatal event per restart. Each failBoot below stands for one boot.
+describe("failBoot in a restart loop (MIKE-BACKEND-5M)", () => {
+  const HOUR = 60 * 60_000;
+  let dir: string;
+  let clock: number;
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "boot-report-marker-"));
+    clock = Date.UTC(2026, 11, 1, 13, 0, 0);
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function configurationFailure(...fields: string[]) {
+    return Object.assign(
+      new Error(`Backend authentication configuration is invalid:\n- ${fields[0]} is still set to the .env.example placeholder`),
+      { code: "configuration_invalid", configurationFields: fields },
+    );
+  }
+
+  /** One boot: a new process, the same temp directory. */
+  async function boot(failure: unknown, file = path.join(dir, "reports.json")) {
+    const effects = {
+      ...fakeEffects(),
+      bootReports: createBootReportMarker({ file, now: () => clock }),
+    };
+    await failBoot(failure, "runtime-config", effects);
+    return effects;
+  }
+
+  it("reports the first boot failure and records nothing but its identity", async () => {
+    const failure = configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET");
+    const effects = await boot(failure);
+    expect(effects.report).toHaveBeenCalledWith(failure, {
+      tags: { component: "boot", stage: "runtime-config", boot_failure_count: 1 },
+      level: "fatal",
+    });
+    expect(JSON.parse(readFileSync(path.join(dir, "reports.json"), "utf8"))).toEqual({
+      "runtime-config|configuration_invalid|USER_API_KEYS_ENCRYPTION_SECRET": {
+        reportedAt: clock,
+        boots: 1,
+      },
+    });
+  });
+
+  it("does not report the same failure again within 24 hours, and still logs and exits 1", async () => {
+    await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+    clock += 23 * HOUR;
+    const failure = configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET");
+    const effects = await boot(failure);
+    expect(effects.report).not.toHaveBeenCalled();
+    expect(effects.logError).toHaveBeenCalledWith("Mike backend failed to start:", failure);
+    expect(effects.flush).toHaveBeenCalledOnce();
+    expect(effects.exit).toHaveBeenCalledWith(1);
+    // Or the console bridge would file the log line as an event of its own.
+    expect(isReported(failure)).toBe(true);
+  });
+
+  it("reports a failure that names a different set of fields", async () => {
+    await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+    const both = await boot(
+      configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET", "DOWNLOAD_SIGNING_SECRET"),
+    );
+    expect(both.report).toHaveBeenCalledOnce();
+    // The same two fields in another order are the same failure.
+    const reordered = await boot(
+      configurationFailure("DOWNLOAD_SIGNING_SECRET", "USER_API_KEYS_ENCRYPTION_SECRET"),
+    );
+    expect(reordered.report).not.toHaveBeenCalled();
+  });
+
+  it("reports the same failure again once 24 hours have passed", async () => {
+    await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+    clock += 24 * HOUR;
+    const effects = await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+    expect(effects.report).toHaveBeenCalledOnce();
+    clock += HOUR;
+    const repeat = await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+    expect(repeat.report).not.toHaveBeenCalled();
+  });
+
+  it("reports every boot when the temp directory cannot be written", async () => {
+    const file = path.join(dir, "missing-directory", "reports.json");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const effects = await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"), file);
+      expect(effects.report).toHaveBeenCalledOnce();
+      expect(effects.exit).toHaveBeenCalledWith(1);
+    }
+  });
+
+  it("reports when the marker is unreadable or dated in the future", async () => {
+    const file = path.join(dir, "reports.json");
+    writeFileSync(file, "not json");
+    const unreadable = await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+    expect(unreadable.report).toHaveBeenCalledOnce();
+    writeFileSync(
+      file,
+      JSON.stringify({
+        "runtime-config|configuration_invalid|USER_API_KEYS_ENCRYPTION_SECRET": {
+          reportedAt: clock + HOUR,
+          boots: 3,
+        },
+      }),
+    );
+    const future = await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+    expect(future.report).toHaveBeenCalledOnce();
+  });
+
+  it("says how many boots in a row have failed when it reports again", async () => {
+    const tags = (effects: Awaited<ReturnType<typeof boot>>) =>
+      effects.report.mock.calls[0]?.[1]?.tags;
+    for (let restart = 0; restart < 5; restart++) {
+      await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+    }
+    clock += 24 * HOUR;
+    const nextDay = await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+    expect(tags(nextDay)).toMatchObject({ boot_failure_count: 6 });
+
+    // A boot that fails another way, or one that succeeds, ends the run.
+    const other = await boot(configurationFailure("DOWNLOAD_SIGNING_SECRET"));
+    expect(tags(other)).toMatchObject({ boot_failure_count: 1 });
+    clock += 24 * HOUR;
+    const back = await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+    expect(tags(back)).toMatchObject({ boot_failure_count: 1 });
+
+    createBootReportMarker({ file: path.join(dir, "reports.json"), now: () => clock }).succeeded();
+    const afterSuccess = await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+    // Still inside the 24 hours of the last report: counted, not reported.
+    expect(afterSuccess.report).not.toHaveBeenCalled();
+    clock += 24 * HOUR;
+    const reported = await boot(configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+    expect(tags(reported)).toMatchObject({ boot_failure_count: 2 });
+  });
+
+  it("leaves the count out when the temp directory cannot be written", async () => {
+    const effects = await boot(
+      configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"),
+      path.join(dir, "missing-directory", "reports.json"),
+    );
+    expect(effects.report).toHaveBeenCalledWith(expect.anything(), {
+      tags: { component: "boot", stage: "runtime-config" },
+      level: "fatal",
+    });
+  });
+
+  it("a boot that reaches listening ends the run without creating the marker", async () => {
+    const file = path.join(dir, "reports.json");
+    const effects = {
+      ...fakeEffects(),
+      bootReports: createBootReportMarker({ file, now: () => clock }),
+    };
+    const server = listenOrFail(express(), 0, () => {}, effects);
+    await vi.waitFor(() => expect(server.listening).toBe(true));
+    await new Promise((resolve) => server.close(resolve));
+    expect(() => readFileSync(file)).toThrow();
+  });
+
+  it("always reports a failure that has no code to compare", async () => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const effects = await boot(new Error("bad key"));
+      expect(effects.report).toHaveBeenCalledOnce();
+    }
+  });
+
+  describe("two installs sharing one OS temp directory", () => {
+    const tempDirEnv = ["TMPDIR", "TMP", "TEMP"] as const;
+    let cwd: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      for (const name of tempDirEnv) vi.stubEnv(name, dir);
+      cwd = vi.spyOn(process, "cwd");
+    });
+    afterEach(() => {
+      cwd.mockRestore();
+      vi.unstubAllEnvs();
+    });
+
+    /** One boot of the install checked out at `installDir`, default marker. */
+    async function bootInstall(installDir: string, failure: unknown) {
+      cwd.mockReturnValue(installDir);
+      const effects = {
+        ...fakeEffects(),
+        bootReports: createBootReportMarker({ now: () => clock }),
+      };
+      await failBoot(failure, "runtime-config", effects);
+      return effects;
+    }
+
+    it("does not let one install suppress another's first report", async () => {
+      const first = await bootInstall(
+        "/srv/mike-a/backend",
+        configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"),
+      );
+      const second = await bootInstall(
+        "/srv/mike-b/backend",
+        configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"),
+      );
+      expect(first.report).toHaveBeenCalledOnce();
+      expect(second.report).toHaveBeenCalledOnce();
+      expect(second.report.mock.calls[0]?.[1]?.tags).toMatchObject({
+        boot_failure_count: 1,
+      });
+    });
+
+    it("still reports each install's repeat once a day", async () => {
+      await bootInstall("/srv/mike-a/backend", configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+      await bootInstall("/srv/mike-b/backend", configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+      clock += HOUR;
+      const repeatA = await bootInstall(
+        "/srv/mike-a/backend",
+        configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"),
+      );
+      const repeatB = await bootInstall(
+        "/srv/mike-b/backend",
+        configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"),
+      );
+      expect(repeatA.report).not.toHaveBeenCalled();
+      expect(repeatB.report).not.toHaveBeenCalled();
+    });
+
+    it("names its marker by a hash, never by the install path or anything else about it", async () => {
+      await bootInstall("/srv/mike-a/backend", configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+      const markers = readdirSync(dir);
+      expect(markers).toHaveLength(1);
+      expect(markers[0]).toMatch(/^mike-backend-boot-failure-reports-[0-9a-f]{16}\.json$/);
+      const content = readFileSync(path.join(dir, markers[0]!), "utf8");
+      expect(content).not.toMatch(/srv|mike-a/);
+    });
+
+    it("keeps reporting when an interrupted earlier write left a draft behind", async () => {
+      await bootInstall("/srv/mike-a/backend", configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+      const [marker] = readdirSync(dir);
+      // A container's backend is always pid 1, so a pid-named draft that a
+      // crash left behind would block every later write.
+      writeFileSync(path.join(dir, `${marker}.${process.pid}.tmp`), "");
+      clock += 24 * HOUR;
+      await bootInstall("/srv/mike-a/backend", configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"));
+      clock += HOUR;
+      const repeat = await bootInstall(
+        "/srv/mike-a/backend",
+        configurationFailure("USER_API_KEYS_ENCRYPTION_SECRET"),
+      );
+      expect(repeat.report).not.toHaveBeenCalled();
+    });
   });
 });
 

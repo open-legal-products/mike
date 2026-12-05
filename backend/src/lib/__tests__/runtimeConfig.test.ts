@@ -366,6 +366,8 @@ it("identifies invalid configuration fields without sending their values", () =>
     failure_code: "configuration_invalid",
     configuration_fields:
       "API_PUBLIC_URL,DOWNLOAD_SIGNING_SECRET,FRONTEND_URL,SUPABASE_PUBLISHABLE_KEY,SUPABASE_URL,USER_API_KEYS_ENCRYPTION_SECRET",
+    configuration_reasons:
+      "API_PUBLIC_URL:missing,DOWNLOAD_SIGNING_SECRET:missing,FRONTEND_URL:missing,SUPABASE_PUBLISHABLE_KEY:missing,SUPABASE_URL:malformed,USER_API_KEYS_ENCRYPTION_SECRET:missing",
   });
   expect(JSON.stringify(event)).not.toContain("PRIVATE");
 });
