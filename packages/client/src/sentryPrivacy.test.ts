@@ -533,3 +533,14 @@ it('keeps a spec-defined DOMException name as the type, but not a custom one', (
   retainExceptionTypes(custom, [new DOMException('x', 'JaneDoeClaimError')]);
   expect(custom[0]!.type).toBe('Error');
 });
+
+it('keeps document-text source facts only as their fixed words, never a path, name or exact size', () => {
+  const facts = { storage_failure: 'not_found', storage_backend: 's3', text_job_origin: 'requeue_or_backfill', file_type_class: 'pdf', size_bucket: 'under_1mb' };
+  expect(diagnosticEvent({ tags: facts }).tags).toEqual(facts);
+  for (const storage_failure of ['ambiguous_404', 'bucket_not_found'])
+    expect(diagnosticEvent({ tags: { storage_failure } }).tags).toEqual({ storage_failure });
+  const leaked = { storage_failure: 'documents/u1/d1/source.pdf', storage_backend: 'https://storage.firm.example', text_job_origin: 'jane.doe@example.com', file_type_class: 'Synthetic_Client_NDA.pdf', size_bucket: '2500000' };
+  const out = diagnosticEvent({ tags: leaked });
+  expect(out.tags).toEqual({});
+  expect(JSON.stringify(out)).not.toMatch(/source\.pdf|firm\.example|jane|Synthetic|2500000/);
+});
