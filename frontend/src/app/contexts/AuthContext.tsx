@@ -26,6 +26,7 @@ import {
     notifyError,
 } from "@/app/lib/userFacingError";
 import { clearToasts, dismissToastsWithKey } from "@mike/ui";
+import { GATEWAY_MISCONFIGURED_CODE, GATEWAY_MISCONFIGURED_MESSAGE } from "@mike/client";
 
 type User = AuthUser;
 
@@ -46,8 +47,18 @@ const AUTH_SYNC_CHANNEL = "mike-auth-state";
 const AUTH_SYNC_STORAGE_KEY = "mike-auth-state-change";
 const SESSION_ERROR_MESSAGE =
     "We could not check your session. Please try again.";
+/**
+ * What the sign-in screens say about a failed session check. A server with
+ * no usable API_BASE_URL cannot answer a second try either, so it gets the
+ * sentence that says so in place of "try again".
+ */
+function sessionErrorMessage(error: unknown): string {
+    return describeError(error).code === GATEWAY_MISCONFIGURED_CODE
+        ? GATEWAY_MISCONFIGURED_MESSAGE
+        : SESSION_ERROR_MESSAGE;
+}
 /** One toast for the session, however many background checks fail. */
-const SESSION_TOAST_KEY = "auth-session";
+export const SESSION_TOAST_KEY = "auth-session";
 const EXPIRED_SESSION_MESSAGE = "Your session expired. Please log in again.";
 /** Retry delays for a session check the server could not answer. */
 const SESSION_RETRY_BASE_MS = 1_000;
@@ -149,7 +160,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         async () => {},
     );
     const reportSessionFailure = useCallback((error: unknown) => {
-        setAuthError(SESSION_ERROR_MESSAGE);
+        setAuthError(sessionErrorMessage(error));
         // Sign-in screens show `authError` themselves, with their own
         // Retry; a toast there repeated it and then contradicted the
         // form's next error.
@@ -211,7 +222,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                     setAuthLoading(false);
                 }
                 if (notify || firstOfStreak) reportSessionFailure(error);
-                else setAuthError(SESSION_ERROR_MESSAGE);
+                else setAuthError(sessionErrorMessage(error));
             }
         },
         [fetchAndApplySession, reportSessionFailure],
@@ -324,7 +335,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             broadcastAuthState(nextUser ? "signed-in" : "signed-out");
             return nextUser;
         } catch (error) {
-            setAuthError(SESSION_ERROR_MESSAGE);
+            setAuthError(sessionErrorMessage(error));
             setAuthLoading(false);
             throw error;
         }
