@@ -35,10 +35,10 @@ export async function openAssistant(app) {
   const guest = page.getByRole("button", { name: "Continue on this Mac" });
   const input = page.getByPlaceholder("How can I help?");
   await setup.or(guest).or(input).first().waitFor({ timeout: 120_000 });
-  if (await setup.isVisible()) {
-    await continueSetup(page);
-    await guest.or(input).first().waitFor({ timeout: 120_000 });
-  }
+  if (await setup.isVisible()) await continueSetup(page).catch(() => {});
+  // A caller may have pressed Continue itself, so the screen can go between
+  // the two checks above; either way wait for what follows it.
+  await guest.or(input).first().waitFor({ timeout: 120_000 });
   if (!(await input.isVisible())) {
     await guest.click(deadline);
     await completeOnboardingIfRequired(page);
