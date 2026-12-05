@@ -51,6 +51,14 @@ describe("isMissingObject", () => {
     expect(isMissingObject({ status: 400, statusCode: "404", message: "Bucket not found" })).toBe(false);
     expect(isMissingObject({ status: 404, code: "NoSuchBucket" })).toBe(false);
     expect(isMissingObject({ status: 403, statusCode: "403", message: "invalid signature" })).toBe(false);
+  });
+
+  it("does not take a 404 that does not name the object as a missing object", () => {
+    // A gateway's HTML page or an empty body: the adapter has only the status.
+    expect(isMissingObject({ status: 404, statusCode: "404", message: "Storage HTTP 404" })).toBe(false);
+    // storage-js's answer to the same non-JSON 404 (headFile).
+    expect(isMissingObject({ status: 404, statusCode: "404", message: "Not Found" })).toBe(false);
+    expect(isMissingObject({ status: 404, statusCode: "404", message: "no Route matched with those values" })).toBe(false);
     expect(isMissingObject(null)).toBe(false);
   });
 });
