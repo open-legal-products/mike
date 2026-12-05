@@ -5,6 +5,7 @@ import {
   prepareWorkflowCatalog,
   removePreparedWorkflowCatalog,
   validateWorkflowCatalogDocument,
+  WorkflowSourceError,
   type WorkflowCatalogSourceOptions,
   type WorkflowCatalogSourceWorkflow,
 } from "./workflowCatalogSource";
@@ -94,5 +95,38 @@ export async function syncWorkflowCatalog(
     };
   } finally {
     await removePreparedWorkflowCatalog(prepared);
+  }
+}
+
+export type WorkflowCatalogSyncOutcome =
+  | { outcome: "synced"; result: WorkflowCatalogSyncResult }
+  | { outcome: "kept"; workflows: number; error: WorkflowSourceError };
+
+/** Only active rows are a catalog the backend can serve. */
+async function existingWorkflowCount(db: Db): Promise<number> {
+  const { count, error } = await db
+    .from("mike_workflows")
+    .select("id", { count: "exact", head: true })
+    .eq("active", true);
+  return error ? 0 : (count ?? 0);
+}
+
+/**
+ * Sync the catalog, but do not fail an install that already has one because
+ * GitHub would not serve the source this time: the replace is transactional,
+ * so the previous catalog is intact and the backend can start on it. Every
+ * other failure, and any failure with no catalog to fall back on, is thrown.
+ */
+export async function syncWorkflowCatalogOrKeepExisting(
+  db: Db,
+  options: WorkflowCatalogSourceOptions = {},
+): Promise<WorkflowCatalogSyncOutcome> {
+  try {
+    return { outcome: "synced", result: await syncWorkflowCatalog(db, options) };
+  } catch (error) {
+    if (!(error instanceof WorkflowSourceError)) throw error;
+    const workflows = await existingWorkflowCount(db);
+    if (workflows === 0) throw error;
+    return { outcome: "kept", workflows, error };
   }
 }
