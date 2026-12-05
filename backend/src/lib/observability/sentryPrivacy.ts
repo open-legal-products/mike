@@ -87,6 +87,14 @@ const ENUMS = DIAGNOSTIC_VOCABULARY;
 const ROUTE_PARTS = new Set(('word-chat orgs single-documents tabular-review quick-actions workflow-addons audit manifest-signing-key api auth login logout refresh session user users projects directory people access memory ids filter-options folder-paths resolve folder documents versions files folders upload uploads upload-sessions parts complete abort content download preview source text conversion chats chat messages stream cancel assistant tabular tabular-reviews reviews rows columns cells run results export workflows playbooks templates library models configured ollama openrouter vercel opencode-go bedrock azure azure-foundry vertex xai custom settings profile organizations members permissions shares keys api-keys health observability sentry-test').split(' '));
 const ID_KEYS = new Set(('request_id requestId document_id documentId file_id fileId job_id jobId review_id reviewId row_id rowId session_id sessionId version_id versionId run_id import_id playbook_id').split(' '));
 const CONFIGURATION_FIELDS = new Set('SUPABASE_URL SUPABASE_PUBLISHABLE_KEY SUPABASE_ANON_KEY SUPABASE_SECRET_KEY AUTH_HANDOFF_ENCRYPTION_SECRET DOWNLOAD_SIGNING_SECRET USER_API_KEYS_ENCRYPTION_SECRET MCP_CONNECTORS_ENCRYPTION_SECRET FRONTEND_URL API_PUBLIC_URL WORD_ADDIN_URL'.split(' '));
+/** Why a configuration field was rejected, as a fixed code: never the value or its length. */
+const CONFIGURATION_REASONS = new Set('placeholder too_short missing malformed not_https demo_key invalid'.split(' '));
+/** One `FIELD:reason` pair of an allowlisted field name and a fixed reason code. */
+function isConfigurationReason(pair: unknown): pair is string {
+  if (typeof pair !== 'string') return false;
+  const parts = pair.split(':');
+  return parts.length === 2 && CONFIGURATION_FIELDS.has(parts[0]!) && CONFIGURATION_REASONS.has(parts[1]!);
+}
 /** Static exception identifiers are trusted under the source contract, not because of this syntax check. */
 const ERROR_TYPE = /^[A-Z][A-Za-z0-9]{1,60}(?:Error|Warning|Exception)$|^(?:Error|Warning)$/;
 // A DOMException's constructor is always DOMException; its spec-defined name is
@@ -223,13 +231,14 @@ function tagsFor(value: unknown): RecordValue {
     else if (typeof entry === 'string' && Object.hasOwn(ENUMS, key) && ENUMS[key]!.has(entry)) out[key] = entry;
     else if (ID_KEYS.has(key) && typeof entry === 'string' && UUID.test(entry)) out[key] = entry;
     else if (key === 'configuration_fields' && typeof entry === 'string' && entry.length < 250 && entry.split(',').every(field => CONFIGURATION_FIELDS.has(field))) out[key] = entry;
+    else if (key === 'configuration_reasons' && typeof entry === 'string' && entry.length <= 200 && entry.split(',').every(isConfigurationReason)) out[key] = entry;
     else if (key === 'office_version' && typeof entry === 'string' && /^\d+(?:\.\d+){1,4}$/.test(entry) && entry.length < 30) out[key] = entry;
     else if (key === 'warning_listener_count' && typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 0 && entry <= 1_000_000) out[key] = entry;
     else if (key === 'warning_code' && typeof entry === 'string' && (/^DEP\d{4}$/.test(entry) || SDK_WARNING_CODES.has(entry))) out[key] = entry;
     else if (key === 'what' && isDiagnosticLabel(entry)) out.stage = entry;
     else if (key === 'http_route' && typeof entry === 'string') out[key] = diagnosticRoute(entry);
     else if ((key === 'http_status' || key === 'dependency_status') && /^\d{3}$/.test(String(entry)) && Number(entry) >= 100 && Number(entry) <= 599) out[key] = Number(entry);
-    else if (key === 'network_failure_count' && Number.isInteger(entry) && Number(entry) >= 1 && Number(entry) <= 100000) out[key] = Number(entry);
+    else if ((key === 'network_failure_count' || key === 'boot_failure_count') && Number.isInteger(entry) && Number(entry) >= 1 && Number(entry) <= 100000) out[key] = Number(entry);
     else if (key === 'outage_minutes' && /^\d{1,6}$/.test(String(entry))) out[key] = Number(entry);
     else if ((key === 'network' || key === 'project') && (entry === true || entry === false || entry === 'true' || entry === 'false')) out[key] = entry;
   }
@@ -254,6 +263,13 @@ export function diagnosticErrorTags(error: unknown): Record<string, string | num
       if (Array.isArray(item.configurationFields)) {
         const fields = [...new Set(item.configurationFields.slice(0, 10).filter(field => typeof field === 'string' && CONFIGURATION_FIELDS.has(field)))];
         if (fields.length) tags.configuration_fields = fields.sort().join(',');
+      }
+      const reasons = item.configurationReasons;
+      if (reasons && typeof reasons === 'object' && !Array.isArray(reasons)) {
+        const pairs = Object.entries(reasons).slice(0, 20).map(([field, reason]) => typeof reason === 'string' ? `${field}:${reason}` : null).filter(isConfigurationReason).sort();
+        // Sentry cuts a tag value at 200 characters; drop whole pairs instead.
+        while (pairs.join(',').length > 200) pairs.pop();
+        if (pairs.length) tags.configuration_reasons = pairs.join(',');
       }
       const providerError = typeof item.name === 'string' && Object.hasOwn(PROVIDER_ERROR_KIND, item.name)
         ? PROVIDER_ERROR_KIND[item.name] : undefined;
