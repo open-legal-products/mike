@@ -6,7 +6,17 @@
   },
   "files": [
     "src/**/*",
-    "package.json"
+    "!src/**/*.test.*",
+    "!src/pi/runtime.mjs",
+    "package.json",
+    {
+      "from": "bundle/pi",
+      "to": "src/pi",
+      "filter": [
+        "runtime.mjs",
+        "runtime.THIRD_PARTY_NOTICES.txt"
+      ]
+    }
   ],
   "mac": {
     "category": "public.app-category.productivity",
