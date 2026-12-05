@@ -186,8 +186,12 @@ documentsRouter.post("/download-zip", requireAuth, asyncRoute(async (req, res) =
     if (!result.ok) {
         if (result.kind === "internal")
             return void sendInternalError(res, result.error);
-        const status = result.kind === "limit" ? 413 : 404;
-        return void res.status(status).json({ detail: result.detail });
+        if (result.kind === "limit")
+            return void res.status(413).json({
+                code: "download_too_large",
+                detail: result.detail,
+            });
+        return void res.status(404).json({ detail: result.detail });
     }
 
     // Streaming lives here rather than in the service: each entry is read
