@@ -4,10 +4,14 @@ import { createServerSupabase } from "../lib/supabase";
 import {
   flushSentry,
   reportError,
+  reportsToMikeAsCommunity,
   setOperation,
 } from "../lib/observability/sentry";
 import { WorkflowSourceError } from "../lib/workflowCatalogSource";
-import { syncWorkflowCatalogOrKeepExisting } from "../lib/workflowCatalogSync";
+import {
+  syncWorkflowCatalogOrKeepExisting,
+  WorkflowAssetStorageRestrictedError,
+} from "../lib/workflowCatalogSync";
 
 /** What Sentry may know about a refusal by GitHub: fixed words, no values. */
 function sourceTags(error: unknown, catalog: "kept" | "missing") {
@@ -42,6 +46,24 @@ async function main() {
 }
 
 void main().catch(async (error) => {
+  // The install's storage provider has restricted its account: the operator's
+  // to fix, so it is said plainly. console.warn, since the console bridge
+  // files every console.error. A community install reporting to the Mike
+  // project sends nothing; the official deployment and an operator's own
+  // Sentry project still get one warning per run.
+  if (error instanceof WorkflowAssetStorageRestrictedError) {
+    console.warn(error.message);
+    if (!reportsToMikeAsCommunity()) {
+      reportError(
+        new AppError("workflows.sync_failed", "Mike workflow sync failed", {
+          cause: error,
+        }),
+        { tags: { component: "workflow-sync" }, level: "warning" },
+      );
+      await flushSentry();
+    }
+    return process.exit(1);
+  }
   // The sync's own failure (a git fetch, an upload, the replace RPC) is the
   // cause, so its code reaches Sentry as failure_code under one kind. The
   // reported object is also what gets logged, so the console bridge files
