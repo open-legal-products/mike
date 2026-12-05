@@ -184,6 +184,33 @@ text and the link, then reload the chat and confirm the source opens again
 from LDH rather than from stored text. Automated fixtures
 cannot establish live provider authorization, retrieval, or model accuracy.
 
+## LexRay
+
+LexRay provides EU and UK legislation research. To connect it, open
+**Settings > Connectors > + Custom** in your chosen Mike workspace, fill in
+these fields, and click **Connect**:
+
+| Field | Value |
+| --- | --- |
+| **Label** | `LexRay` |
+| **URL endpoint** | `https://lexray.simmons-simmons.com/mcp/` |
+| **Bearer token** | Leave blank for public EU legislation metadata, or paste your personal LexRay API key. |
+
+For article text, use a key from the **Profile** page of a LexRay account with
+full-content access (an active trial or subscription). Accept the current
+terms in LexRay first. Paste the key by itself in **Bearer token** and leave
+**Custom headers** empty. To add a key later, open the installed connector
+and enter it under **Details**. If your plan changes, use **Refresh** in the
+connector's Tools view to reload the tools available to your account.
+
+To check the public connection in an Assistant chat in the same workspace,
+ask “Use LexRay's `search_instruments` tool to look up CELEX ID `32016R0679`
+with a limit of one result. Return the title and source link.” Check that Mike
+called the tool and that the result identifies the EU General Data Protection
+Regulation. With full-content access, ask for Article 5 using `get_article`
+with `text_only: true`. Requests for one article at a time help keep results
+within Mike's tool output limit.
+
 ## Security and tool controls
 
 - Connector bearer tokens, custom headers, and OAuth tokens are encrypted at
