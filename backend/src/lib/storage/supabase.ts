@@ -36,20 +36,22 @@ type StorageErrorShape = {
 };
 
 /**
- * Supabase Storage answers a missing object with HTTP 400 or 404 and a body
- * whose statusCode is "404" ("Object not found", code NoSuchKey on newer
- * servers). A missing *bucket* uses the same statusCode, so it is told apart
- * by its own code/message: a wrong bucket name must stay a failure, or the
- * durable cleanup jobs would record never-deleted bytes as gone (see the
- * matching note in ./s3.ts deleteFile).
+ * Supabase Storage answers a missing object with HTTP 400 or 404 and a JSON
+ * body that names the object: code NoSuchKey on current servers, message
+ * "Object not found" on every version. Only that answer is a missing object.
+ * A 404 without it (an HTML page or empty body from a gateway or proxy, a
+ * wrong base URL) says nothing about the object and stays a failure, so the
+ * caller retries it instead of recording the file as gone. A missing
+ * *bucket* uses the same statusCode with its own code/message and stays a
+ * failure too, or the durable cleanup jobs would record never-deleted bytes
+ * as gone (see the matching note in ./s3.ts deleteFile).
  */
 export function isMissingObject(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
-  const { status, statusCode, code, message } = error as StorageErrorShape;
+  const { code, message } = error as StorageErrorShape;
   const text = typeof message === "string" ? message.toLowerCase() : "";
   if (code === "NoSuchBucket" || text.includes("bucket not found")) return false;
-  if (code === "NoSuchKey") return true;
-  return statusCode === "404" || status === 404 || text === "object not found";
+  return code === "NoSuchKey" || text === "object not found";
 }
 
 /** Supabase Storage's answer when the destination of a write already exists. */

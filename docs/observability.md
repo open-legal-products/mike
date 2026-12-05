@@ -347,6 +347,15 @@ the backend, Next server/edge, browser, and all Word add-in entries.
   so 403/404/405/413 are the deployment's storage or proxy, not the file.
   Online means the browser reports connectivity, not that a server is reachable. Arbitrary
   codes/names/messages and dependency metadata are not transmitted.
+- A document text job that cannot read its source file adds
+  `storage_failure` (not_found/ambiguous_404/bucket_not_found/access_denied/storage_unconfigured/timeout/other;
+  `not_found` only for the store's own missing-object answer, which fails the
+  job once; a 404 that does not name the object is `ambiguous_404` and retried),
+  `storage_backend` (s3/fs/supabase/custom), `text_job_origin`
+  (new_version/requeue_or_backfill/unknown), `file_type_class`
+  (pdf/word/spreadsheet/presentation/other) and `size_bucket`
+  (under_1mb/1mb_to_10mb/10mb_to_50mb/over_50mb/unknown). Never the
+  storage key, file name, exact size or a document ID.
 - Queue diagnostics retain static `queue` labels and bounded numeric
   `network_failure_count` and `outage_minutes`. Parser retry verdicts stay local;
   event kinds identify deterministic parse failures without transmitting parser

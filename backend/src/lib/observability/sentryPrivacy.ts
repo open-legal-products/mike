@@ -74,6 +74,13 @@ export const DIAGNOSTIC_VOCABULARY: Record<string, ReadonlySet<string>> = Object
   storage: 'local cloud',
   storage_operation: 'HEAD copy upload download delete',
   storage_target: 'loopback mixed_content cross_origin same_origin',
+  // Why a document's source file could not be read, which adapter serves storage, what queued the
+  // text job and how large the file is: fixed words only, never a key, path, name or exact size.
+  storage_failure: 'not_found ambiguous_404 bucket_not_found access_denied storage_unconfigured timeout other',
+  storage_backend: 's3 fs supabase custom',
+  text_job_origin: 'new_version requeue_or_backfill unknown',
+  file_type_class: 'pdf word spreadsheet presentation other',
+  size_bucket: 'under_1mb 1mb_to_10mb 10mb_to_50mb over_50mb unknown',
   // Node's own process warnings (reported by the backend's 'warning' listener).
   warning_emitter: 'EventEmitter Socket TLSSocket ClientRequest ServerResponse AbortSignal Worker Redis',
   warning_event: 'abort data end error close finish drain readable connect ready timeout',

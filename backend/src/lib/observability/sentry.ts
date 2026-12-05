@@ -1297,6 +1297,18 @@ export function setOperation(operation: Operation): void {
 }
 
 /**
+ * Facts about the current request or job, for every event captured until it
+ * finishes. Each value must be one of a fixed set of words: the privacy
+ * boundary keeps a tag only when its key and value are both in
+ * DIAGNOSTIC_VOCABULARY (sentryPrivacy.ts) and drops anything else.
+ */
+export function setDiagnosticTags(tags: Readonly<Record<string, string>>): void {
+  if (!initialized) return;
+  const scope = Sentry.getIsolationScope();
+  for (const [key, value] of Object.entries(tags)) scope.setTag(key, value);
+}
+
+/**
  * Record that the current request or job reached a stage. The stages a
  * failed operation passed through arrive on its event as breadcrumbs, so a
  * failure in `seal-recover` is distinguishable from the same throw reached
