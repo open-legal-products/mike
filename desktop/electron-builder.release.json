@@ -6,6 +6,7 @@
   },
   "files": [
     "src/**/*",
+    "!src/**/*.test.*",
     "package.json"
   ],
   "mac": {

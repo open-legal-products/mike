@@ -275,7 +275,18 @@ MIKE_E2E_DEV=1 npm run e2e:local   # fresh-userData first-run e2e, dev mode
 npm run local:stage    # stage built app into local-stack/app for packaging
 npm run dist:local     # package Mike.app WITH the whole stack inside (ad-hoc signed)
 npm run e2e:local      # same first-run e2e against the PACKAGED app
+node scripts/check-app-size.mjs   # the packaged app's size per part, against its budget
 ```
+
+Packaging ships bundles, not dependency trees. `local:stage` bundles the
+backend with esbuild (`scripts/bundle-backend.mjs`): `dist/` holds `main.js`
+(the API and its worker threads) and the parser children `process.js` and
+`googleDriveExtractChild.js`, and `node_modules/` keeps only `pdfjs-dist` and
+the root of `@earendil-works/pi-codemode`, which load files beside their own
+modules, with their dependencies. The license files of the bundled packages ship
+beside the bundle (`dist/THIRD_PARTY_NOTICES.txt` in the backend). The bundles are not
+minified; a stack frame's line in `main.js` follows a `// node_modules/...` or
+`// dist/...` comment naming the module it comes from.
 
 Known limits (deliberate v1 scope): password reset by email needs an SMTP
 server, so it's unavailable in local mode (stated on the connect screen);

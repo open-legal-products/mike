@@ -15,7 +15,8 @@
 #
 #   packaged   the whole pipeline a release would run — fetch binaries,
 #              build backend + standalone frontend, stage, package Mike.app
-#              (ad-hoc signed) — then e2e/local.e2e.mjs drives the PACKAGED app:
+#              (ad-hoc signed), check it against its size budget
+#              (scripts/check-app-size.mjs) — then e2e/local.e2e.mjs drives the PACKAGED app:
 #              cold first run (initdb → signup → project → upload →
 #              blob-token download → guest ×2), quit, and the returning-user
 #              relaunch on the same workspace.
@@ -203,6 +204,9 @@ jobs:
         run: |
           npm run local:stage --prefix desktop
           npm run dist:local --prefix desktop
+
+      - name: Packaged app size within budget
+        run: node desktop/scripts/check-app-size.mjs
 
       # Inspect the shipped binary itself, without repairing a test copy.
       - name: Audit packaged PostgREST linkage

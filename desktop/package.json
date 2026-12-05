@@ -36,6 +36,7 @@
   "devDependencies": {
     "electron": "^38.3.0",
     "electron-builder": "^26.0.12",
+    "esbuild": "0.28.2",
     "playwright-core": "^1.61.1"
   },
   "dependencies": {
