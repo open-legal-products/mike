@@ -15,7 +15,7 @@ if (!fs.existsSync(path.join(app, "Contents"))) throw new Error(`No packaged app
 const MiB = 1024 * 1024;
 const resources = path.join(app, "Contents", "Resources");
 // Budgets sit a little above the sizes measured when they were set (total
-// 744, backend 85, frontend 152, shell 3). Raise one deliberately, with the
+// 743, backend 85, frontend 152, shell 1). Raise one deliberately, with the
 // reason, when the app has to grow.
 const PARTS = [
   { name: "Electron framework", dir: path.join(app, "Contents", "Frameworks") },
