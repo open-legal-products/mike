@@ -2,14 +2,14 @@
 // each part takes, so a dependency or packaging change that bloats the
 // download is noticed when it lands.
 //
-// Usage: node scripts/check-app-size.mjs [path/to/Mike.app]
+// Usage: node scripts/check-app-size.mjs [path/to/MikeOSS.app]
 // (default: the dist:local output). Sizes are disk usage in MiB, as
 // `du -sm` reports them.
 import fs from "node:fs";
 import path from "node:path";
 
 const desktop = path.join(import.meta.dirname, "..");
-const app = path.resolve(process.argv[2] ?? path.join(desktop, "dist", process.arch === "arm64" ? "mac-arm64" : "mac", "Mike.app"));
+const app = path.resolve(process.argv[2] ?? path.join(desktop, "dist", process.arch === "arm64" ? "mac-arm64" : "mac", "MikeOSS.app"));
 if (!fs.existsSync(path.join(app, "Contents"))) throw new Error(`No packaged app at ${app}; run dist:local first`);
 
 const MiB = 1024 * 1024;

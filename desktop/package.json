@@ -1,6 +1,6 @@
 {
   "name": "mike-desktop",
-  "productName": "Mike",
+  "productName": "MikeOSS",
   "version": "0.1.0",
   "private": true,
   "description": "Mike desktop app for macOS and Windows",

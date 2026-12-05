@@ -36,7 +36,7 @@ npm run e2e:pi-recovery --prefix desktop
 ```
 
 `dist` fetches the native services, builds the backend and frontend, stages
-them, and packages `desktop/dist/mac-arm64/Mike.app`. The packaged tests use
+them, and packages `desktop/dist/mac-arm64/MikeOSS.app`. The packaged tests use
 isolated workspaces. The Pi chat test selects a loopback model using the regular
 picker, calls Mike’s workflow tool, and reopens the saved answer.
 `e2e:pi-recovery` kills the app while an answer is streaming and again after
@@ -230,7 +230,7 @@ Tests can select a separate profile with `MIKE_USER_DATA_DIR`.
 ## Launch the packaged Mac app
 
 ```bash
-open dist/mac-arm64/Mike.app
+open dist/mac-arm64/MikeOSS.app
 ```
 
 The development build uses an ad-hoc signature that macOS can verify locally.
@@ -240,7 +240,7 @@ To connect to a separate Mike deployment, use the connect screen (⌘⇧,) or
 supply its server URL at launch.
 
 ```bash
-open dist/mac-arm64/Mike.app --args --server-url=http://localhost:3100
+open dist/mac-arm64/MikeOSS.app --args --server-url=http://localhost:3100
 # or, without packaging:
 npm start -- --server-url=http://localhost:3100
 ```
@@ -273,7 +273,7 @@ npm run start:local    # dev-mode launch straight into local mode
 MIKE_E2E_DEV=1 npm run e2e:local   # fresh-userData first-run e2e, dev mode
 
 npm run local:stage    # stage built app into local-stack/app for packaging
-npm run dist:local     # package Mike.app WITH the whole stack inside (ad-hoc signed)
+npm run dist:local     # package MikeOSS.app WITH the whole stack inside (ad-hoc signed)
 npm run e2e:local      # same first-run e2e against the PACKAGED app
 node scripts/check-app-size.mjs   # the packaged app's size per part, against its budget
 ```
@@ -356,9 +356,9 @@ Notarization typically takes a few minutes; electron-builder blocks until Apple
 returns the ticket. Verify the result:
 
 ```bash
-codesign --verify --deep --strict --verbose=2 "dist/mac-arm64/Mike.app"
-xcrun stapler validate                          "dist/mac-arm64/Mike.app"
-spctl -a -vvv -t install                        "dist/mac-arm64/Mike.app"
+codesign --verify --deep --strict --verbose=2 "dist/mac-arm64/MikeOSS.app"
+xcrun stapler validate                          "dist/mac-arm64/MikeOSS.app"
+spctl -a -vvv -t install                        "dist/mac-arm64/MikeOSS.app"
 # the spctl line should print: source=Notarized Developer ID
 ```
 
@@ -414,10 +414,10 @@ Verify the result the same way as the shell build, plus spot-check a nested
 binary and run the packaged first-run e2e against the signed app:
 
 ```bash
-codesign --verify --deep --strict --verbose=2 dist/mac-arm64/Mike.app
-codesign -dv dist/mac-arm64/Mike.app/Contents/Resources/local-stack/bin/pg/bin/postgres
-xcrun stapler validate dist/mac-arm64/Mike.app
-spctl -a -vvv -t install dist/mac-arm64/Mike.app   # → Notarized Developer ID
+codesign --verify --deep --strict --verbose=2 dist/mac-arm64/MikeOSS.app
+codesign -dv dist/mac-arm64/MikeOSS.app/Contents/Resources/local-stack/bin/pg/bin/postgres
+xcrun stapler validate dist/mac-arm64/MikeOSS.app
+spctl -a -vvv -t install dist/mac-arm64/MikeOSS.app   # → Notarized Developer ID
 npm run e2e:local                                   # full boot inside the signed app
 ```
 
@@ -439,7 +439,7 @@ Two constraints worth knowing before touching anything here:
 Distributing the ad-hoc signed `.dmg` still works, it's just rougher for the
 downloader: the app opens as **System Settings → Privacy & Security → "Open
 Anyway"**, or from Terminal with
-`xattr -dr com.apple.quarantine /Applications/Mike.app`. (macOS 15 Sequoia
+`xattr -dr com.apple.quarantine /Applications/MikeOSS.app`. (macOS 15 Sequoia
 removed the old Control-click → Open shortcut, so it's the Settings pane or the
 `xattr` command now.) Nothing about the app is degraded — signing is purely the
 download-trust gate.
@@ -506,7 +506,7 @@ With the docker-compose stack running and the app packaged:
 npm run e2e
 ```
 
-Launches the **packaged** `Mike.app` (not `electron .`, so packaging
+Launches the **packaged** `MikeOSS.app` (not `electron .`, so packaging
 regressions fail too) with a CDP port, drives it with Playwright: asserts the
 shell connects and routes an anonymous user to `/login`, signs up a fresh
 user through the real UI (local stack autoconfirms), creates a project via
