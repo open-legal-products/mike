@@ -213,7 +213,7 @@ export function OrganizationSettingsProvider({
  * The sections an organization's settings offer the caller, `null` until
  * their role is known. A section they cannot use is not offered.
  */
-export function organizationSettingsSections(
+function organizationSettingsSections(
   orgId: string,
   role: OrgRole | undefined,
 ): SettingsSectionGroup[] | null {
