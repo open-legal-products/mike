@@ -59,6 +59,7 @@ export {
   spotlightFilename,
   createSubagentRunStore,
   purgeExpiredSubagentRuns,
+  type ApprovedActionEvent,
   type AskInputsResponseRequest,
   type AssistantEvent,
   type ChatDocumentReference,

@@ -21,10 +21,9 @@ import {
     type WebSearchPlan,
 } from "../../lib/webSearch";
 import { resolveRequestTimeZone } from "../../lib/userTime";
-import { createAssistantHistoryLoader, attachPriorReasoning, buildDocContext, buildMessages, buildUserPersonalisationPrompt, devLog, enrichWithPriorEvents, loadUserMessageSentTimes, buildWorkflowStore, appendAskInputsResponseToAssistantMessage, runApprovedConnectorActions, generateSpotlightNonce, type AskInputsResponseRequest, type ChatMessage, type SubagentDefaults } from "./engine/index";
+import { createAssistantHistoryLoader, attachPriorReasoning, buildDocContext, buildMessages, buildUserPersonalisationPrompt, devLog, enrichWithPriorEvents, loadUserMessageSentTimes, buildWorkflowStore, appendAskInputsResponseToAssistantMessage, runApprovedConnectorActions, generateSpotlightNonce, type ApprovedActionEvent, type AskInputsResponseRequest, type ChatMessage, type SubagentDefaults } from "./engine/index";
 import type { ExternalSource } from "../../lib/sourceDocuments";
 import { registerExternalSource } from "./engine/tools/externalSources";
-import type { McpToolEvent } from "@mike/contracts";
 import { getUserModelSettings, resolveUserChatSelection } from "../user/user.service";
 import {
     checkProjectAccess,
@@ -68,7 +67,7 @@ export type PreparedChatStream = {
     completedTurnPersisted: boolean;
     // Connector actions the user approved in this continuation, already run
     // and appended; the route streams them before the model continues.
-    approvalEvents: McpToolEvent[];
+    approvalEvents: ApprovedActionEvent[];
     // Whether the document-writing tools are offered this turn. A standalone
     // chat writes into the caller's own library, so it keeps them; a project
     // chat writes into the PROJECT, and that is a question about the caller's
@@ -399,7 +398,7 @@ export async function prepareChatStream(
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
     let completedTurnPersisted = true;
     let memoryTurn: MemoryConversationTurn | null = null;
-    let approvalEvents: McpToolEvent[] = [];
+    let approvalEvents: ApprovedActionEvent[] = [];
     // Sources carried in approved connector results, registered once the
     // request's document context exists.
     const approvedSources: ExternalSource[] = [];
@@ -447,6 +446,7 @@ export async function prepareChatStream(
             messageId: args.askInputsResponse.assistant_message_id,
             askEventId: args.askInputsResponse.ask_event_id,
             userId,
+            userEmail,
             orgId: contentOrgId,
             onExternalSource: (source) => approvedSources.push(source),
         });

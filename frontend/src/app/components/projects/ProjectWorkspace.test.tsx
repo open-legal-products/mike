@@ -1,15 +1,17 @@
 import { useEffect } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { getProject } from "@/app/lib/mikeApi";
+import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import {
     ProjectWorkspaceProvider,
     useProjectWorkspace,
 } from "./ProjectWorkspace";
 
+const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
-    useRouter: () => ({ push: vi.fn() }),
+    useRouter: () => router,
     useSelectedLayoutSegments: () => [],
 }));
 
@@ -136,5 +138,39 @@ describe("ProjectWorkspaceProvider", () => {
         await user.click(report);
 
         expect(seenProjects).toHaveLength(1);
+    });
+
+    it("follows the assistant renaming or deleting the project on screen", async () => {
+        seenProjects.length = 0;
+        router.replace.mockClear();
+        vi.mocked(getProject).mockResolvedValue({
+            id: "project-1",
+            name: "Before",
+        } as never);
+        render(
+            <ProjectWorkspaceProvider projectId="project-1">
+                <TrackProjectIdentity />
+            </ProjectWorkspaceProvider>,
+        );
+        await waitFor(() => expect(seenProjects).toHaveLength(1));
+
+        // Another project's change is not this page's.
+        vi.mocked(getProject).mockClear();
+        act(() => notifyProjectsChanged({ action: "update", id: "project-2" }));
+        act(() => notifyProjectsChanged({ action: "delete", id: "project-2" }));
+        expect(getProject).not.toHaveBeenCalled();
+        expect(router.replace).not.toHaveBeenCalled();
+
+        vi.mocked(getProject).mockResolvedValue({
+            id: "project-1",
+            name: "After",
+        } as never);
+        act(() => notifyProjectsChanged({ action: "update", id: "project-1" }));
+        await waitFor(() =>
+            expect(seenProjects.at(-1)).toMatchObject({ name: "After" }),
+        );
+
+        act(() => notifyProjectsChanged({ action: "delete", id: "project-1" }));
+        expect(router.replace).toHaveBeenCalledExactlyOnceWith("/projects");
     });
 });

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { Project } from "@/app/components/shared/types";
 import { useWorkspaceParam } from "@/app/contexts/WorkspaceContext";
 import { listProjects } from "@/app/lib/mikeApi";
+import { subscribeProjectChanges } from "@/app/lib/projectChanges";
 import { userFacingApiError } from "@/app/lib/userFacingError";
 
 type PickerState = {
@@ -27,6 +28,25 @@ export function useProjectPicker() {
     if (state.workspace !== workspace) {
         setState(emptyPicker(workspace, state.open));
     }
+
+    // A project the assistant created, renamed or deleted makes the loaded
+    // rows stale: forget them, so the picker loads again when it is open or
+    // next opened. A deleted project cannot stay selected.
+    useEffect(
+        () =>
+            subscribeProjectChanges((change) =>
+                setState((current) => ({
+                    ...current,
+                    projects: null,
+                    selectedId:
+                        change.action === "delete" &&
+                        change.id === current.selectedId
+                            ? null
+                            : current.selectedId,
+                })),
+            ),
+        [],
+    );
 
     const { open, projects } = state;
     useEffect(() => {

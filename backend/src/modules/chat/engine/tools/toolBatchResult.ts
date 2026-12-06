@@ -4,6 +4,7 @@
 import type {
   DocumentSearchEvent,
   TextCardEvent,
+  WorkspaceActionEvent,
 } from "@mike/contracts";
 import type { McpToolEvent } from "../../../../lib/mcpConnectors";
 import type { AskInputsEvent } from "../types";
@@ -41,6 +42,8 @@ export type ToolCallBatchResult = {
   courtlistenerEvents: CourtlistenerToolEvent[];
   caseCitationEvents: CaseCitationEvent[];
   mcpEvents: McpToolEvent[];
+  /** What the workspace tools did (see tools/workspaceTools.ts). */
+  workspaceEvents: WorkspaceActionEvent[];
   /**
    * The request-scoped source each connector result registered, by tool call
    * id (see tools/externalSources.ts). A recorder that persists tool results
@@ -65,6 +68,7 @@ export function emptyToolCallBatchResult(): ToolCallBatchResult {
     courtlistenerEvents: [],
     caseCitationEvents: [],
     mcpEvents: [],
+    workspaceEvents: [],
     externalSourceHandles: new Map(),
   };
 }

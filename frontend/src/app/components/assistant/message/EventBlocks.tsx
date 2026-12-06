@@ -8,7 +8,11 @@ import {
     EventDisclosureButton,
     EventLabel,
 } from "@/app/components/assistant/message/EventDisclosure";
-import { WorkflowSkeuoIcon } from "@/app/components/shared/AppSidebarSkeuoIcons";
+import Link from "next/link";
+import {
+    FolderSkeuoIcon,
+    WorkflowSkeuoIcon,
+} from "@/app/components/shared/AppSidebarSkeuoIcons";
 import { VersionChip } from "@/app/components/shared/VersionChip";
 import { API_BASE } from "@/app/lib/mikeApi";
 import { authenticatedFetch } from "@/app/lib/authEvents";
@@ -596,6 +600,81 @@ export function WorkflowAppliedBlock({
 
 const plural = (count: number, one: string, many: string) =>
     `${count} ${count === 1 ? one : many}`;
+
+type WorkspaceAction = Extract<AssistantEvent, { type: "workspace_action" }>;
+
+const WORKSPACE_ACTION_DONE: Record<WorkspaceAction["action"], string> = {
+    list: "Listed",
+    read: "Read",
+    create: "Created",
+    update: "Updated",
+    delete: "Deleted",
+};
+const WORKSPACE_ACTION_FAILED: Record<WorkspaceAction["action"], string> = {
+    list: "Could not list projects",
+    read: "Could not read project",
+    create: "Could not create project",
+    update: "Could not update project",
+    delete: "Could not delete project",
+};
+
+/**
+ * Something the assistant did to the workspace itself: a project it listed,
+ * read, created, changed or deleted. A project that still exists links to
+ * its page; the reason for a refusal is the server's own sentence.
+ */
+export function WorkspaceActionBlock({
+    event,
+    showConnector,
+}: {
+    event: WorkspaceAction;
+    showConnector?: boolean;
+}) {
+    const failed = event.status === "error";
+    const name = event.name?.trim();
+    const linked =
+        !failed && event.action !== "delete" && !!event.resource_id && !!name;
+    const subject = name ? (
+        <>
+            <FolderSkeuoIcon className="h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
+        </>
+    ) : null;
+    return (
+        <EventBlock
+            showConnector={showConnector}
+            dotColor={failed ? "red" : "green"}
+        >
+            <div className="flex min-w-0 items-center gap-1.5">
+                <EventLabel className="shrink-0">
+                    {failed
+                        ? WORKSPACE_ACTION_FAILED[event.action]
+                        : WORKSPACE_ACTION_DONE[event.action]}
+                </EventLabel>
+                {event.action === "list" && !failed ? (
+                    <span>{plural(event.count ?? 0, "project", "projects")}</span>
+                ) : linked ? (
+                    <Link
+                        href={`/projects/${event.resource_id}`}
+                        aria-label={`Open project ${name}`}
+                        className="flex min-w-0 items-center gap-1.5 rounded transition-colors hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+                    >
+                        {subject}
+                    </Link>
+                ) : (
+                    subject && (
+                        <span className="flex min-w-0 items-center gap-1.5">
+                            {subject}
+                        </span>
+                    )
+                )}
+            </div>
+            {failed && event.error && (
+                <p className="mt-0.5 text-xs text-red-600">{event.error}</p>
+            )}
+        </EventBlock>
+    );
+}
 
 type CitedSource = Extract<
     AssistantEvent,

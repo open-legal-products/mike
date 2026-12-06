@@ -2672,6 +2672,9 @@ describe("tabular.routes", () => {
                 }),
             );
             const streamed = runLLMStream.mock.calls[0][0];
+            // A review's chat answers about its cells: it is not offered the
+            // tools that manage the workspace.
+            expect(streamed.workspaceTools).toBeUndefined();
             expect(streamed.nonce).toMatch(/^[0-9a-f]{32}$/);
             expect(streamed.apiMessages[0].content).toContain(
                 `<untrusted-content nonce="${streamed.nonce}">`,

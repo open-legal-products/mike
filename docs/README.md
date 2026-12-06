@@ -26,6 +26,9 @@
   reading, keys, and safety
 - [Subagents](subagents.md) — delegated tasks, what they may do, approvals,
   and limits
+- [Workspace tools](workspace-tools.md) — the assistant listing, creating,
+  updating and deleting projects, the approval a delete needs, and the
+  assistant panel beside every page
 - [Tool-call validation](tool-call-validation.md) — schema checks on the
   model's tool calls
 - [run_script](run-script.md) — scripted, sandboxed lookups across many

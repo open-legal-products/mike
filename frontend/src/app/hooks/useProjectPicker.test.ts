@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listProjects } from "@/app/lib/mikeApi";
 import type { Project } from "@/app/components/shared/types";
+import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import { useProjectPicker } from "./useProjectPicker";
 
 const workspace = vi.hoisted(() => ({ current: "personal" }));
@@ -18,6 +19,40 @@ beforeEach(() => {
 });
 
 describe("useProjectPicker", () => {
+    it("loads again after the assistant changes a project, and forgets a deleted selection", async () => {
+        vi.mocked(listProjects).mockResolvedValueOnce([
+            { id: "p1", name: "Matter" } as Project,
+            { id: "p2", name: "Other" } as Project,
+        ]);
+        const { result } = renderHook(() => useProjectPicker());
+        await act(async () => {
+            result.current.openPicker();
+        });
+        act(() => result.current.setSelectedId("p1"));
+
+        vi.mocked(listProjects).mockResolvedValueOnce([
+            { id: "p2", name: "Other" } as Project,
+        ]);
+        await act(async () => {
+            notifyProjectsChanged({ action: "delete", id: "p1" });
+        });
+
+        expect(listProjects).toHaveBeenCalledTimes(2);
+        expect(result.current.projects?.map((row) => row.id)).toEqual(["p2"]);
+        expect(result.current.selectedId).toBeNull();
+
+        // A rename keeps whatever is selected.
+        act(() => result.current.setSelectedId("p2"));
+        vi.mocked(listProjects).mockResolvedValueOnce([
+            { id: "p2", name: "Renamed" } as Project,
+        ]);
+        await act(async () => {
+            notifyProjectsChanged({ action: "update", id: "p2" });
+        });
+        expect(result.current.projects?.[0].name).toBe("Renamed");
+        expect(result.current.selectedId).toBe("p2");
+    });
+
     it("loads on opening, shares an in-flight request, and reuses successful results", async () => {
         let resolve!: (projects: Project[]) => void;
         vi.mocked(listProjects).mockReturnValue(

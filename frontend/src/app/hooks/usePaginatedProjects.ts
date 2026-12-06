@@ -9,6 +9,7 @@ import {
 import type { Project } from "@/app/components/shared/types";
 import { listProjectIds, listProjectsPage } from "@/app/lib/mikeApi";
 import { appendUniqueRows, paginationError, splitOverfetchedPage } from "@/app/lib/paginatedRows";
+import { subscribeProjectChanges } from "@/app/lib/projectChanges";
 import { useWorkspaceParam } from "@/app/contexts/WorkspaceContext";
 
 export type ProjectSortKey =
@@ -67,6 +68,10 @@ export function usePaginatedProjects(options: {
     const selectAllRequestRef = useRef(0);
     const loadingMoreRef = useRef(false);
     const loadMoreControllerRef = useRef<AbortController | null>(null);
+    // Set when the next load is a refresh of the query already on screen
+    // (the assistant changed a project), not a new query: see below.
+    const refreshInPlaceRef = useRef(false);
+    const loadedRequestKeyRef = useRef<string | null>(null);
 
     // The active workspace narrows the list like any other filter: a change
     // resets the pages and the selection through the query key below.
@@ -128,18 +133,56 @@ export function usePaginatedProjects(options: {
         [projects, selectAllOwners, queryKey],
     );
 
+    // A project the assistant created, renamed or deleted (lib/projectChanges)
+    // reloads the first page of the query on screen. The rows stay where they
+    // are until the new ones arrive, so the table does not drop to its
+    // loading state for a change the user is watching happen; a deleted
+    // project also leaves the selection, where it could only fail later.
+    useEffect(
+        () =>
+            subscribeProjectChanges((change) => {
+                if (change.action === "delete" && change.id) {
+                    setSelection((current) => ({
+                        ...current,
+                        ids: current.ids.filter((id) => id !== change.id),
+                    }));
+                }
+                refreshInPlaceRef.current = true;
+                setRetryVersion((current) => current + 1);
+            }),
+        [],
+    );
+
     useEffect(() => {
         const requestVersion = ++requestVersionRef.current;
         const controller = new AbortController();
+        // Only for the query already on screen: a filter changed in the same
+        // render is a new query and loads like one.
+        const requestKey = JSON.stringify([
+            scope,
+            practiceFilter,
+            ownerUserIdFilter,
+            search,
+            workspace,
+            sortDirection,
+            sortKey,
+        ]);
+        const inPlace =
+            refreshInPlaceRef.current &&
+            loadedRequestKeyRef.current === requestKey;
+        refreshInPlaceRef.current = false;
+        loadedRequestKeyRef.current = requestKey;
         loadMoreControllerRef.current?.abort();
         loadMoreControllerRef.current = null;
         loadingMoreRef.current = false;
-        setProjects([]);
-        setHasMore(true);
         setLoadingMore(false);
-        setError(null);
         setLoadMoreError(null);
-        setLoading(true);
+        if (!inPlace) {
+            setProjects([]);
+            setHasMore(true);
+            setError(null);
+            setLoading(true);
+        }
 
         void listProjectsPage({
             limit: PAGE_SIZE + 1,
@@ -165,6 +208,8 @@ export function usePaginatedProjects(options: {
                 )
                     return;
                 console.error("[projects] failed to load", error);
+                // A failed refresh leaves the rows that were already loaded.
+                if (inPlace) return;
         setError(paginationError(error, "Unable to load projects"));
                 setHasMore(false);
             })

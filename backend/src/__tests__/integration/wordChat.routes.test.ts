@@ -577,6 +577,11 @@ describe("POST /word-chat — local storage", () => {
 
     expect(res.status).toBe(200);
     expect(runLLMStream).toHaveBeenCalledTimes(1);
+    // The Word pane edits one document; managing projects stays in Mike.
+    expect(
+      (runLLMStream.mock.calls[0]?.[0] as { workspaceTools?: boolean })
+        .workspaceTools,
+    ).toBeUndefined();
     expect(beginMemoryConversationTurn).not.toHaveBeenCalled();
     expect(scheduleMemoryConsolidation).not.toHaveBeenCalled();
   });

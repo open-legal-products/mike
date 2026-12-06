@@ -54,6 +54,7 @@ import {
     EventBlock,
     ReasoningBlock,
     WorkflowAppliedBlock,
+    WorkspaceActionBlock,
     type CourtListenerBlockItem,
 } from "./message/EventBlocks";
 
@@ -689,6 +690,15 @@ function AssistantMessageImpl({
                             ? () => onWorkflowClick(event.workflow_id)
                             : undefined
                     }
+                />
+            );
+        }
+        if (event.type === "workspace_action") {
+            return (
+                <WorkspaceActionBlock
+                    key={globalIdx}
+                    event={event}
+                    showConnector={showConnector}
                 />
             );
         }

@@ -34,6 +34,8 @@ const labels: Record<string, string> = {
   dateTime: "Date and time",
   timeZone: "Time zone",
   email: "Email",
+  cm_number: "Client-matter number",
+  documents: "Documents",
 };
 
 function argumentLabel(key: string): string {
@@ -51,6 +53,12 @@ function display(value: unknown): string {
 }
 
 function consequenceNote(item: ConnectorApprovalItem): string | null {
+  if (
+    item.binding.type === "workspace" &&
+    item.binding.resource === "project" &&
+    item.binding.action === "delete"
+  )
+    return "This permanently deletes the project and everything in it: its documents, folders, chats and tabular reviews. This cannot be undone.";
   if (item.tool_name === "google_drive_replace_file_content")
     return "This replaces all file contents with the text shown below. Existing Google Doc formatting is replaced.";
   if (item.tool_name === "google_drive_trash_file")
@@ -68,9 +76,9 @@ function consequenceNote(item: ConnectorApprovalItem): string | null {
 }
 
 /**
- * The exact connector action waiting for approval: what runs, where, and as
- * whom. It renders for Google and MCP connectors alike; decisions are made by
- * the surface around it.
+ * The exact action waiting for approval: what runs, where, and as whom. It
+ * renders for Google and MCP connectors and for Mike's own workspace actions
+ * (deleting a project) alike; decisions are made by the surface around it.
  */
 export function ConnectorActionCard({ item }: { item: ConnectorApprovalItem }) {
   const note = consequenceNote(item);
