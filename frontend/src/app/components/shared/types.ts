@@ -323,6 +323,7 @@ export type AssistantEvent =
       interrupted?: boolean;
     })
   | WireActivity<"workflow_applied">
+  | WireActivity<"workspace_action">
   | (Omit<
       WireActivity<"doc_edited">,
       "version_number" | "annotations" | "error" | "isStreaming"

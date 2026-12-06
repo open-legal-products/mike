@@ -72,6 +72,11 @@ export function toolCallLabel(name: string): string {
         return "Verifying citations...";
     if (name === "web_search") return "Searching the web...";
     if (name === "read_webpage") return "Reading web page...";
+    if (name === "list_projects") return "Loading projects...";
+    if (name === "get_project") return "Reading project...";
+    if (name === "create_project") return "Creating project...";
+    if (name === "update_project") return "Updating project...";
+    if (name === "delete_project") return "Preparing to delete project...";
     if (name === "delegate") return "Starting a subagent...";
     if (name.startsWith("mcp_")) return "Using connector...";
     return name ? `Running ${name}...` : "Working...";

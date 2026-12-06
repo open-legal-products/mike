@@ -237,6 +237,107 @@ describe("runLLMStream document-mutation gating", () => {
   });
 });
 
+// The assistant's project tools change the workspace itself, so only the
+// surfaces that are the assistant offer them. Both halves again: the schemas
+// and prompt a model is shown, and a call it makes anyway.
+describe("runLLMStream workspace tool gating", () => {
+  const WORKSPACE = [
+    "list_projects",
+    "get_project",
+    "create_project",
+    "update_project",
+    "delete_project",
+  ];
+
+  it("offers no workspace tool unless the surface asks for them", async () => {
+    await runLLMStream(baseParams());
+    const names = advertisedToolNames();
+    for (const tool of WORKSPACE) expect(names).not.toContain(tool);
+    expect(streamChatWithTools.mock.calls[0]![0].systemPrompt).not.toContain(
+      "WORKSPACE:",
+    );
+  });
+
+  it("offers them, and says how to use them, where the surface does", async () => {
+    await runLLMStream({ ...baseParams(), workspaceTools: true });
+    const names = advertisedToolNames();
+    for (const tool of WORKSPACE) expect(names).toContain(tool);
+    expect(streamChatWithTools.mock.calls[0]![0].systemPrompt).toContain(
+      "delete_project deletes nothing by itself",
+    );
+  });
+
+  it("refuses a workspace call from a surface that does not offer them", async () => {
+    let toolResults: { tool_use_id: string; content: string }[] | undefined;
+    streamChatWithTools.mockImplementation(
+      async (params: { runTools?: RunToolsFn }) => {
+        toolResults = await params.runTools?.([
+          { id: "call-a", name: "delete_project", input: { project_id: "p1" } },
+          { id: "call-b", name: "read_document", input: { doc_id: "doc-0" } },
+        ]);
+        return { fullText: "" };
+      },
+    );
+
+    await runLLMStream(baseParams());
+
+    const dispatched = runToolCalls.mock.calls[0]![0].map(
+      (call) => call.function.name,
+    );
+    expect(dispatched).toEqual(["read_document"]);
+    expect(toolResults?.[0]).toEqual({
+      tool_use_id: "call-a",
+      content: JSON.stringify({
+        error: "Tool 'delete_project' is not available.",
+      }),
+    });
+  });
+
+  it("dispatches a workspace call where the surface offers them", async () => {
+    streamChatWithTools.mockImplementation(
+      async (params: { runTools?: RunToolsFn }) => {
+        await params.runTools?.([
+          { id: "call-a", name: "create_project", input: { name: "Lease" } },
+        ]);
+        return { fullText: "" };
+      },
+    );
+
+    await runLLMStream({ ...baseParams(), workspaceTools: true });
+
+    const dispatched = runToolCalls.mock.calls[0]![0].map(
+      (call) => call.function.name,
+    );
+    expect(dispatched).toEqual(["create_project"]);
+  });
+
+  it("keeps what a workspace tool did in the turn's saved events", async () => {
+    const created = {
+      type: "workspace_action" as const,
+      resource: "project" as const,
+      action: "create" as const,
+      status: "ok" as const,
+      resource_id: "p9",
+      name: "Lease review",
+    };
+    runToolCalls.mockResolvedValueOnce({
+      toolResults: [], docsRead: [], docsFound: [], docsCreated: [], docsReplicated: [],
+      workflowsApplied: [], docsEdited: [], askInputsEvents: [], courtlistenerEvents: [],
+      caseCitationEvents: [], mcpEvents: [], workspaceEvents: [created],
+    } as never);
+    streamChatWithTools.mockImplementationOnce(async (params) => {
+      await params.runTools?.([
+        { id: "call-a", name: "create_project", input: { name: "Lease review" } },
+      ]);
+      return { fullText: "Created Lease review." };
+    });
+
+    const result = await runLLMStream({ ...baseParams(), workspaceTools: true });
+
+    expect(result.events).toContainEqual(created);
+  });
+});
+
 it.each([
   { match_count: 2, next_offset: null },
   { error_code: "internal_error", error: "Document search could not be completed. Try again." },

@@ -14,7 +14,6 @@ import {
     type WebSearchPlan,
 } from "../../lib/webSearch";
 import { resolveRequestTimeZone } from "../../lib/userTime";
-import type { McpToolEvent } from "@mike/contracts";
 import {
     buildProjectDocContext,
     buildMessages,
@@ -27,6 +26,7 @@ import {
     runApprovedConnectorActions,
     generateSpotlightNonce,
     spotlightFilename,
+    type ApprovedActionEvent,
     type AskInputsResponseRequest,
     type AssistantEvent,
     type ChatDocumentReference,
@@ -122,7 +122,7 @@ export type PreparedProjectChatStream = {
     completedTurnPersisted: boolean;
     // Connector actions the user approved in this continuation, already run
     // and appended; the route streams them before the model continues.
-    approvalEvents: McpToolEvent[];
+    approvalEvents: ApprovedActionEvent[];
     // Whether the document-WRITING tools are offered this turn. This is a
     // question about the caller's standing on the PROJECT, never about their
     // standing in the thread — see the long note in prepareProjectChatStream.
@@ -381,7 +381,7 @@ export async function prepareProjectChatStream(
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
     let completedTurnPersisted = true;
     let memoryTurn: MemoryConversationTurn | null = null;
-    let approvalEvents: McpToolEvent[] = [];
+    let approvalEvents: ApprovedActionEvent[] = [];
     if (args.askInputsResponse) {
         const appendResult = await appendAskInputsResponseToAssistantMessage(
             db,
@@ -426,6 +426,7 @@ export async function prepareProjectChatStream(
             messageId: args.askInputsResponse.assistant_message_id,
             askEventId: args.askInputsResponse.ask_event_id,
             userId,
+            userEmail,
             orgId: projectAccess.project.org_id ?? null,
         });
     } else if (lastUser) {

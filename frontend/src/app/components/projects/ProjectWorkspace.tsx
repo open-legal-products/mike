@@ -34,6 +34,7 @@ import type {
     Project,
 } from "@/app/components/shared/types";
 import { TableToolbar } from "@/app/components/shared/TableToolbar";
+import { subscribeProjectChanges } from "@/app/lib/projectChanges";
 import { TabPillButtonUI } from "@mike/ui";
 import { NewTRModal } from "@/app/components/tabular/NewTRModal";
 import { ConfirmPopup } from "@/app/components/popups/ConfirmPopup";
@@ -287,6 +288,34 @@ export function ProjectWorkspaceProvider({
             cancelled = true;
         };
     }, [projectId, showShell, projectReloadToken]);
+
+    // The assistant can rename or delete the project on screen (see
+    // lib/projectChanges). A rename refreshes the loaded row where it is; a
+    // deleted project has no page left to show.
+    useEffect(() => {
+        if (!showShell) return;
+        let cancelled = false;
+        const unsubscribe = subscribeProjectChanges((change) => {
+            if (change.id !== projectId) return;
+            if (change.action === "delete") {
+                router.replace("/projects");
+                return;
+            }
+            void getProject(projectId).then(
+                (loaded) => {
+                    if (cancelled) return;
+                    setProject(loaded);
+                    setFolders(loaded.folders ?? []);
+                },
+                // The row already on screen stays; the next load reports.
+                () => {},
+            );
+        });
+        return () => {
+            cancelled = true;
+            unsubscribe();
+        };
+    }, [projectId, router, showShell]);
 
     const search = searchBySection[activeSection];
     const setSearch = useCallback(

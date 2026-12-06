@@ -8,6 +8,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "@/app/components/shared/types";
 import { listProjectIds, listProjectsPage } from "@/app/lib/mikeApi";
+import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import { usePaginatedProjects } from "./usePaginatedProjects";
 
 vi.mock("@/app/lib/mikeApi", () => ({
@@ -76,5 +77,94 @@ describe("usePaginatedProjects select-all", () => {
         expect(result.current.selectingAll).toBe(false);
         // ...and the ids fetched for the previous query were not applied.
         expect(result.current.selectedProjectIds).toEqual([]);
+    });
+});
+
+// The assistant can create, rename or delete a project while the table is on
+// screen (lib/projectChanges). The table catches up without dropping to its
+// loading state, which would read as the page reloading under the user.
+describe("usePaginatedProjects after the assistant changes a project", () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it("reloads the first page in place, keeping the rows on screen meanwhile", async () => {
+        listProjectsPageMock.mockResolvedValueOnce([project("a"), project("b")]);
+        const { result } = renderHook(() => usePaginatedProjects({ search: "" }));
+        await waitFor(() => expect(result.current.loading).toBe(false));
+
+        let resolveRefresh!: (rows: Project[]) => void;
+        listProjectsPageMock.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveRefresh = resolve;
+                }),
+        );
+        act(() => notifyProjectsChanged({ action: "create", id: "c" }));
+
+        expect(listProjectsPageMock).toHaveBeenCalledTimes(2);
+        expect(result.current.loading).toBe(false);
+        expect(result.current.projects.map((row) => row.id)).toEqual(["a", "b"]);
+
+        await act(async () => {
+            resolveRefresh([project("c"), project("a"), project("b")]);
+        });
+        expect(result.current.projects.map((row) => row.id)).toEqual([
+            "c",
+            "a",
+            "b",
+        ]);
+    });
+
+    it("drops a deleted project from the selection", async () => {
+        listProjectsPageMock.mockResolvedValue([project("a"), project("b")]);
+        const { result } = renderHook(() => usePaginatedProjects({ search: "" }));
+        await waitFor(() => expect(result.current.loading).toBe(false));
+        act(() => result.current.setSelectedProjectIds(["a", "b"]));
+
+        listProjectsPageMock.mockResolvedValue([project("b")]);
+        await act(async () => {
+            notifyProjectsChanged({ action: "delete", id: "a" });
+        });
+
+        expect(result.current.selectedProjectIds).toEqual(["b"]);
+        await waitFor(() =>
+            expect(result.current.projects.map((row) => row.id)).toEqual(["b"]),
+        );
+    });
+
+    it("keeps the loaded rows, and reports nothing, when the refresh fails", async () => {
+        const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+        listProjectsPageMock.mockResolvedValueOnce([project("a")]);
+        const { result } = renderHook(() => usePaginatedProjects({ search: "" }));
+        await waitFor(() => expect(result.current.loading).toBe(false));
+
+        listProjectsPageMock.mockRejectedValueOnce(new Error("offline"));
+        await act(async () => {
+            notifyProjectsChanged({ action: "update", id: "a" });
+        });
+
+        expect(result.current.projects.map((row) => row.id)).toEqual(["a"]);
+        expect(result.current.error).toBeNull();
+        logged.mockRestore();
+    });
+
+    it("loads a changed query from scratch even when a refresh was asked for", async () => {
+        listProjectsPageMock.mockResolvedValue([project("a")]);
+        const { result, rerender } = renderHook(
+            ({ search }) => usePaginatedProjects({ search }),
+            { initialProps: { search: "" } },
+        );
+        await waitFor(() => expect(result.current.loading).toBe(false));
+
+        listProjectsPageMock.mockImplementation(() => new Promise(() => {}));
+        act(() => {
+            notifyProjectsChanged({ action: "update", id: "a" });
+            rerender({ search: "acme" });
+        });
+
+        // Another query's rows must not sit under the new search.
+        expect(result.current.loading).toBe(true);
+        expect(result.current.projects).toEqual([]);
     });
 });

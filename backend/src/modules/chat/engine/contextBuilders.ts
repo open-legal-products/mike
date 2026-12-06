@@ -34,7 +34,11 @@ import {
   userMessageTimeStamp,
 } from "../../../lib/userTime";
 import { ACTIVE_WORD_DOCUMENT_LIVE_FILENAME } from "./wordPrompt";
-import type { AssistantEvent } from "@mike/contracts";
+import {
+  isWorkspaceMutation,
+  workspaceToolName,
+} from "./tools/workspaceToolNames";
+import type { AssistantEvent, WorkspaceActionEvent } from "@mike/contracts";
 import { queryFailureCause } from "../../../lib/batchedQuery";
 import { activeAssistantPrompts, catalogWorkflowId, ensureDefaultWorkflows } from "../../../lib/workflowCatalog";
 
@@ -405,6 +409,27 @@ const MAX_REPLAYED_CITATIONS = 40;
 const MAX_REPLAYED_QUOTE_CHARS = 600;
 
 /**
+ * How a pending workspace approval (deleting a project) reads to the model:
+ * the tool, the item's name and its id, so the decision that follows can be
+ * tied to one project. Null for a connector's approval.
+ */
+function workspaceApprovalLabel(
+  item: Record<string, unknown>,
+  ref: (value: unknown) => string,
+): string | null {
+  const binding = item.binding as Record<string, unknown> | null | undefined;
+  if (binding?.type !== "workspace" || typeof item.tool_name !== "string")
+    return null;
+  const shown = item.arguments as Record<string, unknown> | null | undefined;
+  const name = typeof shown?.name === "string" ? ` ${ref(shown.name)}` : "";
+  const id =
+    typeof binding.resource_id === "string"
+      ? ` (id: ${binding.resource_id})`
+      : "";
+  return `${ref(item.tool_name)}${name}${id}`;
+}
+
+/**
  * What the previous answer's [N] markers cite, rebuilt from what was stored,
  * as cite_sources lines of the tool-activity record. Without them the
  * markers point at nothing, and a model then reads its own earlier answer as
@@ -603,7 +628,8 @@ export async function enrichWithPriorEvents(
         lines.push(`- asked user for ${count} input${count === 1 ? "" : "s"}`);
       for (const item of items) {
         if (item?.kind !== "approval") continue;
-        const label = `${untrustedRef(item.tool_name)} on ${untrustedRef(item.connector_name)}`;
+        const label = workspaceApprovalLabel(item, untrustedRef) ??
+          `${untrustedRef(item.tool_name)} on ${untrustedRef(item.connector_name)}`;
         approvalLabels.set(String(item.id), label);
         lines.push(`- asked user to approve ${label}`);
       }
@@ -623,6 +649,36 @@ export async function enrichWithPriorEvents(
                 : ""
             }`,
       );
+    } else if (ev?.type === "workspace_action") {
+      // What the workspace tools did. The id is kept so a follow-up ("rename
+      // it") can act on the project without listing again.
+      const event = ev as unknown as WorkspaceActionEvent;
+      const tool = workspaceToolName(event);
+      const subject =
+        typeof event.name === "string" && event.name
+          ? ` ${untrustedRef(event.name)}`
+          : "";
+      const id =
+        typeof event.resource_id === "string" && event.resource_id
+          ? ` (id: ${event.resource_id})`
+          : "";
+      if (typeof event.approval_id === "string") {
+        approvalOutcomes.add(event.approval_id);
+        const label =
+          approvalLabels.get(event.approval_id) ?? `${tool}${subject}${id}`;
+        lines.push(
+          event.status === "error"
+            ? `- approved ${label} failed: ${untrustedRef(event.error)}`
+            : `- approved ${label} completed; it is permanently deleted`,
+        );
+      } else if (event.status === "error") {
+        lines.push(`- ${tool}${subject}${id} failed: ${untrustedRef(event.error)}`);
+      } else if (event.action === "list") {
+        const count = typeof event.count === "number" ? event.count : 0;
+        lines.push(`- ${tool} → ${count} project${count === 1 ? "" : "s"}`);
+      } else {
+        lines.push(`- ${tool} →${subject}${id}`);
+      }
     } else if (ev?.type === "ask_inputs_response") {
       // recorded_at is stored with the answers, so this line never changes
       // between requests and does not disturb prompt caching.
@@ -1028,6 +1084,7 @@ const COMPLETES_TEXTLESS_TURN = {
   courtlistener_read_case: false,
   courtlistener_verify_citations: false,
   mcp_tool_call: false,
+  workspace_action: false,
   web_search: false,
   web_read: false,
   web_sources: false,
@@ -1048,6 +1105,9 @@ export function isMeaningfulTextlessAssistantOutput(
   return (
     "error" in event ||
     (event.type === "mcp_tool_call" && !!event.approval_id) ||
+    // A created, renamed or deleted project is the turn's result; a list or
+    // a read is intermediate work, as a document read is.
+    (event.type === "workspace_action" && isWorkspaceMutation(event)) ||
     COMPLETES_TEXTLESS_TURN[event.type]
   );
 }

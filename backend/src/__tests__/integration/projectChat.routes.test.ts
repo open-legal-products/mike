@@ -714,6 +714,8 @@ describe("POST /projects/:projectId/chat", () => {
       expect.objectContaining({
         emitDone: false,
         memorySharedAudience: false,
+        workspaceTools: true,
+        connectorApprovals: true,
       }),
     );
     const systemPromptExtra = buildMessages.mock.calls[0]?.[2] as string;

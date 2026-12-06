@@ -9,11 +9,16 @@ import { teamOrgIdOf } from "../../../../lib/personalOrgs";
 // after that append succeeds does `runApprovedConnectorActions` run the
 // approved items — from the persisted event, never from the client — and
 // append their results to the same assistant message.
+//
+// Mike's own workspace actions that need approval (deleting a project, see
+// workspaceTools.ts) ride the same flow: the same item, the same single-use
+// append, and a `workspace_action` event in place of the connector's.
 import type {
   AskInputsEvent,
   AskInputResponseItem,
   ConnectorApprovalItem,
   McpToolEvent,
+  WorkspaceActionEvent,
 } from "@mike/contracts";
 import { AppError } from "../../../../lib/appError";
 import { reportError } from "../../../../lib/observability/sentry";
@@ -45,6 +50,13 @@ import {
   loadAssistantMessage,
 } from "../contextBuilders";
 import { TOOL_ERROR_MESSAGE } from "../types";
+import {
+  isWorkspaceApprovalItem,
+  runApprovedWorkspaceAction,
+} from "./workspaceTools";
+
+/** What an approved item produced: a connector's call, or a workspace action. */
+export type ApprovedActionEvent = McpToolEvent | WorkspaceActionEvent;
 
 /** Tool output replayed to the model after an approved call, per call. */
 export const MAX_APPROVAL_RESULT_CHARS = 4_000;
@@ -107,6 +119,11 @@ export async function runApprovedConnectorActions(args: {
   messageId: string;
   askEventId: string;
   userId: string;
+  /**
+   * The caller's authenticated email. A workspace action is authorized again
+   * when it runs, and a direct grant on a personal project is keyed by email.
+   */
+  userEmail?: string | null;
   orgId?: string | null;
   /**
    * Receives a complete source document carried in an approved result, for
@@ -114,7 +131,7 @@ export async function runApprovedConnectorActions(args: {
    * event keeps its truncated result, never the document.
    */
   onExternalSource?: (source: ExternalSource) => void;
-}): Promise<McpToolEvent[]> {
+}): Promise<ApprovedActionEvent[]> {
   const { db, chatId, messageId, askEventId, userId } = args;
   const row = await loadAssistantMessage(db, chatId, messageId);
   const content = Array.isArray(row?.content)
@@ -142,9 +159,19 @@ export async function runApprovedConnectorActions(args: {
     userId,
     orgId: await teamOrgIdOf(db, args.orgId),
   };
-  const events: McpToolEvent[] = [];
+  const events: ApprovedActionEvent[] = [];
   for (const item of ask.items.filter(isApprovalItem)) {
     if (!approved.has(item.id)) continue;
+    if (isWorkspaceApprovalItem(item)) {
+      events.push(
+        await executeApprovedWorkspaceItem(item, {
+          db,
+          userId,
+          userEmail: args.userEmail,
+        }),
+      );
+      continue;
+    }
     const execution = await executeApprovedItem(owner, item, db);
     const { content: result, event } = execution;
     const source =
@@ -179,6 +206,45 @@ export async function runApprovedConnectorActions(args: {
 }
 
 /**
+ * Runs one approved workspace action and always returns its outcome, for the
+ * reason executeApprovedItem does: the approval is spent either way, so a
+ * throw becomes this item's error rather than a turn with no record of it.
+ */
+async function executeApprovedWorkspaceItem(
+  item: Parameters<typeof runApprovedWorkspaceAction>[0],
+  ctx: Parameters<typeof runApprovedWorkspaceAction>[1],
+): Promise<WorkspaceActionEvent> {
+  const report = (cause: unknown) => {
+    const failure = new AppError(
+      "chat.approved_action_failed",
+      "Approved workspace action failed",
+      { cause },
+    );
+    reportError(failure, { tags: { component: "chat-stream" } });
+    console.error("[workspace-approvals] approved action failed", {
+      toolName: item.tool_name,
+      reported: failure,
+    });
+  };
+  try {
+    const { event, failure } = await runApprovedWorkspaceAction(item, ctx);
+    if (failure !== undefined) report(failure);
+    return event;
+  } catch (error) {
+    report(error);
+    return {
+      type: "workspace_action",
+      resource: item.binding.resource,
+      action: item.binding.action,
+      status: "error",
+      resource_id: item.binding.resource_id,
+      error: TOOL_ERROR_MESSAGE,
+      approval_id: item.id,
+    };
+  }
+}
+
+/**
  * Runs one approved item and always returns its outcome. Items before it may
  * already have written to an external service, and the append that made them
  * single-use is spent, so a throw here (a failed token or tool lookup) becomes
@@ -194,6 +260,9 @@ async function executeApprovedItem(
       return await executeApprovedMcpToolCall(owner, item, db, {
         maxResultChars: mcpResultCharsFor,
       });
+    // Workspace items never reach here (see runApprovedConnectorActions).
+    if (item.binding.type !== "google")
+      throw new Error("Unsupported approval binding");
     return item.binding.provider === "google-drive"
       ? await executeApprovedGoogleDriveCall(owner, item, db)
       : await executeApprovedGoogleWorkspaceCall(owner, item, db);
@@ -225,12 +294,17 @@ async function executeApprovedItem(
   }
 }
 
-/** Streams approved-action results the same way live connector calls stream. */
+/** Streams approved-action results the same way live calls stream. */
 export function writeApprovedConnectorFrames(
   write: (chunk: string) => void,
-  events: McpToolEvent[],
+  events: ApprovedActionEvent[],
 ) {
   for (const event of events) {
+    if (event.type === "workspace_action") {
+      // A workspace action streams as its finished event, as a live one does.
+      write(`data: ${JSON.stringify(event)}\n\n`);
+      continue;
+    }
     write(
       `data: ${JSON.stringify({ type: "mcp_tool_start", name: event.openai_tool_name })}\n\n`,
     );

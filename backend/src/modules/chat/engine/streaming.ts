@@ -73,6 +73,11 @@ import {
 import { limitCitationPayload } from "./citations";
 import { runToolCalls } from "./tools/toolDispatcher";
 import {
+  WORKSPACE_RESOURCE_TOOLS,
+  WORKSPACE_RESOURCE_TOOLS_PROMPT,
+} from "./tools/workspaceTools";
+import { isWorkspaceResourceTool } from "./tools/workspaceToolNames";
+import {
   SCRIPT_TOOL_NAME,
   runScriptCall,
   scriptInnerTools,
@@ -356,6 +361,18 @@ export async function runLLMStream(params: {
    * thread would hand them edit_document over every document in the project.
    */
   allowDocumentMutation?: boolean;
+  /**
+   * May this turn manage the workspace itself: list, read, create, update
+   * and delete projects (see tools/workspaceTools.ts)? Defaults to false;
+   * the assistant's own surfaces turn it on. Without it the tools are neither
+   * advertised nor executed if the model names one anyway, and a subagent
+   * never gets them.
+   *
+   * This is not a statement about the caller's rights. Each call is
+   * authorized against the project it names as the caller, so the flag only
+   * says whether this surface is a place to manage the workspace from.
+   */
+  workspaceTools?: boolean;
   workflowStore?: WorkflowStore;
   tabularStore?: TabularCellStore;
   /** Tools executed by the connected client (Word add-in) instead of here. */
@@ -440,6 +457,7 @@ export async function runLLMStream(params: {
     includeAskInputs = true,
     connectorApprovals = false,
     allowDocumentMutation = true,
+    workspaceTools = false,
     workflowStore,
     tabularStore,
     clientTools,
@@ -464,6 +482,8 @@ export async function runLLMStream(params: {
       ? unsafeWrite(sanitizeAssistantSseChunk(chunk), opts)
       : unsafeWrite(sanitizeAssistantSseChunk(chunk));
   const isSubagent = subagentRun !== undefined;
+  // The answer manages the workspace; the tasks it delegates do not.
+  const offersWorkspaceTools = workspaceTools && !isSubagent;
   const researchTools = includeResearchTools ? COURTLISTENER_TOOLS : [];
   // The person's own connections for the workspace this conversation is in.
   const connectorTools =
@@ -496,6 +516,7 @@ export async function runLLMStream(params: {
     ...researchTools,
     ...WORKFLOW_TOOLS,
     ...PLAYBOOK_TOOLS,
+    ...(offersWorkspaceTools ? WORKSPACE_RESOURCE_TOOLS : []),
     ...webTools,
     ...(subagentRuns && chatModel
       ? [delegateTool(chatModel, sameProviderModels(chatModel, apiKeys ?? {}))]
@@ -555,6 +576,7 @@ export async function runLLMStream(params: {
         ]
       : []),
     ...(subagentRuns ? [delegateSystemPrompt(subagentDefaults)] : []),
+    ...(offersWorkspaceTools ? [WORKSPACE_RESOURCE_TOOLS_PROMPT] : []),
   ].join("\n\n");
   const chatMessages: LlmMessage[] = rawMsgs
     .filter((m) => m.role !== "system")
@@ -897,6 +919,7 @@ export async function runLLMStream(params: {
     for (const event of completed.mcpEvents) {
       events.push(event);
     }
+    events.push(...(completed.workspaceEvents ?? []));
     for (const event of completed.caseCitationEvents) {
       events.push(event);
     }
@@ -1055,6 +1078,9 @@ export async function runLLMStream(params: {
         const permittedCalls = calls.filter(
           (c) =>
             (allowDocumentMutation || !isDocumentMutatingTool(c.name)) &&
+            // The same two halves for the workspace tools: a surface that
+            // does not offer them does not run them either.
+            (offersWorkspaceTools || !isWorkspaceResourceTool(c.name)) &&
             (!isSubagent || !SUBAGENT_EXCLUDED_TOOL_NAMES.has(c.name)),
         );
         const webCalls = permittedCalls.filter((c) => webToolNames.has(c.name));

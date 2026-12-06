@@ -159,6 +159,34 @@ describe("runLLMStream delegation", () => {
     expect(subagentResults[0].content).toContain("not available");
   });
 
+  it("keeps the workspace tools with the parent: a subagent is not shown them and cannot call them", async () => {
+    let parentTools: string[] = [];
+    let subagentTools: string[] = [];
+    let subagentResults: ToolResult[] = [];
+    streamChatWithTools.mockImplementation(async (params) => {
+      if (isSubagent(params)) {
+        subagentTools = params.tools.map((t) => t.function.name);
+        subagentResults =
+          (await params.runTools?.([
+            { id: "del", name: "delete_project", input: { project_id: "p1" } },
+          ])) ?? [];
+        return { fullText: "Brief." };
+      }
+      parentTools = params.tools.map((t) => t.function.name);
+      await params.runTools?.([delegate("d1")]);
+      return { fullText: "Answer" };
+    });
+
+    await runLLMStream({ ...baseParams(), workspaceTools: true });
+
+    expect(parentTools).toContain("delete_project");
+    expect(subagentTools).not.toContain("delete_project");
+    expect(subagentTools).not.toContain("create_project");
+    expect(subagentResults[0].content).toContain("not available");
+    const dispatched = runToolCalls.mock.calls.flatMap(([calls]) => calls);
+    expect(dispatched.map((c) => c.function.name)).not.toContain("delete_project");
+  });
+
   it("offers the chat provider's models and runs a subagent on the one it names", async () => {
     let subagentModel = "";
     parentDelegates([delegate("d1", { model: "gemini-3.1-pro-preview" })], async (params) => {

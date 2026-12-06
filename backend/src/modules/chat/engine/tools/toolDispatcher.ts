@@ -49,6 +49,8 @@ import {
   planConnectorToolCall,
 } from "./connectorApprovals";
 import { createKeyedLock, type KeyedLock } from "./documentLocks";
+import { runWorkspaceTool } from "./workspaceTools";
+import { isWorkspaceResourceTool } from "./workspaceToolNames";
 import {
   emptyToolCallBatchResult,
   type ToolCallBatchResult,
@@ -429,6 +431,7 @@ export async function runToolCalls(
     courtlistenerEvents,
     caseCitationEvents,
     mcpEvents,
+    workspaceEvents,
   } = results;
   const approvalItems: ConnectorApprovalItem[] = [];
   const documentLocks = options.documentLocks ?? createKeyedLock();
@@ -1023,6 +1026,39 @@ export async function runToolCalls(
         role: "tool",
         tool_call_id: tc.id,
         content: parts.join("\n\n"),
+      });
+    } else if (isWorkspaceResourceTool(tc.function.name)) {
+      // Whether this surface offers these tools was decided before dispatch
+      // (see `workspaceTools` in ../streaming.ts); a call that reaches here
+      // runs as the caller, with the caller's standing on each project.
+      const outcome = await runWorkspaceTool(tc.function.name, args, {
+        db,
+        userId,
+        userEmail: options.userEmail,
+        orgId: options.orgId,
+        conversationProjectId: projectId,
+        canPauseForApproval: options.connectorApprovals === true,
+        fence: (text) => (nonce ? spotlight(text, nonce) : text),
+      });
+      if (outcome.failure !== undefined) {
+        log.warn(
+          "run_tools",
+          "workspace tool failed",
+          reportToolFailure(outcome.failure),
+        );
+      }
+      // Nothing runs for an approval now: the turn pauses on the item and the
+      // user's decision continues it (see connectorApprovals.ts).
+      if (outcome.approval)
+        approvalItems.push({ ...outcome.approval, id: crypto.randomUUID() });
+      if (outcome.event) {
+        workspaceEvents.push(outcome.event);
+        write(`data: ${JSON.stringify(outcome.event)}\n\n`);
+      }
+      toolResults.push({
+        role: "tool",
+        tool_call_id: tc.id,
+        content: outcome.content,
       });
     } else if (tc.function.name === "list_playbooks") {
       try {
