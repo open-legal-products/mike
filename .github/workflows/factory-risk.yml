@@ -1,0 +1,55 @@
+# Labels each pull request by what it touches: `risk: needs-human` when it
+# changes workflows, dependencies, the schema, deployment configuration,
+# auth, billing or stored credentials, otherwise `risk: low`. The list is
+# scripts/factory/risk.mjs. See docs/factory.md.
+#
+# pull_request_target, so the label can be set on pull requests from forks.
+# It checks out the base branch only and reads the list of changed files from
+# the API: no code from the pull request runs here.
+name: Factory risk label
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factory-risk-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    if: github.repository == 'open-legal-products/mike' || vars.FACTORY_RISK_LABEL == 'true'
+    name: Label by risk
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+
+      - name: Label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --paginate -q '.[].filename' \
+            | node scripts/factory/risk.mjs > "$RUNNER_TEMP/risk.txt"
+          label=$(sed -n 's/^label=//p' "$RUNNER_TEMP/risk.txt")
+          if [ "$label" = "risk: needs-human" ]; then other="risk: low"; else other="risk: needs-human"; fi
+          gh label create "risk: needs-human" --color B60205 --description "Touches workflows, dependencies, schema, deployment, auth, billing or credentials" 2>/dev/null || true
+          gh label create "risk: low" --color 0E8A16 --description "Touches none of the paths a person must review" 2>/dev/null || true
+          gh pr edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$label" --remove-label "$other"
+          {
+            echo "### $label"
+            echo
+            sed '1d;s/^/- /' "$RUNNER_TEMP/risk.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
