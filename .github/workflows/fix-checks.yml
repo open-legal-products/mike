@@ -2,6 +2,8 @@
 #
 # Test validity: runs the tests the pull request adds or edits against the
 # base commit. At least one must fail there, and all must pass with the change.
+#
+# Fix scope: refuses a change to what is reported when it is titled as a fix.
 name: Fix checks
 
 on:
@@ -17,6 +19,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  fix-scope:
+    if: >-
+      (github.repository == 'open-legal-products/mike' || github.event.repository.fork)
+      && !github.event.pull_request.draft
+      && startsWith(github.event.pull_request.title, 'fix')
+    name: A fix changes behaviour, not only reporting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+
+      - name: Check the title against the files changed
+        env:
+          # Read from the environment: a title is untrusted text.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/factory/fix-scope.mjs --base "$BASE"
+
   test-validity:
     if: >-
       (github.repository == 'open-legal-products/mike' || github.event.repository.fork)

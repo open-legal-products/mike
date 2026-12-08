@@ -86,3 +86,27 @@ listed as not checked.
 A test that fails on the base only because it imports a file the change adds
 counts as failing. The run prints the end of each failure so a reviewer can
 see which kind it was.
+
+## Fix scope
+
+Giving an error a steadier fingerprint or more context is useful, but the
+failure still happens as often as before. Titled `fix`, such a change gets
+counted as the failure being dealt with. `scripts/factory/fix-scope.mjs`
+refuses a pull request titled `fix…` when:
+
+- its scope names reporting: `fix(sentry)`, `fix(observability)`,
+  `fix(logging)` and the like; or
+- it names no scope and every source file it changes is reporting code
+  (`observability/`, `sentry*`, `errorReporting`, frame attribution,
+  instrumentation).
+
+Title a reporting change `chore(observability): …`. A bug that lives in
+reporting code is a fix: name what it stops, for example `fix(chat): …`.
+
+## Local stacks keep their Sentry events
+
+`scripts/e2e-local-stack.sh` points the Sentry DSNs in `backend/.env` and
+`frontend/.env.local` at the local sink (`node scripts/sentry-sink.mjs`,
+port 9999) unless the file already names a destination. A failure provoked on
+purpose while reproducing a bug then never lands in a real project, and the
+sink shows the event to compare with the one being reproduced.

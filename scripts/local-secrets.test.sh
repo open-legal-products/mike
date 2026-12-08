@@ -43,4 +43,15 @@ fill_placeholder_secrets "$WORK/.env"
 [ "$(value_of USER_API_KEYS_ENCRYPTION_SECRET)" = "ci-user-api-keys-encryption-secret-0123456789abcdef" ] \
     || fail "empty USER_API_KEYS_ENCRYPTION_SECRET was not filled"
 
+# 4. A local stack's Sentry events stay on the machine: an unset or empty
+# DSN is pointed at the local sink, and one the operator chose is kept.
+printf 'SENTRY_DSN=\n' >"$WORK/.env"
+keep_sentry_local "$WORK/.env" SENTRY_DSN 1
+keep_sentry_local "$WORK/.env" NEXT_PUBLIC_SENTRY_DSN 2
+[ "$(value_of SENTRY_DSN)" = "http://mike@localhost:9999/1" ] || fail "empty SENTRY_DSN was not pointed at the local sink"
+[ "$(value_of NEXT_PUBLIC_SENTRY_DSN)" = "http://mike@localhost:9999/2" ] || fail "missing NEXT_PUBLIC_SENTRY_DSN was not pointed at the local sink"
+printf 'SENTRY_DSN=https://key@o1.ingest.example/7\n' >"$WORK/.env"
+keep_sentry_local "$WORK/.env" SENTRY_DSN 1
+[ "$(value_of SENTRY_DSN)" = "https://key@o1.ingest.example/7" ] || fail "an operator's SENTRY_DSN was overwritten"
+
 echo "local-secrets: all checks passed"

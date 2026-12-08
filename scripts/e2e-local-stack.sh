@@ -110,6 +110,12 @@ touch "$FRONTEND/.env.local"
 [ -f "$FRONTEND/.env.local.hosted.bak" ] || cp "$FRONTEND/.env.local" "$FRONTEND/.env.local.hosted.bak"
 set_kv "$FRONTEND/.env.local" API_BASE_URL "http://localhost:3001"
 
+# Dev servers started by hand from these files would otherwise report to the
+# Mike project's Sentry as a community install.
+keep_sentry_local .env SENTRY_DSN 1
+keep_sentry_local "$FRONTEND/.env.local" SENTRY_DSN 2
+keep_sentry_local "$FRONTEND/.env.local" NEXT_PUBLIC_SENTRY_DSN 2
+
 echo "Local stack ready: $API_URL (db: ${DB_URL%%\?*})"
 
 if [ "$SETUP_ONLY" = "1" ]; then
