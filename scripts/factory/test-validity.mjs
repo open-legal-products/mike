@@ -1,0 +1,178 @@
+#!/usr/bin/env node
+// Does a fix's test prove the fix? Runs the tests a change adds or edits
+// against the code as it was before the change. A test that passes there says
+// nothing about the change: it would pass whether or not the bug is fixed.
+//
+// The check copies the changed test files, and nothing else, onto a checkout
+// of the base commit and runs each one:
+//
+//   - at least one must fail on the base (the bug is caught), and
+//   - every one must pass on the head (the fix works).
+//
+//   node scripts/factory/test-validity.mjs --base origin/main
+//   node scripts/factory/test-validity.mjs --base origin/main --require
+//
+// --require also fails a change that edits source but no test. See
+// docs/factory.md. No dependencies: Node 22 only.
+
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+// Where unit tests live and how one file is run. A changed test outside
+// these (a Playwright spec, say) is reported as not checked.
+export const WORKSPACES = [
+  { dir: "backend", match: /^src\/.*\.test\.ts$/, command: (file) => ["npx", "vitest", "run", file], install: true },
+  { dir: "frontend", match: /^src\/.*\.test\.tsx?$/, command: (file) => ["npx", "vitest", "run", file], install: true },
+  { dir: "scripts", match: /\.test\.mjs$/, command: (file) => ["node", "--test", file], install: false },
+];
+
+const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+// Changes to these are not what a unit test proves: documents, workflows,
+// and dependency versions (a bump is checked by the suite as a whole).
+const NOT_SOURCE = /(^|\/)(docs\/|\.github\/|README|CHANGELOG|LICENSE|package\.json$|package-lock\.json$|bun\.lock$)|\.(md|txt|png|jpg|svg)$/;
+
+function git(cwd, ...args) {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
+  return result.stdout;
+}
+
+export function classify(changed, workspaces = WORKSPACES) {
+  const tests = [];
+  const unchecked = [];
+  const source = [];
+  for (const file of changed) {
+    if (!TEST_FILE.test(file)) {
+      if (!NOT_SOURCE.test(file)) source.push(file);
+      continue;
+    }
+    const workspace = workspaces.find((entry) => file.startsWith(`${entry.dir}/`) && entry.match.test(file.slice(entry.dir.length + 1)));
+    if (workspace) tests.push({ file, workspace, relative: file.slice(workspace.dir.length + 1) });
+    else unchecked.push(file);
+  }
+  return { tests, unchecked, source };
+}
+
+function run(root, test) {
+  const [command, ...args] = test.workspace.command(test.relative);
+  // Under `node --test` this variable makes a nested `node --test` report to
+  // its parent and exit 0 whatever its tests did.
+  const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+  const result = spawnSync(command, args, {
+    cwd: join(root, test.workspace.dir),
+    encoding: "utf8",
+    env: { ...env, CI: "1", FORCE_COLOR: "0" },
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return { passed: result.status === 0, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+}
+
+function tail(output, lines = 25) {
+  return output.trimEnd().split("\n").slice(-lines).map((line) => `    ${line}`).join("\n");
+}
+
+export function check({ root, base, require = false, workspaces = WORKSPACES, log = console.log }) {
+  const mergeBase = git(root, "merge-base", base, "HEAD").trim();
+  const changed = git(root, "diff", "--name-only", "--diff-filter=AMR", mergeBase, "HEAD").split("\n").filter(Boolean);
+  const { tests, unchecked, source } = classify(changed, workspaces);
+
+  for (const file of unchecked) log(`not checked (no unit-test runner for it): ${file}`);
+
+  if (source.length === 0) {
+    log("No source file changed, so there is nothing for a test to prove. Skipped.");
+    return { ok: true, outcome: "no-source" };
+  }
+  if (tests.length === 0) {
+    if (!require) {
+      log("The change edits source but no unit test. Skipped (pass --require to fail on this).");
+      return { ok: true, outcome: "no-tests" };
+    }
+    log(
+      [
+        "This change edits source files but adds or edits no unit test:",
+        ...source.slice(0, 10).map((file) => `  ${file}`),
+        "",
+        "Add a test that fails without the change and passes with it.",
+        "If no test can cover it, say why in the pull request and add the label `no-regression-test`.",
+      ].join("\n"),
+    );
+    return { ok: false, outcome: "no-tests" };
+  }
+
+  const scratch = mkdtempSync(join(tmpdir(), "test-validity-"));
+  const baseRoot = join(scratch, "base");
+  try {
+    git(root, "worktree", "add", "--detach", baseRoot, mergeBase);
+    for (const workspace of new Set(tests.map((test) => test.workspace))) {
+      if (!workspace.install) continue;
+      const headModules = join(root, workspace.dir, "node_modules");
+      if (!existsSync(headModules)) {
+        throw new Error(`${workspace.dir}/node_modules is missing. Run \`npm ci\` in ${workspace.dir} first.`);
+      }
+      const lock = (at) => {
+        const file = join(at, workspace.dir, "package-lock.json");
+        return existsSync(file) ? readFileSync(file, "utf8") : "";
+      };
+      if (lock(root) === lock(baseRoot)) {
+        symlinkSync(headModules, join(baseRoot, workspace.dir, "node_modules"), "dir");
+      } else {
+        log(`${workspace.dir}: dependencies changed, installing the base's own.`);
+        const installed = spawnSync("npm", ["ci", "--ignore-scripts"], { cwd: join(baseRoot, workspace.dir), stdio: "inherit" });
+        if (installed.status !== 0) throw new Error(`npm ci failed in the base checkout of ${workspace.dir}.`);
+      }
+    }
+    for (const test of tests) {
+      mkdirSync(dirname(join(baseRoot, test.file)), { recursive: true });
+      cpSync(join(root, test.file), join(baseRoot, test.file));
+    }
+
+    const results = tests.map((test) => {
+      const before = run(baseRoot, test);
+      const after = run(root, test);
+      log(`${test.file}: ${before.passed ? "passes" : "fails"} without the change, ${after.passed ? "passes" : "fails"} with it`);
+      return { file: test.file, before, after };
+    });
+
+    const broken = results.filter((result) => !result.after.passed);
+    if (broken.length > 0) {
+      log(["", "These tests fail with the change applied:", ...broken.map((result) => `  ${result.file}\n${tail(result.after.output)}`)].join("\n"));
+      return { ok: false, outcome: "fails-on-head", results };
+    }
+    const proving = results.filter((result) => !result.before.passed);
+    if (proving.length === 0) {
+      log(
+        [
+          "",
+          "Every changed test passes without the change, so none of them proves it:",
+          ...results.map((result) => `  ${result.file}`),
+          "",
+          "Make a test fail on the old code first: check out the base, copy the test over, and run it.",
+          "A test that asserts the bug's own symptom (the error users saw, the wrong value) is the one to write.",
+          "If the change is not a behaviour change, do not title it `fix`, or add the label `no-regression-test` and say why.",
+        ].join("\n"),
+      );
+      return { ok: false, outcome: "passes-on-base", results };
+    }
+    log(["", "Proved by:", ...proving.map((result) => `  ${result.file}\n${tail(result.before.output, 8)}`)].join("\n"));
+    return { ok: true, outcome: "proved", results };
+  } finally {
+    spawnSync("git", ["worktree", "remove", "--force", baseRoot], { cwd: root });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const argv = process.argv.slice(2);
+  const at = argv.indexOf("--base");
+  const base = at >= 0 ? argv[at + 1] : "origin/main";
+  const root = git(process.cwd(), "rev-parse", "--show-toplevel").trim();
+  try {
+    process.exitCode = check({ root, base, require: argv.includes("--require") }).ok ? 0 : 1;
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 2;
+  }
+}
