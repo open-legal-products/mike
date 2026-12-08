@@ -1,0 +1,207 @@
+# Sentry investigator, pull-request-only. Takes the first task from the day's
+# triage, lets an agent find the cause and write a failing test and a fix,
+# and opens a pull request, or an issue with the diagnosis when there is no
+# fix to make. See docs/factory.md.
+#
+# The agent step holds no credential but the model key: Sentry is read by a
+# script before it starts, and the push and the pull request are made by the
+# workflow afterwards, to a `factory/` branch. Nothing here can merge.
+name: Factory investigator
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Which task of the triage to take (1 is the first)
+        default: "1"
+  workflow_run:
+    workflows: [Factory triage]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factory-investigator
+  cancel-in-progress: false
+
+jobs:
+  investigate:
+    # Off until the repository opts in.
+    if: >-
+      vars.FACTORY_INVESTIGATOR == 'true'
+      && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    name: Investigate one Sentry task
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      outcome: ${{ steps.outcome.outputs.kind }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The agent must not find a token in the checkout's git config.
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+
+      - name: Triage, leaving out what already has a pull request or a diagnosis
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXTRA_REPOSITORIES: ${{ vars.FACTORY_FIX_REPOSITORIES }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_URL: ${{ vars.SENTRY_URL }}
+          TASK: ${{ inputs.task || '1' }}
+        run: |
+          mkdir -p .factory/known
+          args=()
+          for repository in "$GITHUB_REPOSITORY" $EXTRA_REPOSITORIES; do
+            file=".factory/known/${repository//\//_}"
+            gh pr list --repo "$repository" --state open --limit 200 \
+              --json number,title,headRefName,body,url > "$file.prs.json"
+            args+=(--open-prs "$file.prs.json")
+          done
+          gh issue list --state open --label factory-diagnosis --limit 200 \
+            --json number,title,body,url > .factory/known/diagnoses.json
+          args+=(--open-prs .factory/known/diagnoses.json)
+          node scripts/factory/sentry-triage.mjs --out .factory "${args[@]}"
+          node scripts/factory/investigator-task.mjs .factory/triage.json "$TASK" > .factory/task.md
+          rm -rf .factory/known
+
+      - name: Read the latest event of each issue
+        id: task
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_URL: ${{ vars.SENTRY_URL }}
+        run: |
+          if [ ! -s .factory/task.md ]; then
+            echo "No task today."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mapfile -t issues < <(grep -oE '^\| [A-Z0-9]+(-[A-Z0-9]+)+ \| active' .factory/task.md | cut -d' ' -f2 | head -5)
+          {
+            echo
+            echo "### Latest events"
+            echo
+            node scripts/factory/sentry-issue.mjs "${issues[@]}"
+          } >> .factory/task.md
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "branch=factory/sentry-$(echo "${issues[0]}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          cat .factory/task.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install the agent and the workspaces
+        if: steps.task.outputs.found == 'true'
+        run: |
+          npm install --global @anthropic-ai/claude-code
+          (cd backend && npm ci)
+          (cd frontend && npm ci)
+
+      - name: Investigate
+        if: steps.task.outputs.found == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODEL: ${{ vars.FACTORY_INVESTIGATOR_MODEL || 'claude-opus-5-5' }}
+          BUDGET: ${{ vars.FACTORY_INVESTIGATOR_BUDGET_USD || '15' }}
+          # The stack's failures are provoked on purpose; keep them out of Sentry.
+          SENTRY_DISABLED: "true"
+          NEXT_PUBLIC_SENTRY_DISABLED: "true"
+        run: |
+          claude --print "$(cat scripts/factory/investigator-prompt.md)" \
+            --model "$MODEL" \
+            --max-budget-usd "$BUDGET" \
+            --strict-mcp-config \
+            --permission-mode acceptEdits \
+            --tools Read Edit Write Glob Grep Bash \
+            --allowedTools Read Edit Write Glob Grep \
+              "Bash(npx vitest:*)" "Bash(npm test:*)" "Bash(npm run test:*)" \
+              "Bash(npm run typecheck:*)" "Bash(npm run lint:*)" "Bash(node --test:*)" \
+              "Bash(git diff:*)" "Bash(git status:*)" "Bash(git log:*)" "Bash(git show:*)" \
+              "Bash(ls:*)" "Bash(rg:*)" "Bash(grep:*)" \
+            --disallowedTools WebFetch WebSearch "Bash(git push:*)" "Bash(gh:*)" "Bash(curl:*)" \
+            > .factory/transcript.txt || echo "The agent stopped early; see the transcript."
+          tail -50 .factory/transcript.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the outcome and the files changed
+        id: outcome
+        if: steps.task.outputs.found == 'true'
+        run: node scripts/factory/investigator-outcome.mjs >> "$GITHUB_OUTPUT"
+
+      - name: Save the change
+        if: steps.outcome.outputs.kind
+        env:
+          BRANCH: ${{ steps.task.outputs.branch }}
+        run: |
+          git add -A -- . ':!.factory'
+          git diff --cached --binary > .factory/change.patch
+          echo "$BRANCH" > .factory/branch
+
+      - uses: actions/upload-artifact@v7
+        if: steps.task.outputs.found == 'true'
+        with:
+          name: factory-investigation
+          include-hidden-files: true
+          path: .factory
+          retention-days: 30
+
+  publish:
+    # The only job with write access. It runs none of the agent's code: it
+    # applies the patch, pushes a factory/ branch and opens the pull request
+    # or the issue.
+    needs: investigate
+    if: needs.investigate.outputs.outcome
+    name: Open the pull request or the diagnosis
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A pull request opened with the default token starts no checks.
+          # FACTORY_GH_TOKEN (contents and pull requests: write on this
+          # repository only) makes the pipeline run on the agent's work.
+          token: ${{ secrets.FACTORY_GH_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Fetch the investigation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh run download "$GITHUB_RUN_ID" --name factory-investigation --dir .factory
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.FACTORY_GH_TOKEN || secrets.GITHUB_TOKEN }}
+          KIND: ${{ needs.investigate.outputs.outcome }}
+        run: |
+          title=$(jq -r .title .factory/outcome.json)
+          {
+            jq -r .body .factory/outcome.json
+            echo
+            echo "---"
+            echo "Opened by the factory investigator from the Sentry triage (run $GITHUB_RUN_ID). Not reviewed by a person."
+          } > "$RUNNER_TEMP/body.md"
+          if [ "$KIND" = "diagnosis" ]; then
+            gh label create factory-diagnosis --description "A Sentry failure the investigator diagnosed without a fix" 2>/dev/null || true
+            gh issue create --title "$title" --body-file "$RUNNER_TEMP/body.md" --label factory-diagnosis
+            exit 0
+          fi
+          branch=$(cat .factory/branch)
+          case "$branch" in factory/sentry-*) ;; *) echo "Refusing to push to $branch"; exit 1 ;; esac
+          git config user.name "factory-investigator"
+          git config user.email "factory-investigator@users.noreply.github.com"
+          git checkout -b "$branch"
+          git apply --index .factory/change.patch
+          git commit -q -m "$title"
+          git push origin "HEAD:refs/heads/$branch"
+          gh label create factory --description "Opened by the factory investigator" 2>/dev/null || true
+          gh pr create --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md" --label factory

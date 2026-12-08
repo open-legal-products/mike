@@ -110,3 +110,47 @@ reporting code is a fix: name what it stops, for example `fix(chat): …`.
 port 9999) unless the file already names a destination. A failure provoked on
 purpose while reproducing a bug then never lands in a real project, and the
 sink shows the event to compare with the one being reproduced.
+
+## Sentry investigator
+
+`.github/workflows/factory-investigator.yml` takes the first task of the day's
+triage and has an agent investigate it: find the cause, write a test that
+fails because of it, make the smallest change that removes the failure. The
+result is a pull request, or an issue labelled `factory-diagnosis` when there
+is no fix to make (the cause is outside the app, or the change is one a person
+must make). Either way the next triage leaves that failure out, because an
+open pull request or diagnosis names its issues.
+
+What holds the agent to the task is the workflow, not its instructions
+(`scripts/factory/investigator-prompt.md`):
+
+| Limit | How it is held |
+| -- | -- |
+| Read-only on Sentry | The token is used by `sentry-triage.mjs` and `sentry-issue.mjs` in earlier steps. The agent's step does not receive it. |
+| No production access | The agent's step receives the model key and nothing else. No database, storage, deployment or billing credential exists in the workflow. |
+| Never pushes to main | The agent's job has a read-only token and no credential in the checkout. A separate job applies the patch and pushes only a `factory/sentry-…` branch. |
+| No changes to workflows, dependencies, the schema, deployment configuration, auth or billing | `investigator-outcome.mjs` checks the files changed. A fix that touches them is published as a diagnosis, with the patch attached to the run. |
+| A fix has a test and changes behaviour | The same script requires a test file and applies the fix-scope rule. The Fix checks workflow then runs on the pull request. |
+| Bounded cost | One task per run, a spending cap per run (`FACTORY_INVESTIGATOR_BUDGET_USD`, default 15) and a 60 minute limit. |
+
+The agent can run the test suites, so code it writes runs on the runner with
+the model key in its environment. Give that key a spending limit of its own.
+
+### Turning it on
+
+1. Turn on the daily triage (above).
+2. Add the `event:read` scope to the Sentry token, so the latest event of
+   each issue can be read.
+3. Add the repository secret `ANTHROPIC_API_KEY`.
+4. Add the repository secret `FACTORY_GH_TOKEN`: a fine-grained token for
+   this repository only, with read and write on contents, pull requests and
+   issues. Without it the pull request is still opened, but GitHub starts no
+   checks on a pull request opened with the default token.
+5. Set the repository variable `FACTORY_INVESTIGATOR=true`.
+
+Optional variables: `FACTORY_INVESTIGATOR_MODEL`,
+`FACTORY_INVESTIGATOR_BUDGET_USD`, and `FACTORY_FIX_REPOSITORIES` (other
+repositories whose open pull requests count as fixes awaiting merge).
+
+Run it by hand from the Actions tab to take a task other than the first.
+Nothing it opens merges without a person.
