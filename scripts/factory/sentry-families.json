@@ -1,0 +1,20 @@
+[
+  {
+    "family": "mike-frontend: api unreachable from the browser",
+    "project": "mike-frontend",
+    "titleMatches": "(^| / )api-unreachable( / |$)",
+    "reason": "The browser failing to reach the API is one failure whichever screen noticed it; the operation name in front of it only says who was asking."
+  },
+  {
+    "family": "mike-frontend: auth routes answer 500",
+    "project": "mike-frontend",
+    "titleMatches": "auth\\.[a-z_]+ / mike-api / GET / /api/auth/[^ ]+ / 500",
+    "reason": "Every auth route fails together when the backend cannot serve auth; one issue per route hides that."
+  },
+  {
+    "family": "mike-backend: maintenance sweeps fail",
+    "project": "mike-backend",
+    "titleMatches": "^maintenance\\.[a-z_]+ / ",
+    "reason": "The sweeps share one scheduler and one database connection, and fail in the same minute."
+  }
+]

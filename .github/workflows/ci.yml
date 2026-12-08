@@ -63,6 +63,9 @@ jobs:
       - name: Image publication recovery tests
         run: node --test ../scripts/publish-images.test.mjs
 
+      - name: Factory script tests
+        run: node --test ../scripts/factory/*.test.mjs
+
       - run: npm ci
 
       # Runs the suite WITH the coverage-ratchet floors from

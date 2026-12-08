@@ -1,0 +1,67 @@
+# Daily Sentry triage: what is worth fixing today, and what was left out.
+# See docs/factory.md. Read-only: it queries Sentry and lists open pull
+# requests, and writes nothing anywhere but this run's summary and artifact.
+name: Factory triage
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: factory-triage
+  cancel-in-progress: true
+
+jobs:
+  triage:
+    # Off until the repository opts in: the report names Sentry issues, so it
+    # belongs only where run logs are private.
+    if: vars.FACTORY_SENTRY_TRIAGE == 'true'
+    name: Sentry triage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+
+      - name: List open pull requests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Space-separated extra repositories whose open pull requests also
+          # count as fixes awaiting merge. They must be readable by this token.
+          EXTRA_REPOSITORIES: ${{ vars.FACTORY_FIX_REPOSITORIES }}
+        run: |
+          mkdir -p triage/prs
+          args=()
+          for repository in "$GITHUB_REPOSITORY" $EXTRA_REPOSITORIES; do
+            file="triage/prs/${repository//\//_}.json"
+            gh pr list --repo "$repository" --state open --limit 200 \
+              --json number,title,headRefName,body,url > "$file"
+            args+=(--open-prs "$file")
+          done
+          printf '%s\n' "${args[@]}" > triage/pr-args
+
+      - name: Triage
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_URL: ${{ vars.SENTRY_URL }}
+        run: |
+          mapfile -t args < triage/pr-args
+          node scripts/factory/sentry-triage.mjs --out triage "${args[@]}"
+          cat triage/triage.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sentry-triage
+          path: |
+            triage/triage.md
+            triage/triage.json
+          retention-days: 30
