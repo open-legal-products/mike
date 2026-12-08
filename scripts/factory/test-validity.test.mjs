@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { check, classify } from "./test-validity.mjs";
+
+const workspaces = [{ dir: "lib", match: /\.test\.mjs$/, command: (file) => ["node", "--test", file], install: false }];
+
+// A repository whose base has a bug: half(3) answers 1.
+function repository(change) {
+  const root = mkdtempSync(join(tmpdir(), "test-validity-fixture-"));
+  const git = (...args) => execFileSync("git", args, { cwd: root, stdio: "pipe" });
+  const write = (file, text) => {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text);
+  };
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "test@example.invalid");
+  git("config", "user.name", "Test");
+  write("lib/half.mjs", "export const half = (n) => Math.floor(n / 2);\n");
+  write("lib/half.test.mjs", 'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { half } from "./half.mjs";\ntest("even", () => assert.equal(half(4), 2));\n');
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+  git("checkout", "-q", "-b", "change");
+  for (const [file, text] of Object.entries(change)) write(file, text);
+  git("add", "-A");
+  git("commit", "-q", "-m", "change");
+  return root;
+}
+
+const fixed = "export const half = (n) => n / 2;\n";
+const testOf = (assertion) =>
+  `import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { half } from "./half.mjs";\ntest("case", () => ${assertion});\n`;
+
+function outcome(change, options = {}) {
+  const root = repository(change);
+  const lines = [];
+  try {
+    return { ...check({ root, base: "main", workspaces, log: (line) => lines.push(line), ...options }), log: lines.join("\n") };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("a test that fails on the old code and passes on the new proves the fix", () => {
+  const result = outcome({ "lib/half.mjs": fixed, "lib/half.test.mjs": testOf("assert.equal(half(3), 1.5)") });
+  assert.equal(result.outcome, "proved");
+  assert.equal(result.ok, true);
+});
+
+test("a test that already passed on the old code is refused, and the message says what to do", () => {
+  const result = outcome({ "lib/half.mjs": fixed, "lib/half.test.mjs": testOf("assert.equal(half(8), 4)") });
+  assert.equal(result.outcome, "passes-on-base");
+  assert.equal(result.ok, false);
+  assert.match(result.log, /Make a test fail on the old code first/);
+});
+
+test("a test that fails with the change applied is refused", () => {
+  const result = outcome({ "lib/half.mjs": fixed, "lib/half.test.mjs": testOf("assert.equal(half(3), 2)") });
+  assert.equal(result.outcome, "fails-on-head");
+  assert.equal(result.ok, false);
+});
+
+test("one proving test is enough when other edited tests also pass on the old code", () => {
+  const result = outcome({
+    "lib/half.mjs": fixed,
+    "lib/half.test.mjs": testOf("assert.equal(half(8), 4)"),
+    "lib/odd.test.mjs": testOf("assert.equal(half(3), 1.5)"),
+  });
+  assert.equal(result.outcome, "proved");
+});
+
+test("a source change with no test passes unless a test is required", () => {
+  assert.equal(outcome({ "lib/half.mjs": fixed }).ok, true);
+  const required = outcome({ "lib/half.mjs": fixed }, { require: true });
+  assert.equal(required.ok, false);
+  assert.match(required.log, /no-regression-test/);
+});
+
+test("a change to tests or docs alone has nothing to prove", () => {
+  assert.equal(outcome({ "lib/half.test.mjs": testOf("assert.equal(half(8), 4)") }, { require: true }).outcome, "no-source");
+  assert.equal(outcome({ "docs/half.md": "# half\n" }, { require: true }).outcome, "no-source");
+});
+
+test("the base checkout is removed afterwards", () => {
+  const root = repository({ "lib/half.mjs": fixed, "lib/half.test.mjs": testOf("assert.equal(half(3), 1.5)") });
+  try {
+    check({ root, base: "main", workspaces, log: () => {} });
+    const worktrees = execFileSync("git", ["worktree", "list"], { cwd: root, encoding: "utf8" }).trim().split("\n");
+    assert.equal(worktrees.length, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("changed files are sorted into unit tests, other tests and source", () => {
+  const result = classify([
+    "backend/src/lib/a.test.ts",
+    "backend/src/lib/a.ts",
+    "frontend/src/app/b.test.tsx",
+    "e2e/login.spec.ts",
+    "scripts/factory/x.test.mjs",
+    "docs/factory.md",
+    ".github/workflows/ci.yml",
+    "frontend/package.json",
+    "frontend/package-lock.json",
+  ]);
+  assert.deepEqual(result.tests.map((entry) => [entry.workspace.dir, entry.relative]), [
+    ["backend", "src/lib/a.test.ts"],
+    ["frontend", "src/app/b.test.tsx"],
+    ["scripts", "factory/x.test.mjs"],
+  ]);
+  assert.deepEqual(result.unchecked, ["e2e/login.spec.ts"]);
+  assert.deepEqual(result.source, ["backend/src/lib/a.ts"]);
+});

@@ -1,0 +1,56 @@
+# Checks that apply to a pull request titled `fix…`. See docs/factory.md.
+#
+# Test validity: runs the tests the pull request adds or edits against the
+# base commit. At least one must fail there, and all must pass with the change.
+name: Fix checks
+
+on:
+  pull_request:
+    # labeled/unlabeled: adding `no-regression-test` re-evaluates the check.
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fix-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test-validity:
+    if: >-
+      (github.repository == 'open-legal-products/mike' || github.event.repository.fork)
+      && !github.event.pull_request.draft
+      && startsWith(github.event.pull_request.title, 'fix')
+      && !contains(github.event.pull_request.labels.*.name, 'no-regression-test')
+    name: New tests fail without the fix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The base commit is checked out beside the head.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install the workspaces whose tests changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          for workspace in backend frontend; do
+            if git diff --name-only "$BASE"...HEAD -- "$workspace" | grep -Eq '\.test\.tsx?$'; then
+              (cd "$workspace" && npm ci)
+            fi
+          done
+
+      - name: Run the changed tests without and with the change
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/factory/test-validity.mjs --base "$BASE" --require
