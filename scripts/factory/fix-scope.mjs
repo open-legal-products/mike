@@ -6,7 +6,7 @@
 // Titled `fix`, such a change gets counted as the failure being dealt with:
 // the issue is taken off the list, and it keeps arriving.
 //
-// A pull request titled `fix…` is refused when its title scope names
+// A pull request titled `fix…` (any case) is refused when its title scope names
 // reporting (`fix(sentry)`, `fix(observability)`, …), or when it names no
 // scope and every source file it changes is reporting code. A bug can live
 // in reporting code (an SDK hook that breaks a stream); such a fix passes by
@@ -25,7 +25,10 @@ const REPORTING_FILE = /(^|\/)(observability\/|sentry[^/]*\.[cm]?[jt]sx?$|errorR
 const NOT_SOURCE = /\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)(__tests__\/|docs\/|\.github\/|e2e\/)|\.(md|txt|png|jpg|svg)$/;
 
 export function fixScope({ title, files }) {
-  const match = /^fix(?:\(([^)]*)\))?!?:/.exec(title ?? "");
+  // The workflow runs this for every title that starts with `fix` in any
+  // case (`startsWith` in Actions ignores case), so the same titles count
+  // here: `Fix(sentry): …` and `Fix logging` are fixes too.
+  const match = /^fix(?:\(([^)]*)\))?/i.exec(title ?? "");
   if (!match) return { ok: true, outcome: "not-a-fix" };
   const scope = match[1] ?? "";
   const source = files.filter((file) => !NOT_SOURCE.test(file));

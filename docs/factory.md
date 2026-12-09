@@ -40,7 +40,8 @@ does. The run prints the end of each failure, including the load error.
 Giving an error a steadier fingerprint or more context is useful, but the
 failure still happens as often as before. Titled `fix`, such a change gets
 counted as the failure being dealt with. `scripts/factory/fix-scope.mjs`
-refuses a pull request titled `fix…` when:
+refuses a pull request titled `fix…`, in any case and with or without a
+conventional-commit colon, when:
 
 - its scope names reporting: `fix(sentry)`, `fix(observability)`,
   `fix(logging)` and the like; or

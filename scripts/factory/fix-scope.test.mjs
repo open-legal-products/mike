@@ -73,3 +73,11 @@ test("a reporting change that is not called a fix passes", () => {
 test("a fix with only tests or docs has no source to judge", () => {
   assert.equal(fixScope({ title: "fix: correct the upload guide", files: ["docs/deployment.md"] }).ok, true);
 });
+
+test("every title the workflow treats as a fix is judged as one", () => {
+  const files = ["frontend/src/app/lib/errorReporting.ts"];
+  assert.equal(fixScope({ title: "Fix(sentry): stable fingerprint for fetch failures", files }).outcome, "reporting-scope");
+  assert.equal(fixScope({ title: "FIX(observability)!: attribute errors", files }).outcome, "reporting-scope");
+  assert.equal(fixScope({ title: "Fix logging of fetch failures", files }).outcome, "reporting-files");
+  assert.equal(fixScope({ title: "fix sentry fingerprints", files }).outcome, "reporting-files");
+});
