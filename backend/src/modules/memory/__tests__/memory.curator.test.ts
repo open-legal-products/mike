@@ -418,6 +418,7 @@ function file(scope: "user" | "project" = "user"): MemoryFileRow {
 function args(scope: "user" | "project" = "user") {
   return {
     db: {} as never,
+    orgId: null,
     file: file(scope),
     current: { content: "# Existing", revision: 1 },
     transcript: "User: Keep responses concise",

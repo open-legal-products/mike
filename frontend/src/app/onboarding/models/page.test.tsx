@@ -1,8 +1,9 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { API_KEY_PROVIDERS } from "@/app/lib/apiKeyState";
 import OnboardingModelsPage from "./page";
+import { resetInvitationsStepForTests } from "@/app/onboarding/invitationsStep";
 
 const mocks = vi.hoisted(() => ({
     push: vi.fn(),
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     updateApiKeyEnabled: vi.fn(),
     listOrgs: vi.fn(),
     getOrgApiKeys: vi.fn(),
+    listMyOrgInvitations: vi.fn(),
     apiKeys: {} as Record<string, { configured: boolean; enabled?: boolean; source: string | null }>,
 }));
 
@@ -32,6 +34,7 @@ vi.mock("@/app/lib/mikeApi", async (original) => ({
     ...await original<typeof import("@/app/lib/mikeApi")>(),
     listOrgs: mocks.listOrgs,
     getOrgApiKeys: mocks.getOrgApiKeys,
+    listMyOrgInvitations: mocks.listMyOrgInvitations,
 }));
 vi.mock("@/app/components/popups/MfaVerificationPopup", () => ({
     MfaVerificationPopup: () => null,
@@ -59,12 +62,14 @@ describe("OnboardingModelsPage", () => {
         mocks.updateApiKey.mockResolvedValue(true);
         mocks.listOrgs.mockResolvedValue([]);
         mocks.getOrgApiKeys.mockResolvedValue({ effective: {} });
+        mocks.listMyOrgInvitations.mockResolvedValue([{ id: "invite-1" }]);
+        resetInvitationsStepForTests();
     });
 
     it("offers every provider and finishes onboarding without a key", async () => {
         const user = userEvent.setup();
         render(<OnboardingModelsPage />);
-        expect(screen.getByText("Step 4 of 4")).toBeVisible();
+        expect(await screen.findByText("Step 4 of 4")).toBeVisible();
         expect(screen.getByRole("heading", { name: "Connect a model" })).toBeVisible();
         expect(screen.getByText(DEFAULT_COPY)).toBeVisible();
         const available = screen.getByRole("region", { name: "Available Providers" });
@@ -131,8 +136,22 @@ describe("OnboardingModelsPage", () => {
         const user = userEvent.setup();
         render(<OnboardingModelsPage />);
         await user.click(screen.getByRole("button", { name: "Back" }));
-        expect(mocks.push).toHaveBeenCalledWith("/onboarding/invitations");
+        await waitFor(() =>
+            expect(mocks.push).toHaveBeenCalledWith("/onboarding/invitations"),
+        );
         expect(mocks.completeOnboarding).not.toHaveBeenCalled();
+    });
+
+    it("returns past the invitations step to practice when there were none, and counts three steps", async () => {
+        mocks.listMyOrgInvitations.mockResolvedValue([]);
+        const user = userEvent.setup();
+        render(<OnboardingModelsPage />);
+        expect(await screen.findByText("Step 3 of 3")).toBeVisible();
+        await user.click(screen.getByRole("button", { name: "Back" }));
+        await waitFor(() =>
+            expect(mocks.push).toHaveBeenCalledWith("/onboarding/practice"),
+        );
+        expect(mocks.push).not.toHaveBeenCalledWith("/onboarding/invitations");
     });
 
     it("allows retrying when completion fails", async () => {

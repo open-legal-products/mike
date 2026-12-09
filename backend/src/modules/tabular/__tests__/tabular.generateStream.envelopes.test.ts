@@ -42,7 +42,7 @@ async function generateTwoRows() {
                 id, review_id: "rev-1", label: id, row_type: "document", folder_id: null,
                 library_folder_id: null, document_id: `doc-${id}`, sort_index, source_document_ids: [`doc-${id}`],
             })),
-            cellMap: new Map(), model: "m", apiKeys: {}, generationId: "gen-1", abortSignal: new AbortController().signal,
+            cellMap: new Map(), model: "m", apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" }, generationId: "gen-1", abortSignal: new AbortController().signal,
         });
     });
     await Sentry.flush(2000);

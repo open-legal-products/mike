@@ -389,6 +389,11 @@ export async function regenerateTabularCell(
             row.label,
             markdown,
             column.prompt,
+            {
+                userId,
+                orgId: (review.org_id as string | null) ?? null,
+                surface: "tabular_extract",
+            },
             column.format,
             column.tags,
             api_keys,

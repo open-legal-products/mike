@@ -8,6 +8,7 @@ import { FullScreenLoader } from "@/app/components/shared/FullScreenLoader";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
 import { PillButtonUI } from "@mike/ui";
+import { rememberInvitationsStep } from "@/app/onboarding/invitationsStep";
 
 export default function OnboardingInvitationsPage() {
     const router = useRouter();
@@ -28,6 +29,12 @@ export default function OnboardingInvitationsPage() {
 function InvitationStep({ userId }: { userId: string }) {
     const router = useRouter();
     const [invitationsBusy, setInvitationsBusy] = useState(true);
+
+    // Reaching this step makes it one of the run: the model step counts it
+    // and leads back here, even once every invitation has been answered.
+    useEffect(() => {
+        rememberInvitationsStep(userId);
+    }, [userId]);
 
     return (
         <OnboardingShell

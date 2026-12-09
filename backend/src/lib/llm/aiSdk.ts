@@ -12,6 +12,7 @@ import type {
   ProviderWebSearchEvent,
   StreamChatParams,
   StreamChatResult,
+  TokenUsage,
 } from "./types";
 import type { WebSource } from "@mike/contracts";
 import { providerDeadlines } from "./providerDeadlines";
@@ -552,23 +553,8 @@ export async function streamAiSdk(
       part: Extract<AiSdk.TextStreamPart<ToolSet>, { type: "finish-step" }>,
       finishReason: string = part.finishReason,
     ) => {
-      if (
-        part.usage.inputTokens === undefined &&
-        part.usage.outputTokens === undefined
-      ) {
-        return;
-      }
-      params.callbacks?.onUsage?.(
-        {
-          inputTokens: part.usage.inputTokens ?? 0,
-          outputTokens: part.usage.outputTokens ?? 0,
-          ...(part.usage.inputTokenDetails?.cacheReadTokens !== undefined &&
-            { cacheReadTokens: part.usage.inputTokenDetails.cacheReadTokens }),
-          ...(part.usage.inputTokenDetails?.cacheWriteTokens !== undefined &&
-            { cacheWriteTokens: part.usage.inputTokenDetails.cacheWriteTokens }),
-        },
-        finishReason,
-      );
+      const usage = tokenUsageOf(part.usage);
+      if (usage) params.callbacks?.onUsage?.(usage, finishReason);
     };
 
     for await (const part of result.stream) {
@@ -840,12 +826,28 @@ export async function streamAiSdk(
   }
 }
 
+/** The AI SDK's usage as Mike reports it, or null when it reports none. */
+function tokenUsageOf(usage: AiSdk.LanguageModelUsage | undefined): TokenUsage | null {
+  if (!usage || (usage.inputTokens === undefined && usage.outputTokens === undefined)) {
+    return null;
+  }
+  return {
+    inputTokens: usage.inputTokens ?? 0,
+    outputTokens: usage.outputTokens ?? 0,
+    ...(usage.inputTokenDetails?.cacheReadTokens !== undefined &&
+      { cacheReadTokens: usage.inputTokenDetails.cacheReadTokens }),
+    ...(usage.inputTokenDetails?.cacheWriteTokens !== undefined &&
+      { cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens }),
+  };
+}
+
 export async function completeAiSdkText(
   params: {
     systemPrompt?: string;
     user: string;
     maxTokens?: number;
     abortSignal?: AbortSignal;
+    onUsage?: (usage: TokenUsage) => void;
   },
   config: AiSdkAdapterConfig,
 ): Promise<string> {
@@ -872,5 +874,7 @@ export async function completeAiSdkText(
     // whose key was sent recorded on it for the reporting level.
     throw withKeySource(error, config.keySource, config.provider);
   }
+  const usage = tokenUsageOf(result.totalUsage ?? result.usage);
+  if (usage) params.onUsage?.(usage);
   return result.text;
 }
