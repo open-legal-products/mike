@@ -30,7 +30,7 @@ jobs:
   # printed the same "passed" as "we checked and it is clean" — and it runs
   # against stub servers, so it needs no network and no install. Kept as its
   # own job rather than a step in the matrix below so it runs once, and so a
-  # broken gate is legible as a broken gate rather than as four failing
+  # broken gate is legible as a broken gate rather than as five failing
   # workspace audits.
   audit-gate-tests:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
@@ -61,17 +61,18 @@ jobs:
       # the remaining audits and hide other updates that need attention.
       fail-fast: false
       # npm throttles concurrent advisory requests from one runner egress IP.
-      # Serialize the four lockfile scans so one workspace cannot force the
+      # Serialize the five lockfile scans so one workspace cannot force the
       # others onto the retired quick-audit endpoint or into a timeout.
       max-parallel: 1
       matrix:
         # Every directory with its own package-lock.json gets a gate —
-        # including the repo root (Playwright e2e tooling) and word-addin,
-        # which are just as much shipped-to-developers code as the two
-        # server/web workspaces. `find . -name package-lock.json -not -path
-        # '*/node_modules/*'` must return exactly these four; a fifth tree
-        # arriving without a row here is the failure mode this comment
-        # exists to prevent.
+        # including the repo root (Playwright e2e tooling), word-addin and
+        # desktop, which are just as much shipped-to-developers code as the
+        # two server/web workspaces. `find . -name package-lock.json -not
+        # -path '*/node_modules/*'` must return exactly these five; a sixth
+        # tree arriving without a row here is the failure mode this comment
+        # exists to prevent (desktop was that tree for a while: it had no
+        # row, and 56 high/critical advisories by the time it got one).
         include:
           - workspace: root
             dir: "."
@@ -81,6 +82,8 @@ jobs:
             dir: frontend
           - workspace: word-addin
             dir: word-addin
+          - workspace: desktop
+            dir: desktop
     name: dependency-audit (${{ matrix.workspace }})
     defaults:
       run:

@@ -18,7 +18,7 @@
     },
     {
         "ghsa": "GHSA-25mm-r35j-6hgm",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -28,13 +28,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-343g-5v7x-x325",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -44,13 +55,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-3wwj-8j6r-q339",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -60,13 +82,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-4pf9-5fpx-xmr6",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -76,13 +109,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-5qxq-cgm8-6j7r",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -92,13 +136,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-6wwr-g865-f46r",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -108,13 +163,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-72fp-85cc-g945",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -124,13 +190,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-7c32-79xj-j3jp",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -140,13 +217,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-9239-v992-p74f",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -156,13 +244,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-98v3-7xjr-fg83",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -172,13 +271,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-9hmx-4f52-v64x",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -188,13 +298,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-ffhw-4r4q-5cwv",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -204,13 +325,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-gvrf-jx37-rjv5",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -220,13 +352,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-hqgx-p3r3-2cfg",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -236,13 +379,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-jmj2-9c5q-vw73",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -252,13 +406,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-mhqm-9wj8-w7r4",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -268,13 +433,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-mpg7-vg3p-wc3m",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -284,13 +460,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-qv2w-fc3h-pm27",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -300,13 +487,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-rgjp-p5j7-w36x",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -316,13 +514,24 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]
     },
     {
         "ghsa": "GHSA-wpwg-r92p-fjjh",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -333,12 +542,23 @@
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
                 ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
+                ]
             }
         ]
     },
     {
         "ghsa": "GHSA-xm6h-2993-3ch9",
-        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN: office-addin-debugging's declared range resolves tar >=8.0.2.",
+        "reason": "node-tar 7.5.24 archive-parsing and extraction advisories (symlink and linkpath containment, PAX header handling, memory and CPU exhaustion), fixed only in tar 8. Present in word-addin only through the devDependency office-addin-debugging -> office-addin-dev-settings -> @microsoft/m365agentstoolkit-cli -> @microsoft/teamsfx-core, whose newest release declares tar ^7.4.3 (`npm ls tar --omit=dev` is empty). That CLI sideloads the add-in into Microsoft 365 on a developer's machine, and teamsfx-core uses tar only in its Node.js installer, which unpacks Node.js release archives downloaded from nodejs.org and its mirrors; the production add-in image contains only the static bundle and server.mjs. tar 8's extract() returns a Promise rather than a stream, so overriding it would break teamsfx-core's installer. Present in desktop only through the devDependency electron-builder -> app-builder-lib, and through app-builder-lib -> @electron/rebuild -> node-gyp; the newest stable release of each (app-builder-lib 26.18.0, node-gyp 13.1.0) declares tar ^7.5.7 (`npm ls tar --omit=dev` is empty there too). Both run only while the app is packaged on a build machine: app-builder-lib unpacks the .tar.gz build tools that electron-builder downloads from the electron-userland/electron-builder-binaries releases and writes tar.* targets, which desktop does not build (its targets are dir, nsis, dmg and zip), and node-gyp unpacks Node.js headers to compile native modules, of which the desktop app has none. tar is not in the packaged app. node-gyp pipes its download into extract(), so a tar 8 override would break it in the same way. This exception does not waive the advisories for any production dependency or other consumer. REMOVE WHEN (word-addin scope): office-addin-debugging's declared range resolves tar >=8.0.2. REMOVE WHEN (desktop scope): electron-builder's declared range resolves tar >=8.0.2 under both app-builder-lib and node-gyp (app-builder-lib 27.0.0-alpha.17 already declares tar ^8.0.0).",
         "scopes": [
             {
                 "workspace": "word-addin",
@@ -348,6 +568,17 @@
                 "dev": true,
                 "dependents": [
                     "node_modules/@microsoft/teamsfx-core"
+                ]
+            },
+            {
+                "workspace": "desktop",
+                "package": "tar",
+                "version": "7.5.24",
+                "path": "node_modules/tar",
+                "dev": true,
+                "dependents": [
+                    "node_modules/app-builder-lib",
+                    "node_modules/node-gyp"
                 ]
             }
         ]

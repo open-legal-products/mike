@@ -34,7 +34,7 @@
     "icon": "electron scripts/render-icon.js && bash scripts/make-icns.sh"
   },
   "devDependencies": {
-    "electron": "^38.3.0",
+    "electron": "^45.6.2",
     "electron-builder": "^26.0.12",
     "esbuild": "0.28.2",
     "playwright-core": "^1.61.1"
