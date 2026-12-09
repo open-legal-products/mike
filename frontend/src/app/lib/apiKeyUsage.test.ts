@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
+import type { ApiKeyUsage as ApiKeyUsageWire } from "@mike/contracts";
 import {
+    activityText,
     everyDay,
     formatMicros,
     formatTokens,
+    formatUsageDay,
+    listPriceText,
+    percentOf,
     toApiKeyUsage,
     usagePeriodRange,
 } from "./apiKeyUsage";
@@ -40,6 +45,51 @@ describe("toApiKeyUsage", () => {
         expect(usage.byModel[1].costMicros).toBeNull();
         expect(usage.byMember[0]).toMatchObject({ userId: "user-1", email: "ada@example.com" });
     });
+
+    it("names a group by its key when the answer gives it no label", () => {
+        const usage = toApiKeyUsage({
+            ...wire,
+            by_model: [{ ...row("claude-sonnet-5-5"), label: undefined }],
+            by_provider: [{ ...row("anthropic"), key: undefined, label: undefined }],
+        } as unknown as ApiKeyUsageWire);
+        expect(usage.byModel[0]).toMatchObject({
+            key: "claude-sonnet-5-5",
+            label: "claude-sonnet-5-5",
+        });
+        expect(usage.byProvider[0]).toMatchObject({ key: "", label: "" });
+    });
+
+    it("identifies a member by the row's key when the answer gives no user id or email", () => {
+        const usage = toApiKeyUsage({
+            ...wire,
+            by_member: [
+                { ...row("user-2") },
+                { ...row("user-3"), key: undefined },
+            ],
+        } as unknown as ApiKeyUsageWire);
+        expect(usage.byMember[0]).toMatchObject({ userId: "user-2", email: null });
+        expect(usage.byMember[1]).toMatchObject({ userId: "", email: null });
+    });
+
+    it("reads an answer without its lists as having no groups", () => {
+        const usage = toApiKeyUsage({
+            org_id: "org-1",
+            own_only: true,
+            from: wire.from,
+            to: wire.to,
+            totals: row("total"),
+        } as unknown as ApiKeyUsageWire);
+        expect(usage).toMatchObject({
+            orgId: "org-1",
+            ownOnly: true,
+            byDay: [],
+            byModel: [],
+            byProvider: [],
+            byKeySource: [],
+            byFeature: [],
+            byMember: [],
+        });
+    });
 });
 
 describe("everyDay", () => {
@@ -57,6 +107,15 @@ describe("everyDay", () => {
         expect(days[0].requests).toBe(0);
         expect(days[1].requests).toBe(1);
     });
+
+    it.each([
+        ["cannot be read", { from: "not a date" }],
+        ["is empty", { to: wire.from }],
+        ["is too long to draw a column a day", { to: "2027-12-01T00:00:00.000Z" }],
+    ])("keeps only the days with usage when the range %s", (_case, range) => {
+        const usage = { ...toApiKeyUsage(wire), ...range };
+        expect(everyDay(usage)).toBe(usage.byDay);
+    });
 });
 
 describe("formatting", () => {
@@ -73,6 +132,40 @@ describe("formatting", () => {
         expect(formatMicros(2_500_000)).toBe("$2.50");
         expect(formatMicros(4)).toBe("< $0.01");
         expect(formatMicros(0)).toBe("$0.00");
+    });
+
+    it("counts one request in the singular", () => {
+        const usage = toApiKeyUsage(wire);
+        expect(activityText(usage.byDay[0])).toBe("1 request, 120 tokens");
+        expect(activityText(usage.totals)).toBe("2 requests, 120 tokens");
+    });
+
+    it("writes a list price only for usage that has one", () => {
+        const [priced, unpriced] = toApiKeyUsage(wire).byModel;
+        expect(listPriceText({ ...priced, costMicros: 2_500_000 })).toBe(
+            "$2.50 at list price",
+        );
+        expect(listPriceText(unpriced)).toBeNull();
+    });
+
+    it("writes a day in UTC, from a date or a timestamp", () => {
+        const label = formatUsageDay("2026-12-09");
+        expect(label).toContain("9");
+        expect(label).toContain("Dec");
+        expect(formatUsageDay("2026-12-09T23:30:00Z")).toBe(label);
+    });
+
+    it("leaves a day it cannot read as it was given", () => {
+        expect(formatUsageDay("someday")).toBe("someday");
+    });
+
+    it.each([
+        [1, 4, 25],
+        [5, 4, 100],
+        [-1, 4, 0],
+        [3, 0, 0],
+    ])("writes %i of %i as %i percent", (part, whole, percent) => {
+        expect(percentOf(part, whole)).toBe(percent);
     });
 });
 
