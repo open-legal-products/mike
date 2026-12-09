@@ -6,8 +6,11 @@
 // The check copies the changed test files, and nothing else, onto a checkout
 // of the base commit and runs each one:
 //
-//   - at least one must fail on the base (the bug is caught), and
+//   - at least one must run on the base and fail there (the bug is caught),
 //   - every one must pass on the head (the fix works).
+//
+// A test that cannot load on the base (it imports a file the change adds)
+// fails there whether or not the bug exists, so it proves nothing.
 //
 //   node scripts/factory/test-validity.mjs --base origin/main
 //   node scripts/factory/test-validity.mjs --base origin/main --require
@@ -28,10 +31,21 @@ import { pathToFileURL } from "node:url";
 // Vitest also runs the shared packages' tests (frontend/vitest.config.ts). A
 // changed test outside these (a Playwright spec, say) is reported as not
 // checked.
+// `unloaded` reads a failed run's output: did the file fail before any of its
+// tests ran? Vitest then counts no tests; `node --test` reports the file
+// itself as the failure, with the exit code of its process.
+const vitest = {
+  command: (file) => ["npx", "vitest", "run", file],
+  unloaded: (output) => /Tests\s+no tests/.test(output),
+};
+export const nodeTest = {
+  command: (file) => ["node", "--test", "--test-reporter=tap", file],
+  unloaded: (output) => /^\s+exitCode: [1-9]/m.test(output),
+};
 export const WORKSPACES = [
-  { dir: "backend", match: /^backend\/src\/.*\.test\.ts$/, command: (file) => ["npx", "vitest", "run", file], install: true },
-  { dir: "frontend", match: /^(frontend|packages\/(ui|client))\/src\/.*\.test\.tsx?$/, command: (file) => ["npx", "vitest", "run", file], install: true },
-  { dir: "scripts", match: /^scripts\/.*\.test\.mjs$/, command: (file) => ["node", "--test", file], install: false },
+  { dir: "backend", match: /^backend\/src\/.*\.test\.ts$/, ...vitest, install: true },
+  { dir: "frontend", match: /^(frontend|packages\/(ui|client))\/src\/.*\.test\.tsx?$/, ...vitest, install: true },
+  { dir: "scripts", match: /^scripts\/.*\.test\.mjs$/, ...nodeTest, install: false },
 ];
 
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
@@ -72,7 +86,10 @@ function run(root, test) {
     env: { ...env, CI: "1", FORCE_COLOR: "0" },
     maxBuffer: 64 * 1024 * 1024,
   });
-  return { passed: result.status === 0, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+  // Colour codes sit between the words `unloaded` looks for.
+  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.replace(/\x1b\[[0-9;]*m/g, "");
+  const passed = result.status === 0;
+  return { passed, output, loaded: passed || !test.workspace.unloaded?.(output) };
 }
 
 function tail(output, lines = 25) {
@@ -151,7 +168,8 @@ export function check({ root, base, require = false, workspaces = WORKSPACES, lo
     const results = tests.map((test) => {
       const before = run(baseRoot, test);
       const after = run(root, test);
-      log(`${test.file}: ${before.passed ? "passes" : "fails"} without the change, ${after.passed ? "passes" : "fails"} with it`);
+      const without = before.passed ? "passes" : before.loaded ? "fails" : "cannot load";
+      log(`${test.file}: ${without} without the change, ${after.passed ? "passes" : "fails"} with it`);
       return { file: test.file, before, after };
     });
 
@@ -160,7 +178,22 @@ export function check({ root, base, require = false, workspaces = WORKSPACES, lo
       log(["", "These tests fail with the change applied:", ...broken.map((result) => `  ${result.file}\n${tail(result.after.output)}`)].join("\n"));
       return { ok: false, outcome: "fails-on-head", results };
     }
-    const proving = results.filter((result) => !result.before.passed);
+    const proving = results.filter((result) => !result.before.passed && result.before.loaded);
+    const unloaded = results.filter((result) => !result.before.loaded);
+    if (proving.length === 0 && unloaded.length > 0) {
+      log(
+        [
+          "",
+          "Inconclusive: these tests could not load on the old code, so they fail there whether or not the bug exists:",
+          ...unloaded.map((result) => `  ${result.file}\n${tail(result.before.output)}`),
+          "",
+          "Usually the test imports a file this change adds. Assert the bug through code that exists on the base,",
+          "so the test runs there and fails on what users saw.",
+          "If no such test can be written, say why in the pull request and add the label `no-regression-test`.",
+        ].join("\n"),
+      );
+      return { ok: false, outcome: "inconclusive", results };
+    }
     if (proving.length === 0) {
       log(
         [
@@ -176,6 +209,7 @@ export function check({ root, base, require = false, workspaces = WORKSPACES, lo
       return { ok: false, outcome: "passes-on-base", results };
     }
     log(["", "Proved by:", ...proving.map((result) => `  ${result.file}\n${tail(result.before.output, 8)}`)].join("\n"));
+    if (unloaded.length > 0) log(["", "Could not load on the old code, so not counted:", ...unloaded.map((result) => `  ${result.file}`)].join("\n"));
     return { ok: true, outcome: "proved", results };
   } finally {
     spawnSync("git", ["worktree", "remove", "--force", baseRoot], { cwd: root });

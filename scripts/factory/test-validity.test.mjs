@@ -4,9 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { check, classify, installs } from "./test-validity.mjs";
+import { check, classify, installs, nodeTest } from "./test-validity.mjs";
 
-const workspaces = [{ dir: "lib", match: /^lib\/.*\.test\.mjs$/, command: (file) => ["node", "--test", file], install: false }];
+const workspaces = [{ dir: "lib", match: /^lib\/.*\.test\.mjs$/, ...nodeTest, install: false }];
 
 // A repository whose base has a bug: half(3) answers 1.
 function repository(change) {
@@ -64,6 +64,31 @@ test("a test that fails with the change applied is refused", () => {
   const result = outcome({ "lib/half.mjs": fixed, "lib/half.test.mjs": testOf("assert.equal(half(3), 2)") });
   assert.equal(result.outcome, "fails-on-head");
   assert.equal(result.ok, false);
+});
+
+const usingHelper = `import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { half } from "./half.mjs";\nimport { close } from "./helper.mjs";\ntest("case", () => assert.ok(close(half(8), 4)));\n`;
+const helper = "export const close = (a, b) => Math.abs(a - b) < 0.01;\n";
+
+test("a test that cannot load on the old code is inconclusive, and the error is printed", () => {
+  const result = outcome({ "lib/half.mjs": fixed, "lib/helper.mjs": helper, "lib/half.test.mjs": usingHelper }, { require: true });
+  assert.equal(result.outcome, "inconclusive");
+  assert.equal(result.ok, false);
+  assert.match(result.log, /lib\/half\.test\.mjs: cannot load without the change, passes with it/);
+  assert.match(result.log, /ERR_MODULE_NOT_FOUND/);
+  assert.match(result.log, /helper\.mjs/);
+  assert.doesNotMatch(result.log, /Proved by/);
+});
+
+test("a test that cannot load does not count, but another that runs and fails still proves the fix", () => {
+  const result = outcome({
+    "lib/half.mjs": fixed,
+    "lib/helper.mjs": helper,
+    "lib/half.test.mjs": usingHelper,
+    "lib/odd.test.mjs": testOf("assert.equal(half(3), 1.5)"),
+  });
+  assert.equal(result.outcome, "proved");
+  assert.match(result.log, /Proved by:\n  lib\/odd\.test\.mjs/);
+  assert.match(result.log, /Could not load on the old code, so not counted:\n  lib\/half\.test\.mjs/);
 });
 
 test("one proving test is enough when other edited tests also pass on the old code", () => {
@@ -136,7 +161,7 @@ test("changed files are sorted into unit tests, other tests and source", () => {
 });
 
 test("a test outside the runner's directory is run from it, and counts for its install", () => {
-  const shared = (install) => [{ dir: "lib", match: /^(lib|shared)\/.*\.test\.mjs$/, command: (file) => ["node", "--test", file], install }];
+  const shared = (install) => [{ dir: "lib", match: /^(lib|shared)\/.*\.test\.mjs$/, ...nodeTest, install }];
   const change = { "lib/half.mjs": fixed, "shared/half.test.mjs": testOf("assert.equal(half(3), 1.5)").replace("./half.mjs", "../lib/half.mjs") };
   const result = outcome(change, { workspaces: shared(false), require: true });
   assert.equal(result.outcome, "proved");
