@@ -35,9 +35,9 @@
   },
   "devDependencies": {
     "electron": "^45.6.2",
-    "electron-builder": "^26.0.12",
+    "electron-builder": "^26.18.0",
     "esbuild": "0.28.2",
-    "playwright-core": "^1.61.1"
+    "playwright-core": "^1.65.2"
   },
   "dependencies": {
     "pg": "^8.23.0"
