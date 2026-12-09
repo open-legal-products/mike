@@ -54,7 +54,9 @@ export async function handleDocumentExtractText(db: Db, job: DbJob): Promise<voi
         // an operator can find and re-queue (backfill:document-text
         // --retry-failed) after restoring storage, and one warning under its
         // own kind rather than three reports that read like a parser bug.
-        await markDocumentTextFailed(db, job, "source_unavailable");
+        // A version replaced or deleted since the claim may have had its file
+        // removed: its text row has moved on, so this work is obsolete.
+        if (!(await markDocumentTextFailed(db, job, "source_unavailable"))) return;
         throw new NonRetryableJobError("document_text_source_unavailable", {
           cause: new AppError("extraction.source_unavailable", "document source file is not in storage"),
           reportLevel: "warning",
@@ -130,17 +132,21 @@ export function textJobOrigin(jobCreatedAt: unknown, versionCreatedAt: unknown):
   return queued - written <= NEW_VERSION_WINDOW_MS ? "new_version" : "requeue_or_backfill";
 }
 
-/** Mark exhausted work failed without overwriting a newer revision or ready text. */
-export async function markDocumentTextFailed(db: Db, job: DbJob, errorCode = "extraction_failed"): Promise<void> {
+/**
+ * Mark exhausted work failed without overwriting a newer revision or ready
+ * text. Answers whether the current revision's text was marked.
+ */
+export async function markDocumentTextFailed(db: Db, job: DbJob, errorCode = "extraction_failed"): Promise<boolean> {
   const { versionId, revision } = job.payload;
-  if (typeof versionId !== "string" || typeof revision !== "string") return;
+  if (typeof versionId !== "string" || typeof revision !== "string") return false;
   // The generic code comes from the failure hook, which runs after the handler
   // and must not replace a specific code the handler already recorded.
   const replaceable = errorCode === "extraction_failed" ? ["pending", "processing"] : ["pending", "processing", "failed"];
-  const { error } = await db.from("document_version_texts")
+  const { data, error } = await db.from("document_version_texts")
     .update({ status: "failed", text_content: null, error_code: errorCode, updated_at: new Date().toISOString() })
-    .eq("version_id", versionId).eq("source_revision", revision).in("status", replaceable);
+    .eq("version_id", versionId).eq("source_revision", revision).in("status", replaceable).select("version_id");
   if (error) throw error;
+  return (data?.length ?? 0) > 0;
 }
 
 /** Escape-hatch deployments still process durable text work without a runner. */

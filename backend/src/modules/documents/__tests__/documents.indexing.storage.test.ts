@@ -59,7 +59,7 @@ async function runJob() {
     { table: "document_versions", data: version },
     { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
     // The handler's own failure record (only on a confirmed missing object).
-    ...(respondsMissing ? [{ table: "document_version_texts", op: "update" }] : []),
+    ...(respondsMissing ? [{ table: "document_version_texts", op: "update", data: [{ version_id: "v1" }] }] : []),
     { table: "db_jobs", op: "update" },
     ...(respondsMissing ? [{ table: "document_version_texts", op: "update" }] : []),
   ]);
@@ -118,7 +118,7 @@ describe("document text extraction through the Supabase storage adapter", () => 
       { table: "db_jobs", data: [{ ...job, status: "pending", attempts: 0 }] },
       { table: "document_versions", data: version },
       { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
-      { table: "document_version_texts", op: "update" },
+      { table: "document_version_texts", op: "update", data: [{ version_id: "v1" }] },
       { table: "document_version_texts", op: "update" },
       { table: "db_jobs", op: "update" },
     ]);

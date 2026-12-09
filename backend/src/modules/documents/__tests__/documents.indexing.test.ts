@@ -175,7 +175,7 @@ describe("version text extraction", () => {
     const fake = scriptedDb([
       { table: "document_versions", data: version },
       { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
-      { table: "document_version_texts", op: "update" },
+      { table: "document_version_texts", op: "update", data: [{ version_id: "v1" }] },
       { table: "db_jobs", op: "update" },
       { table: "document_version_texts", op: "update" },
     ]);
@@ -198,13 +198,27 @@ describe("version text extraction", () => {
     expect(diagnosticErrorTags(reported)).toMatchObject({ error_kind: "extraction.source_unavailable" });
     expect(context).toMatchObject({ level: "warning", tags: { job_kind: "document.extract_text", attempt: 1, terminal: true } });
   });
+  it("finishes a superseded version whose source was removed after the claim as a no-op, without a report", async () => {
+    mocks.download.mockResolvedValue(null);
+    const fake = scriptedDb([
+      { table: "document_versions", data: version },
+      { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
+      // The revision moved on: the guarded failure update matches no row.
+      { table: "document_version_texts", op: "update", data: [] },
+      { table: "db_jobs", op: "update" },
+    ]);
+    await processClaimedJob(fake.db, { "document.extract_text": handleDocumentExtractText }, { ...job, status: "running", attempts: 1 }, { "document.extract_text": markDocumentTextFailed });
+    fake.done();
+    expect(fake.calls[3].payload).toMatchObject({ status: "done" });
+    expect(sentry.reportError).not.toHaveBeenCalled();
+  });
   it("tags a source-unavailable failure with fixed words only: failure class, backend, origin, type class and size bucket", async () => {
     mocks.download.mockResolvedValue(null);
     const legacy = { ...version, filename: "Synthetic_Client_NDA.docx", size_bytes: 2_500_000, created_at: "2026-11-01T00:00:00Z" };
     const fake = scriptedDb([
       { table: "document_versions", data: legacy },
       { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
-      { table: "document_version_texts", op: "update" },
+      { table: "document_version_texts", op: "update", data: [{ version_id: "v1" }] },
     ]);
     await expect(handleDocumentExtractText(fake.db, { ...job, created_at: "2026-11-29T00:00:00Z" })).rejects.toThrow("document_text_source_unavailable");
     fake.done();
@@ -351,7 +365,7 @@ describe("version text extraction", () => {
     const viaRunner = scriptedDb([
       { table: "document_versions", data: version },
       { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
-      { table: "document_version_texts", op: "update" },
+      { table: "document_version_texts", op: "update", data: [{ version_id: "v1" }] },
       { table: "db_jobs", op: "update" },
       { table: "document_version_texts", op: "update" },
     ]);
@@ -367,7 +381,7 @@ describe("version text extraction", () => {
       { table: "db_jobs", data: [job] },
       { table: "document_versions", data: version },
       { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
-      { table: "document_version_texts", op: "update" },
+      { table: "document_version_texts", op: "update", data: [{ version_id: "v1" }] },
       { table: "document_version_texts", op: "update" },
       { table: "db_jobs", op: "update" },
     ]);

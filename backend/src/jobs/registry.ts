@@ -28,7 +28,7 @@ export const DB_JOB_HANDLERS: DbJobHandlers = {
 };
 export const DB_JOB_FAILURE_HOOKS: Record<string, DbJobFailureHook> = {
   "conversion.convert": markConversionFailed,
-  "document.extract_text": markDocumentTextFailed,
+  "document.extract_text": async (db, job) => { await markDocumentTextFailed(db, job); },
   "extraction.extract": markExtractionJobFailed,
   "memory.consolidate": markMemoryConsolidationFailed,
   "playbook.review": markPlaybookReviewJobFailed,
