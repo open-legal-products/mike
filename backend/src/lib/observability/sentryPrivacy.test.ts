@@ -320,6 +320,8 @@ it('allowlists a fixed reason code per configuration field, never a value', () =
     SUPABASE_URL: 'https://private.example', 'private-field': 'missing', FRONTEND_URL: 31, API_PUBLIC_URL: 'not_https:extra',
   } })).toEqual({ configuration_reasons: 'DOWNLOAD_SIGNING_SECRET:too_short,USER_API_KEYS_ENCRYPTION_SECRET:placeholder' });
   expect(diagnosticErrorTags({ configurationReasons: ['SUPABASE_URL:missing'] })).toEqual({});
+  expect(diagnosticErrorTags({ configurationFields: ['LLM_PROVIDER_DATA_RETENTION'], configurationReasons: { LLM_PROVIDER_DATA_RETENTION: 'invalid' } }))
+    .toEqual({ configuration_fields: 'LLM_PROVIDER_DATA_RETENTION', configuration_reasons: 'LLM_PROVIDER_DATA_RETENTION:invalid' });
   const tag = 'DOWNLOAD_SIGNING_SECRET:missing,USER_API_KEYS_ENCRYPTION_SECRET:too_short';
   expect(diagnosticEvent({ tags: { configuration_reasons: tag } }).tags).toEqual({ configuration_reasons: tag });
   for (const bad of ['SUPABASE_URL:private', 'private:missing', 'SUPABASE_URL', 'SUPABASE_URL:missing:31', 'SUPABASE_URL:missing,private', 7]) {
