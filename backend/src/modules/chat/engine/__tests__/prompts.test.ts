@@ -82,12 +82,12 @@ describe("buildSystemPrompt", () => {
         }
     });
 
-    it("separates workflows and Library Templates with copy-before-edit rules", () => {
+    it("separates skills and Library Templates with copy-before-edit rules", () => {
         for (const prompt of [buildSystemPrompt(true), buildSystemPrompt(false)]) {
-            expect(prompt).toContain("WORKFLOWS:");
+            expect(prompt).toContain("SKILLS:");
             expect(prompt).toContain("LIBRARY TEMPLATES:");
             expect(prompt).toContain(
-                "Workflow assets used as templates are immutable",
+                "Skill assets used as templates are immutable",
             );
             expect(prompt).toContain("Library Templates are immutable");
             expect(prompt).toContain(

@@ -4,7 +4,7 @@
  * Every suite that imports `../../app` loads *every* router, so each one needs
  * the same fake `createServerSupabase()`. The stub used to be copy-pasted
  * byte-for-byte into projects.routes.test.ts, tabular.routes.test.ts and
- * workflows.routes.test.ts; a fix to one copy (say, a newly-used PostgREST
+ * skills.routes.test.ts; a fix to one copy (say, a newly-used PostgREST
  * filter method) silently left the other two behind.
  *
  * How it works: `supabaseState` is seeded per-test in `beforeEach`; terminal
@@ -114,7 +114,7 @@ export function makeQuery(table: string) {
 /**
  * The stub client. `rpc` is declared with its real (name, args) parameters —
  * not zero-arity — because suites wrap it to capture the arguments a route
- * actually sent (see `captureRpcArgs` in projects/workflows routes tests).
+ * actually sent (see `captureRpcArgs` in projects/skills routes tests).
  */
 export type SupabaseStub = {
     from: (table: string) => Record<string, unknown>;

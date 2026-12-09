@@ -26,7 +26,7 @@ vi.mock("@/app/contexts/ChatHistoryContext", () => ({
     }),
 }));
 vi.mock("./ChatInput", () => ({ ChatInput: () => <div>Chat input</div> }));
-vi.mock("./AssistantWorkflowModal", () => ({ AssistantWorkflowModal: () => null }));
+vi.mock("./AssistantSkillModal", () => ({ AssistantSkillModal: () => null }));
 vi.mock("./ChatAccessModal", () => ({ ChatAccessModal: () => null }));
 // Only binary viewers are stubbed. Citation pills, ChatView, panel, title,
 // annotation, sanitized text renderer and highlighting are the real components.

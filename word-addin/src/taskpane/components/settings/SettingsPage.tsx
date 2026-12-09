@@ -55,7 +55,7 @@ export function SettingsPage({
             <div className="p-4">
               <h2 className="text-sm font-medium text-gray-900">Workspace</h2>
               <p className="mt-1 text-xs leading-5 text-gray-500">
-                Chats, documents, workflows and quick actions in this pane
+                Chats, documents, skills and quick actions in this pane
                 belong to the workspace chosen here.
               </p>
               <ModalSelect

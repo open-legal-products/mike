@@ -1052,7 +1052,7 @@ describe("MyActivitySettingsPage", () => {
           ...EVENT,
           user_email: email,
           detail: {
-            workflow_id: "workflow-123",
+            skill_id: "skill-123",
             enabled: false,
             model_count: 0,
             settings: { mode: "review" },
@@ -1076,7 +1076,7 @@ describe("MyActivitySettingsPage", () => {
     expect(
       modal.getByRole("heading", { name: "Document edited" }),
     ).toBeVisible();
-    const metadata = modal.getByText(/"workflow_id": "workflow-123"/);
+    const metadata = modal.getByText(/"skill_id": "skill-123"/);
     expect(metadata).not.toBeVisible();
     await user.click(modal.getByText("Technical details"));
     expect(metadata).toBeVisible();

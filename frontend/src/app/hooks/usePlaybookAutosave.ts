@@ -29,7 +29,7 @@ export function usePlaybookAutosave(onSaved: (playbook: Playbook) => void) {
     savedCallback.current = onSaved;
   }, [onSaved]);
 
-  // Match the workflow editor: acknowledge a completed save briefly. Cleanup
+  // Match the skill editor: acknowledge a completed save briefly. Cleanup
   // prevents that acknowledgement from hiding a later save or failure.
   useEffect(() => {
     if (status !== "saved") return;

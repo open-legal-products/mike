@@ -62,8 +62,8 @@ type UploadSessionRow = {
     | "document_create"
     | "document_version_create"
     | "document_version_replace"
-    | "workflow_reference_create"
-    | "workflow_reference_replace";
+    | "skill_reference_create"
+    | "skill_reference_replace";
   destination: Record<string, unknown>;
   status: string;
 };
@@ -433,7 +433,7 @@ async function processCreatedDocument(
     | "standalone"
     | "project"
     | "library"
-    | "workflow";
+    | "skill";
   const projectId =
     scope === "project" ? (destination.project_id as string) : null;
   const folderId =
@@ -449,13 +449,13 @@ async function processCreatedDocument(
         null)
       : null;
   const libraryKind =
-    scope === "workflow"
-      ? "workflow_asset"
+    scope === "skill"
+      ? "skill_asset"
       : scope === "library"
         ? (destination.library_kind as "file" | "template")
         : "file";
-  const workflowId =
-    scope === "workflow" ? (destination.workflow_id as string) : null;
+  const skillId =
+    scope === "skill" ? (destination.skill_id as string) : null;
   const documentId = file.resource_id;
   const versionId = file.id;
 
@@ -466,16 +466,16 @@ async function processCreatedDocument(
   const resolvedOrg = await resolveContentOrgId(db, { projectId });
   if (!resolvedOrg.ok) throw new Error(resolvedOrg.detail);
   let orgId = resolvedOrg.orgId;
-  if (!orgId && workflowId) {
-    // A workflow asset belongs to its workflow's tenant: an org workflow's
-    // assets must survive their uploader's account the way the workflow does.
-    const { data: workflowRow, error: workflowError } = await db
-      .from("workflows")
+  if (!orgId && skillId) {
+    // A skill asset belongs to its skill's tenant: an org skill's
+    // assets must survive their uploader's account the way the skill does.
+    const { data: skillRow, error: skillError } = await db
+      .from("skills")
       .select("org_id")
-      .eq("id", workflowId)
+      .eq("id", skillId)
       .maybeSingle();
-    if (workflowError) throw new Error(workflowError.message);
-    orgId = (workflowRow as { org_id?: string | null } | null)?.org_id ?? null;
+    if (skillError) throw new Error(skillError.message);
+    orgId = (skillRow as { org_id?: string | null } | null)?.org_id ?? null;
   }
   if (!orgId && (scope === "standalone" || scope === "library")) {
     // Uploaded on its own: the workspace the session named, which was
@@ -515,7 +515,7 @@ async function processCreatedDocument(
       folder_id: folderId,
       library_kind: libraryKind,
       library_folder_id: libraryFolderId,
-      workflow_id: workflowId,
+      skill_id: skillId,
     },
     { onConflict: "id" },
   );
@@ -813,23 +813,23 @@ export async function processUploadFile(
           file,
           artifact,
         );
-      case "workflow_reference_create":
+      case "skill_reference_create":
         // Complete upload sessions created by the previous release using the
-        // standard workflow-asset document path.
+        // standard skill-asset document path.
         return await processCreatedDocument(
           db,
           {
             ...session,
             purpose: "document_create",
             destination: {
-              scope: "workflow",
-              workflow_id: session.destination.workflow_id,
+              scope: "skill",
+              skill_id: session.destination.skill_id,
             },
           },
           file,
           artifact,
         );
-      case "workflow_reference_replace":
+      case "skill_reference_replace":
         // A former replacement is retained as a new version so history is not
         // destroyed during a rolling deployment.
         return await processNewDocumentVersion(

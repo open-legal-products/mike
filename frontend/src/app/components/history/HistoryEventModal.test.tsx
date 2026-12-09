@@ -5,7 +5,7 @@ import {
   getDocument,
   openOrgPrivateContent,
   closeOrgPrivateContent,
-  getWorkflow,
+  getSkill,
   MikeApiError,
   type AuditEvent,
 } from "@/app/lib/mikeApi";
@@ -20,7 +20,7 @@ vi.mock("@/app/lib/mikeApi", async (original) => ({
   getDocument: vi.fn(),
   openOrgPrivateContent: vi.fn(),
   closeOrgPrivateContent: vi.fn(),
-  getWorkflow: vi.fn(),
+  getSkill: vi.fn(),
 }));
 vi.mock("@/app/components/shared/DocumentContent", () => ({
   DocumentContent: ({
@@ -325,12 +325,12 @@ describe("private content from audit events", () => {
     ["project", "Open project", "/projects/private-id"],
     ["chat", "Open chat", "/assistant/chat/private-id"],
     ["tabular_review", "Open review", "/tabular-reviews/private-id"],
-    ["workflow", "Open workflow", "/workflows/assistant/private-id"],
+    ["skill", "Open skill", "/skills/assistant/private-id"],
   ])(
     "opens a private %s from an access event using a logged footer button",
     async (kind, label, href) => {
       const user = userEvent.setup();
-      vi.mocked(getWorkflow).mockResolvedValue({
+      vi.mocked(getSkill).mockResolvedValue({
         id: "private-id",
         metadata: { type: "assistant" },
       } as never);

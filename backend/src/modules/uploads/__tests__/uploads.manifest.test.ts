@@ -113,12 +113,12 @@ describe("parseUploadSessionRequest", () => {
     ).toThrow(UploadSessionValidationError);
   });
 
-  it("keeps legacy workflow asset batches compatible while reserving one resource per file", () => {
+  it("keeps legacy skill asset batches compatible while reserving one resource per file", () => {
     const result = parseUploadSessionRequest(
       {
-        purpose: "workflow_reference_create",
+        purpose: "skill_reference_create",
         destination: {
-          workflow_id: "33333333-3333-4333-8333-333333333333",
+          skill_id: "33333333-3333-4333-8333-333333333333",
         },
         files: documentRequest(3).files,
       },

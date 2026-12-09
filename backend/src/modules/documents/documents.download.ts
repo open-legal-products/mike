@@ -88,7 +88,7 @@ type DownloadDocumentRow = {
     user_id: string | null;
     project_id: string | null;
     org_id?: string | null;
-    workflow_id?: string | null;
+    skill_id?: string | null;
     storage_path?: string | null;
     filename?: string | null;
     source?: string | null;
@@ -141,7 +141,7 @@ export async function resolveZipExportDocuments(
     // `.in()` exceeds the gateway's URL limit) and every read that can grow
     // with the selection is paged by id (a folder subtree can hold more than
     // max_rows documents, which used to be dropped without an error).
-    const DOCUMENT_COLUMNS = "id, current_version_id, user_id, project_id, org_id, workflow_id";
+    const DOCUMENT_COLUMNS = "id, current_version_id, user_id, project_id, org_id, skill_id";
     type FolderRow = { id: string; project_id?: string; library_kind?: string; parent_folder_id: string | null };
     const documentsWhereIn = (column: "id" | "folder_id" | "library_folder_id", ids: string[]) =>
         selectInBatches<DownloadDocumentRow>("download documents", ids, (batch) =>

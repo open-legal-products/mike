@@ -11,8 +11,8 @@ import { FILE_ACCESS_HEADING, LAUNCH_ARGS, completeOnboardingIfRequired, continu
 import { printVideos, recordLaunch, videoOptions } from "./video.mjs";
 
 const model = "local-fixture";
-const toolId = "workflow-list-1";
-const prompt = "Name one workflow in my workspace.";
+const toolId = "skill-list-1";
+const prompt = "Name one skill in my workspace.";
 const origin = "http://localhost:42815";
 const artifactDirectory = path.join(import.meta.dirname, "artifacts");
 const userData = await mkdtemp(path.join(tmpdir(), "Mike full workspace "));
@@ -25,7 +25,7 @@ function modelResponse(body, response) {
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify({
       id: "title", object: "chat.completion", created: 1, model,
-      choices: [{ index: 0, message: { role: "assistant", content: "Workspace workflows" }, finish_reason: "stop" }],
+      choices: [{ index: 0, message: { role: "assistant", content: "Workspace skills" }, finish_reason: "stop" }],
     }));
     return;
   }
@@ -36,20 +36,20 @@ function modelResponse(body, response) {
   })}\n\n`);
   // A one-shot request, such as the chat title, which Pi also streams.
   if (!body.tools?.length) {
-    chunk({ role: "assistant", content: "Workspace workflows" }, "stop");
+    chunk({ role: "assistant", content: "Workspace skills" }, "stop");
     return response.end("data: [DONE]\n\n");
   }
   const result = body.messages.find((message) => message.role === "tool" && message.tool_call_id === toolId);
   if (result) {
-    const workflows = JSON.parse(result.content);
-    assert.ok(workflows[0]?.title, "Mike returned an installed workflow to the model");
-    expectedAnswer = `One available workflow is ${workflows[0].title}.`;
+    const skills = JSON.parse(result.content);
+    assert.ok(skills[0]?.title, "Mike returned an installed skill to the model");
+    expectedAnswer = `One available skill is ${skills[0].title}.`;
     chunk({ role: "assistant", content: expectedAnswer });
     chunk({}, "stop");
   } else {
-    assert.ok(body.tools.some((tool) => tool.function.name === "list_workflows"));
+    assert.ok(body.tools.some((tool) => tool.function.name === "list_skills"));
     chunk({ role: "assistant", tool_calls: [{
-      index: 0, id: toolId, type: "function", function: { name: "list_workflows", arguments: "{}" },
+      index: 0, id: toolId, type: "function", function: { name: "list_skills", arguments: "{}" },
     }] });
     chunk({}, "tool_calls");
   }
@@ -112,7 +112,7 @@ try {
   await input.fill(prompt);
   await input.press("Enter");
   await page.waitForURL(/\/assistant\/chat\/[^/]+$/, deadline);
-  await page.getByText(/^One available workflow is /).last().waitFor(deadline);
+  await page.getByText(/^One available skill is /).last().waitFor(deadline);
   assert.ifError(fixtureFailure);
   assert.deepEqual(streamedRequests, ["pi", "pi"], "both model steps used Pi's native stream transport");
   assert.ok(expectedAnswer);
@@ -163,8 +163,8 @@ try {
   await page.waitForURL((url) => url.origin === origin, deadline);
   await page.goto(chatUrl);
   await page.getByText(expectedAnswer, { exact: true }).last().waitFor(deadline);
-  assert.equal(streamedRequests.length, 2, "reading chat history did not repeat the model or workflow call");
-  console.log("Full workspace, Pi model selection, workflow lookup and persisted answer passed.");
+  assert.equal(streamedRequests.length, 2, "reading chat history did not repeat the model or skill call");
+  console.log("Full workspace, Pi model selection, skill lookup and persisted answer passed.");
 } catch (error) {
   await page?.screenshot({ path: path.join(artifactDirectory, "workspace-failure.png"), timeout: 3000 }).catch(() => {});
   throw fixtureFailure || error;

@@ -186,7 +186,7 @@ the local demo keys are accepted. A production deployment is affected when:
      `PGRST_JWT_SECRET` in `docker-compose.yml` with the new secret (all three
      must match).
   3. Put the two keys in the compose-root `.env`, which the backend and
-     `workflow-sync` read in place of their demo defaults.
+     `skill-sync` read in place of their demo defaults.
   4. Restart the stack. Access tokens issued under the old secret stop
      validating, so users may have to sign in again; stored data is
      unaffected.
@@ -224,12 +224,12 @@ existing installation in this order:
    `get_projects_overview` argument. Starting the new backend before these
    migrations makes those requests fail.
 3. Reload the PostgREST schema cache after the migrations (`notify pgrst,
-   'reload schema';` in SQL), run the workflow sync release job described
+   'reload schema';` in SQL), run the skill sync release job described
    below, and deploy the backend and any separate workers.
 4. Deploy the frontend and Word add-in. Check project-directory search,
    document conversion completion, and reopening an existing Word chat.
 
-Compose's `db-init` and `workflow-sync` dependencies perform the database and
+Compose's `db-init` and `skill-sync` dependencies perform the database and
 catalog steps before starting the backend. Manual or independently hosted
 components need the same ordering. A new frontend can poll an older backend
 using individual document reads when its batch endpoint is unavailable.
@@ -268,6 +268,36 @@ publication outcome is unknown (a lost response or timeout) is kept and may
 remain an unreferenced object. Never remove an object merely because a review
 row is missing after a timeout: history can be deleted after a successful
 publication while its document version stays.
+
+### Workflows renamed to skills
+
+`20261209_01_rename_workflows_to_skills.sql` renames the workflow tables,
+columns and functions to their skill names (`workflows` becomes `skills`,
+`workflow_id` becomes `skill_id`, and so on) and converts the stored values
+that used the old name. The backend before this release cannot find its tables
+once the migration has run, and the backend from this release cannot find them
+before it, so this upgrade is not a rolling one: stop the API and worker
+processes, apply the migration, reload the PostgREST schema cache, then start
+the new backend, frontend and Word add-in together. A backend rollback needs a
+database restore; take the backup first.
+
+The migration rewrites saved answers that applied a workflow, so on a large
+`chat_messages` table it runs for as long as one pass over that table takes.
+
+What changes for an operator:
+
+- The API paths are `/skills` and `/skill-addons`. The web app redirects
+  `/workflows` pages to `/skills`.
+- The release job is `npm run sync:skills`, and the Compose service is
+  `skill-sync`. `npm run sync:workflows` still runs the same job.
+- `WORKFLOW_CONTRIBUTIONS_ENABLED` and
+  `NEXT_PUBLIC_WORKFLOW_CONTRIBUTIONS_ENABLED` are now
+  `SKILL_CONTRIBUTIONS_ENABLED` and `NEXT_PUBLIC_SKILL_CONTRIBUTIONS_ENABLED`.
+  The old names are read when the new ones are unset.
+- `MIKE_WORKFLOWS_REPOSITORY`, `MIKE_WORKFLOWS_REF` and
+  `MIKE_WORKFLOWS_GITHUB_TOKEN` keep their names: they name the
+  `mike-workflows` repository the catalog comes from. Object-storage keys
+  under `workflow-references/` and `mike-workflows/` are unchanged too.
 
 ### Adopting the ledger on an older deployment
 
@@ -347,18 +377,18 @@ add them to the organization) if they should still have it, and otherwise do
 nothing. The table is a record, not a queue — nothing reads it, and rows may
 be deleted once every recipient has been dealt with.
 
-Apply the workflow catalog migration before deploying the matching backend
+Apply the skill catalog migration before deploying the matching backend
 release, then run the dedicated ingestion job from the built backend artifact:
 
 ```bash
 cd backend
-npm run sync:workflows
+npm run sync:skills
 ```
 
 The job resolves `MIKE_WORKFLOWS_REF`, downloads and validates the raw
 `Open-Legal-Products/mike-workflows` archive, uploads reference assets to the
 configured S3-compatible storage, and transactionally replaces the active
-`mike_workflows` catalog. Temporary archive and JSON files are deleted when the
+`mike_skills` catalog. Temporary archive and JSON files are deleted when the
 job exits. Run this as a release job before directing traffic to the new
 backend; backend startup itself only reads the database. Docker Compose runs
 this sequence automatically for local/self-hosted deployments.

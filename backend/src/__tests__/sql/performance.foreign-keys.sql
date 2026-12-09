@@ -21,7 +21,7 @@ begin
     ('tabular_cells','row_id'),('tabular_cells','document_id'),
     ('tabular_review_rows','document_id'),('tabular_review_rows','folder_id'),('tabular_review_rows','library_folder_id'),
     ('documents','current_version_id'),('documents','folder_id'),('documents','library_folder_id'),
-    ('playbook_runs','edited_version_id'),('tabular_reviews','workflow_id'),('project_subfolders','parent_folder_id'),
+    ('playbook_runs','edited_version_id'),('tabular_reviews','skill_id'),('project_subfolders','parent_folder_id'),
     ('chat_subagent_runs','chat_id')
   ) x(table_name,column_name) loop
     -- The same shape PostgreSQL's referential-integrity triggers prepare.

@@ -53,7 +53,7 @@ import {
     DocReplicatedBlock,
     EventBlock,
     ReasoningBlock,
-    WorkflowAppliedBlock,
+    SkillAppliedBlock,
     type CourtListenerBlockItem,
 } from "./message/EventBlocks";
 
@@ -80,7 +80,7 @@ interface Props {
         citation: Extract<AssistantEvent, { type: "case_citation" }>,
     ) => void;
     minHeight?: string;
-    onWorkflowClick?: (workflowId: string) => void;
+    onSkillClick?: (skillId: string) => void;
     onEditViewClick?: (
         ann: EditAnnotation,
         filename: string,
@@ -150,7 +150,7 @@ function AssistantMessageImpl({
     onOpenCitationSource,
     onCaseClick,
     minHeight = "0px",
-    onWorkflowClick,
+    onSkillClick,
     onEditViewClick,
     onOpenDocument,
     onEditResolveStart,
@@ -678,15 +678,15 @@ function AssistantMessageImpl({
                 />
             );
         }
-        if (event.type === "workflow_applied") {
+        if (event.type === "skill_applied") {
             return (
-                <WorkflowAppliedBlock
+                <SkillAppliedBlock
                     key={globalIdx}
                     title={event.title}
                     showConnector={showConnector}
                     onClick={
-                        onWorkflowClick
-                            ? () => onWorkflowClick(event.workflow_id)
+                        onSkillClick
+                            ? () => onSkillClick(event.skill_id)
                             : undefined
                     }
                 />
@@ -1332,7 +1332,7 @@ export function AssistantMessage(props: Props) {
         onCitationClick: ((...args) => latest.current.onCitationClick?.(...args)) as NonNullable<Props["onCitationClick"]>,
         onOpenCitationSource: ((...args) => latest.current.onOpenCitationSource?.(...args)) as NonNullable<Props["onOpenCitationSource"]>,
         onCaseClick: ((...args) => latest.current.onCaseClick?.(...args)) as NonNullable<Props["onCaseClick"]>,
-        onWorkflowClick: ((...args) => latest.current.onWorkflowClick?.(...args)) as NonNullable<Props["onWorkflowClick"]>,
+        onSkillClick: ((...args) => latest.current.onSkillClick?.(...args)) as NonNullable<Props["onSkillClick"]>,
         onEditViewClick: ((...args) => latest.current.onEditViewClick?.(...args)) as NonNullable<Props["onEditViewClick"]>,
         onOpenDocument: ((...args) => latest.current.onOpenDocument?.(...args)) as NonNullable<Props["onOpenDocument"]>,
         onEditResolveStart: ((...args) => latest.current.onEditResolveStart?.(...args)) as NonNullable<Props["onEditResolveStart"]>,
@@ -1343,7 +1343,7 @@ export function AssistantMessage(props: Props) {
         onCitationClick={props.onCitationClick ? handlers.onCitationClick : undefined}
         onOpenCitationSource={props.onOpenCitationSource ? handlers.onOpenCitationSource : undefined}
         onCaseClick={props.onCaseClick ? handlers.onCaseClick : undefined}
-        onWorkflowClick={props.onWorkflowClick ? handlers.onWorkflowClick : undefined}
+        onSkillClick={props.onSkillClick ? handlers.onSkillClick : undefined}
         onEditViewClick={props.onEditViewClick ? handlers.onEditViewClick : undefined}
         onOpenDocument={props.onOpenDocument ? handlers.onOpenDocument : undefined}
         onEditResolveStart={props.onEditResolveStart ? handlers.onEditResolveStart : undefined}

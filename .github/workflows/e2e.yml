@@ -1,4 +1,4 @@
-# End-to-end Playwright suite (auth, chat, projects, tabular reviews, workflows).
+# End-to-end Playwright suite (auth, chat, projects, tabular reviews, skills).
 #
 # This workflow is what makes the e2e suite a MERGE GATE: it runs on every pull
 # request into a protected branch, boots a full local stack (Supabase + backend
@@ -397,8 +397,8 @@ jobs:
 
       # Production runs this as a release job after migrations and before the
       # backend starts. E2E must exercise the same ordering so defaults exist.
-      - name: Sync Mike workflow catalog
-        run: npm run sync:workflows --prefix backend
+      - name: Sync Mike skill catalog
+        run: npm run sync:skills --prefix backend
 
       - name: Start backend API
         run: npm run dev --prefix backend &
@@ -424,12 +424,12 @@ jobs:
       - name: Warm development routes
         if: matrix.renderer == 'development'
         run: |
-          for route in login onboarding/profile onboarding/practice assistant projects tabular-reviews workflows settings; do
+          for route in login onboarding/profile onboarding/practice assistant projects tabular-reviews skills settings; do
             curl --fail --silent --max-time 120 "http://localhost:3000/$route" > /dev/null
           done
           for route in assistant/chat/warm projects/warm projects/warm/assistant/chat/warm \
             projects/warm/folders/warm projects/warm/tabular-reviews/warm tabular-reviews/warm \
-            workflows/assistant/warm workflows/tabular-review/warm; do
+            skills/assistant/warm skills/tabular-review/warm; do
             curl --silent --max-time 180 --output /dev/null "http://localhost:3000/$route" &
           done
           wait

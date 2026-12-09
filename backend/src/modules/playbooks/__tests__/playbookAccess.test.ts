@@ -608,7 +608,7 @@ describe("playbook access and autosave", () => {
     function setup(fileType: "docx" | "pdf" = "docx") {
       const fixture = database([book({ content_json: content })]);
       fixture.tables.documents = [
-        { id: "doc-1", user_id: "owner", project_id: null, org_id: null, workflow_id: null, current_version_id: "v1" },
+        { id: "doc-1", user_id: "owner", project_id: null, org_id: null, skill_id: null, current_version_id: "v1" },
       ];
       fixture.tables.document_versions = [{ id: "v1", document_id: "doc-1", storage_path: "documents/doc-1.docx" }];
       docs.loadActiveVersion.mockResolvedValue({

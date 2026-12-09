@@ -3,18 +3,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QuickActionsModal } from "./QuickActionsModal";
 import type { QuickAction } from "../shared/types";
 
-const { listWorkflowsMock } = vi.hoisted(() => ({
-    listWorkflowsMock: vi.fn().mockResolvedValue([]),
+const { listSkillsMock } = vi.hoisted(() => ({
+    listSkillsMock: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("@/app/lib/mikeApi", () => ({
-    listWorkflows: listWorkflowsMock,
+    listSkills: listSkillsMock,
 }));
 
 const action: QuickAction = {
     id: "quick-action-1",
     user_id: "user-1",
-    workflow_id: "workflow-1",
+    skill_id: "skill-1",
     name: "Proofread agreement",
     prompt: "Review this agreement",
     document_upload: true,
@@ -23,11 +23,11 @@ const action: QuickAction = {
     sort_order: 0,
     created_at: "2026-08-14T00:00:00.000Z",
     updated_at: "2026-08-14T00:00:00.000Z",
-    workflow: { id: "workflow-1", title: "Proofread" },
+    skill: { id: "skill-1", title: "Proofread" },
 };
 
 describe("QuickActionsModal", () => {
-    beforeEach(() => listWorkflowsMock.mockClear());
+    beforeEach(() => listSkillsMock.mockClear());
 
     it("only enables Save after an editable field changes", async () => {
         const onSave = vi.fn().mockResolvedValue(undefined);

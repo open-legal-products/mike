@@ -641,10 +641,10 @@ export async function consumeAssistantTurnStream(
           continue;
         }
 
-        if (data.type === "workflow_applied") {
+        if (data.type === "skill_applied") {
           pushEvent({
-            type: "workflow_applied",
-            workflow_id: data.workflow_id as string,
+            type: "skill_applied",
+            skill_id: data.skill_id as string,
             title: data.title as string,
           });
           continue;

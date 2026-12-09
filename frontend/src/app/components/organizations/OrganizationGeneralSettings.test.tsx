@@ -130,7 +130,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   clearOrganizationLogoCache();
   // Nothing of the caller's to hand over or delete on leaving.
-  mocks.getOrgMemberHandover.mockResolvedValue({ projects: [], workflows: [], chats: 0, reviews: 0 });
+  mocks.getOrgMemberHandover.mockResolvedValue({ projects: [], skills: [], chats: 0, reviews: 0 });
   mocks.listOrgMembers.mockResolvedValue([]);
   mocks.getOrgLogo.mockResolvedValue(null);
   mocks.org = orgAs("owner");

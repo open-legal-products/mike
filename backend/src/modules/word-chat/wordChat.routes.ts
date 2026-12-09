@@ -725,7 +725,7 @@ wordChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
     docIndex,
     docStore,
     apiMessages,
-    workflowStore,
+    skillStore,
     apiKeys,
     orgId,
     selectedModel,
@@ -857,7 +857,7 @@ wordChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
       userEmail,
       db,
       write,
-      workflowStore,
+      skillStore,
       // CourtListener is intentionally unavailable in document-scoped Word
       // chats. Legal research remains a web-assistant capability.
       includeResearchTools: false,

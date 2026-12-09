@@ -147,7 +147,7 @@ describe("assistant document-edit authorization", () => {
     user_id: "owner",
     project_id: "project",
     org_id: null,
-    workflow_id: null,
+    skill_id: null,
   };
 
   it("refuses a caller who can only read the document, before touching bytes", async () => {

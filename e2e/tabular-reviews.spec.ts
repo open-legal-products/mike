@@ -66,7 +66,7 @@ async function openNewReviewModal(page: import("@playwright/test").Page) {
  * page. Returns the title that was entered so callers can assert on it.
  *
  * @param onFirstOpen optional assertion run against the modal on the first open
- *        (used by Test 2 to verify the workflow-template default renders).
+ *        (used by Test 2 to verify the skill-template default renders).
  */
 async function createReview(
     page: import("@playwright/test").Page,
@@ -161,12 +161,12 @@ test("creates a new tabular review and is redirected to the detail page", async 
     // /tabular-reviews POST route is broken (createReview's response
     // assertion then trips).
     //
-    // createReview opens the modal, verifies the workflow-template default
+    // createReview opens the modal, verifies the skill-template default
     // renders, submits, and lands on the new review's detail page.
     const reviewName = await createReview(page, "E2E Review", async () => {
-        // The workflow template control defaults to "No template - start from
+        // The skill template control defaults to "No template - start from
         // scratch" once the templates request resolves (it shows "Loading
-        // templates…" until then), so allow time for that listWorkflows() fetch.
+        // templates…" until then), so allow time for that listSkills() fetch.
         // NewTRModal renders it as a button, with a hyphen — not an em dash.
         await expect(
             page.getByRole("button", { name: "No template - start from scratch" }),

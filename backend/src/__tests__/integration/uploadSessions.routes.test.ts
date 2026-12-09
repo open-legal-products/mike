@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   getSignedUploadUrl: vi.fn(),
   ensureDocAccess: vi.fn(),
-  checkWorkflowAccess: vi.fn(),
+  checkSkillAccess: vi.fn(),
   /** The row the `documents` read answers with. */
   documentRow: { data: null as unknown, error: null as unknown },
   setOperation: vi.fn(),
@@ -52,8 +52,8 @@ vi.mock("../../lib/supabase", () => ({
 vi.mock("../../lib/access", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/access")>()),
   ensureDocAccess: (...args: unknown[]) => mocks.ensureDocAccess(...args),
-  checkWorkflowAccess: (...args: unknown[]) =>
-    mocks.checkWorkflowAccess(...args),
+  checkSkillAccess: (...args: unknown[]) =>
+    mocks.checkSkillAccess(...args),
 }));
 
 vi.mock("../../lib/storage", () => ({
@@ -248,7 +248,7 @@ describe("upload session destination access", () => {
         user_id: "22222222-2222-4222-8222-222222222222",
         project_id: "p1",
         org_id: "o1",
-        workflow_id: null,
+        skill_id: null,
       },
       error: null,
     };
@@ -328,39 +328,39 @@ describe("upload session destination access", () => {
 });
 
 // ---------------------------------------------------------------------------
-// validateDestinationAccess — the workflow destination.
+// validateDestinationAccess — the skill destination.
 //
-// The workflow branch was the last one to answer "Workflow not found or not
-// editable" to BOTH a stranger and a Viewer. The Viewer can open the workflow
+// The skill branch was the last one to answer "Skill not found or not
+// editable" to BOTH a stranger and a Viewer. The Viewer can open the skill
 // (it is on their screen), so the refusal now says why instead.
 // ---------------------------------------------------------------------------
 
-const WORKFLOW_ID = "55555555-5555-4555-8555-555555555555";
+const SKILL_ID = "55555555-5555-4555-8555-555555555555";
 
-function workflowManifest() {
+function skillManifest() {
   return {
     purpose: "document_create",
-    destination: { scope: "workflow", workflow_id: WORKFLOW_ID },
+    destination: { scope: "skill", skill_id: SKILL_ID },
     files: [
       { client_id: "client-0", filename: "contract.pdf", size_bytes: 1234 },
     ],
   };
 }
 
-describe("upload session workflow destination", () => {
+describe("upload session skill destination", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.rpc.mockResolvedValue({ error: null });
     mocks.getSignedUploadUrl.mockResolvedValue("https://upload.example/signed");
-    // The one-row read answers the `workflows` lookup here.
+    // The one-row read answers the `skills` lookup here.
     mocks.documentRow = {
-      data: { id: WORKFLOW_ID, type: "assistant" },
+      data: { id: SKILL_ID, type: "assistant" },
       error: null,
     };
   });
 
-  it("refuses a workflow viewer by name instead of hiding the workflow", async () => {
-    mocks.checkWorkflowAccess.mockResolvedValue({
+  it("refuses a skill viewer by name instead of hiding the skill", async () => {
+    mocks.checkSkillAccess.mockResolvedValue({
       ok: true,
       isCreator: false,
       orgRole: null,
@@ -369,29 +369,29 @@ describe("upload session workflow destination", () => {
 
     const response = await request(app)
       .post("/upload-sessions")
-      .send(workflowManifest());
+      .send(skillManifest());
 
     expect(response.status).toBe(403);
     expect(response.body.detail).toBe(
-      "You do not have permission to add documents to this workflow.",
+      "You do not have permission to add documents to this skill.",
     );
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
-  it("keeps 404 for a caller with no verdict on the workflow", async () => {
-    mocks.checkWorkflowAccess.mockResolvedValue({ ok: false });
+  it("keeps 404 for a caller with no verdict on the skill", async () => {
+    mocks.checkSkillAccess.mockResolvedValue({ ok: false });
 
     const response = await request(app)
       .post("/upload-sessions")
-      .send(workflowManifest());
+      .send(skillManifest());
 
     expect(response.status).toBe(404);
-    expect(response.body.detail).toBe("Workflow not found or not editable");
+    expect(response.body.detail).toBe("Skill not found or not editable");
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
-  it("lets a workflow editor open a session", async () => {
-    mocks.checkWorkflowAccess.mockResolvedValue({
+  it("lets a skill editor open a session", async () => {
+    mocks.checkSkillAccess.mockResolvedValue({
       ok: true,
       isCreator: false,
       orgRole: null,
@@ -400,7 +400,7 @@ describe("upload session workflow destination", () => {
 
     const response = await request(app)
       .post("/upload-sessions")
-      .send(workflowManifest());
+      .send(skillManifest());
 
     expect(response.status).toBe(201);
   });

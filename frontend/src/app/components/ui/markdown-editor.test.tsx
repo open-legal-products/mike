@@ -87,12 +87,12 @@ describe("MarkdownEditor", () => {
         value="Prompt"
         onChange={vi.fn()}
         ariaLabel="Memory document"
-        className="workflow-prompt-editor"
+        className="skill-prompt-editor"
       />,
     );
 
     expect(container.firstElementChild).toHaveClass(
-      "workflow-prompt-editor",
+      "skill-prompt-editor",
       "rounded-2xl",
       "liquid-glass-flat",
     );

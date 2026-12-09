@@ -423,7 +423,7 @@ test.describe("cookie session", () => {
     addin.seedToken("cookie-session");
     let authorization: string | undefined;
     let requestOrigin = "";
-    await page.route("**/workflows**", (route, request) => {
+    await page.route("**/skills**", (route, request) => {
       authorization = request.headers()["authorization"];
       requestOrigin = new URL(request.url()).origin;
       return route.fulfill({
@@ -436,8 +436,8 @@ test.describe("cookie session", () => {
     await addin.gotoTaskpane();
     await addin.expectAuthedShell();
     await page.getByRole("button", { name: "Open menu" }).click();
-    await page.getByRole("menuitem", { name: "Workflows" }).click();
-    await expect(page.getByText("No workflows found.")).toBeVisible();
+    await page.getByRole("menuitem", { name: "Skills" }).click();
+    await expect(page.getByText("No skills found.")).toBeVisible();
     expect(authorization).toBeUndefined();
     expect(requestOrigin).toBe("http://localhost:3100");
   });
@@ -447,7 +447,7 @@ test.describe("cookie session", () => {
     page,
   }) => {
     addin.seedToken("expired-cookie-session");
-    await page.route("**/workflows**", (route) =>
+    await page.route("**/skills**", (route) =>
       route.fulfill({
         status: 401,
         contentType: "application/json",
@@ -466,7 +466,7 @@ test.describe("cookie session", () => {
       }),
     );
     await page.getByRole("button", { name: "Open menu" }).click();
-    await page.getByRole("menuitem", { name: "Workflows" }).click();
+    await page.getByRole("menuitem", { name: "Skills" }).click();
     await expect(page.getByRole("button", { name: "Log in" })).toBeVisible();
   });
 });

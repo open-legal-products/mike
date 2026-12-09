@@ -624,7 +624,7 @@ describe("handleExportBuild", () => {
         expect(out.content_type).toBe("application/zip");
     });
 
-    // ensureDocAccess resolves a workflow asset through its workflow and an
+    // ensureDocAccess resolves a skill asset through its skill and an
     // org document through its org. Selecting only user_id/project_id made
     // both branches unreachable, so an org colleague's document and every
     // detached document were silently dropped from the zip — the async
@@ -636,7 +636,7 @@ describe("handleExportBuild", () => {
                 user_id: null,
                 project_id: null,
                 org_id: "o1",
-                workflow_id: "w1",
+                skill_id: "w1",
             },
         ]);
 
@@ -654,9 +654,9 @@ describe("handleExportBuild", () => {
             columns.includes("current_version_id"),
         );
         expect(documentSelect).toContain("org_id");
-        expect(documentSelect).toContain("workflow_id");
+        expect(documentSelect).toContain("skill_id");
         expect(ensureDocAccess).toHaveBeenCalledWith(
-            expect.objectContaining({ org_id: "o1", workflow_id: "w1" }),
+            expect.objectContaining({ org_id: "o1", skill_id: "w1" }),
             "u1",
             "u@x.test",
             db,

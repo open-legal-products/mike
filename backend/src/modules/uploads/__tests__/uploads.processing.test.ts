@@ -1164,10 +1164,10 @@ describe("upload processing", () => {
     expect(JSON.stringify(context)).not.toContain("PRIVATE_NAME");
   });
 
-  it("creates an idempotent workflow asset as a document using its reserved resource id", async () => {
+  it("creates an idempotent skill asset as a document using its reserved resource id", async () => {
     const asset = {
       id: baseFile.resource_id,
-      workflow_id: "55555555-5555-4555-8555-555555555555",
+      skill_id: "55555555-5555-4555-8555-555555555555",
       filename: baseFile.filename,
     };
     const db = fakeDb({
@@ -1179,7 +1179,7 @@ describe("upload processing", () => {
       {
         ...baseSession,
         purpose: "document_create",
-        destination: { scope: "workflow", workflow_id: asset.workflow_id },
+        destination: { scope: "skill", skill_id: asset.skill_id },
       },
       baseFile,
     );
@@ -1188,7 +1188,7 @@ describe("upload processing", () => {
     expect(db.rpc).toHaveBeenCalledWith("create_document_version", expect.objectContaining({ p_activate: true }));
     expect(result).toMatchObject({
       id: asset.id,
-      workflow_id: asset.workflow_id,
+      skill_id: asset.skill_id,
       filename: asset.filename,
     });
     expect(mocks.copyFile).toHaveBeenCalledOnce();
@@ -1976,7 +1976,7 @@ describe("upload processing", () => {
   });
 
   // A document uploaded on its own is filed under the workspace its session
-  // named; inside a project or a workflow, that decides.
+  // named; inside a project or a skill, that decides.
   describe("the organization a new document is filed under", () => {
     const ORG = "66666666-6666-4666-8666-666666666666";
     /** The row written to `documents` while one file is processed. */

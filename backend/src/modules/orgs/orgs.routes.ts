@@ -295,7 +295,7 @@ orgsRouter.delete("/:orgId", requireOrgAuth, requireMfaIfEnrolled, asyncRoute(as
     res.status(204).send();
 }));
 
-// GET /orgs/:orgId/resources — every organization-scoped project and workflow.
+// GET /orgs/:orgId/resources — every organization-scoped project and skill.
 // Chats and tabular reviews only inherit organization access from projects and
 // are browsed inside those projects rather than as independent org resources.
 orgsRouter.get("/:orgId/resources", requireOrgAuth, asyncRoute(async (req, res) => {
@@ -308,7 +308,7 @@ orgsRouter.get("/:orgId/resources", requireOrgAuth, asyncRoute(async (req, res) 
     if (!result.ok) return sendOrgFailure(res, result);
     res.json({
         projects: result.projects,
-        workflows: result.workflows,
+        skills: result.skills,
     });
 }));
 

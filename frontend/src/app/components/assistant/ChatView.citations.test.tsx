@@ -36,8 +36,8 @@ vi.mock("@/app/contexts/ChatHistoryContext", () => ({
 }));
 vi.mock("./ChatInput", () => ({ ChatInput: () => <div>Chat input</div> }));
 vi.mock("./UserMessage", () => ({ UserMessage: () => null }));
-vi.mock("./AssistantWorkflowModal", () => ({
-    AssistantWorkflowModal: () => null,
+vi.mock("./AssistantSkillModal", () => ({
+    AssistantSkillModal: () => null,
 }));
 vi.mock("./ChatAccessModal", () => ({ ChatAccessModal: () => null }));
 // Keep the tab helpers (ChatView computes tab ids with them) and stub only

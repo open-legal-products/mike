@@ -47,13 +47,13 @@ describe("AccessVisibilityField", () => {
                 visibility="organization"
                 onChange={vi.fn()}
                 organizationName="Elite Law LLP"
-                resourceNoun="workflow"
+                resourceNoun="skill"
             />,
         );
         expect(option("Public")).toHaveAttribute("aria-pressed", "true");
         expect(option("Private")).toHaveAttribute("aria-pressed", "false");
         expect(field()).toHaveAccessibleDescription(
-            "Everyone in Elite Law LLP can open and edit this workflow.",
+            "Everyone in Elite Law LLP can open and edit this skill.",
         );
     });
 
@@ -116,7 +116,7 @@ describe("AccessVisibilityField", () => {
             <AccessVisibilityField
                 visibility="organization"
                 onChange={onChange}
-                resourceNoun="workflow"
+                resourceNoun="skill"
                 disabled
             />,
         );

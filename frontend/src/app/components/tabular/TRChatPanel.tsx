@@ -2417,7 +2417,7 @@ export function TRChatPanel({
                     isLoading={isLoading}
                     canSend={canSend}
                     hideAddDocButton
-                    hideWorkflowButton
+                    hideSkillButton
                     chatModel={currentChatModel}
                     chatReasoningLevel={currentChatReasoningLevel}
                     chatKey={

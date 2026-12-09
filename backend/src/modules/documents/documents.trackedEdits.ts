@@ -87,7 +87,7 @@ export async function applyTrackedEditsToDocument(params: {
 
   const { data: doc } = await db
     .from("documents")
-    .select("id, user_id, project_id, org_id, workflow_id")
+    .select("id, user_id, project_id, org_id, skill_id")
     .eq("id", documentId)
     .single();
   if (!doc) return { ok: false, error: "Document not found." };
@@ -104,7 +104,7 @@ export async function applyTrackedEditsToDocument(params: {
       user_id: string | null;
       project_id: string | null;
       org_id?: string | null;
-      workflow_id?: string | null;
+      skill_id?: string | null;
     },
     userId,
     userEmail,

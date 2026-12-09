@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { UserAvatar } from "@/app/components/ui/user-avatar";
 import { HistorySubjectIcon } from "./HistorySubjectIcon";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
-import { workflowDetailPath } from "@/app/components/workflows/workflowRoutes";
+import { skillDetailPath } from "@/app/components/skills/skillRoutes";
 import { PillButtonUI, pillButtonUIClassName } from "@mike/ui";
 import { ChevronDown } from "lucide-react";
 import { Modal } from "@/app/components/modals/Modal";
@@ -15,7 +15,7 @@ import { resolveDocumentViewType } from "@/app/lib/documentViewType";
 import type { PanelDocument } from "@/app/components/shared/types";
 import {
   getDocument,
-  getWorkflow,
+  getSkill,
   openOrgPrivateContent,
   closeOrgPrivateContent,
   MikeApiError,
@@ -280,7 +280,7 @@ export function HistoryEventModal({
               : undefined
         }
         footerStatus={
-          !preview && (destination || privateAccess?.kind === "workflow") ? (
+          !preview && (destination || privateAccess?.kind === "skill") ? (
             privateAccess ? (
               <PillButtonUI
                 tone={documentId ? "white" : "black"}
@@ -289,14 +289,14 @@ export function HistoryEventModal({
                   void withAccess(async () => {
                     const href =
                       destination?.href ??
-                      workflowDetailPath(
-                        await getWorkflow(privateAccess.item_id),
+                      skillDetailPath(
+                        await getSkill(privateAccess.item_id),
                       );
                     if (mounted.current) router.push(href);
                   })
                 }
               >
-                {busy ? "Opening…" : (destination?.label ?? "Open workflow")}
+                {busy ? "Opening…" : (destination?.label ?? "Open skill")}
               </PillButtonUI>
             ) : destination ? (
               <Link

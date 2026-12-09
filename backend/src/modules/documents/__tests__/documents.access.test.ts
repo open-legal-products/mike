@@ -10,13 +10,13 @@ describe("document detail permissions", () => {
     ["editor", false, "owner-id", null, false, false],
     ["owner", true, "user", null, true, true],
     ["owner", false, null, null, true, true],
-    ["editor", false, "owner-id", "workflow", true, true],
+    ["editor", false, "owner-id", "skill", true, true],
     // A creator downgraded to Viewer keeps provenance, not the right to
     // replace or destroy content in the project.
     ["viewer", true, "user", null, false, false],
-  ] as const)("matches upload replacement and deletion rights (%s, creator %s)", async (projectRole, isCreator, creatorId, workflowId, canEdit, canDelete) => {
+  ] as const)("matches upload replacement and deletion rights (%s, creator %s)", async (projectRole, isCreator, creatorId, skillId, canEdit, canDelete) => {
     vi.mocked(ensureDocAccess).mockResolvedValue({ ok: true, projectRole, isCreator, orgRole: null });
-    const fake = scriptedDb([{ table: "documents", data: { id: "doc", user_id: creatorId, project_id: "project", workflow_id: workflowId } }]);
+    const fake = scriptedDb([{ table: "documents", data: { id: "doc", user_id: creatorId, project_id: "project", skill_id: skillId } }]);
     expect(await getDocument("doc", "user", undefined, fake.db)).toMatchObject({ ok: true, doc: { can_edit: canEdit, can_delete: canDelete } });
     fake.done();
   });
@@ -25,7 +25,7 @@ describe("document detail permissions", () => {
 describe("document deletion permissions", () => {
   it("refuses a creator whose project role was reduced to viewer", async () => {
     vi.mocked(ensureDocAccess).mockResolvedValue({ ok: true, projectRole: "viewer", isCreator: true, orgRole: null });
-    const fake = scriptedDb([{ table: "documents", data: { id: "doc", user_id: "user", project_id: "project", workflow_id: null } }]);
+    const fake = scriptedDb([{ table: "documents", data: { id: "doc", user_id: "user", project_id: "project", skill_id: null } }]);
     expect(await deleteDocument("doc", "user", fake.db)).toMatchObject({ ok: false, kind: "forbidden" });
     fake.done();
   });

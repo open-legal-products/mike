@@ -4,7 +4,7 @@ import {
   OrganizationSkeuoIcon,
   PlaybookSkeuoIcon,
   TabularReviewSkeuoIcon,
-  WorkflowSkeuoIcon,
+  SkillSkeuoIcon,
 } from "@/app/components/shared/AppSidebarSkeuoIcons";
 import { AccountSkeuoIcon } from "@/app/components/shared/SettingsSkeuoIcons";
 import { FileTypeIcon } from "@/app/components/shared/FileTypeIcon";
@@ -20,7 +20,7 @@ export const HISTORY_APPLICATION_ICONS: Partial<
   ),
   tabular: TabularReviewSkeuoIcon,
   playbooks: PlaybookSkeuoIcon,
-  workflows: WorkflowSkeuoIcon,
+  skills: SkillSkeuoIcon,
   account: AccountSkeuoIcon,
   organization: OrganizationSkeuoIcon,
 };

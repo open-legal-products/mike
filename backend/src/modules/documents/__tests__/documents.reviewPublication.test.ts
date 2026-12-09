@@ -44,7 +44,7 @@ function database(options: { throwReadErrors?: boolean } = {}) {
   const rows: Record<string, Row[]> = {
     documents: [{
       id: "doc-1", user_id: "user-1", project_id: null, org_id: null,
-      workflow_id: null, current_version_id: "version-1",
+      skill_id: null, current_version_id: "version-1",
     }],
     document_versions: [{
       id: "version-1", document_id: "doc-1", storage_path: "source.docx",
@@ -52,8 +52,8 @@ function database(options: { throwReadErrors?: boolean } = {}) {
     }],
     user_profiles: [{ user_id: "user-1", display_name: "Review Author", email: "author@example.test" }],
     projects: [], project_access_grants: [], organizations: [], org_members: [],
-    project_org_access_overrides: [], workflows: [], workflow_shares: [],
-    workflow_org_access_overrides: [], playbook_runs: [],
+    project_org_access_overrides: [], skills: [], skill_shares: [],
+    skill_org_access_overrides: [], playbook_runs: [],
   };
   const calls: RequestCall[] = [];
   const failures: Failure[] = [];
@@ -351,32 +351,32 @@ describe("review preparation uses actual document-edit permissions", () => {
     expect(storage.downloadFile).not.toHaveBeenCalled();
   });
 
-  it.each(["editor", "viewer"])("inherits a personal workflow's normalized-email %s share", async (role) => {
+  it.each(["editor", "viewer"])("inherits a personal skill's normalized-email %s share", async (role) => {
     const f = database();
-    Object.assign(f.rows.documents[0], { user_id: "other-user", workflow_id: "workflow-1" });
-    f.rows.workflows = [{ id: "workflow-1", user_id: "other-user", org_id: null, archived_at: null }];
-    f.rows.workflow_shares = [{ workflow_id: "workflow-1", shared_with_email: "recipient@example.test", role }];
+    Object.assign(f.rows.documents[0], { user_id: "other-user", skill_id: "skill-1" });
+    f.rows.skills = [{ id: "skill-1", user_id: "other-user", org_id: null, archived_at: null }];
+    f.rows.skill_shares = [{ skill_id: "skill-1", shared_with_email: "recipient@example.test", role }];
     const result = await prepareDocumentReviewEdits(f.db, { ...args(), userEmail: " Recipient@Example.TEST " });
     expect(Boolean(result)).toBe(role === "editor");
-    expect(Object.fromEntries(f.calls.find(call => call.target === "workflow_shares")!.params))
-      .toMatchObject({ workflow_id: "eq.workflow-1", shared_with_email: "eq.recipient@example.test" });
+    expect(Object.fromEntries(f.calls.find(call => call.target === "skill_shares")!.params))
+      .toMatchObject({ skill_id: "eq.skill-1", shared_with_email: "eq.recipient@example.test" });
   });
 
-  it.each(["project", "workflow"])("does not edit an archived %s even for its owner", async (kind) => {
+  it.each(["project", "skill"])("does not edit an archived %s even for its owner", async (kind) => {
     const f = database();
     if (kind === "project") project(f, { user_id: "user-1", archived_at: "2026-11-07T00:00:00Z" });
     else {
-      f.rows.documents[0].workflow_id = "workflow-1";
-      f.rows.workflows = [{ id: "workflow-1", user_id: "user-1", org_id: null, archived_at: "2026-11-07T00:00:00Z" }];
+      f.rows.documents[0].skill_id = "skill-1";
+      f.rows.skills = [{ id: "skill-1", user_id: "user-1", org_id: null, archived_at: "2026-11-07T00:00:00Z" }];
     }
     expect(await prepareDocumentReviewEdits(f.db, args())).toBeNull();
     expect(storage.downloadFile).not.toHaveBeenCalled();
   });
 
-  it.each(["workflows", "workflow_shares"])("propagates %s access-read errors instead of silently refusing edits", async (target) => {
+  it.each(["skills", "skill_shares"])("propagates %s access-read errors instead of silently refusing edits", async (target) => {
     const f = database();
-    Object.assign(f.rows.documents[0], { user_id: "other-user", workflow_id: "workflow-1" });
-    f.rows.workflows = [{ id: "workflow-1", user_id: "other-user", org_id: null, archived_at: null }];
+    Object.assign(f.rows.documents[0], { user_id: "other-user", skill_id: "skill-1" });
+    f.rows.skills = [{ id: "skill-1", user_id: "other-user", org_id: null, archived_at: null }];
     f.failures.push({ matches: call => call.target === target, message: `${target} unavailable` });
     await expectPrepareFailure(prepareDocumentReviewEdits(f.db, args()), { message: `${target} unavailable` });
     expect(storage.downloadFile).not.toHaveBeenCalled();

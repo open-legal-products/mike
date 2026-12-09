@@ -26,24 +26,24 @@ describe("UserMessage", () => {
         expect(onFileClick).toHaveBeenCalledWith(file);
     });
 
-    it("reveals the workflow behind the pill", async () => {
+    it("reveals the skill behind the pill", async () => {
         const user = userEvent.setup();
-        const onWorkflowClick = vi.fn();
+        const onSkillClick = vi.fn();
         render(
             <UserMessage
                 content="Run the diligence review"
-                workflow={{ id: "wf-1", title: "Diligence review" }}
-                onWorkflowClick={onWorkflowClick}
+                skill={{ id: "wf-1", title: "Diligence review" }}
+                onSkillClick={onSkillClick}
             />,
         );
 
         await user.click(
             screen.getByRole("button", {
-                name: "Open workflow Diligence review",
+                name: "Open skill Diligence review",
             }),
         );
 
-        expect(onWorkflowClick).toHaveBeenCalledWith({
+        expect(onSkillClick).toHaveBeenCalledWith({
             id: "wf-1",
             title: "Diligence review",
         });

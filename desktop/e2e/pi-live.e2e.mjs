@@ -103,12 +103,12 @@ try {
   await screenshot(page, "live-04-plain-answer");
   console.log(`A plain ${provider.key} answer streamed through Pi.`);
 
-  // 4. A question about the workspace. The model may answer from the workflow
+  // 4. A question about the workspace. The model may answer from the skill
   // list Mike gives it or call the lookup tool; section 6 requires a tool call.
   await newChat();
-  await ask("workspace question", "Use your tools to list the workflows in my workspace, then name two of them.", /Proofread|Compare Documents|Extract Key Terms|Draft from Template/);
-  await screenshot(page, "live-05-workspace-workflows");
-  console.log("The model named workflows installed in this workspace.");
+  await ask("workspace question", "Use your tools to list the skills in my workspace, then name two of them.", /Proofread|Compare Documents|Extract Key Terms|Draft from Template/);
+  await screenshot(page, "live-05-workspace-skills");
+  console.log("The model named skills installed in this workspace.");
 
   // 5. Web search on a fresh install: nothing in Settings was touched.
   // OpenAI, Anthropic and OpenRouter models search with the provider's own

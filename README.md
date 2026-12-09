@@ -16,7 +16,7 @@ Website: [mikeoss.com](https://mikeoss.com)
 
 - Chat with legal documents and open matters
 - Review documents and apply suggested edits
-- Run reusable assistant and tabular-review workflows
+- Run reusable assistant and tabular-review skills
 - Organize projects, folders, and a document library
 - Verify citations and research US case law with CourtListener
 - Work from Microsoft Word with the task-pane add-in
@@ -120,11 +120,11 @@ variables, and the [Sentry data audit](docs/sentry-data-audit.md).
 - [Open-source credits](CREDITS.md)
 - [Security policy](SECURITY.md)
 
-## System workflows
+## System skills
 
-Mike's system assistant and tabular-review workflows are maintained in the
+Mike's system assistant and tabular-review skills are maintained in the
 [`Open-Legal-Products/mike-workflows`](https://github.com/Open-Legal-Products/mike-workflows)
-repository. See [Contributing](CONTRIBUTING.md#mike-workflows) for how they are
+repository. See [Contributing](CONTRIBUTING.md#mike-skills) for how they are
 packaged and synchronized with this application.
 
 ## License

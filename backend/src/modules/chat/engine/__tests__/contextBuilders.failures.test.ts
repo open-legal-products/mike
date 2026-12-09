@@ -6,22 +6,22 @@ import { scriptedDb } from "../../../../__tests__/helpers/scriptedDb";
 // Sentry. Each is now reported once, wrapped in the kind that names it, with
 // the database's own error as the cause, before the same object is logged.
 
-const { reportError, ensureDefaultWorkflows } = vi.hoisted(() => ({
+const { reportError, ensureDefaultSkills } = vi.hoisted(() => ({
   reportError: vi.fn(() => null),
-  ensureDefaultWorkflows: vi.fn(async () => {}),
+  ensureDefaultSkills: vi.fn(async () => {}),
 }));
 vi.mock("../../../../lib/observability/sentry", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   reportError,
 }));
-vi.mock("../../../../lib/workflowCatalog", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../../lib/workflowCatalog")>()),
-  ensureDefaultWorkflows,
+vi.mock("../../../../lib/skillCatalog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../lib/skillCatalog")>()),
+  ensureDefaultSkills,
 }));
 
 import {
   appendAssistantEventsToMessage,
-  buildWorkflowStore,
+  buildSkillStore,
   loadAssistantMessage,
 } from "../contextBuilders";
 
@@ -29,7 +29,7 @@ let errorSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  ensureDefaultWorkflows.mockResolvedValue(undefined);
+  ensureDefaultSkills.mockResolvedValue(undefined);
   errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
@@ -102,21 +102,21 @@ describe("appendAssistantEventsToMessage", () => {
   });
 });
 
-describe("buildWorkflowStore", () => {
+describe("buildSkillStore", () => {
   it("reports a failed default install as a warning and still builds the store", async () => {
     const installError = new Error("insert failed");
-    ensureDefaultWorkflows.mockRejectedValueOnce(installError);
+    ensureDefaultSkills.mockRejectedValueOnce(installError);
     const fake = scriptedDb([
       { table: "organizations", data: { kind: "team" } },
-      { table: "mike_workflows", data: [] },
-      { rpc: "get_workflows_overview", data: [] },
+      { table: "mike_skills", data: [] },
+      { rpc: "get_skills_overview", data: [] },
     ]);
 
-    const store = await buildWorkflowStore("u", "u@example.com", fake.db, "firm");
+    const store = await buildSkillStore("u", "u@example.com", fake.db, "firm");
 
     expect(store.size).toBe(0);
     expect(reportError).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "workflows.default_install_failed", cause: installError }),
+      expect.objectContaining({ kind: "skills.default_install_failed", cause: installError }),
       { level: "warning", tags: { component: "chat-stream" } },
     );
     fake.done();
@@ -126,11 +126,11 @@ describe("buildWorkflowStore", () => {
     const dbError = { code: "42P01", message: "relation does not exist" };
     const fake = scriptedDb([
       { table: "organizations", data: { kind: "team" } },
-      { table: "mike_workflows", error: dbError },
-      { rpc: "get_workflows_overview", data: [] },
+      { table: "mike_skills", error: dbError },
+      { rpc: "get_skills_overview", data: [] },
     ]);
 
-    const store = await buildWorkflowStore("u", "u@example.com", fake.db, "firm");
+    const store = await buildSkillStore("u", "u@example.com", fake.db, "firm");
 
     expect(store.size).toBe(0);
     expect(reportError).toHaveBeenCalledWith(

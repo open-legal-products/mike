@@ -28,7 +28,7 @@ const {
 const { loadOrCreateSecrets } = require("./secrets");
 const { startGateway } = require("./gateway");
 const { localEnvironment } = require("./environment");
-const { installBundledWorkflows } = require("./workflows");
+const { installBundledSkills } = require("./skills");
 
 const children = []; // [{name, proc}] in boot order
 let gatewayServer = null;
@@ -309,8 +309,8 @@ async function startLocalStack(app, status = () => {}) {
 
     // 3. Product schema
     await schema.applySchema((fn) => withPg(secrets, fn), paths.backendDir, status);
-    status("Preparing local workflows…");
-    await withPg(secrets, (client) => installBundledWorkflows({
+    status("Preparing local skills…");
+    await withPg(secrets, (client) => installBundledSkills({
       client,
       backendDir: paths.backendDir,
       storageRoot: dirs.storage,

@@ -10,7 +10,7 @@
 //   index.js, workerThread.js   entry points the supervisor and the API start
 //   process.js                  the isolated extraction child
 //   googleDriveExtractChild.js  the Google Drive parser child
-//   workflow-catalog/           the offline workflows, unchanged
+//   skill-catalog/              the offline skills, unchanged
 // Bundled code runs from dist/, so __dirname is dist/ everywhere; the backend
 // resolves those child entry points with path.join(__dirname, name).
 import * as esbuild from "esbuild";
@@ -134,7 +134,7 @@ const runtimeImports = [...new Set(metafiles.flatMap((metafile) => Object.values
   .flatMap((output) => output.imports.filter((entry) => entry.external && !isBuiltin(entry.path)).map((entry) => packageName(entry.path)))))];
 const installedBefore = runtimeImports.filter((name) => existsSync(path.join(nodeModules, name, "package.json")));
 
-await fs.cp(path.join(dist, "workflow-catalog"), path.join(out, "workflow-catalog"), { recursive: true });
+await fs.cp(path.join(dist, "skill-catalog"), path.join(out, "skill-catalog"), { recursive: true });
 
 // Bundling drops each package's own license files; keep them beside the code.
 const notices = await thirdPartyNotices(backend, inputs, [

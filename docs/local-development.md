@@ -126,7 +126,7 @@ confirmation message. Mailpit also captures local email-change and
 password-reset messages, and no email leaves your machine. These links pass
 through `/auth/callback` and return to the relevant app screen.
 
-Confirmation is on by default because project, chat, review, and workflow
+Confirmation is on by default because project, chat, review, and skill
 shares and organization invitations are addressed by email: with autoconfirm
 on, anyone who registers an address first inherits whatever was shared with
 it. The backend also ignores an unconfirmed address when it matches grants and

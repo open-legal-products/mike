@@ -8,7 +8,7 @@ import project from "../../../../public/icons/file-system/project-closed.svg";
 import library from "../../../../public/icons/features/library-new.svg";
 import tabularReview from "../../../../public/icons/features/tabular-review.svg";
 import tabularReviewComplete from "../../../../public/icons/features/tabular-review-complete.svg";
-import workflow from "../../../../public/icons/features/workflow.svg";
+import skill from "../../../../public/icons/features/skill.svg";
 import playbook from "../../../../public/icons/features/playbook.svg";
 import connector from "../../../../public/icons/features/connector.svg";
 import organization from "../../../../public/icons/features/organization.svg";
@@ -25,7 +25,7 @@ const icons = {
   "features/library": library,
   "features/tabular-review": tabularReview,
   "features/tabular-review-complete": tabularReviewComplete,
-  "features/workflow": workflow,
+  "features/skill": skill,
   "features/playbook": playbook,
   "features/connector": connector,
   "features/organization": organization,
@@ -36,7 +36,7 @@ const icons = {
 /** Warm navigation and account-menu icons before authentication finishes. */
 export function preloadSidebarIcons() {
   for (const src of [
-    chat, chatComplete, ide, project, library, tabularReview, tabularReviewComplete, workflow,
+    chat, chatComplete, ide, project, library, tabularReview, tabularReviewComplete, skill,
     playbook, settings, organization, signOut,
   ]) {
     const { props } = getImageProps({
@@ -89,8 +89,8 @@ export function PlaybookRunCompleteIcon(props: IconProps) {
   return <AppSidebarIcon name="features/tabular-review-complete" {...props} />;
 }
 
-export function WorkflowSkeuoIcon(props: IconProps) {
-  return <AppSidebarIcon name="features/workflow" {...props} />;
+export function SkillSkeuoIcon(props: IconProps) {
+  return <AppSidebarIcon name="features/skill" {...props} />;
 }
 
 export function PlaybookSkeuoIcon(props: IconProps) {

@@ -13,9 +13,9 @@ describe("ensureResourceAccessSummaries", () => {
       resourceKey: "project_id",
     },
     {
-      kind: "workflow" as const,
-      overrideTable: "workflow_org_access_overrides",
-      resourceKey: "workflow_id",
+      kind: "skill" as const,
+      overrideTable: "skill_org_access_overrides",
+      resourceKey: "skill_id",
     },
   ])(
     "leaves an organization's private and shared $kind rows as the query labelled them",
@@ -58,7 +58,7 @@ describe("ensureResourceAccessSummaries", () => {
       ]);
       // The rows were complete: nothing is re-read to "repair" them.
       expect(from.mock.calls.map(([table]) => table)).not.toContain(
-        kind === "project" ? "projects" : "workflows",
+        kind === "project" ? "projects" : "skills",
       );
       expect(from).toHaveBeenCalledWith(overrideTable);
     },
@@ -88,9 +88,9 @@ describe("ensureResourceAccessSummaries", () => {
       resourceKey: "project_id",
     },
     {
-      kind: "workflow" as const,
-      grantTable: "workflow_shares",
-      resourceKey: "workflow_id",
+      kind: "skill" as const,
+      grantTable: "skill_shares",
+      resourceKey: "skill_id",
     },
   ])(
     "counts direct $kind grants without making per-resource requests",

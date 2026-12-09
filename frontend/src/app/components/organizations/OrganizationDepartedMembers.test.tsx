@@ -206,7 +206,7 @@ describe("what it lists", () => {
     await openJane(user);
     expect(within(rowOf("Projects")).getByText("(2)")).toBeInTheDocument();
     expect(screen.getByText("Library files")).toBeInTheDocument();
-    expect(screen.queryByText("Workflows")).not.toBeInTheDocument();
+    expect(screen.queryByText("Skills")).not.toBeInTheDocument();
     expect(screen.queryByText("Harbour acquisition")).not.toBeInTheDocument();
 
     await user.click(

@@ -20,7 +20,7 @@ import {
     listPlaybooks,
     listProjects,
     listQuickActions,
-    listWorkflows,
+    listSkills,
     streamWordChat,
     uploadStandaloneDocuments,
 } from "../../../word-addin/src/taskpane/api/client";
@@ -58,7 +58,7 @@ describe("Word pickers in an organization's workspace", () => {
         await listProjects({ workspace: ORG });
         await getLibrary("files", { workspace: ORG });
         await getLibraryFolderChildren("templates", "folder-1", { workspace: ORG });
-        await listWorkflows("assistant", ORG);
+        await listSkills("assistant", ORG);
         await listQuickActions(ORG);
         await listPlaybooks(ORG);
 
@@ -67,7 +67,7 @@ describe("Word pickers in an organization's workspace", () => {
             "/projects",
             "/library/files",
             "/library/templates",
-            "/workflows",
+            "/skills",
             "/quick-actions",
             "/playbooks",
         ]);
@@ -147,7 +147,7 @@ describe("a workspace the caller has left", () => {
         fetchMock.mockResolvedValueOnce(
             json({ detail: "Workspace not found", code: "workspace_not_found" }, 404),
         );
-        await expect(listWorkflows("assistant", ORG)).rejects.toMatchObject({
+        await expect(listSkills("assistant", ORG)).rejects.toMatchObject({
             status: 404,
             code: "workspace_not_found",
         });
@@ -156,7 +156,7 @@ describe("a workspace the caller has left", () => {
 
     it("does not announce any other 404", async () => {
         fetchMock.mockResolvedValueOnce(json({ detail: "Not found" }, 404));
-        await listWorkflows("assistant", ORG).catch(() => undefined);
+        await listSkills("assistant", ORG).catch(() => undefined);
         expect(gone).not.toHaveBeenCalled();
     });
 });

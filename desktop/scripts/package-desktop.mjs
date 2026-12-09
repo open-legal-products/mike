@@ -1,5 +1,5 @@
 // The regular Apple Silicon download carries the same frontend, services and
-// workflows as Mike's original self-contained Mac app. Other platforms use
+// skills as Mike's original self-contained Mac app. Other platforms use
 // the portable shell until their native services are available.
 import { execFileSync } from "node:child_process";
 import path from "node:path";

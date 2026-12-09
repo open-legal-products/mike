@@ -26,7 +26,7 @@ export * from "./ToggleSwitchUI";
 export * from "./InputUI";
 export * from "./dropdown";
 export * from "./ModelToggleUI";
-export * from "./WorkflowSlashCommandUI";
+export * from "./SkillSlashCommandUI";
 export * from "./ChatHistoryDropdownUI";
 export * from "./WorkspaceMenuUI";
 export * from "./useWorkspaceSelection";

@@ -206,7 +206,7 @@ however many users hit it.
   still invalid after the automatic recompile, timeouts, and provider errors
   are warnings; crashes and storage or database failures are errors.
 - Process lifecycle: boot configuration failures, worker-thread crashes and
-  respawns, graceful-shutdown errors, workflow-sync job failures. Unhandled
+  respawns, graceful-shutdown errors, skill-sync job failures. Unhandled
   promise rejections are reported and then still exit the process, exactly
   as Node does with reporting disabled; enabling Sentry never changes how
   the process lives or dies.

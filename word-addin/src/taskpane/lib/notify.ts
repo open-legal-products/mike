@@ -57,7 +57,7 @@ export { notifyInfo, notifySuccess } from "@mike/client";
 const SUPPORT_PRODUCT = "word-addin";
 
 export interface NotifyErrorOptions extends SharedNotifyErrorOptions {
-  /** Short screen name, e.g. "Workflows". Falls back to the pane URL. */
+  /** Short screen name, e.g. "Skills". Falls back to the pane URL. */
   page?: string;
   /**
    * Static label for the user-level flow, used in the Sentry title and

@@ -101,7 +101,7 @@ async function sendObject(
 // URL. Deliberately unauthenticated, exactly like the S3 presigned URLs it
 // replaces: the browser reaches it through a bare <a> click or fetch with no
 // Authorization header. The token IS the authorization — an expiring HMAC
-// capability minted by an authenticated route (documents /url, workflow
+// capability minted by an authenticated route (documents /url, skill
 // references) AFTER its own access check, scoped to one object. Registered
 // before /:token so Express doesn't swallow it with the pattern below.
 downloadsRouter.get("/signed/:token", asyncRoute(async (req, res) => {

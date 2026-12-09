@@ -32,11 +32,11 @@ describe("query-param tabs", () => {
     it("builds tab URLs while preserving unrelated query parameters", () => {
         expect(
             hrefWithTab(
-                "/workflows",
+                "/skills",
                 "assistant",
                 new URLSearchParams("emptyStates=1&tab=all"),
             ),
-        ).toBe("/workflows?emptyStates=1&tab=assistant");
+        ).toBe("/skills?emptyStates=1&tab=assistant");
         expect(hrefWithTab("/projects", "all")).toBe(
             "/projects?tab=all",
         );

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { inCurrentNames } from "./helpers/shippedMigration";
 
 // Four of this branch's defects (B09-B12) live entirely in SQL, so no unit or
 // route test can exercise them: proving them needs a Postgres instance, which
@@ -30,6 +31,10 @@ const ACCESS_TABLES = [
     "tabular_review_access_grants",
     "workflow_org_access_overrides",
 ];
+
+// The followup migration is immutable and names the last of those as it was
+// then. 20261209_01 renamed workflows to skills, so schema.sql has it as
+// skill_org_access_overrides; inCurrentNames gives the schema.sql name.
 
 // Read lazily and never throw at collection time: a missing file has to fail
 // each case on its own assertion, not abort the file before any case runs.
@@ -64,10 +69,12 @@ describe("the 0904 corrections ship as a forward migration", () => {
         expect(sql).toMatch(/^-- migration date: \d{4}-\d{2}-\d{2}/);
     });
 
-    // B11. get_workflows_overview lists a share with lower() on both sides.
+    // B11. get_workflows_overview listed a share with lower() on both sides.
     // workflow_access_role compared the STORED value raw, so a legacy
     // mixed-case recipient was listed the row and then 404'd on opening it.
-    it("B11: lowers both sides of the workflow share recipient compare", () => {
+    // The migration carries the names of its day; schema.sql has the same
+    // function and constraint under their skill_ names.
+    it("B11: lowers both sides of the skill share recipient compare", () => {
         expect(sql).toContain(
             "create or replace function public.workflow_access_role",
         );
@@ -80,7 +87,7 @@ describe("the 0904 corrections ship as a forward migration", () => {
         expect(schema).toContain(
             "lower(s.shared_with_email) = lower(p_user_email)",
         );
-        expect(schema).toContain("workflow_shares_email_lowercase");
+        expect(schema).toContain("skill_shares_email_lowercase");
     });
 
     // B10. RLS ENABLE with no policy is not a grant boundary: anon and
@@ -93,10 +100,13 @@ describe("the 0904 corrections ship as a forward migration", () => {
                 sql,
                 `the followup migration never revokes anon/authenticated on ${table}`,
             ).toContain(`revoke all on public.${table} from anon, authenticated`);
+            const current = inCurrentNames(table);
             expect(
                 schema,
-                `schema.sql never revokes anon/authenticated on ${table}`,
-            ).toContain(`revoke all on public.${table} from anon, authenticated`);
+                `schema.sql never revokes anon/authenticated on ${current}`,
+            ).toContain(
+                `revoke all on public.${current} from anon, authenticated`,
+            );
         },
     );
 

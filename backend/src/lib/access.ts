@@ -16,7 +16,7 @@ import {
  * logic instead of re-implementing the join.
  *
  * The creator is Owner. For personal content, access otherwise comes from one
- * role-aware direct grant. Projects and workflows may instead belong to an
+ * role-aware direct grant. Projects and skills may instead belong to an
  * organization, where they are PRIVATE BY DEFAULT: reachable by the creator,
  * and by the members they have been shared with
  * (a per-resource override of Owner, Editor, Viewer — or Deny, which walls a
@@ -27,7 +27,7 @@ import {
  * (`ensureSharedRowAccess`).
  *
  * `resolveOrgContentRole` below is that rule; public.project_access_role and
- * public.workflow_access_role in schema.sql are its SQL twins.
+ * public.skill_access_role in schema.sql are its SQL twins.
  *
  * Personal content is still `org_id IS NULL`: each account has a personal
  * organization of its own (lib/personalOrgs.ts), but no work has moved into
@@ -61,7 +61,7 @@ export {
  * Organizations have three roles, strongest first. Owners are accountable for
  * the organization: they alone delete it and appoint or remove admins and
  * other owners. Admins run it day to day (members, invitations, settings).
- * Members collaborate. Owners manage public and ownerless projects/workflows.
+ * Members collaborate. Owners manage public and ownerless projects/skills.
  * For private items still owned by another member, owners and permitted admins
  * must explicitly open read-only access through the audited private-content path.
  */
@@ -114,7 +114,7 @@ export function canManageOrgRole(
     return ORG_ROLE_RANK[actor] > ORG_ROLE_RANK[role];
 }
 
-/** Who may open an organization's project or workflow without being named. */
+/** Who may open an organization's project or skill without being named. */
 export type ContentVisibility = "private" | "organization";
 
 export function isContentVisibility(value: unknown): value is ContentVisibility {
@@ -122,7 +122,7 @@ export function isContentVisibility(value: unknown): value is ContentVisibility 
 }
 
 /**
- * Read a `visibility` an API caller sent for a project or workflow.
+ * Read a `visibility` an API caller sent for a project or skill.
  *
  * Absent means "leave it as it is" (private, for a new item). Public is only
  * meaningful inside an organization: a personal item is shared by naming
@@ -150,7 +150,7 @@ export function parseContentVisibility(
 }
 
 /**
- * The caller's role on an organization's project or workflow, or null for no
+ * The caller's role on an organization's project or skill, or null for no
  * access. The caller is already known to be a CURRENT member of that
  * organization; a non-member never reaches this.
  *
@@ -171,7 +171,7 @@ export function parseContentVisibility(
  * One function, because five read paths apply this rule (the single-item
  * checks, the accessible-project list, the document picker and the
  * organization's own resource list) and they must never disagree. It mirrors
- * the SQL project_access_role / workflow_access_role.
+ * the SQL project_access_role / skill_access_role.
  */
 export function resolveOrgContentRole(input: {
     isCreator: boolean;
@@ -192,7 +192,7 @@ export function resolveOrgContentRole(input: {
 }
 
 /**
- * Whether an organization's private project or workflow has no Owner left
+ * Whether an organization's private project or skill has no Owner left
  * among its current members, which is when its organization's owners take
  * it over. Asked of the database so the list RPCs and these checks reach
  * the same answer. Fails closed: an unanswered question is "no", and an
@@ -200,7 +200,7 @@ export function resolveOrgContentRole(input: {
  */
 export async function isOrgItemOwnerless(
     db: Db,
-    kind: "project" | "workflow",
+    kind: "project" | "skill",
     itemId: string,
 ): Promise<boolean> {
     const { data, error } = await db.rpc("org_item_is_ownerless", {
@@ -211,7 +211,7 @@ export async function isOrgItemOwnerless(
 }
 
 /**
- * The private projects and workflows without an Owner in the given
+ * The private projects and skills without an Owner in the given
  * organizations, for filters over many rows. Pass only the organizations
  * the caller OWNS: nobody else's verdict depends on it, and with none there
  * is nothing to ask. Fails closed, like isOrgItemOwnerless.
@@ -219,8 +219,8 @@ export async function isOrgItemOwnerless(
 export async function loadOwnerlessOrgItemIds(
     db: Db,
     ownedOrgIds: string[],
-): Promise<{ projects: Set<string>; workflows: Set<string> }> {
-    const ownerless = { projects: new Set<string>(), workflows: new Set<string>() };
+): Promise<{ projects: Set<string>; skills: Set<string> }> {
+    const ownerless = { projects: new Set<string>(), skills: new Set<string>() };
     if (ownedOrgIds.length === 0) return ownerless;
     const { data, error } = await db.rpc("ownerless_org_item_ids", {
         p_org_ids: ownedOrgIds,
@@ -229,7 +229,7 @@ export async function loadOwnerlessOrgItemIds(
     for (const row of data as { kind?: unknown; item_id?: unknown }[]) {
         if (typeof row.item_id !== "string") continue;
         if (row.kind === "project") ownerless.projects.add(row.item_id);
-        else if (row.kind === "workflow") ownerless.workflows.add(row.item_id);
+        else if (row.kind === "skill") ownerless.skills.add(row.item_id);
     }
     return ownerless;
 }
@@ -591,48 +591,48 @@ async function organizationResourceAccess(
     return role ? resourceAccessFor(role, orgRole, false) : { ok: false };
 }
 
-type WorkflowRow = {
+type SkillRow = {
     id: string;
     user_id: string | null;
     org_id?: string | null;
     visibility?: string | null;
 };
 
-export type WorkflowAccess =
+export type SkillAccess =
     | {
           ok: true;
           isCreator: boolean;
           orgRole: OrgRole | null;
           projectRole: ProjectRole;
-          workflow: WorkflowRow;
+          skill: SkillRow;
       }
     | { ok: false };
 
-/** Resolve a workflow through exactly one scope: organization or direct. */
-export async function checkWorkflowAccess(
-    workflowId: string,
+/** Resolve a skill through exactly one scope: organization or direct. */
+export async function checkSkillAccess(
+    skillId: string,
     userId: string,
     userEmail: string | null | undefined,
     db: Db,
-): Promise<WorkflowAccess> {
+): Promise<SkillAccess> {
     const { data } = await db
-        .from("workflows")
+        .from("skills")
         .select("id, user_id, org_id, visibility, archived_at")
-        .eq("id", workflowId)
+        .eq("id", skillId)
         .maybeSingle();
     if (!data || data.archived_at) return { ok: false };
-    const workflow = data as WorkflowRow;
-    const isCreator = !!workflow.user_id && workflow.user_id === userId;
+    const skill = data as SkillRow;
+    const isCreator = !!skill.user_id && skill.user_id === userId;
 
-    if (workflow.org_id) {
+    if (skill.org_id) {
         const access = await organizationResourceAccess(
-            "workflow",
-            workflow,
+            "skill",
+            skill,
             userId,
             db,
         );
         return access.ok
-            ? { ...access, workflow }
+            ? { ...access, skill }
             : { ok: false };
     }
 
@@ -642,21 +642,21 @@ export async function checkWorkflowAccess(
             isCreator: true,
             orgRole: null,
             projectRole: "owner",
-            workflow,
+            skill,
         };
     const email = normalizeEmail(userEmail);
     if (!email) return { ok: false };
     // An exact match is correct because BOTH sides are canonical:
     // normalizeEmail trims and lowercases the caller's address, and
-    // workflow_shares.shared_with_email carries a lowercase CHECK (added by
+    // skill_shares.shared_with_email carries a lowercase CHECK (added by
     // migration 20260917_01, which also folded the legacy mixed-case rows).
     // Before that constraint a mixed-case row listed for its recipient via
-    // get_workflows_overview — which lowers both sides — and then missed
-    // here, so the workflow 404'd the moment they opened it.
+    // get_skills_overview — which lowers both sides — and then missed
+    // here, so the skill 404'd the moment they opened it.
     const { data: share, error } = await db
-        .from("workflow_shares")
+        .from("skill_shares")
         .select("role")
-        .eq("workflow_id", workflowId)
+        .eq("skill_id", skillId)
         .eq("shared_with_email", email)
         .maybeSingle();
     if (error) return { ok: false };
@@ -667,14 +667,14 @@ export async function checkWorkflowAccess(
         isCreator: false,
         orgRole: null,
         projectRole: role,
-        workflow,
+        skill,
     };
 }
 
 /**
  * Check whether the current user can access a document the caller has
  * already loaded (saves a round-trip vs. having the helper re-fetch).
- * Project and workflow documents inherit their container role exactly.
+ * Project and skill documents inherit their container role exactly.
  * `isCreator` remains row provenance: a project Owner is not the creator of a
  * colleague's document, while that colleague does not gain extra permissions
  * beyond the inherited container role.
@@ -685,7 +685,7 @@ export async function ensureDocAccess(
         user_id: string | null;
         project_id: string | null;
         org_id?: string | null;
-        workflow_id?: string | null;
+        skill_id?: string | null;
     },
     userId: string,
     userEmail: string | null | undefined,
@@ -706,9 +706,9 @@ export async function ensureDocAccess(
               )
             : { ok: false };
     }
-    if (doc.workflow_id) {
-        const access = await checkWorkflowAccess(
-            doc.workflow_id,
+    if (doc.skill_id) {
+        const access = await checkSkillAccess(
+            doc.skill_id,
             userId,
             userEmail,
             db,
@@ -721,7 +721,7 @@ export async function ensureDocAccess(
               )
             : { ok: false };
     }
-    // A document that sits in no project or workflow has nothing to be
+    // A document that sits in no project or skill has nothing to be
     // shared through: it is its uploader's alone, in Personal and in an
     // organization's workspace alike. The organization's owners have no
     // implicit access. Departure transfers referenced files or archives
@@ -743,7 +743,7 @@ export async function ensureDocAccess(
 /**
  * The key under which one ensureDocAccess verdict may stand for other
  * documents in the same batch, or null when the verdict is the document's
- * own. A project or workflow admits or refuses everything in it together,
+ * own. A project or skill admits or refuses everything in it together,
  * and the caller's own standalone files turn only on their organization
  * membership. Someone else's standalone file is reached only through its own
  * private-content grant, so it never shares a verdict.
@@ -753,7 +753,7 @@ export function sharedDocAccessKey(
     userId: string,
 ): string | null {
     return doc.project_id ? `project:${doc.project_id}`
-        : doc.workflow_id ? `workflow:${doc.workflow_id}`
+        : doc.skill_id ? `skill:${doc.skill_id}`
         : doc.user_id === userId && doc.org_id ? `creator-org:${doc.org_id}` : null;
 }
 
@@ -940,7 +940,7 @@ export async function filterAccessibleDocumentIds(
         id: string;
         user_id: string | null;
         project_id: string | null;
-        workflow_id?: string | null;
+        skill_id?: string | null;
         org_id?: string | null;
     };
     const accessibleIds: string[] = [];
@@ -950,7 +950,7 @@ export async function filterAccessibleDocumentIds(
     for (const batch of chunkArray([...new Set(documentIds)], 50)) {
         const { data, error } = await db
             .from("documents")
-            .select("id, user_id, project_id, workflow_id, org_id")
+            .select("id, user_id, project_id, skill_id, org_id")
             .in("id", batch);
         if (error) {
             throw new Error("Document access lookup failed", { cause: error });

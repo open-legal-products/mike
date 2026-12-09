@@ -79,7 +79,7 @@ test("shows frontend-style quick actions before any message is sent", async ({
 
   await page.getByRole("button", { name: "Extract key terms" }).click();
   await expect(
-    page.getByRole("button", { name: "Remove workflow Extract Key Terms" }),
+    page.getByRole("button", { name: "Remove skill Extract Key Terms" }),
   ).toBeVisible();
   await expect(page.getByPlaceholder("How can I help?")).toHaveValue(
     "Extract the key legal, commercial, and operational terms from the current document. Present them in a concise table with the term, value, location, and notes, and flag material omissions or ambiguities without inventing missing information.",
@@ -1437,11 +1437,11 @@ test("uploads desktop files directly from the document source menu", async ({
   ]);
 });
 
-test("selects a workflow from the plus menu and attaches it to chat", async ({
+test("selects a skill from the plus menu and attaches it to chat", async ({
   addin,
   page,
 }) => {
-  await addin.mockApiJson("GET", "**/workflows**", [
+  await addin.mockApiJson("GET", "**/skills**", [
     {
       id: "wf-review",
       user_id: "user-1",
@@ -1479,52 +1479,52 @@ test("selects a workflow from the plus menu and attaches it to chat", async ({
       created_at: "2026-08-07T00:00:00Z",
     },
   ]);
-  await addin.mockChatStream(["Workflow complete."]);
+  await addin.mockChatStream(["Skill complete."]);
   await addin.gotoTaskpane({ documentText: "Current Word document" });
   await addin.expectAuthedShell();
 
-  // Workflows are reached through the "+" menu rather than a dedicated
+  // Skills are reached through the "+" menu rather than a dedicated
   // composer button.
   await page.getByRole("button", { name: "Add documents" }).click();
-  await page.getByRole("menuitem", { name: "Workflows" }).click();
-  const modal = page.getByRole("dialog", { name: "Add workflow" });
+  await page.getByRole("menuitem", { name: "Skills" }).click();
+  const modal = page.getByRole("dialog", { name: "Add skill" });
   await expect(modal).toBeVisible();
   await expect(modal.getByText("Contract review")).toBeVisible();
   await expect(modal.getByText("Summarize document")).toBeVisible();
-  const contractWorkflow = modal.getByRole("button", {
+  const contractSkill = modal.getByRole("button", {
     name: /Contract review/,
   });
-  const [workflowSearchBox, contractWorkflowBox] = await Promise.all([
-    modal.getByPlaceholder("Search workflows...").locator("..").boundingBox(),
-    contractWorkflow.boundingBox(),
+  const [skillSearchBox, contractSkillBox] = await Promise.all([
+    modal.getByPlaceholder("Search skills...").locator("..").boundingBox(),
+    contractSkill.boundingBox(),
   ]);
-  expect(workflowSearchBox).not.toBeNull();
-  expect(contractWorkflowBox).not.toBeNull();
+  expect(skillSearchBox).not.toBeNull();
+  expect(contractSkillBox).not.toBeNull();
   expect(
-    Math.abs(contractWorkflowBox!.x - workflowSearchBox!.x),
+    Math.abs(contractSkillBox!.x - skillSearchBox!.x),
   ).toBeLessThanOrEqual(1);
   expect(
-    Math.abs(contractWorkflowBox!.width - workflowSearchBox!.width),
+    Math.abs(contractSkillBox!.width - skillSearchBox!.width),
   ).toBeLessThanOrEqual(1);
-  await expect(contractWorkflow.getByText("Commercial")).toBeVisible();
-  await expect(contractWorkflow.locator("svg")).toHaveCount(0);
+  await expect(contractSkill.getByText("Commercial")).toBeVisible();
+  await expect(contractSkill.locator("svg")).toHaveCount(0);
   await expect(modal.getByText("System", { exact: true })).toHaveCount(0);
   await expect(modal.getByText("Custom", { exact: true })).toHaveCount(0);
-  await expect(contractWorkflow).toHaveAttribute("aria-pressed", "false");
-  await contractWorkflow.click();
-  await expect(contractWorkflow).toHaveAttribute("aria-pressed", "true");
+  await expect(contractSkill).toHaveAttribute("aria-pressed", "false");
+  await contractSkill.click();
+  await expect(contractSkill).toHaveAttribute("aria-pressed", "true");
   await modal.getByRole("button", { name: "Use" }).click();
 
   await expect(
     page.getByTestId("chat-input").getByText("Contract review"),
   ).toBeVisible();
 
-  await page.getByPlaceholder("How can I help?").fill("Run this workflow");
+  await page.getByPlaceholder("How can I help?").fill("Run this skill");
   const requestPromise = page.waitForRequest("**/word-chat");
   await page.getByRole("button", { name: "Send" }).click();
   const body = (await requestPromise).postDataJSON();
   const lastMessage = body.messages[body.messages.length - 1];
-  expect(lastMessage.workflow).toEqual({
+  expect(lastMessage.skill).toEqual({
     id: "wf-review",
     title: "Contract review",
   });

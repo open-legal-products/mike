@@ -52,7 +52,7 @@ import {
     reportNetworkFailure,
     reportWordFailure,
 } from "../../../word-addin/src/taskpane/lib/errorReporting";
-import { configureMikeApiClient, MikeApiError, updateWorkflow } from "../../../word-addin/src/taskpane/api/client";
+import { configureMikeApiClient, MikeApiError, updateSkill } from "../../../word-addin/src/taskpane/api/client";
 import {
     notifyError,
     reportFault,
@@ -210,11 +210,11 @@ describe("API and transport reports", () => {
 describe("what a notice reports", () => {
     it("files a throw it could not classify under the flow it broke", () => {
         const bug = new TypeError("cannot read properties of undefined");
-        notifyError(bug, { action: "load your workflows", operation: "workflows.run" });
+        notifyError(bug, { action: "load your skills", operation: "skills.run" });
         expect(Sentry.captureException).toHaveBeenCalledWith(bug);
         expect(tagsOf(state.scopes[0])).toEqual({
             component: "notify",
-            operation: "workflows.run",
+            operation: "skills.run",
         });
     });
 
@@ -248,11 +248,11 @@ describe("what a notice reports", () => {
 
     it("stays quiet for failures that are not faults", () => {
         // An intentional 4xx answer.
-        notifyError(new MikeApiError({ status: 400, message: "Bad." }), { operation: "workflows.run" });
+        notifyError(new MikeApiError({ status: 400, message: "Bad." }), { operation: "skills.run" });
         // The transport, which the API client reports under mike-api itself.
-        notifyError(new TypeError("Failed to fetch"), { operation: "workflows.run" });
+        notifyError(new TypeError("Failed to fetch"), { operation: "skills.run" });
         // A cancellation the user caused.
-        notifyError(new DOMException("x", "AbortError"), { operation: "workflows.run" });
+        notifyError(new DOMException("x", "AbortError"), { operation: "skills.run" });
         expect(Sentry.captureException).not.toHaveBeenCalled();
         expect(Sentry.captureMessage).not.toHaveBeenCalled();
     });
@@ -332,7 +332,7 @@ describe("the session refresh", () => {
 });
 
 
-describe("workflow API failure identity", () => {
+describe("skill API failure identity", () => {
     it.each([false, true])("captures the API operation before a delayed screen handler (wrapped: %s)", async wrapped => {
         vi.useFakeTimers();
         try {
@@ -340,24 +340,24 @@ describe("workflow API failure identity", () => {
                 baseUrl: "https://api.example.test",
                 getAuthHeaders: async () => ({}),
                 fetchImpl: async () => new Response(JSON.stringify({ code: "internal_error" }), {
-                    status: 500, headers: { "x-request-id": "req-workflow" },
+                    status: 500, headers: { "x-request-id": "req-skill" },
                 }),
             });
-            const error = await updateWorkflow("11111111-2222-4333-8444-555555555555", { skill_md: "# Workflow" })
+            const error = await updateSkill("11111111-2222-4333-8444-555555555555", { skill_md: "# Skill" })
                 .catch((error: unknown) => error);
             expect(error).toBeInstanceOf(MikeApiError);
             expect(Sentry.captureException).toHaveBeenCalledTimes(1);
-            expect(tagsOf(state.scopes[0]).operation).toBe("workflows.run");
+            expect(tagsOf(state.scopes[0]).operation).toBe("skills.run");
             await vi.advanceTimersByTimeAsync(1000);
             const shown = wrapped ? new UserVisibleError("The outcome is unknown.", { cause: error }) : error;
-            reportFault(shown, { operation: "workflows.run" });
-            notifyError(error, { operation: "workflows.run" });
+            reportFault(shown, { operation: "skills.run" });
+            notifyError(error, { operation: "skills.run" });
             await vi.runAllTimersAsync();
             expect(Sentry.captureException).toHaveBeenCalledTimes(1);
             expect(Sentry.captureMessage).not.toHaveBeenCalled();
             expect(tagsOf(state.scopes[0])).toMatchObject({
-                component: "mike-api", operation: "workflows.run", http_status: 500,
-                http_method: "PATCH", http_route: "/workflows/:id", request_id: "req-workflow",
+                component: "mike-api", operation: "skills.run", http_status: 500,
+                http_method: "PATCH", http_route: "/skills/:id", request_id: "req-skill",
                 error_code: "internal_error",
             });
         } finally {
@@ -371,12 +371,12 @@ it("sends immediately without a screen and suppresses a later notice", async () 
     vi.useFakeTimers();
     try {
         const error = new MikeApiError({ status: 500, message: "Failed" });
-        reportApiFailure({ path: "/workflows", status: 500, error });
+        reportApiFailure({ path: "/skills", status: 500, error });
         expect(isReported(error)).toBe(true);
         expect(Sentry.captureException).toHaveBeenCalledTimes(1);
         await vi.runAllTimersAsync();
         expect(Sentry.captureException).toHaveBeenCalledTimes(1);
-        notifyError(error, { operation: "workflows.run" });
+        notifyError(error, { operation: "skills.run" });
         expect(Sentry.captureMessage).not.toHaveBeenCalled();
         expect(Sentry.captureException).toHaveBeenCalledTimes(1);
     } finally {

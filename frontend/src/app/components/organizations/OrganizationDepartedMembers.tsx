@@ -26,7 +26,7 @@ import {
   LibrarySkeuoIcon,
   OrganizationSkeuoIcon,
   TabularReviewSkeuoIcon,
-  WorkflowSkeuoIcon,
+  SkillSkeuoIcon,
 } from "@/app/components/shared/AppSidebarSkeuoIcons";
 import { FileTypeIcon } from "@/app/components/shared/FileTypeIcon";
 import {
@@ -73,10 +73,10 @@ const KIND_GROUPS: { kind: Kind; label: string; one: string; many: string }[] =
   [
     { kind: "project", label: "Projects", one: "project", many: "projects" },
     {
-      kind: "workflow",
-      label: "Workflows",
-      one: "workflow",
-      many: "workflows",
+      kind: "skill",
+      label: "Skills",
+      one: "skill",
+      many: "skills",
     },
     { kind: "chat", label: "Chats", one: "chat", many: "chats" },
     {
@@ -127,7 +127,7 @@ function deadline(expiresAt: string, now: number) {
   };
 }
 
-/** What a project or workflow holds; nothing for the other kinds. */
+/** What a project or skill holds; nothing for the other kinds. */
 function contentsLabel(item: OrgDepartureItem) {
   if (!item.contents) return "";
   const parts = [
@@ -137,7 +137,7 @@ function contentsLabel(item: OrgDepartureItem) {
       count(item.contents.tabular_reviews, "review"),
   ].filter(Boolean);
   if (parts.length) return parts.join(", ");
-  // A workflow with no files of its own still has its steps.
+  // A skill with no files of its own still has its steps.
   return item.kind === "project" ? "Empty" : "";
 }
 
@@ -174,7 +174,7 @@ function KindIcon({
     ) : (
       <ClosedProjectSvgIcon className={ICON_CLASS} />
     );
-  if (kind === "workflow") return <WorkflowSkeuoIcon className={ICON_CLASS} />;
+  if (kind === "skill") return <SkillSkeuoIcon className={ICON_CLASS} />;
   if (kind === "chat") return <ChatSkeuoIcon className={ICON_CLASS} />;
   if (kind === "tabular_review")
     return <TabularReviewSkeuoIcon className={ICON_CLASS} />;
@@ -807,7 +807,7 @@ export function OrganizationDepartedMembers({
       >
         <div className="space-y-4 pb-4">
           <p className="text-sm text-gray-700 [overflow-wrap:anywhere]">
-            Choose who takes over {reassigning?.label}. Projects and workflows
+            Choose who takes over {reassigning?.label}. Projects and skills
             keep their contents, and the work stays private to its new owner.
           </p>
           <ModalSelect

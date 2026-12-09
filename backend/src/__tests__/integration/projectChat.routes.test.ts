@@ -186,7 +186,7 @@ vi.mock("../../modules/chat/engine/index", async (importOriginal) => {
         buildProjectDocContext: (...args: unknown[]) =>
             buildProjectDocContext(...args),
         enrichWithPriorEvents: vi.fn(async (messages: unknown) => messages),
-        buildWorkflowStore: vi.fn(async () => new Map()),
+        buildSkillStore: vi.fn(async () => new Map()),
         buildMessages: (...args: unknown[]) => buildMessages(...args),
         runLLMStream: (...args: unknown[]) => runLLMStream(...args),
     };
@@ -866,9 +866,9 @@ describe("POST /projects/:projectId/chat", () => {
                                 document_id: " 4b1f6c2e-9a3d-4e57-8c21-0d5a7e9b3f14 ",
                             },
                         ],
-                        workflow: {
-                            id: " workflow-1 ",
-                            title: " Review workflow ",
+                        skill: {
+                            id: " skill-1 ",
+                            title: " Review skill ",
                         },
                     },
                 ],
@@ -891,7 +891,7 @@ describe("POST /projects/:projectId/chat", () => {
                 role: string;
                 content: string;
                 files?: { filename: string; document_id?: string }[];
-                workflow?: { id: string; title: string };
+                skill?: { id: string; title: string };
             }[],
             unknown,
             string,
@@ -904,7 +904,7 @@ describe("POST /projects/:projectId/chat", () => {
                     document_id: "4b1f6c2e-9a3d-4e57-8c21-0d5a7e9b3f14",
                 },
             ],
-            workflow: { id: "workflow-1", title: "Review workflow" },
+            skill: { id: "skill-1", title: "Review skill" },
         });
         expect(messages[0].content).toContain("displayed.pdf");
         expect(messages[0].content).toContain("displayed-document");

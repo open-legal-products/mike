@@ -22,7 +22,7 @@ matrix:
    that the supported upgrade path (its pinned baseline plus later migrations)
    converges with this fresh-install path;
 4. writes `backend/.env` and `frontend/.env.local` from the live Supabase values;
-5. builds the backend and runs the pinned `sync:workflows` release job, matching
+5. builds the backend and runs the pinned `sync:skills` release job, matching
    production ordering so the default and add-on catalog exists before startup;
 6. serves the production build (`next build` / `next start`) in one job and
    the development renderer (`next dev`) in another. The development job warms
@@ -46,7 +46,7 @@ pattern. Worker 0 is the historical `e2e@mike.local` (or `E2E_EMAIL` /
 (`workerAccount()` in `e2e/users.ts`). The worker-scoped fixture in
 `e2e/fixtures.ts` creates the account through the local Supabase admin API,
 signs in once, finishes onboarding and reuses the session for every test in
-that worker. Separate users have separate project, chat and workflow lists and
+that worker. Separate users have separate project, chat and skill lists and
 separate sessions, so workers can't race on each other's data. Tests inside a
 file still run in order. `e2e/auth.setup.ts` only creates the dedicated logout
 user, whose global sign-out must never revoke a shared session. No login secret

@@ -55,7 +55,7 @@ export function playbookPath(id: string) {
 }
 const TABLE_MIN_WIDTH = "min-w-[76rem]";
 
-// Matches the Access column of Workflows: only owners see who a personal
+// Matches the Access column of Skills: only owners see who a personal
 // playbook is shared with, so anyone else it reaches sees "Private (Shared)".
 export function accessScope(playbook: Playbook): ResourceAccessScope {
   if (playbook.visibility === "organization") return "organization";

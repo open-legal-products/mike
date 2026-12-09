@@ -55,7 +55,7 @@ const DOC = {
   user_id: "user-1",
   project_id: null,
   org_id: null,
-  workflow_id: null,
+  skill_id: null,
 };
 
 afterEach(() => {

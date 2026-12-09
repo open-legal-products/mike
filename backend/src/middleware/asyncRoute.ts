@@ -10,7 +10,7 @@
 // `Request<ParamsFlatDictionary>` is the shape a path-parameter route actually
 // produces.
 //
-// Four module routers (workflows, workflow add-ons, quick actions, uploads)
+// Four module routers (skills, skill add-ons, quick actions, uploads)
 // each carried a private copy of this wrapper; this is that one copy, and the
 // routers that had none now use it too, so the convention is visible in every
 // routes file instead of four of nineteen.

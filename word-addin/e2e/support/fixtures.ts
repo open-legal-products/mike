@@ -344,7 +344,7 @@ export const test = base.extend<{ addin: Addin }>({
     let quickActions = [
       {
         id: "qa-proofread",
-        workflow_id: "wf-proofread",
+        skill_id: "wf-proofread",
         name: "Proofread agreement",
         prompt:
           "Review the current document for drafting quality, internal consistency, grammar, punctuation, formatting, numbering, defined terms, and cross-reference errors. List each issue with its location, severity, and a specific recommended fix.",
@@ -352,11 +352,11 @@ export const test = base.extend<{ addin: Addin }>({
         surface: "word",
         enabled: true,
         sort_order: 0,
-        workflow: { id: "wf-proofread", title: "Proofread" },
+        skill: { id: "wf-proofread", title: "Proofread" },
       },
       {
         id: "qa-extract",
-        workflow_id: "wf-extract",
+        skill_id: "wf-extract",
         name: "Extract key terms",
         prompt:
           "Extract the key legal, commercial, and operational terms from the current document. Present them in a concise table with the term, value, location, and notes, and flag material omissions or ambiguities without inventing missing information.",
@@ -364,11 +364,11 @@ export const test = base.extend<{ addin: Addin }>({
         surface: "word",
         enabled: true,
         sort_order: 1,
-        workflow: { id: "wf-extract", title: "Extract Key Terms" },
+        skill: { id: "wf-extract", title: "Extract Key Terms" },
       },
       {
         id: "qa-draft",
-        workflow_id: "wf-draft",
+        skill_id: "wf-draft",
         name: "Draft from template",
         prompt:
           "Create a completed draft from the template I attach, using the current document and any additional materials as source context. Preserve the template's formatting and structure, replace placeholders consistently, and ask for any essential missing information.",
@@ -376,7 +376,7 @@ export const test = base.extend<{ addin: Addin }>({
         surface: "word",
         enabled: true,
         sort_order: 2,
-        workflow: { id: "wf-draft", title: "Draft From Template" },
+        skill: { id: "wf-draft", title: "Draft From Template" },
       },
     ];
     await page.route("**/quick-actions**", async (route, request) => {

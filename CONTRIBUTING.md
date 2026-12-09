@@ -40,50 +40,50 @@ tokens, the primitive inventory, and the full baseline.
     - why
     - testing
 
-## Mike Workflows
+## Mike Skills
 
-System workflows live in the sibling
+System skills live in the sibling
 [`Open-Legal-Products/mike-workflows`](https://github.com/Open-Legal-Products/mike-workflows)
 repository under `assistant-workflows/` and `tabular-review-workflows/`. Put
 structured metadata in the YAML frontmatter at the top of `SKILL.md`, put
-workflow instructions in the body of `SKILL.md`, and use `table-columns.yaml`
+skill instructions in the body of `SKILL.md`, and use `table-columns.yaml`
 for tabular review columns.
 
-How workflows reach users:
+How skills reach users:
 
-- **Defaults.** Five workflows are marked as defaults by the ingestion policy
-  in `backend/src/lib/workflowCatalogSource.ts`. The workflow sync job stores
+- **Defaults.** Five skills are marked as defaults by the ingestion policy
+  in `backend/src/lib/skillCatalogSource.ts`. The skill sync job stores
   that classification and the Quick Action settings in
-  `mike_workflows`; Postgres installs independent, editable copies for each
+  `mike_skills`; Postgres installs independent, editable copies for each
   user on first use.
-- **Add-ons.** Every other workflow in the repository ships in the Add-ons
+- **Add-ons.** Every other skill in the repository ships in the Add-ons
   catalog. Users import an add-on as an independent, editable copy of the
-  workflow.
-- **Packs.** A directory with a `pack.yaml` groups its child workflow
+  skill.
+- **Packs.** A directory with a `pack.yaml` groups its child skill
   directories into a pack shown together in the catalog. `pack.yaml` must list
-  exactly the workflow directories that exist under it — the build fails on
-  either a listed-but-missing or an unlisted workflow.
+  exactly the skill directories that exist under it — the build fails on
+  either a listed-but-missing or an unlisted skill.
 - The `metadata.mike-availability` frontmatter key is deprecated and ignored:
-  the default/add-on split comes from `DEFAULT_WORKFLOWS`, not from the
-  workflow files. Existing files may keep the key; the ingestion parser
+  the default/add-on split comes from `DEFAULT_SKILLS`, not from the
+  skill files. Existing files may keep the key; the ingestion parser
   accepts it but does not use it for classification.
 
-Deployments run the dedicated workflow ingestion job after applying database
+Deployments run the dedicated skill ingestion job after applying database
 migrations and before starting the backend:
 
 ```bash
 cd backend
 npm run build
-npm run sync:workflows
+npm run sync:skills
 ```
 
 The job resolves the configured `mike-workflows` ref to an immutable commit,
 downloads and validates its archive, writes a temporary local JSON document,
 uploads reference assets to object storage, and transactionally replaces the
-active rows in `mike_workflows`. Its temporary files are deleted before the job
+active rows in `mike_skills`. Its temporary files are deleted before the job
 exits. The backend only reads the database and does not download or generate a
 catalog during startup. Docker Compose runs the job automatically; managed
-deployments should run `npm run sync:workflows` as a release step.
+deployments should run `npm run sync:skills` as a release step.
 
 `scripts/build-workflows.js` remains only for the optional landing-site build;
 it does not produce backend runtime data.

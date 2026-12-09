@@ -153,7 +153,7 @@ projectChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
         docIndex,
         docStore,
         apiMessages,
-        workflowStore,
+        skillStore,
         legalResearchUs,
         webSearch,
         apiKeys,
@@ -222,8 +222,8 @@ projectChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
             const titleMessage = lastUser
                 ? [
                       lastUser.content,
-                      lastUser.workflow
-                          ? `Workflow: ${lastUser.workflow.title}`
+                      lastUser.skill
+                          ? `Skill: ${lastUser.skill.title}`
                           : "",
                       lastUser.files?.length
                           ? `Files: ${lastUser.files.map((file) => file.filename).join(", ")}`
@@ -272,9 +272,9 @@ projectChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
                 extraTools: PROJECT_EXTRA_TOOLS,
                 // Read-only collaborators keep the conversational surface
                 // (read_document, find_in_document, list/fetch_documents, the
-                // workflow and research tools) and lose only the writers.
+                // skill and research tools) and lose only the writers.
                 allowDocumentMutation,
-                workflowStore,
+                skillStore,
                 includeResearchTools: legalResearchUs,
                 webSearch,
                 subagentRuns,

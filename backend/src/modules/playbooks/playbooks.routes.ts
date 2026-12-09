@@ -470,7 +470,7 @@ playbooksRouter.get("/:playbookId/source", async (req, res) => {
   }
 });
 
-// The access roster any viewer may read, in the shape of /workflows/:id/people.
+// The access roster any viewer may read, in the shape of /skills/:id/people.
 playbooksRouter.get("/:playbookId/people", async (req, res) => {
   try {
     res.json(

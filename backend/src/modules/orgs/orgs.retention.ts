@@ -69,7 +69,7 @@ export async function listDepartures(db: Db, actor: ArchiveActor): Promise<Servi
         departure.items.push({
             id: row.id, kind: row.kind, item_id: row.item_id, title: row.title,
             archived_at: row.archived_at, expires_at: row.expires_at,
-            ...(row.kind === "project" || row.kind === "workflow"
+            ...(row.kind === "project" || row.kind === "skill"
                 ? { contents: { documents: row.documents ?? 0, chats: row.chats ?? 0, tabular_reviews: row.tabular_reviews ?? 0 } }
                 : {}),
         });
@@ -79,7 +79,7 @@ export async function listDepartures(db: Db, actor: ArchiveActor): Promise<Servi
 
 async function cleanupKeys(db: Db, item: Pick<OrgDepartureArchive, "kind" | "item_id">) {
     if (item.kind === "project") return captureInlineDocumentCleanup(db, { projectIds: [item.item_id] });
-    if (item.kind === "workflow") return captureInlineDocumentCleanup(db, { workflowId: item.item_id });
+    if (item.kind === "skill") return captureInlineDocumentCleanup(db, { skillId: item.item_id });
     if (item.kind === "document") return captureInlineDocumentCleanup(db, { documentIds: [item.item_id] });
     return [];
 }

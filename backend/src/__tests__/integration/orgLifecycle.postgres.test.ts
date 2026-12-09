@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { shippedMigration } from "../helpers/shippedMigration";
 
 // Real PostgreSQL semantics in a disposable database. PGlite is an optional
 // local alternative, not an application dependency; CI can use the same
@@ -92,7 +93,7 @@ describe.skipIf(!container && !pgliteModule)(
                     "20261014_06_audit_actor_picker.sql",
                     "20261014_07_org_lifecycle_review_fixes.sql",
                     "20261014_08_paginate_organization_audit.sql",
-                ]) await execute(readFileSync(resolve("migrations", name), "utf8"));
+                ]) await execute(shippedMigration(name));
             }
         }, 60_000);
         afterAll(async () => {
@@ -329,7 +330,7 @@ describe.skipIf(!container && !pgliteModule)(
         });
         it("archives departing work while deleted so restoration cannot expose ownerless items", async () => {
             await execute(`
-              insert into public.workflows(id,org_id,user_id,title,type) values (${q(60)},${q(10)},${q(2)},'Private workflow','assistant');
+              insert into public.skills(id,org_id,user_id,title,type) values (${q(60)},${q(10)},${q(2)},'Private skill','assistant');
               insert into public.projects(id,org_id,user_id,name,visibility) values (${q(21)},${q(10)},${q(2)},'Shared matter','organization');
             `);
             await remove();
@@ -338,11 +339,11 @@ describe.skipIf(!container && !pgliteModule)(
             expect(await value(`select count(*) from public.org_departure_events where org_id=${q(10)} and action='item.archived'`)).toBe("6");
             expect(await value(`select count(*) from public.org_departure_events where org_id=${q(10)} and action='item.transferred'`)).toBe("0");
             await restore();
-            for (const [table, id] of [["projects",20],["projects",21],["workflows",60],["chats",30],["tabular_reviews",40],["documents",50]] as const) {
+            for (const [table, id] of [["projects",20],["projects",21],["skills",60],["chats",30],["tabular_reviews",40],["documents",50]] as const) {
                 expect(await value(`select archived_at is not null and user_id is null from public.${table} where id=${q(id)}`)).toMatch(/^(true|t)$/);
             }
             expect(await value(`select public.project_access_role(${q(20)},null,${q(10)},'${uid(1)}','owner@example.test') is null`)).toMatch(/^(true|t)$/);
-            expect(await value(`select public.workflow_access_role(${q(60)},null,${q(10)},'${uid(1)}','owner@example.test') is null`)).toMatch(/^(true|t)$/);
+            expect(await value(`select public.skill_access_role(${q(60)},null,${q(10)},'${uid(1)}','owner@example.test') is null`)).toMatch(/^(true|t)$/);
         });
         it("permits account deletion while its organization awaits purge and keeps audit records", async () => {
             await remove();

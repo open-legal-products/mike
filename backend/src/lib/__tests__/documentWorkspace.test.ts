@@ -22,11 +22,11 @@ function doc(
     id: string,
     placement: {
         project_id?: string | null;
-        workflow_id?: string | null;
+        skill_id?: string | null;
         org_id?: string | null;
     },
 ) {
-    return { id, project_id: null, workflow_id: null, org_id: null, ...placement };
+    return { id, project_id: null, skill_id: null, org_id: null, ...placement };
 }
 
 describe("findDocumentsOutsideWorkspace", () => {
@@ -115,11 +115,11 @@ describe("findDocumentsOutsideWorkspace", () => {
         fake.done();
     });
 
-    it("leaves a workflow's own files to the workflow", async () => {
+    it("leaves a skill's own files to the skill", async () => {
         const fake = scriptedDb([
             {
                 table: "documents",
-                data: [doc("asset", { workflow_id: "wf", org_id: FIRM })],
+                data: [doc("asset", { skill_id: "wf", org_id: FIRM })],
             },
         ]);
         expect(
@@ -212,13 +212,13 @@ describe("findNewAttachmentsOutsideWorkspace", () => {
         ).toEqual(["other-file"]);
         fake.done();
     });
-    it("places a workflow's file, attached by id, by its workflow", async () => {
+    it("places a skill's file, attached by id, by its skill", async () => {
         const fake = scriptedDb([
             {
                 table: "documents",
-                data: [doc("asset", { workflow_id: "wf", org_id: null })],
+                data: [doc("asset", { skill_id: "wf", org_id: null })],
             },
-            { table: "workflows", data: [{ id: "wf", org_id: FIRM }] },
+            { table: "skills", data: [{ id: "wf", org_id: FIRM }] },
             organizations,
         ]);
         expect(
@@ -231,22 +231,22 @@ describe("findNewAttachmentsOutsideWorkspace", () => {
         fake.done();
     });
 
-    it("refuses a saved workflow from another workspace, never a catalog one", async () => {
+    it("refuses a saved skill from another workspace, never a catalog one", async () => {
         const fake = scriptedDb([
-            { table: "workflows", data: [{ id: "wf", org_id: null }] },
+            { table: "skills", data: [{ id: "wf", org_id: null }] },
             organizations,
         ]);
         expect(
             await findNewAttachmentsOutsideWorkspace(fake.db, {
                 messages: [
-                    { workflow: { id: "wf" } },
-                    { workflow: { id: "builtin-nda-review" } },
+                    { skill: { id: "wf" } },
+                    { skill: { id: "builtin-nda-review" } },
                 ],
                 chatId: null,
                 orgId: FIRM,
             }),
         ).toEqual(["wf"]);
-        // The catalog workflow was never looked up.
+        // The catalog skill was never looked up.
         expect(fake.calls[0].filters).toEqual([["in", "id", ["wf"]]]);
         fake.done();
     });

@@ -9,14 +9,15 @@ import {
     workspaceRpcArg,
 } from "../workspace";
 import { scriptedDb } from "../../__tests__/helpers/scriptedDb";
+import { shippedMigration } from "../../__tests__/helpers/shippedMigration";
 import {
     buildProjectIdsOverviewRpcArgs,
     buildProjectsOverviewRpcArgs,
 } from "../../modules/projects/projects.overview";
 import {
-    buildWorkflowIdsOverviewRpcArgs,
-    buildWorkflowsOverviewRpcArgs,
-} from "../../modules/workflows/workflows.overview";
+    buildSkillIdsOverviewRpcArgs,
+    buildSkillsOverviewRpcArgs,
+} from "../../modules/skills/skills.overview";
 import {
     buildTabularReviewIdsOverviewRpcArgs,
     buildTabularReviewsOverviewRpcArgs,
@@ -27,9 +28,9 @@ import {
     listTabularReviews,
 } from "../../modules/tabular/tabular.reviews";
 import {
-    getWorkflowFilterOptions,
-    listWorkflowIds,
-} from "../../modules/workflows/workflows.listing";
+    getSkillFilterOptions,
+    listSkillIds,
+} from "../../modules/skills/skills.listing";
 
 const ORG = "7b1d9d0e-3c5a-4f6e-9a51-0c2f7d3e8a11";
 
@@ -192,13 +193,13 @@ describe("workspace RPC argument", () => {
                 }),
         ],
         [
-            "workflows",
-            (workspace) => buildWorkflowsOverviewRpcArgs({ ...base, workspace }),
+            "skills",
+            (workspace) => buildSkillsOverviewRpcArgs({ ...base, workspace }),
         ],
         [
-            "workflow ids",
+            "skill ids",
             (workspace) =>
-                buildWorkflowIdsOverviewRpcArgs({
+                buildSkillIdsOverviewRpcArgs({
                     ...base,
                     pagination: page,
                     workspace,
@@ -295,18 +296,18 @@ describe("list services hand the workspace to their RPC", () => {
         fake.done();
     });
 
-    it("workflow filter options and select-all ids", async () => {
+    it("skill filter options and select-all ids", async () => {
         const fake = scriptedDb([
-            { rpc: "get_workflow_filter_options", data: [{}] },
-            { rpc: "get_workflow_ids_overview", data: [] },
+            { rpc: "get_skill_filter_options", data: [{}] },
+            { rpc: "get_skill_ids_overview", data: [] },
         ]);
-        await getWorkflowFilterOptions(fake.db, {
+        await getSkillFilterOptions(fake.db, {
             ...who,
             type: null,
             scope: "all",
             workspace: ORG,
         });
-        await listWorkflowIds(fake.db, {
+        await listSkillIds(fake.db, {
             ...who,
             type: null,
             scope: "all",
@@ -332,24 +333,21 @@ describe("workspace filter SQL", () => {
     const ROOT = resolve(__dirname, "../../..");
     const SOURCES = {
         "schema.sql": readFileSync(resolve(ROOT, "schema.sql"), "utf8"),
-        migration: readFileSync(
-            resolve(ROOT, "migrations/20261011_02_workspace_list_filter.sql"),
-            "utf8",
-        ),
+        migration: shippedMigration("20261011_02_workspace_list_filter.sql"),
     };
     // Each list RPC, the org_id it must filter on, and how many source arms
-    // carry the filter (the workflow RPCs build three and union them).
+    // carry the filter (the skill RPCs build three and union them).
     const RPCS: [string, string, number][] = [
         ["get_chats_overview", "c.org_id", 1],
         ["get_tabular_reviews_overview", "tr.org_id", 1],
         ["get_tabular_review_ids_overview", "tr.org_id", 1],
         ["get_project_filter_options", "p.org_id", 1],
-        ["get_workflow_filter_options", "w.org_id", 3],
+        ["get_skill_filter_options", "w.org_id", 3],
         ["get_projects_overview", "p.org_id", 1],
         ["get_project_ids_overview", "p.org_id", 1],
         ["get_project_summaries", "p.org_id", 1],
-        ["get_workflows_overview", "w.org_id", 3],
-        ["get_workflow_ids_overview", "w.org_id", 3],
+        ["get_skills_overview", "w.org_id", 3],
+        ["get_skill_ids_overview", "w.org_id", 3],
     ];
 
     function definition(sql: string, name: string): string {

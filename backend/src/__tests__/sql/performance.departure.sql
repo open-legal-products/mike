@@ -59,7 +59,7 @@ begin
   insert into auth.users(id,email) select x,x||'@example.test' from unnest(array[owner_id,stay,leave1,leave2,outsider]) x;
   insert into public.organizations(id,name,created_by) values(org,'Departure roots',owner_id);
   insert into public.org_members(org_id,user_id,role) values(org,owner_id,'owner'),(org,stay,'member'),(org,leave1,'member'),(org,leave2,'member');
-  -- Projects and workflows: created by a leaver (private / public / shared
+  -- Projects and skills: created by a leaver (private / public / shared
   -- with a stayer / co-owned by a stayer), and created by someone gone but
   -- owned by a leaver through an override.
   foreach item in array array[gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid()] loop
@@ -71,9 +71,9 @@ begin
     select id,org,stay,case when row_number() over (order by id)=1 then 'editor' else 'owner' end from (select id from public.projects where org_id=org and user_id=leave1 order by id offset 1 limit 2) x;
   insert into public.project_org_access_overrides(project_id,org_id,user_id,role)
     select id,org,leave2,'owner' from public.projects where org_id=org and user_id=outsider;
-  insert into public.workflows(org_id,user_id,title,type,visibility) values(org,leave1,'Root','assistant','private'),(org,leave2,'Public','assistant','organization');
-  insert into public.workflows(org_id,user_id,title,type,visibility) values(org,outsider,'Co-owned','assistant','private') returning id into item;
-  insert into public.workflow_org_access_overrides(workflow_id,org_id,user_id,role) values(item,org,leave1,'owner');
+  insert into public.skills(org_id,user_id,title,type,visibility) values(org,leave1,'Root','assistant','private'),(org,leave2,'Public','assistant','organization');
+  insert into public.skills(org_id,user_id,title,type,visibility) values(org,outsider,'Co-owned','assistant','private') returning id into item;
+  insert into public.skill_org_access_overrides(skill_id,org_id,user_id,role) values(item,org,leave1,'owner');
   -- Chats and reviews: created by a leaver (plain / shared with a stayer),
   -- and created by someone gone with a leaver granted owner.
   insert into public.chats(org_id,user_id,title) values(org,leave1,'Plain'),(org,leave2,'Shared');
@@ -91,17 +91,17 @@ begin
   insert into public.org_members(org_id,user_id,role) select org,id,'member' from auth.users where email like 'colleague-%';
   create temporary table colleagues as select row_number() over (order by id) n,id from auth.users where email like 'colleague-%';
   insert into public.projects(org_id,user_id,name) select org,c.id,'Other '||g from generate_series(1,1000) g join colleagues c on c.n=1+g%200;
-  insert into public.workflows(org_id,user_id,title,type) select org,c.id,'Other '||g,'assistant' from generate_series(1,1000) g join colleagues c on c.n=1+g%200;
+  insert into public.skills(org_id,user_id,title,type) select org,c.id,'Other '||g,'assistant' from generate_series(1,1000) g join colleagues c on c.n=1+g%200;
   insert into public.chats(org_id,user_id,title) select org,c.id,'Other '||g from generate_series(1,1000) g join colleagues c on c.n=1+g%200;
   insert into public.tabular_reviews(org_id,user_id,title) select org,c.id,'Other '||g from generate_series(1,1000) g join colleagues c on c.n=1+g%200;
-  analyze public.projects; analyze public.workflows; analyze public.chats; analyze public.tabular_reviews;
+  analyze public.projects; analyze public.skills; analyze public.chats; analyze public.tabular_reviews;
   analyze public.org_members; analyze public.user_profiles; analyze public.documents;
-  analyze public.project_org_access_overrides; analyze public.workflow_org_access_overrides;
+  analyze public.project_org_access_overrides; analyze public.skill_org_access_overrides;
   analyze public.chat_access_grants; analyze public.tabular_review_access_grants;
   select jsonb_agg(to_jsonb(o) order by o.kind,o.item_id) into expected from pg_temp.departure_items_oracle(org,array[leave1,leave2]) o;
-  before:=pg_temp.rows_read('public.projects','public.workflows','public.chats','public.tabular_reviews');
+  before:=pg_temp.rows_read('public.projects','public.skills','public.chats','public.tabular_reviews');
   select jsonb_agg(to_jsonb(o) order by o.kind,o.item_id) into actual from public.org_members_departure_items(org,array[leave1,leave2]) o;
-  reads:=pg_temp.rows_read('public.projects','public.workflows','public.chats','public.tabular_reviews')-before;
+  reads:=pg_temp.rows_read('public.projects','public.skills','public.chats','public.tabular_reviews')-before;
   assert jsonb_array_length(expected)=14,format('fixture: %s departure items',jsonb_array_length(expected));
   assert actual=expected,format('departure items changed: %s vs %s',actual,expected);
   assert reads<500,format('departure read %s organization items to find 12 roots in a 4,000-item org',reads);

@@ -168,16 +168,16 @@ case "$role" in
     ;;
   worker)
     # The catalog lives in the database, so a failed sync only delays new
-    # workflows. GitHub's anonymous API limit is shared by Vercel's outbound
+    # skills. GitHub's anonymous API limit is shared by Vercel's outbound
     # addresses and often answers 403, so retry in the background for two
     # hours instead of holding up the workers (set MIKE_WORKFLOWS_GITHUB_TOKEN
     # to avoid the limit).
     (
       for attempt in 1 2 3 4 5 6; do
-        if node --enable-source-maps dist/jobs/syncWorkflows.js; then
+        if node --enable-source-maps dist/jobs/syncSkills.js; then
           exit 0
         fi
-        log "workflow catalog sync failed (attempt $attempt); retrying in 20 minutes"
+        log "skill catalog sync failed (attempt $attempt); retrying in 20 minutes"
         sleep 1200
       done
     ) &

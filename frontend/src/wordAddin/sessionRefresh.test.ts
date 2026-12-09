@@ -107,7 +107,7 @@ describe("createRefreshingFetch", () => {
             onUnreachable: vi.fn(),
         });
 
-        const response = await fetchWithRefresh("/api/workflows");
+        const response = await fetchWithRefresh("/api/skills");
 
         expect(response.status).toBe(200);
         expect(refreshSession).not.toHaveBeenCalled();
@@ -128,7 +128,7 @@ describe("createRefreshingFetch", () => {
             onUnreachable,
         });
 
-        const response = await fetchWithRefresh("/api/workflows", {
+        const response = await fetchWithRefresh("/api/skills", {
             method: "POST",
             body: JSON.stringify({ a: 1 }),
         });
@@ -137,7 +137,7 @@ describe("createRefreshingFetch", () => {
         // permission error for a session that had just been renewed.
         expect(response.status).toBe(200);
         expect(fetchImpl).toHaveBeenCalledTimes(2);
-        expect(fetchImpl.mock.calls[1]?.[0]).toBe("/api/workflows");
+        expect(fetchImpl.mock.calls[1]?.[0]).toBe("/api/skills");
         expect(fetchImpl.mock.calls[1]?.[1]).toMatchObject({
             method: "POST",
             credentials: "include",
@@ -156,7 +156,7 @@ describe("createRefreshingFetch", () => {
             onUnreachable: vi.fn(),
         });
 
-        const response = await fetchWithRefresh("/api/workflows");
+        const response = await fetchWithRefresh("/api/skills");
 
         expect(response.status).toBe(401);
         expect(fetchImpl).toHaveBeenCalledTimes(2);
@@ -216,7 +216,7 @@ describe("createRefreshingFetch", () => {
             onUnreachable,
         });
 
-        const response = await fetchWithRefresh("/api/workflows");
+        const response = await fetchWithRefresh("/api/skills");
 
         expect(response.status).toBe(401);
         expect(onExpired).toHaveBeenCalledTimes(1);
@@ -237,7 +237,7 @@ describe("createRefreshingFetch", () => {
             onUnreachable,
         });
 
-        const response = await fetchWithRefresh("/api/workflows");
+        const response = await fetchWithRefresh("/api/skills");
 
         expect(response.status).toBe(401);
         // The bug this replaces: onExpired fired here, telling the user to
@@ -256,7 +256,7 @@ describe("createRefreshingFetch", () => {
 describe("a 401 the session layer handled", () => {
     afterEach(() => clearToasts());
 
-    async function failedWorkflowLoad(refreshError: unknown) {
+    async function failedSkillLoad(refreshError: unknown) {
         const onExpired = vi.fn();
         const onUnreachable = vi.fn();
         const fetchWithRefresh = createRefreshingFetch({
@@ -270,25 +270,25 @@ describe("a 401 the session layer handled", () => {
             onExpired,
             onUnreachable,
         });
-        const response = await fetchWithRefresh("/api/workflows");
-        return { error: await responseError(response, "/workflows"), onExpired, onUnreachable };
+        const response = await fetchWithRefresh("/api/skills");
+        return { error: await responseError(response, "/skills"), onExpired, onUnreachable };
     }
 
     it("never shows the raw 401 detail as screen text or as a second toast", async () => {
-        const { error, onUnreachable } = await failedWorkflowLoad(
+        const { error, onUnreachable } = await failedSkillLoad(
             new TypeError("Failed to fetch"),
         );
         expect(onUnreachable).toHaveBeenCalledTimes(1);
 
         expect(userMessage(error)).toBe(SESSION_CHECK_FAILED_MESSAGE);
-        notifyError(error, { action: "load your workflows", onRetry: vi.fn() });
+        notifyError(error, { action: "load your skills", onRetry: vi.fn() });
         expect(getSnapshot()).toHaveLength(0);
     });
 
     it("re-runs the screen's own retry once the session check succeeds", async () => {
-        const { error } = await failedWorkflowLoad(new TypeError("Failed to fetch"));
+        const { error } = await failedSkillLoad(new TypeError("Failed to fetch"));
         const reload = vi.fn();
-        notifyError(error, { action: "load your workflows", onRetry: reload });
+        notifyError(error, { action: "load your skills", onRetry: reload });
         expect(reload).not.toHaveBeenCalled();
 
         announceSessionRecovered();
@@ -300,7 +300,7 @@ describe("a 401 the session layer handled", () => {
     });
 
     it("drops pending reloads when the session turns out to be gone", async () => {
-        const { error } = await failedWorkflowLoad(new TypeError("Failed to fetch"));
+        const { error } = await failedSkillLoad(new TypeError("Failed to fetch"));
         const reload = vi.fn();
         notifyError(error, { onRetry: reload });
         forgetSessionRecoveryRetries();
@@ -312,7 +312,7 @@ describe("a 401 the session layer handled", () => {
     it("does not queue a reload for a screen that failed on an expired session", async () => {
         // In the pane the expiry handler clears the queue BEFORE the screen's
         // catch reports its error, so anything queued here would outlive it.
-        const { error } = await failedWorkflowLoad(
+        const { error } = await failedSkillLoad(
             Object.assign(new Error("HTTP 401"), { status: 401 }),
         );
         const reload = vi.fn();
@@ -324,7 +324,7 @@ describe("a 401 the session layer handled", () => {
     });
 
     it("words an expired session the same way the expiry toast does", async () => {
-        const { error, onExpired } = await failedWorkflowLoad(
+        const { error, onExpired } = await failedSkillLoad(
             Object.assign(new Error("HTTP 401"), { status: 401 }),
         );
         expect(onExpired).toHaveBeenCalledTimes(1);

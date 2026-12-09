@@ -11,7 +11,7 @@
 //      image, different command, zero code changes.
 //
 // Contents: the BullMQ workers (driver-gated), the DB-queue runner, the
-// stale-work reaper, and the workflow catalog boot sync.
+// stale-work reaper, and the skill catalog boot sync.
 
 import { anyWorkerEnabled, startWorkers, stopWorkers } from "./workers";
 import { startDbJobRunner, stopDbJobRunner } from "./lib/dbq/runner";
