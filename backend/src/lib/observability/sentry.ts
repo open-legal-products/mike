@@ -793,10 +793,8 @@ export function reportsToMikeAsCommunity(
   sourceRun: boolean = isDevelopmentBuild(),
 ): boolean {
   const config = sentryConfiguration(env, sourceRun);
-  return (
-    config.install === "community" &&
-    (Object.values(MIKE_SENTRY_DSN) as string[]).includes(config.dsn)
-  );
+  // eventBudgetLimits caps only a destination that is a Mike project.
+  return config.install === "community" && config.eventsPerDay !== Infinity;
 }
 
 /** True once init() ran with a DSN in this process (or thread). */

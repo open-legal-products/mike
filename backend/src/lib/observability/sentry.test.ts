@@ -105,6 +105,7 @@ describe("reportsToMikeAsCommunity", () => {
   it.each([
     ["a community install on the built-in DSN", {}, true],
     ["a community install that set the Mike DSN itself", { SENTRY_DSN: MIKE_SENTRY_DSN.backend }, true],
+    ["a community install on another key for the Mike project", { SENTRY_DSN: MIKE_SENTRY_DSN.backend.replace(/\/\/[^@]+@/, "//otherkey@") + "/" }, true],
     ["the official deployment", { SENTRY_INSTALL: "official" }, false],
     ["an install with its own Sentry", { SENTRY_DSN: "https://own@self.example/9" }, false],
     ["an install with Sentry off", { SENTRY_DISABLED: "true" }, false],
