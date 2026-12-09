@@ -88,6 +88,9 @@
             "glob": "^10.5.0"
         },
         "eslint-plugin-react-hooks": "~7.0.1",
+        "exceljs": {
+            "unzipper": "^0.12.4"
+        },
         "proxy-addr": "2.0.8",
         "sharp": "^0.35.5",
         "source-map-js": "1.2.2",
