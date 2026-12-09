@@ -44,10 +44,9 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          for workspace in backend frontend; do
-            if git diff --name-only "$BASE"...HEAD -- "$workspace" | grep -Eq '\.test\.tsx?$'; then
-              (cd "$workspace" && npm ci)
-            fi
+          workspaces=$(node scripts/factory/test-validity.mjs --base "$BASE" --installs)
+          for workspace in $workspaces; do
+            (cd "$workspace" && npm ci)
           done
 
       - name: Run the changed tests without and with the change

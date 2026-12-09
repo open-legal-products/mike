@@ -11,22 +11,27 @@
 //
 //   node scripts/factory/test-validity.mjs --base origin/main
 //   node scripts/factory/test-validity.mjs --base origin/main --require
+//   node scripts/factory/test-validity.mjs --base origin/main --installs
 //
-// --require also fails a change that edits source but no test. See
+// --require also fails a change that edits or deletes source but no test.
+// --installs only prints the directories that need `npm ci` first. See
 // docs/factory.md. No dependencies: Node 22 only.
 
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 
-// Where unit tests live and how one file is run. A changed test outside
-// these (a Playwright spec, say) is reported as not checked.
+// Where unit tests live and how one file is run: `dir` is the directory the
+// runner starts in, `match` the repository paths it runs. The frontend's
+// Vitest also runs the shared packages' tests (frontend/vitest.config.ts). A
+// changed test outside these (a Playwright spec, say) is reported as not
+// checked.
 export const WORKSPACES = [
-  { dir: "backend", match: /^src\/.*\.test\.ts$/, command: (file) => ["npx", "vitest", "run", file], install: true },
-  { dir: "frontend", match: /^src\/.*\.test\.tsx?$/, command: (file) => ["npx", "vitest", "run", file], install: true },
-  { dir: "scripts", match: /\.test\.mjs$/, command: (file) => ["node", "--test", file], install: false },
+  { dir: "backend", match: /^backend\/src\/.*\.test\.ts$/, command: (file) => ["npx", "vitest", "run", file], install: true },
+  { dir: "frontend", match: /^(frontend|packages\/(ui|client))\/src\/.*\.test\.tsx?$/, command: (file) => ["npx", "vitest", "run", file], install: true },
+  { dir: "scripts", match: /^scripts\/.*\.test\.mjs$/, command: (file) => ["node", "--test", file], install: false },
 ];
 
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
@@ -49,8 +54,8 @@ export function classify(changed, workspaces = WORKSPACES) {
       if (!NOT_SOURCE.test(file)) source.push(file);
       continue;
     }
-    const workspace = workspaces.find((entry) => file.startsWith(`${entry.dir}/`) && entry.match.test(file.slice(entry.dir.length + 1)));
-    if (workspace) tests.push({ file, workspace, relative: file.slice(workspace.dir.length + 1) });
+    const workspace = workspaces.find((entry) => entry.match.test(file));
+    if (workspace) tests.push({ file, workspace, relative: posix.relative(workspace.dir, file) });
     else unchecked.push(file);
   }
   return { tests, unchecked, source };
@@ -74,10 +79,24 @@ function tail(output, lines = 25) {
   return output.trimEnd().split("\n").slice(-lines).map((line) => `    ${line}`).join("\n");
 }
 
-export function check({ root, base, require = false, workspaces = WORKSPACES, log = console.log }) {
+// What the change did, from the merge base: the tests it adds or edits (the
+// ones there are to run), and the source it touches. A deleted source file is
+// a source change; a deleted test is not a test to run.
+function changes(root, base, workspaces) {
   const mergeBase = git(root, "merge-base", base, "HEAD").trim();
-  const changed = git(root, "diff", "--name-only", "--diff-filter=AMR", mergeBase, "HEAD").split("\n").filter(Boolean);
-  const { tests, unchecked, source } = classify(changed, workspaces);
+  const names = (filter) => git(root, "diff", "--name-only", `--diff-filter=${filter}`, mergeBase, "HEAD").split("\n").filter(Boolean);
+  const { tests, unchecked, source } = classify(names("AMR"), workspaces);
+  return { mergeBase, tests, unchecked, source: [...source, ...classify(names("D"), workspaces).source] };
+}
+
+// The directories whose dependencies the changed tests need installed.
+export function installs({ root, base, workspaces = WORKSPACES }) {
+  const { tests } = changes(root, base, workspaces);
+  return [...new Set(tests.filter((test) => test.workspace.install).map((test) => test.workspace.dir))];
+}
+
+export function check({ root, base, require = false, workspaces = WORKSPACES, log = console.log }) {
+  const { mergeBase, tests, unchecked, source } = changes(root, base, workspaces);
 
   for (const file of unchecked) log(`not checked (no unit-test runner for it): ${file}`);
 
@@ -170,7 +189,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const base = at >= 0 ? argv[at + 1] : "origin/main";
   const root = git(process.cwd(), "rev-parse", "--show-toplevel").trim();
   try {
-    process.exitCode = check({ root, base, require: argv.includes("--require") }).ok ? 0 : 1;
+    if (argv.includes("--installs")) console.log(installs({ root, base }).join("\n"));
+    else process.exitCode = check({ root, base, require: argv.includes("--require") }).ok ? 0 : 1;
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;

@@ -4,9 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { check, classify } from "./test-validity.mjs";
+import { check, classify, installs } from "./test-validity.mjs";
 
-const workspaces = [{ dir: "lib", match: /\.test\.mjs$/, command: (file) => ["node", "--test", file], install: false }];
+const workspaces = [{ dir: "lib", match: /^lib\/.*\.test\.mjs$/, command: (file) => ["node", "--test", file], install: false }];
 
 // A repository whose base has a bug: half(3) answers 1.
 function repository(change) {
@@ -24,7 +24,10 @@ function repository(change) {
   git("add", "-A");
   git("commit", "-q", "-m", "base");
   git("checkout", "-q", "-b", "change");
-  for (const [file, text] of Object.entries(change)) write(file, text);
+  for (const [file, text] of Object.entries(change)) {
+    if (text === null) rmSync(join(root, file));
+    else write(file, text);
+  }
   git("add", "-A");
   git("commit", "-q", "-m", "change");
   return root;
@@ -79,6 +82,17 @@ test("a source change with no test passes unless a test is required", () => {
   assert.match(required.log, /no-regression-test/);
 });
 
+test("deleting source is a source change, so it needs a test too", () => {
+  assert.equal(outcome({ "lib/half.mjs": null }).outcome, "no-tests");
+  const required = outcome({ "lib/half.mjs": null }, { require: true });
+  assert.equal(required.ok, false);
+  assert.match(required.log, /lib\/half\.mjs/);
+});
+
+test("a deleted test is not run, and deleting only tests has nothing to prove", () => {
+  assert.equal(outcome({ "lib/half.test.mjs": null }, { require: true }).outcome, "no-source");
+});
+
 test("a change to tests or docs alone has nothing to prove", () => {
   assert.equal(outcome({ "lib/half.test.mjs": testOf("assert.equal(half(8), 4)") }, { require: true }).outcome, "no-source");
   assert.equal(outcome({ "docs/half.md": "# half\n" }, { require: true }).outcome, "no-source");
@@ -106,12 +120,32 @@ test("changed files are sorted into unit tests, other tests and source", () => {
     ".github/workflows/ci.yml",
     "frontend/package.json",
     "frontend/package-lock.json",
+    "packages/ui/src/Button.test.tsx",
+    "packages/client/src/releaseName.test.ts",
+    "packages/contracts/src/c.test.ts",
   ]);
   assert.deepEqual(result.tests.map((entry) => [entry.workspace.dir, entry.relative]), [
     ["backend", "src/lib/a.test.ts"],
     ["frontend", "src/app/b.test.tsx"],
     ["scripts", "factory/x.test.mjs"],
+    ["frontend", "../packages/ui/src/Button.test.tsx"],
+    ["frontend", "../packages/client/src/releaseName.test.ts"],
   ]);
-  assert.deepEqual(result.unchecked, ["e2e/login.spec.ts"]);
+  assert.deepEqual(result.unchecked, ["e2e/login.spec.ts", "packages/contracts/src/c.test.ts"]);
   assert.deepEqual(result.source, ["backend/src/lib/a.ts"]);
+});
+
+test("a test outside the runner's directory is run from it, and counts for its install", () => {
+  const shared = (install) => [{ dir: "lib", match: /^(lib|shared)\/.*\.test\.mjs$/, command: (file) => ["node", "--test", file], install }];
+  const change = { "lib/half.mjs": fixed, "shared/half.test.mjs": testOf("assert.equal(half(3), 1.5)").replace("./half.mjs", "../lib/half.mjs") };
+  const result = outcome(change, { workspaces: shared(false), require: true });
+  assert.equal(result.outcome, "proved");
+  assert.match(result.log, /shared\/half\.test\.mjs: fails without the change, passes with it/);
+  const root = repository(change);
+  try {
+    assert.deepEqual(installs({ root, base: "main", workspaces: shared(true) }), ["lib"]);
+    assert.deepEqual(installs({ root, base: "main", workspaces: shared(false) }), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

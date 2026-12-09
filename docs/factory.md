@@ -22,9 +22,10 @@ node scripts/factory/test-validity.mjs --base origin/main
 | Fails: source changed but no unit test (`--require` only) | Add a test, or label the pull request `no-regression-test` and say why. |
 
 `.github/workflows/fix-checks.yml` runs it, with `--require`, on pull
-requests whose title starts with `fix`. Backend and frontend Vitest files and
+requests whose title starts with `fix`. Backend and frontend Vitest files,
+the `packages/ui` and `packages/client` tests the frontend's Vitest runs, and
 the `node --test` files under `scripts/` are checked; Playwright specs are
-listed as not checked.
+listed as not checked. Deleting a source file counts as changing source.
 
 A test that fails on the base only because it imports a file the change adds
 counts as failing. The run prints the end of each failure so a reviewer can
