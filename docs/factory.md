@@ -46,8 +46,9 @@ conventional-commit colon, when:
 - its scope names reporting: `fix(sentry)`, `fix(observability)`,
   `fix(logging)` and the like; or
 - it names no scope and every source file it changes is reporting code
-  (`observability/`, `sentry*`, `errorReporting`, frame attribution,
-  instrumentation).
+  (`observability/`, `sentry*`, `errorReporting`, `providerFailureReport`,
+  the `app/monitoring` tunnel, frame attribution, instrumentation).
+  `package.json` and lockfiles are not counted as source.
 
 Title a reporting change `chore(observability): …`. A bug that lives in
 reporting code is a fix: name what it stops, for example `fix(chat): …`.

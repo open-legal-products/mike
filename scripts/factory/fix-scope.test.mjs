@@ -81,3 +81,13 @@ test("every title the workflow treats as a fix is judged as one", () => {
   assert.equal(fixScope({ title: "Fix logging of fetch failures", files }).outcome, "reporting-files");
   assert.equal(fixScope({ title: "fix sentry fingerprints", files }).outcome, "reporting-files");
 });
+
+test("modules that only report failures count as reporting code", () => {
+  assert.equal(fixScope({ title: "fix: add error context", files: ["backend/src/lib/llm/providerFailureReport.ts"] }).outcome, "reporting-files");
+  assert.equal(fixScope({ title: "fix: add error context", files: ["frontend/src/app/monitoring/route.ts"] }).outcome, "reporting-files");
+});
+
+test("a dependency bump beside reporting code does not make it a fix", () => {
+  const files = ["frontend/src/app/lib/errorReporting.ts", "frontend/package.json", "frontend/package-lock.json"];
+  assert.equal(fixScope({ title: "fix: add error context", files }).outcome, "reporting-files");
+});
