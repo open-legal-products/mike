@@ -157,6 +157,18 @@ describe("describeError", () => {
         expect(described.message).toBe("Slow down.");
     });
 
+    it("does not offer Retry for a gateway with no usable API_BASE_URL", () => {
+        const described = describeError(
+            new FakeApiError({
+                status: 503,
+                code: "gateway_misconfigured",
+                message: "API error: 503",
+            }),
+        );
+        expect(described.kind).toBe("server");
+        expect(described.retryable).toBe(false);
+    });
+
     it("prefers a call-site codeMessages entry over everything", () => {
         const described = describeError(
             new FakeApiError({

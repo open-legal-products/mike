@@ -80,6 +80,9 @@ export function backendOriginFailureCode(
 export function warnIfBackendOriginUnusable(
     log: (message: string) => void = console.error,
 ): void {
+    // vercel.json sends /api straight to the api service, so a web service
+    // there has no use for API_BASE_URL.
+    if (process.env.VERCEL && !process.env.API_BASE_URL?.trim()) return;
     try {
         backendOrigin();
     } catch (error) {

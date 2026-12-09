@@ -105,6 +105,15 @@ describe("warnIfBackendOriginUnusable", () => {
         expect(log.mock.calls[0]?.[0]).toContain("API_BASE_URL=http://localhost:3001");
     });
 
+    it("is silent on Vercel, which routes /api to the api service itself", () => {
+        vi.stubEnv("NODE_ENV", "production");
+        vi.stubEnv("VERCEL", "1");
+        vi.stubEnv("API_BASE_URL", "");
+        const log = vi.fn();
+        warnIfBackendOriginUnusable(log);
+        expect(log).not.toHaveBeenCalled();
+    });
+
     it("is silent when the address is usable", () => {
         vi.stubEnv("NODE_ENV", "production");
         vi.stubEnv("API_BASE_URL", "http://backend:3001");

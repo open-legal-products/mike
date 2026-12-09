@@ -374,7 +374,9 @@ export function describeError(
                 : KIND_MESSAGES[kind];
     }
 
-    let retryable = RETRYABLE.has(kind);
+    // A gateway with no usable API_BASE_URL answers the same until an
+    // administrator sets it and restarts the server.
+    let retryable = RETRYABLE.has(kind) && code !== "gateway_misconfigured";
     if (like?.userVisible === true && typeof like.retryable === "boolean") {
         retryable = like.retryable;
     }

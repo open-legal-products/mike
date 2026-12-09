@@ -13,6 +13,7 @@ import {
     dismissToastsWithKey,
     noticeActionClassName,
 } from "@mike/ui";
+import { GATEWAY_MISCONFIGURED_MESSAGE } from "@mike/client";
 import Link from "next/link";
 import { SiteLogo } from "@/app/components/site-logo";
 import { SESSION_TOAST_KEY, useAuth } from "@/app/contexts/AuthContext";
@@ -260,7 +261,7 @@ export default function LoginPage() {
                   disabled: loading,
               }
             : undefined
-        : sessionWarningOpen
+        : sessionWarningOpen && authError !== GATEWAY_MISCONFIGURED_MESSAGE
           ? {
                 label: retryingSession ? "Retrying..." : "Retry",
                 onClick: () => void handleRetrySession(),
