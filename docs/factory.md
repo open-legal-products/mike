@@ -55,6 +55,8 @@ reporting code is a fix: name what it stops, for example `fix(chat): …`.
 
 `scripts/e2e-local-stack.sh` points the Sentry DSNs in `backend/.env` and
 `frontend/.env.local` at the local sink (`node scripts/sentry-sink.mjs`,
-port 9999) unless the file already names a destination. A failure provoked on
+port 9999) unless the file already names a destination. The web app reads
+`SENTRY_DSN` before `NEXT_PUBLIC_SENTRY_DSN`, so its two keys are filled only
+when both are empty. A failure provoked on
 purpose while reproducing a bug then never lands in a real project, and the
 sink shows the event to compare with the one being reproduced.

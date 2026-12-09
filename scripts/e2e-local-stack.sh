@@ -112,9 +112,8 @@ set_kv "$FRONTEND/.env.local" API_BASE_URL "http://localhost:3001"
 
 # Dev servers started by hand from these files would otherwise report to the
 # Mike project's Sentry as a community install.
-keep_sentry_local .env SENTRY_DSN 1
-keep_sentry_local "$FRONTEND/.env.local" SENTRY_DSN 2
-keep_sentry_local "$FRONTEND/.env.local" NEXT_PUBLIC_SENTRY_DSN 2
+keep_sentry_local .env 1 SENTRY_DSN
+keep_sentry_local "$FRONTEND/.env.local" 2 SENTRY_DSN NEXT_PUBLIC_SENTRY_DSN
 
 echo "Local stack ready: $API_URL (db: ${DB_URL%%\?*})"
 
