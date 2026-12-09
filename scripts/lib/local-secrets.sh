@@ -11,7 +11,8 @@
 # The file is read the way the backend reads it: dotenv (`import
 # "dotenv/config"`, backend/package.json) with its default options. A
 # commented-out line does not count; `export KEY=...`, `KEY = value`,
-# `KEY: value`, quoted and multi-line values and CRLF line endings do, and
+# `KEY: value`, quoted and multi-line values, a quoted value that starts on
+# a line after `KEY=`, a UTF-8 byte order mark and CRLF line endings do, and
 # the last assignment of a key is the one in effect.
 #
 # All functions are safe under `set -euo pipefail`: a key that is absent
@@ -43,6 +44,7 @@ dotenv_assignment() {
             hit = 0
             for (n = 1; n <= NR; n++) {
                 s = line[n]
+                if (n == 1 && index(s, "\357\273\277") == 1) s = substr(s, length("\357\273\277") + 1)
                 sub(/^[ \t\f\v]+/, "", s)
                 if (s == "" || substr(s, 1, 1) == "#") continue
                 exported = 0
@@ -62,15 +64,24 @@ dotenv_assignment() {
                 }
                 v = rest
                 sub(/^[ \t\f\v]+/, "", v)
+                # Nothing after `=`: dotenv takes a quoted value that starts
+                # on a later line, past blank lines.
+                start = n
+                if (v == "") {
+                    for (m = n + 1; m <= NR && line[m] ~ /^[ \t\f\v]*$/; m++) ;
+                    t = line[m]
+                    sub(/^[ \t\f\v]+/, "", t)
+                    if (m <= NR && t ~ /^["\047`]/) { v = t; start = m }
+                }
                 q = substr(v, 1, 1)
                 last = n; kind = "single"; value = ""; quoted = 0
                 if (q == "\"" || q == "\047" || q == "`") {
                     body = substr(v, 2)
                     end = closing(body, q, 1, q)
                     if (end) {
-                        value = substr(body, 1, end - 1); quoted = 1
+                        value = substr(body, 1, end - 1); quoted = 1; last = start
                     } else if (!broke) {
-                        for (m = n + 1; m <= NR; m++) {
+                        for (m = start + 1; m <= NR; m++) {
                             end = closing(line[m], q, 1, "\n")
                             if (end) { last = m; kind = "multi"; quoted = 1; break }
                             if (broke) break

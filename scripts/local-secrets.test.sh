@@ -150,6 +150,14 @@ USER_API_KEYS_ENCRYPTION_SECRET=$KEEP
 "
 check_kept "no trailing newline" "$PLACEHOLDER_DOWNLOAD
 USER_API_KEYS_ENCRYPTION_SECRET=$KEEP"
+check_kept "UTF-8 byte order mark before the first key" $'\xef\xbb\xbf'"USER_API_KEYS_ENCRYPTION_SECRET=$KEEP
+$PLACEHOLDER_DOWNLOAD
+"
+check_kept "a quoted value on a line after KEY=" "$PLACEHOLDER_DOWNLOAD
+USER_API_KEYS_ENCRYPTION_SECRET=
+
+  \"$KEEP\"
+"
 
 # A CRLF file keeps CRLF on the replaced line too.
 printf '%s\r\nUSER_API_KEYS_ENCRYPTION_SECRET=%s\r\n' "$PLACEHOLDER_DOWNLOAD" "$KEEP" >"$WORK/.env"
@@ -185,6 +193,10 @@ USER_API_KEYS_ENCRYPTION_SECRET=$KEEP
 USER_API_KEYS_ENCRYPTION_SECRET=
 " 3
 grep -q "^USER_API_KEYS_ENCRYPTION_SECRET=$KEEP\$" "$WORK/.env" || fail "an overridden earlier line was rewritten"
+check_filled "a quoted placeholder on the line after KEY=" "$PLACEHOLDER_DOWNLOAD
+USER_API_KEYS_ENCRYPTION_SECRET=
+'your-long-random-secret'
+" 2
 check_filled "an empty value with a comment" "$PLACEHOLDER_DOWNLOAD
 USER_API_KEYS_ENCRYPTION_SECRET= # fill me
 " 2
