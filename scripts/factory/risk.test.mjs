@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LABELS, extraPaths, riskOf, riskOfListing } from "./risk.mjs";
@@ -43,6 +43,9 @@ test("the repository's auth files are named, however the file is spelt", () => {
     "frontend/src/app/components/settings/PasswordSettingsSection.tsx",
     "word-addin/src/oauth-dialog/index.ts",
     "word-addin/src/taskpane/lib/sessionRefresh.ts",
+    "backend/src/modules/user/user.mfa.ts",
+    "frontend/src/app/verify-mfa/page.tsx",
+    "frontend/src/app/components/popups/MfaVerificationPopup.tsx",
   ];
   for (const file of files) {
     const result = riskOf([file], []);
@@ -76,6 +79,7 @@ test("ordinary source, tests and docs are low risk", () => {
     "backend/src/modules/uploads/uploads.sessions.ts",
     "packages/client/src/uploadSessionClient.ts",
     "packages/ui/styles/DesignTokensUI.css",
+    "frontend/src/app/api/[...path]/upstreamFailure.ts",
     "frontend/src/app/components/assistant/AuthorBadge.tsx",
     "docs/factory.md",
   ]);
@@ -96,4 +100,14 @@ test("a repository can add paths of its own", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Moving a pull request onto another base changes which files it changes.
+// GitHub reports that as `edited`, with the old base under `changes.base`;
+// a title or description edit is `edited` too and changes nothing here.
+test("the workflow labels again when a pull request's base branch changes", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/factory-risk.yml", import.meta.url), "utf8");
+  const types = workflow.match(/^\s+types: \[([^\]]*)\]/m)[1].split(",").map((type) => type.trim());
+  assert.deepEqual(types, ["opened", "synchronize", "reopened", "edited"]);
+  assert.match(workflow, /github\.event\.action != 'edited' \|\| github\.event\.changes\.base\.ref\.from != ''/);
 });

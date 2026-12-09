@@ -10,7 +10,8 @@ name: Factory risk label
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    # edited: a new base branch changes the list of changed files.
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -21,7 +22,9 @@ concurrency:
 
 jobs:
   label:
-    if: github.repository == 'open-legal-products/mike' || vars.FACTORY_RISK_LABEL == 'true'
+    if: >-
+      (github.repository == 'open-legal-products/mike' || vars.FACTORY_RISK_LABEL == 'true')
+      && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')
     name: Label by risk
     runs-on: ubuntu-latest
     timeout-minutes: 5

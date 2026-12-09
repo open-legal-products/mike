@@ -22,6 +22,8 @@ export const HUMAN_PATHS = [
   // Anywhere in the path: authSession.ts, AuthContext.tsx, mcp/oauth.ts,
   // login/page.tsx. Not "author".
   [/auth(?!or)|login|password|billing|(^|\/)session/i, "auth and billing"],
+  // Case matters here: "upstreamFailure" is not multi-factor auth.
+  [/(^|[\/._-])mfa|Mfa|MFA/, "auth and billing"],
   [/(^|\/)(providerCredentials|secrets?)(\/|\.)/i, "stored credentials"],
   [/^scripts\/factory\//, "the factory itself"],
 ];
