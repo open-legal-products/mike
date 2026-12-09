@@ -46,7 +46,7 @@ conventional-commit colon, when:
 - its scope names reporting: `fix(sentry)`, `fix(observability)`,
   `fix(logging)` and the like; or
 - it names no scope and every source file it changes is reporting code
-  (`observability/`, `sentry*`, `errorReporting`, `providerFailureReport`,
+  (`observability/`, `sentry*`, `errorReporting`, `*FailureReport`, `instrument`,
   the `app/monitoring` tunnel, frame attribution, instrumentation).
   `package.json` and lockfiles are not counted as source.
 
