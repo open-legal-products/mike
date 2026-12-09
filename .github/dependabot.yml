@@ -95,6 +95,27 @@ updates:
         applies-to: version-updates
         dependency-type: "production"
 
+  # Desktop app — its own lockfile and its own CI workflow (.github/workflows/
+  # desktop.yml). Electron is a devDependency here, so its updates arrive in
+  # the development group, yet it is the runtime the packaged app ships:
+  # review an Electron bump as a production change.
+  - package-ecosystem: "npm"
+    directory: "/desktop"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 10
+    groups:
+      priority-1-security-fixes:
+        applies-to: security-updates
+        patterns: ["*"]
+      priority-3-development:
+        applies-to: version-updates
+        dependency-type: "development"
+      priority-2-production:
+        applies-to: version-updates
+        dependency-type: "production"
+
   # Keep the actions used by the security workflow pinned and current
   - package-ecosystem: "github-actions"
     directory: "/"

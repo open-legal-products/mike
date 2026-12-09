@@ -52,7 +52,7 @@ in each PR title and gives the review order:
    test, build and workflow tooling.
 
 This is a review priority, not an automatic approval or merge. Each PR still
-runs CI. The security audit reports all four workspaces even when one fails;
+runs CI. The security audit reports all five workspaces even when one fails;
 its high/critical gate is not weakened by these groups.
 
 A repository admin must enable **Dependabot alerts** and **Dependabot security
