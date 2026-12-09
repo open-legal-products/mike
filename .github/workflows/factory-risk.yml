@@ -36,14 +36,24 @@ jobs:
         with:
           node-version: 22
 
+      # A failed or short file list must not read as "nothing risky": each
+      # request is its own command, so a failure stops the step before any
+      # label changes, and the script refuses a list of the wrong length.
       - name: Label
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --paginate -q '.[].filename' \
-            | node scripts/factory/risk.mjs > "$RUNNER_TEMP/risk.txt"
+          expected=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" -q '.changed_files')
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --paginate \
+            -q '.[] | [.filename, .previous_filename // ""] | @tsv' > "$RUNNER_TEMP/files.tsv"
+          node scripts/factory/risk.mjs --expect "$expected" < "$RUNNER_TEMP/files.tsv" > "$RUNNER_TEMP/risk.txt"
           label=$(sed -n 's/^label=//p' "$RUNNER_TEMP/risk.txt")
+          case "$label" in
+            "risk: needs-human" | "risk: low") ;;
+            *) echo "No risk label was computed; leaving the labels as they are." >&2; exit 1 ;;
+          esac
           if [ "$label" = "risk: needs-human" ]; then other="risk: low"; else other="risk: needs-human"; fi
           gh label create "risk: needs-human" --color B60205 --description "Touches workflows, dependencies, schema, deployment, auth, billing or credentials" 2>/dev/null || true
           gh label create "risk: low" --color 0E8A16 --description "Touches none of the paths a person must review" 2>/dev/null || true

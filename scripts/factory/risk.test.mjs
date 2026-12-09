@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LABELS, extraPaths, riskOf } from "./risk.mjs";
+import { LABELS, extraPaths, riskOf, riskOfListing } from "./risk.mjs";
 
 test("changes a person must review are named with the reason", () => {
   const cases = {
@@ -25,10 +25,57 @@ test("changes a person must review are named with the reason", () => {
   }
 });
 
+test("the repository's auth files are named, however the file is spelt", () => {
+  const files = [
+    "backend/src/lib/authSession.ts",
+    "backend/src/lib/authHandoff.ts",
+    "backend/src/lib/authRefresh.ts",
+    "backend/src/lib/authUpstream.ts",
+    "backend/src/middleware/auth.ts",
+    "backend/src/lib/mcp/oauth.ts",
+    "backend/src/lib/llm/vertexAuth.ts",
+    "backend/src/lib/integrations/googleWorkspaceAuth.ts",
+    "frontend/src/app/contexts/AuthContext.tsx",
+    "frontend/src/app/lib/authApi.ts",
+    "frontend/src/app/login/page.tsx",
+    "frontend/src/app/reset-password/page.tsx",
+    "frontend/src/app/components/shared/MfaLoginGate.tsx",
+    "frontend/src/app/components/settings/PasswordSettingsSection.tsx",
+    "word-addin/src/oauth-dialog/index.ts",
+    "word-addin/src/taskpane/lib/sessionRefresh.ts",
+  ];
+  for (const file of files) {
+    const result = riskOf([file], []);
+    assert.equal(result.label, LABELS.human, file);
+    assert.match(result.reasons[0].why, /auth/, file);
+  }
+});
+
+test("a renamed file is judged by its old path too", () => {
+  const moved = "frontend/src/app/lib/helpers.ts\tbackend/src/lib/authSession.ts\n";
+  const result = riskOfListing(moved, 1, []);
+  assert.equal(result.label, LABELS.human);
+  assert.equal(result.reasons[0].file, "backend/src/lib/authSession.ts");
+  assert.equal(riskOfListing("frontend/src/app/lib/helpers.ts\tfrontend/src/app/lib/util.ts\n", 1, []).label, LABELS.low);
+});
+
+test("a list that is not the whole pull request is never called low risk", () => {
+  const empty = riskOfListing("", 3, []);
+  assert.equal(empty.label, LABELS.human);
+  assert.match(empty.reasons[0].why, /incomplete/);
+  assert.match(empty.reasons[0].file, /0 of 3/);
+  assert.equal(riskOfListing("docs/a.md\n", 2, []).label, LABELS.human);
+  assert.equal(riskOfListing("docs/a.md\ndocs/b.md\n", 2, []).label, LABELS.low);
+  assert.equal(riskOfListing("docs/a.md\n", undefined, []).label, LABELS.low);
+});
+
 test("ordinary source, tests and docs are low risk", () => {
   const result = riskOf([
     "backend/src/modules/uploads/uploads.processing.ts",
     "backend/src/modules/uploads/__tests__/uploads.processing.test.ts",
+    "backend/src/modules/uploads/uploads.sessions.ts",
+    "packages/client/src/uploadSessionClient.ts",
+    "packages/ui/styles/DesignTokensUI.css",
     "frontend/src/app/components/assistant/AuthorBadge.tsx",
     "docs/factory.md",
   ]);

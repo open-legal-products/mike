@@ -73,6 +73,11 @@ it changes (`scripts/factory/risk.mjs`):
 | `risk: needs-human` | Touches workflows, dependencies, the database schema, deployment configuration, auth, billing, stored credentials or the factory's own scripts. A person reviews it. |
 | `risk: low` | Touches none of those. |
 
+A renamed file is judged by its old path as well as its new one. When the
+list of changed files cannot be fetched the labels are left as they are, and
+a list shorter than the pull request (GitHub lists at most 3,000 files) is
+labelled `risk: needs-human`.
+
 A repository with paths of its own to protect lists them in
 `scripts/factory/risk-extra.json`, as `[{ "pattern": "^admin/", "why": "the
 admin app" }]`.
