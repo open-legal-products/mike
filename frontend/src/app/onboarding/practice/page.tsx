@@ -12,6 +12,7 @@ import { PillButtonUI } from "@mike/ui";
 import { FullScreenLoader } from "@/app/components/shared/FullScreenLoader";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
+import { onboardingStepLabel, useInvitationsStep } from "@/app/onboarding/invitationsStep";
 
 export default function OnboardingPracticePage() {
     const router = useRouter();
@@ -29,14 +30,17 @@ export default function OnboardingPracticePage() {
     return (
         <PracticeDetailsForm
             key={user.id}
+            userId={user.id}
             initial={personalisationInitialValues(profile)}
         />
     );
 }
 
 function PracticeDetailsForm({
+    userId,
     initial,
 }: {
+    userId: string;
     initial: ReturnType<typeof personalisationInitialValues>;
 }) {
     const router = useRouter();
@@ -44,6 +48,10 @@ function PracticeDetailsForm({
     const form = usePersonalisationFields(initial);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // The invitations step is skipped when there are none to answer.
+    const { stepCount, invitationsStepOr } = useInvitationsStep(userId);
+    const goToNextStep = async () =>
+        router.push(await invitationsStepOr("/onboarding/models"));
 
     const savePracticeDetails = async (
         details: Parameters<typeof updatePersonalisation>[0],
@@ -53,7 +61,7 @@ function PracticeDetailsForm({
         setError(null);
         const saved = await updatePersonalisation(details);
         if (saved) {
-            router.push("/onboarding/invitations");
+            await goToNextStep();
         } else {
             // `updatePersonalisation` already raised the notice with the
             // sentence, Retry and support; an inline line would repeat it.
@@ -86,7 +94,7 @@ function PracticeDetailsForm({
 
     return (
         <OnboardingShell
-            step="Step 2 of 4"
+            step={onboardingStepLabel(2, stepCount)}
             title="Your legal practice"
             description="Optionally add your professional setting, primary jurisdiction, and the areas you work in."
         >
@@ -125,7 +133,10 @@ function PracticeDetailsForm({
                         <button
                             type="button"
                             disabled={submitting}
-                            onClick={() => router.push("/onboarding/invitations")}
+                            onClick={() => {
+                                setSubmitting(true);
+                                void goToNextStep();
+                            }}
                             className="text-sm font-medium text-gray-500 transition-colors hover:text-gray-950 disabled:cursor-not-allowed disabled:text-gray-300"
                         >
                             Skip

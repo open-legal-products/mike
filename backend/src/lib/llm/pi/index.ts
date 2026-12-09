@@ -8,7 +8,7 @@ import type { CompleteProviderParams, StreamChatParams, StreamChatResult } from 
 import { runStep } from "./events";
 import { loadPi } from "./load";
 import { messageText, userMessage } from "./messages";
-import { runPiTurn } from "./loop";
+import { runPiTurn, tokenUsage } from "./loop";
 import { resolvePiTarget } from "./targets";
 
 export { preloadPiModelLayer } from "./load";
@@ -40,6 +40,8 @@ export async function completePiText(params: CompleteProviderParams): Promise<st
       signal: params.abortSignal,
       handlers: {},
     });
+    const usage = tokenUsage(message.usage);
+    if (usage) params.onUsage?.(usage);
     return messageText(message);
   } catch (error) {
     // The provider's own error, unconverted (callers classify it), with

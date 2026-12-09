@@ -250,6 +250,15 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
         keywords: ["byok", "bring your own keys", "api key", "api keys", "key", "keys", "token", "secret", "credentials", "provider", "providers", "model provider", "anthropic", "claude", "openai", "chatgpt", "gpt", "gemini", "google", "mistral", "xai", "grok", "bedrock", "aws", "azure", "vertex", "openrouter", "vercel", "ai gateway", "custom endpoint", "base url", "own model", "connect model", "llm", "add key", "add provider", "enable provider", "disable provider", "no models", "missing key"],
         href: "/settings/byok",
     },
+    {
+        id: "usage",
+        tabId: "usage",
+        tab: "Usage",
+        title: "Usage",
+        description: "Requests and tokens by day, model, provider and feature, with estimates at list price.",
+        keywords: ["usage", "api usage", "tokens", "requests", "cost", "costs", "spend", "spending", "price", "list price", "estimate", "how much", "consumption", "metering", "statistics", "stats", "model usage", "by model", "by provider", "daily"],
+        href: "/settings/usage#api-key-usage",
+    },
 
     // Connectors
     {

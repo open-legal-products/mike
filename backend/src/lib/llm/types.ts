@@ -88,6 +88,39 @@ export type StreamCallbacks = {
     onUsage?: (usage: TokenUsage, finishReason: string) => void;
 };
 
+/** Where in the app a model call was made; recorded with its usage. */
+export const USAGE_SURFACES = [
+    "chat",
+    "project_chat",
+    "word_chat",
+    "tabular_chat",
+    "subagent",
+    "tabular_extract",
+    "tabular_prompt",
+    "playbook_review",
+    "playbook_import",
+    "memory",
+    "chat_title",
+] as const;
+
+export type UsageSurface = (typeof USAGE_SURFACES)[number];
+
+/**
+ * Who a model call's tokens are recorded against (lib/llm/usageRecorder).
+ * The public entry points (streamChatWithTools, completeText) require it, so
+ * a new call site cannot go unrecorded.
+ */
+export type UsageContext = {
+    /** Whoever caused the call; for a job, the person who started it. */
+    userId: string;
+    /**
+     * The workspace the work belongs to: an organization's id, or null (or
+     * the person's personal organization) for their Personal workspace.
+     */
+    orgId: string | null;
+    surface: UsageSurface;
+};
+
 export type TokenUsage = {
     inputTokens: number;
     outputTokens: number;
@@ -225,6 +258,8 @@ export type StreamChatParams = {
      * answer has already been written.
      */
     followUp?: (answer: string) => StreamFollowUp | null;
+    /** Records the call's tokens against this person and workspace. */
+    usage?: UsageContext;
 };
 
 export type StreamFollowUp = { instruction: string; tool: string };
@@ -237,6 +272,10 @@ export type CompleteProviderParams = {
     maxTokens?: number;
     abortSignal?: AbortSignal;
     apiKeys?: UserApiKeys;
+    /** Records the call's tokens against this person and workspace. */
+    usage?: UsageContext;
+    /** The completion's tokens, when the provider reports them. */
+    onUsage?: (usage: TokenUsage) => void;
 };
 
 export type StreamChatResult = {

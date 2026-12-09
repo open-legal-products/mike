@@ -60,12 +60,14 @@ afterEach(() => {
     consoleError.mockRestore();
 });
 
+const USAGE = { userId: "user-1", orgId: null, surface: "tabular_extract" } as const;
+
 describe("queryTabularCell", () => {
     it("answers null and reports the provider failure once, under its kind, with the cause", async () => {
         const cause = providerError();
         completeText.mockRejectedValue(cause);
 
-        const result = await queryTabularCell("m", "Contract.pdf", "text", "p");
+        const result = await queryTabularCell("m", "Contract.pdf", "text", "p", USAGE);
 
         expect(result).toBeNull();
         expect(reportError).toHaveBeenCalledTimes(1);
@@ -93,21 +95,21 @@ describe("queryTabularCell", () => {
         [400, "error"],
     ] as const)("reports a provider %i at %s level", async (status, level) => {
         completeText.mockRejectedValue(providerError(status));
-        await queryTabularCell("m", "Contract.pdf", "text", "p");
+        await queryTabularCell("m", "Contract.pdf", "text", "p", USAGE);
         expect(reportError).toHaveBeenCalledTimes(1);
         expect(reportError.mock.calls[0][1]).toMatchObject({ level });
     });
 
     it("keeps an account refusal with unknown ownership visible", async () => {
         completeText.mockRejectedValue(providerError(401));
-        await expect(queryTabularCell("m", "Contract.pdf", "text", "p")).resolves.toBeNull();
+        await expect(queryTabularCell("m", "Contract.pdf", "text", "p", USAGE)).resolves.toBeNull();
         expect(reportError).toHaveBeenCalledTimes(1);
         expect(reportError.mock.calls[0][1]).toMatchObject({ level: "error" });
     });
 
     it("leaves repeat sampling to the transport for deployment-key failures", async () => {
         completeText.mockRejectedValue(withKeySource(providerError(401), "deployment", "gemini"));
-        for (let i = 0; i < 2; i++) await queryTabularCell("m", "Contract.pdf", "text", "p");
+        for (let i = 0; i < 2; i++) await queryTabularCell("m", "Contract.pdf", "text", "p", USAGE);
         expect(reportError).toHaveBeenCalledTimes(2);
         expect(reportError.mock.calls[1][1]).toMatchObject({ level: "error" });
     });
@@ -117,7 +119,7 @@ describe("queryTabularCell", () => {
             '{"summary":"NY","flag":"green","reasoning":""}',
         );
         await expect(
-            queryTabularCell("m", "Contract.pdf", "text", "p"),
+            queryTabularCell("m", "Contract.pdf", "text", "p", USAGE),
         ).resolves.toMatchObject({ summary: "NY" });
         expect(reportError).not.toHaveBeenCalled();
     });
@@ -132,7 +134,7 @@ describe("queryTabularAllColumns", () => {
         // (an invalid key becomes an actionable frame), so the wrapper is for
         // the report only.
         await expect(
-            queryTabularAllColumns("m", "Contract.pdf", "text", COLUMNS, async () => {}),
+            queryTabularAllColumns("m", "Contract.pdf", "text", COLUMNS, async () => {}, USAGE),
         ).rejects.toBe(cause);
 
         expect(reportError).toHaveBeenCalledTimes(1);
@@ -155,7 +157,7 @@ describe("queryTabularAllColumns", () => {
         const cause = providerError(status);
         streamChatWithTools.mockRejectedValue(cause);
         await expect(
-            queryTabularAllColumns("m", "Contract.pdf", "text", COLUMNS, async () => {}),
+            queryTabularAllColumns("m", "Contract.pdf", "text", COLUMNS, async () => {}, USAGE),
         ).rejects.toBe(cause);
         expect(reportError).toHaveBeenCalledTimes(1);
         expect(reportError.mock.calls[0][1]).toMatchObject({ level });
@@ -165,7 +167,7 @@ describe("queryTabularAllColumns", () => {
         const cause = providerError();
         streamChatWithTools.mockRejectedValue(cause);
         for (let attempt = 0; attempt < 3; attempt++) {
-            await expect(queryTabularAllColumns("m", "Contract.pdf", "text", COLUMNS, async () => {}, undefined, undefined, undefined, false)).rejects.toBe(cause);
+            await expect(queryTabularAllColumns("m", "Contract.pdf", "text", COLUMNS, async () => {}, USAGE, undefined, undefined, undefined, false)).rejects.toBe(cause);
         }
         expect(reportError).not.toHaveBeenCalled();
         expect(consoleError).not.toHaveBeenCalled();
@@ -186,6 +188,7 @@ describe("queryTabularAllColumns", () => {
                 "text",
                 COLUMNS,
                 async () => {},
+                USAGE,
                 {},
                 controller.signal,
             ),

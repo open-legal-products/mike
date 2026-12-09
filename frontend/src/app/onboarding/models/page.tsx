@@ -16,6 +16,7 @@ import {
 import { apiKeyStateFromStatus } from "@/app/lib/apiKeyState";
 import { getOrgApiKeys, listOrgs, type ApiKeyState } from "@/app/lib/mikeApi";
 import { PillButtonUI } from "@mike/ui";
+import { onboardingStepLabel, useInvitationsStep } from "@/app/onboarding/invitationsStep";
 
 export default function OnboardingModelsPage() {
     const router = useRouter();
@@ -114,6 +115,8 @@ function ModelStep({ userId }: { userId: string }) {
     const joined = useJoinedOrganization(userId);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState(false);
+    // Back skips the invitations step when there were none to answer.
+    const { stepCount, invitationsStepOr } = useInvitationsStep(userId);
 
     async function finish() {
         if (submitting) return;
@@ -130,7 +133,7 @@ function ModelStep({ userId }: { userId: string }) {
 
     return (
         <OnboardingShell
-            step="Step 4 of 4"
+            step={onboardingStepLabel(stepCount ?? 4, stepCount)}
             title="Connect a model"
             description={stepDescription(profile?.apiKeys, joined)}
             width="wide"
@@ -148,7 +151,11 @@ function ModelStep({ userId }: { userId: string }) {
                     tone="white"
                     size="normal"
                     disabled={submitting}
-                    onClick={() => router.push("/onboarding/invitations")}
+                    onClick={() =>
+                        void invitationsStepOr("/onboarding/practice").then(
+                            (path) => router.push(path),
+                        )
+                    }
                 >
                     Back
                 </PillButtonUI>

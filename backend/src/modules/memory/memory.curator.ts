@@ -870,6 +870,8 @@ export async function runMemoryCuratorScope(
     conversationId: string;
     turnId: string | null;
     jobId: string;
+    /** The conversation's workspace, which its model usage is recorded in. */
+    orgId: string | null;
   },
   services: CuratorScopeServices = defaultCuratorScopeServices,
 ): Promise<CuratorScopeOutcome> {
@@ -896,6 +898,7 @@ export async function runMemoryCuratorScope(
     await services.stream({
       model: args.model,
       apiKeys: args.apiKeys,
+      usage: { userId: args.actorUserId, orgId: args.orgId, surface: "memory" },
       maxIterations: 3,
       requireTools: true,
       tools: [MEMORY_CURATOR_WRITE_TOOL],
@@ -1571,6 +1574,7 @@ export async function handleMemoryConsolidation(
         conversationId: state.conversation_id,
         turnId: candidate.turnId,
         jobId: job.id,
+        orgId: conversation.orgId,
       });
       await recordResult({
         db,
