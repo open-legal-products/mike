@@ -33,6 +33,9 @@ async function main() {
       sync.error,
     );
     await flushSentry();
+    // A caller that retries until GitHub answers (backend/scripts/vercel-start.sh)
+    // asks to be told the catalog was not updated.
+    if (process.argv.includes("--fail-if-kept")) process.exit(75);
     return;
   }
   const { result } = sync;

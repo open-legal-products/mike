@@ -4,7 +4,7 @@ import type { AddressInfo } from "net";
 import { tmpdir } from "os";
 import path from "path";
 import JSZip from "jszip";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { diagnosticErrorTags } from "../observability/sentryPrivacy";
 import { AppError } from "../appError";
 import { WorkflowSourceError } from "../workflowCatalogSource";
@@ -262,6 +262,14 @@ function refusingFetch(status: number, headers?: Record<string, string>) {
 }
 
 describe("workflow catalog synchronization when GitHub refuses", () => {
+  beforeEach(() => {
+    vi.stubEnv("MIKE_WORKFLOWS_GITHUB_TOKEN", "");
+    vi.stubEnv("MIKE_WORKFLOWS_REF", "main");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it.each([
     [401, undefined],
     [403, { "x-ratelimit-remaining": "0" }],

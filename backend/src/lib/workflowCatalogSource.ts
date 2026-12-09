@@ -415,7 +415,7 @@ async function downloadArchive(
   await fetchWorkflowSource(
     `https://codeload.github.com/${repository}/zip/${commit}`,
     `Could not download ${repository}@${commit}`,
-    options.githubToken,
+    sourceConfiguration(options).githubToken,
     options,
     (response) => writeArchive(archivePath, response),
   );

@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, rm } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 import JSZip from "jszip";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   prepareWorkflowCatalog,
   resolveWorkflowSourceCommit,
@@ -12,6 +12,17 @@ import {
 } from "../workflowCatalogSource";
 
 const COMMIT = "a".repeat(40);
+
+// Anonymous unless a test passes a token, and resolved through the mocked
+// commit lookup, whatever the machine running the suite has configured.
+beforeEach(() => {
+  vi.stubEnv("MIKE_WORKFLOWS_GITHUB_TOKEN", "");
+  vi.stubEnv("MIKE_WORKFLOWS_REF", "main");
+  vi.stubEnv("MIKE_WORKFLOWS_REPOSITORY", "Open-Legal-Products/mike-workflows");
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function skill(options: {
   key: string;
@@ -311,6 +322,40 @@ describe("GitHub workflow source failures", () => {
       resolveWorkflowSourceCommit({ fetchImpl, retryDelaysMs: [0, 0] }),
     ).rejects.toMatchObject({ status: 429, rateLimited: true });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends MIKE_WORKFLOWS_GITHUB_TOKEN with the archive download too", async () => {
+    vi.stubEnv("MIKE_WORKFLOWS_GITHUB_TOKEN", "synthetic-token-value");
+    const fetchImpl = vi.fn(
+      async (_url: string | URL | Request, _init?: RequestInit) =>
+        new Response("refused", {
+          status: 403,
+          headers: { "x-ratelimit-remaining": "0" },
+        }),
+    );
+    fetchImpl.mockResolvedValueOnce(
+      new Response(JSON.stringify({ sha: COMMIT }), { status: 200 }),
+    );
+    const temporaryRoot = await mkdtemp(
+      path.join(tmpdir(), "catalog-source-test-"),
+    );
+    try {
+      const error = await prepareWorkflowCatalog({
+        temporaryRoot,
+        fetchImpl: fetchImpl as typeof fetch,
+        retryDelaysMs: [],
+      }).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ status: 403, authenticated: true });
+      expect((error as Error).message).not.toContain("set MIKE_WORKFLOWS_GITHUB_TOKEN");
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      for (const [, init] of fetchImpl.mock.calls) {
+        expect(init?.headers).toMatchObject({
+          Authorization: "Bearer synthetic-token-value",
+        });
+      }
+    } finally {
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
   });
 
   it("wraps a network failure and keeps it as the cause", async () => {
