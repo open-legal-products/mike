@@ -235,6 +235,7 @@ vi.mock("../../lib/access", () => ({
 
 import { app } from "../../app";
 import { getActiveAssistantTurn, resetAssistantTurnRunsForTests } from "../../lib/assistantTurnRuns";
+import { MAX_STREAM_RUNS, startStreamRun } from "../../lib/streamRuns";
 import { chatTurnAuditEvents, type ChatTurnAuditBase } from "../../lib/audit";
 import { spotlight } from "../../modules/chat/engine/index";
 import { createServerSupabase } from "../../lib/supabase";
@@ -291,6 +292,22 @@ describe("POST /projects/:projectId/chat", () => {
         expect(res.status).toBe(404);
         expect(res.body.detail).toBe("Project not found");
         // The guard fires before any LLM stream.
+        expect(runLLMStream).not.toHaveBeenCalled();
+    });
+
+    it("refuses a turn with server_busy, not turn_in_progress, when no run can be registered", async () => {
+        for (let i = 0; i < MAX_STREAM_RUNS; i++) {
+            startStreamRun({ id: `filler-${i}`, key: `filler:${i}`, userId: "u9", forcedStopFrames: [] });
+        }
+        const res = await request(app)
+            .post("/projects/p1/chat")
+            .set("Authorization", "Bearer test")
+            .send(VALID_BODY);
+        expect(res.status).toBe(429);
+        expect(res.body).toEqual({
+            code: "server_busy",
+            detail: "Mike is answering too many requests right now. Try again in a minute.",
+        });
         expect(runLLMStream).not.toHaveBeenCalled();
     });
 

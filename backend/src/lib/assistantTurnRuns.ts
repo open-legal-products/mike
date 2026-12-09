@@ -5,6 +5,8 @@ import {
     getStreamRun,
     resetStreamRunsForTests,
     startStreamRun,
+    STREAM_CAPACITY_REFUSAL,
+    streamRunRefusal,
     type StreamRun,
     type StreamRunWriteOptions,
 } from "./streamRuns";
@@ -125,6 +127,24 @@ export function startAssistantTurnRun(args: {
         ],
     });
     return run ? turnView(run) : null;
+}
+
+/**
+ * The answer for a turn `startAssistantTurnRun` just refused: another answer
+ * is being generated for this chat, or this process holds as many runs as it
+ * can. Ask straight after the refusal, before awaiting anything.
+ */
+export function turnRefusal(
+    chatId: string,
+    surface?: AssistantTurnSurface,
+): { status: number; code: string; detail: string } {
+    return streamRunRefusal(turnKey(chatId, surface)) === "in_progress"
+        ? {
+              status: 409,
+              code: "turn_in_progress",
+              detail: "A response is already being generated for this chat.",
+          }
+        : STREAM_CAPACITY_REFUSAL;
 }
 
 /**
