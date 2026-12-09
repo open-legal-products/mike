@@ -123,15 +123,18 @@ export function createSupabaseStorageAdapter(): StorageAdapter {
     key: string,
     body: BodyInit,
     contentType: string,
-    contentLength?: number,
+    streamLength?: number,
   ): Promise<void> {
+    // fetch sets Content-Length itself for a body of known size, and a second
+    // one makes undici 8 refuse the request ("invalid content-length header").
+    // Only a stream needs it stated, or it goes out chunked.
     const init: RequestInit & { duplex?: "half" } = {
       method: "POST",
       headers: {
         ...authHeaders(),
         "content-type": contentType,
         "x-upsert": "true",
-        ...(contentLength !== undefined ? { "content-length": String(contentLength) } : {}),
+        ...(streamLength !== undefined ? { "content-length": String(streamLength) } : {}),
       },
       body,
     };
@@ -147,7 +150,7 @@ export function createSupabaseStorageAdapter(): StorageAdapter {
       "SUPABASE_URL and SUPABASE_SECRET_KEY must be set for STORAGE_DRIVER=supabase",
 
     async uploadFile(key, content, contentType) {
-      await putObject(key, Buffer.from(content), contentType, content.byteLength);
+      await putObject(key, Buffer.from(content), contentType);
     },
 
     async uploadFileFromPath(key, filePath, contentType) {
