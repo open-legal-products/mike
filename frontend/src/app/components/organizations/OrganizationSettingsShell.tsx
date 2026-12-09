@@ -243,7 +243,7 @@ export function organizationSettingsSections(
       icon: UsageSkeuoIcon,
       label: "Usage",
       description:
-        role && isOrgAdmin(role)
+        isOrgAdmin(role)
           ? "Requests and tokens on API keys, by member, with estimates at list price."
           : "Your requests and tokens on API keys here, with estimates at list price.",
       href: organizationSettingsHref(orgId, "usage"),
