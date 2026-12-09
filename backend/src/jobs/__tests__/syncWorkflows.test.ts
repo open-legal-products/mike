@@ -79,6 +79,7 @@ describe("workflow sync job", () => {
     // console.error is bridged to Sentry, so it must stay unused here.
     expect(error).not.toHaveBeenCalled();
     expect(mocks.reportError).not.toHaveBeenCalled();
+    expect(mocks.flushSentry).toHaveBeenCalled();
   });
 
   it.each([

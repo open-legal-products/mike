@@ -63,8 +63,8 @@ void main().catch(async (error) => {
         }),
         { tags: { component: "workflow-sync" }, level: "warning" },
       );
-      await flushSentry();
     }
+    await flushSentry();
     return process.exit(1);
   }
   // The sync's own failure (a git fetch, an upload, the replace RPC) is the
