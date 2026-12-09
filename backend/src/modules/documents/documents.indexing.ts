@@ -30,7 +30,7 @@ export async function handleDocumentExtractText(db: Db, job: DbJob): Promise<voi
       });
       // Retrying cannot shrink the file, so too large is final, not a retry.
       if ((version.size_bytes ?? 0) > EXTRACTION_MAX_BYTES) {
-        await markDocumentTextFailed(db, job, "too_large");
+        await markTextFailed(db, job, "too_large");
         return;
       }
       const { data: claim, error: claimError } = await db.from("document_version_texts")
@@ -56,7 +56,7 @@ export async function handleDocumentExtractText(db: Db, job: DbJob): Promise<voi
         // own kind rather than three reports that read like a parser bug.
         // A version replaced or deleted since the claim may have had its file
         // removed: its text row has moved on, so this work is obsolete.
-        if (!(await markDocumentTextFailed(db, job, "source_unavailable"))) return;
+        if (!(await markTextFailed(db, job, "source_unavailable"))) return;
         throw new NonRetryableJobError("document_text_source_unavailable", {
           cause: new AppError("extraction.source_unavailable", "document source file is not in storage"),
           reportLevel: "warning",
@@ -75,7 +75,7 @@ export async function handleDocumentExtractText(db: Db, job: DbJob): Promise<voi
         // the runner logs this instead of reporting it.
         if (err instanceof ExtractionParseError) throw new NonRetryableJobError("document_text_unreadable", { cause: err, reportLevel: null });
         if (!(err instanceof ExtractionLimitError)) throw err;
-        await markDocumentTextFailed(db, job, "too_large");
+        await markTextFailed(db, job, "too_large");
         return;
       }
       const { text, textlessPageCount } = extracted;
@@ -136,7 +136,7 @@ export function textJobOrigin(jobCreatedAt: unknown, versionCreatedAt: unknown):
  * Mark exhausted work failed without overwriting a newer revision or ready
  * text. Answers whether the current revision's text was marked.
  */
-export async function markDocumentTextFailed(db: Db, job: DbJob, errorCode = "extraction_failed"): Promise<boolean> {
+async function markTextFailed(db: Db, job: DbJob, errorCode = "extraction_failed"): Promise<boolean> {
   const { versionId, revision } = job.payload;
   if (typeof versionId !== "string" || typeof revision !== "string") return false;
   // The generic code comes from the failure hook, which runs after the handler
@@ -147,6 +147,11 @@ export async function markDocumentTextFailed(db: Db, job: DbJob, errorCode = "ex
     .eq("version_id", versionId).eq("source_revision", revision).in("status", replaceable).select("version_id");
   if (error) throw error;
   return (data?.length ?? 0) > 0;
+}
+
+/** The runner's failure hook for exhausted text work. */
+export async function markDocumentTextFailed(db: Db, job: DbJob): Promise<void> {
+  await markTextFailed(db, job);
 }
 
 /** Escape-hatch deployments still process durable text work without a runner. */
