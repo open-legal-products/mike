@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { scriptedDb } from "../../../__tests__/helpers/scriptedDb";
 import type { DbJob } from "../../../lib/dbq/types";
-const mocks = vi.hoisted(() => ({ download: vi.fn(), docx: vi.fn(), pdf: vi.fn(), convert: vi.fn(), sheet: vi.fn(), slides: vi.fn(), mammoth: vi.fn() }));
+const mocks = vi.hoisted(() => ({ download: vi.fn(), docx: vi.fn(), pdf: vi.fn(), convert: vi.fn(), sheet: vi.fn(), slides: vi.fn(), mammoth: vi.fn(), storageEnabled: true }));
 vi.mock("../../../lib/storage", () => ({
   downloadFile: mocks.download,
   storageBackendKind: () => "s3",
-  storageFailureClass: (failure: unknown) => (failure == null ? "not_found" : "other"),
+  storageFailureClass: (failure: unknown) => (failure == null ? (mocks.storageEnabled ? "not_found" : "storage_unconfigured") : "other"),
 }));
 vi.mock("../../../lib/docxTrackedChanges", () => ({ extractDocxBodyText: mocks.docx }));
 vi.mock("../../../lib/pdfText", () => ({ extractPdfTextForIndex: mocks.pdf }));
@@ -14,7 +14,7 @@ vi.mock("../../../lib/convert", () => ({ docxToPdf: mocks.convert }));
 vi.mock("../../../lib/spreadsheet", () => ({ spreadsheetToLLMText: mocks.sheet }));
 vi.mock("../../../lib/officeText", () => ({ extractPresentationText: mocks.slides }));
 vi.mock("mammoth", () => ({ extractRawText: mocks.mammoth }));
-import { processClaimedJob } from "../../../lib/dbq/runner";
+import { NonRetryableJobError, processClaimedJob } from "../../../lib/dbq/runner";
 import { ExtractionLimitError, withBackgroundExtraction } from "../../../lib/extraction/isolated";
 const sentry = vi.hoisted(() => ({ reportError: vi.fn(), setOperation: vi.fn(), setDiagnosticTags: vi.fn() }));
 vi.mock("../../../lib/observability/sentry", async (importOriginal) => {
@@ -27,7 +27,7 @@ import { extractDocumentText, handleDocumentExtractText, markDocumentTextFailed,
 const job = { id: "job", kind: "document.extract_text", payload: { versionId: "v1", revision: "r1" }, status: "pending", attempts: 0, max_attempts: 3, run_at: "", claimed_at: null, finished_at: null, last_error: null, dedupe_key: null, result: null, created_at: "" } satisfies DbJob;
 const bytes = new TextEncoder().encode("source bytes").buffer;
 const version = { id: "v1", storage_path: "source", file_type: "docx", text_revision: "r1" };
-beforeEach(() => { vi.resetAllMocks(); mocks.download.mockResolvedValue(bytes); mocks.docx.mockResolvedValue("Complete clause\n\nAnother clause"); });
+beforeEach(() => { vi.resetAllMocks(); mocks.storageEnabled = true; mocks.download.mockResolvedValue(bytes); mocks.docx.mockResolvedValue("Complete clause\n\nAnother clause"); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe("version text extraction", () => {
@@ -211,6 +211,20 @@ describe("version text extraction", () => {
     const tags = Object.assign({}, ...sentry.setDiagnosticTags.mock.calls.map(([t]) => t));
     expect(tags).toEqual({ storage_backend: "s3", text_job_origin: "requeue_or_backfill", file_type_class: "word", size_bucket: "1mb_to_10mb", storage_failure: "not_found" });
     expect(JSON.stringify(tags)).not.toMatch(/Synthetic|source|v1|2500000/);
+  });
+  it("keeps a null download retryable when this worker has no storage configured", async () => {
+    mocks.download.mockResolvedValue(null);
+    mocks.storageEnabled = false;
+    const fake = scriptedDb([
+      { table: "document_versions", data: version },
+      { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
+    ]);
+    const error = await handleDocumentExtractText(fake.db, job).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(NonRetryableJobError);
+    expect((error as Error).message).toBe("document_text_storage_unconfigured");
+    fake.done();
+    expect(sentry.setDiagnosticTags).toHaveBeenCalledWith({ storage_failure: "storage_unconfigured" });
   });
   it("tags a storage read that threw with its failure class and keeps it retryable", async () => {
     mocks.download.mockRejectedValue(Object.assign(new Error("connect timeout"), { code: "ETIMEDOUT" }));

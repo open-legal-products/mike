@@ -44,9 +44,13 @@ export async function handleDocumentExtractText(db: Db, job: DbJob): Promise<voi
         throw err;
       });
       if (!raw) {
-        setDiagnosticTags({ storage_failure: storageFailureClass(null) });
-        // The version names a file that storage does not hold (or storage is
-        // not configured). No retry brings it back, so fail once, with a code
+        const failure = storageFailureClass(null);
+        setDiagnosticTags({ storage_failure: failure });
+        // No storage is configured on this worker, so no object was looked
+        // up: another worker, or this one once configured, can read it.
+        if (failure === "storage_unconfigured") throw new Error("document_text_storage_unconfigured");
+        // The version names a file that storage does not hold. No retry
+        // brings it back, so fail once, with a code
         // an operator can find and re-queue (backfill:document-text
         // --retry-failed) after restoring storage, and one warning under its
         // own kind rather than three reports that read like a parser bug.
