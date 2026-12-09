@@ -7,6 +7,7 @@ import {
     describeError,
     isNetworkError,
 } from "./userError";
+import { GATEWAY_MISCONFIGURED_MESSAGE } from "./reportedUpstream";
 
 class FakeApiError extends Error {
     status: number;
@@ -167,6 +168,7 @@ describe("describeError", () => {
         );
         expect(described.kind).toBe("server");
         expect(described.retryable).toBe(false);
+        expect(described.message).toBe(GATEWAY_MISCONFIGURED_MESSAGE);
     });
 
     it("prefers a call-site codeMessages entry over everything", () => {

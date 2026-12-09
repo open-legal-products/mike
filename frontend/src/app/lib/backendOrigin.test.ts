@@ -95,6 +95,7 @@ describe("backendOrigin", () => {
 describe("warnIfBackendOriginUnusable", () => {
     it("says once at boot what to set, and lets the server start", () => {
         vi.stubEnv("NODE_ENV", "production");
+        vi.stubEnv("VERCEL", "");
         vi.stubEnv("API_BASE_URL", "");
         const log = vi.fn();
 

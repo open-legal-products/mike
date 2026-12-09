@@ -12,6 +12,11 @@
  * framework-free and must not import from an application (`frontend/src/app/` or `word-addin/src/`).
  */
 
+import {
+    GATEWAY_MISCONFIGURED_CODE,
+    GATEWAY_MISCONFIGURED_MESSAGE,
+} from "./reportedUpstream";
+
 export const SUPPORT_EMAIL = "support@mikeoss.com";
 
 export type UserErrorKind =
@@ -367,6 +372,10 @@ export function describeError(
         message = options.codeMessages[code];
     }
 
+    if (!message && code === GATEWAY_MISCONFIGURED_CODE) {
+        message = GATEWAY_MISCONFIGURED_MESSAGE;
+    }
+
     if (!message) {
         message =
             kind === "unknown" && options.fallback
@@ -376,7 +385,7 @@ export function describeError(
 
     // A gateway with no usable API_BASE_URL answers the same until an
     // administrator sets it and restarts the server.
-    let retryable = RETRYABLE.has(kind) && code !== "gateway_misconfigured";
+    let retryable = RETRYABLE.has(kind) && code !== GATEWAY_MISCONFIGURED_CODE;
     if (like?.userVisible === true && typeof like.retryable === "boolean") {
         retryable = like.retryable;
     }
