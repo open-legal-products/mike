@@ -10,11 +10,13 @@ import {
     authGlassCardUIClassName,
     authInputUIClassName,
     AuthDividerUI,
+    dismissToastsWithKey,
     noticeActionClassName,
 } from "@mike/ui";
+import { GATEWAY_MISCONFIGURED_MESSAGE } from "@mike/client";
 import Link from "next/link";
 import { SiteLogo } from "@/app/components/site-logo";
-import { useAuth } from "@/app/contexts/AuthContext";
+import { SESSION_TOAST_KEY, useAuth } from "@/app/contexts/AuthContext";
 import { cn } from "@/app/lib/utils";
 import { SsoAuthButton } from "@/app/components/auth/SsoAuthButton";
 import { GoogleAuthButton } from "@/app/components/auth/GoogleAuthButton";
@@ -115,6 +117,12 @@ export default function LoginPage() {
             router.replace("/onboarding/profile");
         }
     }, [authLoading, isAuthenticated, router]);
+
+    // A failed session check on an app page raises a toast and then sends
+    // the visitor here, where this page shows the same failure itself.
+    useEffect(() => {
+        if (authError) dismissToastsWithKey(SESSION_TOAST_KEY);
+    }, [authError]);
 
     // A new deployment has no accounts yet: its first visitor creates one.
     useEffect(() => {
@@ -253,7 +261,7 @@ export default function LoginPage() {
                   disabled: loading,
               }
             : undefined
-        : sessionWarningOpen
+        : sessionWarningOpen && authError !== GATEWAY_MISCONFIGURED_MESSAGE
           ? {
                 label: retryingSession ? "Retrying..." : "Retry",
                 onClick: () => void handleRetrySession(),

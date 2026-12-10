@@ -546,3 +546,19 @@ it('keeps document-text source facts only as their fixed words, never a path, na
   expect(out.tags).toEqual({});
   expect(JSON.stringify(out)).not.toMatch(/source\.pdf|firm\.example|jane|Synthetic|2500000/);
 });
+
+// MIKE-FRONTEND-6D/96: a gateway started without a usable API_BASE_URL filed
+// an error-level issue per route. It is one operator condition per cause,
+// kept apart from a refused connection by its stage.
+it('groups a misconfigured gateway as one issue per cause, whatever the route', () => {
+  const gateway = (method: string, route: string, code = 'api_base_url_missing') => diagnosticEvent({
+    fingerprint: ['upstream-unavailable'], level: 'warning',
+    tags: { component: 'api-gateway', stage: 'gateway-config', http_method: method, http_route: route, http_status: 503, failure_code: code },
+    exception: { values: [{ type: 'BackendOriginError', value: 'API_BASE_URL is required at runtime.' }] },
+  });
+  const session = gateway('GET', '/auth/session');
+  expect(session.fingerprint).toEqual(['upstream-unavailable', 'api-gateway', 'api_base_url_missing', 'gateway-config']);
+  expect(session.tags).toMatchObject({ failure_code: 'api_base_url_missing' });
+  expect(gateway('POST', '/chat').fingerprint).toEqual(session.fingerprint);
+  expect(gateway('GET', '/auth/session', 'api_base_url_invalid').fingerprint).not.toEqual(session.fingerprint);
+});
