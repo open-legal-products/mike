@@ -54,6 +54,27 @@ describe("useInvitationsStep", () => {
         expect(listMyOrgInvitations).toHaveBeenCalledTimes(2);
     });
 
+    it("answers nothing to a step that was left while it asked", async () => {
+        let finish!: (invitations: unknown[]) => void;
+        listMyOrgInvitations.mockReturnValue(
+            new Promise((resolve) => {
+                finish = resolve;
+            }),
+        );
+        const left = renderHook(() => useInvitationsStep("user-1"));
+        const late = left.result.current.invitationsStepOr("/onboarding/models");
+        left.unmount();
+        // The same step, opened again: the first visit's question stays dropped.
+        const back = renderHook(() => useInvitationsStep("user-1"));
+        const asked = back.result.current.invitationsStepOr("/onboarding/models");
+        await act(async () => {
+            finish([]);
+        });
+
+        await expect(late).resolves.toBeNull();
+        await expect(asked).resolves.toBe("/onboarding/models");
+    });
+
     it("shares one lookup between steps asking at the same time", async () => {
         let finish!: (invitations: unknown[]) => void;
         listMyOrgInvitations.mockReturnValue(

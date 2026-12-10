@@ -49,8 +49,11 @@ function PracticeDetailsForm({
     const [submitting, setSubmitting] = useState(false);
     // The invitations step is skipped when there are none to answer.
     const { stepCount, invitationsStepOr } = useInvitationsStep(userId);
-    const goToNextStep = async () =>
-        router.push(await invitationsStepOr("/onboarding/models"));
+    const goToNextStep = async () => {
+        const next = await invitationsStepOr("/onboarding/models");
+        // Null once this step has been left: nothing to go on from.
+        if (next) router.push(next);
+    };
 
     const savePracticeDetails = async (
         details: Parameters<typeof updatePersonalisation>[0],
