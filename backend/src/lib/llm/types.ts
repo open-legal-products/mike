@@ -80,10 +80,11 @@ export type StreamCallbacks = {
     onToolInputStart?: (call: { id: string; name: string }) => void;
     onToolCallStart?: (call: NormalizedToolCall) => void;
     onWebSearch?: (event: ProviderWebSearchEvent) => void;
-    /** Skipped when the provider reports no usage. */
     /**
-     * Each step's tokens. `finishReason` is the step's own, or "follow-up"
-     * for the step a `followUp` runs after the finished answer.
+     * Each step's tokens, once; skipped when the provider reports no usage.
+     * `finishReason` is the step's own, "follow-up" for the step a `followUp`
+     * runs after the finished answer, or "interrupted" for a step whose
+     * tools failed, paused or were stopped, which ends the turn.
      */
     onUsage?: (usage: TokenUsage, finishReason: string) => void;
 };

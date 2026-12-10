@@ -45,6 +45,7 @@ import {
   withCourtlistenerCitationReminder,
   withSseFixups,
   FOLLOW_UP_FINISH_REASON,
+  INTERRUPTED_FINISH_REASON,
 } from "./shared";
 
 export {
@@ -73,6 +74,48 @@ function quotaRefusalRetries(): LanguageModelMiddleware {
   return {
     wrapGenerate: ({ doGenerate }) => attempt(doGenerate),
     wrapStream: ({ doStream }) => attempt(doStream),
+  };
+}
+
+/**
+ * Hands over a model call's usage as soon as the provider reports it, at the
+ * end of the call's own stream. streamText passes usage on only in the
+ * step's `finish-step`, after the step's tools have answered, and that part
+ * never comes when a tool failure, a pause or a stop ends the turn first.
+ */
+function usageAtModelCallEnd(
+  onUsage: (usage: TokenUsage | null) => unknown,
+): LanguageModelMiddleware {
+  return {
+    wrapStream: async ({ doStream }) => {
+      const result = await doStream();
+      type Part = typeof result.stream extends ReadableStream<infer P> ? P : never;
+      return {
+        ...result,
+        stream: result.stream.pipeThrough(
+          new TransformStream<Part, Part>({
+            transform(part, sink) {
+              if (part.type === "finish") {
+                // Read leniently: noting the usage must never fail the call
+                // it describes.
+                const usage: Partial<typeof part.usage> | undefined = part.usage;
+                onUsage(
+                  tokenUsageOf({
+                    inputTokens: usage?.inputTokens?.total,
+                    outputTokens: usage?.outputTokens?.total,
+                    inputTokenDetails: {
+                      cacheReadTokens: usage?.inputTokens?.cacheRead,
+                      cacheWriteTokens: usage?.inputTokens?.cacheWrite,
+                    },
+                  }),
+                );
+              }
+              sink.enqueue(part);
+            },
+          }),
+        ),
+      };
+    },
   };
 }
 
@@ -463,6 +506,19 @@ export async function streamAiSdk(
   const maxIterations = params.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   let lastFinishReason: string | undefined;
   let lastRawFinishReason: string | undefined;
+  // The usage of each model call whose step has not reported it yet, oldest
+  // first: the SDK may be a call ahead of the parts this loop has read.
+  const unreportedUsage: Array<TokenUsage | null> = [];
+  /**
+   * Reports a step the model finished but the turn did not: its tools
+   * failed, paused or were stopped before its `finish-step`. Nothing is left
+   * of a step that reported for itself, so each step counts once.
+   */
+  const forwardUnfinishedStepUsage = (finishReason: string) => {
+    for (const usage of unreportedUsage.splice(0)) {
+      if (usage) params.callbacks?.onUsage?.(usage, finishReason);
+    }
+  };
 
   try {
     // Everything but the conversation and its step limits, shared by the
@@ -470,7 +526,11 @@ export async function streamAiSdk(
     const callOptions = {
       model: sdk.wrapLanguageModel({
         model: config.model,
-        middleware: [providerDeadlines(params.callbacks?.onActivity), quotaRefusalRetries()],
+        middleware: [
+          usageAtModelCallEnd((usage) => unreportedUsage.push(usage)),
+          providerDeadlines(params.callbacks?.onActivity),
+          quotaRefusalRetries(),
+        ],
       }),
       system: params.systemPrompt,
       ...(Object.keys(providerOptions).length
@@ -553,6 +613,8 @@ export async function streamAiSdk(
       part: Extract<AiSdk.TextStreamPart<ToolSet>, { type: "finish-step" }>,
       finishReason: string = part.finishReason,
     ) => {
+      // The step reports for itself; nothing of it is left to report.
+      unreportedUsage.shift();
       const usage = tokenUsageOf(part.usage);
       if (usage) params.callbacks?.onUsage?.(usage, finishReason);
     };
@@ -803,6 +865,8 @@ export async function streamAiSdk(
           }
         }
       } catch (error) {
+        // The follow-up's model call was made, whatever became of its tool.
+        forwardUnfinishedStepUsage(FOLLOW_UP_FINISH_REASON);
         // A stop the user asked for still ends the turn. Any other failure
         // leaves the finished answer as it is.
         if (params.abortSignal?.aborted) throw error;
@@ -814,6 +878,7 @@ export async function streamAiSdk(
     return { fullText };
   } catch (error) {
     internalAbort.abort();
+    forwardUnfinishedStepUsage(INTERRUPTED_FINISH_REASON);
     // Only model-provider failures are eligible for API-key/quota guidance.
     // Tool failures (including pauses) retain their original identity.
     const fatal = runToolsFailure.first
@@ -827,7 +892,18 @@ export async function streamAiSdk(
 }
 
 /** The AI SDK's usage as Mike reports it, or null when it reports none. */
-function tokenUsageOf(usage: AiSdk.LanguageModelUsage | undefined): TokenUsage | null {
+function tokenUsageOf(
+  usage:
+    | {
+        inputTokens: number | undefined;
+        outputTokens: number | undefined;
+        inputTokenDetails?: {
+          cacheReadTokens: number | undefined;
+          cacheWriteTokens: number | undefined;
+        };
+      }
+    | undefined,
+): TokenUsage | null {
   if (!usage || (usage.inputTokens === undefined && usage.outputTokens === undefined)) {
     return null;
   }

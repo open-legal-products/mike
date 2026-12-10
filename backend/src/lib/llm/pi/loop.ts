@@ -5,6 +5,7 @@ import { toProviderStreamError } from "../providerErrors";
 import {
   DEFAULT_MAX_ITERATIONS,
   FOLLOW_UP_FINISH_REASON,
+  INTERRUPTED_FINISH_REASON,
   followUpAllowed,
   guardAbortShaped,
   isCourtlistenerCitationTool,
@@ -360,7 +361,10 @@ export async function runPiTurn(
       const calls = messageToolCalls(message);
       // streamText fails the step with its ToolChoiceViolationError, and
       // runs none of the calls.
-      if (toolsForbidden && calls.length) throw new Error(TOOL_CHOICE_VIOLATION);
+      if (toolsForbidden && calls.length) {
+        forwardUsage(message.usage, INTERRUPTED_FINISH_REASON);
+        throw new Error(TOOL_CHOICE_VIOLATION);
+      }
       messages.push(message);
       lastFinishReason = finishReason(message);
       lastRawFinishReason = message.rawStopReason;
@@ -370,13 +374,21 @@ export async function runPiTurn(
         break;
       }
       if (calls.some((call) => isCourtlistenerCitationTool(call.name))) courtlistenerUsed = true;
-      const answered = await answerCalls(
-        calls.map((call) => reported.get(call.id) ?? classify(call)),
-        params.runTools,
-        signal,
-      );
-      // After the step's tools, as streamText reports a step's usage: a
-      // failed or stopped batch ends the turn with none.
+      let answered;
+      try {
+        answered = await answerCalls(
+          calls.map((call) => reported.get(call.id) ?? classify(call)),
+          params.runTools,
+          signal,
+        );
+      } catch (error) {
+        // A batch that failed, paused for the user or was stopped ends the
+        // turn, but the step's tokens were spent: reported once, as a step
+        // with none to follow.
+        forwardUsage(message.usage, INTERRUPTED_FINISH_REASON);
+        throw error;
+      }
+      // After the step's tools, as streamText reports a step's usage.
       forwardUsage(message.usage, lastFinishReason);
       if (!answered) break;
       messages.push(...answered);
@@ -458,8 +470,10 @@ export async function runPiTurn(
       await answerCalls(own, params.runTools, signal);
     } catch (error) {
       throw error instanceof RunToolsFailure ? error.error : error;
+    } finally {
+      // The step's model call was made, whatever became of its tool.
+      forwardUsage(message.usage, FOLLOW_UP_FINISH_REASON);
     }
-    forwardUsage(message.usage, FOLLOW_UP_FINISH_REASON);
     if (signal?.aborted) throw streamAbortedError();
   }
 }
