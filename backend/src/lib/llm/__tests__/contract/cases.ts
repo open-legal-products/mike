@@ -38,6 +38,7 @@ export const stepLimitNotice = (maxIterations: number) =>
   `\n\n_Stopped after ${maxIterations} tool-call rounds without finishing. This is a step limit, not a length limit — narrowing the request, or pointing at fewer documents, usually resolves it._`;
 
 export const FOLLOW_UP_FINISH_REASON = "follow-up";
+export const INTERRUPTED_FINISH_REASON = "interrupted";
 
 const READ: OpenAIToolSchema = {
   type: "function",
@@ -687,7 +688,9 @@ export function defineContractSuite(
         expect((error as Error).message).toBe(
           "Model response contained a tool call even though tool choice was none.",
         );
-        expect(r.events).toEqual([["text", "Brief. "]]);
+        expect(r.flow()).toEqual([["text", "Brief. "]]);
+        // The request was made and is billed, though its step never ended.
+        expect(r.of("usage").map((e) => e[2])).toEqual([INTERRUPTED_FINISH_REASON]);
         expect(r.batches).toEqual([]);
         await tick();
         expect(driver.requests).toHaveLength(1);
@@ -909,6 +912,28 @@ export function defineContractSuite(
         expect(result.fullText).toBe("Answer [1].");
       });
 
+      test("reports the follow-up step's tokens once when its tool fails, and keeps the finished answer", async () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const driver = await makeDriver([
+          answer("Answer [1]."),
+          callTools(call("late", "cite_sources", citeInput)),
+        ]);
+        const r = recorder();
+
+        const result = await driver.stream(
+          params({
+            followUp: () => FOLLOW_UP,
+            callbacks: r.callbacks,
+            runTools: async () => {
+              throw new Error("tool failed");
+            },
+          }),
+        );
+
+        expect(result.fullText).toBe("Answer [1].");
+        expect(r.of("usage").map((e) => e[2])).toEqual(["stop", FOLLOW_UP_FINISH_REASON]);
+      });
+
       test("still ends the turn when the user stops it during the follow-up step", async () => {
         const controller = new AbortController();
         const driver = await makeDriver([
@@ -964,7 +989,7 @@ export function defineContractSuite(
         });
       });
 
-      test("reports a step's usage once its tools have run, and none for a batch that fails", async () => {
+      test("reports a step's usage once its tools have run, and a step whose batch fails once, as interrupted", async () => {
         const driver = await makeDriver([
           callTools(call("c1", "read_document", { doc_id: "doc-0" })),
           callTools(call("c2", "read_document", { doc_id: "doc-1" })),
@@ -980,10 +1005,82 @@ export function defineContractSuite(
           driver.stream(params({ callbacks: r.callbacks, runTools })),
         ).rejects.toThrow("tool failed");
 
+        // The second request was made and is billed whatever became of its
+        // tools; no step follows it.
         expect(r.events.filter((e) => e[0] === "run" || e[0] === "usage").map((e) => e[0])).toEqual([
           "run",
           "usage",
+          "usage",
         ]);
+        expect(r.of("usage").map((e) => e[2])).toEqual(["tool-calls", INTERRUPTED_FINISH_REASON]);
+        expect(r.of("usage")[1][1]).toEqual(r.of("usage")[0][1]);
+      });
+
+      test("reports a step that pauses for the user once, as interrupted, and keeps the pause", async () => {
+        const driver = await makeDriver([
+          callTools(call("c1", "read_document", { doc_id: "doc-0" })),
+          answer("never requested"),
+        ]);
+        const r = recorder();
+        class Pause extends Error {}
+        const pause = new Pause("Waiting for user input.");
+
+        const error = await caught(
+          driver.stream(
+            params({
+              callbacks: r.callbacks,
+              runTools: async () => {
+                throw pause;
+              },
+            }),
+          ),
+        );
+
+        expect(error).toBe(pause);
+        expect(r.of("usage").map((e) => e[2])).toEqual([INTERRUPTED_FINISH_REASON]);
+        await tick();
+        expect(driver.requests).toHaveLength(1);
+      });
+
+      test("reports a step stopped while its tools run once", async () => {
+        const controller = new AbortController();
+        const driver = await makeDriver([
+          callTools(call("c1", "read_document", { doc_id: "doc-0" })),
+          answer("never requested"),
+        ]);
+        const r = recorder();
+        let release = () => {};
+        const running = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+
+        const error = await caught(
+          driver.stream(
+            params({
+              abortSignal: controller.signal,
+              callbacks: r.callbacks,
+              runTools: async (calls) => {
+                controller.abort();
+                await running;
+                return okRunTools(calls);
+              },
+            }),
+          ),
+        );
+        release();
+        await tick();
+
+        expect(readsAsCancel(error)).toBe(true);
+        expect(r.of("usage").map((e) => e[2])).toEqual([INTERRUPTED_FINISH_REASON]);
+      });
+
+      test("reports nothing for a request the provider failed", async () => {
+        const driver = await makeDriver([fail({ message: "upstream exploded" })]);
+        const r = recorder();
+
+        await caught(driver.stream(params({ callbacks: r.callbacks })));
+
+        expect(r.of("usage")).toEqual([]);
       });
 
       test("reports a step cut off at the output limit as length", async () => {

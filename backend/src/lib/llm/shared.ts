@@ -81,6 +81,15 @@ export function stopNotice(
 export const FOLLOW_UP_FINISH_REASON = "follow-up";
 
 /**
+ * The finish reason onUsage reports for a step the model finished but whose
+ * turn ended before the step did: its tools failed, paused for the user or
+ * were stopped. The provider bills those tokens all the same, so they are
+ * still reported, once; no step follows, so a step budget must not read it
+ * as a step about to run more tools.
+ */
+export const INTERRUPTED_FINISH_REASON = "interrupted";
+
+/**
  * Only an answer the model finished on its own is checked for a follow-up:
  * one cut off or halted is already explained by its notice. A run whose last
  * step had to be tool-free has no step left for one.
