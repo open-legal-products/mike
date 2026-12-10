@@ -905,3 +905,57 @@ export interface AuditActorPage {
   users: AuditActor[];
   nextOffset: number | null;
 }
+
+// ---------------------------------------------------------------------------
+// GET /usage: model usage on API keys
+// ---------------------------------------------------------------------------
+
+/** Requests and tokens in one group of usage, with an estimate at list price. */
+export type ApiKeyUsageRow = {
+  /** The group: a UTC day (YYYY-MM-DD), model id, provider, key source, feature or user id. */
+  key: string;
+  /** How the group is named on the page. */
+  label: string;
+  requests: number;
+  /** Input tokens not read from or written to a provider's cache. */
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  /**
+   * What the priced part of the usage costs at the providers' list prices,
+   * in micro-dollars (millionths of a US dollar); null when none of it is
+   * on a model with a known price. An estimate: the key's provider bills it.
+   */
+  cost_micros: number | null;
+  /**
+   * True when part of the usage is on a model with no known price, which
+   * `cost_micros` then leaves out: the amount is a floor, not the whole.
+   */
+  cost_partial: boolean;
+};
+
+export type ApiKeyUsageMemberRow = ApiKeyUsageRow & {
+  user_id: string;
+  email: string | null;
+};
+
+export type ApiKeyUsage = {
+  /** The organization the usage is in; null for the Personal workspace. */
+  org_id: string | null;
+  /** True when only the caller's own usage is included (a plain member). */
+  own_only: boolean;
+  /** Start of the range, inclusive (a UTC midnight, ISO 8601). */
+  from: string;
+  /** End of the range, exclusive. */
+  to: string;
+  totals: ApiKeyUsageRow;
+  by_day: ApiKeyUsageRow[];
+  by_model: ApiKeyUsageRow[];
+  by_provider: ApiKeyUsageRow[];
+  /** Whose key: "user", "org" or "env" (the deployment's). */
+  by_key_source: ApiKeyUsageRow[];
+  by_feature: ApiKeyUsageRow[];
+  /** Empty in Personal and for a plain member. */
+  by_member: ApiKeyUsageMemberRow[];
+};

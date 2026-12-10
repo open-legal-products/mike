@@ -782,6 +782,21 @@ export function sentryConfiguration(
   };
 }
 
+/**
+ * Whether this process reports to the Mike project's Sentry as a community
+ * install, rather than as the official deployment or to a project the
+ * operator configured. A DSN set to the Mike project's own counts as the
+ * Mike project, the same rule the event budget uses.
+ */
+export function reportsToMikeAsCommunity(
+  env: NodeJS.ProcessEnv = process.env,
+  sourceRun: boolean = isDevelopmentBuild(),
+): boolean {
+  const config = sentryConfiguration(env, sourceRun);
+  // eventBudgetLimits caps only a destination that is a Mike project.
+  return config.install === "community" && config.eventsPerDay !== Infinity;
+}
+
 /** True once init() ran with a DSN in this process (or thread). */
 export function isSentryEnabled(): boolean {
   return initialized;
@@ -1279,6 +1294,18 @@ export function bestEffort<T>(
 export function setOperation(operation: Operation): void {
   if (!initialized) return;
   Sentry.getIsolationScope().setTag("operation", operation);
+}
+
+/**
+ * Facts about the current request or job, for every event captured until it
+ * finishes. Each value must be one of a fixed set of words: the privacy
+ * boundary keeps a tag only when its key and value are both in
+ * DIAGNOSTIC_VOCABULARY (sentryPrivacy.ts) and drops anything else.
+ */
+export function setDiagnosticTags(tags: Readonly<Record<string, string>>): void {
+  if (!initialized) return;
+  const scope = Sentry.getIsolationScope();
+  for (const [key, value] of Object.entries(tags)) scope.setTag(key, value);
 }
 
 /**

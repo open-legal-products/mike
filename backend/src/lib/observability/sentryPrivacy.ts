@@ -51,11 +51,11 @@ export const DIAGNOSTIC_VOCABULARY: Record<string, ReadonlySet<string>> = Object
   install: 'community official',
   http_method: 'GET POST PUT PATCH DELETE HEAD OPTIONS',
   // Every code a server emits (packages/client/src/userError.ts CODE_KINDS) plus the client's own two.
-  error_code: 'internal_error network_error upstream_unavailable schema_out_of_date rate_limited upload_session_control_rate_limit upload_session_poll_rate_limit upload_session_rate_limit_exceeded request_too_large upload_file_too_large upload_batch_too_large validation_failed invalid_request invalid_json password_too_short password_too_long email_address_invalid upload_incomplete missing_api_key provider_account_refused model_unavailable model_required authentication_failed session_expired cookie_session_required mfa_verification_required untrusted_origin review_running review_stale memory_revision_conflict upload_target_busy access_inherited ask_inputs_stale',
+  error_code: 'internal_error network_error upstream_unavailable gateway_misconfigured schema_out_of_date rate_limited upload_session_control_rate_limit upload_session_poll_rate_limit upload_session_rate_limit_exceeded request_too_large upload_file_too_large upload_batch_too_large validation_failed invalid_request invalid_json password_too_short password_too_long email_address_invalid upload_incomplete missing_api_key provider_account_refused model_unavailable model_required authentication_failed session_expired cookie_session_required mfa_verification_required untrusted_origin review_running review_stale memory_revision_conflict upload_target_busy access_inherited ask_inputs_stale',
   capture_source: 'exception console unhandled message',
   diagnostics_version: '2',
   build_mode: 'development production test',
-  failure_code: 'ECONNREFUSED ECONNRESET EADDRINUSE ETIMEDOUT ENOTFOUND EHOSTUNREACH ENETUNREACH EAI_AGAIN ENOENT EACCES EPERM ENOSPC EPIPE ERR_SERVER_NOT_RUNNING UND_ERR_CONNECT_TIMEOUT UND_ERR_HEADERS_TIMEOUT UND_ERR_BODY_TIMEOUT UND_ERR_SOCKET CERT_HAS_EXPIRED DEPTH_ZERO_SELF_SIGNED_CERT AccessDenied InvalidAccessKeyId SignatureDoesNotMatch NoSuchBucket NoSuchKey SlowDown ServiceUnavailable RequestTimeout 23505 23503 23514 22003 22P02 28P01 28000 42P10 42883 42501 42P01 42703 53300 57014 40001 40P01 55P03 53100 53200 57P01 57P02 57P03 08001 08003 08006 08P01 PGRST000 PGRST001 PGRST002 PGRST003 PGRST100 PGRST116 PGRST200 PGRST201 PGRST202 PGRST203 PGRST204 PGRST205 configuration_invalid signing_key_invalid conversion_unavailable conversion_timeout conversion_failed fetch_failed SIGKILL SIGSEGV SIGBUS SIGILL SIGTRAP',
+  failure_code: 'ECONNREFUSED ECONNRESET EADDRINUSE ETIMEDOUT ENOTFOUND EHOSTUNREACH ENETUNREACH EAI_AGAIN ENOENT EACCES EPERM ENOSPC EPIPE ERR_SERVER_NOT_RUNNING UND_ERR_CONNECT_TIMEOUT UND_ERR_HEADERS_TIMEOUT UND_ERR_BODY_TIMEOUT UND_ERR_SOCKET CERT_HAS_EXPIRED DEPTH_ZERO_SELF_SIGNED_CERT AccessDenied InvalidAccessKeyId SignatureDoesNotMatch NoSuchBucket NoSuchKey SlowDown ServiceUnavailable RequestTimeout 23505 23503 23514 22003 22P02 28P01 28000 42P10 42883 42501 42P01 42703 53300 57014 40001 40P01 55P03 53100 53200 57P01 57P02 57P03 08001 08003 08006 08P01 PGRST000 PGRST001 PGRST002 PGRST003 PGRST100 PGRST116 PGRST200 PGRST201 PGRST202 PGRST203 PGRST204 PGRST205 configuration_invalid api_base_url_missing api_base_url_invalid signing_key_invalid conversion_unavailable conversion_timeout conversion_failed fetch_failed SIGKILL SIGSEGV SIGBUS SIGILL SIGTRAP',
   // The adapter id a model call went through (backend/src/lib/llm/types.ts Provider), never an endpoint's host.
   provider: 'claude gemini openai mistral openai-compatible openrouter vercel opencode-go bedrock azure azure-foundry vertex xai custom ollama',
   provider_error: 'invalid_api_key api_call retry_exhausted stream_provider',
@@ -74,15 +74,34 @@ export const DIAGNOSTIC_VOCABULARY: Record<string, ReadonlySet<string>> = Object
   storage: 'local cloud',
   storage_operation: 'HEAD copy upload download delete',
   storage_target: 'loopback mixed_content cross_origin same_origin',
+  // Why a document's source file could not be read, which adapter serves storage, what queued the
+  // text job and how large the file is: fixed words only, never a key, path, name or exact size.
+  storage_failure: 'not_found ambiguous_404 bucket_not_found access_denied storage_unconfigured timeout other',
+  storage_backend: 's3 fs supabase custom',
+  text_job_origin: 'new_version requeue_or_backfill unknown',
+  file_type_class: 'pdf word spreadsheet presentation other',
+  size_bucket: 'under_1mb 1mb_to_10mb 10mb_to_50mb over_50mb unknown',
   // Node's own process warnings (reported by the backend's 'warning' listener).
   warning_emitter: 'EventEmitter Socket TLSSocket ClientRequest ServerResponse AbortSignal Worker Redis',
   warning_event: 'abort data end error close finish drain readable connect ready timeout',
+  // The skill sync job: whether its GitHub calls carried a token (never the token), and whether
+  // an install's existing catalog was kept when GitHub refused.
+  skill_source_auth: 'token anonymous',
+  skill_catalog: 'kept missing',
   warning_name: 'Warning DeprecationWarning ExperimentalWarning MaxListenersExceededWarning TimeoutOverflowWarning TimeoutNegativeWarning UnsupportedWarning',
 }).map(([key, values]) => [key, new Set(values.split(' '))]));
 const ENUMS = DIAGNOSTIC_VOCABULARY;
-const ROUTE_PARTS = new Set(('word-chat orgs single-documents tabular-review quick-actions skill-addons audit manifest-signing-key api auth login logout refresh session user users projects directory people access memory ids filter-options folder-paths resolve folder documents versions files folders upload uploads upload-sessions parts complete abort content download preview source text conversion chats chat messages stream cancel assistant tabular tabular-reviews reviews rows columns cells run results export skills playbooks templates library models configured ollama openrouter vercel opencode-go bedrock azure azure-foundry vertex xai custom settings profile organizations members permissions shares keys api-keys health observability sentry-test').split(' '));
+const ROUTE_PARTS = new Set(('word-chat orgs single-documents tabular-review quick-actions skill-addons audit manifest-signing-key api auth login logout refresh session user users projects directory people access memory ids filter-options folder-paths resolve folder documents versions files folders upload uploads upload-sessions parts complete abort content download preview source text conversion chats chat messages stream cancel assistant tabular tabular-reviews reviews rows columns cells run results export skills playbooks templates library models configured ollama openrouter vercel opencode-go bedrock azure azure-foundry vertex xai custom settings profile organizations members permissions shares keys api-keys usage health observability sentry-test').split(' '));
 const ID_KEYS = new Set(('request_id requestId document_id documentId file_id fileId job_id jobId review_id reviewId row_id rowId session_id sessionId version_id versionId run_id import_id playbook_id').split(' '));
-const CONFIGURATION_FIELDS = new Set('SUPABASE_URL SUPABASE_PUBLISHABLE_KEY SUPABASE_ANON_KEY SUPABASE_SECRET_KEY AUTH_HANDOFF_ENCRYPTION_SECRET DOWNLOAD_SIGNING_SECRET USER_API_KEYS_ENCRYPTION_SECRET MCP_CONNECTORS_ENCRYPTION_SECRET FRONTEND_URL API_PUBLIC_URL WORD_ADDIN_URL'.split(' '));
+const CONFIGURATION_FIELDS = new Set('SUPABASE_URL SUPABASE_PUBLISHABLE_KEY SUPABASE_ANON_KEY SUPABASE_SECRET_KEY AUTH_HANDOFF_ENCRYPTION_SECRET DOWNLOAD_SIGNING_SECRET USER_API_KEYS_ENCRYPTION_SECRET MCP_CONNECTORS_ENCRYPTION_SECRET FRONTEND_URL API_PUBLIC_URL WORD_ADDIN_URL LLM_PROVIDER_DATA_RETENTION'.split(' '));
+/** Why a configuration field was rejected, as a fixed code: never the value or its length. */
+const CONFIGURATION_REASONS = new Set('placeholder too_short missing malformed not_https demo_key invalid'.split(' '));
+/** One `FIELD:reason` pair of an allowlisted field name and a fixed reason code. */
+function isConfigurationReason(pair: unknown): pair is string {
+  if (typeof pair !== 'string') return false;
+  const parts = pair.split(':');
+  return parts.length === 2 && CONFIGURATION_FIELDS.has(parts[0]!) && CONFIGURATION_REASONS.has(parts[1]!);
+}
 /** Static exception identifiers are trusted under the source contract, not because of this syntax check. */
 const ERROR_TYPE = /^[A-Z][A-Za-z0-9]{1,60}(?:Error|Warning|Exception)$|^(?:Error|Warning)$/;
 // A DOMException's constructor is always DOMException; its spec-defined name is
@@ -219,13 +238,14 @@ function tagsFor(value: unknown): RecordValue {
     else if (typeof entry === 'string' && Object.hasOwn(ENUMS, key) && ENUMS[key]!.has(entry)) out[key] = entry;
     else if (ID_KEYS.has(key) && typeof entry === 'string' && UUID.test(entry)) out[key] = entry;
     else if (key === 'configuration_fields' && typeof entry === 'string' && entry.length < 250 && entry.split(',').every(field => CONFIGURATION_FIELDS.has(field))) out[key] = entry;
+    else if (key === 'configuration_reasons' && typeof entry === 'string' && entry.length <= 200 && entry.split(',').every(isConfigurationReason)) out[key] = entry;
     else if (key === 'office_version' && typeof entry === 'string' && /^\d+(?:\.\d+){1,4}$/.test(entry) && entry.length < 30) out[key] = entry;
     else if (key === 'warning_listener_count' && typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 0 && entry <= 1_000_000) out[key] = entry;
     else if (key === 'warning_code' && typeof entry === 'string' && (/^DEP\d{4}$/.test(entry) || SDK_WARNING_CODES.has(entry))) out[key] = entry;
     else if (key === 'what' && isDiagnosticLabel(entry)) out.stage = entry;
     else if (key === 'http_route' && typeof entry === 'string') out[key] = diagnosticRoute(entry);
     else if ((key === 'http_status' || key === 'dependency_status') && /^\d{3}$/.test(String(entry)) && Number(entry) >= 100 && Number(entry) <= 599) out[key] = Number(entry);
-    else if (key === 'network_failure_count' && Number.isInteger(entry) && Number(entry) >= 1 && Number(entry) <= 100000) out[key] = Number(entry);
+    else if ((key === 'network_failure_count' || key === 'boot_failure_count') && Number.isInteger(entry) && Number(entry) >= 1 && Number(entry) <= 100000) out[key] = Number(entry);
     else if (key === 'outage_minutes' && /^\d{1,6}$/.test(String(entry))) out[key] = Number(entry);
     else if ((key === 'network' || key === 'project') && (entry === true || entry === false || entry === 'true' || entry === 'false')) out[key] = entry;
   }
@@ -250,6 +270,13 @@ export function diagnosticErrorTags(error: unknown): Record<string, string | num
       if (Array.isArray(item.configurationFields)) {
         const fields = [...new Set(item.configurationFields.slice(0, 10).filter(field => typeof field === 'string' && CONFIGURATION_FIELDS.has(field)))];
         if (fields.length) tags.configuration_fields = fields.sort().join(',');
+      }
+      const reasons = item.configurationReasons;
+      if (reasons && typeof reasons === 'object' && !Array.isArray(reasons)) {
+        const pairs = Object.entries(reasons).slice(0, 20).map(([field, reason]) => typeof reason === 'string' ? `${field}:${reason}` : null).filter(isConfigurationReason).sort();
+        // Sentry cuts a tag value at 200 characters; drop whole pairs instead.
+        while (pairs.join(',').length > 200) pairs.pop();
+        if (pairs.length) tags.configuration_reasons = pairs.join(',');
       }
       const providerError = typeof item.name === 'string' && Object.hasOwn(PROVIDER_ERROR_KIND, item.name)
         ? PROVIDER_ERROR_KIND[item.name] : undefined;

@@ -33,7 +33,7 @@ const ACCESS_TABLES = [
 ];
 
 // The followup migration is immutable and names the last of those as it was
-// then. 20261209_01 renamed workflows to skills, so schema.sql has it as
+// then. 20261210_02 renamed workflows to skills, so schema.sql has it as
 // skill_org_access_overrides; inCurrentNames gives the schema.sql name.
 
 // Read lazily and never throw at collection time: a missing file has to fail

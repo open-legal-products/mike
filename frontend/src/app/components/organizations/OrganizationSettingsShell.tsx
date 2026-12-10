@@ -17,6 +17,7 @@ import {
   KeysSkeuoIcon,
   MembersSkeuoIcon,
   PrivacySkeuoIcon,
+  UsageSkeuoIcon,
 } from "@/app/components/shared/SettingsSkeuoIcons";
 import { TableEmptyState } from "@/app/components/shared/TablePrimitive";
 import { SettingsShell } from "@/app/components/settings/SettingsShell";
@@ -41,6 +42,8 @@ import { PillButtonUI } from "@mike/ui";
 //   General          everyone in the organization
 //   Members          everyone in the organization; a full table page of its
 //                    own rather than a section inside the frame
+//   Usage            everyone: model usage on API keys, every member's for
+//                    its owners and admins, a member's own for them
 //   Audit log        its owners and admins; a full page of its own too
 //   API Keys         its owners and admins: the organization's model
 //                    provider keys, as in a person's own settings
@@ -98,7 +101,7 @@ export function organizationSettingsHref(
 }
 
 type OrganizationSettingsSection =
-  "general" | "members" | "audit" | "providers" | "privacy-data";
+  "general" | "members" | "usage" | "audit" | "providers" | "privacy-data";
 
 export function OrganizationSettingsProvider({
   orgId,
@@ -233,6 +236,17 @@ export function organizationSettingsSections(
       label: "Members",
       description: "Everyone in the organization, their roles, and invitations.",
       href: organizationSettingsHref(orgId, "members"),
+    },
+    // Everyone's usage for its owners and admins; a member's own for them.
+    {
+      id: "usage",
+      icon: UsageSkeuoIcon,
+      label: "Usage",
+      description:
+        isOrgAdmin(role)
+          ? "Requests and tokens on API keys, by member, with estimates at list price."
+          : "Your requests and tokens on API keys here, with estimates at list price.",
+      href: organizationSettingsHref(orgId, "usage"),
     },
   ];
   if (isOrgAdmin(role)) {

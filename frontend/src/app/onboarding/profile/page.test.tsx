@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import OnboardingProfilePage from "./page";
+import { resetInvitationsStepForTests } from "@/app/onboarding/invitationsStep";
 
 const { push, replace, reloadProfile, updateUserProfile, listMyOrgInvitations, acceptOrgInvitation } = vi.hoisted(() => ({
     push: vi.fn(),
@@ -49,6 +50,7 @@ describe("OnboardingProfilePage", () => {
         updateUserProfile.mockResolvedValue({});
         listMyOrgInvitations.mockReset().mockResolvedValue([]);
         acceptOrgInvitation.mockReset();
+        resetInvitationsStepForTests();
     });
 
     it("allows an empty name and saves profile details before continuing", async () => {
@@ -73,10 +75,22 @@ describe("OnboardingProfilePage", () => {
         expect(push).toHaveBeenCalledWith("/onboarding/practice");
     });
 
-    it("keeps invitations off the profile step", () => {
+    it("keeps invitations off the profile step, and counts three steps without any", async () => {
         render(<OnboardingProfilePage />);
-        expect(screen.getByText("Step 1 of 4")).toBeVisible();
+        expect(await screen.findByText("Step 1 of 3")).toBeVisible();
         expect(screen.queryByText("Organization invitations")).not.toBeInTheDocument();
-        expect(listMyOrgInvitations).not.toHaveBeenCalled();
+        expect(acceptOrgInvitation).not.toHaveBeenCalled();
+    });
+
+    it("counts the invitations step when there are invitations to answer", async () => {
+        listMyOrgInvitations.mockResolvedValue([{ id: "invite-1" }]);
+        render(<OnboardingProfilePage />);
+        expect(await screen.findByText("Step 1 of 4")).toBeVisible();
+    });
+
+    it("counts the invitations step when they could not be checked", async () => {
+        listMyOrgInvitations.mockRejectedValue(new Error("offline"));
+        render(<OnboardingProfilePage />);
+        expect(await screen.findByText("Step 1 of 4")).toBeVisible();
     });
 });

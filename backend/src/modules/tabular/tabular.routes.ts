@@ -649,6 +649,11 @@ tabularRouter.post("/:reviewId/generate", requireAuth, asyncRoute(async (req, re
             cellMap,
             model: tabular_model,
             apiKeys: api_keys,
+            usage: {
+                userId,
+                orgId: (prepared.data.review.org_id as string | null) ?? null,
+                surface: "tabular_extract",
+            },
             generationId,
             abortSignal: generationSignal,
         });
@@ -1107,6 +1112,7 @@ tabularRouter.post("/:reviewId/chat", requireAuth, asyncRoute(async (req, res) =
     let assistantSaved = false;
     try {
         const { fullText, events, citations } = await runLLMStream({
+            usageSurface: "tabular_chat",
             onActivity: run?.touch,
             apiMessages,
             docStore: new Map(),
@@ -1170,6 +1176,7 @@ tabularRouter.post("/:reviewId/chat", requireAuth, asyncRoute(async (req, res) =
                 reviewTitle: clientReviewTitle ?? reviewTitle ?? null,
                 projectName: clientProjectName ?? null,
                 apiKeys: api_keys,
+                usage: { userId, orgId: orgId ?? null },
             });
             if (title) {
                 write(

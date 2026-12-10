@@ -381,6 +381,8 @@ export async function runLLMStream(params: {
    * the same organization's lists.
    */
   orgId?: string | null;
+  /** Which feature the turn's model usage is recorded under; chat by default. */
+  usageSurface?: import("../../../lib/llm").UsageSurface;
   signal?: AbortSignal;
   /** Let a route persist the completed turn before it signals stream success. */
   emitDone?: boolean;
@@ -447,6 +449,7 @@ export async function runLLMStream(params: {
     model,
     apiKeys,
     orgId,
+    usageSurface = "chat",
     signal,
     projectId,
     includeMemory = false,
@@ -762,6 +765,7 @@ export async function runLLMStream(params: {
         tabularStore,
         projectId,
         orgId,
+        usageSurface: "subagent",
         apiKeys,
         nonce,
         webSearch,
@@ -948,6 +952,7 @@ export async function runLLMStream(params: {
       // ever wanted the mock, which broke unrelated tests at random.
       maxIterations: params.maxIterations ?? 16,
       apiKeys,
+      usage: { userId, orgId: orgId ?? null, surface: usageSurface },
       reasoning: params.reasoning ?? "high",
       abortSignal: signal,
       conversationId,

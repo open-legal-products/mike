@@ -256,6 +256,34 @@ it('separates diagnostic probes and allowlists configuration field names', () =>
   expect(diagnosticEvent({ tags: { configuration_fields: 'SUPABASE_URL,private' } }).tags).toEqual({});
 });
 
+// MIKE-BACKEND-5M: the event named the field but not the mistake, so a
+// placeholder, a short value and a missing one were indistinguishable.
+it('allowlists a fixed reason code per configuration field, never a value', () => {
+  expect(diagnosticErrorTags({ configurationReasons: {
+    USER_API_KEYS_ENCRYPTION_SECRET: 'placeholder', DOWNLOAD_SIGNING_SECRET: 'too_short',
+    SUPABASE_URL: 'https://private.example', 'private-field': 'missing', FRONTEND_URL: 31, API_PUBLIC_URL: 'not_https:extra',
+  } })).toEqual({ configuration_reasons: 'DOWNLOAD_SIGNING_SECRET:too_short,USER_API_KEYS_ENCRYPTION_SECRET:placeholder' });
+  expect(diagnosticErrorTags({ configurationReasons: ['SUPABASE_URL:missing'] })).toEqual({});
+  expect(diagnosticErrorTags({ configurationFields: ['LLM_PROVIDER_DATA_RETENTION'], configurationReasons: { LLM_PROVIDER_DATA_RETENTION: 'invalid' } }))
+    .toEqual({ configuration_fields: 'LLM_PROVIDER_DATA_RETENTION', configuration_reasons: 'LLM_PROVIDER_DATA_RETENTION:invalid' });
+  const tag = 'DOWNLOAD_SIGNING_SECRET:missing,USER_API_KEYS_ENCRYPTION_SECRET:too_short';
+  expect(diagnosticEvent({ tags: { configuration_reasons: tag } }).tags).toEqual({ configuration_reasons: tag });
+  for (const bad of ['SUPABASE_URL:private', 'private:missing', 'SUPABASE_URL', 'SUPABASE_URL:missing:31', 'SUPABASE_URL:missing,private', 7]) {
+    expect(diagnosticEvent({ tags: { configuration_reasons: bad } }).tags).toEqual({});
+  }
+  // Every allowlisted field at once still fits one Sentry tag value.
+  const every = diagnosticErrorTags({ configurationReasons: Object.fromEntries('SUPABASE_URL SUPABASE_PUBLISHABLE_KEY SUPABASE_ANON_KEY SUPABASE_SECRET_KEY AUTH_HANDOFF_ENCRYPTION_SECRET DOWNLOAD_SIGNING_SECRET USER_API_KEYS_ENCRYPTION_SECRET MCP_CONNECTORS_ENCRYPTION_SECRET FRONTEND_URL API_PUBLIC_URL WORD_ADDIN_URL'.split(' ').map(field => [field, 'placeholder'])) }).configuration_reasons as string;
+  expect(every.length).toBeLessThanOrEqual(200);
+  expect(diagnosticEvent({ tags: { configuration_reasons: every } }).tags).toEqual({ configuration_reasons: every });
+});
+
+it('keeps the count of failed boots in a row as a bounded number', () => {
+  expect(diagnosticEvent({ tags: { boot_failure_count: 37 } }).tags).toEqual({ boot_failure_count: 37 });
+  for (const bad of [0, -1, 1.5, 100001, '37 private', Number.NaN]) {
+    expect(diagnosticEvent({ tags: { boot_failure_count: bad } }).tags).toEqual({});
+  }
+});
+
 
 it('retains a known storage operation and its dependency cause without object keys', () => {
   const error = { name: 'StorageOperationError', operation: 'HEAD', key: 'private-document', cause: { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } } };
@@ -380,6 +408,8 @@ it('groups a pinned unreachable-dependency condition as one issue per cause', ()
 
 it('keeps a bounded folded network-failure count and drops anything else', () => {
   expect(diagnosticEvent({ tags: { network_failure_count: 37 } }).tags).toEqual({ network_failure_count: 37 });
+  expect(diagnosticEvent({ tags: { skill_source_auth: 'anonymous', skill_catalog: 'kept' } }).tags).toEqual({ skill_source_auth: 'anonymous', skill_catalog: 'kept' });
+  expect(diagnosticEvent({ tags: { skill_source_auth: 'ghp_private', skill_catalog: 'private' } }).tags).toEqual({});
   for (const bad of [0, -1, 100001, 1.5, '37', 'PRIVATE']) {
     expect(diagnosticEvent({ tags: { network_failure_count: bad } }).tags).toEqual({});
   }
@@ -504,4 +534,31 @@ it('keeps a spec-defined DOMException name as the type, but not a custom one', (
   const custom = [{ type: 'JaneDoeClaimError' }];
   retainExceptionTypes(custom, [new DOMException('x', 'JaneDoeClaimError')]);
   expect(custom[0]!.type).toBe('Error');
+});
+
+it('keeps document-text source facts only as their fixed words, never a path, name or exact size', () => {
+  const facts = { storage_failure: 'not_found', storage_backend: 's3', text_job_origin: 'requeue_or_backfill', file_type_class: 'pdf', size_bucket: 'under_1mb' };
+  expect(diagnosticEvent({ tags: facts }).tags).toEqual(facts);
+  for (const storage_failure of ['ambiguous_404', 'bucket_not_found'])
+    expect(diagnosticEvent({ tags: { storage_failure } }).tags).toEqual({ storage_failure });
+  const leaked = { storage_failure: 'documents/u1/d1/source.pdf', storage_backend: 'https://storage.firm.example', text_job_origin: 'jane.doe@example.com', file_type_class: 'Synthetic_Client_NDA.pdf', size_bucket: '2500000' };
+  const out = diagnosticEvent({ tags: leaked });
+  expect(out.tags).toEqual({});
+  expect(JSON.stringify(out)).not.toMatch(/source\.pdf|firm\.example|jane|Synthetic|2500000/);
+});
+
+// MIKE-FRONTEND-6D/96: a gateway started without a usable API_BASE_URL filed
+// an error-level issue per route. It is one operator condition per cause,
+// kept apart from a refused connection by its stage.
+it('groups a misconfigured gateway as one issue per cause, whatever the route', () => {
+  const gateway = (method: string, route: string, code = 'api_base_url_missing') => diagnosticEvent({
+    fingerprint: ['upstream-unavailable'], level: 'warning',
+    tags: { component: 'api-gateway', stage: 'gateway-config', http_method: method, http_route: route, http_status: 503, failure_code: code },
+    exception: { values: [{ type: 'BackendOriginError', value: 'API_BASE_URL is required at runtime.' }] },
+  });
+  const session = gateway('GET', '/auth/session');
+  expect(session.fingerprint).toEqual(['upstream-unavailable', 'api-gateway', 'api_base_url_missing', 'gateway-config']);
+  expect(session.tags).toMatchObject({ failure_code: 'api_base_url_missing' });
+  expect(gateway('POST', '/chat').fingerprint).toEqual(session.fingerprint);
+  expect(gateway('GET', '/auth/session', 'api_base_url_invalid').fingerprint).not.toEqual(session.fingerprint);
 });

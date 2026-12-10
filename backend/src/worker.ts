@@ -25,6 +25,7 @@ import { startAllWorkers, stopAllWorkers } from "./workerRuntime";
 import { flushSentry, reportError } from "./lib/observability/sentry";
 import { drainStdout } from "./lib/log";
 import { flushToolActivity } from "./lib/toolActivity";
+import { flushModelUsage } from "./lib/llm/usageRecorder";
 import { log, tpl } from "./lib/log";
 
 // A worker against an unmigrated database cannot run the cleanup kind at all,
@@ -68,6 +69,7 @@ async function shutdown(signal: string) {
     try {
         await stopAllWorkers();
         flushToolActivity();
+        await flushModelUsage();
         await drainStdout();
         await flushSentry();
         process.exit(0);

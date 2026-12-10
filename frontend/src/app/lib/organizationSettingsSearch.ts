@@ -59,6 +59,16 @@ export function organizationSettingsSearchEntries(
             keywords: ["former", "left", "removed", "offboarding", "reassign", "transfer", "successor"],
             href: `${root}/members?view=departed`,
         },
+        // Usage
+        {
+            id: "org-usage",
+            tabId: "usage",
+            tab: "Usage",
+            title: "Usage",
+            description: "Requests and tokens by day, model, provider, feature and member, with estimates at list price.",
+            keywords: ["usage", "api usage", "tokens", "requests", "cost", "costs", "spend", "spending", "price", "list price", "estimate", "how much", "consumption", "metering", "statistics", "stats", "by member", "by model", "by provider", "daily"],
+            href: `${root}/usage#api-key-usage`,
+        },
         // Audit log
         {
             id: "org-audit",

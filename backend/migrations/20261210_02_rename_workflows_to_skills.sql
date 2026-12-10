@@ -1,4 +1,4 @@
--- Migration date: 2026-12-09
+-- Migration date: 2026-12-10
 -- Workflows are now called skills.
 --
 -- Renames the workflow tables, columns, constraints, indexes, triggers and

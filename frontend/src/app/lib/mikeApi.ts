@@ -24,6 +24,8 @@ export type {
  * Authentication is carried only by the backend-managed HttpOnly cookie.
  */
 
+import type { ApiKeyUsage as ApiKeyUsageWire } from "@mike/contracts";
+import { toApiKeyUsage, type ApiKeyUsage } from "@/app/lib/apiKeyUsage";
 import { isPanelDocument } from "@/app/components/shared/types";
 import { authenticatedFetch } from "@/app/lib/authEvents";
 import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
@@ -944,6 +946,28 @@ export async function getAuditActors(
     if (params.search) qs.set("q", params.search);
     if (params.offset) qs.set("offset", String(params.offset));
     return apiRequest("audit.read", `/audit/actors?${qs.toString()}`, { signal });
+}
+
+/**
+ * Model usage on API keys over a range of days: an organization's (everyone's
+ * for its owners and admins, the caller's own for a member), or the caller's
+ * own in Personal. No range is the current calendar month.
+ */
+export async function getApiKeyUsage(
+    params: { orgId?: string | null; from?: string; to?: string },
+    signal?: AbortSignal,
+): Promise<ApiKeyUsage> {
+    const qs = new URLSearchParams();
+    if (params.orgId) qs.set("org_id", params.orgId);
+    if (params.from) qs.set("from", params.from);
+    if (params.to) qs.set("to", params.to);
+    const query = qs.toString();
+    const wire = await apiRequest<ApiKeyUsageWire>(
+        "usage.read",
+        query ? `/usage?${query}` : "/usage",
+        { signal },
+    );
+    return toApiKeyUsage(wire);
 }
 
 export async function getUserProfile(): Promise<UserProfile> {

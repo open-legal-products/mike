@@ -3,11 +3,11 @@ import { resolve } from "node:path";
 
 const MIGRATIONS = resolve(__dirname, "../../../migrations");
 
-// 20261209_01 renamed workflows to skills throughout the database: tables,
+// 20261210_02 renamed workflows to skills throughout the database: tables,
 // columns, functions, constraints and the stored values that name the kind.
 // Every migration before it is immutable and still says "workflow", while
 // schema.sql and any database built from it say "skill".
-const RENAME = "20261209_01_rename_workflows_to_skills.sql";
+const RENAME = "20261210_02_rename_workflows_to_skills.sql";
 
 /**
  * A shipped migration's text in the names the schema uses today.

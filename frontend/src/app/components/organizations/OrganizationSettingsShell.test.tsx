@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { SettingsOverview } from "@/app/components/settings/SettingsOverview";
@@ -126,6 +126,7 @@ describe("the sections each role is offered", () => {
     expect(sections()).toEqual([
       "General",
       "Members",
+      "Usage",
       "Audit log",
       "API Keys",
       "Privacy & Data",
@@ -142,7 +143,7 @@ describe("the sections each role is offered", () => {
     mocks.organizations = [{ id: "org-1", name: "Elite Law LLP", role: "admin" }];
     renderOverview();
     await screen.findByText("section for Elite Law LLP");
-    expect(sections()).toEqual(["General", "Members", "Audit log", "API Keys"]);
+    expect(sections()).toEqual(["General", "Members", "Usage", "Audit log", "API Keys"]);
   });
 
   it("offers a member General and Members only", async () => {
@@ -150,7 +151,7 @@ describe("the sections each role is offered", () => {
     mocks.organizations = [{ id: "org-1", name: "Elite Law LLP", role: "member" }];
     renderOverview();
     await screen.findByText("section for Elite Law LLP");
-    expect(sections()).toEqual(["General", "Members"]);
+    expect(sections()).toEqual(["General", "Members", "Usage"]);
   });
 
   it("offers nothing before the caller's role is known, holding the cards' place", () => {
@@ -175,7 +176,7 @@ describe("the sections each role is offered", () => {
     mocks.role = "member";
     await act(() => latest.reload());
 
-    expect(sections()).toEqual(["General", "Members"]);
+    expect(sections()).toEqual(["General", "Members", "Usage"]);
   });
 });
 
@@ -333,7 +334,10 @@ describe("the search", () => {
       screen.getByRole("searchbox", { name: "Search Organization" }),
       "api key",
     );
-    expect(screen.getByText(/No settings match/)).toBeInTheDocument();
+    // A member sees how their own keys were used, never the keys themselves.
+    const results = screen.getByLabelText("Settings search results");
+    expect(within(results).queryByText("Organization providers")).toBeNull();
+    expect(within(results).getByText("Usage")).toBeInTheDocument();
   });
 
   it("opens a section from what an owner types", async () => {

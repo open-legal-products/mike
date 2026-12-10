@@ -42,7 +42,7 @@ import {
     type CellUpdate,
     type RunProgressUpdate,
 } from "../../lib/queue/runProgress";
-import { type UserApiKeys } from "../../lib/llm";
+import { type UsageContext, type UserApiKeys } from "../../lib/llm";
 import { providerFailureKind, providerFailureStatus } from "../../lib/llm/providerErrors";
 import { AppError } from "../../lib/appError";
 import { reportError } from "../../lib/observability/sentry";
@@ -645,6 +645,8 @@ export async function streamTabularGenerateSync(args: {
     cellMap: Map<string, Record<string, unknown>>;
     model: string;
     apiKeys: UserApiKeys;
+    /** The review's owner and workspace, whom the model usage is recorded against. */
+    usage: UsageContext;
     generationId: string;
     abortSignal: AbortSignal;
     onError?: (error: unknown) => void;
@@ -716,6 +718,7 @@ export async function streamTabularGenerateSync(args: {
             existingByColumn,
             model,
             apiKeys,
+            usage: args.usage,
             generationId,
             abortSignal,
             reportFailure,

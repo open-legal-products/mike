@@ -98,7 +98,7 @@ test.describe("auth flow", () => {
     const loginCard = page.getByTestId("login-card");
     await expect(loginCard).toHaveClass(/rounded-2xl/);
     await expect(loginCard).toHaveClass(/liquid-glass-flat/);
-    await expect(loginCard).toHaveClass(/p-8/);
+    await expect(loginCard).toHaveClass(/p-6/);
     await expect(loginCard).toHaveCSS("backdrop-filter", "none");
     const button = await loginButton.boundingBox();
     expect(button).not.toBeNull();

@@ -80,12 +80,46 @@ export type StreamCallbacks = {
     onToolInputStart?: (call: { id: string; name: string }) => void;
     onToolCallStart?: (call: NormalizedToolCall) => void;
     onWebSearch?: (event: ProviderWebSearchEvent) => void;
-    /** Skipped when the provider reports no usage. */
     /**
-     * Each step's tokens. `finishReason` is the step's own, or "follow-up"
-     * for the step a `followUp` runs after the finished answer.
+     * Each step's tokens, once; skipped when the provider reports no usage.
+     * `finishReason` is the step's own, "follow-up" for the step a `followUp`
+     * runs after the finished answer, or "interrupted" for a step whose
+     * tools failed, paused or were stopped, which ends the turn.
      */
     onUsage?: (usage: TokenUsage, finishReason: string) => void;
+};
+
+/** Where in the app a model call was made; recorded with its usage. */
+export const USAGE_SURFACES = [
+    "chat",
+    "project_chat",
+    "word_chat",
+    "tabular_chat",
+    "subagent",
+    "tabular_extract",
+    "tabular_prompt",
+    "playbook_review",
+    "playbook_import",
+    "memory",
+    "chat_title",
+] as const;
+
+export type UsageSurface = (typeof USAGE_SURFACES)[number];
+
+/**
+ * Who a model call's tokens are recorded against (lib/llm/usageRecorder).
+ * The public entry points (streamChatWithTools, completeText) require it, so
+ * a new call site cannot go unrecorded.
+ */
+export type UsageContext = {
+    /** Whoever caused the call; for a job, the person who started it. */
+    userId: string;
+    /**
+     * The workspace the work belongs to: an organization's id, or null (or
+     * the person's personal organization) for their Personal workspace.
+     */
+    orgId: string | null;
+    surface: UsageSurface;
 };
 
 export type TokenUsage = {
@@ -225,6 +259,8 @@ export type StreamChatParams = {
      * answer has already been written.
      */
     followUp?: (answer: string) => StreamFollowUp | null;
+    /** Records the call's tokens against this person and workspace. */
+    usage?: UsageContext;
 };
 
 export type StreamFollowUp = { instruction: string; tool: string };
@@ -237,6 +273,10 @@ export type CompleteProviderParams = {
     maxTokens?: number;
     abortSignal?: AbortSignal;
     apiKeys?: UserApiKeys;
+    /** Records the call's tokens against this person and workspace. */
+    usage?: UsageContext;
+    /** The completion's tokens, when the provider reports them. */
+    onUsage?: (usage: TokenUsage) => void;
 };
 
 export type StreamChatResult = {

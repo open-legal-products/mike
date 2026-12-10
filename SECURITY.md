@@ -44,12 +44,17 @@ severity after that.
 Dependabot opens update suggestions as pull requests. The group name appears
 in each PR title and gives the review order:
 
-1. **priority-1-security-fixes:** advisory-driven fixes in every npm workspace
-   and GitHub Actions. Review critical/high severity and production exposure
-   first; do not wait for unrelated feature PRs.
-2. **priority-2-production:** grouped weekly updates to application dependencies.
-3. **priority-3-development / priority-3-actions:** grouped weekly updates to
-   test, build and workflow tooling.
+1. **security-fixes:** advisory-driven fixes in every npm workspace and GitHub
+   Actions, raised as soon as an advisory is published. Review critical/high
+   severity and production exposure first; do not wait for unrelated feature
+   PRs.
+2. **weekly-npm / weekly-actions:** the week's minor and patch updates for all
+   npm workspaces in one pull request, and every GitHub Actions update in
+   another, opened on Monday.
+3. **weekly-npm-majors:** major npm updates for all workspaces in one pull
+   request. Expect breaking changes; review each changelog.
+
+Version updates wait until a release is seven days old. Security fixes do not.
 
 This is a review priority, not an automatic approval or merge. Each PR still
 runs CI. The security audit reports all five workspaces even when one fails;

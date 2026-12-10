@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import LoginPage from "./page";
 import { AuthApiError } from "@/app/lib/authApi";
+import { GATEWAY_MISCONFIGURED_MESSAGE } from "@mike/client";
 
 const {
     login,
@@ -46,6 +47,7 @@ vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
 }));
 
 vi.mock("@/app/contexts/AuthContext", () => ({
+    SESSION_TOAST_KEY: "auth-session",
     useAuth: () => ({
         isAuthenticated: false,
         authLoading: false,
@@ -342,6 +344,13 @@ it("retries a failed session refresh without submitting the empty login form", a
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(retrySession).toHaveBeenCalledTimes(2);
     expect(login).not.toHaveBeenCalled();
+});
+
+it("does not offer Retry when the server has no usable API_BASE_URL", () => {
+    authState.error = GATEWAY_MISCONFIGURED_MESSAGE;
+    render(<LoginPage />);
+    expect(screen.getByRole("alert")).toHaveTextContent(GATEWAY_MISCONFIGURED_MESSAGE);
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 });
 
 it("shows the session warning as a popup that can be dismissed", async () => {

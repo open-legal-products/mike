@@ -70,6 +70,7 @@ import {
     getChatPeople,
     getAuditHistory,
     getAuditActors,
+    getApiKeyUsage,
     getPanelDocument,
     getDocument,
     getDocumentStatuses,
@@ -838,6 +839,82 @@ describe("audit history", () => {
         fetchMock.mockResolvedValueOnce(jsonResponse({ events: [], total: 0, page: 1, pageSize: 50 }));
         await getAuditHistory({ orgId: "org-1", actorUserId: "actor-1" });
         expect(lastFetchCall().url).toBe("/api/audit?org_id=org-1&actor_user_id=actor-1");
+    });
+
+    it("asks for API key usage by organization and range, and reads the answer into the page's shape", async () => {
+        const totals = {
+            key: "total",
+            label: "Total",
+            requests: 3,
+            input_tokens: 100,
+            output_tokens: 20,
+            cache_read_tokens: 5,
+            cache_write_tokens: 1,
+            cost_micros: 400,
+            cost_partial: false,
+        };
+        const wire = {
+            org_id: "org-1",
+            own_only: true,
+            from: "2026-12-01T00:00:00.000Z",
+            to: "2026-12-08T00:00:00.000Z",
+            totals,
+            by_day: [],
+            by_model: [],
+            by_provider: [],
+            by_key_source: [],
+            by_feature: [],
+            by_member: [],
+        };
+        const controller = new AbortController();
+        fetchMock.mockResolvedValueOnce(jsonResponse(wire));
+        const usage = await getApiKeyUsage(
+            {
+                orgId: "org-1",
+                from: "2026-12-01T00:00:00.000Z",
+                to: "2026-12-08T00:00:00.000Z",
+            },
+            controller.signal,
+        );
+        const { url, init } = lastFetchCall();
+        expect(url).toBe(
+            "/api/usage?org_id=org-1&from=2026-12-01T00%3A00%3A00.000Z&to=2026-12-08T00%3A00%3A00.000Z",
+        );
+        expect(init.signal).toBe(controller.signal);
+        expect(usage).toMatchObject({
+            orgId: "org-1",
+            ownOnly: true,
+            totals: {
+                requests: 3,
+                inputTokens: 100,
+                outputTokens: 20,
+                cacheReadTokens: 5,
+                cacheWriteTokens: 1,
+                costMicros: 400,
+            },
+        });
+    });
+
+    it("asks for Personal API key usage in the current period with no query", async () => {
+        fetchMock.mockResolvedValueOnce(
+            jsonResponse({
+                org_id: null,
+                own_only: false,
+                from: "2026-12-01T00:00:00.000Z",
+                to: "2027-01-01T00:00:00.000Z",
+                totals: { key: "total", label: "Total", requests: 0 },
+                by_day: [],
+                by_model: [],
+                by_provider: [],
+                by_key_source: [],
+                by_feature: [],
+                by_member: [],
+            }),
+        );
+        const usage = await getApiKeyUsage({ orgId: null });
+        expect(lastFetchCall().url).toBe("/api/usage");
+        expect(usage.orgId).toBeNull();
+        expect(usage.totals.requests).toBe(0);
     });
 
     it("encodes the organization username filter", async () => {

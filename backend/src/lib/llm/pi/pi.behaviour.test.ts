@@ -212,6 +212,74 @@ describe("tool calls", () => {
   });
 });
 
+describe("a step whose tools did not answer", () => {
+  const call = [{ id: "call_1", arguments: '{"doc_id":"doc-0"}' }];
+  const ok = async (calls: NormalizedToolCall[]) =>
+    calls.map((c) => ({ tool_use_id: c.id, content: "{}" }));
+
+  it("reports its tokens once when the batch pauses for the user, and keeps the pause", async () => {
+    const server = await provider(callsThenAnswer(call));
+    declare(server);
+    class AssistantStreamAskInputsPause extends Error {}
+    const pause = new AssistantStreamAskInputsPause("Waiting for user input.");
+    const usages: Array<[unknown, string]> = [];
+
+    await expect(
+      streamPi(
+        turn({
+          tools: READ,
+          runTools: async () => {
+            throw pause;
+          },
+          callbacks: { onUsage: (usage, finish) => usages.push([usage, finish]) },
+        }),
+      ),
+    ).rejects.toBe(pause);
+
+    // One request was made and is billed; no step follows it.
+    expect(server.requests).toHaveLength(1);
+    expect(usages).toEqual([
+      [expect.objectContaining({ inputTokens: 10, outputTokens: 5 }), "interrupted"],
+    ]);
+  });
+
+  it("reports its tokens once when the batch fails", async () => {
+    const server = await provider(callsThenAnswer(call));
+    declare(server);
+    const finishes: string[] = [];
+
+    await expect(
+      streamPi(
+        turn({
+          tools: READ,
+          runTools: async () => {
+            throw new Error("The document store is down.");
+          },
+          callbacks: { onUsage: (_usage, finish) => finishes.push(finish) },
+        }),
+      ),
+    ).rejects.toThrow("The document store is down.");
+
+    expect(finishes).toEqual(["interrupted"]);
+  });
+
+  it("reports a step whose tools answered as before, once", async () => {
+    const server = await provider(callsThenAnswer(call));
+    declare(server);
+    const finishes: string[] = [];
+
+    await streamPi(
+      turn({
+        tools: READ,
+        runTools: ok,
+        callbacks: { onUsage: (_usage, finish) => finishes.push(finish) },
+      }),
+    );
+
+    expect(finishes).toEqual(["tool-calls", "stop"]);
+  });
+});
+
 describe("a content filter", () => {
   it("ends the turn normally with the text so far, reported as the AI SDK reports it", async () => {
     const server = await provider((_request, res) => {

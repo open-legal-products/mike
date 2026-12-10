@@ -849,6 +849,7 @@ wordChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
       })}\n\n`,
     );
     const { fullText, events, citations } = await runLLMStream({
+      usageSurface: "word_chat",
       onActivity: run?.touch,
       apiMessages,
       docStore,

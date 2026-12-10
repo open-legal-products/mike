@@ -271,7 +271,7 @@ publication while its document version stays.
 
 ### Workflows renamed to skills
 
-`20261209_01_rename_workflows_to_skills.sql` renames the workflow tables,
+`20261210_02_rename_workflows_to_skills.sql` renames the workflow tables,
 columns and functions to their skill names (`workflows` becomes `skills`,
 `workflow_id` becomes `skill_id`, and so on) and converts the stored values
 that used the old name. The backend before this release cannot find its tables
@@ -392,6 +392,14 @@ configured S3-compatible storage, and transactionally replaces the active
 job exits. Run this as a release job before directing traffic to the new
 backend; backend startup itself only reads the database. Docker Compose runs
 this sequence automatically for local/self-hosted deployments.
+
+The commit lookup uses GitHub's REST API, which allows 60 anonymous requests
+an hour per source address. Set `MIKE_WORKFLOWS_GITHUB_TOKEN` (a token with no
+scopes is enough) when the job reports that the limit is exhausted. If GitHub
+refuses, cannot be reached, or cuts a response off after answering, and
+`mike_skills` already holds active skills, the job keeps them, logs a
+warning and exits 0, so the backend starts on the previous catalog. On a first
+install, with no active skills, the job still fails.
 
 ## Document parsing resources
 
