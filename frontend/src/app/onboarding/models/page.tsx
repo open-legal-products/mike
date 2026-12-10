@@ -136,9 +136,8 @@ function ModelStep({ userId }: { userId: string }) {
             step={onboardingStepLabel(stepCount ?? 4, stepCount)}
             title="Connect a model"
             description={stepDescription(profile?.apiKeys, joined)}
-            width="wide"
         >
-            <PersonalProviderKeys intro={null} />
+            <PersonalProviderKeys variant="step" />
             <WarningPopup
                 open={error}
                 onClose={() => setError(false)}

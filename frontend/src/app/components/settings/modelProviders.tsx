@@ -103,21 +103,35 @@ export const MODEL_API_KEY_FIELDS: readonly ModelApiKeyField[] = [
 export function ModelProviderIcon({
     field,
     loading = false,
+    size = "md",
 }: {
     field: ModelApiKeyField;
     loading?: boolean;
+    /** "md" for a provider's card; "sm" beside its name in a menu row. */
+    size?: "md" | "sm";
 }) {
+    const small = size === "sm";
     if (loading)
-        return <span className="h-7 w-7 animate-pulse rounded-lg bg-gray-200" />;
+        return (
+            <span
+                className={`animate-pulse bg-gray-200 ${small ? "h-4 w-4 rounded" : "h-7 w-7 rounded-lg"}`}
+            />
+        );
     const Icon = field.icon;
     if (Icon)
-        return <Icon aria-hidden="true" className="h-6 w-6 text-gray-500" />;
+        return (
+            <Icon
+                aria-hidden="true"
+                className={`text-gray-500 ${small ? "h-4 w-4" : "h-6 w-6"}`}
+            />
+        );
+    const pixels = small ? 16 : 28;
     return (
         <Image
             src={`/icons/providers/${field.logo}.svg`}
             alt=""
-            width={28}
-            height={28}
+            width={pixels}
+            height={pixels}
             className={field.logo?.endsWith("-color") ? "" : "dark:invert"}
         />
     );

@@ -72,9 +72,11 @@ describe("OnboardingModelsPage", () => {
         expect(await screen.findByText("Step 4 of 4")).toBeVisible();
         expect(screen.getByRole("heading", { name: "Connect a model" })).toBeVisible();
         expect(screen.getByText(DEFAULT_COPY)).toBeVisible();
-        const available = screen.getByRole("region", { name: "Available Providers" });
-        expect(within(available).getAllByRole("button", { name: /^Add / })).toHaveLength(13);
-        expect(screen.getByText(/No saved providers yet/)).toBeVisible();
+        // Nothing is saved yet, so there is no Saved list to show.
+        expect(screen.queryByRole("region", { name: "Saved providers" })).not.toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: "Add a provider" }));
+        expect(within(screen.getByRole("menu")).getAllByRole("menuitem")).toHaveLength(13);
+        await user.keyboard("{Escape}");
 
         const finish = screen.getByRole("button", { name: "Finish" });
         expect(finish).toBeEnabled();
@@ -87,21 +89,73 @@ describe("OnboardingModelsPage", () => {
     it("saves a key through the same provider dialog as settings", async () => {
         const user = userEvent.setup();
         render(<OnboardingModelsPage />);
-        await user.click(screen.getByRole("button", { name: "Add OpenAI" }));
-        const dialog = screen.getByRole("dialog", { name: "OpenAI" });
+        await user.click(screen.getByRole("button", { name: "Add a provider" }));
+        await user.click(screen.getByRole("menuitem", { name: "OpenAI" }));
+        const dialog = await screen.findByRole("dialog", { name: "OpenAI" });
         await user.type(within(dialog).getByLabelText("OpenAI API Key"), "sk-test");
         await user.click(within(dialog).getByRole("button", { name: "Save" }));
         expect(mocks.updateApiKey).toHaveBeenCalledWith("openai", "sk-test", undefined);
         expect(mocks.completeOnboarding).not.toHaveBeenCalled();
     });
 
-    it("reports a saved key and lists its provider under Saved", () => {
+    it("reports a saved key, lists its provider under Saved and leaves it out of the menu", async () => {
         mocks.apiKeys.openai = { configured: true, enabled: true, source: "user" };
+        const user = userEvent.setup();
         render(<OnboardingModelsPage />);
         expect(screen.getByText(/Your key is saved/)).toBeVisible();
-        expect(
-            within(screen.getByRole("region", { name: "Saved Providers" })).getByRole("switch", { name: "OpenAI provider" }),
-        ).toBeChecked();
+        const saved = screen.getByRole("region", { name: "Saved providers" });
+        expect(within(saved).getByRole("switch", { name: "OpenAI provider" })).toBeChecked();
+
+        await user.click(screen.getByRole("button", { name: "Add a provider" }));
+        const menu = screen.getByRole("menu");
+        expect(within(menu).getAllByRole("menuitem")).toHaveLength(12);
+        expect(within(menu).queryByRole("menuitem", { name: "OpenAI" })).not.toBeInTheDocument();
+    });
+
+    it("opens a saved provider's dialog from its row, with its switch", async () => {
+        mocks.apiKeys.openai = { configured: true, enabled: true, source: "user" };
+        const user = userEvent.setup();
+        render(<OnboardingModelsPage />);
+        await user.click(screen.getByRole("button", { name: "Manage OpenAI" }));
+        const dialog = await screen.findByRole("dialog", { name: "OpenAI" });
+        expect(within(dialog).getByRole("switch", { name: "Use OpenAI" })).toBeChecked();
+        expect(within(dialog).getByRole("button", { name: "Clear" })).toBeEnabled();
+    });
+
+    it("switches a saved provider off from its row", async () => {
+        mocks.apiKeys.openai = { configured: true, enabled: true, source: "user" };
+        mocks.updateApiKeyEnabled.mockResolvedValue(true);
+        const user = userEvent.setup();
+        render(<OnboardingModelsPage />);
+        await user.click(screen.getByRole("switch", { name: "OpenAI provider" }));
+        expect(mocks.updateApiKeyEnabled).toHaveBeenCalledExactlyOnceWith("openai", false);
+        // The switch is its own control: it does not open the dialog.
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("keeps the whole step in one card, with no card inside it", () => {
+        mocks.apiKeys.openai = { configured: true, enabled: true, source: "user" };
+        render(<OnboardingModelsPage />);
+        const card = screen
+            .getByRole("heading", { name: "Connect a model" })
+            .closest<HTMLElement>(".liquid-glass-flat")!;
+        // The Back button is glass too; no other surface sits in the card.
+        expect(card.querySelectorAll(".liquid-glass-flat:not(button)")).toHaveLength(0);
+        expect(card).toContainElement(screen.getByRole("region", { name: "Saved providers" }));
+        expect(card).toContainElement(screen.getByRole("button", { name: "Add a provider" }));
+        expect(card).toContainElement(screen.getByRole("button", { name: "Finish" }));
+        // The narrow card every other step uses.
+        expect(card.parentElement).toHaveClass("max-w-md");
+    });
+
+    it("says so in place of the menu once every provider has a key", () => {
+        for (const provider of API_KEY_PROVIDERS) {
+            mocks.apiKeys[provider] = { configured: true, enabled: true, source: "user" };
+        }
+        render(<OnboardingModelsPage />);
+        expect(screen.getByText("Every provider has a key saved.")).toBeVisible();
+        expect(screen.queryByRole("button", { name: "Add a provider" })).not.toBeInTheDocument();
+        expect(screen.getAllByRole("switch")).toHaveLength(13);
     });
 
     it("says when the deployment already provides models", () => {
@@ -109,7 +163,7 @@ describe("OnboardingModelsPage", () => {
         render(<OnboardingModelsPage />);
         expect(screen.getByText(/This deployment already provides models/)).toBeVisible();
         // An environment key is not the person's own: nothing is Saved yet.
-        expect(screen.getByText(/No saved providers yet/)).toBeVisible();
+        expect(screen.queryByRole("region", { name: "Saved providers" })).not.toBeInTheDocument();
     });
 
     it("names the organization just joined when it has models", async () => {
