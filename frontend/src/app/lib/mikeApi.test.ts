@@ -926,6 +926,26 @@ describe("downloadDocumentsZip", () => {
             "The request could not be completed. Please try again.",
         );
     });
+
+    it("keeps the backend's download limit out of gateway-limit reporting", async () => {
+        reportGatewayLimit.mockClear();
+        fetchMock.mockResolvedValue(
+            jsonResponse(
+                {
+                    code: "download_too_large",
+                    detail: "A ZIP download can include at most 200 documents.",
+                },
+                { status: 413 },
+            ),
+        );
+
+        await expect(downloadDocumentsZip(["d1"])).rejects.toMatchObject({
+            status: 413,
+            code: "download_too_large",
+            message: "A ZIP download can include at most 200 documents.",
+        });
+        expect(reportGatewayLimit).not.toHaveBeenCalled();
+    });
 });
 
 describe("getChat message mapping", () => {

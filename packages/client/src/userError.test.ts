@@ -157,6 +157,21 @@ describe("describeError", () => {
         expect(described.message).toBe("Slow down.");
     });
 
+    it("treats a coded download limit as input the user can fix", () => {
+        const described = describeError(
+            new FakeApiError({
+                status: 413,
+                code: "download_too_large",
+                message: "A ZIP download can include at most 200 documents.",
+            }),
+        );
+        expect(described.kind).toBe("validation");
+        expect(described.retryable).toBe(false);
+        expect(described.message).toBe(
+            "A ZIP download can include at most 200 documents.",
+        );
+    });
+
     it("prefers a call-site codeMessages entry over everything", () => {
         const described = describeError(
             new FakeApiError({

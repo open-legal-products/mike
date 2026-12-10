@@ -186,6 +186,8 @@ export const CODE_KINDS: Readonly<Record<string, UserErrorKind>> = {
     email_address_invalid: "validation",
     upload_incomplete: "validation",
     missing_api_key: "validation",
+    // A ZIP selection the user can shrink, not an upload size cap.
+    download_too_large: "validation",
     // The provider refused an account the user or their organization owns
     // (out of credits, a model or plan it lacks); only they can fix it.
     provider_account_refused: "validation",

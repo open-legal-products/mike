@@ -113,6 +113,7 @@ describe("POST /single-documents/download-zip — bounds", () => {
             });
 
         expect(res.status).toBe(413);
+        expect(res.body.code).toBe("download_too_large");
         expect(res.body.detail).toMatch(/at most 200 documents/i);
     });
 
@@ -125,6 +126,7 @@ describe("POST /single-documents/download-zip — bounds", () => {
             .send({ document_ids: ["d-other-user"] });
 
         expect(res.status).toBe(404);
+        expect(res.body.code).toBeUndefined();
         expect(res.body.detail).toBe("No documents found");
     });
 
