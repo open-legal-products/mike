@@ -24,8 +24,9 @@ cp backend/.env.example backend/.env
 
 Edit `backend/.env`:
 
-- Set `DOWNLOAD_SIGNING_SECRET` and `USER_API_KEYS_ENCRYPTION_SECRET` to
-  separate values generated with `openssl rand -hex 32`.
+- Run `npm run setup:secrets` to fill in `DOWNLOAD_SIGNING_SECRET` and
+  `USER_API_KEYS_ENCRYPTION_SECRET` (or set each to its own
+  `openssl rand -hex 32`). The backend refuses to start without them.
 - Add an Anthropic, Gemini, or OpenAI API key, unless you plan to use Ollama
   exclusively.
 

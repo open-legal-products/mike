@@ -34,12 +34,17 @@ and local email capture without requiring managed infrastructure.
    cp backend/.env.example backend/.env
    ```
 
-2. In `backend/.env`, set `DOWNLOAD_SIGNING_SECRET` and
-   `USER_API_KEYS_ENCRYPTION_SECRET` to separate values generated with:
+2. Generate the two secrets the backend refuses to start without
+   (`DOWNLOAD_SIGNING_SECRET` and `USER_API_KEYS_ENCRYPTION_SECRET` in
+   `backend/.env`):
 
    ```bash
-   openssl rand -hex 32
+   npm run setup:secrets
    ```
+
+   It fills in only values that are missing, empty or still the template
+   placeholder, and never changes a secret that is already set. To do it by
+   hand, set each to its own `openssl rand -hex 32`.
 
 3. Add an Anthropic, Gemini, or OpenAI API key to `backend/.env`, unless you
    plan to use Ollama exclusively.

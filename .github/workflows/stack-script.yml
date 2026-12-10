@@ -19,6 +19,8 @@ on:
       - scripts/stack.test.sh
       - scripts/e2e-local-stack.sh
       - scripts/lib/local-secrets.sh
+      - scripts/generate-secrets.sh
+      - backend/.env.example
       - scripts/local-secrets.test.sh
       - .github/workflows/stack-script.yml
   pull_request:
@@ -31,6 +33,8 @@ on:
       - scripts/stack.test.sh
       - scripts/e2e-local-stack.sh
       - scripts/lib/local-secrets.sh
+      - scripts/generate-secrets.sh
+      - backend/.env.example
       - scripts/local-secrets.test.sh
       - .github/workflows/stack-script.yml
   workflow_dispatch:

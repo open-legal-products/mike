@@ -6,6 +6,7 @@
         "test:e2e:local": "bash scripts/e2e-local-stack.sh",
         "test:e2e:headed": "playwright test --headed",
         "test:e2e:ui": "playwright test --ui",
+        "setup:secrets": "bash scripts/generate-secrets.sh",
         "stack:up": "bash scripts/stack.sh up",
         "stack:down": "bash scripts/stack.sh down",
         "stack:gc": "bash scripts/stack.sh gc",
