@@ -65,6 +65,8 @@ let getSignedUrl: typeof import("../storage").getSignedUrl;
 let getSignedUploadUrl: typeof import("../storage").getSignedUploadUrl;
 let headFile: typeof import("../storage").headFile;
 let uploadFileFromPath: typeof import("../storage").uploadFileFromPath;
+let storageFailureClass: typeof import("../storage").storageFailureClass;
+let storageBackendKind: typeof import("../storage").storageBackendKind;
 
 beforeAll(async () => {
   process.env.R2_ENDPOINT_URL = "https://r2.example.test";
@@ -80,6 +82,8 @@ beforeAll(async () => {
     getSignedUrl,
     headFile,
     uploadFileFromPath,
+    storageFailureClass,
+    storageBackendKind,
   } = await import("../storage.js"));
 });
 
@@ -289,5 +293,54 @@ describe("optional reads", () => {
     expect(context).toMatchObject({ level: "warning", tags: { component: "best-effort", what: "optional-read" } });
     expect(JSON.stringify(context)).not.toContain("documents/u1/d1");
     warn.mockRestore();
+  });
+});
+
+describe("storage failure class", () => {
+  const readFailure = async (failure: unknown) => {
+    mocks.send.mockRejectedValue(failure);
+    return storageFailureClass(await downloadFile("documents/u1/d1/source.pdf").catch((error: unknown) => error));
+  };
+
+  it("names why a download produced no bytes with one fixed word, read from the store's code or status", async () => {
+    expect(await readFailure(Object.assign(new Error("denied"), { name: "AccessDenied" }))).toBe("access_denied");
+    expect(await readFailure(Object.assign(new Error("forbidden"), { $metadata: { httpStatusCode: 403 } }))).toBe("access_denied");
+    expect(await readFailure(Object.assign(new Error("gone"), { name: "NoSuchKey" }))).toBe("not_found");
+    // A 404 that does not name the object (the SDK's bare NotFound, a
+    // gateway's page) and a missing bucket are not a missing object.
+    expect(await readFailure(Object.assign(new Error("UnknownError"), { name: "NotFound", $metadata: { httpStatusCode: 404 } }))).toBe("ambiguous_404");
+    expect(await readFailure(Object.assign(new Error("Storage HTTP 404"), { status: 404, statusCode: "404" }))).toBe("ambiguous_404");
+    expect(await readFailure(Object.assign(new Error("bucket"), { name: "NoSuchBucket", $metadata: { httpStatusCode: 404 } }))).toBe("bucket_not_found");
+    expect(await readFailure(Object.assign(new Error("connect"), { code: "ETIMEDOUT" }))).toBe("timeout");
+    expect(await readFailure(new DOMException("Object storage read timed out", "TimeoutError"))).toBe("timeout");
+    expect(await readFailure(Object.assign(new Error("documents/u1/d1/source.pdf"), { code: "documents/u1/d1/source.pdf" }))).toBe("other");
+    expect(await readFailure("boom")).toBe("other");
+  });
+
+  it("treats a null download as a missing object when storage is configured", async () => {
+    mocks.send.mockRejectedValue(Object.assign(new Error("missing"), { name: "NoSuchKey" }));
+    expect(await downloadFile("documents/u1/d1/source.pdf")).toBeNull();
+    expect(storageFailureClass(null)).toBe("not_found");
+    expect(storageBackendKind()).toBe("s3");
+  });
+
+  it("names a null download from unconfigured storage as storage_unconfigured", async () => {
+    const endpoint = process.env.R2_ENDPOINT_URL;
+    delete process.env.R2_ENDPOINT_URL;
+    try {
+      vi.resetModules();
+      const unconfigured = await import("../storage.js");
+      expect(await unconfigured.downloadFile("documents/u1/d1/source.pdf")).toBeNull();
+      expect(unconfigured.storageFailureClass(null)).toBe("storage_unconfigured");
+    } finally {
+      process.env.R2_ENDPOINT_URL = endpoint;
+    }
+  });
+
+  it("does not loop on a cyclic cause chain", () => {
+    const a: { cause?: unknown } = {};
+    const b = { cause: a };
+    a.cause = b;
+    expect(storageFailureClass(a)).toBe("other");
   });
 });

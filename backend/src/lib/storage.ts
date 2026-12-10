@@ -51,10 +51,67 @@ let adapter: StorageAdapter = createConfiguredAdapter();
 
 export let storageEnabled = adapter.enabled;
 
+export type StorageBackendKind = "s3" | "fs" | "supabase" | "custom";
+
+let backendKind: StorageBackendKind =
+  process.env.STORAGE_DRIVER === "fs" ? "fs" : process.env.STORAGE_DRIVER === "supabase" ? "supabase" : "s3";
+
+/** Which adapter serves storage, for diagnostics. Never an endpoint or bucket. */
+export function storageBackendKind(): StorageBackendKind {
+  return backendKind;
+}
+
 /** Replace the storage backend. Call before the first request is served. */
 export function setStorageAdapter(next: StorageAdapter): void {
   adapter = next;
   storageEnabled = next.enabled;
+  backendKind = "custom";
+}
+
+export type StorageFailureClass =
+  | "not_found"
+  | "ambiguous_404"
+  | "bucket_not_found"
+  | "access_denied"
+  | "storage_unconfigured"
+  | "timeout"
+  | "other";
+
+const ACCESS_DENIED_CODES = new Set(["AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch", "EACCES", "EPERM"]);
+const TIMEOUT_CODES = new Set(["TimeoutError", "AbortError", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "RequestTimeout"]);
+const NOT_FOUND_CODES = new Set(["NoSuchKey", "ENOENT"]);
+
+/**
+ * Why a read produced no bytes, as one fixed word. Pass the error
+ * downloadFile threw, or null when it answered null: a missing object, or
+ * storage that is not configured, which the facade answers the same way.
+ * `not_found` is only a store's object-specific answer (NoSuchKey, ENOENT);
+ * a 404 that does not name the object (S3's bare NotFound, a gateway's page)
+ * is `ambiguous_404`, and a missing bucket is `bucket_not_found`. Only the
+ * store's fixed codes and HTTP status are read, never its message.
+ */
+export function storageFailureClass(failure: unknown): StorageFailureClass {
+  if (failure === null || failure === undefined) return storageEnabled ? "not_found" : "storage_unconfigured";
+  const seen = new Set<object>();
+  let current: unknown = failure;
+  for (let depth = 0; depth < 6 && current && typeof current === "object" && !seen.has(current); depth++) {
+    seen.add(current);
+    const item = current as { code?: unknown; name?: unknown; status?: unknown; statusCode?: unknown; $metadata?: { httpStatusCode?: unknown }; cause?: unknown };
+    const status = item.status ?? item.statusCode ?? item.$metadata?.httpStatusCode;
+    for (const code of [item.code, item.name]) {
+      if (typeof code !== "string") continue;
+      if (ACCESS_DENIED_CODES.has(code)) return "access_denied";
+      if (TIMEOUT_CODES.has(code)) return "timeout";
+      if (NOT_FOUND_CODES.has(code)) return "not_found";
+      if (code === "NoSuchBucket") return "bucket_not_found";
+      if (code === "NotFound") return "ambiguous_404";
+    }
+    if (status === 401 || status === 403) return "access_denied";
+    if (status === 404) return "ambiguous_404";
+    if (status === 408 || status === 504) return "timeout";
+    current = item.cause;
+  }
+  return "other";
 }
 
 const STORAGE_FAILURE_KIND = {
