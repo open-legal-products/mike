@@ -172,20 +172,43 @@ export function decryptAuthConfig(row: ConnectorRow): McpConnectorAuthConfig {
     }
 }
 
-function sanitizeToolPart(value: string, fallback: string, maxLength: number) {
+const CONNECTOR_SLUG_MAX_LENGTH = 18;
+const TOOL_SLUG_MAX_LENGTH = 30;
+const TOOL_SLUG_HASH_LENGTH = 6;
+const TOOL_SLUG_HASH_SEPARATOR = "__";
+
+function sanitizeToolPart(value: string, fallback: string) {
     const sanitized = value
         .toLowerCase()
         .replace(/[^a-z0-9_]+/g, "_")
         .replace(/^_+|_+$/g, "")
         .replace(/_+/g, "_");
-    return (sanitized || fallback).slice(0, maxLength);
+    return sanitized || fallback;
+}
+
+function toolSlug(toolName: string) {
+    const sanitized = sanitizeToolPart(toolName, "tool");
+    if (sanitized.length <= TOOL_SLUG_MAX_LENGTH) return sanitized;
+
+    const prefixLength =
+        TOOL_SLUG_MAX_LENGTH -
+        TOOL_SLUG_HASH_LENGTH -
+        TOOL_SLUG_HASH_SEPARATOR.length;
+    const hash = crypto
+        .createHash("sha256")
+        .update(toolName)
+        .digest("hex")
+        .slice(0, TOOL_SLUG_HASH_LENGTH);
+    return `${sanitized.slice(0, prefixLength)}${TOOL_SLUG_HASH_SEPARATOR}${hash}`;
 }
 
 export function openaiToolName(connector: ConnectorRow, toolName: string) {
-    const connectorSlug = sanitizeToolPart(connector.name, "connector", 18);
-    const toolSlug = sanitizeToolPart(toolName, "tool", 30);
+    const connectorSlug = sanitizeToolPart(connector.name, "connector").slice(
+        0,
+        CONNECTOR_SLUG_MAX_LENGTH,
+    );
     const idSlug = connector.id.replace(/-/g, "").slice(0, 8);
-    return `mcp_${connectorSlug}_${toolSlug}_${idSlug}`;
+    return `mcp_${connectorSlug}_${toolSlug(toolName)}_${idSlug}`;
 }
 
 export function normalizeJsonSchema(schema: unknown): Record<string, unknown> {
