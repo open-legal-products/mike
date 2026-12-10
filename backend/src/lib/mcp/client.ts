@@ -175,6 +175,7 @@ export function decryptAuthConfig(row: ConnectorRow): McpConnectorAuthConfig {
 const CONNECTOR_SLUG_MAX_LENGTH = 18;
 const TOOL_SLUG_MAX_LENGTH = 30;
 const TOOL_SLUG_HASH_LENGTH = 6;
+const TOOL_SLUG_HASH_SEPARATOR = "__";
 
 function sanitizeToolPart(value: string, fallback: string) {
     const sanitized = value
@@ -189,13 +190,16 @@ function toolSlug(toolName: string) {
     const sanitized = sanitizeToolPart(toolName, "tool");
     if (sanitized.length <= TOOL_SLUG_MAX_LENGTH) return sanitized;
 
-    const prefixLength = TOOL_SLUG_MAX_LENGTH - TOOL_SLUG_HASH_LENGTH - 1;
+    const prefixLength =
+        TOOL_SLUG_MAX_LENGTH -
+        TOOL_SLUG_HASH_LENGTH -
+        TOOL_SLUG_HASH_SEPARATOR.length;
     const hash = crypto
         .createHash("sha256")
         .update(toolName)
         .digest("hex")
         .slice(0, TOOL_SLUG_HASH_LENGTH);
-    return `${sanitized.slice(0, prefixLength)}_${hash}`;
+    return `${sanitized.slice(0, prefixLength)}${TOOL_SLUG_HASH_SEPARATOR}${hash}`;
 }
 
 export function openaiToolName(connector: ConnectorRow, toolName: string) {

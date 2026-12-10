@@ -39,6 +39,19 @@ describe("openaiToolName", () => {
         expect(new Set(names).size).toBe(names.length);
     });
 
+    it("gives a long tool name a different name from a short tool name spelled like its shortened form", () => {
+        const longToolName = openaiToolName(
+            CONNECTOR,
+            "get_indirect_tax_registration_jurisdictions",
+        );
+        const shortenedForm = longToolName.slice(
+            "mcp_legal_data_".length,
+            -"_12345678".length,
+        );
+
+        expect(openaiToolName(CONNECTOR, shortenedForm)).not.toBe(longToolName);
+    });
+
     it("keeps a long tool name on a long-named connector within 64 valid characters", () => {
         const name = openaiToolName(
             LONG_NAMED_CONNECTOR,
