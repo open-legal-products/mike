@@ -1,0 +1,68 @@
+import { describe, expect, it } from "vitest";
+import { openaiToolName } from "../client";
+import type { ConnectorRow } from "../types";
+
+const CONNECTOR: ConnectorRow = {
+    id: "12345678-9abc-def0-1234-56789abcdef0",
+    user_id: "user-1",
+    name: "Legal Data",
+    transport: "streamable_http",
+    server_url: "https://example.com/mcp",
+    auth_type: "none",
+    enabled: true,
+    tool_policy: null,
+    encrypted_auth_config: null,
+    auth_config_iv: null,
+    auth_config_tag: null,
+    created_at: "2025-01-01T00:00:00.000Z",
+    updated_at: "2025-01-01T00:00:00.000Z",
+};
+
+const LONG_NAMED_CONNECTOR: ConnectorRow = {
+    ...CONNECTOR,
+    name: "A connector with a very long name",
+};
+
+const TOOLS_SHARING_FIRST_30_CHARACTERS = [
+    "get_indirect_tax_registration_jurisdictions",
+    "get_indirect_tax_registration_conditions",
+    "get_business_entity_onboarding_requirements",
+    "get_business_entity_onboarding_status",
+];
+
+describe("openaiToolName", () => {
+    it("gives tools that share their first 30 characters different names", () => {
+        const names = TOOLS_SHARING_FIRST_30_CHARACTERS.map((toolName) =>
+            openaiToolName(CONNECTOR, toolName),
+        );
+
+        expect(new Set(names).size).toBe(names.length);
+    });
+
+    it("keeps a long tool name on a long-named connector within 64 valid characters", () => {
+        const name = openaiToolName(
+            LONG_NAMED_CONNECTOR,
+            "get_indirect_tax_registration_jurisdictions",
+        );
+
+        expect(name.length).toBeLessThanOrEqual(64);
+        expect(name).toMatch(/^[a-z0-9_]+$/);
+    });
+
+    it("leaves a tool name of 30 characters or fewer unchanged", () => {
+        expect(openaiToolName(CONNECTOR, "get_status")).toBe(
+            "mcp_legal_data_get_status_12345678",
+        );
+        expect(openaiToolName(CONNECTOR, "list_indirect_tax_registration")).toBe(
+            "mcp_legal_data_list_indirect_tax_registration_12345678",
+        );
+    });
+
+    it("returns the same name for the same tool every time", () => {
+        const toolName = "get_indirect_tax_registration_jurisdictions";
+
+        expect(openaiToolName(CONNECTOR, toolName)).toBe(
+            openaiToolName(CONNECTOR, toolName),
+        );
+    });
+});
