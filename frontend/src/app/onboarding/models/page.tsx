@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { OnboardingShell } from "@/app/components/auth/OnboardingShell";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
@@ -117,9 +117,21 @@ function ModelStep({ userId }: { userId: string }) {
     const [error, setError] = useState(false);
     // Back skips the invitations step when there were none to answer.
     const { stepCount, invitationsStepOr } = useInvitationsStep(userId);
+    // The latest press says where the person wants to go. A Back still
+    // waiting to learn whether there is an invitations step is dropped once
+    // Finish starts (or Back is pressed again), so its late answer cannot
+    // take them off the step while setup is finishing.
+    const latestPress = useRef(0);
+
+    async function back() {
+        const press = ++latestPress.current;
+        const path = await invitationsStepOr("/onboarding/practice");
+        if (path && press === latestPress.current) router.push(path);
+    }
 
     async function finish() {
         if (submitting) return;
+        latestPress.current += 1;
         setSubmitting(true);
         setError(false);
         const saved = await completeOnboarding();
@@ -150,13 +162,7 @@ function ModelStep({ userId }: { userId: string }) {
                     tone="white"
                     size="normal"
                     disabled={submitting}
-                    onClick={() =>
-                        void invitationsStepOr("/onboarding/practice").then(
-                            (path) => {
-                                if (path) router.push(path);
-                            },
-                        )
-                    }
+                    onClick={() => void back()}
                 >
                     Back
                 </PillButtonUI>
