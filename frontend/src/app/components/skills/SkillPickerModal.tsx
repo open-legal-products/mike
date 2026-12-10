@@ -106,7 +106,7 @@ function SkillPickerModalForWorkspace({
     if (!open) return null;
 
     const selectionDisabled =
-        !selected || selecting || (selected && disabledSkill?.(selected));
+        !selected || selecting || disabledSkill?.(selected);
     const resolvedPrimaryLabel =
         selecting && selectingLabel ? selectingLabel : primaryLabel;
 
