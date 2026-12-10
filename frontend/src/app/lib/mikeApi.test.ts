@@ -851,6 +851,7 @@ describe("audit history", () => {
             cache_read_tokens: 5,
             cache_write_tokens: 1,
             cost_micros: 400,
+            cost_partial: false,
         };
         const wire = {
             org_id: "org-1",

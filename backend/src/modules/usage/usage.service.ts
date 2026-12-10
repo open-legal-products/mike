@@ -152,6 +152,8 @@ type Totals = {
   cache_read_tokens: number;
   cache_write_tokens: number;
   cost_micros: number | null;
+  /** Some of it is on a model with no known price. */
+  unpriced: boolean;
 };
 
 const emptyTotals = (): Totals => ({
@@ -161,6 +163,17 @@ const emptyTotals = (): Totals => ({
   cache_read_tokens: 0,
   cache_write_tokens: 0,
   cost_micros: null,
+  unpriced: false,
+});
+
+/**
+ * Totals as a row reports them: an amount that covers only the priced part
+ * of its usage is marked partial, so the page does not pass it off as the
+ * whole.
+ */
+const reported = ({ unpriced, ...totals }: Totals) => ({
+  ...totals,
+  cost_partial: unpriced && totals.cost_micros !== null,
 });
 
 function addInto(into: Totals, row: StoredRow): void {
@@ -176,10 +189,13 @@ function addInto(into: Totals, row: StoredRow): void {
   into.cache_read_tokens += tokens.cacheReadTokens;
   into.cache_write_tokens += tokens.cacheWriteTokens;
   const cost = listPriceCostMicros(row.model, tokens);
-  if (cost !== null) into.cost_micros = (into.cost_micros ?? 0) + cost;
+  if (cost === null) into.unpriced = true;
+  else into.cost_micros = (into.cost_micros ?? 0) + cost;
 }
 
-const totalTokens = (row: Totals) =>
+const totalTokens = (
+  row: Pick<Totals, "input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_write_tokens">,
+) =>
   row.input_tokens + row.output_tokens + row.cache_read_tokens + row.cache_write_tokens;
 
 function grouped(
@@ -195,7 +211,7 @@ function grouped(
     if (!totals) groups.set(key, (totals = emptyTotals()));
     addInto(totals, row);
   }
-  const out = [...groups].map(([key, totals]) => ({ key, label: labelOf(key), ...totals }));
+  const out = [...groups].map(([key, totals]) => ({ key, label: labelOf(key), ...reported(totals) }));
   return order === "key"
     ? out.sort((a, b) => a.key.localeCompare(b.key))
     : out.sort(
@@ -298,7 +314,7 @@ export async function getApiKeyUsage(
       own_only: !!orgId && ownOnly,
       from: range.from.toISOString(),
       to: range.to.toISOString(),
-      totals: { key: "total", label: "Total", ...total },
+      totals: { key: "total", label: "Total", ...reported(total) },
       by_day: grouped(rows, (row) => row.day, (key) => key, "key"),
       by_model: grouped(rows, (row) => row.model, (key) => key, "size"),
       by_provider: grouped(

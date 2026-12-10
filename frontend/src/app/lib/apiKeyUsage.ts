@@ -17,6 +17,8 @@ export type ApiKeyUsageRow = {
     cacheWriteTokens: number;
     /** Micro-dollars at list price; null when nothing in it has a price. */
     costMicros: number | null;
+    /** The amount leaves out usage on models with no known price. */
+    costPartial: boolean;
 };
 
 export type ApiKeyUsageMemberRow = ApiKeyUsageRow & {
@@ -56,6 +58,7 @@ function toRow(row: ApiKeyUsageRowWire): ApiKeyUsageRow {
             row.cost_micros === null || row.cost_micros === undefined
                 ? null
                 : count(row.cost_micros),
+        costPartial: row.cost_partial === true,
     };
 }
 
@@ -127,11 +130,15 @@ export function activityText(row: ApiKeyUsageRow): string {
     return `${requests}, ${formatTokens(totalTokens(row))} tokens`;
 }
 
-/** "$2.50 at list price", or null for usage with no known price. */
+/**
+ * "$2.50 at list price", or null for usage with no known price. Usage that
+ * is only partly on priced models is "at least $2.50 at list price": the
+ * amount counts the priced part alone.
+ */
 export function listPriceText(row: ApiKeyUsageRow): string | null {
-    return row.costMicros === null
-        ? null
-        : `${formatMicros(row.costMicros)} at list price`;
+    if (row.costMicros === null) return null;
+    const amount = `${formatMicros(row.costMicros)} at list price`;
+    return row.costPartial ? `at least ${amount}` : amount;
 }
 
 /** A UTC day as the chart's axis writes it: "9 Dec". */
@@ -180,6 +187,7 @@ export function everyDay(usage: ApiKeyUsage): ApiKeyUsageRow[] {
                 cacheReadTokens: 0,
                 cacheWriteTokens: 0,
                 costMicros: null,
+                costPartial: false,
             }
         );
     });

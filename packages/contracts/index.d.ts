@@ -928,6 +928,11 @@ export type ApiKeyUsageRow = {
    * on a model with a known price. An estimate: the key's provider bills it.
    */
   cost_micros: number | null;
+  /**
+   * True when part of the usage is on a model with no known price, which
+   * `cost_micros` then leaves out: the amount is a floor, not the whole.
+   */
+  cost_partial: boolean;
 };
 
 export type ApiKeyUsageMemberRow = ApiKeyUsageRow & {
