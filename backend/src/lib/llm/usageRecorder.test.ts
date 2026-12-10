@@ -78,19 +78,71 @@ describe("recordModelUsage", () => {
     expect(bufferedUsageForTests()).toEqual([]);
   });
 
-  it("adds new requests onto totals kept from a failed write", async () => {
+  it("sends a batch that failed again as it was, then newer requests as a batch of their own", async () => {
     let fail = true;
-    setUsageWriterForTests(async (rows) => {
+    const sent: Array<{ id: string; rows: UsageRow[] }> = [];
+    setUsageWriterForTests(async (rows, id) => {
+      sent.push({ id, rows: rows.map((row) => ({ ...row })) });
       if (fail) throw new Error("database unavailable");
-      written.push(rows);
     });
     const usage = { inputTokens: 5, outputTokens: 5 };
     recordModelUsage({ context, model: "gpt-6-luna", usage, at });
     await flushModelUsage();
+    // Made while the first batch waits to go again: not folded into it.
     recordModelUsage({ context, model: "gpt-6-luna", usage, at });
     fail = false;
     await flushModelUsage();
-    expect(written).toEqual([[expect.objectContaining({ requests: 2, input_tokens: 10 })]]);
+
+    expect(sent.map((batch) => batch.rows)).toEqual([
+      [expect.objectContaining({ requests: 1, input_tokens: 5 })],
+      [expect.objectContaining({ requests: 1, input_tokens: 5 })],
+      [expect.objectContaining({ requests: 1, input_tokens: 5 })],
+    ]);
+    expect(sent[1].id).toBe(sent[0].id);
+    expect(sent[2].id).not.toBe(sent[0].id);
+    expect(bufferedUsageForTests()).toEqual([]);
+  });
+
+  it("counts a write once when it committed but looked failed", async () => {
+    // A database that adds a batch once, as record_api_key_usage does, and
+    // whose first answer is lost after it has committed.
+    const added = new Map<string, UsageRow[]>();
+    let answerLost = true;
+    setUsageWriterForTests(async (rows, id) => {
+      if (!added.has(id)) added.set(id, rows.map((row) => ({ ...row })));
+      if (answerLost) {
+        answerLost = false;
+        throw new Error("fetch failed");
+      }
+    });
+    const usage = { inputTokens: 5, outputTokens: 5 };
+    recordModelUsage({ context, model: "gpt-6-luna", usage, at });
+    recordModelUsage({ context, model: "gpt-6-luna", usage, at });
+    await flushModelUsage();
+    recordModelUsage({ context, model: "gpt-6-luna", usage, at });
+    await flushModelUsage();
+
+    const requests = [...added.values()].flat().reduce((sum, row) => sum + row.requests, 0);
+    expect(requests).toBe(3);
+    expect([...added.values()].map((rows) => rows[0].requests)).toEqual([2, 1]);
+  });
+
+  it("holds newer requests back while a failed batch still cannot be written", async () => {
+    const sent: string[] = [];
+    setUsageWriterForTests(async (_rows, id) => {
+      sent.push(id);
+      throw new Error("database unavailable");
+    });
+    const usage = { inputTokens: 5, outputTokens: 5 };
+    recordModelUsage({ context, model: "gpt-6-luna", usage, at });
+    await flushModelUsage();
+    recordModelUsage({ context, model: "claude-sonnet-5-5", usage, at });
+    await flushModelUsage();
+
+    // Only the first batch has been tried, twice; both are still held.
+    expect(new Set(sent).size).toBe(1);
+    expect(sent).toHaveLength(2);
+    expect(bufferedUsageForTests().map((row) => row.model)).toEqual(["gpt-6-luna", "claude-sonnet-5-5"]);
   });
 });
 
