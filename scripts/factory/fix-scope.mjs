@@ -21,8 +21,8 @@ import { pathToFileURL } from "node:url";
 
 const REPORTING_SCOPE = /^(sentry|observability|reporting|telemetry|logging|logs)$/i;
 // Code whose job is to describe failures, not to do the work that fails.
-const REPORTING_FILE = /(^|\/)(observability\/|sentry[^/]*\.[cm]?[jt]sx?$|errorReporting\.[jt]sx?$|[^/]*[fF]ailureReport\.[jt]s$|app\/monitoring\/route\.[jt]s$|[^/]*FrameAttribution\.[jt]sx?$|instrument(ation(-client)?)?\.[jt]s$)/;
-const NOT_SOURCE = /\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)(__tests__\/|docs\/|\.github\/|e2e\/)|(^|\/)(package\.json|package-lock\.json|bun\.lock)$|\.(md|txt|png|jpg|svg)$/;
+const REPORTING_FILE = /(^|\/)(observability\/|sentry[^/]*\.[cm]?[jt]sx?$|errorReporting\.[jt]sx?$|[^/]*[fF]ailureReport\.[jt]s$|backend\/src\/lib\/log\.[jt]s$|app\/monitoring\/route\.[jt]s$|[^/]*FrameAttribution\.[jt]sx?$|instrument(ation(-client)?)?\.[jt]s$)/;
+const NOT_SOURCE = /\.(test|spec)\.([cm]?[jt]sx?|sh)$|(^|\/)(__tests__\/|docs\/|\.github\/|e2e\/)|(^|\/)(package\.json|package-lock\.json|bun\.lock)$|\.(md|txt|png|jpg|svg)$/;
 
 export function fixScope({ title, files }) {
   // The workflow runs this for every title that starts with `fix` in any

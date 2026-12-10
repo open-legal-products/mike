@@ -86,6 +86,8 @@ test("modules that only report failures count as reporting code", () => {
   assert.equal(fixScope({ title: "fix: add error context", files: ["backend/src/lib/llm/providerFailureReport.ts"] }).outcome, "reporting-files");
   assert.equal(fixScope({ title: "fix: add error context", files: ["backend/src/lib/webSearch/failureReport.ts"] }).outcome, "reporting-files");
   assert.equal(fixScope({ title: "fix: add error context", files: ["backend/src/instrument.ts"] }).outcome, "reporting-files");
+  assert.equal(fixScope({ title: "fix: limit provider error logs", files: ["backend/src/lib/log.ts", "backend/src/lib/log.test.ts"] }).outcome, "reporting-files");
+  assert.equal(fixScope({ title: "fix: add error context", files: ["scripts/sentry-sink.mjs", "scripts/sink.test.sh"] }).outcome, "reporting-files");
   assert.equal(fixScope({ title: "fix: add error context", files: ["frontend/src/app/monitoring/route.ts"] }).outcome, "reporting-files");
 });
 
