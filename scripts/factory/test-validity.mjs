@@ -32,11 +32,15 @@ import { pathToFileURL } from "node:url";
 // changed test outside these (a Playwright spec, say) is reported as not
 // checked.
 // `unloaded` reads a failed run's output: did the file fail before any of its
-// tests ran? Vitest then counts no tests; `node --test` reports the file
-// itself as the failure, with the exit code of its process.
-const vitest = {
+// tests ran? Vitest then counts no failed test (it found none, or stopped
+// before its summary); `node --test` reports the file itself as the failure,
+// with the exit code of its process.
+// `skipped` reads a passing run's output: did every test skip? Suites that
+// need a service this check does not start skip cleanly, and prove nothing.
+export const vitest = {
   command: (file) => ["npx", "vitest", "run", file],
-  unloaded: (output) => /Tests\s+no tests/.test(output),
+  unloaded: (output) => !/^\s*Tests\s+.*\bfailed\b/m.test(output),
+  skipped: (output) => /^\s*Tests\s+\d+ skipped \(\d+\)/m.test(output),
 };
 export const nodeTest = {
   command: (file) => ["node", "--test", "--test-reporter=tap", file],
@@ -46,9 +50,12 @@ export const WORKSPACES = [
   { dir: "backend", match: /^backend\/src\/.*\.test\.ts$/, ...vitest, install: true },
   { dir: "frontend", match: /^(frontend|packages\/(ui|client))\/src\/.*\.test\.tsx?$/, ...vitest, install: true },
   { dir: "scripts", match: /^scripts\/.*\.test\.mjs$/, ...nodeTest, install: false },
+  { dir: "word-addin", match: /^word-addin\/[^/]+\.test\.mjs$/, ...nodeTest, install: false },
+  { dir: "desktop", match: /^desktop\/src\/.*\.test\.[cm]?js$/, ...nodeTest, install: true },
 ];
 
-const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+// A shell suite (`*.test.sh`) is a test too; no runner here checks it.
+const TEST_FILE = /\.(test|spec)\.([cm]?[jt]sx?|sh)$/;
 // Changes to these are not what a unit test proves: documents, workflows,
 // and dependency versions (a bump is checked by the suite as a whole).
 const NOT_SOURCE = /(^|\/)(docs\/|\.github\/|README|CHANGELOG|LICENSE|package\.json$|package-lock\.json$|bun\.lock$)|\.(md|txt|png|jpg|svg)$/;
@@ -89,7 +96,7 @@ function run(root, test) {
   // Colour codes sit between the words `unloaded` looks for.
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.replace(/\x1b\[[0-9;]*m/g, "");
   const passed = result.status === 0;
-  return { passed, output, loaded: passed || !test.workspace.unloaded?.(output) };
+  return { passed, output, loaded: passed || !test.workspace.unloaded?.(output), skipped: passed && Boolean(test.workspace.skipped?.(output)) };
 }
 
 function tail(output, lines = 25) {
@@ -165,9 +172,16 @@ export function check({ root, base, require = false, workspaces = WORKSPACES, lo
       cpSync(join(root, test.file), join(baseRoot, test.file));
     }
 
-    const results = tests.map((test) => {
+    const ran = tests.map((test) => ({ test, after: run(root, test) }));
+    for (const { test } of ran.filter((entry) => entry.after.skipped)) {
+      log(`not checked (every test in it is skipped here; it needs a service this check does not start): ${test.file}`);
+    }
+    if (ran.every((entry) => entry.after.skipped)) {
+      log("None of the changed tests can run here, so this check proves nothing either way. Skipped.");
+      return { ok: true, outcome: "skipped-tests" };
+    }
+    const results = ran.filter((entry) => !entry.after.skipped).map(({ test, after }) => {
       const before = run(baseRoot, test);
-      const after = run(root, test);
       const without = before.passed ? "passes" : before.loaded ? "fails" : "cannot load";
       log(`${test.file}: ${without} without the change, ${after.passed ? "passes" : "fails"} with it`);
       return { file: test.file, before, after };

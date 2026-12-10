@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { check, classify, installs, nodeTest } from "./test-validity.mjs";
+import { check, classify, installs, nodeTest, vitest } from "./test-validity.mjs";
 
 const workspaces = [{ dir: "lib", match: /^lib\/.*\.test\.mjs$/, ...nodeTest, install: false }];
 
@@ -148,6 +148,10 @@ test("changed files are sorted into unit tests, other tests and source", () => {
     "packages/ui/src/Button.test.tsx",
     "packages/client/src/releaseName.test.ts",
     "packages/contracts/src/c.test.ts",
+    "word-addin/server.test.mjs",
+    "desktop/src/file-access.test.js",
+    "scripts/stack.test.sh",
+    "scripts/stack.sh",
   ]);
   assert.deepEqual(result.tests.map((entry) => [entry.workspace.dir, entry.relative]), [
     ["backend", "src/lib/a.test.ts"],
@@ -155,9 +159,11 @@ test("changed files are sorted into unit tests, other tests and source", () => {
     ["scripts", "factory/x.test.mjs"],
     ["frontend", "../packages/ui/src/Button.test.tsx"],
     ["frontend", "../packages/client/src/releaseName.test.ts"],
+    ["word-addin", "server.test.mjs"],
+    ["desktop", "src/file-access.test.js"],
   ]);
-  assert.deepEqual(result.unchecked, ["e2e/login.spec.ts", "packages/contracts/src/c.test.ts"]);
-  assert.deepEqual(result.source, ["backend/src/lib/a.ts"]);
+  assert.deepEqual(result.unchecked, ["e2e/login.spec.ts", "packages/contracts/src/c.test.ts", "scripts/stack.test.sh"]);
+  assert.deepEqual(result.source, ["backend/src/lib/a.ts", "scripts/stack.sh"]);
 });
 
 test("a test outside the runner's directory is run from it, and counts for its install", () => {
@@ -173,4 +179,13 @@ test("a test outside the runner's directory is run from it, and counts for its i
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a Vitest run with no failed test did not prove anything, and an all-skipped run is not a pass", () => {
+  assert.equal(vitest.unloaded(" Test Files  1 failed (1)\n      Tests  1 failed | 2 passed (3)\n"), false);
+  assert.equal(vitest.unloaded(" Test Files  1 failed (1)\n      Tests  no tests\n"), true);
+  assert.equal(vitest.unloaded("No test files found, exiting with code 1\n"), true);
+  assert.equal(vitest.unloaded("failed to load config from vitest.config.ts\n"), true);
+  assert.equal(vitest.skipped(" Test Files  1 skipped (1)\n      Tests  4 skipped (4)\n"), true);
+  assert.equal(vitest.skipped("      Tests  3 passed | 1 skipped (4)\n"), false);
 });
