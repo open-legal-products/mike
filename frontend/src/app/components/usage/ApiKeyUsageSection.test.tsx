@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MikeApiError } from "@/app/lib/mikeApi";
-import { toApiKeyUsage } from "@/app/lib/apiKeyUsage";
+import { formatUsageDay, toApiKeyUsage } from "@/app/lib/apiKeyUsage";
 import { ApiKeyUsageSection } from "./ApiKeyUsageSection";
 
 const api = vi.hoisted(() => ({ getApiKeyUsage: vi.fn() }));
@@ -77,8 +77,16 @@ describe("ApiKeyUsageSection", () => {
         // One column per day of the month, days to come described as such.
         const chart = screen.getByRole("list", { name: "API key usage by day" });
         expect(within(chart).getAllByRole("listitem")).toHaveLength(31);
-        expect(within(chart).getByText(/(Dec 2|2 Dec): 2 requests, 2.4K tokens, \$1.25 at list price/)).toBeTruthy();
-        expect(within(chart).getByText(/(Dec 10|10 Dec): still to come/)).toBeTruthy();
+        // A day is written in the reader's own locale ("2 Dec", "Dec 2",
+        // "2. Dez."), so its label is formatted here, not spelled.
+        expect(
+            within(chart).getByText(
+                `${formatUsageDay("2026-12-02")}: 2 requests, 2.4K tokens, $1.25 at list price`,
+            ),
+        ).toBeTruthy();
+        expect(
+            within(chart).getByText(`${formatUsageDay("2026-12-10")}: still to come`),
+        ).toBeTruthy();
 
         for (const title of ["By model", "By provider", "By feature", "By member"])
             expect(screen.getByText(title)).toBeTruthy();
@@ -117,9 +125,17 @@ describe("ApiKeyUsageSection", () => {
             screen.getByText(/Some models here have no list price, so amounts that include their usage say “at least”\./),
         ).toBeTruthy();
         const chart = screen.getByRole("list", { name: "API key usage by day" });
-        expect(within(chart).getByText(/(Dec 2|2 Dec): 2 requests, 2.4K tokens, at least \$1.25 at list price/)).toBeTruthy();
+        expect(
+            within(chart).getByText(
+                `${formatUsageDay("2026-12-02")}: 2 requests, 2.4K tokens, at least $1.25 at list price`,
+            ),
+        ).toBeTruthy();
         // A day wholly on priced models keeps its plain amount.
-        expect(within(chart).getByText(/(Dec 8|8 Dec): 2 requests, 2.4K tokens, \$1.25 at list price/)).toBeTruthy();
+        expect(
+            within(chart).getByText(
+                `${formatUsageDay("2026-12-08")}: 2 requests, 2.4K tokens, $1.25 at list price`,
+            ),
+        ).toBeTruthy();
         expect(screen.getByText("2.4K tokens, at least $1.25 at list price")).toBeTruthy();
     });
 

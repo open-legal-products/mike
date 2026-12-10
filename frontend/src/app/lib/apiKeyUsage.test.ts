@@ -165,8 +165,9 @@ describe("formatting", () => {
 
     it("writes a day in UTC, from a date or a timestamp", () => {
         const label = formatUsageDay("2026-12-09");
-        // The reader's own locale writes it ("9 Dec", "Dec 9", "9. Dez."),
-        // so the expected label is formatted here the same way, not spelled.
+        // The reader's own locale writes it ("9 Dec", "Dec 9", "9. Dez.",
+        // "٩ ديسمبر"), so the expected label is formatted here the same way:
+        // neither the month's name nor the day's digits are spelled.
         expect(label).toBe(
             new Date(Date.UTC(2026, 11, 9)).toLocaleDateString(undefined, {
                 day: "numeric",
@@ -174,7 +175,6 @@ describe("formatting", () => {
                 timeZone: "UTC",
             }),
         );
-        expect(label).toContain("9");
         // Late in the UTC day is still that day, wherever the reader is.
         expect(formatUsageDay("2026-12-09T23:30:00Z")).toBe(label);
     });
