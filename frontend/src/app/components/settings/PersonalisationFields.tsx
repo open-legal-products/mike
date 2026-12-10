@@ -15,6 +15,7 @@ import {
   DropdownCheckboxItem,
   DropdownContent,
   DropdownItem,
+  DropdownLabel,
   DropdownRadioGroup,
   DropdownRadioItem,
   DropdownTrigger,
@@ -24,6 +25,7 @@ import { cn } from "@/app/lib/utils";
 import type { PersonalisationDetails } from "@/app/lib/mikeApi";
 import {
   COUNTRY_OPTIONS,
+  MAX_PRACTICE_AREAS,
   OTHER_JURISDICTION_OPTION,
   PRACTICE_AREA_OPTIONS,
   PRACTICE_SETTING_OPTIONS,
@@ -36,6 +38,30 @@ const COMMON_PRACTICE_AREAS = PRACTICE_AREA_OPTIONS.filter(
   (area) => area !== "Other",
 );
 const NOT_SET_OPTION = "__not_set__";
+
+/**
+ * Stored practice areas as the field holds them: a listed area in the list's
+ * own spelling, whatever capitals it was stored with, and every area once.
+ * A stored "litigation" is then the ticked Litigation, not a typed area
+ * beside it that typing "Litigation" again would double.
+ */
+function splitPracticeAreas(areas: readonly string[]) {
+  const listed: string[] = [];
+  const other: string[] = [];
+  for (const stored of areas) {
+    const area = stored.trim();
+    if (!area) continue;
+    const same = (candidate: string) =>
+      candidate.toLowerCase() === area.toLowerCase();
+    const common = COMMON_PRACTICE_AREAS.find(same);
+    if (common) {
+      if (!listed.includes(common)) listed.push(common);
+    } else if (!other.some(same)) {
+      other.push(area);
+    }
+  }
+  return { listed, other };
+}
 
 export type PersonalisationField =
   | "professionalTitle"
@@ -71,16 +97,8 @@ export function usePersonalisationFields(
   initial: PersonalisationInitialValues,
   onFieldChange?: (field: PersonalisationField) => void,
 ) {
-  const commonAreas = initial.practiceAreas.filter((area) =>
-    COMMON_PRACTICE_AREAS.includes(
-      area as (typeof COMMON_PRACTICE_AREAS)[number],
-    ),
-  );
-  const customAreas = initial.practiceAreas.filter(
-    (area) =>
-      !COMMON_PRACTICE_AREAS.includes(
-        area as (typeof COMMON_PRACTICE_AREAS)[number],
-      ),
+  const [initialAreas] = useState(() =>
+    splitPracticeAreas(initial.practiceAreas),
   );
   // A listed country, or one the person typed under Other.
   const [jurisdiction, setJurisdictionState] = useState(initial.jurisdiction);
@@ -88,9 +106,9 @@ export function usePersonalisationFields(
     useState<PracticeSetting | null>(initial.practiceSetting);
   const [professionalTitle, setProfessionalTitleState] =
     useState<ProfessionalTitle | null>(initial.professionalTitle);
-  const [selectedAreas, setSelectedAreas] = useState(commonAreas);
-  // The areas the person typed under Other, as many as they like.
-  const [otherAreas, setOtherAreas] = useState(customAreas);
+  const [selectedAreas, setSelectedAreas] = useState(initialAreas.listed);
+  // The areas the person typed under Other.
+  const [otherAreas, setOtherAreas] = useState(initialAreas.other);
 
   const practiceAreas = useMemo(
     () => [...selectedAreas, ...otherAreas],
@@ -107,6 +125,9 @@ export function usePersonalisationFields(
   );
 
   const changed = (field: PersonalisationField) => onFieldChange?.(field);
+  // Listed and typed areas count together: the server refuses a longer list
+  // whole, and with it every later save that resends the list.
+  const areasFull = practiceAreas.length >= MAX_PRACTICE_AREAS;
 
   return {
     jurisdiction,
@@ -115,6 +136,8 @@ export function usePersonalisationFields(
     selectedAreas,
     otherAreas,
     practiceAreas,
+    /** No further area can be chosen until one is removed. */
+    areasFull,
     details,
     /**
      * A listed country (one typed under Other is matched to it, whatever
@@ -138,6 +161,7 @@ export function usePersonalisationFields(
       changed("professionalTitle");
     },
     toggleArea(area: string) {
+      if (areasFull && !selectedAreas.includes(area)) return;
       setSelectedAreas((current) =>
         current.includes(area)
           ? current.filter((item) => item !== area)
@@ -147,7 +171,8 @@ export function usePersonalisationFields(
     },
     /**
      * Adds an area typed under Other. One already in the list is ticked
-     * instead of added twice, whatever its capitals.
+     * instead of added twice, whatever its capitals; one already chosen, or
+     * one past the most a profile holds, changes nothing.
      */
     addOtherArea(value: string) {
       const area = value.trim();
@@ -155,6 +180,10 @@ export function usePersonalisationFields(
       const same = (candidate: string) =>
         candidate.toLowerCase() === area.toLowerCase();
       const listed = COMMON_PRACTICE_AREAS.find(same);
+      const chosen = listed
+        ? selectedAreas.includes(listed)
+        : otherAreas.some(same);
+      if (chosen || areasFull) return;
       if (listed) {
         setSelectedAreas((current) =>
           current.includes(listed) ? current : [...current, listed],
@@ -417,16 +446,26 @@ function PracticeAreasDropdown({
           />
         ) : (
           <>
-            {COMMON_PRACTICE_AREAS.map((area) => (
-              <DropdownCheckboxItem
-                key={area}
-                checked={form.selectedAreas.includes(area)}
-                onCheckedChange={() => form.toggleArea(area)}
-                onSelect={(event) => event.preventDefault()}
-              >
-                {area}
-              </DropdownCheckboxItem>
-            ))}
+            {form.areasFull ? (
+              <DropdownLabel className="whitespace-normal text-xs normal-case tracking-normal text-gray-500">
+                {practiceAreaCount(MAX_PRACTICE_AREAS)} is the most. Untick
+                one to choose another.
+              </DropdownLabel>
+            ) : null}
+            {COMMON_PRACTICE_AREAS.map((area) => {
+              const checked = form.selectedAreas.includes(area);
+              return (
+                <DropdownCheckboxItem
+                  key={area}
+                  checked={checked}
+                  disabled={form.areasFull && !checked}
+                  onCheckedChange={() => form.toggleArea(area)}
+                  onSelect={(event) => event.preventDefault()}
+                >
+                  {area}
+                </DropdownCheckboxItem>
+              );
+            })}
             {form.otherAreas.map((area) => (
               <DropdownCheckboxItem
                 key={area}
@@ -438,6 +477,7 @@ function PracticeAreasDropdown({
               </DropdownCheckboxItem>
             ))}
             <DropdownItem
+              disabled={form.areasFull}
               onSelect={(event) => {
                 event.preventDefault();
                 setScreen("other");
@@ -609,6 +649,10 @@ function OtherEntryScreen({
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key !== "Enter") return;
+            // Enter that picks an input method's candidate finishes the
+            // word, not the entry. 229 is what browsers that do not set
+            // isComposing on that keydown report instead.
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault();
             add();
           }}
