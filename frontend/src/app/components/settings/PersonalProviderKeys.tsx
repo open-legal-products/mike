@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 
 import { ByokProviderModal } from "@/app/components/settings/ByokProviderModal";
@@ -144,6 +144,20 @@ export function PersonalProviderKeys({
         );
     };
 
+    // A provider picked from the "Add a provider" menu opens its dialog while
+    // the menu is still closing. The menu would then hand focus back to its
+    // button, behind the open dialog, so that hand-back is skipped for a
+    // pick and made when the dialog closes instead. A menu closed without a
+    // pick still returns focus to its button itself.
+    const addButtonRef = useRef<HTMLButtonElement | null>(null);
+    const pickedFromMenu = useRef(false);
+    const returnFocusToMenu = useRef(false);
+    useEffect(() => {
+        if (selectedProvider !== null || !returnFocusToMenu.current) return;
+        returnFocusToMenu.current = false;
+        addButtonRef.current?.focus();
+    }, [selectedProvider]);
+
     const dialogs = (
         <>
             <ByokProviderModal
@@ -232,6 +246,7 @@ export function PersonalProviderKeys({
                         <Dropdown>
                             <DropdownTrigger asChild>
                                 <button
+                                    ref={addButtonRef}
                                     id={addMenuId}
                                     type="button"
                                     disabled={loading}
@@ -250,13 +265,20 @@ export function PersonalProviderKeys({
                                 align="start"
                                 sideOffset={6}
                                 className="max-h-72 w-[var(--radix-dropdown-menu-trigger-width)] overflow-y-auto"
+                                onCloseAutoFocus={(event) => {
+                                    if (!pickedFromMenu.current) return;
+                                    pickedFromMenu.current = false;
+                                    event.preventDefault();
+                                }}
                             >
                                 {available.map((field) => (
                                     <DropdownItem
                                         key={field.provider}
-                                        onSelect={() =>
-                                            setSelectedProvider(field.provider)
-                                        }
+                                        onSelect={() => {
+                                            pickedFromMenu.current = true;
+                                            returnFocusToMenu.current = true;
+                                            setSelectedProvider(field.provider);
+                                        }}
                                     >
                                         <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                                             <ModelProviderIcon

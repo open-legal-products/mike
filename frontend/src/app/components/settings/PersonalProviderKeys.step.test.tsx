@@ -70,6 +70,43 @@ describe("PersonalProviderKeys as a step", () => {
         ]);
     });
 
+    it("keeps focus in the dialog a pick opens, and returns it to the menu's button when the dialog closes", async () => {
+        const user = userEvent.setup();
+        render(<PersonalProviderKeys variant="step" />);
+        const add = screen.getByRole("button", { name: "Add a provider" });
+
+        add.focus();
+        await user.keyboard("{Enter}");
+        await user.click(await screen.findByRole("menuitem", { name: "OpenAI" }));
+        const dialog = await screen.findByRole("dialog");
+        // Past the menu's own hand-back of focus, which comes on a timer
+        // once the menu has gone.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+        expect(dialog).toContainElement(document.activeElement as HTMLElement);
+
+        await user.keyboard("{Escape}");
+
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(add).toHaveFocus();
+    });
+
+    it("returns focus to the menu's button when the menu is closed without a pick", async () => {
+        const user = userEvent.setup();
+        render(<PersonalProviderKeys variant="step" />);
+        const add = screen.getByRole("button", { name: "Add a provider" });
+
+        await user.click(add);
+        await screen.findByRole("menu");
+        await user.keyboard("{Escape}");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(add).toHaveFocus();
+    });
+
     it("leaves the settings page on its two grids", () => {
         mocks.apiKeys.openai = { configured: true, enabled: true, source: "user" };
         render(<PersonalProviderKeys />);
