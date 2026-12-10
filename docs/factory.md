@@ -21,6 +21,7 @@ node scripts/factory/test-validity.mjs --base origin/main
 | Fails: every changed test passes without the change | The tests do not catch the bug. Write one that asserts what users saw. |
 | Fails: a test fails with the change | The fix does not work, or the test is wrong. |
 | Skipped: none of the changed tests can run | Every changed test skips itself here because it needs a service this check does not start. Nothing is proved either way. |
+| Skipped: the only changed tests have no runner here | A shell suite or a Playwright spec covers the change; its own CI job runs it. |
 | Fails: source changed but no unit test (`--require` only) | Add a test, or label the pull request `no-regression-test` and say why. |
 
 `.github/workflows/fix-checks.yml` runs it, with `--require`, on pull

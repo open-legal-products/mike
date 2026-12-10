@@ -107,6 +107,12 @@ test("a source change with no test passes unless a test is required", () => {
   assert.match(required.log, /no-regression-test/);
 });
 
+test("a fix covered only by a test this check cannot run is skipped, not refused", () => {
+  const result = outcome({ "lib/half.mjs": fixed, "lib/half.test.sh": "exit 0\n" }, { require: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.outcome, "unchecked-tests");
+});
+
 test("deleting source is a source change, so it needs a test too", () => {
   assert.equal(outcome({ "lib/half.mjs": null }).outcome, "no-tests");
   const required = outcome({ "lib/half.mjs": null }, { require: true });

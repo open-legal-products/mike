@@ -129,6 +129,10 @@ export function check({ root, base, require = false, workspaces = WORKSPACES, lo
     log("No source file changed, so there is nothing for a test to prove. Skipped.");
     return { ok: true, outcome: "no-source" };
   }
+  if (tests.length === 0 && unchecked.length > 0) {
+    log("The change edits tests this check has no runner for (listed above); their own CI job covers them. Skipped.");
+    return { ok: true, outcome: "unchecked-tests" };
+  }
   if (tests.length === 0) {
     if (!require) {
       log("The change edits source but no unit test. Skipped (pass --require to fail on this).");
