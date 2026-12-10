@@ -208,6 +208,84 @@ describe("OnboardingModelsPage", () => {
         expect(mocks.push).not.toHaveBeenCalledWith("/onboarding/invitations");
     });
 
+    it("drops a Back still waiting on its answer once Finish starts", async () => {
+        let answerLookup!: (invitations: { id: string }[]) => void;
+        mocks.listMyOrgInvitations.mockReturnValue(
+            new Promise((resolve) => {
+                answerLookup = resolve;
+            }),
+        );
+        let completed!: (saved: boolean) => void;
+        mocks.completeOnboarding.mockReturnValue(
+            new Promise<boolean>((resolve) => {
+                completed = resolve;
+            }),
+        );
+        const user = userEvent.setup();
+        render(<OnboardingModelsPage />);
+
+        // Back cannot say where it leads until the lookup answers; Finish is
+        // pressed in the meantime.
+        await user.click(screen.getByRole("button", { name: "Back" }));
+        await user.click(screen.getByRole("button", { name: "Finish" }));
+        expect(screen.getByRole("button", { name: "Finishing..." })).toBeDisabled();
+
+        answerLookup([{ id: "invite-1" }]);
+        expect(await screen.findByText("Step 4 of 4")).toBeVisible();
+        expect(mocks.push).not.toHaveBeenCalled();
+
+        completed(true);
+        await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("/assistant"));
+        expect(mocks.push).not.toHaveBeenCalled();
+    });
+
+    it("goes back as usual after a Finish that failed dropped the earlier Back", async () => {
+        let answerLookup!: (invitations: { id: string }[]) => void;
+        mocks.listMyOrgInvitations.mockReturnValue(
+            new Promise((resolve) => {
+                answerLookup = resolve;
+            }),
+        );
+        mocks.completeOnboarding.mockResolvedValueOnce(false);
+        const user = userEvent.setup();
+        render(<OnboardingModelsPage />);
+
+        await user.click(screen.getByRole("button", { name: "Back" }));
+        await user.click(screen.getByRole("button", { name: "Finish" }));
+        expect(await screen.findByRole("alert")).toHaveTextContent("Unable to finish setup");
+        answerLookup([]);
+        expect(await screen.findByText("Step 3 of 3")).toBeVisible();
+        // The Back pressed before Finish stays dropped...
+        expect(mocks.push).not.toHaveBeenCalled();
+
+        // ...and one pressed now goes back.
+        await user.click(screen.getByRole("button", { name: "Back" }));
+        await waitFor(() =>
+            expect(mocks.push).toHaveBeenCalledWith("/onboarding/practice"),
+        );
+        expect(mocks.push).toHaveBeenCalledTimes(1);
+    });
+
+    it("goes back once for a Back pressed twice while its answer is on its way", async () => {
+        let answerLookup!: (invitations: { id: string }[]) => void;
+        mocks.listMyOrgInvitations.mockReturnValue(
+            new Promise((resolve) => {
+                answerLookup = resolve;
+            }),
+        );
+        const user = userEvent.setup();
+        render(<OnboardingModelsPage />);
+
+        await user.click(screen.getByRole("button", { name: "Back" }));
+        await user.click(screen.getByRole("button", { name: "Back" }));
+        answerLookup([{ id: "invite-1" }]);
+
+        await waitFor(() =>
+            expect(mocks.push).toHaveBeenCalledWith("/onboarding/invitations"),
+        );
+        expect(mocks.push).toHaveBeenCalledTimes(1);
+    });
+
     it("allows retrying when completion fails", async () => {
         mocks.completeOnboarding.mockResolvedValueOnce(false);
         const user = userEvent.setup();
