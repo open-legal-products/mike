@@ -122,7 +122,7 @@ describe("ApiKeyUsageSection", () => {
             ),
         ).toBeTruthy();
         expect(
-            screen.getByText(/Some models here have no list price, so amounts that include their usage say “at least”\./),
+            screen.getByText(/Some models here have no list price, so amounts that include their usage count the priced models only\./),
         ).toBeTruthy();
         const chart = screen.getByRole("list", { name: "API key usage by day" });
         expect(
