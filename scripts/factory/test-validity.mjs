@@ -45,6 +45,7 @@ export const vitest = {
 export const nodeTest = {
   command: (file) => ["node", "--test", "--test-reporter=tap", file],
   unloaded: (output) => /^\s+exitCode: [1-9]/m.test(output),
+  skipped: (output) => /^# pass 0$/m.test(output) && /^# skipped [1-9]/m.test(output),
 };
 export const WORKSPACES = [
   { dir: "backend", match: /^backend\/src\/.*\.test\.ts$/, ...vitest, install: true },

@@ -188,4 +188,6 @@ test("a Vitest run with no failed test did not prove anything, and an all-skippe
   assert.equal(vitest.unloaded("failed to load config from vitest.config.ts\n"), true);
   assert.equal(vitest.skipped(" Test Files  1 skipped (1)\n      Tests  4 skipped (4)\n"), true);
   assert.equal(vitest.skipped("      Tests  3 passed | 1 skipped (4)\n"), false);
+  assert.equal(nodeTest.skipped("# tests 1\n# pass 0\n# fail 0\n# skipped 1\n"), true);
+  assert.equal(nodeTest.skipped("# tests 2\n# pass 1\n# fail 0\n# skipped 1\n"), false);
 });
