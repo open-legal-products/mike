@@ -101,7 +101,7 @@ export function ApiKeyUsageSection({
         Billed by the key&rsquo;s provider. Amounts are estimates at list
         price.
         {usage?.totals.costPartial
-          ? " Some models here have no list price, so amounts that include their usage say “at least”."
+          ? " Some models here have no list price, so amounts that include their usage count the priced models only."
           : ""}
         {usage?.ownOnly ? " Only your own usage in this organization is shown." : ""}
       </SettingsDescription>

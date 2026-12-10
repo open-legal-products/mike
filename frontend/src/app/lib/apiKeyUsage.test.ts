@@ -163,6 +163,22 @@ describe("formatting", () => {
         expect(listPriceText({ ...unpriced, costPartial: true })).toBeNull();
     });
 
+    it("says what an amount under a cent covers, where a floor would say nothing", () => {
+        const [priced] = toApiKeyUsage(wire).byModel;
+        const partial = (costMicros: number) =>
+            listPriceText({ ...priced, costMicros, costPartial: true });
+        // "At least < $0.01" would put a floor on a ceiling.
+        expect(partial(6_000)).toBe("< $0.01 at list price for priced models only");
+        expect(partial(9_999)).toBe("< $0.01 at list price for priced models only");
+        expect(partial(0)).toBe("$0.00 at list price for priced models only");
+        // From a cent up the amount is a floor again.
+        expect(partial(10_000)).toBe("at least $0.01 at list price");
+        // Wholly priced usage under a cent keeps its plain amount.
+        expect(listPriceText({ ...priced, costMicros: 6_000 })).toBe(
+            "< $0.01 at list price",
+        );
+    });
+
     it("writes a day in UTC, from a date or a timestamp", () => {
         const label = formatUsageDay("2026-12-09");
         // The reader's own locale writes it ("9 Dec", "Dec 9", "9. Dez.",

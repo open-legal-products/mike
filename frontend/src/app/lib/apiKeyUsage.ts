@@ -112,10 +112,13 @@ export function formatTokens(tokens: number): string {
     return String(Math.round(tokens));
 }
 
+/** Less than one cent: an amount that is written as nothing, or as a bound. */
+const ONE_CENT_MICROS = 10_000;
+
 /** "$2.50", or "< $0.01" for an amount that would round to nothing. */
 export function formatMicros(micros: number): string {
     const dollars = micros / 1_000_000;
-    if (dollars > 0 && dollars < 0.01) return "< $0.01";
+    if (micros > 0 && micros < ONE_CENT_MICROS) return "< $0.01";
     return dollars.toLocaleString("en-US", {
         style: "currency",
         currency: "USD",
@@ -132,13 +135,19 @@ export function activityText(row: ApiKeyUsageRow): string {
 
 /**
  * "$2.50 at list price", or null for usage with no known price. Usage that
- * is only partly on priced models is "at least $2.50 at list price": the
- * amount counts the priced part alone.
+ * is only partly on priced models counts the priced part alone, so its
+ * amount is a floor: "at least $2.50 at list price". Under a cent there is
+ * no floor worth writing ("at least < $0.01" says nothing), so that amount
+ * names what it covers instead: "< $0.01 at list price for priced models
+ * only".
  */
 export function listPriceText(row: ApiKeyUsageRow): string | null {
     if (row.costMicros === null) return null;
     const amount = `${formatMicros(row.costMicros)} at list price`;
-    return row.costPartial ? `at least ${amount}` : amount;
+    if (!row.costPartial) return amount;
+    return row.costMicros < ONE_CENT_MICROS
+        ? `${amount} for priced models only`
+        : `at least ${amount}`;
 }
 
 /** A UTC day as the chart's axis writes it: "9 Dec". */
