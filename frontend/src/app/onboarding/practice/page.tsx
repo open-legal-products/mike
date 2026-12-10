@@ -47,7 +47,6 @@ function PracticeDetailsForm({
     const { updatePersonalisation } = useUserProfile();
     const form = usePersonalisationFields(initial);
     const [submitting, setSubmitting] = useState(false);
-    const [error, setError] = useState<string | null>(null);
     // The invitations step is skipped when there are none to answer.
     const { stepCount, invitationsStepOr } = useInvitationsStep(userId);
     const goToNextStep = async () =>
@@ -58,7 +57,6 @@ function PracticeDetailsForm({
     ) => {
         if (submitting) return;
         setSubmitting(true);
-        setError(null);
         const saved = await updatePersonalisation(details);
         if (saved) {
             await goToNextStep();
@@ -71,10 +69,6 @@ function PracticeDetailsForm({
 
     const handleSubmit = async (event: React.FormEvent) => {
         event.preventDefault();
-        if (form.validationError) {
-            setError(form.validationError);
-            return;
-        }
 
         await savePracticeDetails({
             ...(form.details.jurisdiction
@@ -109,15 +103,6 @@ function PracticeDetailsForm({
                     ]}
                     className="space-y-4"
                 />
-
-                {error && (
-                    <div
-                        className="mt-4 rounded bg-red-50 p-3 text-sm text-red-600"
-                        role="alert"
-                    >
-                        {error}
-                    </div>
-                )}
 
                 <div className="flex items-center justify-between gap-3 pt-6">
                     <PillButtonUI
