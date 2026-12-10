@@ -100,6 +100,9 @@ export function ApiKeyUsageSection({
       <SettingsDescription>
         Billed by the key&rsquo;s provider. Amounts are estimates at list
         price.
+        {usage?.totals.costPartial
+          ? " Some models here have no list price, so amounts that include their usage say “at least”."
+          : ""}
         {usage?.ownOnly ? " Only your own usage in this organization is shown." : ""}
       </SettingsDescription>
       {current?.error ? (
@@ -223,7 +226,7 @@ function DailyUsage({ usage, now = new Date() }: { usage: ApiKeyUsage; now?: Dat
         <SettingsLabel>Daily usage</SettingsLabel>
         <SettingsDescription>
           {total.requests > 0
-            ? `${activityText(total)} in total${cost ? `, about ${cost}` : ""}.`
+            ? `${activityText(total)} in total${cost ? `, ${total.costPartial ? cost : `about ${cost}`}` : ""}.`
             : "No usage in this period yet."}
         </SettingsDescription>
         {first && last ? (

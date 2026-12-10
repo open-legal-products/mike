@@ -21,6 +21,7 @@ const row = (key: string, over: Record<string, unknown> = {}) => ({
     cache_read_tokens: 0,
     cache_write_tokens: 0,
     cost_micros: 400,
+    cost_partial: false,
     ...over,
 });
 
@@ -44,6 +45,11 @@ describe("toApiKeyUsage", () => {
         expect(usage.totals).toMatchObject({ requests: 2, inputTokens: 100, costMicros: 400 });
         expect(usage.byModel[1].costMicros).toBeNull();
         expect(usage.byMember[0]).toMatchObject({ userId: "user-1", email: "ada@example.com" });
+        expect(usage.totals.costPartial).toBe(false);
+        expect(
+            toApiKeyUsage({ ...wire, totals: row("total", { cost_partial: true }) }).totals
+                .costPartial,
+        ).toBe(true);
     });
 
     it("names a group by its key when the answer gives it no label", () => {
@@ -148,10 +154,28 @@ describe("formatting", () => {
         expect(listPriceText(unpriced)).toBeNull();
     });
 
+    it("writes an amount that leaves unpriced models out as a floor", () => {
+        const [priced, unpriced] = toApiKeyUsage(wire).byModel;
+        expect(
+            listPriceText({ ...priced, costMicros: 2_500_000, costPartial: true }),
+        ).toBe("at least $2.50 at list price");
+        // Nothing priced at all is still no amount, whatever it is marked.
+        expect(listPriceText({ ...unpriced, costPartial: true })).toBeNull();
+    });
+
     it("writes a day in UTC, from a date or a timestamp", () => {
         const label = formatUsageDay("2026-12-09");
+        // The reader's own locale writes it ("9 Dec", "Dec 9", "9. Dez."),
+        // so the expected label is formatted here the same way, not spelled.
+        expect(label).toBe(
+            new Date(Date.UTC(2026, 11, 9)).toLocaleDateString(undefined, {
+                day: "numeric",
+                month: "short",
+                timeZone: "UTC",
+            }),
+        );
         expect(label).toContain("9");
-        expect(label).toContain("Dec");
+        // Late in the UTC day is still that day, wherever the reader is.
         expect(formatUsageDay("2026-12-09T23:30:00Z")).toBe(label);
     });
 

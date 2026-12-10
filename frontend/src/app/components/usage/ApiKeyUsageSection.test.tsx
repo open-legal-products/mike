@@ -20,6 +20,7 @@ const row = (key: string, label: string, over: Record<string, unknown> = {}) => 
     cache_read_tokens: 0,
     cache_write_tokens: 0,
     cost_micros: 1_250_000,
+    cost_partial: false,
     ...over,
 });
 
@@ -86,6 +87,49 @@ describe("ApiKeyUsageSection", () => {
         // A model without a price shows its tokens only.
         expect(screen.getAllByText("2.4K tokens")).toHaveLength(1);
         expect(screen.getByText("Ada Lovelace-Byron with an unusually long display name")).toBeTruthy();
+    });
+
+    it("writes an amount that leaves unpriced models out as a floor, and says why", async () => {
+        api.getApiKeyUsage.mockResolvedValue(
+            usage({
+                totals: row("total", "Total", {
+                    requests: 4,
+                    input_tokens: 4_000,
+                    output_tokens: 800,
+                    cost_micros: 2_500_000,
+                    cost_partial: true,
+                }),
+                by_day: [
+                    row("2026-12-02", "2026-12-02", { cost_partial: true }),
+                    row("2026-12-08", "2026-12-08"),
+                ],
+                by_feature: [row("chat", "Assistant", { requests: 4, cost_partial: true })],
+            }),
+        );
+        render(<ApiKeyUsageSection orgId="org-1" now={now} />);
+
+        expect(
+            await screen.findByText(
+                "4 requests, 4.8K tokens in total, at least $2.50 at list price.",
+            ),
+        ).toBeTruthy();
+        expect(
+            screen.getByText(/Some models here have no list price, so amounts that include their usage say “at least”\./),
+        ).toBeTruthy();
+        const chart = screen.getByRole("list", { name: "API key usage by day" });
+        expect(within(chart).getByText(/(Dec 2|2 Dec): 2 requests, 2.4K tokens, at least \$1.25 at list price/)).toBeTruthy();
+        // A day wholly on priced models keeps its plain amount.
+        expect(within(chart).getByText(/(Dec 8|8 Dec): 2 requests, 2.4K tokens, \$1.25 at list price/)).toBeTruthy();
+        expect(screen.getByText("2.4K tokens, at least $1.25 at list price")).toBeTruthy();
+    });
+
+    it("says nothing about missing prices when every amount is whole", async () => {
+        api.getApiKeyUsage.mockResolvedValue(usage());
+        render(<ApiKeyUsageSection orgId="org-1" now={now} />);
+
+        await screen.findByText("4 requests, 4.8K tokens in total, about $2.50 at list price.");
+        expect(screen.queryByText(/no list price/)).toBeNull();
+        expect(screen.queryByText(/at least/)).toBeNull();
     });
 
     it("tells a member that only their own usage is shown, without a member card", async () => {

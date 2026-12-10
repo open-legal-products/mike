@@ -104,6 +104,15 @@ describe("getApiKeyUsage", () => {
     expect(usage.totals).toMatchObject({ requests: 5, input_tokens: 3_000, output_tokens: 300 });
     // Two Sonnet rows at $2/M in and $10/M out; Ollama has no price.
     expect(usage.totals.cost_micros).toBe(2 * (2_000 + 1_000));
+    // The total mixes the two, so its amount is marked as part of the whole;
+    // a group that is all priced, or all unpriced, is not.
+    expect(usage.totals.cost_partial).toBe(true);
+    expect(usage.by_member.map((m) => m.cost_partial)).toEqual([true, false]);
+    expect(usage.by_model.map((m) => m.cost_partial)).toEqual([false, false]);
+    expect(usage.by_provider.map((p) => [p.label, p.cost_micros === null, p.cost_partial])).toEqual([
+      ["Anthropic", false, false],
+      ["Ollama", true, false],
+    ]);
     expect(usage.by_day.map((d) => d.key)).toEqual(["2026-12-02", "2026-12-03"]);
     expect(usage.by_provider.map((p) => p.label)).toEqual(["Anthropic", "Ollama"]);
     expect(usage.by_model.find((m) => m.key === "ollama/qwen3.6")?.cost_micros).toBeNull();
