@@ -16,16 +16,17 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: factory-risk-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
   label:
     if: >-
       (github.repository == 'open-legal-products/mike' || vars.FACTORY_RISK_LABEL == 'true')
       && (github.event.action != 'edited' || github.event.changes.base.ref.from != '')
     name: Label by risk
+    # On the job, not the workflow: a title edit that this job skips must not
+    # cancel the run that labels a push.
+    concurrency:
+      group: factory-risk-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -48,6 +49,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          # The earlier revision's "low" says nothing about this one: take it
+          # off first, so a failure below cannot leave it standing.
+          gh pr edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "risk: low" 2>/dev/null || true
           expected=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" -q '.changed_files')
           gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --paginate \
             -q '.[] | [.filename, .previous_filename // ""] | @tsv' > "$RUNNER_TEMP/files.tsv"

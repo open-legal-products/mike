@@ -111,3 +111,16 @@ test("the workflow labels again when a pull request's base branch changes", () =
   assert.deepEqual(types, ["opened", "synchronize", "reopened", "edited"]);
   assert.match(workflow, /github\.event\.action != 'edited' \|\| github\.event\.changes\.base\.ref\.from != ''/);
 });
+
+test("sign-in policy, API keys, connector credentials and Compose-mounted configuration need a person", () => {
+  for (const file of [
+    "backend/src/lib/ssoConfig.ts",
+    "backend/src/lib/mcp/client.ts",
+    "backend/src/modules/orgs/orgs.apiKeys.ts",
+    "supabase/gateway.conf",
+    "docker/db-init/roles.sql",
+  ]) {
+    assert.equal(riskOf([file]).label, LABELS.human, file);
+  }
+  assert.equal(riskOf(["frontend/src/app/lessons/page.tsx"]).label, LABELS.low);
+});

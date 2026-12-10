@@ -18,6 +18,8 @@ export const HUMAN_PATHS = [
   [/^\.github\//, "workflows and repository settings"],
   [/(^|\/)(package\.json|package-lock\.json|bun\.lock)$/, "dependencies"],
   [/^backend\/(migrations\/|schema\.sql$)/, "the database schema"],
+  // Files Docker Compose mounts: the auth and REST gateway, and database role setup.
+  [/^(supabase\/gateway\.conf$|docker\/db-init\/)/, "deployment configuration and secrets"],
   [/(^|\/)(\.env[^/]*|wrangler\.toml|vercel\.json|docker-compose[^/]*\.yml|Dockerfile[^/]*)$/, "deployment configuration and secrets"],
   // Anywhere in the path: authSession.ts, AuthContext.tsx, mcp/oauth.ts,
   // login/page.tsx. Not "author".
@@ -25,6 +27,10 @@ export const HUMAN_PATHS = [
   // Case matters here: "upstreamFailure" is not multi-factor auth.
   [/(^|[\/._-])mfa|Mfa|MFA/, "auth and billing"],
   [/(^|\/)(providerCredentials|secrets?)(\/|\.)/i, "stored credentials"],
+  // The sign-in domain allowlist, organisation API keys, and the connector
+  // client that encrypts stored credentials. Case matters: "lessons" is not SSO.
+  [/(^|[\/._-])sso|Sso|SSO/, "auth and billing"],
+  [/apiKeys?\.|(^|\/)mcp\/client\./i, "stored credentials"],
   [/^scripts\/factory\//, "the factory itself"],
 ];
 
