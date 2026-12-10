@@ -17,6 +17,39 @@ export type WorkflowCatalogSyncResult = {
   sourceCommit: string;
 };
 
+/**
+ * The object store refused a workflow asset with HTTP 402 (Payment Required).
+ * Supabase Storage answers this while the install's own project is restricted
+ * for exceeding its plan quota, and an S3-compatible store while its account
+ * is suspended for billing. Only the install's operator can lift that, so the
+ * sync job tells them plainly.
+ */
+export class WorkflowAssetStorageRestrictedError extends Error {
+  constructor(cause: unknown) {
+    super(
+      "Mike workflow sync stopped: object storage refused a workflow asset " +
+        "with HTTP 402 (Payment Required). The storage account or Supabase " +
+        "project this install uses is restricted, usually because it is over " +
+        "its plan quota or has an unpaid bill. Restore it with the storage " +
+        "provider, then run the sync again. The workflow catalog was not changed.",
+      { cause },
+    );
+    this.name = "WorkflowAssetStorageRestrictedError";
+  }
+}
+
+/** The HTTP status both storage adapters put on a refused request. */
+function storageHttpStatus(error: unknown): number | null {
+  if (!error || typeof error !== "object") return null;
+  const { status, statusCode, $metadata } = error as {
+    status?: unknown;
+    statusCode?: unknown;
+    $metadata?: { httpStatusCode?: unknown };
+  };
+  const value = Number(status ?? statusCode ?? $metadata?.httpStatusCode);
+  return Number.isInteger(value) ? value : null;
+}
+
 function metadataWithoutTemporaryAssets(
   workflow: WorkflowCatalogSourceWorkflow,
   assets: Array<{
@@ -66,7 +99,18 @@ export async function syncWorkflowCatalog(
               bytes.byteOffset + bytes.byteLength,
             ) as ArrayBuffer,
             contentTypeForDocumentType(asset.file_type),
-          );
+          ).catch((error: unknown) => {
+            if (storageHttpStatus(error) === 402) {
+              throw new WorkflowAssetStorageRestrictedError(error);
+            }
+            // `operation` is what the Sentry privacy boundary reads off the
+            // cause chain as storage_operation, so the event says which step
+            // of the sync failed. The asset's key and name stay off it.
+            throw Object.assign(
+              new Error("Workflow asset upload failed", { cause: error }),
+              { operation: "upload" as const },
+            );
+          });
           databaseAssets.push({
             filename: asset.filename,
             file_type: asset.file_type,

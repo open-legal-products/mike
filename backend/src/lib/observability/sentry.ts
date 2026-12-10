@@ -782,6 +782,21 @@ export function sentryConfiguration(
   };
 }
 
+/**
+ * Whether this process reports to the Mike project's Sentry as a community
+ * install, rather than as the official deployment or to a project the
+ * operator configured. A DSN set to the Mike project's own counts as the
+ * Mike project, the same rule the event budget uses.
+ */
+export function reportsToMikeAsCommunity(
+  env: NodeJS.ProcessEnv = process.env,
+  sourceRun: boolean = isDevelopmentBuild(),
+): boolean {
+  const config = sentryConfiguration(env, sourceRun);
+  // eventBudgetLimits caps only a destination that is a Mike project.
+  return config.install === "community" && config.eventsPerDay !== Infinity;
+}
+
 /** True once init() ran with a DSN in this process (or thread). */
 export function isSentryEnabled(): boolean {
   return initialized;
