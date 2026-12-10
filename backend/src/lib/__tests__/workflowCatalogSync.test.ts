@@ -1,9 +1,17 @@
 import { mkdtemp, readdir, rm } from "fs/promises";
+import { createServer, type Server } from "http";
+import type { AddressInfo } from "net";
 import { tmpdir } from "os";
 import path from "path";
 import JSZip from "jszip";
-import { describe, expect, it, vi } from "vitest";
-import { syncWorkflowCatalog } from "../workflowCatalogSync";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { diagnosticErrorTags } from "../observability/sentryPrivacy";
+import { AppError } from "../appError";
+import { WorkflowSourceError } from "../workflowCatalogSource";
+import {
+  syncWorkflowCatalog,
+  syncWorkflowCatalogOrKeepExisting,
+} from "../workflowCatalogSync";
 
 const storage = vi.hoisted(() => ({
   enabled: true,
@@ -173,5 +181,230 @@ describe("workflow catalog synchronization", () => {
       storage.enabled = true;
       await rm(temporaryRoot, { recursive: true, force: true });
     }
+  });
+});
+
+/**
+ * `mike_workflows` holding `count` active rows and `inactive` retired ones;
+ * the head count sees the retired rows unless filtered on `active`.
+ */
+function catalogDb(existing: {
+  count: number | null;
+  inactive?: number;
+  error?: unknown;
+}) {
+  const select = vi.fn(() => {
+    let activeOnly = false;
+    const query = {
+      eq(column: string, value: unknown) {
+        if (column === "active" && value === true) activeOnly = true;
+        return query;
+      },
+      then(
+        resolve: (value: unknown) => unknown,
+        reject: (reason: unknown) => unknown,
+      ) {
+        const count =
+          existing.count === null
+            ? null
+            : existing.count + (activeOnly ? 0 : (existing.inactive ?? 0));
+        return Promise.resolve({
+          count,
+          error: existing.error ?? null,
+        }).then(resolve, reject);
+      },
+    };
+    return query;
+  });
+  const from = vi.fn(() => ({ select }));
+  const rpc = vi.fn().mockResolvedValue({ data: null, error: null });
+  return { db: { from, rpc } as never, from, rpc };
+}
+
+let cutServer: Server | undefined;
+
+/**
+ * Real fetch against a local server that sends 200 headers, part of the
+ * body, then drops the connection; GitHub's hosts are rewritten to it.
+ */
+async function interruptingGitHub(cut: "commit" | "archive") {
+  cutServer = createServer((request, response) => {
+    if (request.url?.startsWith("/api/") && cut !== "commit") {
+      response.end(JSON.stringify({ sha: COMMIT }));
+      return;
+    }
+    response.writeHead(200, {
+      "content-type": cut === "commit" ? "application/json" : "application/zip",
+    });
+    response.write(cut === "commit" ? '{"sha":"bbbb' : "PK\u0003\u0004partial");
+    setTimeout(() => response.socket?.destroy(), 10);
+  });
+  const server = cutServer;
+  await new Promise<void>((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve()),
+  );
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const requests: string[] = [];
+  const fetchImpl = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+    const value = String(url)
+      .replace("https://api.github.com/", `${origin}/api/`)
+      .replace("https://codeload.github.com/", `${origin}/zip/`);
+    requests.push(new URL(value).pathname.split("/")[1]);
+    return fetch(value, init);
+  }) as typeof fetch;
+  return { fetchImpl, requests };
+}
+
+function refusingFetch(status: number, headers?: Record<string, string>) {
+  return vi.fn(
+    async () => new Response("refused", { status, headers }),
+  ) as typeof fetch;
+}
+
+describe("workflow catalog synchronization when GitHub refuses", () => {
+  beforeEach(() => {
+    vi.stubEnv("MIKE_WORKFLOWS_GITHUB_TOKEN", "");
+    vi.stubEnv("MIKE_WORKFLOWS_REF", "main");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    [401, undefined],
+    [403, { "x-ratelimit-remaining": "0" }],
+    [404, undefined],
+    [503, undefined],
+  ])(
+    "keeps an existing catalog on %i",
+    async (status, headers) => {
+      const { db, from, rpc } = catalogDb({ count: 169 });
+      const outcome = await syncWorkflowCatalogOrKeepExisting(db, {
+        fetchImpl: refusingFetch(status, headers),
+        retryDelaysMs: [],
+      });
+      expect(outcome).toMatchObject({
+        outcome: "kept",
+        workflows: 169,
+        error: { status },
+      });
+      expect(from).toHaveBeenCalledWith("mike_workflows");
+      expect(rpc).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["an empty catalog", { count: 0 }],
+    ["an unreadable catalog", { count: null, error: { code: "42501" } }],
+  ])("stays fatal with %s", async (_label, existing) => {
+    const { db } = catalogDb(existing);
+    await expect(
+      syncWorkflowCatalogOrKeepExisting(db, {
+        fetchImpl: refusingFetch(403, { "x-ratelimit-remaining": "0" }),
+        retryDelaysMs: [],
+      }),
+    ).rejects.toMatchObject({ status: 403, rateLimited: true });
+  });
+
+  it("counts only active workflows as a catalog to keep", async () => {
+    const { db } = catalogDb({ count: 0, inactive: 7 });
+    await expect(
+      syncWorkflowCatalogOrKeepExisting(db, {
+        fetchImpl: refusingFetch(403, { "x-ratelimit-remaining": "0" }),
+        retryDelaysMs: [],
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    const mixed = catalogDb({ count: 7, inactive: 3 });
+    await expect(
+      syncWorkflowCatalogOrKeepExisting(mixed.db, {
+        fetchImpl: refusingFetch(403, { "x-ratelimit-remaining": "0" }),
+        retryDelaysMs: [],
+      }),
+    ).resolves.toMatchObject({ outcome: "kept", workflows: 7 });
+  });
+
+  it.each(["commit", "archive"] as const)(
+    "keeps seven installed workflows when the %s body is cut off, after retrying",
+    async (cut) => {
+      const { fetchImpl, requests } = await interruptingGitHub(cut);
+      const temporaryRoot = await mkdtemp(
+        path.join(tmpdir(), "catalog-sync-test-"),
+      );
+      try {
+        const { db, rpc } = catalogDb({ count: 7 });
+        const outcome = await syncWorkflowCatalogOrKeepExisting(db, {
+          fetchImpl,
+          temporaryRoot,
+          retryDelaysMs: [0, 0],
+        });
+        expect(outcome).toMatchObject({ outcome: "kept", workflows: 7 });
+        if (outcome.outcome !== "kept") throw new Error("unreachable");
+        expect(outcome.error).toBeInstanceOf(WorkflowSourceError);
+        expect(outcome.error.status).toBeUndefined();
+        expect(
+          requests.filter((host) => host === (cut === "commit" ? "api" : "zip")),
+        ).toHaveLength(3);
+        expect(rpc).not.toHaveBeenCalled();
+        expect(await readdir(temporaryRoot)).toEqual([]);
+        const reported = new AppError(
+          "workflows.sync_failed",
+          "Mike workflow sync failed",
+          { cause: outcome.error },
+        );
+        const tags = diagnosticErrorTags(reported);
+        expect(tags).toMatchObject({
+          error_kind: "workflows.source_unavailable",
+          failure_code: "UND_ERR_SOCKET",
+        });
+        expect(tags).not.toHaveProperty("dependency_status");
+        expect(JSON.stringify(tags)).not.toMatch(/127\.0\.0\.1|github\.com/);
+      } finally {
+        await new Promise((resolve) => cutServer?.close(resolve));
+        await rm(temporaryRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("does not keep the catalog for failures that are not GitHub's", async () => {
+    storage.enabled = false;
+    const bytes = await sourceArchive();
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+      const value =
+        url instanceof Request ? url.url : url instanceof URL ? url.href : url;
+      if (new URL(value).hostname === "api.github.com") {
+        return new Response(JSON.stringify({ sha: COMMIT }), { status: 200 });
+      }
+      return new Response(bytes, { status: 200 });
+    }) as typeof fetch;
+    const { db, from } = catalogDb({ count: 169 });
+    const temporaryRoot = await mkdtemp(
+      path.join(tmpdir(), "catalog-sync-test-"),
+    );
+    try {
+      await expect(
+        syncWorkflowCatalogOrKeepExisting(db, { temporaryRoot, fetchImpl }),
+      ).rejects.toThrow("require configured S3-compatible storage");
+      expect(from).not.toHaveBeenCalled();
+    } finally {
+      storage.enabled = true;
+      await rm(temporaryRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("gives Sentry the status and the kind under the job's wrapper", async () => {
+    const { db } = catalogDb({ count: 0 });
+    const error = await syncWorkflowCatalogOrKeepExisting(db, {
+      fetchImpl: refusingFetch(403, { "x-ratelimit-remaining": "0" }),
+      retryDelaysMs: [],
+    }).catch((caught: unknown) => caught);
+    const reported = new AppError(
+      "workflows.sync_failed",
+      "Mike workflow sync failed",
+      { cause: error },
+    );
+    expect(diagnosticErrorTags(reported)).toMatchObject({
+      error_kind: "workflows.source_rate_limited",
+      dependency_status: 403,
+    });
   });
 });

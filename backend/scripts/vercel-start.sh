@@ -174,7 +174,7 @@ case "$role" in
     # to avoid the limit).
     (
       for attempt in 1 2 3 4 5 6; do
-        if node --enable-source-maps dist/jobs/syncWorkflows.js; then
+        if node --enable-source-maps dist/jobs/syncWorkflows.js --fail-if-kept; then
           exit 0
         fi
         log "workflow catalog sync failed (attempt $attempt); retrying in 20 minutes"

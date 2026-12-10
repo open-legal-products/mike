@@ -4,6 +4,7 @@ import { tmpdir } from "os";
 import path from "path";
 import JSZip, { type JSZipObject } from "jszip";
 import { parse as parseYaml } from "yaml";
+import { AppError } from "./appError";
 
 const DEFAULT_REPOSITORY = "Open-Legal-Products/mike-workflows";
 const DEFAULT_REF = "main";
@@ -16,6 +17,8 @@ const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_WORKFLOWS = 1_000;
 const MAX_ASSETS_PER_WORKFLOW = 50;
 const DOWNLOAD_TIMEOUT_MS = 30_000;
+const RETRY_DELAYS_MS = [1_000, 3_000];
+const MAX_RETRY_AFTER_MS = 10_000;
 
 const DEFAULT_QUICK_ACTION_PROMPT =
   "Execute this workflow on the selected documents.";
@@ -109,7 +112,44 @@ export type WorkflowCatalogSourceOptions = {
   githubToken?: string;
   fetchImpl?: typeof fetch;
   temporaryRoot?: string;
+  /** Waits between attempts after a 429 or 5xx; one retry per entry. */
+  retryDelaysMs?: readonly number[];
 };
+
+/**
+ * GitHub refused or could not serve the workflow source. `status` is a
+ * property, not only message text, so the privacy boundary can tag it as
+ * `dependency_status`; a network failure has no status and keeps its own
+ * code on the cause.
+ */
+export class WorkflowSourceError extends AppError {
+  readonly status?: number;
+  readonly rateLimited: boolean;
+  /** Whether the request carried a GitHub token. Never the token itself. */
+  readonly authenticated: boolean;
+
+  constructor(
+    message: string,
+    details: {
+      status?: number;
+      rateLimited?: boolean;
+      authenticated?: boolean;
+      cause?: unknown;
+    } = {},
+  ) {
+    const rateLimited = details.rateLimited === true;
+    super(
+      rateLimited
+        ? "workflows.source_rate_limited"
+        : "workflows.source_unavailable",
+      message,
+      details.cause === undefined ? undefined : { cause: details.cause },
+    );
+    this.rateLimited = rateLimited;
+    this.authenticated = details.authenticated === true;
+    if (details.status !== undefined) this.status = details.status;
+  }
+}
 
 type ParsedPack = {
   key: string;
@@ -227,23 +267,138 @@ async function fetchWithTimeout(
   });
 }
 
+function isRateLimited(response: Response): boolean {
+  if (response.status === 429) return true;
+  return (
+    response.status === 403 &&
+    (response.headers.get("x-ratelimit-remaining") === "0" ||
+      response.headers.has("retry-after"))
+  );
+}
+
+/**
+ * How long to wait before asking again, or null when the answer will not
+ * change soon: only 429 and 5xx are retried, and a Retry-After longer than
+ * a release job should sit through is not waited out.
+ */
+function retryDelay(response: Response, fallbackMs: number): number | null {
+  if (response.status !== 429 && response.status < 500) return null;
+  const retryAfter = response.headers.get("retry-after");
+  if (retryAfter === null) return fallbackMs;
+  const seconds = Number(retryAfter);
+  if (!Number.isFinite(seconds) || seconds < 0) return fallbackMs;
+  return seconds * 1_000 <= MAX_RETRY_AFTER_MS ? seconds * 1_000 : null;
+}
+
+/**
+ * A successful response whose body did not arrive whole: the connection
+ * closed or timed out mid-body, or it ended short of what it declared.
+ */
+class InterruptedBody {
+  constructor(readonly cause: unknown) {}
+}
+
+/** Any failure to read the body is the transport's, never the content's. */
+async function readBody<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (cause) {
+    throw new InterruptedBody(cause);
+  }
+}
+
+/**
+ * One GitHub request for the workflow source, with `consume` reading the
+ * successful response. A refusal is a WorkflowSourceError carrying the
+ * status; a body cut off after the headers is retried like a 5xx and then
+ * becomes a WorkflowSourceError with the transport failure as its cause.
+ */
+async function fetchWorkflowSource<T>(
+  url: string,
+  action: string,
+  githubToken: string | undefined,
+  options: WorkflowCatalogSourceOptions,
+  consume: (response: Response) => Promise<T>,
+): Promise<T> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const delays = options.retryDelaysMs ?? RETRY_DELAYS_MS;
+  for (let attempt = 0; ; attempt++) {
+    let response: Response;
+    try {
+      response = await fetchWithTimeout(
+        url,
+        { headers: githubHeaders(githubToken) },
+        fetchImpl,
+      );
+    } catch (cause) {
+      throw new WorkflowSourceError(`${action}: GitHub could not be reached`, {
+        authenticated: Boolean(githubToken),
+        cause,
+      });
+    }
+    if (response.ok) {
+      try {
+        return await consume(response);
+      } catch (error) {
+        if (!(error instanceof InterruptedBody)) throw error;
+        await response.body?.cancel().catch(() => undefined);
+        if (attempt < delays.length) {
+          await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+          continue;
+        }
+        throw new WorkflowSourceError(
+          `${action}: GitHub's response was cut off`,
+          { authenticated: Boolean(githubToken), cause: error.cause },
+        );
+      }
+    }
+    const wait =
+      attempt < delays.length ? retryDelay(response, delays[attempt]) : null;
+    if (wait !== null) {
+      await response.body?.cancel().catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      continue;
+    }
+    const rateLimited = isRateLimited(response);
+    await response.body?.cancel().catch(() => undefined);
+    throw new WorkflowSourceError(
+      `${action}: GitHub returned ${response.status}` +
+        (rateLimited
+          ? githubToken
+            ? " (rate limit exhausted for MIKE_WORKFLOWS_GITHUB_TOKEN)"
+            : " (anonymous rate limit exhausted; set MIKE_WORKFLOWS_GITHUB_TOKEN, a token with no scopes is enough)"
+          : ""),
+      {
+        status: response.status,
+        rateLimited,
+        authenticated: Boolean(githubToken),
+      },
+    );
+  }
+}
+
 export async function resolveWorkflowSourceCommit(
   options: WorkflowCatalogSourceOptions = {},
 ): Promise<{ repository: string; ref: string; commit: string }> {
   const { repository, ref, githubToken } = sourceConfiguration(options);
   if (COMMIT_PATTERN.test(ref)) return { repository, ref, commit: ref };
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const response = await fetchWithTimeout(
+  const body = await fetchWorkflowSource(
     `https://api.github.com/repos/${repository}/commits/${encodeURIComponent(ref)}`,
-    { headers: githubHeaders(githubToken) },
-    fetchImpl,
+    `Could not resolve ${repository}@${ref}`,
+    githubToken,
+    options,
+    async (response) => {
+      const text = await readBody(() => response.text());
+      // GitHub's API always answers 200 with JSON, so a body that does not
+      // parse is one a proxy or the connection cut short without an error.
+      try {
+        return JSON.parse(text) as unknown;
+      } catch (cause) {
+        throw new InterruptedBody(cause);
+      }
+    },
   );
-  if (!response.ok) {
-    throw new Error(
-      `Could not resolve ${repository}@${ref}: GitHub returned ${response.status}`,
-    );
-  }
-  const payload = asRecord(await response.json(), "GitHub commit response");
+  const payload = asRecord(body, "GitHub commit response");
   const commit = requiredString(payload.sha, "GitHub commit SHA");
   if (!COMMIT_PATTERN.test(commit)) {
     throw new Error("GitHub returned an invalid workflow source commit SHA");
@@ -257,17 +412,25 @@ async function downloadArchive(
   commit: string,
   options: WorkflowCatalogSourceOptions,
 ): Promise<void> {
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const response = await fetchWithTimeout(
+  await fetchWorkflowSource(
     `https://codeload.github.com/${repository}/zip/${commit}`,
-    { headers: githubHeaders(options.githubToken) },
-    fetchImpl,
+    `Could not download ${repository}@${commit}`,
+    sourceConfiguration(options).githubToken,
+    options,
+    (response) => writeArchive(archivePath, response),
   );
-  if (!response.ok) {
-    throw new Error(
-      `Could not download ${repository}@${commit}: GitHub returned ${response.status}`,
-    );
-  }
+}
+
+/**
+ * Stream the archive to disk. The body counts as complete only when the
+ * stream ends cleanly and, if GitHub declared a length, has all of it; a
+ * complete body that then fails to parse is a malformed archive, not an
+ * unavailable source.
+ */
+async function writeArchive(
+  archivePath: string,
+  response: Response,
+): Promise<void> {
   const declaredLength = Number(response.headers.get("content-length") ?? 0);
   if (declaredLength > MAX_ARCHIVE_BYTES) {
     throw new Error(
@@ -277,13 +440,27 @@ async function downloadArchive(
   if (!response.body) {
     throw new Error("GitHub returned an empty Mike workflows archive");
   }
+  await rm(archivePath, { force: true });
   const archive = await open(archivePath, "wx", 0o600);
   const reader = response.body.getReader();
   let receivedBytes = 0;
   try {
     while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
+      const { done, value } = await readBody(() => reader.read());
+      if (done) {
+        // A declared length counts encoded bytes; it is comparable only when
+        // the body arrived unencoded.
+        if (
+          declaredLength > 0 &&
+          !response.headers.has("content-encoding") &&
+          receivedBytes < declaredLength
+        ) {
+          throw new InterruptedBody(
+            new Error("Archive ended before its declared length"),
+          );
+        }
+        break;
+      }
       receivedBytes += value.byteLength;
       if (receivedBytes > MAX_ARCHIVE_BYTES) {
         await reader.cancel();
