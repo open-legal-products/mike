@@ -214,6 +214,45 @@ describe("OnboardingPracticePage", () => {
     );
   });
 
+  it("does not go on after Skip once the person has left the step", async () => {
+    let answer!: (invitations: unknown[]) => void;
+    listMyOrgInvitations.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const user = userEvent.setup();
+    const { unmount } = render(<OnboardingPracticePage />);
+
+    await user.click(screen.getByRole("button", { name: "Skip" }));
+    // The browser's Back, while the invitations are still being looked up.
+    unmount();
+    answer([]);
+    await listMyOrgInvitations.mock.results[0].value;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("still goes on after Skip when the lookup is slow and the person stays", async () => {
+    let answer!: (invitations: unknown[]) => void;
+    listMyOrgInvitations.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const user = userEvent.setup();
+    render(<OnboardingPracticePage />);
+
+    await user.click(screen.getByRole("button", { name: "Skip" }));
+    expect(push).not.toHaveBeenCalled();
+    answer([]);
+
+    await waitFor(() =>
+      expect(push).toHaveBeenCalledWith("/onboarding/models"),
+    );
+  });
+
   it("goes past the invitations step when there are none to answer, and counts three steps", async () => {
     listMyOrgInvitations.mockResolvedValue([]);
     const user = userEvent.setup();

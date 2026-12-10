@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listMyOrgInvitations } from "@/app/lib/mikeApi";
 
 export const INVITATIONS_STEP_PATH = "/onboarding/invitations";
@@ -85,7 +85,10 @@ export function resetInvitationsStepForTests() {
  * The onboarding steps' count and the invitations step's place among them.
  * `stepCount` is null until the answer is known (on the first step, for a
  * moment); `invitationsStepOr(skipTo)` resolves to the invitations step, or
- * to `skipTo` when there is none.
+ * to `skipTo` when there is none. It resolves to null when the person left
+ * the step that asked while the answer was on its way: the router's `push`
+ * outlives the page, so a late answer would otherwise take them forward
+ * again from wherever they went.
  */
 export function useInvitationsStep(userId: string) {
     const [hasStep, setHasStep] = useState<boolean | null>(() =>
@@ -100,9 +103,23 @@ export function useInvitationsStep(userId: string) {
             live = false;
         };
     }, [userId]);
+    // This showing of the step: gone once the step is left, and another one
+    // if the person comes back to it.
+    const visit = useRef<object | null>(null);
+    useEffect(() => {
+        const current = {};
+        visit.current = current;
+        return () => {
+            if (visit.current === current) visit.current = null;
+        };
+    }, []);
     const invitationsStepOr = useCallback(
-        async (skipTo: string) =>
-            (await hasInvitationsStep(userId)) ? INVITATIONS_STEP_PATH : skipTo,
+        async (skipTo: string): Promise<string | null> => {
+            const asked = visit.current;
+            const hasStep = await hasInvitationsStep(userId);
+            if (asked === null || visit.current !== asked) return null;
+            return hasStep ? INVITATIONS_STEP_PATH : skipTo;
+        },
         [userId],
     );
     return {

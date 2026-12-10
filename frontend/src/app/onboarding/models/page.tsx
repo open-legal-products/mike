@@ -152,7 +152,9 @@ function ModelStep({ userId }: { userId: string }) {
                     disabled={submitting}
                     onClick={() =>
                         void invitationsStepOr("/onboarding/practice").then(
-                            (path) => router.push(path),
+                            (path) => {
+                                if (path) router.push(path);
+                            },
                         )
                     }
                 >
