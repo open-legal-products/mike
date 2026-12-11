@@ -4,6 +4,7 @@ import type { ConnectorApprovalItem } from "@mike/contracts";
 import { streamChatTurn } from "./mikeApi";
 import { reportGatewayLimit } from "@/app/lib/errorReporting";
 import { offerDocEdit } from "@/app/lib/docxLiveEdit";
+import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import { beginAssistantTurn } from "./assistantTurns";
 import {
   consumeAssistantTurnStream,
@@ -15,6 +16,7 @@ import {
 vi.mock("./mikeApi", () => ({ streamChatTurn: vi.fn(), stopChatTurn: vi.fn() }));
 vi.mock("@/app/lib/errorReporting", () => ({ reportGatewayLimit: vi.fn() }));
 vi.mock("@/app/lib/docxLiveEdit", () => ({ offerDocEdit: vi.fn().mockResolvedValue(false) }));
+vi.mock("@/app/lib/projectChanges", () => ({ notifyProjectsChanged: vi.fn() }));
 const streamChatTurnMock = vi.mocked(streamChatTurn);
 const reportGatewayLimitMock = vi.mocked(reportGatewayLimit);
 
@@ -1657,6 +1659,55 @@ describe("document frames", () => {
   });
 });
 
+describe("workspace_action frames", () => {
+  const created = {
+    type: "workspace_action",
+    resource: "project",
+    action: "create",
+    status: "ok",
+    resource_id: "p9",
+    name: "Lease review",
+  };
+
+  it("records what the assistant did and tells the app a project changed", async () => {
+    expect(
+      await eventsOf([{ type: "tool_call_start", name: "create_project" }, created]),
+    ).toEqual([created, thinking]);
+    expect(notifyProjectsChanged).toHaveBeenCalledExactlyOnceWith({ action: "create", id: "p9" });
+  });
+
+  it("announces an approved delete, with the approval it answers", async () => {
+    const deleted = { ...created, action: "delete", resource_id: "p1", approval_id: "approve-delete" };
+    expect(await eventsOf([deleted])).toEqual([deleted, thinking]);
+    expect(notifyProjectsChanged).toHaveBeenCalledExactlyOnceWith({ action: "delete", id: "p1" });
+  });
+
+  it.each([
+    { type: "workspace_action", resource: "project", action: "list", status: "ok", count: 4 },
+    { type: "workspace_action", resource: "project", action: "read", status: "ok", resource_id: "p1", name: "Acme" },
+    {
+      type: "workspace_action", resource: "project", action: "update", status: "error",
+      resource_id: "p1", error: "Only the project owner can change these settings.",
+    },
+  ])("records a lookup or a refusal without refreshing anything: %j", async (event) => {
+    expect(await eventsOf([event])).toEqual([event, thinking]);
+    expect(notifyProjectsChanged).not.toHaveBeenCalled();
+  });
+
+  it("drops fields it does not know and frames it cannot read", async () => {
+    expect(
+      await eventsOf([
+        { ...created, name: 7, count: "many", injected: "x" },
+        { ...created, resource: "playbook" },
+        { ...created, action: "archive" },
+      ]),
+    ).toEqual([
+      { type: "workspace_action", resource: "project", action: "create", status: "ok", resource_id: "p9" },
+      thinking,
+    ]);
+  });
+});
+
 describe("ask_inputs frames", () => {
   const calendarApproval: ConnectorApprovalItem = {
     id: "approve-calendar",
@@ -1697,6 +1748,33 @@ describe("ask_inputs frames", () => {
     const items = [{ ...calendarApproval, ...invalid }, calendarApproval];
     expect(await eventsOf([{ type: "ask_inputs", event_id: "ask-calendar", items }])).toEqual([
       { type: "ask_inputs", event_id: "ask-calendar", items: [calendarApproval] },
+    ]);
+  });
+
+  const deleteApproval: ConnectorApprovalItem = {
+    id: "approve-delete",
+    kind: "approval",
+    connector_name: "Mike",
+    tool_name: "delete_project",
+    title: "Delete project",
+    arguments: { name: "Acme acquisition", documents: 3 },
+    binding: { type: "workspace", resource: "project", action: "delete", resource_id: "p1" },
+  };
+
+  it("keeps a live approval to delete a project", async () => {
+    const event = { type: "ask_inputs", event_id: "ask-delete", items: [deleteApproval] };
+    expect(await eventsOf([event])).toEqual([event]);
+  });
+
+  it.each([
+    { type: "workspace", resource: "project", action: "delete" },
+    { type: "workspace", resource: "project", action: "delete", resource_id: " " },
+    { type: "workspace", resource: "project", action: "update", resource_id: "p1" },
+    { type: "workspace", resource: "playbook", action: "delete", resource_id: "p1" },
+  ])("does not render a workspace approval it cannot name: %j", async (binding) => {
+    const items = [{ ...deleteApproval, binding }, deleteApproval];
+    expect(await eventsOf([{ type: "ask_inputs", event_id: "ask-delete", items }])).toEqual([
+      { type: "ask_inputs", event_id: "ask-delete", items: [deleteApproval] },
     ]);
   });
 

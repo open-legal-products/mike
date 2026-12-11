@@ -11,6 +11,7 @@ import {
     DocReadBlock,
     DocReplicatedBlock,
     ReasoningBlock,
+    WorkspaceActionBlock,
 } from "./EventBlocks";
 
 describe("reasoning scroll fade", () => {
@@ -340,5 +341,67 @@ describe("event line consistency", () => {
         expect(
             research.container.querySelector("svg.-rotate-90"),
         ).not.toBeNull();
+    });
+});
+
+describe("WorkspaceActionBlock", () => {
+    const base = { type: "workspace_action", resource: "project" } as const;
+
+    it.each([
+        ["create", "Created"],
+        ["update", "Updated"],
+        ["read", "Read"],
+    ] as const)("links a project the assistant %s to its page", (action, label) => {
+        render(
+            <WorkspaceActionBlock
+                event={{ ...base, action, status: "ok", resource_id: "p9", name: "Lease review" }}
+            />,
+        );
+        expect(screen.getByText(label)).toBeInTheDocument();
+        expect(
+            screen.getByRole("link", { name: "Open project Lease review" }),
+        ).toHaveAttribute("href", "/projects/p9");
+    });
+
+    it("names a deleted project without linking to a page that is gone", () => {
+        render(
+            <WorkspaceActionBlock
+                event={{ ...base, action: "delete", status: "ok", resource_id: "p1", name: "Acme" }}
+            />,
+        );
+        expect(screen.getByText("Deleted")).toBeInTheDocument();
+        expect(screen.getByText("Acme")).toBeInTheDocument();
+        expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    });
+
+    it("counts a listing", () => {
+        const { rerender } = render(
+            <WorkspaceActionBlock event={{ ...base, action: "list", status: "ok", count: 1 }} />,
+        );
+        expect(screen.getByText("1 project")).toBeInTheDocument();
+        rerender(
+            <WorkspaceActionBlock event={{ ...base, action: "list", status: "ok", count: 12 }} />,
+        );
+        expect(screen.getByText("12 projects")).toBeInTheDocument();
+    });
+
+    it("shows why an action was refused, and does not link the project", () => {
+        render(
+            <WorkspaceActionBlock
+                event={{
+                    ...base,
+                    action: "delete",
+                    status: "error",
+                    resource_id: "p1",
+                    name: "Acme",
+                    error: "Only a project owner can delete this project.",
+                }}
+            />,
+        );
+        expect(screen.getByText("Could not delete project")).toBeInTheDocument();
+        expect(
+            screen.getByText("Only a project owner can delete this project."),
+        ).toBeInTheDocument();
+        expect(screen.queryByRole("link")).not.toBeInTheDocument();
     });
 });

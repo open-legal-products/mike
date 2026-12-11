@@ -13,10 +13,12 @@ import {
 import type { AssistantEvent, Citation } from "@/app/components/shared/types";
 import type { AssistantTurnHandle } from "@/app/lib/assistantTurnTypes";
 import { offerDocEdit } from "@/app/lib/docxLiveEdit";
+import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import type {
   ConnectorApprovalItem,
   DocEditReplay,
   WebSource,
+  WorkspaceActionEvent,
 } from "@mike/contracts";
 
 /**
@@ -30,7 +32,9 @@ import type {
  * original POST and a `GET .../turn/:id/stream` resume — feed the same
  * frame loop, and the loop writes only to the turn record; whatever a host
  * needs to do with a frame (adopt a chat id, refresh a sidebar title) goes
- * through `hooks`.
+ * through `hooks`. The one thing it announces itself is a change the
+ * assistant made to the workspace (lib/projectChanges): every page showing
+ * projects needs that, whichever host is reading and even when none is.
  *
  * Frames carry SSE ids (the server's sequence numbers). The cursor keeps
  * the last one seen so a dropped connection is resumed from the next frame
@@ -152,6 +156,15 @@ function isConnectorApprovalItem(
           /^[a-f0-9]{64}$/.test(binding.connection_fingerprint)))
     );
   }
+  if (binding.type === "workspace") {
+    // One of Mike's own actions that waits for approval: deleting a project.
+    return (
+      binding.resource === "project" &&
+      binding.action === "delete" &&
+      typeof binding.resource_id === "string" &&
+      !!binding.resource_id.trim()
+    );
+  }
   return (
     binding.type === "google" &&
     (binding.provider === "gmail" || binding.provider === "google-calendar" || binding.provider === "google-drive") &&
@@ -159,6 +172,30 @@ function isConnectorApprovalItem(
     !!binding.grant_id.trim() &&
     (binding.etag === undefined || typeof binding.etag === "string")
   );
+}
+
+const WORKSPACE_ACTIONS = ["list", "read", "create", "update", "delete"] as const;
+
+/** A `workspace_action` frame as the event it records, or null if malformed. */
+function parseWorkspaceAction(
+  data: Record<string, unknown>,
+): WorkspaceActionEvent | null {
+  const action = WORKSPACE_ACTIONS.find((known) => known === data.action);
+  if (data.resource !== "project" || !action) return null;
+  const text = (value: unknown) =>
+    typeof value === "string" && value ? value : undefined;
+  const error = text(data.error);
+  return {
+    type: "workspace_action",
+    resource: "project",
+    action,
+    status: data.status === "error" ? "error" : "ok",
+    ...(text(data.resource_id) ? { resource_id: text(data.resource_id) } : {}),
+    ...(text(data.name) ? { name: text(data.name) } : {}),
+    ...(typeof data.count === "number" ? { count: data.count } : {}),
+    ...(error ? { error } : {}),
+    ...(text(data.approval_id) ? { approval_id: text(data.approval_id) } : {}),
+  };
 }
 
 function parseWebSources(value: unknown): WebSource[] {
@@ -647,6 +684,25 @@ export async function consumeAssistantTurnStream(
             workflow_id: data.workflow_id as string,
             title: data.title as string,
           });
+          continue;
+        }
+
+        if (data.type === "workspace_action") {
+          const event = parseWorkspaceAction(data);
+          if (event) {
+            pushEvent(event);
+            if (
+              event.status === "ok" &&
+              event.action !== "list" &&
+              event.action !== "read"
+            ) {
+              notifyProjectsChanged({
+                action: event.action,
+                id: event.resource_id,
+              });
+            }
+            pushThinkingPlaceholder();
+          }
           continue;
         }
 

@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listProjectsPage } from "@/app/lib/mikeApi";
+import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import { ToastViewportUI, clearToasts } from "@mike/ui";
 import { AppSidebar } from "./AppSidebar";
 
@@ -95,6 +96,16 @@ describe("AppSidebar failures", () => {
         await waitFor(() =>
             expect(listProjectsPage).toHaveBeenCalledTimes(2),
         );
+    });
+
+    // The assistant can create, rename or delete a project from any page.
+    it("lists recent projects again when the assistant changes one", async () => {
+        renderSidebar();
+        await waitFor(() => expect(listProjectsPage).toHaveBeenCalledTimes(1));
+
+        act(() => notifyProjectsChanged({ action: "create", id: "p9" }));
+
+        await waitFor(() => expect(listProjectsPage).toHaveBeenCalledTimes(2));
     });
 
     // A failed sign-out leaves the session live; signing out again is safe,

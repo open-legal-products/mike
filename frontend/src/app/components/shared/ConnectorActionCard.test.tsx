@@ -14,3 +14,19 @@ it("renders prototype-named MCP argument keys literally at every depth", () => {
     expect(screen.getByText(/constructor: nested/)).toHaveTextContent("toString: inner");
     expect(screen.getByText(/constructor: nested/)).toHaveTextContent("__proto__: literal");
 });
+
+it("says what approving a project delete destroys, and which project", () => {
+    render(<ConnectorActionCard item={{
+        id: "approval", kind: "approval", title: "Delete project", connector_name: "Mike",
+        tool_name: "delete_project",
+        binding: { type: "workspace", resource: "project", action: "delete", resource_id: "p1" },
+        arguments: { name: "Acme acquisition", cm_number: "100-2", documents: 3 },
+    }} />);
+    expect(screen.getByRole("article", { name: "Delete project on Mike" })).toBeInTheDocument();
+    expect(screen.getByText(/permanently deletes the project and everything in it/)).toHaveTextContent(
+        "This cannot be undone.",
+    );
+    expect(screen.getByText("Name", { selector: "dt" }).nextElementSibling).toHaveTextContent("Acme acquisition");
+    expect(screen.getByText("Client-matter number", { selector: "dt" }).nextElementSibling).toHaveTextContent("100-2");
+    expect(screen.getByText("Documents", { selector: "dt" }).nextElementSibling).toHaveTextContent("3");
+});

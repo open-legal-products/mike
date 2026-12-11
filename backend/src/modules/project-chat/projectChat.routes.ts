@@ -290,6 +290,7 @@ projectChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
                 conversationId: chatId,
                 includeMemory: true,
                 connectorApprovals: true,
+                workspaceTools: true,
                 memoryProjectId: projectId,
                 memorySharedAudience,
                 nonce,

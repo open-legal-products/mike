@@ -25,6 +25,7 @@ import {
 import { COURTLISTENER_TOOLS } from "../../modules/chat/engine/tools/courtlistenerTools";
 import { ASK_PARENT_TOOL, delegateTool } from "../../modules/chat/engine/tools/delegateTools";
 import { WORD_CLIENT_TOOLS } from "../../modules/chat/engine/tools/wordClientTools";
+import { WORKSPACE_RESOURCE_TOOLS } from "../../modules/chat/engine/tools/workspaceTools";
 import { webToolsFor } from "../../modules/chat/engine/tools/webSearchTools";
 import { WORKSPACE_TOOLS } from "../integrations/googleWorkspaceApi";
 import { DRIVE_WRITE_TOOLS } from "../integrations/googleDriveWrites";
@@ -360,6 +361,7 @@ describe("loadToolInputChecker", () => {
       ...PLAYBOOK_TOOLS,
       ...COURTLISTENER_TOOLS,
       ...WORD_CLIENT_TOOLS,
+      ...WORKSPACE_RESOURCE_TOOLS,
       ...webToolsFor("brave"),
       ASK_PARENT_TOOL,
       delegateTool("model-a", ["model-a", "model-b"]),

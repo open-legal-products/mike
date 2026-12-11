@@ -317,6 +317,29 @@ When opening a chat, missing workspace metadata means the detail is still loadin
 only an explicit null organization means Personal. Prefer the matching chat detail
 over a lightweight History row for workspace and attachment scope.
 
+### The assistant panel
+
+The assistant opens beside every page from **Ask Mike** in the sidebar footer
+(and the mobile bar). `GlobalAssistantPanel` is a sheet of its own, built like
+the tabular review's chat: the float tier, `rounded-2xl`, the window's 12px
+above, below and to the right, with its header and composer laid over the
+thread.
+
+- From `lg` up it docks in the shell's row after the content area, so the page
+  narrows instead of being covered. Its width is the user's, kept between
+  320px and 720px and never taking the sidebar and page below 640px together;
+  `app/lib/assistantPanelLayout.ts` owns that maths.
+- Below `lg` it floats over the page's right side, under the sidebar's drawer,
+  and takes a phone's full width. It is not restored open on a window that
+  small.
+- The resize handle is a `separator` on the panel's left edge that drags or
+  moves with the arrow keys, like `AssistantChatDivider`.
+- The toggle is a pressed button (`aria-pressed`), selected while the panel is
+  open. Do not add a second launcher to a page: the shell's is on every page.
+
+See [Workspace tools](workspace-tools.md) for what the panel's assistant can
+do to the workspace.
+
 ## Elevation and the glass surface
 
 The signature surface combines a light fill, hairline border, inset highlight

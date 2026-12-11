@@ -13,6 +13,7 @@ import {
 } from "react";
 import {
   PanelLeft,
+  PanelRight,
   ChevronsUpDown,
   ChevronDown,
   Loader2,
@@ -54,6 +55,8 @@ import {
 } from "@/app/components/shared/AppSidebarSkeuoIcons";
 import { listProjectsPage } from "@/app/lib/mikeApi";
 import { notifyError } from "@/app/lib/userFacingError";
+import { subscribeProjectChanges } from "@/app/lib/projectChanges";
+import { useAssistantPanel } from "@/app/contexts/AssistantPanelContext";
 import { useAssignLatest } from "@/app/hooks/useLatestRef";
 import type { Project } from "@/app/components/shared/types";
 import { cn } from "@/app/lib/utils";
@@ -125,6 +128,7 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
     } =
         useChatHistoryContext();
     const history = useSidebarHistory();
+    const assistantPanel = useAssistantPanel();
     const router = useRouter();
     const pathname = usePathname();
     const activeReviewId = pathname.match(/\/tabular-reviews\/([^/]+)/)?.[1] ?? null;
@@ -339,6 +343,16 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
             projectsRequestRef.current = request + 1;
         };
     }, [recentProjectsAttempt, userId, projectsCacheKey, workspaceParam]);
+
+    // A project the assistant created, renamed or deleted: load the list
+    // again. The rows on screen stay until the new ones arrive.
+    useEffect(
+        () =>
+            subscribeProjectChanges(() =>
+                setRecentProjectsAttempt((attempt) => attempt + 1),
+            ),
+        [],
+    );
 
     const retryLoadMoreRecentProjectsRef = useRef<(() => void) | null>(null);
     const loadMoreRecentProjects = useCallback(async () => {
@@ -975,8 +989,42 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                     )}
                 </div>
 
-                {/* User Profile */}
-                <div className="shrink-0">
+                {/* The assistant's side panel, then the account. */}
+                <div className="flex shrink-0 flex-col gap-1.5 pt-1.5">
+                    <button
+                        type="button"
+                        onClick={assistantPanel.toggle}
+                        aria-pressed={assistantPanel.open}
+                        aria-label="Ask Mike"
+                        title={
+                            !isOpen
+                                ? "Ask Mike"
+                                : assistantPanel.open
+                                  ? "Close the assistant panel"
+                                  : "Open the assistant panel"
+                        }
+                        className={cn(
+                            "h-7 w-full items-center gap-2 rounded-md px-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40",
+                            assistantPanel.open
+                                ? `${LIQUID_GLASS_SELECTED_CLASS} text-gray-900`
+                                : `text-gray-700 ${LIQUID_GLASS_HOVER_CLASS}`,
+                            !isOpen ? "hidden md:flex" : "flex",
+                        )}
+                    >
+                        <PanelRight
+                            aria-hidden="true"
+                            className="h-4 w-4 flex-shrink-0"
+                        />
+                        {isOpen && (
+                            <span
+                                className={`text-sm font-medium ${
+                                    shouldAnimate ? "sidebar-fade-in-2" : ""
+                                }`}
+                            >
+                                Ask Mike
+                            </span>
+                        )}
+                    </button>
                     {user && (
                         <Dropdown
                             open={isDropdownOpen}

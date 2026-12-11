@@ -132,7 +132,8 @@ export type AskInputItem =
   | ConnectorApprovalItem;
 
 /**
- * A connector write the server paused for the user's approval. The server
+ * A write the server paused for the user's approval: a connector's, or one of
+ * Mike's own workspace actions (see WorkspaceActionEvent). The server
  * creates these items, never the model's ask_inputs tool, and on approval it
  * runs the stored `action` from the persisted event — the client supplies
  * only the decision.
@@ -170,7 +171,43 @@ export type ConnectorApprovalBinding =
       provider: GoogleWorkspaceProvider | "google-drive";
       grant_id: string;
       etag?: string;
+    }
+  | {
+      /**
+       * One of Mike's own workspace actions. The item it names is read and
+       * authorized again when the approval runs; nothing else is trusted.
+       */
+      type: "workspace";
+      resource: WorkspaceResource;
+      action: "delete";
+      resource_id: string;
     };
+
+/** What the assistant can manage in the workspace. Projects are the first. */
+export type WorkspaceResource = "project";
+
+/**
+ * One workspace action the assistant took: listing, reading, creating,
+ * updating or deleting an item of the workspace itself (as opposed to a
+ * document inside it). Streamed when the action finishes and stored with the
+ * turn; a client refreshes what it shows of `resource` when one succeeds.
+ */
+export type WorkspaceActionEvent = {
+  type: "workspace_action";
+  resource: WorkspaceResource;
+  action: "list" | "read" | "create" | "update" | "delete";
+  status: "ok" | "error";
+  /** The item acted on. Absent for a list, and for a create that failed. */
+  resource_id?: string;
+  /** The item's name once the action ran (before it, for a delete). */
+  name?: string;
+  /** How many items a list returned. */
+  count?: number;
+  /** Written for the user; never a database or provider message. */
+  error?: string;
+  /** The approval item this action ran for, when it needed the user's approval. */
+  approval_id?: string;
+};
 
 export type AskInputsEvent = {
   type: "ask_inputs";
@@ -649,6 +686,7 @@ export type AssistantEvent =
   | CaseCitationEvent
   | CourtlistenerToolEvent
   | McpToolEvent
+  | WorkspaceActionEvent
   | WebToolEvent
   | DelegationEvent
   | ResponseDetailsEvent

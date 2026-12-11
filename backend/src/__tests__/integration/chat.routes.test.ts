@@ -509,6 +509,10 @@ describe("POST /chat — streaming endpoint", () => {
             expect.objectContaining({
                 emitDone: false,
                 memorySharedAudience: false,
+                // The assistant can manage projects, and can pause for the
+                // approval a delete needs.
+                workspaceTools: true,
+                connectorApprovals: true,
             }),
         );
         const systemPromptExtra = vi.mocked(chatLib.buildMessages).mock

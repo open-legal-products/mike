@@ -10,6 +10,7 @@ const SYNTHETIC_SPECS = [
     /tabular-chat-lifecycle\.spec\.ts/,
     /settings-search-latency\.spec\.ts/,
     /legal-data-hunter\.spec\.ts/,
+    /assistant-panel\.spec\.ts/,
 ];
 
 export default defineConfig({
