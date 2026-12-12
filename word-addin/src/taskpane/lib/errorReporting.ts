@@ -46,7 +46,6 @@ export const scrubEvent = scrubber.scrubEvent;
 // Reporting callers and automatic-capture deduplication share one registry.
 const markReported = scrubber.markReported;
 export const isReported = scrubber.isReported;
-export const markErrorHandled = scrubber.markReported;
 
 
 /** `service`/`surface` distinguish the pane from its ribbon and OAuth pages. */

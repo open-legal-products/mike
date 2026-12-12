@@ -599,7 +599,7 @@ export function panelDocumentFromCaseEvent(
 
 const PAGE_BREAK_SENTINEL = "[[PAGE_BREAK]]";
 
-export function isSpreadsheetFilename(filename: string): boolean {
+function isSpreadsheetFilename(filename: string): boolean {
   const ext = filename.split(".").pop()?.toLowerCase();
   return ext === "xlsx" || ext === "xlsm" || ext === "xls";
 }
