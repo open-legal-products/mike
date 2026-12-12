@@ -11,6 +11,7 @@ const {
   postgresOptions,
   stopPostgres,
   serviceError,
+  startPostgrest,
   startLocalStack,
   stopLocalStack,
   localStackActive,
@@ -66,6 +67,40 @@ test("Windows DLL loading failures are distinguishable from a database error", (
   assert.equal(serviceError("postgres", -1073741515).code, "MIKE_MISSING_RUNTIME");
   assert.equal(serviceError("postgres", 1).code, undefined);
 });
+
+// Use a real child and the normal readiness and shutdown code. A stale
+// child in the supervisor list would fail the next readiness check.
+for (const [platform, code, failures, attempts] of [
+  ["win32", 3, 2, 3],
+  ["win32", 3, 3, 3],
+  ["win32", 1, 1, 1],
+  ["darwin", 3, 1, 1],
+]) {
+  test(`PostgREST on ${platform} after ${failures} exit(s) with ${code} starts ${attempts} time(s)`, async (t) => {
+    const logs = fs.mkdtempSync(path.join(os.tmpdir(), "Mike data API "));
+    t.after(async () => {
+      await stopLocalStack();
+      fs.rmSync(logs, { recursive: true, force: true, maxRetries: 3 });
+    });
+    const count = path.join(logs, "attempts");
+    const ready = path.join(logs, "ready");
+    const script = `
+      const fs = require("node:fs");
+      const [count, ready] = process.argv.slice(1);
+      fs.appendFileSync(count, "x");
+      if (fs.statSync(count).size <= ${failures}) process.exit(${code});
+      fs.writeFileSync(ready, "ready");
+      setInterval(() => {}, 1000);
+    `;
+    const startup = startPostgrest({
+      bin: process.execPath, dirs: { logs }, platform,
+      args: ["-e", script, count, ready], probe: () => fs.existsSync(ready),
+    });
+    if (failures < attempts) await startup;
+    else await assert.rejects(startup, new RegExp(`postgrest exited with code ${code}`));
+    assert.equal(fs.statSync(count).size, attempts);
+  });
+}
 
 test("a missing service reports a boot failure instead of an unhandled spawn error", async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "Mike Missing "));

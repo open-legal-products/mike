@@ -244,7 +244,9 @@ try {
   page = await app.firstWindow();
   const input = page.getByPlaceholder("How can I help?");
   const heading = page.getByRole("heading", { name: FILE_ACCESS_HEADING });
-  await input.or(page.getByRole("button", { name: CONTINUE_LOCAL })).or(heading).first().waitFor({ timeout: 120_000 });
+  const failed = page.getByRole("heading", { name: "Connect to a Mike server" });
+  await input.or(page.getByRole("button", { name: CONTINUE_LOCAL })).or(heading).or(failed).first().waitFor({ timeout: 120_000 });
+  assert.equal(await failed.isVisible(), false, "the local workspace starts on relaunch");
   assert.equal(await heading.isVisible(), false, "the screen is not shown again after an answer");
   page = await openAssistant(app);
   assert.ok(await menuOffersScreen(app), `the Mike menu offers ${MENU_ITEM}`);

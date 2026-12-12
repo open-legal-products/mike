@@ -106,7 +106,9 @@ async function waitFor(name, probe, { timeoutMs = 60_000, intervalMs = 400 } = {
     if (dead) {
       if (dead.error) throw dead.error;
       const how = dead.proc.signalCode ? `on ${dead.proc.signalCode}` : `with code ${dead.proc.exitCode}`;
-      throw serviceError(`${dead.name} exited ${how} while waiting for ${name}`, dead.proc.exitCode);
+      const error = serviceError(`${dead.name} exited ${how} while waiting for ${name}`, dead.proc.exitCode);
+      error.service = dead.name;
+      throw error;
     }
     if (ready) return;
     await sleep(intervalMs);
@@ -126,6 +128,30 @@ function httpOk(url, allow = [200]) {
       resolve(false);
     });
   });
+}
+
+// The Windows PostgREST executable can exit with status 3 before opening
+// its port, including on a clean relaunch. Only retry that early exit. Keep
+// the database and auth service running, and never retry a timed-out listener.
+async function startPostgrest({ bin, dirs, env, platform = process.platform, args = [],
+  probe = () => httpOk(`http://127.0.0.1:${PORTS.postgrest}/`, [200, 401]) }) {
+  for (let attempt = 1; ; attempt++) {
+    const proc = spawnService("postgrest", bin, args, { dirs, env });
+    try {
+      await waitFor("postgrest", probe);
+      return;
+    } catch (error) {
+      if (platform !== "win32" || error.service !== "postgrest" || proc.exitCode !== 3 || attempt >= 3) {
+        throw error;
+      }
+      // waitFor monitors every child. Retire only this exited instance.
+      const index = children.findIndex((child) => child.proc === proc);
+      if (index === -1) throw error;
+      children.splice(index, 1);
+      console.warn("[mike-desktop] PostgREST exited with code 3 during startup. Retrying.");
+      await sleep(250 * attempt);
+    }
+  }
 }
 
 // --- Postgres helpers -------------------------------------------------------
@@ -367,7 +393,8 @@ async function startLocalStack(app, status = () => {}) {
 
     // 4. PostgREST
     status("Starting data API…");
-    spawnService("postgrest", paths.postgrest, [], {
+    await startPostgrest({
+      bin: paths.postgrest,
       dirs,
       env: {
         PGRST_DB_URI: `postgres://authenticator:${encodeURIComponent(secrets.dbPassword)}@127.0.0.1:${PORTS.postgres}/postgres`,
@@ -378,8 +405,6 @@ async function startLocalStack(app, status = () => {}) {
         PGRST_SERVER_PORT: String(PORTS.postgrest),
       },
     });
-    await waitFor("postgrest", () =>
-      httpOk(`http://127.0.0.1:${PORTS.postgrest}/`, [200, 401]));
 
     // 5. Gateway proxy (in-process)
     gatewayServer = await startGateway({ anonKey: secrets.anonKey, serviceRoleKey: secrets.serviceRoleKey });
@@ -505,6 +530,7 @@ module.exports = {
   postgresOptions,
   stopPostgres,
   serviceError,
+  startPostgrest,
   startLocalStack,
   stopLocalStack,
   localStackRunning,
