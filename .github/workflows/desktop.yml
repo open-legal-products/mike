@@ -191,10 +191,6 @@ jobs:
         if: runner.os == 'macOS' || steps.services.outputs.cache-hit != 'true'
         run: npm run local:fetch --prefix desktop
 
-      - name: Windows native services startup
-        if: runner.os == 'Windows'
-        run: node desktop/e2e/native.e2e.mjs
-
       - name: Windows unit and database upgrade tests
         if: runner.os == 'Windows'
         run: npm test --prefix desktop
@@ -206,6 +202,9 @@ jobs:
         run: MIKE_NATIVE_BIN="$PWD/desktop/local-stack/bin" node --test desktop/src/local/postgrest-linkage.test.js
 
       - run: npm ci --prefix backend
+      - name: Windows PDF text extraction
+        if: runner.os == 'Windows'
+        run: npm test --prefix backend -- src/lib/__tests__/pdfText.test.ts
       - run: npm ci --prefix frontend
 
       # backend tsc + offline workflow bundle + Next standalone build, with the

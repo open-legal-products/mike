@@ -10,6 +10,7 @@ vi.mock("../observability/sentry", async (importOriginal) => {
 
 import { diagnosticErrorTags } from "../observability/sentryPrivacy";
 import {
+  STANDARD_FONT_DATA_URL,
   countPagesWithoutText,
   extractPdfText,
   extractPdfTextForIndex,
@@ -44,6 +45,16 @@ function tinyPdf(): ArrayBuffer {
 }
 
 describe("PDF text extraction", () => {
+  it("uses a PDF.js font directory ending in a forward slash on every platform", () => {
+    expect(STANDARD_FONT_DATA_URL).toMatch(/\/standard_fonts\/$/);
+  });
+
+  it("indexes a PDF through the strict desktop upload reader", async () => {
+    const result = await extractPdfTextForIndex(tinyPdf());
+    expect(result.text).toContain("Hello reference");
+    expect(result.textlessPageCount).toBe(0);
+  });
+
   it.each([
     ["for the model", extractPdfTextForModel],
     ["as plain text", extractPdfText],

@@ -99,9 +99,9 @@ function answerSaveDialogs(app) {
     session.defaultSession.on("will-download", (_event, item) => {
       if (item.getSavePath()) return;
       globalThis.mikeE2eSaveDialogs = (globalThis.mikeE2eSaveDialogs ?? 0) + 1;
-      item.setSavePath(`${directory}/${item.getFilename()}`);
+      item.setSavePath(directory + item.getFilename());
     });
-  }, chosenInDialog);
+  }, chosenInDialog + path.sep);
 }
 const saveDialogs = (app) => app.evaluate(() => globalThis.mikeE2eSaveDialogs ?? 0);
 
