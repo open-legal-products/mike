@@ -29,7 +29,8 @@ Use the x64 setup executable from a Windows build. The local services need the
 [Microsoft Visual C++ Redistributable for x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 No separate Node, Go, Docker or PostgreSQL installation is needed to run Mike.
 Mike stores its settings under `%APPDATA%\Mike` and its local workspace under
-`%APPDATA%\Mike\local`. Downloads initially go to `%USERPROFILE%\Mike`
+`%LOCALAPPDATA%\Mike\local` to keep the database out of roaming profiles.
+Downloads initially go to `%USERPROFILE%\Mike`
 unless you select a different folder.
 
 To build from source, use Windows x64 with Git, x64 Node 22.19 or later,
@@ -301,15 +302,19 @@ runtime; browser requests use the frontend's same-origin `/api` gateway.
 The product uses the same web application and backend as the compose stack,
 with filesystem storage and explicit local runtime configuration.
 
+The workspace directory is `%LOCALAPPDATA%\Mike\local` on Windows and
+`~/Library/Application Support/Mike/local` on macOS. An explicit
+`MIKE_USER_DATA_DIR` keeps the workspace in the profile’s `local` directory.
+
 Per-install secrets (JWT secret, anon/service keys, DB password, signing
 secrets and local guest credentials) are minted on first run into
-`userData/local/secrets.json`; no installation secrets ship in the build. The
+the workspace’s `secrets.json` file. No installation secrets ship in the build. The
 Supabase gateway accepts only this installation's anon or service-role API key
 and rejects browser requests. Keys remain in the server processes; no placeholder
 key or Supabase token is baked into frontend JavaScript. Documents are plain files
-under `userData/local/storage` (backend `STORAGE_DRIVER=fs`); downloads use
+under `storage` (backend `STORAGE_DRIVER=fs`); downloads use
 expiring HMAC blob-token URLs instead of S3 presigning. Postgres data lives
-in `userData/local/pgdata`; each service logs to `userData/local/logs/`.
+in `pgdata`. Each service logs to `logs/` in the same workspace.
 
 ```bash
 npm run local:fetch    # once: postgres + postgrest binaries, gotrue built from source (needs go)

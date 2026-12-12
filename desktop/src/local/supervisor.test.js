@@ -15,7 +15,7 @@ const {
   stopLocalStack,
   localStackActive,
 } = require("./supervisor");
-const { stackPaths } = require("./config");
+const { dataPaths, stackPaths } = require("./config");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -33,6 +33,19 @@ test("the Windows package uses the supervisor and resolves PostgREST beside libp
   const mac = stackPaths({ isPackaged: true }, "darwin");
   assert.equal(mac.postgres, path.join(pg, "postgres"));
   assert.equal(mac.postgrest, path.join(bin, "postgrest"));
+});
+
+test("Windows stores the database and secrets locally and respects isolated profiles", () => {
+  const app = { getPath: () => path.resolve("profile") };
+  const env = { LOCALAPPDATA: path.resolve("Local AppData") };
+  const root = path.join(env.LOCALAPPDATA, "Mike", "local");
+  assert.equal(dataPaths(app, "win32", env).pgdata, path.join(root, "pgdata"));
+  assert.equal(dataPaths(app, "win32", env).secretsFile, path.join(root, "secrets.json"));
+  for (const paths of [
+    dataPaths(app, "win32", { ...env, MIKE_USER_DATA_DIR: app.getPath() }),
+    dataPaths(app, "win32", {}),
+    dataPaths(app, "darwin", env),
+  ]) assert.equal(paths.root, path.join(app.getPath(), "local"));
 });
 
 test("Windows keeps the database path out of pg_ctl's shell command and uses clean shutdown", () => {
@@ -57,8 +70,12 @@ test("Windows DLL loading failures are distinguishable from a database error", (
 test("a missing service reports a boot failure instead of an unhandled spawn error", async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "Mike Missing "));
   const original = process.resourcesPath;
+  const previousProfile = process.env.MIKE_USER_DATA_DIR;
+  process.env.MIKE_USER_DATA_DIR = tmp;
   process.resourcesPath = path.join(tmp, "resources");
   t.after(() => {
+    if (previousProfile === undefined) delete process.env.MIKE_USER_DATA_DIR;
+    else process.env.MIKE_USER_DATA_DIR = previousProfile;
     process.resourcesPath = original;
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   });

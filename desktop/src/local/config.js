@@ -51,10 +51,14 @@ function stackPaths(app, platform = process.platform) {
   };
 }
 
-// Per-install mutable state, quarantined under userData/local so wiping it
-// resets the local product without touching shell settings.
-function dataPaths(app) {
-  const root = path.join(app.getPath("userData"), "local");
+// Keep a live database, files and secrets out of Windows roaming profiles.
+// The shell keeps its original settings path. Explicit test profiles always
+// contain their own workspace, even when LOCALAPPDATA is present.
+function dataPaths(app, platform = process.platform, env = process.env) {
+  const base = platform === "win32" && !env.MIKE_USER_DATA_DIR && env.LOCALAPPDATA
+    ? path.join(env.LOCALAPPDATA, "Mike")
+    : app.getPath("userData");
+  const root = path.join(base, "local");
   return {
     root,
     pgdata: path.join(root, "pgdata"),
