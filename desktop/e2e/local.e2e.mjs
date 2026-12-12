@@ -30,6 +30,7 @@
 
 import { _electron as electron } from "playwright-core";
 import pg from "pg";
+import { reportStartup } from "./boot-diagnostics.mjs";
 import { mkdirSync, rmSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -155,20 +156,39 @@ const shot = async (page, name) => {
 
 // Playwright's Electron adapter calls app.quit() on close. In particular,
 // SIGTERM on Windows would kill the host before it could stop PostgreSQL.
-const launchApp = () => electron.launch({
-  executablePath: APP_BINARY,
-  args: [...(DEV ? ["."] : []), "--local", ...LAUNCH_ARGS],
-  cwd: DESKTOP,
-  env: {
-    ...process.env,
-    MIKE_SERVER_URL: "",
-    MIKE_DOWNLOAD_DIR: DOWNLOAD_DIR,
-    MIKE_E2E_LOGIN_ITEM: LOGIN_ITEM,
-    MIKE_E2E_CAPTURE_EXTERNAL: CAPTURE_FILE,
-    MIKE_E2E_DOWNLOAD_LOG: DOWNLOAD_LOG,
-    MIKE_USER_DATA_DIR: USER_DATA_DIR,
-  },
-});
+const launchApp = async () => {
+  const app = await electron.launch({
+    executablePath: APP_BINARY,
+    args: [...(DEV ? ["."] : []), "--local", ...LAUNCH_ARGS],
+    cwd: DESKTOP,
+    env: {
+      ...process.env,
+      MIKE_SERVER_URL: "",
+      MIKE_DOWNLOAD_DIR: DOWNLOAD_DIR,
+      MIKE_E2E_LOGIN_ITEM: LOGIN_ITEM,
+      MIKE_E2E_CAPTURE_EXTERNAL: CAPTURE_FILE,
+      MIKE_E2E_DOWNLOAD_LOG: DOWNLOAD_LOG,
+      MIKE_USER_DATA_DIR: USER_DATA_DIR,
+    },
+  });
+  app.on("console", (message) => {
+    if (!message.text().includes("local stack failed")) return;
+    reportStartup(USER_DATA_DIR, message.text());
+  });
+  return app;
+};
+
+// A startup error navigates to the server picker. Stop there instead of
+// timing out. Never copy service logs or profile data into public CI.
+async function waitForWorkspace(page, timeout) {
+  try {
+    await page.waitForURL((url) => url.origin === FRONTEND_URL || url.pathname.endsWith("/connect.html"), { timeout });
+    if (new URL(page.url()).origin !== FRONTEND_URL) throw new Error("Local stack failed to start");
+  } catch (error) {
+    reportStartup(USER_DATA_DIR);
+    throw error;
+  }
+}
 
 let app = await launchApp();
 let page;
@@ -185,9 +205,7 @@ try {
   assert(await page.getByRole("checkbox", { name: OPEN_AT_LOGIN }).isChecked(), "open at login starts on");
   assert((await page.locator("#save-folder").textContent()) === DOWNLOAD_DIR, "the screen proposes MIKE_DOWNLOAD_DIR");
   await page.getByRole("button", { name: FILE_ACCESS_CONTINUE, exact: true }).click();
-  await page.waitForURL((url) => url.href.startsWith(FRONTEND_URL), {
-    timeout: 180_000,
-  });
+  await waitForWorkspace(page, 180_000);
   await page.waitForURL(/\/login/, { timeout: 30_000 });
   const { saveFolder, openAtLogin } = JSON.parse(readFileSync(path.join(USER_DATA_DIR, "settings.json"), "utf8"));
   assert(saveFolder?.path === DOWNLOAD_DIR, `expected the save folder ${DOWNLOAD_DIR}, got ${JSON.stringify(saveFolder)}`);
@@ -406,7 +424,7 @@ try {
   const relaunchedAt = Date.now();
   app = await launchApp();
   page = await app.firstWindow();
-  await page.waitForURL((url) => url.href.startsWith(FRONTEND_URL), { timeout: 120_000 });
+  await waitForWorkspace(page, 120_000);
   const warmBootMs = Date.now() - relaunchedAt;
   await page
     .getByRole("button", { name: "Assistant", exact: true })
