@@ -49,6 +49,11 @@ const stored = [
     },
     { ref: 2, kind: "document", document_id: "gone", quote: "x" },
     { ref: 3, kind: "web", url: "https://example.com", quote: "y" },
+    {
+        ref: 4, kind: "document", document_id: "document-2", page: 3,
+        quote: "Either party may terminate immediately",
+        verified: false, verification: { verified: false },
+    },
 ];
 
 describe("priorCitationLines", () => {
@@ -57,6 +62,20 @@ describe("priorCitationLines", () => {
     it("records what each marker cited, under the handles the documents have now", () => {
         expect(priorCitationLines(stored, slugs, ref)).toEqual([
             `- cite_sources → [1] doc-1, page 3: "Either party may terminate on 30 days' written notice"`,
+        ]);
+    });
+
+    it("replays verified and legacy citations without renumbering them around a rejected quote", () => {
+        const doc = { kind: "document", document_id: "document-1", page: 3 };
+        const lines = priorCitationLines([
+            { ...doc, ref: 1, quote: "Written notice is required.", verified: true },
+            { ...doc, ref: 2, quote: "Oral notice is sufficient.", verified: false },
+            { ...doc, ref: 3, quote: "Notice takes effect on receipt." },
+        ], slugs, ref);
+
+        expect(lines).toEqual([
+            `- cite_sources → [1] doc-0, page 3: "Written notice is required."`,
+            `- cite_sources → [3] doc-0, page 3: "Notice takes effect on receipt."`,
         ]);
     });
 
