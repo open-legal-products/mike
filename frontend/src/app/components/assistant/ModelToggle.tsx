@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { memo, useEffect } from "react";
 import {
   ModelToggleUI,
   nearestReasoningLevelForModel,
@@ -65,7 +65,14 @@ interface Props {
   onReasoningChange?: (level: ReasoningLevel) => void;
 }
 
-export function ModelToggle({
+/**
+ * Memoized: a host such as the chat composer re-renders on every keystroke,
+ * and re-rendering a menu that is still animating closed gives each of its
+ * Radix items new children, so each runs its text-content effect and queues
+ * an update. Fast typing keeps those updates from running until React stops
+ * with "Maximum update depth exceeded". Hosts pass stable props.
+ */
+export const ModelToggle = memo(function ModelToggle({
   value,
   onChange,
   apiKeys,
@@ -145,4 +152,4 @@ export function ModelToggle({
       reasoningLevels={supportedReasoningLevels}
     />
   );
-}
+});
