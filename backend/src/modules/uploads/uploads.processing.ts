@@ -98,7 +98,10 @@ type UploadJobRow = {
 };
 
 export const UPLOAD_JOB_MAX_ATTEMPTS = 3;
-export const UPLOAD_JOB_LEASE_SECONDS = 30 * 60;
+// A running job renews its lease every minute (UPLOAD_WORKER_HEARTBEAT_MS),
+// so the lease only has to outlast a few missed renewals. It is how long a
+// job whose worker died waits before another worker takes it over.
+export const UPLOAD_JOB_LEASE_SECONDS = 5 * 60;
 // Same bounds as the background text jobs (documents.textJobs.ts): wait up
 // to a minute for the parser, then try again later without spending one of
 // the job's attempts.
@@ -113,7 +116,14 @@ const UPLOAD_WORKER_MAX_IDLE_POLL_MS = 15_000;
 const UPLOAD_WORKER_MAX_BACKOFF_MS = 30_000;
 const UPLOAD_WORKER_HEARTBEAT_MS = 60_000;
 const UPLOAD_SESSION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-const UPLOAD_TEMP_RETENTION_MS = 2 * UPLOAD_JOB_LEASE_SECONDS * 1000;
+// Outlasts the longest a job may run (UPLOAD_JOB_WALL_CLOCK_MS, at most an
+// hour), so a running job's files are never removed from under it.
+const UPLOAD_TEMP_RETENTION_MS = 60 * 60 * 1000;
+// A job that has not renewed its lease for this long lost its worker, or ran
+// past its wall-clock budget.
+const UPLOAD_JOB_SILENT_MS = 3 * UPLOAD_WORKER_HEARTBEAT_MS;
+/** Jobs this process has reported as abandoned, so each is reported once. */
+const reportedAbandonedJobs = new Set<string>();
 const TERMINAL_UPLOAD_ERROR_CODES = new Set([
   "direct_upload_failed",
   "size_mismatch",
@@ -1289,6 +1299,31 @@ export async function cleanupUploadSessions(db: Db): Promise<void> {
       .eq("status", "processing");
     if (fileError) throw fileError;
     await refreshUploadSessionStatus(db, job.session_id);
+  }
+
+  // Abandoned jobs are retried once their lease expires. Reported, so that
+  // how often a worker dies mid-job, and what it costs, can be seen.
+  const { data: abandonedJobs, error: abandonedError } = await db
+    .from("upload_processing_jobs")
+    .select("id, attempts, locked_at")
+    .eq("status", "running")
+    .lt("locked_at", new Date(now.getTime() - UPLOAD_JOB_SILENT_MS).toISOString())
+    .limit(20);
+  if (abandonedError) throw abandonedError;
+  if (reportedAbandonedJobs.size > 1000) reportedAbandonedJobs.clear();
+  for (const job of abandonedJobs ?? []) {
+    if (reportedAbandonedJobs.has(job.id)) continue;
+    reportedAbandonedJobs.add(job.id);
+    reportError(new AppError("upload.job_abandoned", "upload_job_stopped_renewing"), {
+      level: "warning",
+      fingerprint: ["upload-job-abandoned"],
+      tags: { component: "upload-worker", stage: "lease" },
+      extra: {
+        job_id: job.id,
+        attempts: job.attempts,
+        silent_seconds: Math.round((now.getTime() - Date.parse(job.locked_at)) / 1000),
+      },
+    });
   }
 
   const { data: sessions, error: sessionsError } = await db
