@@ -1,4 +1,4 @@
-// The set-up screen of the packaged Mac workspace: shown once before the
+// The set-up screen of the packaged workspace: shown once before the
 // local workspace opens, answered with Continue, never shown again, and
 // reachable from Mike → Files and Startup…. It proposes a folder for saved
 // files, which "Choose folder…" changes; downloads save there without a
@@ -21,7 +21,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  CHOOSE_FOLDER, FILE_ACCESS_CONTINUE, FILE_ACCESS_HEADING, FILE_ACCESS_REVISIT_HEADING, OPEN_AT_LOGIN,
+  CHOOSE_FOLDER, FILE_ACCESS_CONTINUE, CONTINUE_LOCAL, FILE_ACCESS_HEADING, FILE_ACCESS_REVISIT_HEADING, OPEN_AT_LOGIN,
 } from "./helpers.mjs";
 import { ARTIFACTS, deadline, launchWorkspace, openAssistant, screenshot } from "./pi-workspace.mjs";
 import { printVideos } from "./video.mjs";
@@ -141,7 +141,7 @@ async function firstLaunchScreen(app, userData, name) {
   await page.getByRole("heading", { name: FILE_ACCESS_HEADING }).waitFor({ timeout: 120_000 });
   assert.equal(await page.locator("#folder").textContent(), path.join(userData, "local"), "the screen shows the real data folder");
   assert.equal(await shownFolder(page), defaultFolder(userData), "the proposed folder is Mike in the (test) home folder");
-  assert.equal(await page.locator("#reveal-save").isVisible(), false, "Show in Finder waits until the folder exists");
+  assert.equal(await page.locator("#reveal-save").isVisible(), false, "Show folder waits until the folder exists");
   assert.equal((await settingsOf(userData).catch(() => ({}))).saveFolder, undefined, "nothing is recorded before Continue");
   assert.equal(await toggle(page).isChecked(), true, "open at login starts on");
   assert.equal(await loginItem(userData).catch(() => null), null, "the login item is untouched before Continue");
@@ -177,7 +177,7 @@ try {
   const picked = path.join(root, "picked folder");
   await openFromMenu(app, page);
   assert.equal(await shownFolder(page), defaultFolder(first));
-  assert.equal(await page.locator("#reveal-save").isVisible(), true, "Show in Finder once the folder exists");
+  assert.equal(await page.locator("#reveal-save").isVisible(), true, "Show folder once the folder exists");
   await chooseFolder(page, app, picked);
   await page.locator("#save-folder", { hasText: picked }).waitFor();
   await waitForSaveFolder(first, picked);
@@ -192,11 +192,11 @@ try {
   assert.equal(entry.savePath, path.join(picked, "second.txt"), "the next download lands in the new folder");
   console.log("Choose folder…: the next download landed in the new folder, and Cancel kept it.");
 
-  // The login item removed in System Settings: the menu shows what macOS
+  // The login item removed in System Settings: the menu shows what the system
   // reports, not the recorded choice, and turning it on applies at once.
   await setLoginItemOutsideMike(first, false);
   await openFromMenu(app, page);
-  assert.equal(await toggle(page).isChecked(), false, "the menu shows the login item macOS reports");
+  assert.equal(await toggle(page).isChecked(), false, "the menu shows the login item the system reports");
   await toggle(page).check();
   await waitForLoginItem(first, { openAtLogin: true, changes: [true, true] });
   assert.equal(await toggle(page).isChecked(), true);
@@ -211,12 +211,19 @@ try {
   await chooseFolder(page, app, unwritable);
   await waitForSaveFolder(first, unwritable);
   await done(page);
-  await chmod(unwritable, 0o500);
+  if (process.platform === "win32") {
+    // Windows ignores directory write bits. Replace the chosen folder with
+    // a file to reproduce the same failed-save path without changing ACLs.
+    await rm(unwritable, { recursive: true });
+    await writeFile(unwritable, "folder no longer available");
+  } else {
+    await chmod(unwritable, 0o500);
+  }
   entry = await download(app, "refused.txt");
   assert.equal(entry.via, "dialog", "an unwritable folder falls back to the save dialog");
   assert.equal(entry.savePath, path.join(chosenInDialog, "refused.txt"));
   assert.equal(await saveDialogs(app), 1);
-  assert.equal((await settingsOf(first)).saveFolderProblem?.code, "EACCES");
+  assert.equal((await settingsOf(first)).saveFolderProblem?.code, process.platform === "win32" ? "EEXIST" : "EACCES");
   await openFromMenu(app, page);
   await page.getByText(PROBLEM).waitFor();
   await screenshot(page, "file-access-04-folder-problem");
@@ -237,7 +244,7 @@ try {
   page = await app.firstWindow();
   const input = page.getByPlaceholder("How can I help?");
   const heading = page.getByRole("heading", { name: FILE_ACCESS_HEADING });
-  await input.or(page.getByRole("button", { name: "Continue on this Mac" })).or(heading).first().waitFor({ timeout: 120_000 });
+  await input.or(page.getByRole("button", { name: CONTINUE_LOCAL })).or(heading).first().waitFor({ timeout: 120_000 });
   assert.equal(await heading.isVisible(), false, "the screen is not shown again after an answer");
   page = await openAssistant(app);
   assert.ok(await menuOffersScreen(app), `the Mike menu offers ${MENU_ITEM}`);

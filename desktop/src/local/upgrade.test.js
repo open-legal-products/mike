@@ -3,7 +3,7 @@
 //
 // Why this exists: main's drift job proves "baseline schema.sql + migrations
 // added since == today's schema.sql" for deployments upgraded with psql. The
-// Mac app upgrades a user's workspace with schema.js instead (pure-JS `pg`,
+// desktop app upgrades a user's workspace with schema.js instead (pure-JS `pg`,
 // no psql in the bundle), so that guarantee said nothing about it — and a
 // migration psql applies happily (#505's CREATE INDEX CONCURRENTLY) took
 // every existing installation down at boot while the packaged first-run e2e
@@ -27,6 +27,9 @@ const { spawn, spawnSync } = require("node:child_process");
 const { Client } = require("pg");
 const schema = require("./schema");
 const { TRANSACTION_BLOCK_ERROR } = require("./sql");
+const { stackPaths } = require("./config");
+const { localEnvironment } = require("./environment");
+const { hasExited, initdbArgs, postgresOptions, stopPostgres } = require("./supervisor");
 
 // Same pin as schema-drift.yml, for the same reason: a commit where
 // schema.sql and the migrations were in agreement. Advance both together.
@@ -34,19 +37,19 @@ const BASELINE_REF = "9a1277ba99cbd7dfae77e5b882e5cef8521fca2f";
 
 const REPO = path.resolve(__dirname, "..", "..", "..");
 const BACKEND = path.join(REPO, "backend");
-const PG_BIN = path.join(__dirname, "..", "..", "local-stack", "bin", "pg", "bin");
+const paths = stackPaths({ isPackaged: false });
 const FINGERPRINT_SQL = path.join(BACKEND, "scripts", "schema-fingerprint.sql");
 
-const pgAvailable = fs.existsSync(path.join(PG_BIN, "postgres"));
+const pgAvailable = fs.existsSync(paths.postgres);
 const gitHasBaseline =
   spawnSync("git", ["-C", REPO, "cat-file", "-e", `${BASELINE_REF}^{commit}`]).status === 0;
 const required = process.env.MIKE_REQUIRE_LOCAL_STACK === "1";
 if (required) {
-  assert.ok(pgAvailable, `MIKE_REQUIRE_LOCAL_STACK=1 but no postgres at ${PG_BIN} — run local:fetch`);
+  assert.ok(pgAvailable, `MIKE_REQUIRE_LOCAL_STACK=1 but no postgres at ${paths.postgres} — run local:fetch`);
   assert.ok(gitHasBaseline, `MIKE_REQUIRE_LOCAL_STACK=1 but git cannot see ${BASELINE_REF} — shallow clone?`);
 }
 const skip = !pgAvailable
-  ? `bundled postgres not fetched (${PG_BIN})`
+  ? `bundled postgres not fetched (${paths.postgres})`
   : !gitHasBaseline
     ? `baseline ${BASELINE_REF} not in git history`
     : false;
@@ -72,15 +75,17 @@ async function freePort() {
 // A throwaway cluster from the same binaries the app bundles. Trust auth on
 // loopback: this is a test database that lives for a few seconds.
 async function startCluster() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mike-upgrade-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "Mike upgrade test "));
   const pgdata = path.join(dir, "pgdata");
-  const res = spawnSync(path.join(PG_BIN, "initdb"),
-    ["-D", pgdata, "-U", "postgres", "-E", "UTF8", "--auth=trust"], { encoding: "utf8" });
-  if (res.status !== 0) throw new Error(`initdb failed: ${res.stderr}`);
+  const res = spawnSync(paths.initdb, [...initdbArgs(pgdata), "--auth=trust"],
+    { encoding: "utf8", env: localEnvironment(), windowsHide: true });
+  if (res.error) throw res.error;
+  if (res.status !== 0) throw new Error(`initdb failed (${res.status}): ${res.stderr}`);
   const port = await freePort();
-  const proc = spawn(path.join(PG_BIN, "postgres"),
-    ["-D", pgdata, "-p", String(port), "-c", "listen_addresses=127.0.0.1", "-k", "", "-c", "fsync=off"],
-    { stdio: ["ignore", "ignore", "pipe"] });
+  const { args, env, stdin } = postgresOptions(pgdata, port);
+  if (process.platform !== "win32") args.push("-c", "fsync=off");
+  const proc = spawn(paths.postgres, args,
+    { env: localEnvironment(env), stdio: [stdin, "ignore", "pipe"], windowsHide: true });
   let stderr = "";
   proc.stderr.on("data", (d) => { stderr += d; });
   const withPg = async (fn) => {
@@ -90,15 +95,24 @@ async function startCluster() {
   };
   const deadline = Date.now() + 30_000;
   for (;;) {
-    if (proc.exitCode !== null) throw new Error(`postgres exited: ${stderr}`);
+    if (hasExited(proc)) throw new Error(`postgres exited (${proc.exitCode}): ${stderr}`);
     try { await withPg((c) => c.query("select 1")); break; } catch { /* booting */ }
-    if (Date.now() > deadline) throw new Error(`postgres never came up: ${stderr}`);
+    if (Date.now() > deadline) {
+      proc.kill("SIGKILL");
+      throw new Error(`postgres never came up: ${stderr}`);
+    }
     await sleep(200);
   }
   const stop = async () => {
-    proc.kill("SIGINT");
-    await new Promise((r) => { proc.on("exit", r); setTimeout(r, 10_000); });
-    fs.rmSync(dir, { recursive: true, force: true });
+    stopPostgres(proc);
+    const deadline = Date.now() + 10_000;
+    while (!hasExited(proc) && Date.now() < deadline) await sleep(50);
+    if (!hasExited(proc)) {
+      proc.kill("SIGKILL");
+      throw new Error(`postgres did not shut down: ${stderr}`);
+    }
+    assert.ok(!fs.existsSync(path.join(pgdata, "postmaster.pid")), `unclean shutdown: ${stderr}`);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   };
   return { withPg, stop };
 }

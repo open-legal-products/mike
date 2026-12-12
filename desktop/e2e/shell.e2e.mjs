@@ -1,5 +1,5 @@
-// The packaged app without the bundled stack (dist:shell, and every Windows
-// build): there is nothing to run on this computer, so the first launch shows
+// The packaged app without the bundled stack (dist:shell):
+// there is nothing to run on this computer, so the first launch shows
 // the connection screen. It starts empty, refuses a Mike-hosted address, and
 // saves and opens a self-hosted one, here a loopback page. A launch with
 // --server-url opens that server without saving it. Neither page of the
@@ -37,7 +37,7 @@ try {
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
   const launch = async (userData, args = []) => recordLaunch(await electron.launch({
-    executablePath: process.env.MIKE_E2E_BINARY || packagedAppBinary(path.join(import.meta.dirname, "..")),
+    executablePath: packagedAppBinary(path.join(import.meta.dirname, "..")),
     args: [...args, ...LAUNCH_ARGS],
     env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_SERVER_URL: "" },
     ...videoOptions(),
@@ -58,7 +58,7 @@ try {
   await page.getByRole("heading", { name: "Connect to a Mike server" }).waitFor({ timeout: 60_000 });
   const address = page.getByLabel("Server URL");
   assert.equal(await address.inputValue(), "");
-  assert.equal(await page.getByRole("button", { name: "Run locally on this Mac" }).isVisible(), false);
+  assert.equal(await page.locator("#run-local").isVisible(), false);
 
   await address.fill("https://app.mikeoss.com");
   await page.getByRole("button", { name: "Save & Connect" }).click();

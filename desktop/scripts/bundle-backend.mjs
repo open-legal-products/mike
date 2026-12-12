@@ -1,4 +1,4 @@
-// Bundle the staged backend (stage-local-stack.sh) into a few files and keep
+// Bundle the staged backend (stage-local-stack.mjs) into a few files and keep
 // only the packages that must stay on disk, so the app does not ship the
 // backend's whole production install.
 //

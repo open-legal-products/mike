@@ -1,4 +1,4 @@
-// Exercise the self-contained Mac product with only the model service replaced.
+// Exercise the self-contained product with only the model service replaced.
 // The tool response, authenticated chat route, journal and history are real.
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
-import { FILE_ACCESS_HEADING, LAUNCH_ARGS, completeOnboardingIfRequired, continueSetup, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
+import { CONTINUE_LOCAL, FILE_ACCESS_HEADING, LAUNCH_ARGS, completeOnboardingIfRequired, continueSetup, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
 import { printVideos, recordLaunch, videoOptions } from "./video.mjs";
 
 const model = "local-fixture";
@@ -90,13 +90,13 @@ try {
   }));
   app = await launch();
   page = await app.firstWindow();
-  // The first launch opens the set-up screen of this Mac's workspace, with
+  // The first launch opens the set-up screen of the local workspace, with
   // no other workspace to choose.
   await page.getByRole("heading", { name: FILE_ACCESS_HEADING }).waitFor(deadline);
   await page.screenshot({ scale: "css", animations: "disabled", caret: "hide", path: path.join(artifactDirectory, "workspace-setup.png") });
-  console.log("First launch opened the set-up screen of the Mac workspace.");
+  console.log("First launch opened the set-up screen of the local workspace.");
   await continueSetup(page);
-  await page.getByRole("button", { name: "Continue on this Mac" }).click(deadline);
+  await page.getByRole("button", { name: CONTINUE_LOCAL }).click(deadline);
   await completeOnboardingIfRequired(page);
   await dismissFirstRunOverlay(page);
   const input = page.getByPlaceholder("How can I help?");
@@ -120,42 +120,56 @@ try {
   await page.getByRole("button", { name: "Stop response", exact: true }).waitFor({ state: "hidden", ...deadline });
   const chatUrl = page.url();
 
-  // Back and Forward beside the window controls, which a browser would provide.
+  // macOS also has buttons in its inset title bar and swipe gestures.
+  // On Windows, exercise the actual Back and Forward menu handlers.
+  const navigateMenu = (label) => app.evaluate(({ Menu }, label) => {
+    const item = Menu.getApplicationMenu().items.flatMap((item) => item.submenu?.items ?? [])
+      .find((item) => item.label === label);
+    item.click();
+  }, label);
+  const mac = process.platform === "darwin";
   const back = page.getByRole("button", { name: "Back", exact: true });
   const forward = page.getByRole("button", { name: "Forward", exact: true });
-  await back.waitFor();
-  assert.equal(await forward.isDisabled(), true, "nothing to go forward to yet");
-  await back.click();
+  if (mac) {
+    await back.waitFor();
+    assert.equal(await forward.isDisabled(), true, "nothing to go forward to yet");
+    await back.click();
+  } else {
+    await navigateMenu("Back");
+  }
   await page.waitForURL(`${origin}/assistant`, deadline);
   await page.getByPlaceholder("How can I help?").waitFor();
   await page.screenshot({ scale: "css", animations: "disabled", caret: "hide", path: path.join(artifactDirectory, "workspace-back.png") });
-  await forward.click();
+  if (mac) await forward.click();
+  else await navigateMenu("Forward");
   await page.waitForURL(chatUrl, deadline);
   await page.getByText(expectedAnswer, { exact: true }).last().waitFor(deadline);
-  assert.equal(await forward.isDisabled(), true);
+  if (mac) assert.equal(await forward.isDisabled(), true);
   const menu = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items
     .flatMap((item) => item.submenu?.items ?? [])
     .filter((item) => ["Back", "Forward"].includes(item.label))
     .map((item) => `${item.label} ${item.accelerator} ${item.enabled}`));
   assert.deepEqual(menu, ["Back CmdOrCtrl+[ true", "Forward CmdOrCtrl+] true"]);
-  // Two fingers: the wheel events a trackpad swipe produces.
-  await page.mouse.move(700, 400);
-  await page.mouse.wheel(-200, 0);
-  await page.waitForURL(`${origin}/assistant`, deadline);
-  await page.waitForTimeout(300);
-  await page.mouse.wheel(200, 0);
-  await page.waitForURL(chatUrl, deadline);
-  await page.getByText(expectedAnswer, { exact: true }).last().waitFor(deadline);
-  // Three fingers: the window's own event.
-  const swipe = (direction) => app.evaluate(({ BrowserWindow }, direction) => {
-    BrowserWindow.getAllWindows()[0].emit("swipe", {}, direction);
-  }, direction);
-  await swipe("left");
-  await page.waitForURL(`${origin}/assistant`, deadline);
-  await swipe("right");
-  await page.waitForURL(chatUrl, deadline);
-  await page.getByText(expectedAnswer, { exact: true }).last().waitFor(deadline);
-  console.log("Back and Forward work from the title bar and the swipe gesture and are in the View menu.");
+  if (mac) {
+    // Two fingers: the wheel events a trackpad swipe produces.
+    await page.mouse.move(700, 400);
+    await page.mouse.wheel(-200, 0);
+    await page.waitForURL(`${origin}/assistant`, deadline);
+    await page.waitForTimeout(300);
+    await page.mouse.wheel(200, 0);
+    await page.waitForURL(chatUrl, deadline);
+    await page.getByText(expectedAnswer, { exact: true }).last().waitFor(deadline);
+    // Three fingers: the window's own event.
+    const swipe = (direction) => app.evaluate(({ BrowserWindow }, direction) => {
+      BrowserWindow.getAllWindows()[0].emit("swipe", {}, direction);
+    }, direction);
+    await swipe("left");
+    await page.waitForURL(`${origin}/assistant`, deadline);
+    await swipe("right");
+    await page.waitForURL(chatUrl, deadline);
+    await page.getByText(expectedAnswer, { exact: true }).last().waitFor(deadline);
+  }
+  console.log("Back and Forward passed.");
   await page.screenshot({ scale: "css", animations: "disabled", caret: "hide", path: path.join(artifactDirectory, "workspace-tool-reply.png") });
   await app.close();
   app = await launch();

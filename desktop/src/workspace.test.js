@@ -1,6 +1,14 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { selfHostedServerUrl, workspaceMode } = require("./workspace");
+const { selfHostedServerUrl, supportsLocalStack, workspaceMode } = require("./workspace");
+
+test("local services target Apple Silicon and Windows x64", () => {
+  assert.equal(supportsLocalStack("darwin", "arm64"), true);
+  assert.equal(supportsLocalStack("win32", "x64"), true);
+  assert.equal(supportsLocalStack("darwin", "x64"), false);
+  assert.equal(supportsLocalStack("win32", "arm64"), false);
+  assert.equal(supportsLocalStack("linux", "x64"), false);
+});
 
 const hosted = "https://app.mikeoss.com";
 const firm = "https://mike.firm.example";

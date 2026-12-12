@@ -26,6 +26,7 @@ import path from "node:path";
 export const MAC_DIST_DIR = process.arch === "arm64" ? "mac-arm64" : "mac";
 
 export function packagedAppBinary(desktopDir) {
+  if (process.env.MIKE_E2E_BINARY) return process.env.MIKE_E2E_BINARY;
   if (process.platform === "win32") {
     const directory = process.arch === "x64" ? "win-unpacked" : `win-${process.arch}-unpacked`;
     return path.join(desktopDir, "dist", directory, "MikeOSS.exe");
@@ -48,14 +49,16 @@ export function packagedAppBinary(desktopDir) {
 export const LAUNCH_ARGS = process.platform === "darwin" ? ["-ApplePersistenceIgnoreState", "YES"] : [];
 
 // desktop/src/pages/file-access.html, the set-up screen shown once before the
-// local workspace opens on macOS. Continue records the folder shown for saved
+// local workspace opens. Continue records the folder shown for saved
 // files and "Open Mike when you log in". Under any suite neither reaches the
 // real machine: the proposed folder is MIKE_DOWNLOAD_DIR, or lies inside
 // MIKE_USER_DATA_DIR; "Choose folder…" answers from MIKE_E2E_PICK_FOLDER; the
 // login item is a file named by MIKE_E2E_LOGIN_ITEM, or memory
 // (desktop/src/file-access.js, desktop/src/login-item.js).
-export const FILE_ACCESS_HEADING = "Set up Mike on this Mac";
-export const FILE_ACCESS_REVISIT_HEADING = "Mike on this Mac";
+const device = process.platform === "win32" ? "PC" : "Mac";
+export const FILE_ACCESS_HEADING = `Set up Mike on this ${device}`;
+export const FILE_ACCESS_REVISIT_HEADING = `Mike on this ${device}`;
+export const CONTINUE_LOCAL = `Continue on this ${device}`;
 export const FILE_ACCESS_CONTINUE = "Continue";
 export const CHOOSE_FOLDER = "Choose folder…";
 export const OPEN_AT_LOGIN = "Open Mike when you log in";

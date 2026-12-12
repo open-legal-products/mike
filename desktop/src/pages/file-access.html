@@ -40,6 +40,7 @@
           14px/1.5 -apple-system,
           BlinkMacSystemFont,
           "SF Pro Text",
+          "Segoe UI",
           sans-serif;
         /* The whole page is draggable chrome except the card. */
         -webkit-app-region: drag;
@@ -144,17 +145,17 @@
   </head>
   <body>
     <main>
-      <h1 id="title">Set up Mike on this Mac</h1>
+      <h1 id="title">Set up Mike</h1>
       <h2>Your files</h2>
       <p>Mike keeps your workspace in this folder. It holds the database, the documents you add and the logs.</p>
       <div class="folder" id="folder"></div>
-      <p class="reveal"><a id="reveal" href="#">Show in Finder</a></p>
+      <p class="reveal"><a id="reveal" href="#">Show folder</a></p>
       <p>Documents you add are copied into this folder. They stay on this computer.</p>
       <h2>Saved files</h2>
       <p>Files you download from Mike are saved in this folder.</p>
       <div class="folder" id="save-folder"></div>
       <p class="reveal links">
-        <a id="reveal-save" href="#" hidden>Show in Finder</a>
+        <a id="reveal-save" href="#" hidden>Show folder</a>
         <a id="choose" href="#">Choose folder…</a>
       </p>
       <p class="problem" id="save-problem" hidden>Mike cannot save files to this folder, so it asks where to save each download. Choose another folder.</p>
@@ -171,23 +172,26 @@
       const revisit = params.get("revisit") === "1";
       const api = window.mikeDesktop.fileAccess;
       const status = document.getElementById("status");
-      if (revisit) {
-        document.getElementById("title").textContent = "Mike on this Mac";
-        document.title = "Mike on this Mac";
+      const windows = window.mikeDesktop.platform === "win32";
+      const device = windows ? "PC" : "Mac";
+      document.title = `${revisit ? "Mike" : "Set up Mike"} on this ${device}`;
+      document.getElementById("title").textContent = document.title;
+      for (const id of ["reveal", "reveal-save"]) {
+        document.getElementById(id).textContent = windows ? "Show in File Explorer" : "Show in Finder";
       }
       const link = (id, onClick) => document.getElementById(id).addEventListener("click", (event) => {
         event.preventDefault();
         onClick();
       });
 
-      // The login item: shown only where Mike supports it (macOS). On first
+      // The login item: shown only where Mike supports it. On first
       // run the toggle starts on and continuing confirms it; on revisit it
-      // shows what macOS reports and each change applies at once.
+      // shows what the system reports and each change applies at once.
       const loginSupported = params.has("openAtLogin");
       const toggle = document.getElementById("open-at-login");
       const loginNote = document.getElementById("login-note");
       const LOGIN_TEXT = {
-        on: "Your workspace starts with your Mac, so it is ready when you need it.",
+        on: `Your workspace starts with your ${device}, so it is ready when you need it.`,
         "requires-approval": "macOS needs your approval. Open System Settings, choose General, then Login Items, and allow Mike.",
       };
       const showLogin = (state) => {
@@ -208,7 +212,7 @@
         try {
           const state = await api.setOpenAtLogin(wanted);
           showLogin(state);
-          status.textContent = state.openAtLogin === wanted ? "" : "macOS did not change this setting.";
+          status.textContent = state.openAtLogin === wanted ? "" : "The system did not change this setting.";
         } finally {
           toggle.disabled = false;
         }

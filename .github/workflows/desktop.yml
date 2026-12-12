@@ -1,4 +1,4 @@
-# CI for the portable desktop app and the macOS-only bundled web stack.
+# CI for the portable desktop app and the bundled macOS and Windows workspaces.
 #
 # Until this workflow existed nothing in CI ran a line of desktop/, so the
 # branch drifted from main silently: main merged a migration written for
@@ -26,9 +26,8 @@
 # first launch shows there, and a loopback page standing in for a
 # self-hosted server.
 #
-# The local stack jobs use macOS runners because the stack is darwin/arm64 only (the fetch
-# script pulls darwin-arm64 Postgres/PostgREST and builds GoTrue for it).
-# No secrets, no external services: everything binds to loopback.
+# The Windows job installs the NSIS package into a path with spaces and
+# drives that installed binary. Both platforms use isolated local profiles.
 name: Desktop
 
 on:
@@ -53,6 +52,11 @@ on:
       - "e2e/fixtures/**"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
+    inputs:
+      windows_only:
+        description: Run only the Windows installer and shell tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -68,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
+        os: ${{ fromJSON(inputs.windows_only && '["windows-2025"]' || '["macos-15","windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     defaults:
@@ -89,20 +93,12 @@ jobs:
       - name: Install the Windows build
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $setup = Get-Item dist/*.exe
-          $installationDir = Join-Path $env:RUNNER_TEMP "Mike Desktop"
-          $process = Start-Process $setup.FullName -ArgumentList "/S /D=$installationDir" -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
-          # The installed executable is named after the productName that built it.
-          $productName = (Get-Content electron-builder.json -Raw | ConvertFrom-Json).productName
-          $binary = Get-Item (Join-Path $installationDir "$productName.exe")
-          "MIKE_E2E_BINARY=$($binary.FullName)" >> $env:GITHUB_ENV
+        run: ./scripts/install-test-build.ps1
       - run: npm run e2e:shell
 
   unit:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
+    if: inputs.windows_only != true && (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     name: Desktop unit and upgrade tests
     runs-on: macos-15
     timeout-minutes: 20
@@ -148,12 +144,18 @@ jobs:
   packaged:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
     if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
-    name: Packaged app first run and returning user
-    runs-on: macos-15
-    timeout-minutes: 45
+    name: Packaged app first run and returning user (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.windows_only && '["windows-2025"]' || '["macos-15","windows-2025"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
+          # Windows runs the same database upgrade test as the Mac unit job.
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@v7.1.0
@@ -181,20 +183,28 @@ jobs:
       - run: npm ci --prefix desktop
 
       - name: Cache bundled service binaries
+        id: services
         uses: actions/cache@v6
         with:
           path: desktop/local-stack/bin
-          key: local-stack-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/scripts/fetch-local-stack.sh', 'desktop/scripts/fetch-service-notices.mjs', 'desktop/scripts/relocate-postgrest.mjs') }}
+          key: local-stack-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/scripts/fetch-local-stack.sh', 'desktop/scripts/fetch-windows.mjs', 'desktop/scripts/postgres_windows.go', 'desktop/scripts/fetch-service-notices.mjs', 'desktop/scripts/relocate-postgrest.mjs') }}
 
       - name: Fetch Postgres, PostgREST, GoTrue and their notices
+        if: runner.os == 'macOS' || steps.services.outputs.cache-hit != 'true'
         run: npm run local:fetch --prefix desktop
 
+      - name: Windows unit and database upgrade tests
+        if: runner.os == 'Windows'
+        run: npm test --prefix desktop
+        env:
+          MIKE_REQUIRE_LOCAL_STACK: "1"
+
       - name: Audit fetched PostgREST and test relocation
+        if: runner.os == 'macOS'
         run: MIKE_NATIVE_BIN="$PWD/desktop/local-stack/bin" node --test desktop/src/local/postgrest-linkage.test.js
 
       # backend tsc + offline workflow bundle + Next standalone build, with the
-      # same isolated environment the release build uses (env -i inside the
-      # script: no runner variables leak into the bundled frontend).
+      # same isolated environment the release build uses.
       #
       # The skill bundle resolves Open-Legal-Products/mike-workflows@main
       # through the GitHub API. Unauthenticated calls share a 60/hour budget
@@ -206,16 +216,23 @@ jobs:
         env:
           MIKE_WORKFLOWS_GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Stage the stack and package MikeOSS.app (ad-hoc signed)
-        run: |
-          npm run local:stage --prefix desktop
-          npm run dist:local --prefix desktop
+      - name: Stage the local workspace
+        run: npm run local:stage --prefix desktop
+      - name: Package the local workspace
+        run: npm run dist:local --prefix desktop
+
+      - name: Install the Windows build
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./desktop/scripts/install-test-build.ps1
 
       - name: Packaged app size within budget
+        if: runner.os == 'macOS'
         run: node desktop/scripts/check-app-size.mjs
 
       # Inspect the shipped binary itself, without repairing a test copy.
       - name: Audit packaged PostgREST linkage
+        if: runner.os == 'macOS'
         run: |
           MAC_DIST_DIR=$(node -p 'process.arch === "arm64" ? "mac-arm64" : "mac"')
           MIKE_NATIVE_BIN="$PWD/desktop/dist/$MAC_DIST_DIR/MikeOSS.app/Contents/Resources/local-stack/bin" node --test --test-name-pattern='actual PostgREST input' desktop/src/local/postgrest-linkage.test.js
@@ -226,14 +243,21 @@ jobs:
       - name: Model tool call and saved answer through the full desktop workspace
         run: npm run e2e:workspace-pi --prefix desktop
 
+      - name: Windows download folders and startup preferences
+        if: runner.os == 'Windows'
+        run: npm run e2e:file-access --prefix desktop
+
       - name: Interrupted, unsaved, stopped and refused turns through the full desktop workspace
+        # The recovery fixture suspends the database with POSIX SIGSTOP.
+        if: runner.os == 'macOS'
         run: npm run e2e:pi-recovery --prefix desktop
 
-      - name: Upload e2e artifacts (screenshots, summary)
+      - name: Upload e2e screenshots
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: desktop-local-e2e
-          path: desktop/e2e/artifacts/
+          name: desktop-local-e2e-${{ matrix.os }}
+          # The test profile also contains credentials. Only upload screenshots.
+          path: desktop/e2e/artifacts/*.png
           if-no-files-found: ignore
           retention-days: 7

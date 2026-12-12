@@ -7,12 +7,67 @@ const path = require("node:path");
 const {
   assertBackendNodeSupported,
   hasExited,
+  initdbArgs,
+  postgresOptions,
+  stopPostgres,
+  serviceError,
   startLocalStack,
   stopLocalStack,
   localStackActive,
 } = require("./supervisor");
+const { stackPaths } = require("./config");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("the Windows package uses the supervisor and resolves PostgREST beside libpq", (t) => {
+  const original = process.resourcesPath;
+  process.resourcesPath = path.resolve("Mike Desktop", "resources");
+  t.after(() => { process.resourcesPath = original; });
+  const paths = stackPaths({ isPackaged: true }, "win32");
+  const bin = path.join(process.resourcesPath, "local-stack", "bin");
+  const pg = path.join(bin, "pg", "bin");
+  assert.equal(paths.initdb, path.join(pg, "initdb.exe"));
+  assert.equal(paths.postgres, path.join(pg, "mike-postgres.exe"));
+  assert.equal(paths.postgrest, path.join(pg, "postgrest.exe"));
+  assert.equal(paths.gotrue, path.join(bin, "gotrue.exe"));
+  const mac = stackPaths({ isPackaged: true }, "darwin");
+  assert.equal(mac.postgres, path.join(pg, "postgres"));
+  assert.equal(mac.postgrest, path.join(bin, "postgrest"));
+});
+
+test("Windows keeps the database path out of pg_ctl's shell command and uses clean shutdown", () => {
+  const profile = "C:\\Users\\A & B\\Mike\\pgdata";
+  assert.deepEqual(initdbArgs(profile, "win32"),
+    ["-D", profile, "-U", "postgres", "-E", "UTF8", "--locale=C"]);
+  assert.deepEqual(postgresOptions(profile, 42810, "win32"),
+    { args: ["42810"], env: { PGDATA: profile }, stdin: "pipe" });
+  const signals = [];
+  const child = { stdin: { destroy: () => signals.push("EOF") }, kill: (signal) => signals.push(signal) };
+  stopPostgres(child, "win32");
+  stopPostgres(child, "darwin");
+  assert.deepEqual(signals, ["EOF", "SIGINT"]);
+});
+
+test("Windows DLL loading failures are distinguishable from a database error", () => {
+  assert.equal(serviceError("initdb", 0xc0000135).code, "MIKE_MISSING_RUNTIME");
+  assert.equal(serviceError("postgres", -1073741515).code, "MIKE_MISSING_RUNTIME");
+  assert.equal(serviceError("postgres", 1).code, undefined);
+});
+
+test("a missing service reports a boot failure instead of an unhandled spawn error", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "Mike Missing "));
+  const original = process.resourcesPath;
+  process.resourcesPath = path.join(tmp, "resources");
+  t.after(() => {
+    process.resourcesPath = original;
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const data = path.join(tmp, "local", "pgdata");
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, "PG_VERSION"), "17\n");
+  await assert.rejects(startLocalStack({ isPackaged: true, getPath: () => tmp }), { code: "ENOENT" });
+  assert.equal(localStackActive(), false);
+});
 
 // The stop loop and the boot-time crash detector both ask "is this child
 // gone?". A process killed by a signal never gets an exit CODE — Node reports

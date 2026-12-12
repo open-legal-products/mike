@@ -50,12 +50,12 @@ const problemPatch = (folder, code, now = new Date()) =>
   ({ saveFolderProblem: code ? { path: folder, code, at: now.toISOString() } : undefined });
 
 /**
- * macOS only, until the person has chosen a folder and answered "Open Mike
+ * Until the person has chosen a folder and answered "Open Mike
  * when you log in". An answer from the earlier Downloads question does not
  * count, so those installations are asked once more.
  */
 function fileAccessScreenDue(settings, platform) {
-  return platform === "darwin" && (recordedSaveFolder(settings) === null || recordedLoginChoice(settings) === null);
+  return (platform === "darwin" || platform === "win32") && (recordedSaveFolder(settings) === null || recordedLoginChoice(settings) === null);
 }
 
 const errorCode = (error) => (typeof error?.code === "string" ? error.code : "EUNKNOWN");

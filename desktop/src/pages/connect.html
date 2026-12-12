@@ -40,6 +40,7 @@
           14px/1.5 -apple-system,
           BlinkMacSystemFont,
           "SF Pro Text",
+          "Segoe UI",
           sans-serif;
         /* The whole page is draggable chrome except the interactive card. */
         -webkit-app-region: drag;
@@ -153,12 +154,11 @@
       <div id="local">
         <div class="divider">or</div>
         <p>
-          Run everything on this Mac instead — your documents and data never
-          leave this computer. No account on any server; password reset by
-          email is unavailable in this mode.
+          Keep your workspace on this computer without a server account.
+          Password reset by email is unavailable in local mode.
         </p>
         <div class="row">
-          <button id="run-local">Run locally on this Mac</button>
+          <button id="run-local">Run locally</button>
         </div>
       </div>
     </main>
@@ -174,7 +174,10 @@
       });
       if (window.mikeDesktop.localAvailable) {
         window.mikeDesktop.localAvailable().then((ok) => {
-          if (ok) document.getElementById("local").style.display = "block";
+          if (!ok) return;
+          document.getElementById("run-local").textContent = window.mikeDesktop.platform === "win32"
+            ? "Run locally on this PC" : "Run locally on this Mac";
+          document.getElementById("local").style.display = "block";
         });
         document.getElementById("run-local").addEventListener("click", () => {
           status.textContent = "Starting local mode…";

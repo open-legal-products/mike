@@ -1,4 +1,4 @@
-// Shared plumbing for the packaged suites that drive the full Mac workspace
+// Shared plumbing for the packaged suites that drive the full workspace
 // with Pi behind it (pi-recovery, pi-live).
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -6,7 +6,7 @@ import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
-import { FILE_ACCESS_HEADING, LAUNCH_ARGS, completeOnboardingIfRequired, continueSetup, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
+import { CONTINUE_LOCAL, FILE_ACCESS_HEADING, LAUNCH_ARGS, completeOnboardingIfRequired, continueSetup, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
 import { markKilled, recordLaunch, videoOptions } from "./video.mjs";
 
 export const ORIGIN = "http://localhost:42815";
@@ -32,7 +32,7 @@ export async function launchWorkspace(userData, env = {}, args = []) {
 export async function openAssistant(app) {
   const page = await app.firstWindow();
   const setup = page.getByRole("heading", { name: FILE_ACCESS_HEADING });
-  const guest = page.getByRole("button", { name: "Continue on this Mac" });
+  const guest = page.getByRole("button", { name: CONTINUE_LOCAL });
   const input = page.getByPlaceholder("How can I help?");
   await setup.or(guest).or(input).first().waitFor({ timeout: 120_000 });
   if (await setup.isVisible()) await continueSetup(page).catch(() => {});

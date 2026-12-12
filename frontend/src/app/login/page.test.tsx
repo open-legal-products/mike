@@ -236,14 +236,25 @@ describe("LoginPage", () => {
         expect(replace).toHaveBeenCalledWith("/setup");
     });
 
-    it("hides the guest button outside the Mac desktop shell", async () => {
+    it("hides the guest button outside the desktop shell", async () => {
         // window.mikeDesktop only exists inside the Electron shell, and only
-        // its local ("everything on this Mac") mode answers with credentials.
+        // its local mode answers with credentials.
         // In a browser and against Mike Cloud this page must be unchanged.
         render(<LoginPage />);
         expect(
-            screen.queryByRole("button", { name: "Continue on this Mac" }),
+            screen.queryByRole("button", { name: /Continue on this/ }),
         ).toBeNull();
+    });
+
+    it("offers the local workspace on Windows", async () => {
+        window.mikeDesktop = {
+            platform: "win32",
+            guestCredentials: async () => ({ email: "guest@mike.local", password: "secret" }),
+        };
+        render(<LoginPage />);
+        expect(await screen.findByRole("button", { name: "Continue on this PC" })).toBeVisible();
+        expect(screen.getByRole("heading", { name: "Your workspace on this PC" })).toBeVisible();
+        expect(screen.queryByText(/this Mac/)).toBeNull();
     });
 
     it("signs a returning guest in with the shell's credentials", async () => {

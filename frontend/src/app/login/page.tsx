@@ -69,8 +69,8 @@ function describeLoginError(error: unknown): UserFacingError {
         : described;
 }
 
-// The Mac desktop shell's preload bridge. Only its local ("everything on
-// this Mac") mode answers guestCredentials with a value — in a browser the
+// The desktop shell's preload bridge. Only its local mode answers
+// guestCredentials with a value — in a browser the
 // bridge doesn't exist, and against a hosted server it returns null — so
 // gating the guest button on the answer keeps this page byte-identical in
 // behavior everywhere else.
@@ -78,6 +78,7 @@ type GuestCredentials = { email: string; password: string };
 declare global {
     interface Window {
         mikeDesktop?: {
+            platform?: string;
             guestCredentials?: () => Promise<GuestCredentials | null>;
         };
     }
@@ -110,6 +111,7 @@ export default function LoginPage() {
     }
     const [loginMode, setLoginMode] = useState<"account" | "guest" | null>(null);
     const [guest, setGuest] = useState<GuestCredentials | null>(null);
+    const device = guest && window.mikeDesktop?.platform === "win32" ? "PC" : "Mac";
     const { options: signInOptions, providersKnown } = useSignInOptions();
 
     useEffect(() => {
@@ -278,13 +280,13 @@ export default function LoginPage() {
                 {/* Login Form */}
                 <div className={cn(authGlassCardUIClassName, "mb-4")}>
                     <h2 className="mb-6 text-left text-2xl font-medium font-serif text-gray-950">
-                        {guest ? "Your workspace on this Mac" : "Log In"}
+                        {guest ? `Your workspace on this ${device}` : "Log In"}
                     </h2>
                     {guest && (
                         <div className="mb-6 space-y-3">
                             <p className="text-sm text-muted-foreground">
                                 Start without an account. Your work is saved on
-                                this Mac. You can add your practice details
+                                this {device}. You can add your practice details
                                 later in Settings.
                             </p>
                             <PillButtonUI
@@ -297,7 +299,7 @@ export default function LoginPage() {
                             >
                                 {loading
                                     ? "Opening workspace…"
-                                    : "Continue on this Mac"}
+                                    : `Continue on this ${device}`}
                             </PillButtonUI>
                         </div>
                     )}

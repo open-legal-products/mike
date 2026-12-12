@@ -33,6 +33,7 @@
           14px/1.5 -apple-system,
           BlinkMacSystemFont,
           "SF Pro Text",
+          "Segoe UI",
           sans-serif;
         -webkit-app-region: drag;
         user-select: none;
@@ -73,10 +74,12 @@
   <body>
     <main>
       <div class="spinner"></div>
-      <h1>Starting Mike on this Mac</h1>
+      <h1>Starting Mike</h1>
       <div id="status">Warming up…</div>
     </main>
     <script>
+      document.querySelector("h1").textContent = window.mikeDesktop.platform === "win32"
+        ? "Starting Mike on this PC" : "Starting Mike on this Mac";
       window.mikeDesktop.onLocalStatus((msg) => {
         document.getElementById("status").textContent = msg;
       });

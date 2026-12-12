@@ -1,27 +1,10 @@
 {
-  "appId": "com.openlegalproducts.mike",
-  "productName": "MikeOSS",
-  "directories": {
-    "output": "dist"
-  },
-  "files": [
-    "src/**/*",
-    "!src/**/*.test.*",
-    "package.json"
-  ],
+  "extends": "./electron-builder.json",
   "extraResources": [
     {
       "from": "local-stack",
       "to": "local-stack",
       "filter": ["**/*"]
     }
-  ],
-  "mac": {
-    "category": "public.app-category.productivity",
-    "target": [
-      "dir"
-    ],
-    "identity": "-",
-    "icon": "assets/icon.icns"
-  }
+  ]
 }

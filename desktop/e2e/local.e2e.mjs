@@ -28,13 +28,13 @@
 // never touches. Schema upgrades from older baselines are covered by
 // src/local/upgrade.test.js against the same runner.
 
-import { chromium } from "playwright-core";
+import { _electron as electron } from "playwright-core";
 import pg from "pg";
-import { spawn } from "node:child_process";
 import { mkdirSync, rmSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  CONTINUE_LOCAL,
   FILE_ACCESS_CONTINUE,
   FILE_ACCESS_HEADING,
   LAUNCH_ARGS,
@@ -49,7 +49,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.join(here, "..");
 const DEV = process.env.MIKE_E2E_DEV === "1";
 const APP_BINARY = DEV
-  ? path.join(DESKTOP, "node_modules", ".bin", "electron")
+  ? (await import("electron")).default
   : packagedAppBinary(DESKTOP);
 const FRONTEND_URL = "http://localhost:42815";
 const ARTIFACTS = path.join(here, "artifacts");
@@ -59,7 +59,6 @@ const USER_DATA_DIR = path.join(ARTIFACTS, "local-userdata");
 const DOWNLOAD_LOG = path.join(ARTIFACTS, "local-download-log.jsonl");
 const LOGIN_ITEM = path.join(ARTIFACTS, "local-login-item.json");
 const PDF_FIXTURE = path.join(here, "..", "..", "e2e", "fixtures", "test.pdf");
-const CDP_PORT = 9224;
 // desktop/src/local/config.js PORTS.postgres; secrets.json holds its password.
 const LOCAL_PG_PORT = 42810;
 const EXTRACTION_TIMEOUT_MS = 120_000;
@@ -96,18 +95,6 @@ const readDownloadLog = () => {
     return [];
   }
 };
-
-async function waitForCdp(timeoutMs = 30_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`);
-      if (res.ok) return;
-    } catch { /* not up yet */ }
-    await sleep(250);
-  }
-  throw new Error("CDP endpoint never came up — did the app launch?");
-}
 
 // One row for the uploaded document's active version: its text row (written
 // only by the extraction job) and the latest extraction job, for diagnostics.
@@ -166,56 +153,27 @@ const shot = async (page, name) => {
   console.log(`  📸 ${name}`);
 };
 
-const args = [
-  ...(DEV ? ["."] : []),
-  `--remote-debugging-port=${CDP_PORT}`,
-  "--local",
-  ...LAUNCH_ARGS,
-];
-const launchApp = () =>
-  spawn(APP_BINARY, args, {
-    stdio: "ignore",
-    detached: false,
-    cwd: DESKTOP,
-    env: {
-      ...process.env,
-      MIKE_DOWNLOAD_DIR: DOWNLOAD_DIR,
-      // The login item stub: never the real one on the test machine.
-      MIKE_E2E_LOGIN_ITEM: LOGIN_ITEM,
-      MIKE_E2E_CAPTURE_EXTERNAL: CAPTURE_FILE,
-      MIKE_E2E_DOWNLOAD_LOG: DOWNLOAD_LOG,
-      MIKE_USER_DATA_DIR: USER_DATA_DIR,
-    },
-  });
-const connectApp = async () => {
-  await waitForCdp();
-  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`);
-  const context = browser.contexts()[0];
-  const page = context.pages().find((p) => !p.url().startsWith("devtools"));
-  if (!page) throw new Error("no app page found over CDP");
-  return { browser, page };
-};
-// SIGTERM is what ⌘Q becomes for the process: Electron routes it through
-// app.quit() → before-quit → supervisor.stopLocalStack (postgres fast
-// shutdown). Wait for the real exit so the next launch finds a clean
-// cluster and free ports, not a stale postmaster.pid.
-const quitApp = async (proc) => {
-  proc.kill("SIGTERM");
-  await new Promise((resolve) => {
-    if (proc.exitCode !== null || proc.signalCode !== null) return resolve();
-    proc.once("exit", resolve);
-    setTimeout(resolve, 30_000);
-  });
-  if (proc.exitCode === null && proc.signalCode === null) {
-    proc.kill("SIGKILL");
-    throw new Error("app did not exit within 30s of SIGTERM");
-  }
-};
+// Playwright's Electron adapter calls app.quit() on close. In particular,
+// SIGTERM on Windows would kill the host before it could stop PostgreSQL.
+const launchApp = () => electron.launch({
+  executablePath: APP_BINARY,
+  args: [...(DEV ? ["."] : []), "--local", ...LAUNCH_ARGS],
+  cwd: DESKTOP,
+  env: {
+    ...process.env,
+    MIKE_SERVER_URL: "",
+    MIKE_DOWNLOAD_DIR: DOWNLOAD_DIR,
+    MIKE_E2E_LOGIN_ITEM: LOGIN_ITEM,
+    MIKE_E2E_CAPTURE_EXTERNAL: CAPTURE_FILE,
+    MIKE_E2E_DOWNLOAD_LOG: DOWNLOAD_LOG,
+    MIKE_USER_DATA_DIR: USER_DATA_DIR,
+  },
+});
 
-let app = launchApp();
-
+let app = await launchApp();
+let page;
 try {
-  let { browser, page } = await connectApp();
+  page = await app.firstWindow();
 
   // 1. First-run boot: the set-up screen opens first and the stack boots
   //    behind it. It proposes MIKE_DOWNLOAD_DIR as the folder for saved
@@ -403,7 +361,7 @@ try {
       if (!response.ok) throw new Error("Local logout failed");
     });
     await page.goto(`${FRONTEND_URL}/login`);
-    const guestBtn = page.getByRole("button", { name: "Continue on this Mac" });
+    const guestBtn = page.getByRole("button", { name: CONTINUE_LOCAL });
     await guestBtn.waitFor({ timeout: 15_000 });
     await guestBtn.click();
     await page.waitForURL((url) => !/\/(login|signup)/.test(url.href), {
@@ -442,13 +400,12 @@ try {
     .getByRole("button", { name: "Create project", exact: true })
     .click({ timeout: 15_000 });
   await page.getByText(GUEST_PROJECT, { exact: false }).first().waitFor({ timeout: 20_000 });
-  await browser.close();
-  await quitApp(app);
+  await app.close();
   const pgLog = readFileSync(path.join(USER_DATA_DIR, "local", "logs", "postgres.log"), "utf8");
   assert(/database system is shut down/.test(pgLog), "quit must stop postgres cleanly");
   const relaunchedAt = Date.now();
-  app = launchApp();
-  ({ browser, page } = await connectApp());
+  app = await launchApp();
+  page = await app.firstWindow();
   await page.waitForURL((url) => url.href.startsWith(FRONTEND_URL), { timeout: 120_000 });
   const warmBootMs = Date.now() - relaunchedAt;
   await page
@@ -475,18 +432,10 @@ try {
       2,
     ),
   );
-  await browser.close();
-  console.log(process.exitCode === 1 ? "LOCAL E2E FAILED" : "LOCAL E2E PASSED");
+  console.log("LOCAL E2E PASSED");
 } catch (err) {
   fail(err.message);
-  try {
-    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`);
-    const page = browser.contexts()[0]?.pages()[0];
-    if (page) await shot(page, "local-99-failure");
-    await browser.close();
-  } catch { /* app already gone */ }
+  await page?.screenshot({ path: path.join(ARTIFACTS, "local-99-failure.png"), timeout: 3000 }).catch(() => {});
 } finally {
-  app.kill();
-  // Give the supervisor's before-quit shutdown a moment (clean pg stop).
-  await sleep(4_000);
+  await app.close();
 }

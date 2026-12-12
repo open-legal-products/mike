@@ -21,7 +21,7 @@ const LOCAL_BOOT_PAGE = path.join(__dirname, "pages", "local-boot.html");
 const FILE_ACCESS_PAGE = path.join(__dirname, "pages", "file-access.html");
 const FILE_ACCESS_URL = pathToFileURL(FILE_ACCESS_PAGE).href;
 const isMac = process.platform === "darwin";
-const { selfHostedServerUrl, workspaceMode } = require("./workspace");
+const { selfHostedServerUrl, supportsLocalStack, workspaceMode } = require("./workspace");
 const fileAccess = require("./file-access");
 const loginItems = require("./login-item");
 // Exact bundled file URLs: sibling paths and subframes receive no privileges.
@@ -603,7 +603,7 @@ async function serverReachable(url) {
 }
 
 function localStackAvailable() {
-  if (!isMac || process.arch !== "arm64") return false;
+  if (!supportsLocalStack(process.platform, process.arch)) return false;
   try {
     const { stackPaths } = require("./local/config");
     return fs.existsSync(stackPaths(app).gotrue);
@@ -671,7 +671,9 @@ async function startLocalAndLoad() {
     } catch (err) {
       console.error("[mike-desktop] local stack failed", err);
       if (win && win.webContents.getURL() === pathToFileURL(LOCAL_BOOT_PAGE).href) {
-        await showConnectPage("The local workspace could not start. See the local service logs for details.");
+        await showConnectPage(err?.code === "MIKE_MISSING_RUNTIME"
+          ? "A Windows runtime is missing. Install the Microsoft Visual C++ Redistributable (x64), then try again."
+          : "The local workspace could not start. See the local service logs for details.");
       }
     } finally {
       localBootInFlight = null;
@@ -693,7 +695,7 @@ async function showFileAccessPage({ revisit }) {
   fileAccessReturnUrl = revisit && isHttp(current) ? current : null;
   const settings = loadSettings();
   const item = currentLoginItem();
-  // On revisit the login item shows what macOS reports, since it can be
+  // On revisit the login item shows what the system reports, since it can be
   // removed in System Settings; on first run it starts on.
   const login = revisit ? item.get() : { openAtLogin: loginItems.recordedLoginChoice(settings) ?? true, status: "" };
   const saveFolder = fileAccess.recordedSaveFolder(settings) ?? proposedSaveFolder();
@@ -813,7 +815,8 @@ ipcMain.handle("mike:show-folder", (event, which) => {
   } else {
     return;
   }
-  openExternalOrCapture(pathToFileURL(folder).href);
+  if (process.env.MIKE_E2E_CAPTURE_EXTERNAL) openExternalOrCapture(pathToFileURL(folder).href);
+  else return shell.openPath(folder);
 });
 ipcMain.handle("mike:guest-credentials", (event) => {
   // The one bridge call the PRODUCT may make (everything above is
@@ -866,7 +869,7 @@ function buildMenu(url = "") {
           accelerator: "CmdOrCtrl+,",
           click: () => navigate("/settings"),
         },
-        ...(isMac && currentMode() === "local" ? [{
+        ...(currentMode() === "local" ? [{
           label: "Files and Startup…",
           click: () => void showFileAccessPage({ revisit: true }),
         }] : []),

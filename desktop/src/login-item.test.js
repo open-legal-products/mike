@@ -46,7 +46,7 @@ test("the set-up screen stays due until both questions are answered", () => {
   assert.equal(fileAccessScreenDue(folder, "darwin"), true);
   assert.equal(fileAccessScreenDue(login, "darwin"), true);
   assert.equal(fileAccessScreenDue({ ...folder, ...login }, "darwin"), false);
-  assert.equal(fileAccessScreenDue({}, "win32"), false);
+  assert.equal(fileAccessScreenDue({}, "win32"), true);
 });
 
 test("on and off are applied to the system login item and read back from it", () => {
@@ -67,12 +67,21 @@ test("the revisit state comes from macOS, not from settings", () => {
   assert.equal(loginItem({ app: approval.app, platform: "darwin", env: {} }).get().status, "requires-approval");
 });
 
-test("off macOS nothing is registered and the choice is not offered", () => {
-  for (const platform of ["win32", "linux"]) {
-    const item = loginItem({ app: untouchable(), platform, env: {} });
-    assert.equal(item.supported, false);
-    assert.deepEqual(applyLoginChoice(item, true), { openAtLogin: false, status: "not-registered" });
-  }
+test("Windows respects a startup item disabled in Task Manager", () => {
+  const { app, calls } = systemApp({ openAtLogin: true, executableWillLaunchAtLogin: false });
+  const item = loginItem({ app, platform: "win32", env: {} });
+  assert.equal(item.get().openAtLogin, false);
+  assert.equal(applyLoginChoice(item, true).openAtLogin, true);
+  assert.equal(applyLoginChoice(item, false).openAtLogin, false);
+  assert.deepEqual(calls, [{ openAtLogin: true }, { openAtLogin: false }]);
+  const stub = loginItem({ app: untouchable(), platform: "win32", env: { MIKE_USER_DATA_DIR: "test" } });
+  assert.equal(stub.kind, "memory");
+});
+
+test("an unsupported platform never registers a login item", () => {
+  const item = loginItem({ app: untouchable(), platform: "linux", env: {} });
+  assert.equal(item.supported, false);
+  assert.deepEqual(applyLoginChoice(item, true), { openAtLogin: false, status: "not-registered" });
 });
 
 test("automation and development checkouts never reach the real login item", () => {

@@ -1,3 +1,8 @@
+// The native service bundle must match the Electron executable.
+function supportsLocalStack(platform, arch) {
+  return (platform === "darwin" && arch === "arm64") || (platform === "win32" && arch === "x64");
+}
+
 // Which workspace a launch opens. This app runs Mike on this computer, or
 // connects to a Mike server that the person or their firm runs. It never opens
 // a Mike-hosted server: saved settings that point at one are ignored, and the
@@ -30,4 +35,4 @@ function workspaceMode(settings, argv, serverOverride, fullWorkspaceAvailable) {
   return onThisComputer;
 }
 
-module.exports = { selfHostedServerUrl, workspaceMode };
+module.exports = { selfHostedServerUrl, supportsLocalStack, workspaceMode };
