@@ -236,4 +236,24 @@ done
 )
 [ -z "$(find "$WORK" -name '.env.update.*')" ] || fail "a staged copy was left behind"
 
+# 10. A local stack's Sentry events stay on the machine: an unset or empty
+# DSN is pointed at the local sink, and one the operator chose is kept.
+printf 'SENTRY_DSN=\n' >"$WORK/.env"
+keep_sentry_local "$WORK/.env" 2 SENTRY_DSN NEXT_PUBLIC_SENTRY_DSN
+[ "$(value_of SENTRY_DSN)" = "http://mike@localhost:9999/2" ] || fail "empty SENTRY_DSN was not pointed at the local sink"
+[ "$(value_of NEXT_PUBLIC_SENTRY_DSN)" = "http://mike@localhost:9999/2" ] || fail "missing NEXT_PUBLIC_SENTRY_DSN was not pointed at the local sink"
+printf 'SENTRY_DSN=https://key@o1.ingest.example/7\n' >"$WORK/.env"
+keep_sentry_local "$WORK/.env" 1 SENTRY_DSN
+[ "$(value_of SENTRY_DSN)" = "https://key@o1.ingest.example/7" ] || fail "an operator's SENTRY_DSN was overwritten"
+
+# 5. The web app reads SENTRY_DSN before NEXT_PUBLIC_SENTRY_DSN. An operator
+# who set only the second must not get a local SENTRY_DSN placed above it.
+printf 'SENTRY_DSN=\nNEXT_PUBLIC_SENTRY_DSN=https://key@o1.ingest.example/8\n' >"$WORK/.env"
+keep_sentry_local "$WORK/.env" 2 SENTRY_DSN NEXT_PUBLIC_SENTRY_DSN
+[ -z "$(value_of SENTRY_DSN)" ] || fail "a local SENTRY_DSN was placed above the operator's NEXT_PUBLIC_SENTRY_DSN"
+[ "$(value_of NEXT_PUBLIC_SENTRY_DSN)" = "https://key@o1.ingest.example/8" ] || fail "an operator's NEXT_PUBLIC_SENTRY_DSN was overwritten"
+printf 'SENTRY_DSN=https://key@o1.ingest.example/9\n' >"$WORK/.env"
+keep_sentry_local "$WORK/.env" 2 SENTRY_DSN NEXT_PUBLIC_SENTRY_DSN
+[ -z "$(value_of NEXT_PUBLIC_SENTRY_DSN)" ] || fail "NEXT_PUBLIC_SENTRY_DSN was filled beside the operator's SENTRY_DSN"
+
 echo "local-secrets: all checks passed"

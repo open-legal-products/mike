@@ -212,3 +212,21 @@ generate_secrets() {
         fi
     done
 }
+
+# A stack built for testing must not report into a real Sentry project: its
+# failures are provoked on purpose and would be read as users' failures.
+# Points every KEY at the local sink (scripts/sentry-sink.mjs) unless the
+# file already names a destination in any of them: the keys are one setting
+# read in order of precedence, so filling an empty one would override the
+# one the operator set. Nothing is sent anywhere when the sink is not
+# running.
+keep_sentry_local() {
+    local file=$1 project=$2 key
+    shift 2
+    for key in "$@"; do
+        [ -z "$(env_value "$file" "$key")" ] || return 0
+    done
+    for key in "$@"; do
+        set_kv "$file" "$key" "http://mike@localhost:${SENTRY_SINK_PORT:-9999}/${project}"
+    done
+}
