@@ -93,7 +93,7 @@ async function resolveEditOnce(
         });
         const { data: doc } = await db
             .from("documents")
-            .select("current_version_id, user_id, project_id, org_id, workflow_id")
+            .select("current_version_id, user_id, project_id, org_id, skill_id")
             .eq("id", documentId)
             .single();
         if (!doc) {
@@ -129,7 +129,7 @@ async function resolveEditOnce(
 
     const { data: doc, error: docErr } = await db
         .from("documents")
-        .select("id, current_version_id, user_id, project_id, org_id, workflow_id")
+        .select("id, current_version_id, user_id, project_id, org_id, skill_id")
         .eq("id", documentId)
         .single();
     devLog(`[edit-resolution] fetched doc`, { doc, docErr });

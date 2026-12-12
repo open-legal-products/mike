@@ -93,13 +93,13 @@ function resetState() {
                 created_at: "t3",
             },
         ],
-        workflows: [
+        skills: [
             {
-                id: "workflow-1",
+                id: "skill-1",
                 user_id: "owner-1",
                 org_id: "org-1",
                 visibility: "organization",
-                title: "Disclosure workflow",
+                title: "Disclosure skill",
                 type: "tabular",
                 created_at: "t4",
             },
@@ -579,7 +579,7 @@ describe("org membership", () => {
         expect(tables.org_members.map((m) => m.user_id)).toEqual(["owner-1"]);
     });
 
-    // A member's public projects and workflows that nobody else owns are
+    // A member's public projects and skills that nobody else owns are
     // handed to a named successor before they can go.
     describe("with work only they own", () => {
         beforeEach(() => {
@@ -605,7 +605,7 @@ describe("org membership", () => {
             expect(res.status).toBe(200);
             expect(res.body).toEqual({
                 projects: [{ id: "proj-public", title: "Public matter" }],
-                workflows: [],
+                skills: [],
                 chats: 1,
                 reviews: 0,
                 documents: 0,
@@ -613,7 +613,7 @@ describe("org membership", () => {
                 sharedReviews: 0,
                 sharedDocuments: 0,
                 privateProjects: 0,
-                privateWorkflows: 0,
+                privateSkills: 0,
             });
         });
 
@@ -677,7 +677,7 @@ describe("org membership", () => {
 });
 
 describe("organization workspace", () => {
-    it("lists only organization-scoped projects and workflows", async () => {
+    it("lists only organization-scoped projects and skills", async () => {
         as("member-1", "member@firm.example");
         const res = await request(app)
             .get("/orgs/org-1/resources")
@@ -686,8 +686,8 @@ describe("organization workspace", () => {
         expect(res.body.projects).toEqual([
             expect.objectContaining({ id: "proj-1", org_id: "org-1" }),
         ]);
-        expect(res.body.workflows).toEqual([
-            expect.objectContaining({ id: "workflow-1", org_id: "org-1" }),
+        expect(res.body.skills).toEqual([
+            expect.objectContaining({ id: "skill-1", org_id: "org-1" }),
         ]);
         expect(res.body).not.toHaveProperty("chats");
         expect(res.body).not.toHaveProperty("reviews");
@@ -781,7 +781,7 @@ describe("organization workspace", () => {
         tables.projects = [];
         tables.chats = [];
         tables.tabular_reviews = [];
-        tables.workflows = [];
+        tables.skills = [];
         as("member-1", "member@firm.example");
         const res = await request(app)
             .delete("/orgs/org-1")

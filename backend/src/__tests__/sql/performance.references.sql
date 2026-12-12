@@ -11,7 +11,7 @@ returns table(document_id uuid) language sql stable set search_path = public as 
         or exists(select 1 from public.tabular_review_rows row where row.review_id=r.id and row.document_id=d.id)
         or exists(select 1 from public.tabular_review_rows row join public.tabular_review_row_sources source on source.row_id=row.id
           where row.review_id=r.id and source.document_id=d.id)))))
-    or (p_kind='workflow' and d.workflow_id=p_item_id)
+    or (p_kind='skill' and d.skill_id=p_item_id)
     or (p_kind='chat' and exists (
       select 1 from public.chat_messages m where m.chat_id=p_item_id
         and m.files @> jsonb_build_array(jsonb_build_object('document_id',d.id::text))))

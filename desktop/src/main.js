@@ -922,10 +922,10 @@ function buildMenu(url = "") {
           click: () => navigate("/tabular-reviews"),
         },
         {
-          label: "Workflows",
+          label: "Skills",
           enabled: inWebWorkspace,
           accelerator: "CmdOrCtrl+5",
-          click: () => navigate("/workflows"),
+          click: () => navigate("/skills"),
         },
         {
           label: "History",

@@ -387,7 +387,7 @@ describe("table tree indentation", () => {
     it("applies tree indentation to primary cells", () => {
         render(
             <TablePrimaryCell
-                label="Nested workflow"
+                label="Nested skill"
                 selected={false}
                 onSelectionChange={vi.fn()}
                 style={tableTreeCellStyle(1)}
@@ -396,7 +396,7 @@ describe("table tree indentation", () => {
 
         expect(
             screen.getByRole("checkbox", {
-                name: "Select Nested workflow",
+                name: "Select Nested skill",
             }).parentElement?.parentElement,
         ).toHaveStyle({ paddingLeft: "37px" });
     });

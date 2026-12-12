@@ -12,7 +12,7 @@ import { TEXT_CARD_TOOL } from "./textCard";
  * rewrite. See `allowDocumentMutation` in ../streaming.ts.
  *
  * Everything else in the base set — read_document, find_in_document,
- * list_documents, fetch_documents, ask_inputs, the workflow and research
+ * list_documents, fetch_documents, ask_inputs, the skill and research
  * tools — only reads, so a collaborator who may talk in the thread keeps the
  * whole conversational surface.
  */
@@ -106,31 +106,31 @@ export const TABULAR_TOOLS = [
   },
 ];
 
-export const WORKFLOW_TOOLS = [
+export const SKILL_TOOLS = [
   {
     type: "function",
     function: {
-      name: "list_workflows",
+      name: "list_skills",
       description:
-        "List all workflows available to the user. Returns each workflow's ID and title. Call this when the user asks to run a workflow, apply a template, or you need to discover what workflows exist.",
+        "List all skills available to the user. Returns each skill's ID and title. Call this when the user asks to run a skill, apply a template, or you need to discover what skills exist.",
       parameters: { type: "object", properties: {} },
     },
   },
   {
     type: "function",
     function: {
-      name: "read_workflow",
+      name: "read_skill",
       description:
-        "Read the full instructions (prompt) of a workflow by its ID. Call this after list_workflows to load a specific workflow's prompt, then follow those instructions.",
+        "Read the full instructions (prompt) of a skill by its ID. Call this after list_skills to load a specific skill's prompt, then follow those instructions.",
       parameters: {
         type: "object",
         properties: {
-          workflow_id: {
+          skill_id: {
             type: "string",
-            description: "The workflow ID to read",
+            description: "The skill ID to read",
           },
         },
-        required: ["workflow_id"],
+        required: ["skill_id"],
       },
     },
   },
@@ -187,14 +187,14 @@ export const TOOLS = [
     function: {
       name: "replicate_document",
       description:
-        "Copy an available document, Library Template, or workflow asset without changing the source. In a project chat, copies are saved to Project Documents; otherwise they are saved to Library Files. Always use this before editing or drafting from a Library Template or workflow asset. For an ordinary document, use it only when the user specifically asks for a copy/duplicate or a new document based on that file. Returns new doc_id slugs for read_document and edit_document.",
+        "Copy an available document, Library Template, or skill asset without changing the source. In a project chat, copies are saved to Project Documents; otherwise they are saved to Library Files. Always use this before editing or drafting from a Library Template or skill asset. For an ordinary document, use it only when the user specifically asks for a copy/duplicate or a new document based on that file. Returns new doc_id slugs for read_document and edit_document.",
       parameters: {
         type: "object",
         properties: {
           doc_id: {
             type: "string",
             description:
-              "Chat-local ID of the source document, Library Template, or workflow asset.",
+              "Chat-local ID of the source document, Library Template, or skill asset.",
           },
           count: {
             type: "integer",
@@ -206,7 +206,7 @@ export const TOOLS = [
           new_filename: {
             type: "string",
             description:
-              "New base filename. Required for Library Templates and workflow assets. With count > 1, copies are numbered. The extension is forced to match the source.",
+              "New base filename. Required for Library Templates and skill assets. With count > 1, copies are numbered. The extension is forced to match the source.",
           },
         },
         required: ["doc_id"],
@@ -389,7 +389,7 @@ export const TOOLS = [
           numberSections: {
             type: "boolean",
             description:
-              "Apply legal numbering to section headings. Default is false. Set true only when the user explicitly requests numbered sections/clauses or a workflow, playbook, or source template requires them. Never use it for demand letters, ordinary letters, notices, memos, or reports unless numbering was requested.",
+              "Apply legal numbering to section headings. Default is false. Set true only when the user explicitly requests numbered sections/clauses or a skill, playbook, or source template requires them. Never use it for demand letters, ordinary letters, notices, memos, or reports unless numbering was requested.",
           },
           sections: {
             type: "array",

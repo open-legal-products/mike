@@ -354,7 +354,7 @@ export function useWorkspaceParam(): string | undefined {
     return useContext(WorkspaceContext).workspaceId ?? undefined;
 }
 
-// The workspace of the chat, review, project or workflow on screen, for the
+// The workspace of the chat, review, project or skill on screen, for the
 // document pickers and uploads inside it. Undefined where nothing says.
 const DocumentWorkspaceContext = createContext<string | undefined>(undefined);
 

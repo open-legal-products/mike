@@ -2,12 +2,12 @@ import { createRef } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { listWorkflows } from "@/app/lib/mikeApi";
-import type { Document, Workflow } from "../shared/types";
+import { listSkills } from "@/app/lib/mikeApi";
+import type { Document, Skill } from "../shared/types";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 
 vi.mock("@/app/lib/mikeApi", () => ({
-    listWorkflows: vi.fn(),
+    listSkills: vi.fn(),
     uploadProjectDocument: vi.fn(),
     uploadStandaloneDocument: vi.fn(),
 }));
@@ -35,8 +35,8 @@ vi.mock("../shared/FileTypeIcon", () => ({ FileTypeIcon: () => null }));
 vi.mock("../modals/AddDocumentsModal", () => ({
     AddDocumentsModal: () => null,
 }));
-vi.mock("./AssistantWorkflowModal", () => ({
-    AssistantWorkflowModal: () => null,
+vi.mock("./AssistantSkillModal", () => ({
+    AssistantSkillModal: () => null,
 }));
 vi.mock("../popups/ApiKeyMissingPopup", () => ({
     ApiKeyMissingPopup: () => null,
@@ -50,23 +50,23 @@ vi.mock("@/app/contexts/WorkspaceContext", async importOriginal => ({
     useDocumentWorkspace: () => scope.workspace,
 }));
 
-const workflow = {
-    id: "workflow-1",
+const skill = {
+    id: "skill-1",
     metadata: {
         name: "contract-intake",
         title: "Contract Intake",
     },
-} as Workflow;
+} as Skill;
 
 class ResizeObserverMock {
     observe() {}
     disconnect() {}
 }
 
-describe("ChatInput workflow slash commands", () => {
+describe("ChatInput skill slash commands", () => {
     beforeEach(() => {
         scope.accountId = "u1"; scope.workspace = "personal";
-        vi.mocked(listWorkflows).mockResolvedValue([workflow]);
+        vi.mocked(listSkills).mockResolvedValue([skill]);
         vi.stubGlobal("ResizeObserver", ResizeObserverMock);
     });
 
@@ -150,7 +150,7 @@ describe("ChatInput workflow slash commands", () => {
         );
     });
 
-    it("attaches the selected workflow without submitting", async () => {
+    it("attaches the selected skill without submitting", async () => {
         const onSubmit = vi.fn();
         const user = userEvent.setup();
         render(
@@ -181,8 +181,8 @@ describe("ChatInput workflow slash commands", () => {
                 expect.objectContaining({
                     role: "user",
                     content: "Review this agreement",
-                    workflow: {
-                        id: "workflow-1",
+                    skill: {
+                        id: "skill-1",
                         title: "Contract Intake",
                     },
                 }),
@@ -214,7 +214,7 @@ describe("ChatInput workflow slash commands", () => {
         expect(screen.getByText("Contract Intake")).toBeInTheDocument();
     });
 
-    it("replaces an existing draft with an explicitly supplied workflow prompt", async () => {
+    it("replaces an existing draft with an explicitly supplied skill prompt", async () => {
         const ref = createRef<ChatInputHandle>();
         const user = userEvent.setup();
         render(
@@ -230,8 +230,8 @@ describe("ChatInput workflow slash commands", () => {
         await user.type(input, "Existing draft");
 
         act(() => {
-            ref.current?.startWorkflow(
-                { id: "workflow-1", title: "Contract Intake" },
+            ref.current?.startSkill(
+                { id: "skill-1", title: "Contract Intake" },
                 "Quick Action prompt",
             );
         });
@@ -242,8 +242,8 @@ describe("ChatInput workflow slash commands", () => {
         await user.type(input, "Another existing draft");
 
         act(() => {
-            ref.current?.startWorkflowDocumentSelection(
-                { id: "workflow-1", title: "Contract Intake" },
+            ref.current?.startSkillDocumentSelection(
+                { id: "skill-1", title: "Contract Intake" },
                 "Document Quick Action prompt",
             );
         });
@@ -251,22 +251,22 @@ describe("ChatInput workflow slash commands", () => {
         expect(input).toHaveValue("Document Quick Action prompt");
     });
 
-    it("treats slash as ordinary input when workflow titles cannot form commands", async () => {
-        let resolveWorkflows!: (workflows: Workflow[]) => void;
-        vi.mocked(listWorkflows).mockReturnValue(
+    it("treats slash as ordinary input when skill titles cannot form commands", async () => {
+        let resolveSkills!: (skills: Skill[]) => void;
+        vi.mocked(listSkills).mockReturnValue(
             new Promise((resolve) => {
-                resolveWorkflows = resolve;
+                resolveSkills = resolve;
             }),
         );
-        const workflowsWithoutCommands = [
+        const skillsWithoutCommands = [
             {
-                ...workflow,
+                ...skill,
                 metadata: {
-                    ...workflow.metadata,
+                    ...skill.metadata,
                     name: null,
                     title: "---",
                 },
-            } as Workflow,
+            } as Skill,
         ];
         const onSubmit = vi.fn();
         const user = userEvent.setup();
@@ -286,7 +286,7 @@ describe("ChatInput workflow slash commands", () => {
         expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
         await act(async () => {
-            resolveWorkflows(workflowsWithoutCommands);
+            resolveSkills(skillsWithoutCommands);
         });
 
         expect(input).toHaveValue("/");
@@ -300,7 +300,7 @@ describe("ChatInput workflow slash commands", () => {
                 expect.objectContaining({
                     role: "user",
                     content: "/",
-                    workflow: undefined,
+                    skill: undefined,
                 }),
             ),
         );
@@ -309,7 +309,7 @@ describe("ChatInput workflow slash commands", () => {
 
 
 describe("composer workspace identity", () => {
-    it.each(["workspace", "account"])("clears draft, excerpt, attachments and workflow on a %s switch", async boundary => {
+    it.each(["workspace", "account"])("clears draft, excerpt, attachments and skill on a %s switch", async boundary => {
         scope.accountId = "u1"; scope.workspace = "firm-a";
         vi.stubGlobal("ResizeObserver", ResizeObserverMock);
         const user = userEvent.setup();
@@ -317,17 +317,17 @@ describe("composer workspace identity", () => {
         const props = { onSubmit: vi.fn(), onCancel: vi.fn(), isLoading: false };
         const view = render(<ChatInput ref={ref} {...props} />);
         act(() => {
-            ref.current?.startWorkflow({ id: "wf-a", title: "Private workflow" }, "Confidential draft");
+            ref.current?.startSkill({ id: "wf-a", title: "Private skill" }, "Confidential draft");
             ref.current?.addExcerpt({ text: "Private excerpt" });
             ref.current?.addDoc({ id: "doc-a", filename: "private.pdf", file_type: "pdf" } as Document);
         });
         expect(screen.getByRole("combobox")).toHaveValue("Confidential draft");
-        expect(screen.getByText("Private workflow")).toBeInTheDocument();
+        expect(screen.getByText("Private skill")).toBeInTheDocument();
         if (boundary === "workspace") scope.workspace = "firm-b";
         else scope.accountId = "u2";
         view.rerender(<ChatInput ref={ref} {...props} />);
         expect(screen.getByRole("combobox")).toHaveValue("");
-        expect(screen.queryByText("Private workflow")).toBeNull();
+        expect(screen.queryByText("Private skill")).toBeNull();
         expect(screen.queryByText("Excerpt")).toBeNull();
         expect(screen.queryByRole("button", { name: "Open private.pdf" })).toBeNull();
         await user.type(screen.getByRole("combobox"), "New question{Enter}");
@@ -338,18 +338,18 @@ describe("composer workspace identity", () => {
     it("ignores a slash-menu response from the previous workspace", async () => {
         scope.accountId = "u1"; scope.workspace = "firm-a";
         vi.stubGlobal("ResizeObserver", ResizeObserverMock);
-        let resolveA!: (value: Workflow[]) => void;
-        vi.mocked(listWorkflows).mockImplementation((_type, workspace) => workspace === "firm-a" ? new Promise(resolve => { resolveA = resolve; }) : Promise.resolve([]));
+        let resolveA!: (value: Skill[]) => void;
+        vi.mocked(listSkills).mockImplementation((_type, workspace) => workspace === "firm-a" ? new Promise(resolve => { resolveA = resolve; }) : Promise.resolve([]));
         const user = userEvent.setup();
         const props = { onSubmit: vi.fn(), onCancel: vi.fn(), isLoading: false };
         const view = render(<ChatInput {...props} />);
         await user.type(screen.getByRole("combobox"), "/cont");
-        await waitFor(() => expect(listWorkflows).toHaveBeenCalledWith("assistant", "firm-a"));
+        await waitFor(() => expect(listSkills).toHaveBeenCalledWith("assistant", "firm-a"));
         scope.workspace = "firm-b";
         view.rerender(<ChatInput {...props} />);
-        await act(async () => resolveA([workflow]));
+        await act(async () => resolveA([skill]));
         await user.type(screen.getByRole("combobox"), "/cont");
-        await waitFor(() => expect(listWorkflows).toHaveBeenCalledWith("assistant", "firm-b"));
+        await waitFor(() => expect(listSkills).toHaveBeenCalledWith("assistant", "firm-b"));
         expect(screen.queryByText("Contract Intake")).toBeNull();
     });
 });

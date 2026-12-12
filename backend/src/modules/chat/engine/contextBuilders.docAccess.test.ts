@@ -47,7 +47,7 @@ type Doc = {
   user_id: string | null;
   project_id: string | null;
   org_id?: string | null;
-  workflow_id?: string | null;
+  skill_id?: string | null;
   status?: string;
 };
 
@@ -176,7 +176,7 @@ describe("buildDocContext access scoping", () => {
 
   it("asks once per container, not once per document", async () => {
     // ensureDocAccess resolves a document through its project, then its
-    // workflow, then its org — two or three round trips each. A turn citing
+    // skill, then its org — two or three round trips each. A turn citing
     // five files from one matter used to pay for five identical project
     // lookups before the model saw a byte. The container's answer does not
     // depend on which document inside it was asked about.

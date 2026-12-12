@@ -26,7 +26,7 @@ import {
 } from "@mike/ui";
 import chatIcon from "@icons/features/chat.svg";
 import quickActionsIcon from "@icons/features/quick-actions.svg";
-import workflowIcon from "@icons/features/workflow.svg";
+import skillIcon from "@icons/features/skill.svg";
 import chatHistoryIcon from "@icons/features/chat-history.svg";
 import settingsIcon from "@icons/settings.svg";
 import signOutIcon from "@icons/sign-out.svg";
@@ -36,7 +36,7 @@ import type { WordChatStorageMode } from "../../lib/wordChatSettings";
 export type AddinSection =
   | "chat"
   | "actions"
-  | "workflows"
+  | "skills"
   | "history"
   | "settings";
 
@@ -46,13 +46,13 @@ interface FloatingHeaderProps {
   onNewChat: () => void;
   hasActiveChat: boolean;
   onSelectHistoryChat: WordChatOpenHandler;
-  workflowDetailOpen?: boolean;
-  onWorkflowBack?: () => void;
-  onOpenWorkflowDetails?: () => void;
-  onDeleteWorkflow?: () => void;
-  canDeleteWorkflow?: boolean;
-  onUseWorkflow?: () => void;
-  onNewWorkflow?: () => void;
+  skillDetailOpen?: boolean;
+  onSkillBack?: () => void;
+  onOpenSkillDetails?: () => void;
+  onDeleteSkill?: () => void;
+  canDeleteSkill?: boolean;
+  onUseSkill?: () => void;
+  onNewSkill?: () => void;
   onNewQuickAction?: () => void;
   onSignOut: () => void;
   wordDocumentId: string;
@@ -74,7 +74,7 @@ const SECTIONS = [
     label: "Quick Actions",
     icon: quickActionsIcon,
   },
-  { value: "workflows" as const, label: "Workflows", icon: workflowIcon },
+  { value: "skills" as const, label: "Skills", icon: skillIcon },
   { value: "settings" as const, label: "Settings", icon: settingsIcon },
 ];
 
@@ -84,13 +84,13 @@ export function FloatingHeader({
   onNewChat,
   hasActiveChat,
   onSelectHistoryChat,
-  workflowDetailOpen = false,
-  onWorkflowBack,
-  onOpenWorkflowDetails,
-  onDeleteWorkflow,
-  canDeleteWorkflow = false,
-  onUseWorkflow,
-  onNewWorkflow,
+  skillDetailOpen = false,
+  onSkillBack,
+  onOpenSkillDetails,
+  onDeleteSkill,
+  canDeleteSkill = false,
+  onUseSkill,
+  onNewSkill,
   onNewQuickAction,
   onSignOut,
   wordDocumentId,
@@ -99,7 +99,7 @@ export function FloatingHeader({
   currentChatId,
 }: FloatingHeaderProps): React.ReactElement {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [workflowActionsOpen, setWorkflowActionsOpen] = useState(false);
+  const [skillActionsOpen, setSkillActionsOpen] = useState(false);
 
   return (
     <header
@@ -174,18 +174,18 @@ export function FloatingHeader({
             </DropdownItem>
           </DropdownContent>
         </Dropdown>
-        {workflowDetailOpen && (
+        {skillDetailOpen && (
           <LiquidActionRow
-            data-testid="workflow-back-bubble"
+            data-testid="skill-back-bubble"
             className="pointer-events-auto"
           >
             <LiquidTextButton
-              onClick={onWorkflowBack}
-              aria-label="Back to workflows"
-              title="Back to workflows"
+              onClick={onSkillBack}
+              aria-label="Back to skills"
+              title="Back to skills"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
-              Workflows
+              Skills
             </LiquidTextButton>
           </LiquidActionRow>
         )}
@@ -211,29 +211,29 @@ export function FloatingHeader({
             currentChatId={currentChatId}
           />
         </HeaderButtonsUI>
-      ) : workflowDetailOpen ? (
+      ) : skillDetailOpen ? (
         <HeaderButtonsUI className="pointer-events-auto relative z-10 backdrop-blur-2xl">
           <Dropdown
-            open={workflowActionsOpen}
-            onOpenChange={setWorkflowActionsOpen}
+            open={skillActionsOpen}
+            onOpenChange={setSkillActionsOpen}
           >
             <DropdownTrigger asChild>
               <HeaderButtonUI
                 iconOnly
-                aria-label="Workflow actions"
-                title="Workflow actions"
+                aria-label="Skill actions"
+                title="Skill actions"
               >
                 <Ellipsis className="h-4 w-4" />
               </HeaderButtonUI>
             </DropdownTrigger>
             <DropdownContent align="end" sideOffset={8} className="min-w-40">
-              <DropdownItem onSelect={() => onOpenWorkflowDetails?.()}>
+              <DropdownItem onSelect={() => onOpenSkillDetails?.()}>
                 <Pencil className="h-3.5 w-3.5" />
                 <span>Edit details</span>
               </DropdownItem>
               <DropdownItem
-                disabled={!canDeleteWorkflow}
-                onSelect={() => onDeleteWorkflow?.()}
+                disabled={!canDeleteSkill}
+                onSelect={() => onDeleteSkill?.()}
                 className="text-red-600"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -241,7 +241,7 @@ export function FloatingHeader({
               </DropdownItem>
             </DropdownContent>
           </Dropdown>
-          <LiquidTextButton onClick={onUseWorkflow}>
+          <LiquidTextButton onClick={onUseSkill}>
             <Check className="h-3.5 w-3.5" />
             Use
           </LiquidTextButton>
@@ -257,13 +257,13 @@ export function FloatingHeader({
             <Plus className="h-4 w-4" />
           </HeaderButtonUI>
         </HeaderButtonsUI>
-      ) : section === "workflows" ? (
+      ) : section === "skills" ? (
         <HeaderButtonsUI className="pointer-events-auto relative z-10 backdrop-blur-2xl">
           <HeaderButtonUI
             iconOnly
-            onClick={onNewWorkflow}
-            aria-label="New workflow"
-            title="New workflow"
+            onClick={onNewSkill}
+            aria-label="New skill"
+            title="New skill"
           >
             <Plus className="h-4 w-4" />
           </HeaderButtonUI>

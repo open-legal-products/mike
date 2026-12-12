@@ -27,7 +27,7 @@ import {
   buildMessages,
   buildUserPersonalisationPrompt,
   buildWordChatSystemPrompt,
-  buildWorkflowStore,
+  buildSkillStore,
   attachPriorReasoning,
   createAssistantHistoryLoader,
   enrichWithPriorEvents,
@@ -620,7 +620,7 @@ export async function updateWordEditOutcome(
 //
 // The DB work that precedes the SSE stream: resolving or creating the Word
 // document row and its chat, persisting the user message, building doc context
-// + messages, and assembling the workflow store. It RETURNS the prepared data;
+// + messages, and assembling the skill store. It RETURNS the prepared data;
 // the route owns the assistant-message reservation, the header flush, the
 // runLLMStream loop, and the persistence that follows it.
 
@@ -635,7 +635,7 @@ export type PreparedWordChatStream = {
   docIndex: Awaited<ReturnType<typeof buildDocContext>>["docIndex"];
   docStore: Awaited<ReturnType<typeof buildDocContext>>["docStore"];
   apiMessages: ReturnType<typeof buildMessages>;
-  workflowStore: Awaited<ReturnType<typeof buildWorkflowStore>>;
+  skillStore: Awaited<ReturnType<typeof buildSkillStore>>;
   apiKeys: Awaited<ReturnType<typeof getUserModelSettings>>["api_keys"];
   /** The organization the chat belongs to, or null for Personal. */
   orgId: string | null;
@@ -716,7 +716,7 @@ export async function prepareWordChatStream(
 
   // The workspace the chat belongs to: a resumed chat's own, fixed when it
   // was created; otherwise the one the pane asked for, as for a standalone
-  // web chat. Everything below — attachments, keys and models, workflows,
+  // web chat. Everything below — attachments, keys and models, skills,
   // connectors, memory and audit — follows it.
   let orgId: string | null = null;
   const resuming = !!chatId && persistChat;
@@ -896,7 +896,7 @@ export async function prepareWordChatStream(
       role: "user",
       content: lastUser.content,
       files: lastUser.files ?? null,
-      workflow: lastUser.workflow ?? null,
+      skill: lastUser.skill ?? null,
       playbook: lastUser.playbook ?? null,
       author_user_id: userId,
     });
@@ -925,7 +925,7 @@ export async function prepareWordChatStream(
     });
   }
 
-  // From here on a throw (document context, workflow store) would strand the
+  // From here on a throw (document context, skill store) would strand the
   // reservation taken above: the route's finally block only runs once this
   // function has returned it. Release on the way out instead.
   try {
@@ -1017,7 +1017,7 @@ export async function prepareWordChatStream(
       { timeZone, now: new Date(), userSentAt },
       recordForUser,
     );
-    const workflowStore = await buildWorkflowStore(userId, userEmail, db, orgId);
+    const skillStore = await buildSkillStore(userId, userEmail, db, orgId);
 
     return {
       ok: true,
@@ -1030,7 +1030,7 @@ export async function prepareWordChatStream(
         docIndex,
         docStore,
         apiMessages,
-        workflowStore,
+        skillStore,
         apiKeys,
         orgId,
         selectedModel,

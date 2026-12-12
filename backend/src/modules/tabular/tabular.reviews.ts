@@ -668,7 +668,7 @@ export type CreateReviewInput = {
     title?: string;
     document_ids: string[];
     columns_config: { index: number; name: string; prompt: string }[];
-    workflow_id?: string;
+    skill_id?: string;
     project_id?: string;
     org_id?: unknown;
     document_grouping?: DocumentGrouping;
@@ -686,7 +686,7 @@ export async function createTabularReview(
         title,
         document_ids,
         columns_config,
-        workflow_id,
+        skill_id,
         project_id,
         org_id,
         document_grouping,
@@ -784,7 +784,7 @@ export async function createTabularReview(
             columns_config,
             document_ids: allowedDocumentIds,
             project_id: project_id ?? null,
-            workflow_id: workflow_id ?? null,
+            skill_id: skill_id ?? null,
             document_grouping: grouping,
             org_id: resolvedOrg.orgId,
         })

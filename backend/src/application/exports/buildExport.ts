@@ -78,8 +78,8 @@ async function buildDocumentsZipExport(db: Db, job: ExportBuildRequest, userId: 
         documentIds.some((id) => typeof id !== "string" || !id)) {
         throw new Error(`[export.build] malformed payload on job ${job.id}`);
     }
-    // org_id and workflow_id are part of the verdict, not decoration:
-    // ensureDocAccess resolves a workflow asset through its workflow and an
+    // org_id and skill_id are part of the verdict, not decoration:
+    // ensureDocAccess resolves a skill asset through its skill and an
     // org document through its org. Selecting only project_id/user_id made
     // both branches unreachable, so an org colleague's document and every
     // detached document were silently dropped from the zip. The sync route
@@ -89,7 +89,7 @@ async function buildDocumentsZipExport(db: Db, job: ExportBuildRequest, userId: 
         user_id: string;
         project_id: string | null;
         org_id?: string | null;
-        workflow_id?: string | null;
+        skill_id?: string | null;
         current_version_id?: string | null;
         storage_path?: string | null;
         filename?: string | null;
@@ -103,7 +103,7 @@ async function buildDocumentsZipExport(db: Db, job: ExportBuildRequest, userId: 
             db
                 .from("documents")
                 .select(
-                    "id, current_version_id, user_id, project_id, org_id, workflow_id",
+                    "id, current_version_id, user_id, project_id, org_id, skill_id",
                 )
                 .in("id", batch),
     );
@@ -111,7 +111,7 @@ async function buildDocumentsZipExport(db: Db, job: ExportBuildRequest, userId: 
     // Access is re-checked HERE, not at enqueue time: the payload's ids are
     // stale by definition (a share can be revoked while the job waits), so a
     // doc the user can no longer read is skipped. One checker shares each
-    // project/workflow verdict across its documents, and the active
+    // project/skill verdict across its documents, and the active
     // versions are resolved in batches — 500 documents used to cost two
     // sequential round trips each before the first download.
     const check = createDocumentAccessChecker(userId, userEmail, db);

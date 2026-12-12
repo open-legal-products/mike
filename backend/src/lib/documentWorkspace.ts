@@ -10,38 +10,38 @@
 // ensureDocAccess. The same person can read documents in several workspaces,
 // which is exactly why access alone does not keep them apart.
 //
-// A workflow's own files are normally left out: they are reached through the
-// workflow, and where a workflow may be used is the workflow's rule. A chat
+// A skill's own files are normally left out: they are reached through the
+// skill, and where a skill may be used is the skill's rule. A chat
 // attachment is the exception (findNewAttachmentsOutsideWorkspace): a file
-// attached by id is placed by the workflow it belongs to, and so is a saved
-// workflow or a playbook attached to a message.
+// attached by id is placed by the skill it belongs to, and so is a saved
+// skill or a playbook attached to a message.
 
 import { teamOrgIdsAmong } from "./personalOrgs";
 import type { Db } from "./supabase";
 import { isUuid } from "./uuid";
-import { catalogKeyFromWorkflowId } from "./workflowCatalog";
+import { catalogKeyFromSkillId } from "./skillCatalog";
 
 export const DOCUMENT_WORKSPACE_MISMATCH_CODE = "document_workspace_mismatch";
 
 export const DOCUMENT_WORKSPACE_MISMATCH_DETAIL =
     "One or more of those documents belong to a different workspace. Choose documents from this workspace, or upload them here.";
 
-/** The same refusal for a chat turn, whose attachments include workflows
+/** The same refusal for a chat turn, whose attachments include skills
  *  and playbooks. */
 export const CHAT_ATTACHMENT_WORKSPACE_MISMATCH_DETAIL =
-    "This chat includes documents or workflows from a different workspace. Choose ones from this workspace, or start a new chat here.";
+    "This chat includes documents or skills from a different workspace. Choose ones from this workspace, or start a new chat here.";
 
 type DocumentPlacement = {
     id: string;
     project_id: string | null;
-    workflow_id?: string | null;
+    skill_id?: string | null;
     org_id?: string | null;
 };
 
 /**
  * Of `documentIds`, those that live in a different workspace from the one
  * `orgId` names — an organization's id as stored on the chat, review,
- * project or workflow, or null. Ids that name no document are not reported.
+ * project or skill, or null. Ids that name no document are not reported.
  *
  * A read failure throws: answering "none" would wave the documents through.
  */
@@ -49,17 +49,17 @@ export async function findDocumentsOutsideWorkspace(
     db: Db,
     documentIds: string[],
     orgId: string | null | undefined,
-    options: { includeWorkflowAssets?: boolean } = {},
+    options: { includeSkillAssets?: boolean } = {},
 ): Promise<string[]> {
     const ids = [...new Set(documentIds)];
     if (ids.length === 0) return [];
     const { data, error } = await db
         .from("documents")
-        .select("id, project_id, workflow_id, org_id")
+        .select("id, project_id, skill_id, org_id")
         .in("id", ids);
     if (error) throw new Error("Failed to read the documents' workspaces");
     const documents = ((data ?? []) as DocumentPlacement[]).filter(
-        (document) => options.includeWorkflowAssets || !document.workflow_id,
+        (document) => options.includeSkillAssets || !document.skill_id,
     );
     if (documents.length === 0) return [];
 
@@ -86,16 +86,16 @@ export async function findDocumentsOutsideWorkspace(
             projectOrg.set(project.id, project.org_id ?? null);
         }
     }
-    const workflowOrg = await readFiledOrgs(
+    const skillOrg = await readFiledOrgs(
         db,
-        "workflows",
+        "skills",
         documents.flatMap((document) =>
-            document.workflow_id ? [document.workflow_id] : [],
+            document.skill_id ? [document.skill_id] : [],
         ),
     );
     const storedOrg = (document: DocumentPlacement) =>
-        document.workflow_id
-            ? (workflowOrg.get(document.workflow_id) ?? document.org_id ?? null)
+        document.skill_id
+            ? (skillOrg.get(document.skill_id) ?? document.org_id ?? null)
             : document.project_id
               ? (projectOrg.get(document.project_id) ?? null)
               : (document.org_id ?? null);
@@ -110,10 +110,10 @@ export async function findDocumentsOutsideWorkspace(
     );
 }
 
-/** The organization each named workflow or playbook is filed under. */
+/** The organization each named skill or playbook is filed under. */
 async function readFiledOrgs(
     db: Db,
-    table: "workflows" | "playbooks",
+    table: "skills" | "playbooks",
     rowIds: Iterable<string>,
 ): Promise<Map<string, string | null>> {
     const filedOrg = new Map<string, string | null>();
@@ -153,25 +153,25 @@ async function idsOutsideWorkspace(
 
 type MessageAttachments = {
     files?: { document_id?: string | null }[] | null;
-    workflow?: { id?: string | null } | null;
+    skill?: { id?: string | null } | null;
     playbook?: { id?: string | null } | null;
 };
 
 type AttachmentIds = {
     documents: Set<string>;
-    workflows: Set<string>;
+    skills: Set<string>;
     playbooks: Set<string>;
 };
 
-const ATTACHMENT_KINDS = ["documents", "workflows", "playbooks"] as const;
+const ATTACHMENT_KINDS = ["documents", "skills", "playbooks"] as const;
 
-/** Documents, saved workflows and playbooks attached to `messages`. Catalog
- *  workflows belong to no workspace and are left out, and so is a playbook
+/** Documents, saved skills and playbooks attached to `messages`. Catalog
+ *  skills belong to no workspace and are left out, and so is a playbook
  *  id that cannot name a row. */
 function attachmentIds(messages: MessageAttachments[]): AttachmentIds {
     const ids: AttachmentIds = {
         documents: new Set(),
-        workflows: new Set(),
+        skills: new Set(),
         playbooks: new Set(),
     };
     for (const message of messages) {
@@ -179,13 +179,13 @@ function attachmentIds(messages: MessageAttachments[]): AttachmentIds {
             if (typeof file?.document_id === "string" && file.document_id)
                 ids.documents.add(file.document_id);
         }
-        const workflowId = message.workflow?.id;
+        const skillId = message.skill?.id;
         if (
-            typeof workflowId === "string" &&
-            workflowId &&
-            catalogKeyFromWorkflowId(workflowId) === null
+            typeof skillId === "string" &&
+            skillId &&
+            catalogKeyFromSkillId(skillId) === null
         )
-            ids.workflows.add(workflowId);
+            ids.skills.add(skillId);
         const playbookId = message.playbook?.id;
         if (typeof playbookId === "string" && isUuid(playbookId))
             ids.playbooks.add(playbookId);
@@ -197,7 +197,7 @@ function attachmentIds(messages: MessageAttachments[]): AttachmentIds {
 export type StoredChatMessagesTable = "chat_messages" | "word_chat_messages";
 
 /**
- * The attachments — documents, saved workflows and playbooks — a chat turn would bring
+ * The attachments — documents, saved skills and playbooks — a chat turn would bring
  * in from another workspace. Web, project and Word chats all ask here.
  *
  * `messages` is what the client sent — the whole conversation, every turn —
@@ -234,7 +234,7 @@ export async function findNewAttachmentsOutsideWorkspace(
     if (params.chatId && (checkHistory || !isEmpty())) {
         const { data, error } = await db
             .from(params.messagesTable ?? "chat_messages")
-            .select("files, workflow, playbook")
+            .select("files, skill, playbook")
             .eq("chat_id", params.chatId)
             .eq("role", "user");
         if (error) throw new Error("Failed to read the chat's attachments");
@@ -251,16 +251,16 @@ export async function findNewAttachmentsOutsideWorkspace(
         db,
         [...requested.documents],
         params.orgId,
-        { includeWorkflowAssets: true },
+        { includeSkillAssets: true },
     );
     const filed = [
-        ...(await readFiledOrgs(db, "workflows", requested.workflows)),
+        ...(await readFiledOrgs(db, "skills", requested.skills)),
         ...(await readFiledOrgs(db, "playbooks", requested.playbooks)),
     ];
-    const workflowsAndPlaybooks = await idsOutsideWorkspace(
+    const skillsAndPlaybooks = await idsOutsideWorkspace(
         db,
         params.orgId,
         filed.map(([id, orgId]) => ({ id, orgId })),
     );
-    return [...documents, ...workflowsAndPlaybooks];
+    return [...documents, ...skillsAndPlaybooks];
 }

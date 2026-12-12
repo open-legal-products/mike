@@ -12,7 +12,7 @@ create function pg_temp.rel_work(rel regclass) returns bigint language sql as $$
 $$;
 do $$
 declare actor uuid:=gen_random_uuid(); author uuid:=gen_random_uuid(); org uuid:=gen_random_uuid();
-  project uuid:=gen_random_uuid(); workflow uuid:=gen_random_uuid(); chat uuid:=gen_random_uuid(); doc uuid:=gen_random_uuid();
+  project uuid:=gen_random_uuid(); skill uuid:=gen_random_uuid(); chat uuid:=gen_random_uuid(); doc uuid:=gen_random_uuid();
   before bigint; probe record; verdict text;
 begin
   insert into auth.users(id,email) values(actor,actor||'@example.test'),(author,author||'@example.test');
@@ -22,16 +22,16 @@ begin
   insert into public.org_members(org_id,user_id,role)
     select org,id,'member' from auth.users where email like 'member-%@example.test';
   insert into public.projects(id,org_id,user_id,name,visibility) values(project,org,author,'Public','organization');
-  insert into public.workflows(id,org_id,user_id,title,type,visibility) values(workflow,org,author,'Public','assistant','organization');
+  insert into public.skills(id,org_id,user_id,title,type,visibility) values(skill,org,author,'Public','assistant','organization');
   insert into public.chats(id,org_id,user_id,title) values(chat,org,actor,'Own team chat');
   insert into public.documents(id,org_id,user_id) values(doc,org,actor);
   analyze public.org_members;
   for probe in select * from (values
-    ('project','editor'),('workflow','editor'),('chat','owner'),('document','true')) x(kind,expected) loop
+    ('project','editor'),('skill','editor'),('chat','owner'),('document','true')) x(kind,expected) loop
     before:=pg_temp.rel_work('public.org_members');
     verdict:=case probe.kind
       when 'project' then public.project_access_role(project,author,org,actor::text,'')
-      when 'workflow' then public.workflow_access_role(workflow,author,org,actor::text,'')
+      when 'skill' then public.skill_access_role(skill,author,org,actor::text,'')
       when 'chat' then public.chat_access_role(chat,actor,null,org,actor::text,'')
       else public.document_text_access(doc,actor::text,'')::text end;
     assert verdict=probe.expected,format('%s verdict changed: %s',probe.kind,verdict);
@@ -40,7 +40,7 @@ begin
     -- Only the canonical lowercase text of the uuid ever matched a member.
     verdict:=case probe.kind
       when 'project' then public.project_access_role(project,author,org,upper(actor::text),'')
-      when 'workflow' then public.workflow_access_role(workflow,author,org,upper(actor::text),'')
+      when 'skill' then public.skill_access_role(skill,author,org,upper(actor::text),'')
       when 'chat' then public.chat_access_role(chat,actor,null,org,replace(actor::text,'-',''),'')
       else public.document_text_access(doc,upper(actor::text),'')::text end;
     assert verdict is null or verdict='false',format('%s accepted a non-canonical actor id',probe.kind);

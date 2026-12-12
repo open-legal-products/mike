@@ -35,7 +35,7 @@ type OrgContentTable =
     | "documents"
     | "chats"
     | "tabular_reviews"
-    | "workflows"
+    | "skills"
     | "playbooks";
 
 function fail(message: string): never {
@@ -86,23 +86,23 @@ export async function deleteOrgProjects(db: Db, orgId: string): Promise<number> 
     });
 }
 
-/** Every workflow the organization owns, with its attached documents. */
-export async function deleteOrgWorkflows(db: Db, orgId: string): Promise<number> {
+/** Every skill the organization owns, with its attached documents. */
+export async function deleteOrgSkills(db: Db, orgId: string): Promise<number> {
     // One capture, one delete and one cleanup hand-off per page of (at most
-    // BATCH_SIZE) workflows, not three round trips per workflow.
-    return purgeOrgTable(db, "workflows", orgId, async (ids) => {
-        const keys = await captureInlineDocumentCleanup(db, { workflowIds: ids });
+    // BATCH_SIZE) skills, not three round trips per skill.
+    return purgeOrgTable(db, "skills", orgId, async (ids) => {
+        const keys = await captureInlineDocumentCleanup(db, { skillIds: ids });
         const { error } = await db
-            .from("workflows")
+            .from("skills")
             .delete()
             .in("id", ids)
             .eq("org_id", orgId);
-        if (error) fail("Failed to delete organization workflows");
+        if (error) fail("Failed to delete organization skills");
         await completeInlineDocumentCleanup(db, keys);
     });
 }
 
-/** Organization documents that sit outside any project or workflow. */
+/** Organization documents that sit outside any project or skill. */
 export async function deleteOrgDocuments(db: Db, orgId: string): Promise<number> {
     return purgeOrgTable(db, "documents", orgId, async (ids) => {
         const keys = await captureInlineDocumentCleanup(db, { documentIds: ids });

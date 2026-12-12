@@ -63,23 +63,23 @@ export function InitialView({
     }, [iconOffset]);
 
     function handleQuickAction(action: QuickAction) {
-        const workflow = action.workflow;
+        const skill = action.skill;
         if (action.document_upload) {
             // The template-drafting default should open the picker on the
             // Templates tab, as the pre-database quick action did. Title is
             // the only stable handle the quick-action row exposes today; if
             // the user renames their copy the picker falls back to Files.
             const wantsTemplates =
-                workflow.title.trim().toLowerCase() === "draft from template";
-            chatInputRef.current?.startWorkflowDocumentSelection(
-                workflow,
+                skill.title.trim().toLowerCase() === "draft from template";
+            chatInputRef.current?.startSkillDocumentSelection(
+                skill,
                 action.prompt,
                 wantsTemplates
                     ? { initialDocumentTab: "templates" }
                     : undefined,
             );
         } else {
-            chatInputRef.current?.startWorkflow(workflow, action.prompt);
+            chatInputRef.current?.startSkill(skill, action.prompt);
         }
     }
 
@@ -168,7 +168,7 @@ export function InitialView({
                                     className={`inline-flex h-8 items-center justify-center rounded-full px-3 font-medium text-gray-600 ${LIQUID_GLASS_SUBTLE_CLASS} ${LIQUID_GLASS_HOVER_CLASS} transition-all hover:text-gray-900 active:scale-[0.98] disabled:cursor-default disabled:opacity-45 disabled:active:scale-100`}
                                 >
                                     {action.name?.trim() ||
-                                        action.workflow.title}
+                                        action.skill.title}
                                 </button>
                             ))}
                         </div>

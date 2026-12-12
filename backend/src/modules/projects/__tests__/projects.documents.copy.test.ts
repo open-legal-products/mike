@@ -26,7 +26,7 @@ const firmDoc = {
   user_id: "actor",
   project_id: "firm-matter",
   org_id: "firm",
-  workflow_id: null,
+  skill_id: null,
   current_version_id: "v1",
 };
 
@@ -150,9 +150,9 @@ describe("adding a document to a project by id", () => {
 });
 
 it.each([
-  { workflow_id: "workflow", library_kind: null },
-  { workflow_id: null, library_kind: "template" },
-])("copies rather than reassigning a workflow asset or template: %j", async placement => {
+  { skill_id: "skill", library_kind: null },
+  { skill_id: null, library_kind: "template" },
+])("copies rather than reassigning a skill asset or template: %j", async placement => {
   mocks.projectAccess.mockResolvedValue({ ok: true, projectRole: "owner", project: { org_id: null } });
   mocks.docAccess.mockResolvedValue({ ok: true, projectRole: "owner", isCreator: true });
   const source = { ...firmDoc, project_id: null, org_id: null, ...placement };
@@ -170,7 +170,7 @@ it.each([
  it("returns a typed read failure with its original cause before creating a copy", async () => {
   mocks.projectAccess.mockResolvedValue({ ok: true, projectRole: "owner", project: { org_id: null } });
   mocks.docAccess.mockResolvedValue({ ok: true, projectRole: "owner", isCreator: true });
-  const source = { ...firmDoc, project_id: null, org_id: null, workflow_id: "workflow" };
+  const source = { ...firmDoc, project_id: null, org_id: null, skill_id: "skill" };
   const fake = scriptedDb([
     { table: "documents", data: source },
     { table: "documents", data: [source] },

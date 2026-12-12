@@ -10,7 +10,7 @@ type CopySource = {
 /**
  * Copy an already-authorized version into fresh, caller-owned object keys.
  * Callers retain scope checks and metadata policy. Required renditions (batch
- * workflow assets) fail the copy; optional renditions (project/version copies)
+ * skill assets) fail the copy; optional renditions (project/version copies)
  * preserve the source file when a legacy PDF object is missing.
  */
 export async function copyDocumentVersionFiles(args: {

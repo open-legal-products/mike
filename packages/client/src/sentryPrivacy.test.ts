@@ -305,10 +305,10 @@ it('distinguishes real project endpoints while dropping IDs and query content', 
 it('keeps a captureMessage event a message when attachStacktrace added a synthetic exception', () => {
   const event = diagnosticEvent({
     message: 'PRIVATE_MESSAGE_TEXT',
-    tags: { component: 'mike-api', http_method: 'GET', http_route: '/workflows', http_status: 500, error_code: 'internal_error' },
+    tags: { component: 'mike-api', http_method: 'GET', http_route: '/skills', http_status: 500, error_code: 'internal_error' },
     exception: { values: [{ type: 'Error', value: 'PRIVATE_MESSAGE_TEXT', mechanism: { type: 'generic', synthetic: true, handled: true }, stacktrace: { frames: [{ filename: 'src/taskpane/lib/errorReporting.ts', lineno: 213, colno: 5 }] } }] },
   });
-  expect(event.message).toBe('Failure in mike-api / GET / /workflows / 500 / internal_error');
+  expect(event.message).toBe('Failure in mike-api / GET / /skills / 500 / internal_error');
   expect(event.exception).toBeUndefined();
   expect(event.stacktrace).toEqual({ frames: [{ filename: 'src/taskpane/lib/errorReporting.ts', lineno: 213, colno: 5 }] });
   expect(JSON.stringify(event)).not.toContain('PRIVATE_');
@@ -408,8 +408,8 @@ it('groups a pinned unreachable-dependency condition as one issue per cause', ()
 
 it('keeps a bounded folded network-failure count and drops anything else', () => {
   expect(diagnosticEvent({ tags: { network_failure_count: 37 } }).tags).toEqual({ network_failure_count: 37 });
-  expect(diagnosticEvent({ tags: { workflow_source_auth: 'anonymous', workflow_catalog: 'kept' } }).tags).toEqual({ workflow_source_auth: 'anonymous', workflow_catalog: 'kept' });
-  expect(diagnosticEvent({ tags: { workflow_source_auth: 'ghp_private', workflow_catalog: 'private' } }).tags).toEqual({});
+  expect(diagnosticEvent({ tags: { skill_source_auth: 'anonymous', skill_catalog: 'kept' } }).tags).toEqual({ skill_source_auth: 'anonymous', skill_catalog: 'kept' });
+  expect(diagnosticEvent({ tags: { skill_source_auth: 'ghp_private', skill_catalog: 'private' } }).tags).toEqual({});
   for (const bad of [0, -1, 100001, 1.5, '37', 'PRIVATE']) {
     expect(diagnosticEvent({ tags: { network_failure_count: bad } }).tags).toEqual({});
   }

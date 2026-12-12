@@ -997,7 +997,7 @@ describe("Node process warnings", () => {
     expect(consoleEvent(printed)).toBeNull();
     expect(consoleEvent("(node:1) ExperimentalWarning: SQLite is an experimental feature")).toBeNull();
     expect(consoleEvent("[dbq] tick failed")).not.toBeNull();
-    expect(consoleEvent("Mike workflow sync failed")).not.toBeNull();
+    expect(consoleEvent("Mike skill sync failed")).not.toBeNull();
   });
 
   it("stays silent when the operator set NODE_NO_WARNINGS=1", () => {
@@ -1129,7 +1129,7 @@ describe("development builds", () => {
   it("are the TypeScript source, not the compiled image", () => {
     expect(isDevelopmentBuild(["node", "/home/dev/mike/backend/src/index.ts"])).toBe(true);
     expect(isDevelopmentBuild(["node", "/app/dist/index.js"])).toBe(false);
-    expect(isDevelopmentBuild(["node", "/app/dist/jobs/syncWorkflows.js"])).toBe(false);
+    expect(isDevelopmentBuild(["node", "/app/dist/jobs/syncSkills.js"])).toBe(false);
   });
 
   it("do not fall back to the Mike project, even with the example's SENTRY_DISABLED=false", () => {

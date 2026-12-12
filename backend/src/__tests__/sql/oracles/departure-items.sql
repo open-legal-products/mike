@@ -14,14 +14,14 @@ select 'project'::text kind,item.id item_id,
     and not exists (select 1 from public.org_members m where m.org_id=p_org_id and m.user_id=item.user_id and not(m.user_id=any(p_user_ids)))
     and not exists (select 1 from public.project_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.project_id=item.id and g.role='owner' and not (holder.user_id = any(p_user_ids)))
  union all
-select 'workflow'::text kind,item.id item_id,
+select 'skill'::text kind,item.id item_id,
     case when item.visibility='organization' then item.title else null::text end title,
-    case when (item.visibility='organization' or exists (select 1 from public.workflow_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.workflow_id=item.id and g.role in ('owner','editor','viewer') and not (holder.user_id = any(p_user_ids)))) then 'transfer' else 'archive' end disposition
-  from public.workflows item where item.org_id=p_org_id and item.archived_at is null
+    case when (item.visibility='organization' or exists (select 1 from public.skill_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.skill_id=item.id and g.role in ('owner','editor','viewer') and not (holder.user_id = any(p_user_ids)))) then 'transfer' else 'archive' end disposition
+  from public.skills item where item.org_id=p_org_id and item.archived_at is null
 
-    and (item.user_id=any(p_user_ids) or exists (select 1 from public.workflow_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.workflow_id=item.id and g.role='owner' and holder.user_id = any(p_user_ids)))
+    and (item.user_id=any(p_user_ids) or exists (select 1 from public.skill_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.skill_id=item.id and g.role='owner' and holder.user_id = any(p_user_ids)))
     and not exists (select 1 from public.org_members m where m.org_id=p_org_id and m.user_id=item.user_id and not(m.user_id=any(p_user_ids)))
-    and not exists (select 1 from public.workflow_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.workflow_id=item.id and g.role='owner' and not (holder.user_id = any(p_user_ids)))
+    and not exists (select 1 from public.skill_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.skill_id=item.id and g.role='owner' and not (holder.user_id = any(p_user_ids)))
  union all
 select 'chat'::text kind,item.id item_id,
     null::text title,
@@ -59,6 +59,6 @@ select 'tabular_review'::text kind,item.id item_id,
     select 'document'::text kind,d.id item_id,null::text title,
       case when d.id in (select document_id from retained_documents) then 'transfer' else 'archive' end disposition
     from public.documents d where d.org_id=p_org_id and d.user_id=any(p_user_ids)
-      and d.project_id is null and d.workflow_id is null and d.archived_at is null
+      and d.project_id is null and d.skill_id is null and d.archived_at is null
   ) select * from roots union all select * from documents;
 $$;

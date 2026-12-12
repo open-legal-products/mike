@@ -327,7 +327,7 @@ function SpreadsheetSourceView({
     const [error, setError] = useState<PreviewFailure | null>(null);
 
     // Fetch the raw workbook bytes from /file, or from the caller's source
-    // URL (workflow add-on assets). Uncached: a replaced version must reload.
+    // URL (skill add-on assets). Uncached: a replaced version must reload.
     const { bytes, error: fetchError } = useFetchDocxBytes(
         documentId,
         versionId,

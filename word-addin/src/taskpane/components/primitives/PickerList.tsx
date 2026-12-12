@@ -9,7 +9,7 @@ export interface PickerListItem {
   meta?: string | null;
   /** Everything the search box matches against; defaults to title + meta. */
   searchText?: string;
-  /** Shown but not selectable, such as a workflow with no prompt. */
+  /** Shown but not selectable, such as a skill with no prompt. */
   disabled?: boolean;
 }
 
@@ -18,9 +18,9 @@ interface PickerListProps {
   search: string;
   onSearchChange: (search: string) => void;
   onSelect: (id: string) => void;
-  /** Search box placeholder, e.g. "Search workflows...". */
+  /** Search box placeholder, e.g. "Search skills...". */
   searchPlaceholder: string;
-  /** Spinner label while loading, e.g. "Loading workflows…". */
+  /** Spinner label while loading, e.g. "Loading skills…". */
   loadingLabel: string;
   emptyMessage: string;
   loading?: boolean;
@@ -34,7 +34,7 @@ interface PickerListProps {
 }
 
 /**
- * The searchable single-select list inside the composer's pickers (workflows
+ * The searchable single-select list inside the composer's pickers (skills
  * and playbooks): a search field over rows that toggle `aria-pressed`.
  */
 export function PickerList({

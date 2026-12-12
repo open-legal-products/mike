@@ -141,7 +141,7 @@ export type AssignOrCopyResult =
 
 /**
  * Add an owned, readable document to an authorized destination project.
- * Assign standalone uploads; copy project, workflow and template sources so
+ * Assign standalone uploads; copy project, skill and template sources so
  * their existing containers retain the original document.
  */
 export async function assignOrCopyDocument(
@@ -180,7 +180,7 @@ export async function assignOrCopyDocument(
       user_id: string | null;
       project_id: string | null;
       org_id?: string | null;
-      workflow_id?: string | null;
+      skill_id?: string | null;
     },
     userId,
     userEmail,
@@ -209,7 +209,7 @@ export async function assignOrCopyDocument(
     return { ok: false, kind: "db_error", error };
   }
 
-  if (doc.project_id === null && !doc.workflow_id && doc.library_kind !== "template") {
+  if (doc.project_id === null && !doc.skill_id && doc.library_kind !== "template") {
     // Standalone → assign project_id (and inherit the project's org).
     const targetOrg = await resolveContentOrgId(db, { projectId });
     if (!targetOrg.ok) return { ok: false, kind: "db_error", error: targetOrg.detail };

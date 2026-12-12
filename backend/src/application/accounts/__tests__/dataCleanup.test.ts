@@ -734,11 +734,11 @@ describe("deleteUserAccountData", () => {
                 { id: "contributed", user_id: "u1", project_id: "p-other", parent_folder_id: null },
                 { id: "nested", user_id: "u2", project_id: "p-other", parent_folder_id: "contributed" },
             ],
-            hidden_workflows: [{ id: "h1", user_id: "u1" }],
-            workflow_open_source_submissions: [
+            hidden_skills: [{ id: "h1", user_id: "u1" }],
+            skill_open_source_submissions: [
                 { id: "s1", submitted_by_user_id: "u1" },
             ],
-            workflow_shares: [
+            skill_shares: [
                 { id: "ws-by", shared_by_user_id: "u1", shared_with_email: "x@y.z" },
                 {
                     id: "ws-to",
@@ -751,7 +751,7 @@ describe("deleteUserAccountData", () => {
                     shared_with_email: "keep@example.com",
                 },
             ],
-            workflows: [
+            skills: [
                 { id: "w1", user_id: "u1" },
                 { id: "w-other", user_id: "u2" },
             ],
@@ -804,9 +804,9 @@ describe("deleteUserAccountData", () => {
             { id: "contributed", user_id: null, project_id: "p-other", parent_folder_id: null },
             { id: "nested", user_id: "u2", project_id: "p-other", parent_folder_id: "contributed" },
         ]);
-        expect(tables.hidden_workflows).toEqual([]);
-        expect(tables.workflow_open_source_submissions).toEqual([]);
-        expect(ids(tables.workflows)).toEqual(["w-other"]);
+        expect(tables.hidden_skills).toEqual([]);
+        expect(tables.skill_open_source_submissions).toEqual([]);
+        expect(ids(tables.skills)).toEqual(["w-other"]);
 
         // Audit rows carry PII (email, titles, prompt excerpts) and must be
         // purged on account deletion — only the other user's row survives.
@@ -830,7 +830,7 @@ describe("deleteUserAccountData", () => {
         ]);
 
         // Shares by the user and shares to the user's email are both removed.
-        expect(ids(tables.workflow_shares)).toEqual(["ws-keep"]);
+        expect(ids(tables.skill_shares)).toEqual(["ws-keep"]);
 
         // The user's project access grants are revoked and other
         // collaborators' grants are preserved.
@@ -938,7 +938,7 @@ describe("deleteUserAccountData", () => {
         expect(ids(tables.projects)).toEqual(["p-other"]);
     });
 
-    it("treats document/workflow prefix cleanup as best-effort", async () => {
+    it("treats document/skill prefix cleanup as best-effort", async () => {
         const { db, tables } = fixture();
         // Orphan sweep failing is tolerable: version-linked files were
         // already deleted (throwing) via the document_versions walk.
@@ -1018,10 +1018,10 @@ describe("deleteUserAccountData", () => {
         expect(
             tables.tabular_review_access_grants.map((row) => row.id),
         ).toEqual(["rg-u1", "rg-keep"]);
-        expect(ids(tables.workflow_shares)).toEqual(["ws-to", "ws-keep"]);
+        expect(ids(tables.skill_shares)).toEqual(["ws-to", "ws-keep"]);
         // ...but the user's own data is still deleted.
         expect(ids(tables.documents)).toEqual(["d-other"]);
-        expect(tables.workflows.map((row) => row.id)).toEqual(["w-other"]);
+        expect(tables.skills.map((row) => row.id)).toEqual(["w-other"]);
     });
 });
 
@@ -1046,12 +1046,12 @@ describe("deleteUserAccountData organization retention", () => {
                 { id: "d-loose-org", user_id: "u1", project_id: null, org_id: "org-1" },
                 { id: "d-personal", user_id: "u1", project_id: "p-personal", org_id: null },
                 { id: "d-loose-personal", user_id: "u1", project_id: null, org_id: null },
-                // Workflow assets are documents rows since 20260901_03 —
+                // Skill assets are documents rows since 20260901_03 —
                 // deliberately with no org_id of their own, the shape legacy
-                // migrated assets have: only workflow_id ties them to the
+                // migrated assets have: only skill_id ties them to the
                 // tenant.
-                { id: "wa-org", user_id: "u1", project_id: null, org_id: null, workflow_id: "w-org" },
-                { id: "wa-personal", user_id: "u1", project_id: null, org_id: null, workflow_id: "w-personal" },
+                { id: "wa-org", user_id: "u1", project_id: null, org_id: null, skill_id: "w-org" },
+                { id: "wa-personal", user_id: "u1", project_id: null, org_id: null, skill_id: "w-personal" },
             ],
             document_versions: [
                 {
@@ -1096,7 +1096,7 @@ describe("deleteUserAccountData organization retention", () => {
                 { id: "rc-org", user_id: "u1", review_id: "r-org" },
                 { id: "rc-personal", user_id: "u1", review_id: "r-personal" },
             ],
-            workflows: [
+            skills: [
                 { id: "w-org", user_id: "u1", org_id: "org-1" },
                 { id: "w-personal", user_id: "u1", org_id: null },
             ],
@@ -1139,15 +1139,15 @@ describe("deleteUserAccountData organization retention", () => {
         expect(row(tables.documents, "d-loose-org")?.user_id).toBeNull();
     });
 
-    it("keeps org workflows and the asset documents they depend on", async () => {
-        // documents.workflow_id cascades from workflows, so a surviving org
-        // workflow whose assets were deleted with their uploader would still
+    it("keeps org skills and the asset documents they depend on", async () => {
+        // documents.skill_id cascades from skills, so a surviving org
+        // skill whose assets were deleted with their uploader would still
         // be there and no longer work. The asset carries no org_id of its
-        // own (the migrated legacy shape) — the workflow's org is the claim.
+        // own (the migrated legacy shape) — the skill's org is the claim.
         const { db, tables } = fixture();
         await deleteUserAccountData(db, "u1", null);
 
-        expect(row(tables.workflows, "w-org")?.user_id).toBeNull();
+        expect(row(tables.skills, "w-org")?.user_id).toBeNull();
         expect(row(tables.documents, "wa-org")?.user_id).toBeNull();
     });
 
@@ -1169,7 +1169,7 @@ describe("deleteUserAccountData organization retention", () => {
         expect(row(tables.project_subfolders, "f-personal")).toBeUndefined();
         expect(row(tables.tabular_reviews, "r-personal")).toBeUndefined();
         expect(row(tables.tabular_review_chats, "rc-personal")).toBeUndefined();
-        expect(row(tables.workflows, "w-personal")).toBeUndefined();
+        expect(row(tables.skills, "w-personal")).toBeUndefined();
         expect(row(tables.documents, "wa-personal")).toBeUndefined();
     });
 
@@ -1241,7 +1241,7 @@ describe("deleteUserAccountData organization retention", () => {
         const { db } = fixture();
         // Prefix-exact on purpose: main's export-artifact cleanup sweeps
         // exports/u1/ too, and a mock that answers every prefix with the
-        // workflow files would hand them to that sweep as its own.
+        // skill files would hand them to that sweep as its own.
         listFilesMock.mockImplementation(async (prefix: string) => {
             if (prefix === "documents/u1/")
                 return [

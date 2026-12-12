@@ -180,7 +180,7 @@ export function OrganizationsOverview() {
         ) : listedOrgs.length === 0 ? (
           <SettingsDescription>
             No organizations yet. Create one to share projects and
-            workflows with your team.
+            skills with your team.
           </SettingsDescription>
         ) : (
           <div className={CARD_GRID_CLASS}>

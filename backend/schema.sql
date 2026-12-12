@@ -273,7 +273,7 @@ begin
     delete from public.project_access_grants where email = old_email;
     delete from public.chat_access_grants where email = old_email;
     delete from public.tabular_review_access_grants where email = old_email;
-    delete from public.workflow_shares where shared_with_email = old_email;
+    delete from public.skill_shares where shared_with_email = old_email;
     return new;
   end if;
 
@@ -334,22 +334,22 @@ begin
      set email = new_email, updated_at = now()
    where email = old_email;
 
-  update public.workflow_shares as kept
+  update public.skill_shares as kept
      set role = moved.role
-    from public.workflow_shares as moved
+    from public.skill_shares as moved
    where moved.shared_with_email = old_email
      and kept.shared_with_email = new_email
-     and kept.workflow_id = moved.workflow_id
+     and kept.skill_id = moved.skill_id
      and (case moved.role when 'owner' then 2 when 'editor' then 1 else 0 end)
        > (case kept.role when 'owner' then 2 when 'editor' then 1 else 0 end);
-  delete from public.workflow_shares as moved
+  delete from public.skill_shares as moved
    where moved.shared_with_email = old_email
      and exists (
-       select 1 from public.workflow_shares as kept
-        where kept.workflow_id = moved.workflow_id
+       select 1 from public.skill_shares as kept
+        where kept.skill_id = moved.skill_id
           and kept.shared_with_email = new_email
      );
-  update public.workflow_shares
+  update public.skill_shares
      set shared_with_email = new_email
    where shared_with_email = old_email;
 
@@ -388,7 +388,7 @@ alter table public.auth_handoff_tickets enable row level security;
 
 -- ---------------------------------------------------------------------------
 -- Organizations / RBAC (multi-tenant)
--- Defined before projects/documents/workflows/tabular_reviews because those
+-- Defined before projects/documents/skills/tabular_reviews because those
 -- carry an org_id FK to organizations(id). See lib/access.ts for the
 -- owner/admin/member enforcement. SSO/SAML/SCIM are intentional extension points
 -- (future organizations.sso_config / scim_token).
@@ -459,7 +459,7 @@ alter table public.organizations enable row level security;
 -- Three roles. `owner` is accountable for the org: it alone deletes it and
 -- appoints or removes admins and other owners, and several people may hold it.
 -- `admin` runs it day to day: invitations, members and settings. `member`
--- collaborates. Owners can open every project and workflow in the org; an
+-- collaborates. Owners can open every project and skill in the org; an
 -- admin or member reaches only what they created, what was shared with them,
 -- and what is public (see project_access_role). Membership rows are written
 -- only by org creation (the creator, as owner) and by invitation acceptance.
@@ -1123,7 +1123,7 @@ alter table public.project_org_access_overrides enable row level security;
 -- Resolve exactly one sharing scope in one place instead of once per RPC.
 --
 -- Organization content is PRIVATE BY DEFAULT. Inside an organization a
--- project or workflow is reachable by, in this order:
+-- project or skill is reachable by, in this order:
 --   1. its creator                                  -> owner
 --   2. the organization's owners                    -> owner
 --      (so no matter is ever orphaned; admins get no standing of their own)
@@ -1141,7 +1141,7 @@ alter table public.project_org_access_overrides enable row level security;
 -- ---------------------------------------------------------------------------
 -- An organization's item with no Owner left
 -- ---------------------------------------------------------------------------
--- A private project or workflow belongs to its creator and to the people it
+-- A private project or skill belongs to its creator and to the people it
 -- was shared with: the organization's owners have no standing on it of their
 -- own. They take it over only once it has no Owner left among the
 -- organization's current members -- its creator has left (or their account is
@@ -1317,7 +1317,7 @@ create table if not exists public.documents (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint documents_library_kind_check
-    check (library_kind in ('file', 'template', 'workflow_asset'))
+    check (library_kind in ('file', 'template', 'skill_asset'))
 );
 
 create index if not exists idx_documents_user_project
@@ -1392,8 +1392,8 @@ create table if not exists public.upload_sessions (
       'document_create',
       'document_version_create',
       'document_version_replace',
-      'workflow_reference_create',
-      'workflow_reference_replace'
+      'skill_reference_create',
+      'skill_reference_replace'
     )
   ),
   constraint upload_sessions_destination_object_check
@@ -1578,10 +1578,10 @@ create index if not exists document_edits_version_id_idx
   on public.document_edits(version_id);
 
 -- ---------------------------------------------------------------------------
--- Workflows
+-- Skills
 -- ---------------------------------------------------------------------------
 
-create table if not exists public.workflows (
+create table if not exists public.skills (
   archived_at timestamptz,
   id uuid primary key default gen_random_uuid(),
   user_id uuid references auth.users(id) on delete set null,
@@ -1595,81 +1595,81 @@ create table if not exists public.workflows (
   org_id uuid references public.organizations(id) on delete restrict,
   -- Same meaning as projects.visibility.
   visibility text not null default 'private'
-    constraint workflows_visibility_check
+    constraint skills_visibility_check
       check (visibility in ('private', 'organization')),
   created_at timestamptz not null default now(),
-  constraint workflows_visibility_scope_check
+  constraint skills_visibility_scope_check
     check (visibility = 'private' or org_id is not null)
 );
 
-create index if not exists idx_workflows_user
-  on public.workflows(user_id);
+create index if not exists idx_skills_user
+  on public.skills(user_id);
 
-create index if not exists idx_workflows_org
-  on public.workflows(org_id);
+create index if not exists idx_skills_org
+  on public.skills(org_id);
 
-create table if not exists public.hidden_workflows (
+create table if not exists public.hidden_skills (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
-  workflow_id text not null,
+  skill_id text not null,
   created_at timestamptz not null default now(),
-  unique(user_id, workflow_id)
+  unique(user_id, skill_id)
 );
 
-create index if not exists idx_hidden_workflows_user
-  on public.hidden_workflows(user_id);
+create index if not exists idx_hidden_skills_user
+  on public.hidden_skills(user_id);
 
-create table if not exists public.workflow_shares (
+create table if not exists public.skill_shares (
   id uuid primary key default gen_random_uuid(),
-  workflow_id uuid not null references public.workflows(id) on delete cascade,
+  skill_id uuid not null references public.skills(id) on delete cascade,
   shared_by_user_id uuid not null references auth.users(id) on delete cascade,
   shared_with_email text not null,
   role text not null default 'viewer'
     check (role in ('owner', 'editor', 'viewer')),
   created_at timestamptz not null default now(),
-  constraint workflow_shares_workflow_email_unique
-    unique(workflow_id, shared_with_email),
+  constraint skill_shares_skill_email_unique
+    unique(skill_id, shared_with_email),
   -- Canonical case, like every sibling grant table (project_access_grants,
   -- chat_access_grants, tabular_review_access_grants, org_invitations).
   -- Without it the unique constraint above treats A@x.com and a@x.com as two
   -- different recipients while the access lookups treat them as one.
-  constraint workflow_shares_email_lowercase
+  constraint skill_shares_email_lowercase
     check (shared_with_email = lower(shared_with_email))
 );
 
-create index if not exists workflow_shares_workflow_id_idx
-  on public.workflow_shares(workflow_id);
+create index if not exists skill_shares_skill_id_idx
+  on public.skill_shares(skill_id);
 
-create index if not exists workflow_shares_email_idx
-  on public.workflow_shares(shared_with_email);
+create index if not exists skill_shares_email_idx
+  on public.skill_shares(shared_with_email);
 
-create table if not exists public.workflow_org_access_overrides (
+create table if not exists public.skill_org_access_overrides (
   id uuid primary key default gen_random_uuid(),
-  workflow_id uuid not null references public.workflows(id) on delete cascade,
+  skill_id uuid not null references public.skills(id) on delete cascade,
   org_id uuid not null references public.organizations(id) on delete cascade,
   user_id uuid not null,
-  role text not null constraint workflow_org_access_overrides_role_check
+  role text not null constraint skill_org_access_overrides_role_check
     check (role in ('owner', 'editor', 'viewer', 'deny')),
   assigned_by uuid references auth.users(id) on delete set null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  unique(workflow_id, user_id),
+  unique(skill_id, user_id),
   foreign key (org_id, user_id)
     references public.org_members(org_id, user_id) on delete cascade
 );
 
-create index if not exists idx_workflow_org_access_overrides_user
-  on public.workflow_org_access_overrides(user_id);
+create index if not exists idx_skill_org_access_overrides_user
+  on public.skill_org_access_overrides(user_id);
 
-alter table public.workflow_org_access_overrides enable row level security;
+alter table public.skill_org_access_overrides enable row level security;
 
--- The workflow half of "an organization's item with no Owner left" (see
+-- The skill half of "an organization's item with no Owner left" (see
 -- project_is_ownerless above), and the two functions that answer for either
 -- kind. They are SQL functions, checked when they are created, so they live
--- here: after the workflow tables they read.
-create or replace function public.workflow_is_ownerless(
-  p_workflow_id uuid,
-  p_workflow_user_id uuid,
+-- here: after the skill tables they read.
+create or replace function public.skill_is_ownerless(
+  p_skill_id uuid,
+  p_skill_user_id uuid,
   p_org_id uuid
 )
 returns boolean
@@ -1678,14 +1678,14 @@ stable
 set search_path = public
 as $$
   select p_org_id is not null
-    and not exists(select 1 from public.workflows where id=p_workflow_id and archived_at is not null)
+    and not exists(select 1 from public.skills where id=p_skill_id and archived_at is not null)
     and not exists (
       select 1 from public.org_members creator
-      where creator.org_id = p_org_id and creator.user_id = p_workflow_user_id
+      where creator.org_id = p_org_id and creator.user_id = p_skill_user_id
     )
     and not exists (
-      select 1 from public.workflow_org_access_overrides o
-      where o.workflow_id = p_workflow_id and o.role = 'owner'
+      select 1 from public.skill_org_access_overrides o
+      where o.skill_id = p_skill_id and o.role = 'owner'
     );
 $$;
 
@@ -1704,9 +1704,9 @@ as $$
       select public.project_is_ownerless(p.id, p.user_id, p.org_id)
       from public.projects p where p.id = p_item_id
     ), false)
-    when 'workflow' then coalesce((
-      select public.workflow_is_ownerless(w.id, w.user_id, w.org_id)
-      from public.workflows w where w.id = p_item_id
+    when 'skill' then coalesce((
+      select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
+      from public.skills w where w.id = p_item_id
     ), false)
     else false
   end;
@@ -1720,7 +1720,7 @@ language sql
 stable
 set search_path = public
 as $$
-  -- project_is_ownerless / workflow_is_ownerless, written as anti-joins so
+  -- project_is_ownerless / skill_is_ownerless, written as anti-joins so
   -- the planner evaluates them for the whole set at once instead of calling
   -- a function (three subqueries) per private item. Keep the conditions in
   -- step with those functions: not archived, creator no longer a member of
@@ -1739,8 +1739,8 @@ as $$
       where o.project_id = p.id and o.role = 'owner'
     )
   union all
-  select 'workflow'::text, w.id
-  from public.workflows w
+  select 'skill'::text, w.id
+  from public.skills w
   where w.org_id = any(p_org_ids)
     and w.visibility <> 'organization'
     and w.archived_at is null
@@ -1749,14 +1749,14 @@ as $$
       where creator.org_id = w.org_id and creator.user_id = w.user_id
     )
     and not exists (
-      select 1 from public.workflow_org_access_overrides o
-      where o.workflow_id = w.id and o.role = 'owner'
+      select 1 from public.skill_org_access_overrides o
+      where o.skill_id = w.id and o.role = 'owner'
     );
 $$;
 
-create or replace function public.workflow_access_role(
-  p_workflow_id uuid,
-  p_workflow_user_id uuid,
+create or replace function public.skill_access_role(
+  p_skill_id uuid,
+  p_skill_user_id uuid,
   p_org_id uuid,
   p_user_id text,
   p_user_email text
@@ -1767,45 +1767,45 @@ stable
 set search_path = public
 as $$
   select case
-    when exists(select 1 from public.workflows where id=p_workflow_id and archived_at is not null) then null
+    when exists(select 1 from public.skills where id=p_skill_id and archived_at is not null) then null
     when p_org_id is not null then (
       select case
-        when p_workflow_user_id::text = p_user_id then 'owner'
+        when p_skill_user_id::text = p_user_id then 'owner'
         -- As for projects: public, or left without an Owner.
         when m.role = 'owner' and (
           (
-            select workflow.visibility from public.workflows workflow
-            where workflow.id = p_workflow_id
+            select skill.visibility from public.skills skill
+            where skill.id = p_skill_id
           ) = 'organization'
-          or public.workflow_is_ownerless(
-            p_workflow_id, p_workflow_user_id, p_org_id
+          or public.skill_is_ownerless(
+            p_skill_id, p_skill_user_id, p_org_id
           )
         ) then 'owner'
         when o.role = 'deny' then null
         when o.role in ('owner', 'editor', 'viewer') then o.role
         when (
-          select workflow.visibility from public.workflows workflow
-          where workflow.id = p_workflow_id
+          select skill.visibility from public.skills skill
+          where skill.id = p_skill_id
         ) = 'organization' then 'editor'
         else null
       end
       from public.org_members m
-      left join public.workflow_org_access_overrides o
-        on o.workflow_id = p_workflow_id
+      left join public.skill_org_access_overrides o
+        on o.skill_id = p_skill_id
        and o.org_id = p_org_id
        and o.user_id = m.user_id
       where m.org_id = p_org_id and m.user_id::text = p_user_id
     )
-    when p_workflow_user_id::text = p_user_id then 'owner'
+    when p_skill_user_id::text = p_user_id then 'owner'
     else (
-      -- BOTH sides lowered. get_workflows_overview lists a share with
+      -- BOTH sides lowered. get_skills_overview lists a share with
       -- lower() on both, so a legacy mixed-case row listed for its recipient
       -- and then 404'd the moment they opened it (and re-sharing produced a
       -- second row rather than updating the first). The 02 migration
       -- normalizes the stored values and adds a lowercase CHECK; this stays
       -- symmetrical with the overview regardless.
-      select s.role from public.workflow_shares s
-      where s.workflow_id = p_workflow_id
+      select s.role from public.skill_shares s
+      where s.skill_id = p_skill_id
         and coalesce(p_user_email, '') <> ''
         and lower(s.shared_with_email) = lower(p_user_email)
       limit 1
@@ -1813,8 +1813,8 @@ as $$
   end;
 $$;
 
-create or replace function public.workflow_access_scope(
-  p_workflow_id uuid,
+create or replace function public.skill_access_scope(
+  p_skill_id uuid,
   p_org_id uuid,
   p_visibility text
 )
@@ -1827,33 +1827,33 @@ as $$
     when p_org_id is not null and p_visibility = 'organization'
       then 'organization'
     when p_org_id is not null and exists (
-      select 1 from public.workflow_org_access_overrides o
-      where o.workflow_id = p_workflow_id and o.role <> 'deny'
+      select 1 from public.skill_org_access_overrides o
+      where o.skill_id = p_skill_id and o.role <> 'deny'
     ) then 'shared'
     when p_org_id is null and exists (
-      select 1 from public.workflow_shares scope_share
-      where scope_share.workflow_id = p_workflow_id
+      select 1 from public.skill_shares scope_share
+      where scope_share.skill_id = p_skill_id
     ) then 'shared'
     else 'private'
   end;
 $$;
 
-create table if not exists public.default_workflow_installations (
+create table if not exists public.default_skill_installations (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   default_key text not null,
-  workflow_id uuid references public.workflows(id) on delete set null,
+  skill_id uuid references public.skills(id) on delete set null,
   installed_at timestamptz not null default now(),
-  constraint default_workflow_installations_user_key_unique
+  constraint default_skill_installations_user_key_unique
     unique(user_id, default_key),
-  constraint default_workflow_installations_workflow_unique
-    unique(workflow_id)
+  constraint default_skill_installations_skill_unique
+    unique(skill_id)
 );
 
 create table if not exists public.quick_actions (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
-  workflow_id uuid not null references public.workflows(id) on delete cascade,
+  skill_id uuid not null references public.skills(id) on delete cascade,
   name text not null,
   prompt text not null default '',
   document_upload boolean not null default false,
@@ -1871,18 +1871,18 @@ create index if not exists quick_actions_user_order_idx
 create index if not exists quick_actions_user_surface_order_idx
   on public.quick_actions(user_id, surface, sort_order, created_at);
 
-create index if not exists quick_actions_workflow_idx
-  on public.quick_actions(workflow_id);
+create index if not exists quick_actions_skill_idx
+  on public.quick_actions(skill_id);
 
--- Workflow metadata is accessed through the backend service role only.
-alter table public.default_workflow_installations enable row level security;
+-- Skill metadata is accessed through the backend service role only.
+alter table public.default_skill_installations enable row level security;
 alter table public.quick_actions enable row level security;
-revoke all on public.default_workflow_installations from public, anon, authenticated;
+revoke all on public.default_skill_installations from public, anon, authenticated;
 revoke all on public.quick_actions from public, anon, authenticated;
 
-create table if not exists public.mike_workflows (
+create table if not exists public.mike_skills (
   id uuid primary key default gen_random_uuid(),
-  workflow_key text not null,
+  skill_key text not null,
   distribution text not null,
   version text,
   title text not null,
@@ -1909,56 +1909,56 @@ create table if not exists public.mike_workflows (
   active boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  constraint mike_workflows_key_hash_unique
-    unique(workflow_key, content_hash),
-  constraint mike_workflows_distribution_check
+  constraint mike_skills_key_hash_unique
+    unique(skill_key, content_hash),
+  constraint mike_skills_distribution_check
     check(distribution in ('default', 'addon')),
-  constraint mike_workflows_type_check
+  constraint mike_skills_type_check
     check(type in ('assistant', 'tabular')),
-  constraint mike_workflows_source_commit_check
+  constraint mike_skills_source_commit_check
     check(source_commit is null or source_commit ~ '^[0-9a-f]{40}$'),
-  constraint mike_workflows_content_hash_check
+  constraint mike_skills_content_hash_check
     check(content_hash ~ '^[0-9a-f]{64}$')
 );
 
-create unique index if not exists mike_workflows_active_key_idx
-  on public.mike_workflows(workflow_key)
+create unique index if not exists mike_skills_active_key_idx
+  on public.mike_skills(skill_key)
   where active;
 
-create index if not exists mike_workflows_active_distribution_type_idx
-  on public.mike_workflows(active, distribution, type, title);
+create index if not exists mike_skills_active_distribution_type_idx
+  on public.mike_skills(active, distribution, type, title);
 
-create index if not exists mike_workflows_active_pack_idx
-  on public.mike_workflows(active, pack_key, title);
+create index if not exists mike_skills_active_pack_idx
+  on public.mike_skills(active, pack_key, title);
 
 alter table public.documents
-  add column if not exists workflow_id uuid
-  references public.workflows(id) on delete cascade;
+  add column if not exists skill_id uuid
+  references public.skills(id) on delete cascade;
 
-create index if not exists idx_documents_workflow
-  on public.documents(workflow_id, created_at)
-  where workflow_id is not null;
+create index if not exists idx_documents_skill
+  on public.documents(skill_id, created_at)
+  where skill_id is not null;
 
-create table if not exists public.mike_workflow_assets (
+create table if not exists public.mike_skill_assets (
   id uuid primary key default gen_random_uuid(),
-  mike_workflow_id uuid not null
-    references public.mike_workflows(id) on delete cascade,
+  mike_skill_id uuid not null
+    references public.mike_skills(id) on delete cascade,
   filename text not null,
   file_type text not null,
   storage_path text not null,
   size_bytes integer,
   content_hash text not null,
   created_at timestamptz not null default now(),
-  constraint mike_workflow_assets_name_unique
-    unique(mike_workflow_id, filename),
-  constraint mike_workflow_assets_hash_check
+  constraint mike_skill_assets_name_unique
+    unique(mike_skill_id, filename),
+  constraint mike_skill_assets_hash_check
     check(content_hash ~ '^[0-9a-f]{64}$')
 );
 
 -- Deprecated rollback-only objects. The unified-catalog backend never reads
 -- or writes these tables; they remain for one phased rollout so an older
 -- backend can be restored without losing the former add-on catalog.
-create table if not exists public.workflow_addons (
+create table if not exists public.skill_addons (
   id uuid primary key default gen_random_uuid(),
   addon_key text not null unique,
   pack_key text,
@@ -1979,21 +1979,21 @@ create table if not exists public.workflow_addons (
   active boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  constraint workflow_addons_type_check
+  constraint skill_addons_type_check
     check(type in ('assistant', 'tabular'))
 );
 
-create index if not exists workflow_addons_active_type_idx
-  on public.workflow_addons(active, type, title);
+create index if not exists skill_addons_active_type_idx
+  on public.skill_addons(active, type, title);
 
-create index if not exists workflow_addons_active_pack_idx
-  on public.workflow_addons(active, pack_key, title);
+create index if not exists skill_addons_active_pack_idx
+  on public.skill_addons(active, pack_key, title);
 
 -- Replace the active catalog as one transaction. Content-addressed historical
--- rows remain available for old builtin-* workflow references.
-create or replace function public.replace_mike_workflows(
+-- rows remain available for old builtin-* skill references.
+create or replace function public.replace_mike_skills(
   p_source_commit text,
-  p_workflows jsonb
+  p_skills jsonb
 )
 returns void
 language plpgsql
@@ -2005,19 +2005,19 @@ declare
   asset_item jsonb;
   asset_items jsonb;
   jurisdiction_values text[];
-  workflow_uuid uuid;
+  skill_uuid uuid;
 begin
   if p_source_commit !~ '^[0-9a-f]{40}$' then
-    raise exception 'invalid workflow catalog source commit';
+    raise exception 'invalid skill catalog source commit';
   end if;
-  if jsonb_typeof(p_workflows) <> 'array' then
-    raise exception 'workflow catalog payload must be an array';
+  if jsonb_typeof(p_skills) <> 'array' then
+    raise exception 'skill catalog payload must be an array';
   end if;
 
-  perform pg_advisory_xact_lock(hashtextextended('mike_workflows', 0));
-  update public.mike_workflows set active = false where active;
+  perform pg_advisory_xact_lock(hashtextextended('mike_skills', 0));
+  update public.mike_skills set active = false where active;
 
-  for item in select value from jsonb_array_elements(p_workflows)
+  for item in select value from jsonb_array_elements(p_skills)
   loop
     jurisdiction_values := null;
     if jsonb_typeof(item->'jurisdictions') = 'array' then
@@ -2026,15 +2026,15 @@ begin
       from jsonb_array_elements_text(item->'jurisdictions');
     end if;
 
-    insert into public.mike_workflows (
-      workflow_key, distribution, version, title, description, type,
+    insert into public.mike_skills (
+      skill_key, distribution, version, title, description, type,
       prompt_md, columns_config, contributors, language, practice,
       jurisdictions, pack_key, pack_title, pack_description, pack_version,
       default_sort_order, quick_action_name, quick_action_prompt,
       document_upload, word_quick_action, word_quick_action_prompt,
       source_commit, content_hash, active, updated_at
     ) values (
-      item->>'workflow_key',
+      item->>'skill_key',
       item->>'distribution',
       nullif(item->>'version', ''),
       item->>'title',
@@ -2063,7 +2063,7 @@ begin
       true,
       now()
     )
-    on conflict (workflow_key, content_hash) do update set
+    on conflict (skill_key, content_hash) do update set
       distribution = excluded.distribution,
       version = excluded.version,
       title = excluded.title,
@@ -2088,26 +2088,26 @@ begin
       source_commit = excluded.source_commit,
       active = true,
       updated_at = now()
-    returning id into workflow_uuid;
+    returning id into skill_uuid;
 
-    delete from public.mike_workflow_assets
-    where mike_workflow_id = workflow_uuid;
+    delete from public.mike_skill_assets
+    where mike_skill_id = skill_uuid;
 
     -- reference_files remains a rollout-only alias for catalog payloads
-    -- produced immediately before workflow assets were renamed.
+    -- produced immediately before skill assets were renamed.
     asset_items := coalesce(item->'assets', item->'reference_files');
     if asset_items is not null then
       if jsonb_typeof(asset_items) <> 'array' then
-        raise exception 'workflow assets must be an array';
+        raise exception 'skill assets must be an array';
       end if;
       for asset_item in
         select value from jsonb_array_elements(asset_items)
       loop
-        insert into public.mike_workflow_assets (
-          mike_workflow_id, filename, file_type, storage_path,
+        insert into public.mike_skill_assets (
+          mike_skill_id, filename, file_type, storage_path,
           size_bytes, content_hash
         ) values (
-          workflow_uuid,
+          skill_uuid,
           asset_item->>'filename',
           asset_item->>'file_type',
           asset_item->>'storage_path',
@@ -2121,9 +2121,9 @@ end;
 $$;
 
 -- Install each user's editable defaults and Quick Actions atomically. The
--- installation row remains after a default workflow is deleted so it is not
+-- installation row remains after a default skill is deleted so it is not
 -- silently recreated on a later request.
-create or replace function public.install_missing_default_workflows(
+create or replace function public.install_missing_default_skills(
   p_user_id text
 )
 returns integer
@@ -2132,29 +2132,29 @@ security definer
 set search_path = public
 as $$
 declare
-  catalog_item public.mike_workflows%rowtype;
-  workflow_uuid uuid;
+  catalog_item public.mike_skills%rowtype;
+  skill_uuid uuid;
   installed_count integer := 0;
 begin
   perform pg_advisory_xact_lock(hashtextextended(p_user_id, 0));
 
   for catalog_item in
     select catalog.*
-    from public.mike_workflows catalog
+    from public.mike_skills catalog
     where catalog.active
       and catalog.distribution = 'default'
-    order by catalog.default_sort_order nulls last, catalog.workflow_key
+    order by catalog.default_sort_order nulls last, catalog.skill_key
   loop
     if exists (
       select 1
-      from public.default_workflow_installations installation
+      from public.default_skill_installations installation
       where installation.user_id::text = p_user_id
-        and installation.default_key = catalog_item.workflow_key
+        and installation.default_key = catalog_item.skill_key
     ) then
       continue;
     end if;
 
-    insert into public.workflows (
+    insert into public.skills (
       user_id, title, type, prompt_md, columns_config,
       language, practice, jurisdictions
     ) values (
@@ -2167,22 +2167,22 @@ begin
       coalesce(nullif(catalog_item.practice, ''), 'General Transactions'),
       coalesce(catalog_item.jurisdictions, array['General']::text[])
     )
-    returning id into workflow_uuid;
+    returning id into skill_uuid;
 
-    insert into public.default_workflow_installations (
-      user_id, default_key, workflow_id
+    insert into public.default_skill_installations (
+      user_id, default_key, skill_id
     ) values (
-      p_user_id::uuid, catalog_item.workflow_key, workflow_uuid
+      p_user_id::uuid, catalog_item.skill_key, skill_uuid
     );
 
     if catalog_item.type = 'assistant'
        and catalog_item.quick_action_name is not null then
       insert into public.quick_actions (
-        user_id, workflow_id, name, prompt, document_upload,
+        user_id, skill_id, name, prompt, document_upload,
         enabled, sort_order, surface
       ) values (
         p_user_id::uuid,
-        workflow_uuid,
+        skill_uuid,
         catalog_item.quick_action_name,
         coalesce(catalog_item.quick_action_prompt, ''),
         catalog_item.document_upload,
@@ -2193,15 +2193,15 @@ begin
 
       if catalog_item.word_quick_action then
         insert into public.quick_actions (
-          user_id, workflow_id, name, prompt, document_upload,
+          user_id, skill_id, name, prompt, document_upload,
           enabled, sort_order, surface
         ) values (
           p_user_id::uuid,
-          workflow_uuid,
+          skill_uuid,
           catalog_item.quick_action_name,
           coalesce(
             catalog_item.word_quick_action_prompt,
-            'Execute this workflow on this Word document.'
+            'Execute this skill on this Word document.'
           ),
           false,
           true,
@@ -2219,8 +2219,8 @@ end;
 $$;
 
 -- Deprecated rollback-only overload used by backend releases that predate
--- mike_workflows. New code calls the one-argument function above.
-create or replace function public.install_missing_default_workflows(
+-- mike_skills. New code calls the one-argument function above.
+create or replace function public.install_missing_default_skills(
   p_user_id text,
   p_defaults jsonb
 )
@@ -2231,7 +2231,7 @@ set search_path = public
 as $$
 declare
   item jsonb;
-  workflow_uuid uuid;
+  skill_uuid uuid;
   installed_count integer := 0;
   jurisdiction_values text[];
 begin
@@ -2245,7 +2245,7 @@ begin
 
     if exists (
       select 1
-      from public.default_workflow_installations dwi
+      from public.default_skill_installations dwi
       where dwi.user_id::text = p_user_id
         and dwi.default_key = item->>'default_key'
     ) then
@@ -2262,7 +2262,7 @@ begin
       end
     );
 
-    insert into public.workflows (
+    insert into public.skills (
       user_id,
       title,
       type,
@@ -2285,22 +2285,22 @@ begin
       coalesce(nullif(item->>'practice', ''), 'General Transactions'),
       jurisdiction_values
     )
-    returning id into workflow_uuid;
+    returning id into skill_uuid;
 
-    insert into public.default_workflow_installations (
+    insert into public.default_skill_installations (
       user_id,
       default_key,
-      workflow_id
+      skill_id
     ) values (
       p_user_id::uuid,
       item->>'default_key',
-      workflow_uuid
+      skill_uuid
     );
 
     if item->>'type' = 'assistant' then
       insert into public.quick_actions (
         user_id,
-        workflow_id,
+        skill_id,
         name,
         prompt,
         document_upload,
@@ -2309,7 +2309,7 @@ begin
         surface
       ) values (
         p_user_id::uuid,
-        workflow_uuid,
+        skill_uuid,
         coalesce(nullif(trim(item->>'quick_action_name'), ''), item->>'title'),
         coalesce(item->>'quick_action_prompt', ''),
         coalesce((item->>'document_upload')::boolean, false),
@@ -2321,7 +2321,7 @@ begin
       if coalesce((item->>'word_quick_action')::boolean, false) then
         insert into public.quick_actions (
           user_id,
-          workflow_id,
+          skill_id,
           name,
           prompt,
           document_upload,
@@ -2330,11 +2330,11 @@ begin
           surface
         ) values (
           p_user_id::uuid,
-          workflow_uuid,
+          skill_uuid,
           coalesce(nullif(trim(item->>'quick_action_name'), ''), item->>'title'),
           coalesce(
             item->>'word_quick_action_prompt',
-            'Execute this workflow on this Word document.'
+            'Execute this skill on this Word document.'
           ),
           false,
           true,
@@ -2351,11 +2351,11 @@ begin
 end;
 $$;
 
--- Review queue for user-submitted workflows that may later be published to the
--- open-source workflow repository. The backend writes with the service role.
-create table if not exists public.workflow_open_source_submissions (
+-- Review queue for user-submitted skills that may later be published to the
+-- open-source skill repository. The backend writes with the service role.
+create table if not exists public.skill_open_source_submissions (
   id uuid primary key default gen_random_uuid(),
-  workflow_id uuid not null references public.workflows(id) on delete cascade,
+  skill_id uuid not null references public.skills(id) on delete cascade,
   submitted_by_user_id uuid not null references auth.users(id) on delete cascade,
   submitter_email text,
   submitter_name text,
@@ -2366,23 +2366,23 @@ create table if not exists public.workflow_open_source_submissions (
   updated_at timestamptz not null default now(),
   reviewed_at timestamptz,
   review_notes text,
-  constraint workflow_open_source_submissions_status_check
+  constraint skill_open_source_submissions_status_check
     check (status in ('pending', 'approved', 'rejected')),
-  constraint workflow_open_source_submissions_contributor_mode_check
+  constraint skill_open_source_submissions_contributor_mode_check
     check (contributor_mode in ('named', 'anonymous'))
 );
 
-create unique index if not exists idx_workflow_open_source_submissions_pending
-  on public.workflow_open_source_submissions(workflow_id, submitted_by_user_id)
+create unique index if not exists idx_skill_open_source_submissions_pending
+  on public.skill_open_source_submissions(skill_id, submitted_by_user_id)
   where status = 'pending';
 
-create index if not exists idx_workflow_open_source_submissions_reviewer_queue
-  on public.workflow_open_source_submissions(status, submitted_at desc);
+create index if not exists idx_skill_open_source_submissions_reviewer_queue
+  on public.skill_open_source_submissions(status, submitted_at desc);
 
-create index if not exists idx_workflow_open_source_submissions_submitter
-  on public.workflow_open_source_submissions(submitted_by_user_id, submitted_at desc);
+create index if not exists idx_skill_open_source_submissions_submitter
+  on public.skill_open_source_submissions(submitted_by_user_id, submitted_at desc);
 
-alter table public.workflow_open_source_submissions enable row level security;
+alter table public.skill_open_source_submissions enable row level security;
 
 
 
@@ -2578,7 +2578,7 @@ create table if not exists public.chat_messages (
   role text not null,
   content jsonb,
   files jsonb,
-  workflow jsonb,
+  skill jsonb,
   playbook jsonb,
   citations jsonb,
   created_at timestamptz not null default now()
@@ -2647,7 +2647,7 @@ $$;
 
 drop trigger if exists chat_messages_touch_chat on public.chat_messages;
 create trigger chat_messages_touch_chat
-after insert or update of content, files, workflow, citations
+after insert or update of content, files, skill, citations
 on public.chat_messages
 for each row execute function public.touch_chat_from_message();
 
@@ -2818,7 +2818,7 @@ create table if not exists public.word_chat_messages (
   role text not null check (role in ('user', 'assistant')),
   content jsonb,
   files jsonb,
-  workflow jsonb,
+  skill jsonb,
   playbook jsonb,
   citations jsonb,
   created_at timestamptz not null default now()
@@ -2902,7 +2902,7 @@ create table if not exists public.tabular_reviews (
   model text,
   columns_config jsonb,
   document_ids jsonb,
-  workflow_id uuid references public.workflows(id) on delete set null,
+  skill_id uuid references public.skills(id) on delete set null,
   practice text,
   document_grouping text not null default 'document' check (document_grouping in ('document', 'folder')),
   active_generation_id uuid,
@@ -3033,7 +3033,7 @@ grant execute on function public.chat_access_role(uuid, uuid, uuid, uuid, text, 
   to service_role;
 grant execute on function public.review_access_role(uuid, uuid, uuid, uuid, text, text)
   to service_role;
-grant execute on function public.workflow_access_role(uuid, uuid, uuid, text, text)
+grant execute on function public.skill_access_role(uuid, uuid, uuid, text, text)
   to service_role;
 revoke all on function public.org_is_team(uuid)
   from public, anon, authenticated;
@@ -3044,7 +3044,7 @@ grant execute on function public.standalone_org_access_role(uuid, uuid, text, te
   to service_role;
 revoke all on function public.project_is_ownerless(uuid, uuid, uuid)
   from public, anon, authenticated;
-revoke all on function public.workflow_is_ownerless(uuid, uuid, uuid)
+revoke all on function public.skill_is_ownerless(uuid, uuid, uuid)
   from public, anon, authenticated;
 revoke all on function public.org_item_is_ownerless(text, uuid)
   from public, anon, authenticated;
@@ -3052,7 +3052,7 @@ revoke all on function public.ownerless_org_item_ids(uuid[])
   from public, anon, authenticated;
 grant execute on function public.project_is_ownerless(uuid, uuid, uuid)
   to service_role;
-grant execute on function public.workflow_is_ownerless(uuid, uuid, uuid)
+grant execute on function public.skill_is_ownerless(uuid, uuid, uuid)
   to service_role;
 grant execute on function public.org_item_is_ownerless(text, uuid)
   to service_role;
@@ -3454,7 +3454,7 @@ $$;
 drop function if exists public.get_project_filter_options(text, text);
 
 
-drop function if exists public.get_workflow_filter_options(text, text, text, text);
+drop function if exists public.get_skill_filter_options(text, text, text, text);
 
 
 create index if not exists document_versions_filename_trgm_idx
@@ -3462,11 +3462,11 @@ create index if not exists document_versions_filename_trgm_idx
   where deleted_at is null;
 
 -- ---------------------------------------------------------------------------
--- Paginated project/workflow overviews and collection summary helpers
+-- Paginated project/skill overviews and collection summary helpers
 -- ---------------------------------------------------------------------------
 
 -- Server-side pagination for the Projects overview page (/projects) and the
--- Workflows list page (/workflows), added the same day and combined into one
+-- Skills list page (/skills), added the same day and combined into one
 -- migration. Both mirror the pattern already built for Tabular Reviews in
 -- 20260726_01_tabular_reviews_pagination.sql /
 -- 20260727_01_tabular_review_ids_overview.sql.
@@ -3509,38 +3509,38 @@ drop function if exists public.get_project_ids_overview(text, text, text, text, 
 
 
 -- ============================================================================
--- Workflows overview pagination
+-- Skills overview pagination
 -- ============================================================================
--- Mirrors the Projects pagination above. Catalog workflows live in the shared
--- mike_workflows table and have no user-data growth. They are deliberately
+-- Mirrors the Projects pagination above. Catalog skills live in the shared
+-- mike_skills table and have no user-data growth. They are deliberately
 -- NOT part of this RPC. This migration only
--- paginates the one part of /workflows with real growth: a user's owned +
--- shared workflows. Every other caller of GET /workflows (the workflow picker
+-- paginates the one part of /skills with real growth: a user's owned +
+-- shared skills. Every other caller of GET /skills (the skill picker
 -- modal, the chat slash-menu picker) keeps hitting that exact unpaginated
 -- path, since the route only takes the new paginated branch when a
 -- pagination-related query param is present.
 
-create index if not exists workflows_title_trgm_idx
-  on public.workflows using gin (lower(title) gin_trgm_ops);
+create index if not exists skills_title_trgm_idx
+  on public.skills using gin (lower(title) gin_trgm_ops);
 
-create index if not exists workflows_jurisdictions_gin_idx
-  on public.workflows using gin (jurisdictions);
+create index if not exists skills_jurisdictions_gin_idx
+  on public.skills using gin (jurisdictions);
 
 -- "owned" and "shared" retain the original source grouping, while "private"
 -- and "collaborative" filter by access model. Collaborative includes direct
 -- grants and organization access, including resources created by the caller.
--- This RPC never includes system workflows.
-drop function if exists public.get_workflows_overview(text, text, text, text, integer, integer, text, text, text, text, text, text);
+-- This RPC never includes system skills.
+drop function if exists public.get_skills_overview(text, text, text, text, integer, integer, text, text, text, text, text, text);
 
 
 -- Lightweight companion for bulk "select all matching" actions (owned
--- workflows only — see the route/hook layer; shared workflows are excluded
+-- skills only — see the route/hook layer; shared skills are excluded
 -- from bulk-delete eligibility since only the owner can delete, and system
--- workflows never need this since all 37 are always already in memory).
+-- skills never need this since all 37 are always already in memory).
 -- Duplicates the owned predicate directly rather than delegating to
--- get_workflows_overview, same rationale as get_project_ids_overview: no
+-- get_skills_overview, same rationale as get_project_ids_overview: no
 -- need for the shared-by-name join when the caller only wants ids.
-drop function if exists public.get_workflow_ids_overview(text, text, text, text, text, text, text, text, integer, integer);
+drop function if exists public.get_skill_ids_overview(text, text, text, text, text, text, text, text, integer, integer);
 
 
 -- Lightweight sidebar project feed. The Projects overview RPC intentionally
@@ -3924,7 +3924,7 @@ begin
   end if;
 
   -- Namespace the advisory key: hashtextextended(user_id, 0) with no prefix is
-  -- already taken by install_missing_default_workflows, and an un-namespaced
+  -- already taken by install_missing_default_skills, and an un-namespaced
   -- key silently serializes unrelated features against each other (see the
   -- advisory-lock registry comment at the top of schema.sql).
   perform pg_advisory_xact_lock(
@@ -3952,7 +3952,7 @@ begin
   if target_purpose in (
     'document_version_create',
     'document_version_replace',
-    'workflow_reference_replace'
+    'skill_reference_replace'
   ) and exists (
     select 1
     from public.upload_sessions
@@ -3964,8 +3964,8 @@ begin
         or (target_purpose = 'document_version_replace'
           and destination ->> 'document_id' = target_destination ->> 'document_id'
           and destination ->> 'version_id' = target_destination ->> 'version_id')
-        or (target_purpose = 'workflow_reference_replace'
-          and destination ->> 'workflow_id' = target_destination ->> 'workflow_id'
+        or (target_purpose = 'skill_reference_replace'
+          and destination ->> 'skill_id' = target_destination ->> 'skill_id'
           and destination ->> 'reference_id' = target_destination ->> 'reference_id')
       )
       and status in ('pending_upload', 'verifying', 'uploaded', 'processing')
@@ -4511,7 +4511,7 @@ create table if not exists public.playbook_shares (
   created_at timestamptz not null default now(),
   constraint playbook_shares_playbook_email_unique
     unique (playbook_id, shared_with_email),
-  -- Canonical case, like workflow_shares: the unique constraint and the
+  -- Canonical case, like skill_shares: the unique constraint and the
   -- access lookup must agree on who a recipient is.
   constraint playbook_shares_email_lowercase
     check (shared_with_email = lower(shared_with_email))
@@ -6472,9 +6472,9 @@ begin
     when 'tabular_review_access_grants' then
       select (tr.project_id is not null or tr.archived_at is not null) into invalid_scope
       from public.tabular_reviews tr where tr.id = new.tabular_review_id for update;
-    when 'workflow_shares' then
+    when 'skill_shares' then
       select (w.org_id is not null or w.archived_at is not null) into invalid_scope
-      from public.workflows w where w.id = new.workflow_id for update;
+      from public.skills w where w.id = new.skill_id for update;
     else
       raise exception 'Unsupported direct access table';
   end case;
@@ -6495,8 +6495,8 @@ create trigger chat_access_grants_scope_guard before insert or update
 create trigger tabular_review_access_grants_scope_guard before insert or update
   on public.tabular_review_access_grants for each row
   execute procedure public.validate_direct_access_scope();
-create trigger workflow_shares_scope_guard before insert or update
-  on public.workflow_shares for each row
+create trigger skill_shares_scope_guard before insert or update
+  on public.skill_shares for each row
   execute procedure public.validate_direct_access_scope();
 
 create or replace function public.validate_org_access_override()
@@ -6515,10 +6515,10 @@ begin
       select p.org_id, p.user_id, p.visibility, p.archived_at
         into resource_org_id, resource_creator_id, resource_visibility, archived
       from public.projects p where p.id = new.project_id for update;
-    when 'workflow_org_access_overrides' then
+    when 'skill_org_access_overrides' then
       select w.org_id, w.user_id, w.visibility, w.archived_at
         into resource_org_id, resource_creator_id, resource_visibility, archived
-      from public.workflows w where w.id = new.workflow_id for update;
+      from public.skills w where w.id = new.skill_id for update;
     when 'playbook_org_access_overrides' then
       -- Playbooks are never archived.
       select b.org_id, b.user_id, b.visibility, null::timestamptz
@@ -6561,8 +6561,8 @@ $$;
 create trigger project_org_access_overrides_guard before insert or update
   on public.project_org_access_overrides for each row
   execute procedure public.validate_org_access_override();
-create trigger workflow_org_access_overrides_guard before insert or update
-  on public.workflow_org_access_overrides for each row
+create trigger skill_org_access_overrides_guard before insert or update
+  on public.skill_org_access_overrides for each row
   execute procedure public.validate_org_access_override();
 create trigger playbook_org_access_overrides_guard before insert or update
   on public.playbook_org_access_overrides for each row
@@ -6585,10 +6585,10 @@ begin
     using public.projects p
     where o.org_id = new.org_id and o.user_id = new.user_id
       and p.id = o.project_id and p.visibility = 'organization';
-    delete from public.workflow_org_access_overrides o
-    using public.workflows w
+    delete from public.skill_org_access_overrides o
+    using public.skills w
     where o.org_id = new.org_id and o.user_id = new.user_id
-      and w.id = o.workflow_id and w.visibility = 'organization';
+      and w.id = o.skill_id and w.visibility = 'organization';
     delete from public.playbook_org_access_overrides o
     using public.playbooks b
     where o.org_id = new.org_id and o.user_id = new.user_id
@@ -6614,7 +6614,7 @@ create trigger org_members_cleanup_admin_overrides
 create table if not exists public.org_departure_archives (
   id uuid primary key default gen_random_uuid(),
   org_id uuid not null references public.organizations(id) on delete cascade,
-  kind text not null check (kind in ('project','workflow','chat','tabular_review','document')),
+  kind text not null check (kind in ('project','skill','chat','tabular_review','document')),
   item_id uuid not null,
   former_user_id uuid references auth.users(id) on delete set null,
   title text not null,
@@ -6663,7 +6663,7 @@ returns table(document_id uuid) language sql stable set search_path = public as 
         or exists(select 1 from public.tabular_review_rows row where row.review_id=r.id and row.document_id=d.id)
         or exists(select 1 from public.tabular_review_rows row join public.tabular_review_row_sources source on source.row_id=row.id
           where row.review_id=r.id and source.document_id=d.id)))))
-    or (p_kind='workflow' and d.workflow_id=p_item_id)
+    or (p_kind='skill' and d.skill_id=p_item_id)
     or (p_kind='chat' and exists (
       select 1 from public.chat_messages m where m.chat_id=p_item_id
         and m.files @> jsonb_build_array(jsonb_build_object('document_id',d.id::text))))
@@ -6687,14 +6687,14 @@ select 'project'::text kind,item.id item_id,
     and not exists (select 1 from public.org_members m where m.org_id=p_org_id and m.user_id=item.user_id and not(m.user_id=any(p_user_ids)))
     and not exists (select 1 from public.project_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.project_id=item.id and g.role='owner' and not (holder.user_id = any(p_user_ids)))
  union all
-select 'workflow'::text kind,item.id item_id,
+select 'skill'::text kind,item.id item_id,
     case when item.visibility='organization' then item.title else null::text end title,
-    case when (item.visibility='organization' or exists (select 1 from public.workflow_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.workflow_id=item.id and g.role in ('owner','editor','viewer') and not (holder.user_id = any(p_user_ids)))) then 'transfer' else 'archive' end disposition
-  from public.workflows item where item.org_id=p_org_id and item.archived_at is null
+    case when (item.visibility='organization' or exists (select 1 from public.skill_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.skill_id=item.id and g.role in ('owner','editor','viewer') and not (holder.user_id = any(p_user_ids)))) then 'transfer' else 'archive' end disposition
+  from public.skills item where item.org_id=p_org_id and item.archived_at is null
 
-    and (item.user_id=any(p_user_ids) or exists (select 1 from public.workflow_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.workflow_id=item.id and g.role='owner' and holder.user_id = any(p_user_ids)))
+    and (item.user_id=any(p_user_ids) or exists (select 1 from public.skill_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.skill_id=item.id and g.role='owner' and holder.user_id = any(p_user_ids)))
     and not exists (select 1 from public.org_members m where m.org_id=p_org_id and m.user_id=item.user_id and not(m.user_id=any(p_user_ids)))
-    and not exists (select 1 from public.workflow_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.workflow_id=item.id and g.role='owner' and not (holder.user_id = any(p_user_ids)))
+    and not exists (select 1 from public.skill_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.skill_id=item.id and g.role='owner' and not (holder.user_id = any(p_user_ids)))
  union all
 select 'chat'::text kind,item.id item_id,
     null::text title,
@@ -6731,7 +6731,7 @@ select 'tabular_review'::text kind,item.id item_id,
           and (tr.project_id is null or not exists (select 1 from roots r where r.kind='project' and r.item_id=tr.project_id and r.disposition='archive'))
       ) then 'transfer' else 'archive' end disposition
     from public.documents d where d.org_id=p_org_id and d.user_id=any(p_user_ids)
-      and d.project_id is null and d.workflow_id is null and d.archived_at is null
+      and d.project_id is null and d.skill_id is null and d.archived_at is null
   ) select * from roots union all select * from documents;
 $$;
 
@@ -6786,7 +6786,7 @@ begin
     actor:=coalesce(nullif(current_setting('mike.departure_actor',true),'')::uuid,successor);
     -- Sharing writes lock their parent. Lock roots before classifying them.
     perform id from public.projects where org_id=old.org_id order by id for update;
-    perform id from public.workflows where org_id=old.org_id order by id for update;
+    perform id from public.skills where org_id=old.org_id order by id for update;
     perform id from public.chats where org_id=old.org_id order by id for update;
     perform id from public.tabular_reviews where org_id=old.org_id order by id for update;
     perform id from public.documents where org_id=old.org_id order by id for update;
@@ -6799,7 +6799,7 @@ begin
         end if;
         perform public.assign_org_departure_item(old.org_id,item.kind,item.item_id,successor,actor);
       else
-        item_table:=case item.kind when 'project' then 'projects' when 'workflow' then 'workflows'
+        item_table:=case item.kind when 'project' then 'projects' when 'skill' then 'skills'
           when 'chat' then 'chats' when 'tabular_review' then 'tabular_reviews' else 'documents' end;
         if item.kind='document' then
           select coalesce(v.filename,'Untitled document') into item_title from public.documents d
@@ -6827,13 +6827,13 @@ begin
   end if;
   if public.org_is_team(old.org_id) then
     update public.projects set user_id=null where org_id=old.org_id and user_id=old.user_id;
-    update public.workflows set user_id=null where org_id=old.org_id and user_id=old.user_id;
+    update public.skills set user_id=null where org_id=old.org_id and user_id=old.user_id;
     update public.chats set user_id=null where org_id=old.org_id and user_id=old.user_id;
     update public.tabular_reviews set user_id=null where org_id=old.org_id and user_id=old.user_id;
     update public.documents set user_id=null where org_id=old.org_id and user_id=old.user_id;
   end if;
   delete from public.project_org_access_overrides where org_id=old.org_id and user_id=old.user_id;
-  delete from public.workflow_org_access_overrides where org_id=old.org_id and user_id=old.user_id;
+  delete from public.skill_org_access_overrides where org_id=old.org_id and user_id=old.user_id;
   delete from public.chat_access_grants g using public.chats c,public.user_profiles p
     where g.chat_id=c.id and c.org_id=old.org_id and p.user_id=old.user_id and g.email=lower(p.email);
   delete from public.tabular_review_access_grants g using public.tabular_reviews r,public.user_profiles p
@@ -6904,12 +6904,12 @@ begin
     if new.project_id is not null then
       delete from public.tabular_review_access_grants where tabular_review_id = new.id;
     end if;
-  elsif tg_table_name = 'workflows' then
+  elsif tg_table_name = 'skills' then
     if new.org_id is not null then
-      delete from public.workflow_shares where workflow_id = new.id;
+      delete from public.skill_shares where skill_id = new.id;
     end if;
-    delete from public.workflow_org_access_overrides
-    where workflow_id = new.id and org_id is distinct from new.org_id;
+    delete from public.skill_org_access_overrides
+    where skill_id = new.id and org_id is distinct from new.org_id;
   end if;
   return new;
 end;
@@ -6921,8 +6921,8 @@ create trigger chats_cleanup_direct_grants after insert or update of project_id,
   on public.chats for each row execute procedure public.cleanup_inherited_direct_grants();
 create trigger tabular_reviews_cleanup_direct_grants after insert or update of project_id, org_id
   on public.tabular_reviews for each row execute procedure public.cleanup_inherited_direct_grants();
-create trigger workflows_cleanup_direct_grants after insert or update of org_id
-  on public.workflows for each row execute procedure public.cleanup_inherited_direct_grants();
+create trigger skills_cleanup_direct_grants after insert or update of org_id
+  on public.skills for each row execute procedure public.cleanup_inherited_direct_grants();
 
 revoke all on public.user_profiles from anon, authenticated;
 revoke all on public.organizations from anon, authenticated;
@@ -6939,14 +6939,14 @@ revoke all on public.upload_sessions from anon, authenticated;
 revoke all on public.upload_session_files from anon, authenticated;
 revoke all on public.upload_processing_jobs from anon, authenticated;
 revoke all on public.document_edits from anon, authenticated;
-revoke all on public.workflows from anon, authenticated;
-revoke all on public.hidden_workflows from anon, authenticated;
-revoke all on public.workflow_shares from anon, authenticated;
-revoke all on public.workflow_org_access_overrides from anon, authenticated;
-revoke all on public.workflow_open_source_submissions from anon, authenticated;
-revoke all on public.mike_workflows from anon, authenticated;
-revoke all on public.mike_workflow_assets from anon, authenticated;
-revoke all on public.workflow_addons from anon, authenticated;
+revoke all on public.skills from anon, authenticated;
+revoke all on public.hidden_skills from anon, authenticated;
+revoke all on public.skill_shares from anon, authenticated;
+revoke all on public.skill_org_access_overrides from anon, authenticated;
+revoke all on public.skill_open_source_submissions from anon, authenticated;
+revoke all on public.mike_skills from anon, authenticated;
+revoke all on public.mike_skill_assets from anon, authenticated;
+revoke all on public.skill_addons from anon, authenticated;
 revoke all on public.chats from anon, authenticated;
 revoke all on public.chat_access_grants from anon, authenticated;
 revoke all on public.chat_messages from anon, authenticated;
@@ -6988,11 +6988,11 @@ revoke all on public.memory_consolidation_states from anon, authenticated;
 revoke all on public.memory_conversation_activity from anon, authenticated;
 revoke all on public.memory_conversation_turn_leases from anon, authenticated;
 revoke all on public.memory_consolidation_results from anon, authenticated;
-revoke all on function public.replace_mike_workflows(text, jsonb)
+revoke all on function public.replace_mike_skills(text, jsonb)
   from public, anon, authenticated;
-revoke all on function public.install_missing_default_workflows(text)
+revoke all on function public.install_missing_default_skills(text)
   from public, anon, authenticated;
-revoke all on function public.install_missing_default_workflows(text, jsonb)
+revoke all on function public.install_missing_default_skills(text, jsonb)
   from public, anon, authenticated;
 revoke all on function public.claim_db_jobs(integer, integer)
   from public, anon, authenticated;
@@ -7069,11 +7069,11 @@ revoke all on function public.claim_upload_processing_job(text, integer, integer
   from public, anon, authenticated;
 
 grant select, insert, update, delete
-  on public.default_workflow_installations,
+  on public.default_skill_installations,
      public.quick_actions,
-     public.mike_workflows,
-     public.workflow_addons,
-     public.mike_workflow_assets,
+     public.mike_skills,
+     public.skill_addons,
+     public.mike_skill_assets,
      public.memory_files,
      public.memory_consolidation_states,
      public.memory_conversation_activity,
@@ -7082,13 +7082,13 @@ grant select, insert, update, delete
   to service_role;
 
 grant execute
-  on function public.replace_mike_workflows(text, jsonb)
+  on function public.replace_mike_skills(text, jsonb)
   to service_role;
 grant execute
-  on function public.install_missing_default_workflows(text)
+  on function public.install_missing_default_skills(text)
   to service_role;
 grant execute
-  on function public.install_missing_default_workflows(text, jsonb)
+  on function public.install_missing_default_skills(text, jsonb)
   to service_role;
 grant execute
   on function public.replace_user_router_models(uuid, text, text[])
@@ -7199,7 +7199,7 @@ grant usage, select
 
 -- Migration date: 2026-09-14
 -- Document metadata and the durable cleanup intent commit together. This also
--- covers cascades from projects, workflows and account erasure.
+-- covers cascades from projects, skills and account erasure.
 create or replace function public.queue_document_version_cleanup()
 returns trigger
 language plpgsql security definer set search_path = ''
@@ -7956,12 +7956,12 @@ begin
       values(p_item_id,p_org_id,p_to_user_id,'owner',p_actor_id)
       on conflict(project_id,user_id) do update set role='owner',assigned_by=excluded.assigned_by,updated_at=now();
     end if;
-  elsif p_kind='workflow' then
-    select w.visibility into visibility from public.workflows w where w.id=p_item_id and w.org_id=p_org_id;
+  elsif p_kind='skill' then
+    select w.visibility into visibility from public.skills w where w.id=p_item_id and w.org_id=p_org_id;
     if target_role<>'owner' or visibility<>'organization' then
-      insert into public.workflow_org_access_overrides(workflow_id,org_id,user_id,role,assigned_by)
+      insert into public.skill_org_access_overrides(skill_id,org_id,user_id,role,assigned_by)
       values(p_item_id,p_org_id,p_to_user_id,'owner',p_actor_id)
-      on conflict(workflow_id,user_id) do update set role='owner',assigned_by=excluded.assigned_by,updated_at=now();
+      on conflict(skill_id,user_id) do update set role='owner',assigned_by=excluded.assigned_by,updated_at=now();
     end if;
   elsif p_kind='chat' then
     insert into public.chat_access_grants(chat_id,email,role,created_by) values(p_item_id,lower(target_email),'owner',p_actor_id)
@@ -8058,8 +8058,8 @@ $$;
 drop trigger if exists org_archive_cleanup on public.projects;
 create trigger org_archive_cleanup after delete on public.projects for each row execute function public.org_archive_deleted_item('project');
 
-drop trigger if exists org_archive_cleanup on public.workflows;
-create trigger org_archive_cleanup after delete on public.workflows for each row execute function public.org_archive_deleted_item('workflow');
+drop trigger if exists org_archive_cleanup on public.skills;
+create trigger org_archive_cleanup after delete on public.skills for each row execute function public.org_archive_deleted_item('skill');
 
 drop trigger if exists org_archive_cleanup on public.chats;
 create trigger org_archive_cleanup after delete on public.chats for each row execute function public.org_archive_deleted_item('chat');
@@ -8081,7 +8081,7 @@ begin
   select * into archived from public.org_departure_archives where id=p_archive_id and org_id=p_org_id for update;
   if not found then raise exception 'Archived item not found' using errcode='P0002'; end if;
   if not p_delete and archived.expires_at<=now() then raise exception 'The recovery period has ended' using errcode='23514'; end if;
-  item_table:=case archived.kind when 'project' then 'projects' when 'workflow' then 'workflows' when 'chat' then 'chats'
+  item_table:=case archived.kind when 'project' then 'projects' when 'skill' then 'skills' when 'chat' then 'chats'
     when 'tabular_review' then 'tabular_reviews' else 'documents' end;
   if p_delete then
     execute format('delete from public.%I where id=$1 and org_id=$2',item_table) using archived.item_id,p_org_id;
@@ -8110,7 +8110,7 @@ declare archived record; item_table text; deleted integer:=0;
 begin
   for archived in select * from public.org_departure_archives where expires_at<=now()
     order by expires_at,id limit greatest(1,least(p_limit,1000)) for update skip locked loop
-    item_table:=case archived.kind when 'project' then 'projects' when 'workflow' then 'workflows' when 'chat' then 'chats'
+    item_table:=case archived.kind when 'project' then 'projects' when 'skill' then 'skills' when 'chat' then 'chats'
       when 'tabular_review' then 'tabular_reviews' else 'documents' end;
     execute format('delete from public.%I where id=$1 and org_id=$2 and archived_at is not null',item_table) using archived.item_id,archived.org_id;
     delete from public.org_departure_archives where id=archived.id;
@@ -8158,8 +8158,8 @@ grant execute on function public.request_account_deletion(uuid,text) to service_
 revoke all on function public.project_access_role(uuid,uuid,uuid,text,text) from public,anon,authenticated;
 grant execute on function public.project_access_role(uuid,uuid,uuid,text,text) to service_role;
 
-revoke all on function public.workflow_access_role(uuid,uuid,uuid,text,text) from public,anon,authenticated;
-grant execute on function public.workflow_access_role(uuid,uuid,uuid,text,text) to service_role;
+revoke all on function public.skill_access_role(uuid,uuid,uuid,text,text) from public,anon,authenticated;
+grant execute on function public.skill_access_role(uuid,uuid,uuid,text,text) to service_role;
 
 revoke all on function public.chat_access_role(uuid,uuid,uuid,uuid,text,text) from public,anon,authenticated;
 grant execute on function public.chat_access_role(uuid,uuid,uuid,uuid,text,text) to service_role;
@@ -8197,7 +8197,7 @@ revoke all on function public.list_org_departure_archives(uuid,uuid,integer,inte
 grant execute on function public.list_org_departure_archives(uuid,uuid,integer,integer) to service_role;
 
 -- The archive as the Departed members view lists it: every unexpired item
--- with whose it was and what a project or workflow holds, in one read that
+-- with whose it was and what a project or skill holds, in one read that
 -- rechecks the caller is an owner. A deleted account leaves no profile, so
 -- its name and email come back null.
 create or replace function public.list_org_departure_work(p_org_id uuid,p_actor_id uuid,p_limit integer default 2001)
@@ -8206,7 +8206,7 @@ returns table(id uuid,kind text,item_id uuid,title text,archived_at timestamptz,
 language sql stable set search_path = public as $$
   select a.id,a.kind,a.item_id,a.title,a.archived_at,a.expires_at,a.former_user_id,p.display_name,p.email,
     case a.kind when 'project' then (select count(*)::integer from public.documents d where d.project_id=a.item_id)
-      when 'workflow' then (select count(*)::integer from public.documents d where d.workflow_id=a.item_id) end,
+      when 'skill' then (select count(*)::integer from public.documents d where d.skill_id=a.item_id) end,
     case when a.kind='project' then (select count(*)::integer from public.chats c where c.project_id=a.item_id) end,
     case when a.kind='project' then (select count(*)::integer from public.tabular_reviews r where r.project_id=a.item_id) end
   from public.org_departure_archives a
@@ -8444,7 +8444,7 @@ begin
   if new.org_id is null and new.document_id is not null then
     select coalesce(d.org_id,p.org_id,w.org_id) into new.org_id from public.documents d
       left join public.projects p on p.id=d.project_id
-      left join public.workflows w on w.id=d.workflow_id where d.id=new.document_id;
+      left join public.skills w on w.id=d.skill_id where d.id=new.document_id;
   end if;
   return new;
 end;
@@ -8477,7 +8477,7 @@ begin
 end;
 $$;
 do $$ declare t text; begin
-  foreach t in array array['org_members','org_invitations','projects','workflows','documents','chats','tabular_reviews','memory_files'] loop
+  foreach t in array array['org_members','org_invitations','projects','skills','documents','chats','tabular_reviews','memory_files'] loop
     execute format('drop trigger if exists require_active_organization on public.%I',t);
     execute format('create trigger require_active_organization before insert or update of org_id on public.%I for each row execute function public.require_active_organization()',t);
   end loop;
@@ -8525,7 +8525,7 @@ begin
   for org in select id,name from public.organizations where purge_after<=now()
     order by purge_after,id limit greatest(1,least(p_limit,100)) for update skip locked loop
     delete from public.projects where org_id=org.id;
-    delete from public.workflows where org_id=org.id;
+    delete from public.skills where org_id=org.id;
     delete from public.documents where org_id=org.id;
     delete from public.tabular_reviews where org_id=org.id;
     delete from public.chats where org_id=org.id;
@@ -8601,9 +8601,9 @@ as $$
   end;
 $$;
 
-create or replace function public.workflow_access_role(
-  p_workflow_id uuid,
-  p_workflow_user_id uuid,
+create or replace function public.skill_access_role(
+  p_skill_id uuid,
+  p_skill_user_id uuid,
   p_org_id uuid,
   p_user_id text,
   p_user_email text
@@ -8615,45 +8615,45 @@ set search_path = public
 as $$
   select case
     when not public.org_is_active(p_org_id) then null
-    when exists(select 1 from public.workflows where id=p_workflow_id and archived_at is not null) then null
+    when exists(select 1 from public.skills where id=p_skill_id and archived_at is not null) then null
     when p_org_id is not null then (
       select case
-        when p_workflow_user_id::text = p_user_id then 'owner'
+        when p_skill_user_id::text = p_user_id then 'owner'
         -- As for projects: public, or left without an Owner.
         when m.role = 'owner' and (
           (
-            select workflow.visibility from public.workflows workflow
-            where workflow.id = p_workflow_id
+            select skill.visibility from public.skills skill
+            where skill.id = p_skill_id
           ) = 'organization'
-          or public.workflow_is_ownerless(
-            p_workflow_id, p_workflow_user_id, p_org_id
+          or public.skill_is_ownerless(
+            p_skill_id, p_skill_user_id, p_org_id
           )
         ) then 'owner'
         when o.role = 'deny' then null
         when o.role in ('owner', 'editor', 'viewer') then o.role
         when (
-          select workflow.visibility from public.workflows workflow
-          where workflow.id = p_workflow_id
+          select skill.visibility from public.skills skill
+          where skill.id = p_skill_id
         ) = 'organization' then 'editor'
         else null
       end
       from public.org_members m
-      left join public.workflow_org_access_overrides o
-        on o.workflow_id = p_workflow_id
+      left join public.skill_org_access_overrides o
+        on o.skill_id = p_skill_id
        and o.org_id = p_org_id
        and o.user_id = m.user_id
       where m.org_id = p_org_id and m.user_id::text = p_user_id
     )
-    when p_workflow_user_id::text = p_user_id then 'owner'
+    when p_skill_user_id::text = p_user_id then 'owner'
     else (
-      -- BOTH sides lowered. get_workflows_overview lists a share with
+      -- BOTH sides lowered. get_skills_overview lists a share with
       -- lower() on both, so a legacy mixed-case row listed for its recipient
       -- and then 404'd the moment they opened it (and re-sharing produced a
       -- second row rather than updating the first). The 02 migration
       -- normalizes the stored values and adds a lowercase CHECK; this stays
       -- symmetrical with the overview regardless.
-      select s.role from public.workflow_shares s
-      where s.workflow_id = p_workflow_id
+      select s.role from public.skill_shares s
+      where s.skill_id = p_skill_id
         and coalesce(p_user_email, '') <> ''
         and lower(s.shared_with_email) = lower(p_user_email)
       limit 1
@@ -8949,7 +8949,7 @@ begin
     actor:=coalesce(nullif(current_setting('mike.departure_actor',true),'')::uuid,successor);
     -- Sharing writes lock their parent. Lock roots before classifying them.
     perform id from public.projects where org_id=old.org_id order by id for update;
-    perform id from public.workflows where org_id=old.org_id order by id for update;
+    perform id from public.skills where org_id=old.org_id order by id for update;
     perform id from public.chats where org_id=old.org_id order by id for update;
     perform id from public.tabular_reviews where org_id=old.org_id order by id for update;
     perform id from public.documents where org_id=old.org_id order by id for update;
@@ -8962,7 +8962,7 @@ begin
         end if;
         perform public.assign_org_departure_item(old.org_id,item.kind,item.item_id,successor,actor);
       else
-        item_table:=case item.kind when 'project' then 'projects' when 'workflow' then 'workflows'
+        item_table:=case item.kind when 'project' then 'projects' when 'skill' then 'skills'
           when 'chat' then 'chats' when 'tabular_review' then 'tabular_reviews' else 'documents' end;
         if item.kind='document' then
           select coalesce(v.filename,'Untitled document') into item_title from public.documents d
@@ -8990,13 +8990,13 @@ begin
   end if;
   if public.org_is_team(old.org_id) then
     update public.projects set user_id=null where org_id=old.org_id and user_id=old.user_id;
-    update public.workflows set user_id=null where org_id=old.org_id and user_id=old.user_id;
+    update public.skills set user_id=null where org_id=old.org_id and user_id=old.user_id;
     update public.chats set user_id=null where org_id=old.org_id and user_id=old.user_id;
     update public.tabular_reviews set user_id=null where org_id=old.org_id and user_id=old.user_id;
     update public.documents set user_id=null where org_id=old.org_id and user_id=old.user_id;
   end if;
   delete from public.project_org_access_overrides where org_id=old.org_id and user_id=old.user_id;
-  delete from public.workflow_org_access_overrides where org_id=old.org_id and user_id=old.user_id;
+  delete from public.skill_org_access_overrides where org_id=old.org_id and user_id=old.user_id;
   delete from public.chat_access_grants g using public.chats c,public.user_profiles p
     where g.chat_id=c.id and c.org_id=old.org_id and p.user_id=old.user_id and g.email=lower(p.email);
   delete from public.tabular_review_access_grants g using public.tabular_reviews r,public.user_profiles p
@@ -9018,8 +9018,8 @@ returns setof public.audit_events language sql stable set search_path = public, 
       or public.review_access_role(v.id,v.user_id,v.project_id,v.org_id,p_actor_id::text,p_actor_email) is not null
       or (d.id is not null and (
         public.project_access_role(dp.id,dp.user_id,dp.org_id,p_actor_id::text,p_actor_email) is not null
-        or public.workflow_access_role(w.id,w.user_id,w.org_id,p_actor_id::text,p_actor_email) is not null
-        or (d.project_id is null and d.workflow_id is null and d.user_id=p_actor_id and d.archived_at is null)
+        or public.skill_access_role(w.id,w.user_id,w.org_id,p_actor_id::text,p_actor_email) is not null
+        or (d.project_id is null and d.skill_id is null and d.user_id=p_actor_id and d.archived_at is null)
       ))
     ) as can_view
     from public.audit_events a
@@ -9028,7 +9028,7 @@ returns setof public.audit_events language sql stable set search_path = public, 
     left join public.tabular_reviews v on v.id=a.review_id
     left join public.documents d on d.id=a.document_id
     left join public.projects dp on dp.id=d.project_id
-    left join public.workflows w on w.id=d.workflow_id
+    left join public.skills w on w.id=d.skill_id
     where a.org_id=p_org_id and exists(
       select 1 from public.active_org_members m where m.org_id=p_org_id and m.user_id=p_actor_id and m.role in ('owner','admin')
     )
@@ -9051,7 +9051,7 @@ alter table public.org_members add constraint org_members_private_content_admin
 create table if not exists public.org_private_content_access (
   org_id uuid not null,
   user_id uuid not null,
-  kind text not null check(kind in ('project','workflow','chat','tabular_review','document')),
+  kind text not null check(kind in ('project','skill','chat','tabular_review','document')),
   item_id uuid not null,
   opened_at timestamptz not null default now(),
   primary key(org_id,user_id,kind,item_id),
@@ -9074,7 +9074,7 @@ create or replace function public.org_private_content_items(p_org_id uuid)
 returns table(kind text,item_id uuid,title text,user_id uuid) language sql stable set search_path=public,pg_temp as $$
   select 'project',id,name,user_id from public.projects
     where org_id=p_org_id and archived_at is null and visibility='private'
-  union all select 'workflow',id,title,user_id from public.workflows
+  union all select 'skill',id,title,user_id from public.skills
     where org_id=p_org_id and archived_at is null and visibility='private'
   union all select 'chat',id,title,user_id from public.chats
     where org_id=p_org_id and archived_at is null and project_id is null
@@ -9082,7 +9082,7 @@ returns table(kind text,item_id uuid,title text,user_id uuid) language sql stabl
     where org_id=p_org_id and archived_at is null and project_id is null
   union all select 'document',d.id,coalesce(v.filename,'Untitled document'),d.user_id
     from public.documents d left join public.document_versions v on v.id=d.current_version_id and v.deleted_at is null
-    where d.org_id=p_org_id and d.archived_at is null and d.project_id is null and d.workflow_id is null;
+    where d.org_id=p_org_id and d.archived_at is null and d.project_id is null and d.skill_id is null;
 $$;
 
 create or replace function public.org_private_access_role(p_org_id uuid,p_kind text,p_item_id uuid,p_user_id text)
@@ -9174,7 +9174,7 @@ begin
   -- is ordered by (lower(title), kind, item_id) and kind is constant within
   -- an arm, so the page can only contain each arm's first offset+limit rows
   -- in (lower(title), id) order: each arm stops there (index order for
-  -- projects, workflows, chats and reviews) and only those are sorted.
+  -- projects, skills, chats and reviews) and only those are sorted.
   return query select item.kind,item.item_id,item.title,item.user_id,profile.display_name,profile.email,
     exists(select 1 from public.org_private_content_access a where a.org_id=p_org_id and a.user_id=p_actor_id and a.kind=item.kind and a.item_id=item.item_id)
     from (
@@ -9184,11 +9184,11 @@ begin
           and (p_search='' or position(lower(p_search) in lower(coalesce(p.name,'')))>0)
         order by lower(p.name) nulls last,p.id limit page_end) project_page
       union all
-      select * from (select 'workflow'::text kind,w.id item_id,w.title title,w.user_id
-        from public.workflows w
+      select * from (select 'skill'::text kind,w.id item_id,w.title title,w.user_id
+        from public.skills w
         where w.org_id=p_org_id and w.archived_at is null and w.visibility='private' and w.user_id is distinct from p_actor_id
           and (p_search='' or position(lower(p_search) in lower(coalesce(w.title,'')))>0)
-        order by lower(w.title) nulls last,w.id limit page_end) workflow_page
+        order by lower(w.title) nulls last,w.id limit page_end) skill_page
       union all
       select * from (select 'chat'::text kind,c.id item_id,c.title title,c.user_id
         from public.chats c
@@ -9204,7 +9204,7 @@ begin
       union all
       select * from (select 'document'::text kind,d.id item_id,coalesce(v.filename,'Untitled document') title,d.user_id
         from public.documents d left join public.document_versions v on v.id=d.current_version_id and v.deleted_at is null
-        where d.org_id=p_org_id and d.archived_at is null and d.project_id is null and d.workflow_id is null and d.user_id is distinct from p_actor_id
+        where d.org_id=p_org_id and d.archived_at is null and d.project_id is null and d.skill_id is null and d.user_id is distinct from p_actor_id
           and (p_search='' or position(lower(p_search) in lower(coalesce(coalesce(v.filename,'Untitled document'),'')))>0)
         order by lower(coalesce(v.filename,'Untitled document')) nulls last,d.id limit page_end) document_page
     ) item left join public.user_profiles profile on profile.user_id=item.user_id
@@ -9239,7 +9239,7 @@ begin
 end;
 $$;
 do $$ declare item record; begin
-  for item in select * from (values('projects','project'),('workflows','workflow'),('chats','chat'),('tabular_reviews','tabular_review'),('documents','document')) as items(table_name,kind) loop
+  for item in select * from (values('projects','project'),('skills','skill'),('chats','chat'),('tabular_reviews','tabular_review'),('documents','document')) as items(table_name,kind) loop
     execute format('drop trigger if exists clear_org_private_item_access on public.%I',item.table_name);
     execute format('create trigger clear_org_private_item_access after update or delete on public.%I for each row execute function public.clear_org_private_item_access(%L)',item.table_name,item.kind);
   end loop;
@@ -9331,9 +9331,9 @@ as $$
   end), public.org_private_access_role(p_org_id,'project',p_project_id,p_user_id));
 $$;
 
-create or replace function public.workflow_access_role(
-  p_workflow_id uuid,
-  p_workflow_user_id uuid,
+create or replace function public.skill_access_role(
+  p_skill_id uuid,
+  p_skill_user_id uuid,
   p_org_id uuid,
   p_user_id text,
   p_user_email text
@@ -9345,50 +9345,50 @@ set search_path = public
 as $$
   select coalesce((case
     when not public.org_is_active(p_org_id) then null
-    when exists(select 1 from public.workflows where id=p_workflow_id and archived_at is not null) then null
+    when exists(select 1 from public.skills where id=p_skill_id and archived_at is not null) then null
     when p_org_id is not null then (
       select case
-        when p_workflow_user_id::text = p_user_id then 'owner'
+        when p_skill_user_id::text = p_user_id then 'owner'
         -- As for projects: public, or left without an Owner.
         when m.role = 'owner' and (
           (
-            select workflow.visibility from public.workflows workflow
-            where workflow.id = p_workflow_id
+            select skill.visibility from public.skills skill
+            where skill.id = p_skill_id
           ) = 'organization'
-          or public.workflow_is_ownerless(
-            p_workflow_id, p_workflow_user_id, p_org_id
+          or public.skill_is_ownerless(
+            p_skill_id, p_skill_user_id, p_org_id
           )
         ) then 'owner'
         when o.role = 'deny' then null
         when o.role in ('owner', 'editor', 'viewer') then o.role
         when (
-          select workflow.visibility from public.workflows workflow
-          where workflow.id = p_workflow_id
+          select skill.visibility from public.skills skill
+          where skill.id = p_skill_id
         ) = 'organization' then 'editor'
         else null
       end
       from public.org_members m
-      left join public.workflow_org_access_overrides o
-        on o.workflow_id = p_workflow_id
+      left join public.skill_org_access_overrides o
+        on o.skill_id = p_skill_id
        and o.org_id = p_org_id
        and o.user_id = m.user_id
       where m.org_id = p_org_id and m.user_id = (case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
     )
-    when p_workflow_user_id::text = p_user_id then 'owner'
+    when p_skill_user_id::text = p_user_id then 'owner'
     else (
-      -- BOTH sides lowered. get_workflows_overview lists a share with
+      -- BOTH sides lowered. get_skills_overview lists a share with
       -- lower() on both, so a legacy mixed-case row listed for its recipient
       -- and then 404'd the moment they opened it (and re-sharing produced a
       -- second row rather than updating the first). The 02 migration
       -- normalizes the stored values and adds a lowercase CHECK; this stays
       -- symmetrical with the overview regardless.
-      select s.role from public.workflow_shares s
-      where s.workflow_id = p_workflow_id
+      select s.role from public.skill_shares s
+      where s.skill_id = p_skill_id
         and coalesce(p_user_email, '') <> ''
         and lower(s.shared_with_email) = lower(p_user_email)
       limit 1
     )
-  end), public.org_private_access_role(p_org_id,'workflow',p_workflow_id,p_user_id));
+  end), public.org_private_access_role(p_org_id,'skill',p_skill_id,p_user_id));
 $$;
 
 create or replace function public.chat_access_role(
@@ -9642,8 +9642,8 @@ returns setof public.audit_events language sql stable set search_path = public, 
       or public.review_access_role(v.id,v.user_id,v.project_id,v.org_id,p_actor_id::text,p_actor_email) is not null
       or (d.id is not null and (
         public.project_access_role(dp.id,dp.user_id,dp.org_id,p_actor_id::text,p_actor_email) is not null
-        or public.workflow_access_role(w.id,w.user_id,w.org_id,p_actor_id::text,p_actor_email) is not null
-        or (d.project_id is null and d.workflow_id is null and d.user_id=p_actor_id and d.archived_at is null)
+        or public.skill_access_role(w.id,w.user_id,w.org_id,p_actor_id::text,p_actor_email) is not null
+        or (d.project_id is null and d.skill_id is null and d.user_id=p_actor_id and d.archived_at is null)
         or public.org_private_document_access(d.org_id,d.id,p_actor_id::text)
       ))
     ) as can_view
@@ -9653,7 +9653,7 @@ returns setof public.audit_events language sql stable set search_path = public, 
     left join public.tabular_reviews v on v.id=a.review_id
     left join public.documents d on d.id=a.document_id
     left join public.projects dp on dp.id=d.project_id
-    left join public.workflows w on w.id=d.workflow_id
+    left join public.skills w on w.id=d.skill_id
     where a.org_id=p_org_id and exists(
       select 1 from public.active_org_members m where m.org_id=p_org_id and m.user_id=p_actor_id and m.role in ('owner','admin')
     )
@@ -9679,8 +9679,8 @@ returns setof public.audit_events language sql stable set search_path = public, 
       or public.review_access_role(v.id,v.user_id,v.project_id,v.org_id,p_actor_id::text,p_actor_email) is not null
       or (d.id is not null and (
         public.project_access_role(dp.id,dp.user_id,dp.org_id,p_actor_id::text,p_actor_email) is not null
-        or public.workflow_access_role(w.id,w.user_id,w.org_id,p_actor_id::text,p_actor_email) is not null
-        or (d.project_id is null and d.workflow_id is null and d.user_id=p_actor_id and d.archived_at is null)
+        or public.skill_access_role(w.id,w.user_id,w.org_id,p_actor_id::text,p_actor_email) is not null
+        or (d.project_id is null and d.skill_id is null and d.user_id=p_actor_id and d.archived_at is null)
         or public.org_private_document_access(d.org_id,d.id,p_actor_id::text)
       ))
     ) as can_view
@@ -9690,7 +9690,7 @@ returns setof public.audit_events language sql stable set search_path = public, 
     left join public.tabular_reviews v on v.id=a.review_id and v.org_id=p_org_id and v.archived_at is null
     left join public.documents d on d.id=a.document_id and d.org_id=p_org_id and d.archived_at is null
     left join public.projects dp on dp.id=d.project_id and dp.org_id=p_org_id
-    left join public.workflows w on w.id=d.workflow_id and w.org_id=p_org_id
+    left join public.skills w on w.id=d.skill_id and w.org_id=p_org_id
     left join lateral (
       select jsonb_build_object('kind',item.kind,'item_id',item.item_id,'has_access',
         public.org_private_access_role(p_org_id,item.kind,item.item_id,p_actor_id::text) is not null) as access
@@ -9702,20 +9702,20 @@ returns setof public.audit_events language sql stable set search_path = public, 
         -- the old event. Catalog membership enforces current organization scope.
         and (item.kind,item.item_id::text) = (
           case
-            when a.document_id is not null then case when d.project_id is not null then 'project' when d.workflow_id is not null then 'workflow' else 'document' end
+            when a.document_id is not null then case when d.project_id is not null then 'project' when d.skill_id is not null then 'skill' else 'document' end
             when a.review_id is not null then case when v.project_id is not null then 'project' else 'tabular_review' end
             when a.chat_id is not null then case when c.project_id is not null then 'project' else 'chat' end
             when a.project_id is not null then 'project'
             when a.action in ('org.private_content.opened','org.private_content.closed') then a.detail->>'kind'
-            when a.detail->>'workflow_id' is not null then 'workflow'
+            when a.detail->>'skill_id' is not null then 'skill'
           end,
           case
-            when a.document_id is not null then coalesce(d.project_id,d.workflow_id,d.id)::text
+            when a.document_id is not null then coalesce(d.project_id,d.skill_id,d.id)::text
             when a.review_id is not null then coalesce(v.project_id,v.id)::text
             when a.chat_id is not null then coalesce(c.project_id,c.id)::text
             when a.project_id is not null then p.id::text
             when a.action in ('org.private_content.opened','org.private_content.closed') then a.detail->>'item_id'
-            else a.detail->>'workflow_id'
+            else a.detail->>'skill_id'
           end
         )
     ) private_item on true
@@ -9809,7 +9809,7 @@ begin
     end if;
     -- Sharing writes lock their parent. Lock roots before classifying them.
     perform id from public.projects where org_id=old.org_id order by id for update;
-    perform id from public.workflows where org_id=old.org_id order by id for update;
+    perform id from public.skills where org_id=old.org_id order by id for update;
     perform id from public.chats where org_id=old.org_id order by id for update;
     perform id from public.tabular_reviews where org_id=old.org_id order by id for update;
     perform id from public.documents where org_id=old.org_id order by id for update;
@@ -9825,7 +9825,7 @@ begin
         end if;
         perform public.assign_org_departure_item(old.org_id,item.kind,item.item_id,successor,actor);
       else
-        item_table:=case item.kind when 'project' then 'projects' when 'workflow' then 'workflows'
+        item_table:=case item.kind when 'project' then 'projects' when 'skill' then 'skills'
           when 'chat' then 'chats' when 'tabular_review' then 'tabular_reviews' else 'documents' end;
         if item.kind='document' then
           select coalesce(v.filename,'Untitled document') into item_title from public.documents d
@@ -9853,13 +9853,13 @@ begin
   end if;
   if public.org_is_team(old.org_id) then
     update public.projects set user_id=null where org_id=old.org_id and user_id=old.user_id;
-    update public.workflows set user_id=null where org_id=old.org_id and user_id=old.user_id;
+    update public.skills set user_id=null where org_id=old.org_id and user_id=old.user_id;
     update public.chats set user_id=null where org_id=old.org_id and user_id=old.user_id;
     update public.tabular_reviews set user_id=null where org_id=old.org_id and user_id=old.user_id;
     update public.documents set user_id=null where org_id=old.org_id and user_id=old.user_id;
   end if;
   delete from public.project_org_access_overrides where org_id=old.org_id and user_id=old.user_id;
-  delete from public.workflow_org_access_overrides where org_id=old.org_id and user_id=old.user_id;
+  delete from public.skill_org_access_overrides where org_id=old.org_id and user_id=old.user_id;
   delete from public.chat_access_grants g using public.chats c,public.user_profiles p
     where g.chat_id=c.id and c.org_id=old.org_id and p.user_id=old.user_id and g.email=lower(p.email);
   delete from public.tabular_review_access_grants g using public.tabular_reviews r,public.user_profiles p
@@ -9882,8 +9882,8 @@ returns setof public.audit_events language sql stable set search_path = public, 
       or public.review_access_role(v.id,v.user_id,v.project_id,v.org_id,p_actor_id::text,p_actor_email) is not null
       or (d.id is not null and (
         public.project_access_role(dp.id,dp.user_id,dp.org_id,p_actor_id::text,p_actor_email) is not null
-        or public.workflow_access_role(w.id,w.user_id,w.org_id,p_actor_id::text,p_actor_email) is not null
-        or (d.project_id is null and d.workflow_id is null and d.user_id=p_actor_id and d.archived_at is null)
+        or public.skill_access_role(w.id,w.user_id,w.org_id,p_actor_id::text,p_actor_email) is not null
+        or (d.project_id is null and d.skill_id is null and d.user_id=p_actor_id and d.archived_at is null)
         or public.org_private_document_access(d.org_id,d.id,p_actor_id::text)
       ))
     ) as can_view
@@ -9893,7 +9893,7 @@ returns setof public.audit_events language sql stable set search_path = public, 
     left join public.tabular_reviews v on v.id=a.review_id and v.org_id=p_org_id and v.archived_at is null
     left join public.documents d on d.id=a.document_id and d.org_id=p_org_id and d.archived_at is null
     left join public.projects dp on dp.id=d.project_id and dp.org_id=p_org_id
-    left join public.workflows w on w.id=d.workflow_id and w.org_id=p_org_id
+    left join public.skills w on w.id=d.skill_id and w.org_id=p_org_id
     left join lateral (
       select jsonb_build_object('kind',item.kind,'item_id',item.item_id,'has_access',
         public.org_private_access_role(p_org_id,item.kind,item.item_id,p_actor_id::text) is not null) as access
@@ -9905,20 +9905,20 @@ returns setof public.audit_events language sql stable set search_path = public, 
         -- the old event. Catalog membership enforces current organization scope.
         and (item.kind,item.item_id::text) = (
           case
-            when a.document_id is not null then case when d.project_id is not null then 'project' when d.workflow_id is not null then 'workflow' else 'document' end
+            when a.document_id is not null then case when d.project_id is not null then 'project' when d.skill_id is not null then 'skill' else 'document' end
             when a.review_id is not null then case when v.project_id is not null then 'project' else 'tabular_review' end
             when a.chat_id is not null then case when c.project_id is not null then 'project' else 'chat' end
             when a.project_id is not null then 'project'
             when a.action in ('org.private_content.opened','org.private_content.closed') then a.detail->>'kind'
-            when a.detail->>'workflow_id' is not null then 'workflow'
+            when a.detail->>'skill_id' is not null then 'skill'
           end,
           case
-            when a.document_id is not null then coalesce(d.project_id,d.workflow_id,d.id)::text
+            when a.document_id is not null then coalesce(d.project_id,d.skill_id,d.id)::text
             when a.review_id is not null then coalesce(v.project_id,v.id)::text
             when a.chat_id is not null then coalesce(c.project_id,c.id)::text
             when a.project_id is not null then p.id::text
             when a.action in ('org.private_content.opened','org.private_content.closed') then a.detail->>'item_id'
-            else a.detail->>'workflow_id'
+            else a.detail->>'skill_id'
           end
         )
     ) private_item on true
@@ -10202,11 +10202,11 @@ create or replace function public.document_text_access(p_document_id uuid,p_user
 returns boolean language sql stable set search_path=public,pg_temp as $$
   select exists(select 1 from public.documents d
     left join public.projects p on p.id=d.project_id
-    left join public.workflows w on w.id=d.workflow_id
+    left join public.skills w on w.id=d.skill_id
     where d.id=p_document_id and d.archived_at is null and public.org_is_active(d.org_id)
       and case
         when d.project_id is not null then public.project_access_role(p.id,p.user_id,p.org_id,p_user_id,p_user_email) is not null
-        when d.workflow_id is not null then public.workflow_access_role(w.id,w.user_id,w.org_id,p_user_id,p_user_email) is not null
+        when d.skill_id is not null then public.skill_access_role(w.id,w.user_id,w.org_id,p_user_id,p_user_email) is not null
         else (d.user_id::text=p_user_id and (d.org_id is null or exists(
           select 1 from public.org_members m where m.org_id=d.org_id and m.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end))))
           or public.org_private_document_access(d.org_id,d.id,p_user_id)
@@ -10239,8 +10239,8 @@ begin
       and public.workspace_matches(coalesce(p_workspace,'personal'),d.org_id)
       and case p_scope
         when 'project' then d.project_id=p_project_id
-        when 'library' then d.project_id is null and d.workflow_id is null and d.library_kind='file' and d.user_id::text=p_user_id
-        when 'templates' then d.project_id is null and d.workflow_id is null and d.library_kind='template' and d.user_id::text=p_user_id
+        when 'library' then d.project_id is null and d.skill_id is null and d.library_kind='file' and d.user_id::text=p_user_id
+        when 'templates' then d.project_id is null and d.skill_id is null and d.library_kind='template' and d.user_id::text=p_user_id
         when 'document' then d.id=p_document_id
         else false end
       and public.document_text_access(d.id,p_user_id,p_user_email)
@@ -10376,15 +10376,15 @@ returns table(kind text,item_id uuid,title text,user_id uuid)
 language sql stable set search_path=public,pg_temp as $$
   select 'project',p.id,p.name,p.user_id from public.projects p
     where p_kind='project' and p.id=p_item_id and p.org_id=p_org_id and p.archived_at is null and p.visibility='private'
-  union all select 'workflow',w.id,w.title,w.user_id from public.workflows w
-    where p_kind='workflow' and w.id=p_item_id and w.org_id=p_org_id and w.archived_at is null and w.visibility='private'
+  union all select 'skill',w.id,w.title,w.user_id from public.skills w
+    where p_kind='skill' and w.id=p_item_id and w.org_id=p_org_id and w.archived_at is null and w.visibility='private'
   union all select 'chat',c.id,c.title,c.user_id from public.chats c
     where p_kind='chat' and c.id=p_item_id and c.org_id=p_org_id and c.archived_at is null and c.project_id is null
   union all select 'tabular_review',r.id,r.title,r.user_id from public.tabular_reviews r
     where p_kind='tabular_review' and r.id=p_item_id and r.org_id=p_org_id and r.archived_at is null and r.project_id is null
   union all select 'document',d.id,coalesce(v.filename,'Untitled document'),d.user_id
     from public.documents d left join public.document_versions v on v.id=d.current_version_id and v.deleted_at is null
-    where p_kind='document' and d.id=p_item_id and d.org_id=p_org_id and d.archived_at is null and d.project_id is null and d.workflow_id is null;
+    where p_kind='document' and d.id=p_item_id and d.org_id=p_org_id and d.archived_at is null and d.project_id is null and d.skill_id is null;
 $$;
 revoke all on function public.org_private_content_item(uuid,text,uuid) from public,anon,authenticated;
 grant execute on function public.org_private_content_item(uuid,text,uuid) to service_role;
@@ -10402,7 +10402,7 @@ $$;
 create or replace function public.org_private_document_access(p_org_id uuid,p_document_id uuid,p_user_id text)
 returns boolean language sql stable set search_path=public,pg_temp as $$
   -- Anchored on the document: the items that can carry it (its project or
-  -- workflow, the chats/reviews referencing it and their projects) are
+  -- skill, the chats/reviews referencing it and their projects) are
   -- looked up by key, then matched against the caller's opened items by
   -- primary key. Same answer as testing the document against every opened
   -- item's full org_item_document_ids list.
@@ -10411,7 +10411,7 @@ returns boolean language sql stable set search_path=public,pg_temp as $$
       public.org_private_access_role(p_org_id,'document',d.id,p_user_id) is not null
       or exists(select 1 from (
           select 'project'::text kind,d.project_id item_id
-          union all select 'workflow',d.workflow_id
+          union all select 'skill',d.skill_id
           union all select ref.kind,ref.item_id from public.document_referencing_items(d.id) ref
           union all select 'project',ref.project_id from public.document_referencing_items(d.id) ref
         ) holder
@@ -10445,7 +10445,7 @@ returns table(document_id uuid) language sql stable set search_path=public as $$
     where (p_kind='project' and r.project_id=p_item_id) or (p_kind='tabular_review' and r.id=p_item_id)
   ), references_raw as (
     select d.id::text id from public.documents d where p_kind='project' and d.project_id=p_item_id
-    union all select d.id::text from public.documents d where p_kind='workflow' and d.workflow_id=p_item_id
+    union all select d.id::text from public.documents d where p_kind='skill' and d.skill_id=p_item_id
     union all select f.value->>'document_id'
       from item_chats c join public.chat_messages m on m.chat_id=c.id
       cross join lateral jsonb_array_elements(case when jsonb_typeof(m.files)='array' then m.files else '[]'::jsonb end) f
@@ -10495,21 +10495,21 @@ select 'project'::text kind,item.id item_id,
     and not exists (select 1 from public.org_members m where m.org_id=p_org_id and m.user_id=item.user_id and not(m.user_id=any(p_user_ids)))
     and not exists (select 1 from public.project_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.project_id=item.id and g.role='owner' and not (holder.user_id = any(p_user_ids)))
  union all
-select 'workflow'::text kind,item.id item_id,
+select 'skill'::text kind,item.id item_id,
     case when item.visibility='organization' then item.title else null::text end title,
-    case when (item.visibility='organization' or exists (select 1 from public.workflow_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.workflow_id=item.id and g.role in ('owner','editor','viewer') and not (holder.user_id = any(p_user_ids)))) then 'transfer' else 'archive' end disposition
-  from public.workflows item where item.id in (
+    case when (item.visibility='organization' or exists (select 1 from public.skill_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.skill_id=item.id and g.role in ('owner','editor','viewer') and not (holder.user_id = any(p_user_ids)))) then 'transfer' else 'archive' end disposition
+  from public.skills item where item.id in (
       select w.id from unnest(p_user_ids) leaver(id)
-        cross join lateral (select own.id,own.org_id from public.workflows own where own.user_id=leaver.id offset 0) w
+        cross join lateral (select own.id,own.org_id from public.skills own where own.user_id=leaver.id offset 0) w
         where w.org_id=p_org_id
-      union select g.workflow_id from unnest(p_user_ids) leaver(id) join public.workflow_org_access_overrides g on g.user_id=leaver.id
+      union select g.skill_id from unnest(p_user_ids) leaver(id) join public.skill_org_access_overrides g on g.user_id=leaver.id
         join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id
         where g.role='owner')
     and item.org_id=p_org_id and item.archived_at is null
 
-    and (item.user_id=any(p_user_ids) or exists (select 1 from public.workflow_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.workflow_id=item.id and g.role='owner' and holder.user_id = any(p_user_ids)))
+    and (item.user_id=any(p_user_ids) or exists (select 1 from public.skill_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.skill_id=item.id and g.role='owner' and holder.user_id = any(p_user_ids)))
     and not exists (select 1 from public.org_members m where m.org_id=p_org_id and m.user_id=item.user_id and not(m.user_id=any(p_user_ids)))
-    and not exists (select 1 from public.workflow_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.workflow_id=item.id and g.role='owner' and not (holder.user_id = any(p_user_ids)))
+    and not exists (select 1 from public.skill_org_access_overrides g join public.org_members holder on holder.user_id=g.user_id and holder.org_id=p_org_id where g.skill_id=item.id and g.role='owner' and not (holder.user_id = any(p_user_ids)))
  union all
 select 'chat'::text kind,item.id item_id,
     null::text title,
@@ -10556,7 +10556,7 @@ select 'tabular_review'::text kind,item.id item_id,
     left join public.chats c on ref.kind='chat' and c.id=ref.item_id
     left join public.tabular_reviews tr on ref.kind='tabular_review' and tr.id=ref.item_id
     where d.org_id=p_org_id and d.user_id=any(p_user_ids)
-      and d.project_id is null and d.workflow_id is null and d.archived_at is null
+      and d.project_id is null and d.skill_id is null and d.archived_at is null
       and case ref.kind when 'chat' then c.org_id=p_org_id and c.archived_at is null
         else tr.org_id=p_org_id and tr.archived_at is null end
       and not exists(select 1 from public.projects p where p.id=ref.project_id and p.archived_at is not null)
@@ -10566,7 +10566,7 @@ select 'tabular_review'::text kind,item.id item_id,
     select 'document'::text kind,d.id item_id,null::text title,
       case when d.id in (select document_id from retained_documents) then 'transfer' else 'archive' end disposition
     from public.documents d where d.org_id=p_org_id and d.user_id=any(p_user_ids)
-      and d.project_id is null and d.workflow_id is null and d.archived_at is null
+      and d.project_id is null and d.skill_id is null and d.archived_at is null
   ) select * from roots union all select * from documents;
 $$;
 
@@ -11089,7 +11089,7 @@ returns table (
   title text,
   columns_config jsonb,
   document_ids jsonb,
-  workflow_id uuid,
+  skill_id uuid,
   created_at timestamptz,
   updated_at timestamptz,
   is_owner boolean,
@@ -11172,7 +11172,7 @@ as $$
     vr.title,
     vr.columns_config,
     vr.document_ids,
-    vr.workflow_id,
+    vr.skill_id,
     vr.created_at,
     vr.updated_at,
     coalesce(vr.user_id::text = p_user_id, false) as is_owner,
@@ -11258,31 +11258,31 @@ as $$
 $$;
 
 -- Migration date: 2026-10-30
-create index if not exists workflow_shares_lower_email_idx on public.workflow_shares(lower(shared_with_email));
-create or replace function public.workflow_list_access(p_user_id text,p_user_email text,p_workspace text default null)
-returns table(workflow_id uuid,role text) language sql stable set search_path=public,pg_temp as $$
+create index if not exists skill_shares_lower_email_idx on public.skill_shares(lower(shared_with_email));
+create or replace function public.skill_list_access(p_user_id text,p_user_email text,p_workspace text default null)
+returns table(skill_id uuid,role text) language sql stable set search_path=public,pg_temp as $$
   with actor as materialized (
     select case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end id,
       nullif(lower(p_user_email),'') email
   ), candidates as materialized (
-    select w.id from public.workflows w where w.user_id=(select id from actor)
-    -- As for projects: public workflows, all of them for an org Owner, and
-    -- per-member overrides; never another member's private workflow.
-    union select w.id from public.org_members m join public.workflows w on w.org_id=m.org_id and w.visibility='organization' where m.user_id=(select id from actor)
-    union select w.id from public.org_members m join public.workflows w on w.org_id=m.org_id where m.user_id=(select id from actor) and m.role='owner'
-    union select o.workflow_id from public.workflow_org_access_overrides o where o.user_id=(select id from actor)
-    union select g.workflow_id from public.workflow_shares g where lower(g.shared_with_email)=(select email from actor)
-    union select a.item_id from public.org_private_content_access a where a.user_id=(select id from actor) and a.kind='workflow'
+    select w.id from public.skills w where w.user_id=(select id from actor)
+    -- As for projects: public skills, all of them for an org Owner, and
+    -- per-member overrides; never another member's private skill.
+    union select w.id from public.org_members m join public.skills w on w.org_id=m.org_id and w.visibility='organization' where m.user_id=(select id from actor)
+    union select w.id from public.org_members m join public.skills w on w.org_id=m.org_id where m.user_id=(select id from actor) and m.role='owner'
+    union select o.skill_id from public.skill_org_access_overrides o where o.user_id=(select id from actor)
+    union select g.skill_id from public.skill_shares g where lower(g.shared_with_email)=(select email from actor)
+    union select a.item_id from public.org_private_content_access a where a.user_id=(select id from actor) and a.kind='skill'
   ), verdicts as materialized (
-    select w.id,public.workflow_access_role(w.id,w.user_id,w.org_id,p_user_id,p_user_email) role
-    from candidates c cross join lateral (select item.* from public.workflows item where item.id=c.id offset 0) w
+    select w.id,public.skill_access_role(w.id,w.user_id,w.org_id,p_user_id,p_user_email) role
+    from candidates c cross join lateral (select item.* from public.skills item where item.id=c.id offset 0) w
     where case when p_workspace is null then true when p_workspace='personal' then w.org_id is null else w.org_id=p_workspace::uuid end
   ) select id,role from verdicts where role is not null;
 $$;
-revoke all on function public.workflow_list_access(text,text,text) from public,anon,authenticated;
-grant execute on function public.workflow_list_access(text,text,text) to service_role;
+revoke all on function public.skill_list_access(text,text,text) from public,anon,authenticated;
+grant execute on function public.skill_list_access(text,text,text) to service_role;
 
-create or replace function public.get_workflows_overview(
+create or replace function public.get_skills_overview(
   p_user_id text,
   p_user_email text default null,
   p_type text default null
@@ -11312,14 +11312,14 @@ set search_path=public,pg_temp
 as $$
   with accessible as materialized (
     select w.*,access.role as list_role
-    from public.workflow_list_access(p_user_id,p_user_email,null) access
-    join public.workflows w on w.id=access.workflow_id
+    from public.skill_list_access(p_user_id,p_user_email,null) access
+    join public.skills w on w.id=access.skill_id
   ), owned as (
     select
       w.id,
       w.user_id::text as user_id,
       w.org_id,
-      public.workflow_access_scope(w.id, w.org_id, w.visibility) as access_scope,
+      public.skill_access_scope(w.id, w.org_id, w.visibility) as access_scope,
       (
         select nullif(trim(o.name), '')
         from public.organizations o
@@ -11363,9 +11363,9 @@ as $$
       (ws.role = 'owner') as is_owner,
       nullif(trim(up.display_name), '') as shared_by_name,
       1 as sort_bucket
-    from public.workflow_shares ws
+    from public.skill_shares ws
     join accessible w
-      on w.id = ws.workflow_id
+      on w.id = ws.skill_id
     left join public.user_profiles up
       on up.user_id = ws.shared_by_user_id
     where lower(ws.shared_with_email) = lower(coalesce(p_user_email, ''))
@@ -11373,15 +11373,15 @@ as $$
       and (p_type is null or w.type = p_type)
   ),
   org_shared as (
-    -- Workflows in an org the caller belongs to. Admins default to Owner and
-    -- Members default to Editor; per-workflow overrides may narrow either.
-    -- Mirrors resolveWorkflowAccess in routes/workflows.ts, so a row's
+    -- Skills in an org the caller belongs to. Admins default to Owner and
+    -- Members default to Editor; per-skill overrides may narrow either.
+    -- Mirrors resolveSkillAccess in routes/skills.ts, so a row's
     -- affordances in the list match what the detail route will allow.
     select
       w.id,
       w.user_id::text as user_id,
       w.org_id,
-      public.workflow_access_scope(w.id, w.org_id, w.visibility) as access_scope,
+      public.skill_access_scope(w.id, w.org_id, w.visibility) as access_scope,
       (
         select nullif(trim(o.name), '')
         from public.organizations o
@@ -11408,7 +11408,7 @@ as $$
       and (p_type is null or w.type = p_type)
       and w.list_role is not null
   ),
-  visible_workflows as (
+  visible_skills as (
     select * from owned
     union all
     select * from shared
@@ -11433,11 +11433,11 @@ as $$
     vw.allow_edit,
     vw.is_owner,
     vw.shared_by_name
-  from visible_workflows vw
+  from visible_skills vw
   order by vw.sort_bucket asc, vw.created_at desc;
 $$;
 
-create or replace function public.get_workflows_overview(
+create or replace function public.get_skills_overview(
   p_user_id text,
   p_user_email text,
   p_type text,
@@ -11477,12 +11477,12 @@ set search_path=public,pg_temp
 as $$
   with accessible as materialized (
     select w.*,access.role as list_role
-    from public.workflow_list_access(p_user_id,p_user_email,p_workspace) access
-    join public.workflows w on w.id=access.workflow_id
+    from public.skill_list_access(p_user_id,p_user_email,p_workspace) access
+    join public.skills w on w.id=access.skill_id
   ), owned as (
     select
       w.id, w.user_id::text as user_id, w.org_id,
-      public.workflow_access_scope(w.id, w.org_id, w.visibility) as access_scope,
+      public.skill_access_scope(w.id, w.org_id, w.visibility) as access_scope,
       (
         select nullif(trim(o.name), '')
         from public.organizations o
@@ -11510,9 +11510,9 @@ as $$
       (ws.role = 'owner') as is_owner,
       nullif(trim(up.display_name), '') as shared_by_name,
       1 as sort_bucket
-    from public.workflow_shares ws
+    from public.skill_shares ws
     join accessible w
-      on w.id = ws.workflow_id
+      on w.id = ws.skill_id
     left join public.user_profiles up
       on up.user_id = ws.shared_by_user_id
     where lower(ws.shared_with_email) = lower(coalesce(p_user_email, ''))
@@ -11521,15 +11521,15 @@ as $$
       and public.workspace_matches(p_workspace, w.org_id)
   ),
   org_shared as (
-    -- Workflows in an org the caller belongs to. Admins default to Owner and
-    -- Members default to Editor; per-workflow overrides may narrow either.
-    -- Mirrors resolveWorkflowAccess in routes/workflows.ts and the legacy
+    -- Skills in an org the caller belongs to. Admins default to Owner and
+    -- Members default to Editor; per-skill overrides may narrow either.
+    -- Mirrors resolveSkillAccess in routes/skills.ts and the legacy
     -- 3-argument overload. Under the scope filter these rows count as
     -- "shared" — shared-with-me and shared-via-my-org are one bucket from
     -- the caller's point of view.
     select
       w.id, w.user_id::text as user_id, w.org_id,
-      public.workflow_access_scope(w.id, w.org_id, w.visibility) as access_scope,
+      public.skill_access_scope(w.id, w.org_id, w.visibility) as access_scope,
       (
         select nullif(trim(o.name), '')
         from public.organizations o
@@ -11551,7 +11551,7 @@ as $$
       and public.workspace_matches(p_workspace, w.org_id)
       and w.list_role is not null
   ),
-  visible_workflows as (
+  visible_skills as (
     select * from owned
     union all
     select * from shared
@@ -11563,7 +11563,7 @@ as $$
     vw.title, vw.type, vw.prompt_md, vw.columns_config,
     vw.language, vw.practice, vw.jurisdictions, vw.is_system, vw.created_at,
     vw.allow_edit, vw.is_owner, vw.shared_by_name
-  from visible_workflows vw
+  from visible_skills vw
   where (
       coalesce(p_scope, 'all') = 'all'
       or (p_scope = 'owned' and vw.sort_bucket = 0)
@@ -11600,7 +11600,7 @@ as $$
   offset greatest(coalesce(p_offset, 0), 0);
 $$;
 
-create or replace function public.get_workflow_ids_overview(
+create or replace function public.get_skill_ids_overview(
   p_user_id text,
   p_user_email text,
   p_type text,
@@ -11623,12 +11623,12 @@ set search_path=public,pg_temp
 as $$
   with accessible as materialized (
     select w.*,access.role as list_role
-    from public.workflow_list_access(p_user_id,p_user_email,p_workspace) access
-    join public.workflows w on w.id=access.workflow_id
+    from public.skill_list_access(p_user_id,p_user_email,p_workspace) access
+    join public.skills w on w.id=access.skill_id
   ), owned as (
     select
       w.id, w.user_id::text as user_id,
-      public.workflow_access_scope(w.id, w.org_id, w.visibility) as access_scope,
+      public.skill_access_scope(w.id, w.org_id, w.visibility) as access_scope,
       w.title, w.practice, w.language, w.jurisdictions,
       w.created_at, 0 as sort_bucket
     from accessible w
@@ -11642,20 +11642,20 @@ as $$
       w.id, w.user_id::text as user_id, 'shared'::text as access_scope,
       w.title, w.practice, w.language, w.jurisdictions,
       w.created_at, 1 as sort_bucket
-    from public.workflow_shares ws
+    from public.skill_shares ws
     join accessible w
-      on w.id = ws.workflow_id
+      on w.id = ws.skill_id
     where lower(ws.shared_with_email) = lower(coalesce(p_user_email, ''))
       and w.org_id is null
       and (p_type is null or w.type = p_type)
       and public.workspace_matches(p_workspace, w.org_id)
   ),
   org_shared as (
-    -- Same org-membership arm as get_workflows_overview: the ids RPC must
+    -- Same org-membership arm as get_skills_overview: the ids RPC must
     -- compute the same visible set, or "select all matching" silently
     -- omits org-shared rows the list view shows.
     select
-      w.id, w.user_id::text as user_id, public.workflow_access_scope(w.id, w.org_id, w.visibility) as access_scope,
+      w.id, w.user_id::text as user_id, public.skill_access_scope(w.id, w.org_id, w.visibility) as access_scope,
       w.title, w.practice, w.language, w.jurisdictions,
       w.created_at, 2 as sort_bucket
     from accessible w
@@ -11665,7 +11665,7 @@ as $$
       and public.workspace_matches(p_workspace, w.org_id)
       and w.list_role is not null
   ),
-  visible_workflows as (
+  visible_skills as (
     select * from owned
     union all
     select * from shared
@@ -11673,7 +11673,7 @@ as $$
     select * from org_shared
   )
   select vw.id, vw.user_id
-  from visible_workflows vw
+  from visible_skills vw
   where (
       coalesce(p_scope, 'all') = 'all'
       or (p_scope = 'owned' and vw.sort_bucket = 0)
@@ -11701,7 +11701,7 @@ as $$
   offset greatest(coalesce(p_offset, 0), 0);
 $$;
 
-create or replace function public.get_workflow_filter_options(
+create or replace function public.get_skill_filter_options(
   p_user_id text,
   p_user_email text default null,
   p_type text default null,
@@ -11719,8 +11719,8 @@ set search_path=public,pg_temp
 as $$
   with accessible as materialized (
     select w.*,access.role as list_role
-    from public.workflow_list_access(p_user_id,p_user_email,p_workspace) access
-    join public.workflows w on w.id=access.workflow_id
+    from public.skill_list_access(p_user_id,p_user_email,p_workspace) access
+    join public.skills w on w.id=access.skill_id
   ), owned as (
     select w.practice, w.language, w.jurisdictions, 'owned'::text as source
     from accessible w
@@ -11731,16 +11731,16 @@ as $$
   ),
   shared as (
     select w.practice, w.language, w.jurisdictions, 'shared'::text as source
-    from public.workflow_shares ws
-    join accessible w on w.id = ws.workflow_id
+    from public.skill_shares ws
+    join accessible w on w.id = ws.skill_id
     where lower(ws.shared_with_email) = lower(coalesce(p_user_email, ''))
       and w.org_id is null
       and (p_type is null or w.type = p_type)
       and public.workspace_matches(p_workspace, w.org_id)
   ),
   org_shared as (
-    -- Same org-membership arm as get_workflows_overview, including the
-    -- workflow_shares NOT EXISTS dedup, so a row visible via both routes
+    -- Same org-membership arm as get_skills_overview, including the
+    -- skill_shares NOT EXISTS dedup, so a row visible via both routes
     -- contributes its options exactly once. Tagged 'shared' to match the
     -- overview's scope bucketing.
     select w.practice, w.language, w.jurisdictions, 'shared'::text as source
@@ -11981,8 +11981,8 @@ begin
       and (case when coalesce(p_workspace,'personal')='personal' then d.org_id is null else d.org_id=p_workspace::uuid end)
       and case p_scope
         when 'project' then d.project_id=p_project_id
-        when 'library' then d.project_id is null and d.workflow_id is null and d.library_kind='file' and d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
-        when 'templates' then d.project_id is null and d.workflow_id is null and d.library_kind='template' and d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
+        when 'library' then d.project_id is null and d.skill_id is null and d.library_kind='file' and d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
+        when 'templates' then d.project_id is null and d.skill_id is null and d.library_kind='template' and d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
         when 'document' then d.id=p_document_id
         else false end
       and case when p_scope='project' then coalesce(project_allowed,false) and public.org_is_active(d.org_id)
@@ -12062,29 +12062,29 @@ returns setof public.audit_events language sql stable set search_path=public,pg_
     select p.id,public.project_access_role(p.id,p.user_id,p.org_id,p_actor_id::text,p_actor_email) role
     from (select project_id from events where project_id is not null union select project_id from documents where project_id is not null) ids
     join public.projects p on p.id=ids.project_id and p.org_id=p_org_id
-  ), workflows as materialized (
-    select w.id,public.workflow_access_role(w.id,w.user_id,w.org_id,p_actor_id::text,p_actor_email) role
-    from (select distinct workflow_id from documents where workflow_id is not null) ids
-    join public.workflows w on w.id=ids.workflow_id and w.org_id=p_org_id
+  ), skills as materialized (
+    select w.id,public.skill_access_role(w.id,w.user_id,w.org_id,p_actor_id::text,p_actor_email) role
+    from (select distinct skill_id from documents where skill_id is not null) ids
+    join public.skills w on w.id=ids.skill_id and w.org_id=p_org_id
   ), document_verdicts as materialized (
     select d.id,(p.role is not null or w.role is not null
-      or (d.project_id is null and d.workflow_id is null and d.user_id=p_actor_id)
+      or (d.project_id is null and d.skill_id is null and d.user_id=p_actor_id)
       or public.org_private_document_access(d.org_id,d.id,p_actor_id::text)) can_view
-    from documents d left join projects p on p.id=d.project_id left join workflows w on w.id=d.workflow_id
+    from documents d left join projects p on p.id=d.project_id left join skills w on w.id=d.skill_id
   ), targets as materialized (
     select a.id,
-      case when a.document_id is not null then case when d.project_id is not null then 'project' when d.workflow_id is not null then 'workflow' else 'document' end
+      case when a.document_id is not null then case when d.project_id is not null then 'project' when d.skill_id is not null then 'skill' else 'document' end
         when a.review_id is not null then case when r.project_id is not null then 'project' else 'tabular_review' end
         when a.chat_id is not null then case when c.project_id is not null then 'project' else 'chat' end
         when a.project_id is not null then 'project'
         when a.action in ('org.private_content.opened','org.private_content.closed') then a.detail->>'kind'
-        when a.detail->>'workflow_id' is not null then 'workflow' end kind,
-      case when a.document_id is not null then coalesce(d.project_id,d.workflow_id,d.id)::text
+        when a.detail->>'skill_id' is not null then 'skill' end kind,
+      case when a.document_id is not null then coalesce(d.project_id,d.skill_id,d.id)::text
         when a.review_id is not null then coalesce(r.project_id,r.id)::text
         when a.chat_id is not null then coalesce(c.project_id,c.id)::text
         when a.project_id is not null then p.id::text
         when a.action in ('org.private_content.opened','org.private_content.closed') then a.detail->>'item_id'
-        else a.detail->>'workflow_id' end item_id
+        else a.detail->>'skill_id' end item_id
     from events a left join documents d on d.id=a.document_id left join reviews r on r.id=a.review_id
       left join chats c on c.id=a.chat_id left join projects p on p.id=a.project_id
   ), private_descriptors as materialized (
@@ -12133,29 +12133,29 @@ begin
       actor:=coalesce(nullif(current_setting('mike.departure_actor',true),'')::uuid,successor);
     end if;
     -- Keep the organization serialization fence (also used by membership
-    -- and account deletion). Projects/workflows need only affected-root locks.
+    -- and account deletion). Projects/skills need only affected-root locks.
     -- Grant mutations lock their parent, and grants to the departing member
     -- also lock that membership. Keep the original table/id lock order.
     -- JSON document references do not acquire a document FK lock. A retained
     -- chat/review can therefore hold an uncommitted reference to departing
-    -- documents. Only standalone documents (project_id and workflow_id null,
+    -- documents. Only standalone documents (project_id and skill_id null,
     -- archived or not, so an in-flight restore is covered) can be departure
     -- items, so only they need the broad fence over every chat and review.
-    -- Project/workflow documents follow their root. A document that becomes
+    -- Project/skill documents follow their root. A document that becomes
     -- standalone while this runs is caught by the re-check after its row lock
     -- below. New document inserts acquire the organization fence, so cannot
     -- appear behind either check.
     select exists(select 1 from public.documents
-      where org_id=old.org_id and user_id=old.user_id and project_id is null and workflow_id is null)
+      where org_id=old.org_id and user_id=old.user_id and project_id is null and skill_id is null)
       into needs_reference_fence;
     perform root.id from public.projects root join (
       select id from public.projects where org_id=old.org_id and user_id=old.user_id
       union select project_id from public.project_org_access_overrides where org_id=old.org_id and user_id=old.user_id and role='owner'
     ) affected on affected.id=root.id
     where root.org_id=old.org_id order by root.id for update of root;
-    perform root.id from public.workflows root join (
-      select id from public.workflows where org_id=old.org_id and user_id=old.user_id
-      union select workflow_id from public.workflow_org_access_overrides where org_id=old.org_id and user_id=old.user_id and role='owner'
+    perform root.id from public.skills root join (
+      select id from public.skills where org_id=old.org_id and user_id=old.user_id
+      union select skill_id from public.skill_org_access_overrides where org_id=old.org_id and user_id=old.user_id and role='owner'
     ) affected on affected.id=root.id
     where root.org_id=old.org_id order by root.id for update of root;
     if needs_reference_fence then
@@ -12176,12 +12176,12 @@ begin
       where root.org_id=old.org_id order by root.id for update of root;
     end if;
     perform id from public.documents where org_id=old.org_id and user_id=old.user_id order by id for update;
-    -- A move out of a project/workflow updates the document row, so any such
+    -- A move out of a project/skill updates the document row, so any such
     -- move that was in flight at the first check has now committed (or rolled
     -- back) and no new one can start. If it made a document standalone, take
     -- the broad fence now: this rare path locks chats/reviews after documents.
     if not needs_reference_fence and exists(select 1 from public.documents
-      where org_id=old.org_id and user_id=old.user_id and project_id is null and workflow_id is null) then
+      where org_id=old.org_id and user_id=old.user_id and project_id is null and skill_id is null) then
       perform id from public.chats where org_id=old.org_id order by id for update;
       perform id from public.tabular_reviews where org_id=old.org_id order by id for update;
     end if;
@@ -12197,7 +12197,7 @@ begin
         end if;
         perform public.assign_org_departure_item(old.org_id,item.kind,item.item_id,successor,actor);
       else
-        item_table:=case item.kind when 'project' then 'projects' when 'workflow' then 'workflows'
+        item_table:=case item.kind when 'project' then 'projects' when 'skill' then 'skills'
           when 'chat' then 'chats' when 'tabular_review' then 'tabular_reviews' else 'documents' end;
         if item.kind='document' then
           select coalesce(v.filename,'Untitled document') into item_title from public.documents d
@@ -12225,13 +12225,13 @@ begin
   end if;
   if public.org_is_team(old.org_id) then
     update public.projects set user_id=null where org_id=old.org_id and user_id=old.user_id;
-    update public.workflows set user_id=null where org_id=old.org_id and user_id=old.user_id;
+    update public.skills set user_id=null where org_id=old.org_id and user_id=old.user_id;
     update public.chats set user_id=null where org_id=old.org_id and user_id=old.user_id;
     update public.tabular_reviews set user_id=null where org_id=old.org_id and user_id=old.user_id;
     update public.documents set user_id=null where org_id=old.org_id and user_id=old.user_id;
   end if;
   delete from public.project_org_access_overrides where org_id=old.org_id and user_id=old.user_id;
-  delete from public.workflow_org_access_overrides where org_id=old.org_id and user_id=old.user_id;
+  delete from public.skill_org_access_overrides where org_id=old.org_id and user_id=old.user_id;
   delete from public.chat_access_grants g using public.chats c,public.user_profiles p
     where g.chat_id=c.id and c.org_id=old.org_id and p.user_id=old.user_id and g.email=lower(p.email);
   delete from public.tabular_review_access_grants g using public.tabular_reviews r,public.user_profiles p
@@ -12292,7 +12292,7 @@ returns table (
   title text,
   columns_config jsonb,
   document_ids jsonb,
-  workflow_id uuid,
+  skill_id uuid,
   created_at timestamptz,
   updated_at timestamptz,
   is_owner boolean,
@@ -12332,23 +12332,23 @@ create index if not exists documents_library_folder_idx
   on public.documents(library_folder_id) where library_folder_id is not null;
 create index if not exists playbook_runs_edited_version_idx
   on public.playbook_runs(edited_version_id) where edited_version_id is not null;
-create index if not exists tabular_reviews_workflow_idx
-  on public.tabular_reviews(workflow_id) where workflow_id is not null;
+create index if not exists tabular_reviews_skill_idx
+  on public.tabular_reviews(skill_id) where skill_id is not null;
 create index if not exists project_subfolders_parent_idx
   on public.project_subfolders(parent_folder_id) where parent_folder_id is not null;
 -- clear_org_private_item_access deletes "where kind=<item kind> and
 -- item_id=<deleted item>" on every delete/move/archive of a project,
--- workflow, chat, review or document. Neither existing index leads with it.
+-- skill, chat, review or document. Neither existing index leads with it.
 create index if not exists org_private_content_access_item_idx
   on public.org_private_content_access(kind,item_id);
 
 -- Migration date: 2026-11-01
--- Membership candidates: an organization's public projects/workflows are
+-- Membership candidates: an organization's public projects/skills are
 -- reachable by every member without touching its private ones.
 create index if not exists projects_org_visibility_idx
   on public.projects(org_id,visibility) where org_id is not null;
-create index if not exists workflows_org_visibility_idx
-  on public.workflows(org_id,visibility) where org_id is not null;
+create index if not exists skills_org_visibility_idx
+  on public.skills(org_id,visibility) where org_id is not null;
 
 -- Migration date: 2026-11-01
 -- Reverse document references: which chat messages and reviews name one
@@ -12402,8 +12402,8 @@ create index if not exists library_folders_name_idx
 -- page reads about offset + limit rows per kind instead of sorting them all.
 create index if not exists projects_private_catalogue_idx
   on public.projects(org_id,lower(name),id) where archived_at is null and visibility = 'private';
-create index if not exists workflows_private_catalogue_idx
-  on public.workflows(org_id,lower(title),id) where archived_at is null and visibility = 'private';
+create index if not exists skills_private_catalogue_idx
+  on public.skills(org_id,lower(title),id) where archived_at is null and visibility = 'private';
 create index if not exists chats_private_catalogue_idx
   on public.chats(org_id,lower(title),id) where archived_at is null and project_id is null;
 create index if not exists tabular_reviews_private_catalogue_idx
@@ -12803,5 +12803,6 @@ insert into public.schema_migrations (filename) values
   ('20261124_01_word_chat_workspaces.sql'),
   ('20261201_40_member_removal_auth_probe.sql'),
   ('20261209_01_api_key_usage.sql'),
-  ('20261210_01_api_key_usage_batches.sql')
+  ('20261210_01_api_key_usage_batches.sql'),
+  ('20261210_02_rename_workflows_to_skills.sql')
 on conflict (filename) do nothing;

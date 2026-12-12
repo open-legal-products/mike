@@ -13,7 +13,7 @@ import { cn } from "@/app/lib/utils";
  * them, so a block that is nested somewhere else still inherits correctly.
  */
 
-/** The bold lead-in of an event line ("Created", "Read Workflow", …). */
+/** The bold lead-in of an event line ("Created", "Read Skill", …). */
 export function EventLabel({
     children,
     className,

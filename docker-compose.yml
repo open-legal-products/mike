@@ -128,7 +128,7 @@ services:
   # scripts, plus psql) rather than bind-mounting them from the checkout, so a
   # pulled image can never be paired with another version's migrations.
   db-init:
-    # Every backend consumer (db-init, workflow-sync, backend, worker) runs the
+    # Every backend consumer (db-init, skill-sync, backend, worker) runs the
     # same image, so code, schema and migrations always come from one release.
     # The default tag is the version in /VERSION; `docker compose up --build`
     # still builds it from source (backend/src/__tests__/releaseVersion.test.ts
@@ -277,7 +277,7 @@ services:
     restart: unless-stopped
 
   # --- One-shot: download, validate, and transactionally import mike-workflows.
-  workflow-sync:
+  skill-sync:
     build: *backend-build
     image: *backend-image
     env_file:
@@ -292,7 +292,7 @@ services:
       - R2_ACCESS_KEY_ID=rustfsadmin
       - R2_SECRET_ACCESS_KEY=rustfsadmin
       - R2_BUCKET_NAME=mike
-    command: ["npm", "run", "sync:workflows"]
+    command: ["npm", "run", "sync:skills"]
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -353,7 +353,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
-      workflow-sync:
+      skill-sync:
         condition: service_completed_successfully
       auth:
         condition: service_started

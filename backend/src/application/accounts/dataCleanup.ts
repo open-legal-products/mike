@@ -200,11 +200,11 @@ async function getDocumentIdsForAccountDeletion(
     type DocRow = {
         id: string | null;
         org_id?: string | null;
-        workflow_id?: string | null;
+        skill_id?: string | null;
     };
     const [ownedDocs, projectDocs, orgProjectDocs] = await Promise.all([
         selectEveryRow<DocRow>("Failed to load user documents", () =>
-            db.from("documents").select("id, org_id, workflow_id").eq("user_id", userId),
+            db.from("documents").select("id, org_id, skill_id").eq("user_id", userId),
         ),
         selectEveryRowIn<DocRow>(
             "Failed to load project documents",
@@ -212,7 +212,7 @@ async function getDocumentIdsForAccountDeletion(
             (batch) =>
                 db
                     .from("documents")
-                    .select("id, org_id, workflow_id")
+                    .select("id, org_id, skill_id")
                     .in("project_id", batch),
         ),
         selectEveryRowIn<DocRow>(
@@ -225,25 +225,25 @@ async function getDocumentIdsForAccountDeletion(
 
     const candidates = [...ownedDocs, ...projectDocs];
 
-    // A workflow asset (documents.workflow_id) belongs to its workflow. When
-    // the workflow is organization-owned it survives this deletion, and an
-    // asset stripped from a surviving workflow is a workflow that silently
+    // A skill asset (documents.skill_id) belongs to its skill. When
+    // the skill is organization-owned it survives this deletion, and an
+    // asset stripped from a surviving skill is a skill that silently
     // stopped working — so those documents are kept (and detached) too.
-    const workflowIds = uniqueIds(
-        candidates.map((row) => row.workflow_id ?? null),
+    const skillIds = uniqueIds(
+        candidates.map((row) => row.skill_id ?? null),
     );
-    const survivingWorkflowIds = new Set<string>();
-    for (const batch of chunkArray(workflowIds, DELETE_BATCH_SIZE)) {
-        const { data: workflowRows, error: workflowError } = await db
-            .from("workflows")
+    const survivingSkillIds = new Set<string>();
+    for (const batch of chunkArray(skillIds, DELETE_BATCH_SIZE)) {
+        const { data: skillRows, error: skillError } = await db
+            .from("skills")
             .select("id, org_id")
             .in("id", batch);
-        await throwIfError(workflowError, "Failed to classify workflows");
-        for (const row of (workflowRows ?? []) as {
+        await throwIfError(skillError, "Failed to classify skills");
+        for (const row of (skillRows ?? []) as {
             id: string | null;
             org_id?: string | null;
         }[]) {
-            if (row.id && row.org_id) survivingWorkflowIds.add(row.id);
+            if (row.id && row.org_id) survivingSkillIds.add(row.id);
         }
     }
 
@@ -256,8 +256,8 @@ async function getDocumentIdsForAccountDeletion(
             candidates
                 .filter(
                     (row) =>
-                        !!row.workflow_id &&
-                        survivingWorkflowIds.has(row.workflow_id),
+                        !!row.skill_id &&
+                        survivingSkillIds.has(row.skill_id),
                 )
                 .map((row) => row.id),
         ),
@@ -315,14 +315,14 @@ async function detachOrgProjectContent(
         await throwIfError(error, `Failed to detach organization ${table}`);
     }
 
-    // A firm's shared workflows are not the personal property of whoever
+    // A firm's shared skills are not the personal property of whoever
     // first drafted them.
-    const { error: workflowError } = await db
-        .from("workflows")
+    const { error: skillError } = await db
+        .from("skills")
         .update({ user_id: null })
         .eq("user_id", userId)
         .not("org_id", "is", null);
-    await throwIfError(workflowError, "Failed to detach organization workflows");
+    await throwIfError(skillError, "Failed to detach organization skills");
 
     await detachChildrenOfSurvivingContent(db, userId);
 }
@@ -330,10 +330,10 @@ async function detachOrgProjectContent(
 /**
  * Two kinds of row hang off content that has just been handed to an
  * organization and carry a `user_id` of their own: the chat threads attached
- * to a review, and the asset documents attached to a workflow
- * (documents.workflow_id). Their parent FKs already cascade, so keeping the
+ * to a review, and the asset documents attached to a skill
+ * (documents.skill_id). Their parent FKs already cascade, so keeping the
  * parent while cascading the child away would leave a review nobody appears
- * to have worked on and a workflow whose assets have silently vanished.
+ * to have worked on and a skill whose assets have silently vanished.
  */
 async function detachChildrenOfSurvivingContent(db: Db, userId: string) {
     const pairs = [
@@ -344,12 +344,12 @@ async function detachChildrenOfSurvivingContent(db: Db, userId: string) {
             label: "review chats",
         },
         {
-            // Workflow assets are `documents` rows with a workflow_id since
-            // 20260901_03 folded workflow_reference_documents away.
+            // Skill assets are `documents` rows with a skill_id since
+            // 20260901_03 folded skill_reference_documents away.
             table: "documents",
-            fk: "workflow_id",
-            parent: "workflows",
-            label: "workflow assets",
+            fk: "skill_id",
+            parent: "skills",
+            label: "skill assets",
         },
     ] as const;
 
@@ -420,7 +420,7 @@ async function claimedStoragePaths(
     };
 
     for (const batch of chunkArray(paths, DELETE_BATCH_SIZE)) {
-        // Workflow-asset files are claimed through document_versions too:
+        // Skill-asset files are claimed through document_versions too:
         // 20260901_03 gave every legacy reference file a version row carrying
         // its original workflow-references/ storage path.
         const [versions, pdfVersions] = await Promise.all([
@@ -479,7 +479,7 @@ async function claimedStoragePaths(
  *
  * This used to delete the prefixes wholesale, which was correct only while
  * "the uploader's account is gone" implied "the uploaded rows are gone". It
- * no longer does: an organization keeps the documents and workflow references
+ * no longer does: an organization keeps the documents and skill references
  * its departing member created, and those rows still address bytes filed
  * under that member's id. Deleting the prefix left the firm holding a
  * document row whose every version pointed at a 404.
@@ -822,7 +822,7 @@ export async function deleteAllUserTabularReviews(
  * that organization before the account goes.
  *
  * `playbooks.user_id` is NOT NULL and cascades from auth.users, so unlike a
- * project or workflow a playbook cannot be detached to a null creator: left
+ * project or skill a playbook cannot be detached to a null creator: left
  * alone, the firm's published policy would vanish with whoever first wrote
  * it. The organization's owners already own every public playbook, so the
  * creator moves to the same successor the departure functions pick for the
@@ -1005,15 +1005,15 @@ export async function deleteUserAccountData(
         db.from("tabular_reviews").delete().eq("user_id", userId),
         db.from("chats").delete().eq("user_id", userId),
         db.from("word_documents").delete().eq("user_id", userId),
-        db.from("hidden_workflows").delete().eq("user_id", userId),
+        db.from("hidden_skills").delete().eq("user_id", userId),
         db
-            .from("workflow_open_source_submissions")
+            .from("skill_open_source_submissions")
             .delete()
             .eq("submitted_by_user_id", userId),
-        db.from("workflow_shares").delete().eq("shared_by_user_id", userId),
+        db.from("skill_shares").delete().eq("shared_by_user_id", userId),
         userEmail
             ? db
-                  .from("workflow_shares")
+                  .from("skill_shares")
                   .delete()
                   .eq("shared_with_email", userEmail.trim().toLowerCase())
             : Promise.resolve({ error: null }),
@@ -1023,7 +1023,7 @@ export async function deleteUserAccountData(
         db.from("audit_events").update({ user_id: null, user_email: null }).eq("user_id", userId).not("org_id", "is", null),
         db.from("quick_actions").delete().eq("user_id", userId),
         db
-            .from("default_workflow_installations")
+            .from("default_skill_installations")
             .delete()
             .eq("user_id", userId),
     ];
@@ -1033,11 +1033,11 @@ export async function deleteUserAccountData(
         await throwIfError(result.error, "Failed to delete account data");
     }
 
-    const { error: workflowsError } = await db
-        .from("workflows")
+    const { error: skillsError } = await db
+        .from("skills")
         .delete()
         .eq("user_id", userId);
-    await throwIfError(workflowsError, "Failed to delete workflows");
+    await throwIfError(skillsError, "Failed to delete skills");
 
     await deleteUserPlaybooks(db, userId, userEmail);
 

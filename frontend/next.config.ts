@@ -120,6 +120,17 @@ const nextConfig: NextConfig = {
                 destination: "/settings/:path*",
                 permanent: true,
             },
+            // Skills were called workflows; saved links still open.
+            {
+                source: "/workflows",
+                destination: "/skills",
+                permanent: true,
+            },
+            {
+                source: "/workflows/:path*",
+                destination: "/skills/:path*",
+                permanent: true,
+            },
         ];
     },
     skipTrailingSlashRedirect: true,

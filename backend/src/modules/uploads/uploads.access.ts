@@ -1,7 +1,7 @@
 // Authorization for an upload session's destination.
 //
 // A manifest names where its files should land — a standalone document, a
-// project folder, a library folder, a workflow asset, or a specific version
+// project folder, a library folder, a skill asset, or a specific version
 // of an existing document. This guard proves the caller may write there
 // BEFORE any session row or signed URL exists, so an unauthorized manifest
 // never reaches storage.
@@ -12,7 +12,7 @@
 import {
   can,
   checkProjectAccess,
-  checkWorkflowAccess,
+  checkSkillAccess,
   creatorScopedAllowed,
   ensureDocAccess,
   resolveStandaloneOrgId,
@@ -26,11 +26,11 @@ import {
 } from "./uploads.shared";
 
 /**
- * "Not found" is for workflows the caller cannot see at all. A Viewer who can
- * open a workflow but not change it gets a refusal that names the reason.
+ * "Not found" is for skills the caller cannot see at all. A Viewer who can
+ * open a skill but not change it gets a refusal that names the reason.
  */
-const WORKFLOW_EDIT_FORBIDDEN =
-  "You do not have permission to add documents to this workflow.";
+const SKILL_EDIT_FORBIDDEN =
+  "You do not have permission to add documents to this skill.";
 
 export async function validateDestinationAccess(
   manifest: ParsedUploadSessionRequest,
@@ -53,30 +53,30 @@ export async function validateDestinationAccess(
       workspaceOrgId = workspace.orgId;
     }
     if (destination.scope === "standalone") return { ok: true };
-    if (destination.scope === "workflow") {
-      const workflowId = destination.workflow_id as string;
-      const { data: workflow, error } = await db
-        .from("workflows")
+    if (destination.scope === "skill") {
+      const skillId = destination.skill_id as string;
+      const { data: skill, error } = await db
+        .from("skills")
         .select("id, user_id, type")
-        .eq("id", workflowId)
+        .eq("id", skillId)
         .maybeSingle();
       if (error) return internalFailure(error);
-      if (!workflow || workflow.type !== "assistant") {
-        return failure(404, { detail: "Workflow not found or not editable" });
+      if (!skill || skill.type !== "assistant") {
+        return failure(404, { detail: "Skill not found or not editable" });
       }
-      const workflowAccess = await checkWorkflowAccess(
-        workflowId,
+      const skillAccess = await checkSkillAccess(
+        skillId,
         userId,
         userEmail,
         db,
       );
-      // Same split as the project branch below: a workflow the caller cannot
-      // see is "not found"; a workflow they can open but not edit is refused
+      // Same split as the project branch below: a skill the caller cannot
+      // see is "not found"; a skill they can open but not edit is refused
       // with the reason, so a Viewer is not told it vanished.
-      if (!workflowAccess.ok)
-        return failure(404, { detail: "Workflow not found or not editable" });
-      if (!can(workflowAccess.projectRole, "content.edit"))
-        return failure(403, { detail: WORKFLOW_EDIT_FORBIDDEN });
+      if (!skillAccess.ok)
+        return failure(404, { detail: "Skill not found or not editable" });
+      if (!can(skillAccess.projectRole, "content.edit"))
+        return failure(403, { detail: SKILL_EDIT_FORBIDDEN });
       return { ok: true };
     }
     if (destination.scope === "project") {
@@ -147,7 +147,7 @@ export async function validateDestinationAccess(
     const documentId = destination.document_id as string;
     const { data: document, error } = await db
       .from("documents")
-      .select("id, user_id, project_id, org_id, workflow_id")
+      .select("id, user_id, project_id, org_id, skill_id")
       .eq("id", documentId)
       .maybeSingle();
     if (error) return internalFailure(error);
@@ -156,12 +156,12 @@ export async function validateDestinationAccess(
     const canEditContent =
       access.ok && can(access.projectRole, "content.edit");
     // Replacing a version is creator-scoped (with the admin heir once the
-    // creator's account is gone); workflow assets stay editable at the
-    // workflow share's edit tier.
+    // creator's account is gone); skill assets stay editable at the
+    // skill share's edit tier.
     const canReplace =
       access.ok &&
       (creatorScopedAllowed(access, document.user_id) ||
-        (Boolean(document.workflow_id) && canEditContent));
+        (Boolean(document.skill_id) && canEditContent));
     // Split, the way the project branch above already splits: no verdict at
     // all is a 404, and a caller who can open the document but not write to
     // it is refused by name. Collapsing both into 404 told every Viewer
@@ -198,43 +198,43 @@ export async function validateDestinationAccess(
     return { ok: true };
   }
 
-  const workflowId = destination.workflow_id as string;
-  const { data: workflow, error } = await db
-    .from("workflows")
+  const skillId = destination.skill_id as string;
+  const { data: skill, error } = await db
+    .from("skills")
     .select("id, user_id, type")
-    .eq("id", workflowId)
+    .eq("id", skillId)
     .maybeSingle();
   if (error) return internalFailure(error);
-  if (!workflow) {
-    return failure(404, { detail: "Workflow not found or not editable" });
+  if (!skill) {
+    return failure(404, { detail: "Skill not found or not editable" });
   }
 
-  const workflowAccess = await checkWorkflowAccess(
-    workflowId,
+  const skillAccess = await checkSkillAccess(
+    skillId,
     userId,
     userEmail,
     db,
   );
-  if (!workflowAccess.ok) {
-    return failure(404, { detail: "Workflow not found or not editable" });
+  if (!skillAccess.ok) {
+    return failure(404, { detail: "Skill not found or not editable" });
   }
-  if (!can(workflowAccess.projectRole, "content.edit")) {
-    return failure(403, { detail: WORKFLOW_EDIT_FORBIDDEN });
+  if (!can(skillAccess.projectRole, "content.edit")) {
+    return failure(403, { detail: SKILL_EDIT_FORBIDDEN });
   }
-  if (workflow.type === "tabular") {
+  if (skill.type === "tabular") {
     return failure(400, {
-      detail: "Assets are only supported for assistant workflows",
+      detail: "Assets are only supported for assistant skills",
     });
   }
 
   // Compatibility validation for in-flight sessions created by the previous
   // release. New clients use document_version_create.
-  if (manifest.purpose === "workflow_reference_replace") {
+  if (manifest.purpose === "skill_reference_replace") {
     const { data: asset, error: assetError } = await db
       .from("documents")
       .select("id")
       .eq("id", destination.reference_id as string)
-      .eq("workflow_id", workflowId)
+      .eq("skill_id", skillId)
       .maybeSingle();
     if (assetError) return internalFailure(assetError);
     if (!asset) return failure(404, { detail: "Asset not found" });

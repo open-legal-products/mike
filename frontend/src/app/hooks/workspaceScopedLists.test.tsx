@@ -8,15 +8,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
     listProjectIds,
     listProjectsPage,
-    listSystemWorkflows,
+    listSystemSkills,
     listTabularReviewIds,
     listTabularReviews,
-    listWorkflowIds,
-    listWorkflowsPage,
+    listSkillIds,
+    listSkillsPage,
 } from "@/app/lib/mikeApi";
 import { usePaginatedProjects } from "./usePaginatedProjects";
 import { usePaginatedTabularReviews } from "./usePaginatedTabularReviews";
-import { usePaginatedWorkflows } from "./usePaginatedWorkflows";
+import { usePaginatedSkills } from "./usePaginatedSkills";
 
 const workspace = vi.hoisted(() => ({ current: "personal" as string | undefined }));
 
@@ -26,9 +26,9 @@ vi.mock("@/app/contexts/WorkspaceContext", () => ({
 vi.mock("@/app/lib/mikeApi", () => ({
     listProjectsPage: vi.fn(),
     listProjectIds: vi.fn(),
-    listSystemWorkflows: vi.fn(),
-    listWorkflowsPage: vi.fn(),
-    listWorkflowIds: vi.fn(),
+    listSystemSkills: vi.fn(),
+    listSkillsPage: vi.fn(),
+    listSkillIds: vi.fn(),
     listTabularReviews: vi.fn(),
     listTabularReviewIds: vi.fn(),
 }));
@@ -42,9 +42,9 @@ const fullPage = (prefix: string) =>
 beforeEach(() => {
     vi.clearAllMocks();
     workspace.current = "personal";
-    vi.mocked(listSystemWorkflows).mockResolvedValue([]);
+    vi.mocked(listSystemSkills).mockResolvedValue([]);
     vi.mocked(listProjectIds).mockResolvedValue([]);
-    vi.mocked(listWorkflowIds).mockResolvedValue([]);
+    vi.mocked(listSkillIds).mockResolvedValue([]);
     vi.mocked(listTabularReviewIds).mockResolvedValue([]);
 });
 
@@ -83,12 +83,12 @@ describe("usePaginatedProjects", () => {
     });
 });
 
-describe("usePaginatedWorkflows", () => {
+describe("usePaginatedSkills", () => {
     it("sends the workspace and reloads on a switch", async () => {
-        const list = vi.mocked(listWorkflowsPage);
+        const list = vi.mocked(listSkillsPage);
         list.mockResolvedValue([]);
         const { result, rerender } = renderHook(() =>
-            usePaginatedWorkflows({ search: "" }),
+            usePaginatedSkills({ search: "" }),
         );
         await waitFor(() => expect(result.current.loading).toBe(false));
         expect(list).toHaveBeenLastCalledWith(

@@ -54,7 +54,7 @@ export default defineConfig({
       // downloadTokens, api-key provider/env checks, chat doc
       // resolution, llm model resolution, chat citations, userLookup,
       // documentVersions, userDataCleanup, docxTrackedChanges,
-      // documentTypes, chat prompts, workflow catalog ingestion), the
+      // documentTypes, chat prompts, skill catalog ingestion), the
       // route/service layer the integration and service suites drive,
       // and the large still-untested feature libs (courtlistener, mcp,
       // chat tool dispatch, llm providers, spreadsheet handling) — so

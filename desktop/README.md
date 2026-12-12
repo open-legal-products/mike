@@ -4,7 +4,7 @@
 
 The first launch opens the set-up screen, **Set up Mike on this Mac**;
 **Continue**, then **Continue on this Mac**, opens the full Mike workspace.
-The assistant, project and document views, model picker, workflows, tabular
+The assistant, project and document views, model picker, skills, tabular
 reviews and history use the same frontend as the server deployment. Existing
 local accounts, documents, settings and conversations use their original data
 paths. To use a Mike server that you or your firm runs instead, choose
@@ -38,7 +38,7 @@ npm run e2e:pi-recovery --prefix desktop
 `dist` fetches the native services, builds the backend and frontend, stages
 them, and packages `desktop/dist/mac-arm64/MikeOSS.app`. The packaged tests use
 isolated workspaces. The Pi chat test selects a loopback model using the regular
-picker, calls Mike’s workflow tool, and reopens the saved answer.
+picker, calls Mike’s skill tool, and reopens the saved answer.
 `e2e:pi-recovery` kills the app while an answer is streaming and again after
 the answer exists but before the database has it, then checks what the reopened
 chat shows; it also covers Stop and provider refusals.
@@ -82,7 +82,7 @@ in that smaller package.
 ## Full local workspace on Apple Silicon
 
 The self-contained build includes the web app, backend, database, authentication,
-filesystem storage and a validated workflow catalog. **Continue** on the set-up
+filesystem storage and a validated skill catalog. **Continue** on the set-up
 screen, then **Continue on this Mac**, opens a persistent local workspace without
 creating an account on any server or filling out a practice questionnaire.
 Optional profile details remain in Settings. Self-hosted server connections
@@ -91,7 +91,7 @@ remain available from **Mike → Change Server…**.
 This build targets Apple Silicon. All local services bind to loopback; their
 environment excludes shell provider credentials and reporting configuration.
 Cookie-session requests go through the bundled frontend's same-origin API proxy.
-Workflow assets ship with the application, so the initial workspace requires no
+Skill assets ship with the application, so the initial workspace requires no
 runtime catalog download. Local Ollama models appear in the existing model picker
 when Ollama is running. Provider keys can be configured in Mike’s Settings.
 
@@ -158,7 +158,7 @@ integration test skips in the ordinary unit suite.
 | ⌘2       | Projects                        |
 | ⌘3       | Library                         |
 | ⌘4       | Tabular Review                  |
-| ⌘5       | Workflows                       |
+| ⌘5       | Skills                          |
 | ⌘6       | History                         |
 | ⌘,       | Settings (product settings page)|
 | ⌘⇧,      | Change Server… (connect screen) |
@@ -249,7 +249,7 @@ npm start -- --server-url=http://localhost:3100
 
 `src/local/supervisor.js` is docker-compose.yml reimplemented as a process
 tree: Postgres 17 → GoTrue (its own auth migrations) → product schema,
-migration ledger and bundled workflows → PostgREST → a server-only Node gateway
+migration ledger and bundled skills → PostgREST → a server-only Node gateway
 proxy → the backend → the Next standalone frontend. All services bind to
 loopback on fixed ports (42810–42815). The supervisor supplies service URLs at
 runtime; browser requests use the frontend's same-origin `/api` gateway.
@@ -268,7 +268,7 @@ in `userData/local/pgdata`; each service logs to `userData/local/logs/`.
 
 ```bash
 npm run local:fetch    # once: postgres + postgrest binaries, gotrue built from source (needs go)
-npm run local:build    # backend tsc + offline workflow bundle + frontend standalone
+npm run local:build    # backend tsc + offline skill bundle + frontend standalone
 npm run start:local    # dev-mode launch straight into local mode
 MIKE_E2E_DEV=1 npm run e2e:local   # fresh-userData first-run e2e, dev mode
 

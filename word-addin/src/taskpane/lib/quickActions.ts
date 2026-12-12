@@ -1,14 +1,14 @@
 import type { QuickAction } from "../types";
 
 export function quickActionDisplayName(
-  action: Pick<QuickAction, "name" | "workflow">,
+  action: Pick<QuickAction, "name" | "skill">,
 ): string {
-  return action.name?.trim() || action.workflow.title;
+  return action.name?.trim() || action.skill.title;
 }
 
-export function isWordQuickActionWorkflow(
-  workflow: { default_key?: string | null; metadata: { title: string } },
+export function isWordQuickActionSkill(
+  skill: { default_key?: string | null; metadata: { title: string } },
 ): boolean {
-  if (workflow.default_key) return workflow.default_key !== "compare-documents";
-  return workflow.metadata.title.trim().toLowerCase() !== "compare documents";
+  if (skill.default_key) return skill.default_key !== "compare-documents";
+  return skill.metadata.title.trim().toLowerCase() !== "compare documents";
 }

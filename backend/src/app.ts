@@ -13,9 +13,9 @@ import { projectChatRouter } from "./modules/project-chat/projectChat.routes";
 import { documentsRouter } from "./modules/documents/documents.routes";
 import { libraryRouter } from "./modules/library/library.routes";
 import { tabularRouter } from "./modules/tabular/tabular.routes";
-import { workflowsRouter } from "./modules/workflows/workflows.routes";
+import { skillsRouter } from "./modules/skills/skills.routes";
 import { quickActionsRouter } from "./modules/quick-actions/quickActions.routes";
-import { workflowAddonsRouter } from "./modules/workflows/workflowAddons.routes";
+import { skillAddonsRouter } from "./modules/skills/skillAddons.routes";
 import { userRouter } from "./modules/user/user.routes";
 import { modelsRouter } from "./modules/models/models.routes";
 import {
@@ -139,10 +139,10 @@ const exportLimiter = makeLimiter({
   message: "Too many export requests. Please try again later.",
 });
 
-const workflowImportLimiter = makeLimiter({
+const skillImportLimiter = makeLimiter({
   windowMs: hours(envInt("RATE_LIMIT_UPLOAD_WINDOW_HOURS", 1)),
   max: envInt("RATE_LIMIT_UPLOAD_MAX", 50),
-  message: "Too many workflow imports. Please try again later.",
+  message: "Too many skill imports. Please try again later.",
 });
 
 const playbookImportLimiter = makeLimiter({
@@ -280,7 +280,7 @@ app.post("/tabular-review/:reviewId/generate", chatLimiter);
 // has supplementary documents), so it shares the chat lane's budget.
 app.post("/playbooks/:playbookId/review", chatLimiter);
 app.post("/chat/create", chatCreateLimiter);
-app.post("/workflow-addons/:addonId/import", workflowImportLimiter);
+app.post("/skill-addons/:addonId/import", skillImportLimiter);
 app.post(
   ["/playbooks/import", "/playbooks/import/upload-url"],
   playbookImportLimiter,
@@ -338,9 +338,9 @@ app.use("/projects/:projectId/chat", projectChatRouter);
 app.use("/single-documents", documentsRouter);
 app.use("/library", libraryRouter);
 app.use("/tabular-review", tabularRouter);
-app.use("/workflows", workflowsRouter);
+app.use("/skills", skillsRouter);
 app.use("/quick-actions", quickActionsRouter);
-app.use("/workflow-addons", workflowAddonsRouter);
+app.use("/skill-addons", skillAddonsRouter);
 app.use("/user/memory", userMemoryRouter);
 app.use("/user", userRouter);
 app.use("/download", downloadsRouter);

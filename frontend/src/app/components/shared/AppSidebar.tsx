@@ -46,7 +46,7 @@ import {
     LibrarySkeuoIcon,
     TabularReviewSkeuoIcon,
     TabularReviewCompleteIcon,
-    WorkflowSkeuoIcon,
+    SkillSkeuoIcon,
     PlaybookSkeuoIcon,
     OrganizationSkeuoIcon,
     SettingsSkeuoIcon,
@@ -87,7 +87,7 @@ const NAV_ITEMS = [
         label: "Tabular Review",
         icon: TabularReviewSkeuoIcon,
     },
-    { href: "/workflows", label: "Workflows", icon: WorkflowSkeuoIcon },
+    { href: "/skills", label: "Skills", icon: SkillSkeuoIcon },
     { href: "/playbooks", label: "Playbooks", icon: PlaybookSkeuoIcon },
 ];
 

@@ -6,7 +6,7 @@ import {
   OrganizationSkeuoIcon,
   PlaybookSkeuoIcon,
   TabularReviewSkeuoIcon,
-  WorkflowSkeuoIcon,
+  SkillSkeuoIcon,
 } from "@/app/components/shared/AppSidebarSkeuoIcons";
 import {
   AccountSkeuoIcon,
@@ -37,7 +37,7 @@ export function HistorySubjectIcon({ event, avatarSize }: { event: AuditEvent; a
     return <OrganizationSkeuoIcon className={className} />;
   if (type === "Review" || type === "Tabular Review")
     return <TabularReviewSkeuoIcon className={className} />;
-  if (type === "Workflow") return <WorkflowSkeuoIcon className={className} />;
+  if (type === "Skill") return <SkillSkeuoIcon className={className} />;
   // A playbook and its runs ("Playbook run" from playbook.run events,
   // "Playbook Run" from an item's kind) take the sidebar's Playbooks icon.
   if (type === "Playbook" || type.toLowerCase() === "playbook run")

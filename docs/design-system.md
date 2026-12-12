@@ -86,7 +86,7 @@ modal-specific pair documented under elevation below.
 
 Theme-sensitive colors that do not describe elevation live in
 `packages/ui/styles/ThemeTokensUI.css`. This includes document tabs,
-workflow-editor prose and tables, document/citation highlights, dropdown hover
+skill-editor prose and tables, document/citation highlights, dropdown hover
 and selected states, chat fades and shimmers, and spreadsheet canvas overlays.
 The file is imported by both the web app and Word add-in and provides light and
 `.dark` values.
@@ -353,7 +353,7 @@ state treatment:
 | General hover | `LIQUID_GLASS_HOVER_CLASS` | `liquid-glass-hover` | Liquid-glass controls and rows outside a modal, plus table rows and FileDirectory's rows wherever they appear. |
 | General selected | `LIQUID_GLASS_SELECTED_CLASS` | `liquid-glass-selected` | Selected liquid-glass controls and rows outside a modal, plus selected table and FileDirectory rows. Selected rows that meet join into one block with rounded outer corners (`watchJoinedSelectedRows` in `TablePrimitive.tsx`). |
 | General pressed | `LIQUID_GLASS_PRESSED_CLASS` | `liquid-glass-pressed` | Momentary press feedback where needed. |
-| Modal row hover | `LIQUID_GLASS_MODAL_ROW_HOVER_CLASS` | `liquid-glass-modal-row-hover` | Quick Actions, workflow picker, and other rows on a modal frame. |
+| Modal row hover | `LIQUID_GLASS_MODAL_ROW_HOVER_CLASS` | `liquid-glass-modal-row-hover` | Quick Actions, skill picker, and other rows on a modal frame. |
 | Modal row selected | `LIQUID_GLASS_MODAL_ROW_SELECTED_CLASS` | `liquid-glass-modal-row-selected` | Selected rows on a modal frame. |
 
 In a table, a row's hover and selected fills have rounded ends, except where

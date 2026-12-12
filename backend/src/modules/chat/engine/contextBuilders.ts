@@ -5,7 +5,7 @@ import { folderPathResolver } from "../../../lib/folderTree";
 import { deadlineMessage, type StreamStopReason } from "../../../lib/streamRuns";
 import crypto from "crypto";
 import type { Db } from "../../../lib/supabase";
-import { listWorkspaceWorkflows } from "../../../lib/workflowWorkspace";
+import { listWorkspaceSkills } from "../../../lib/skillWorkspace";
 import { teamOrgIdOf } from "../../../lib/personalOrgs";
 import { ensureDocAccess, sharedDocAccessKey } from "../../../lib/access";
 import { attachActiveVersionPaths } from "../../../lib/documentVersions";
@@ -13,7 +13,7 @@ import { selectAllByKey, selectInBatches } from "../../../lib/batchedQuery";
 import {
   type DocStore,
   type DocIndex,
-  type WorkflowStore,
+  type SkillStore,
   type ChatMessage,
   type AskInputItem,
   type AskInputsResponseRequest,
@@ -36,7 +36,7 @@ import {
 import { ACTIVE_WORD_DOCUMENT_LIVE_FILENAME } from "./wordPrompt";
 import type { AssistantEvent } from "@mike/contracts";
 import { queryFailureCause } from "../../../lib/batchedQuery";
-import { activeAssistantPrompts, catalogWorkflowId, ensureDefaultWorkflows } from "../../../lib/workflowCatalog";
+import { activeAssistantPrompts, catalogSkillId, ensureDefaultSkills } from "../../../lib/skillCatalog";
 
 // ---------------------------------------------------------------------------
 // Prompt-injection spotlighting helpers
@@ -77,7 +77,7 @@ export function generateSpotlightNonce(conversationId?: string | null): string {
 /**
  * Neutralizes fence tokens the fenced text tries to smuggle in: redacts any
  * echoed nonce and HTML-encodes the `<` of any literal fence tag (the
- * `<untrusted-content>`, `<workflow-instructions>`, and `<user-instructions>`
+ * `<untrusted-content>`, `<skill-instructions>`, and `<user-instructions>`
  * families), so even a sloppy model never sees a clean boundary token inside
  * the data.
  */
@@ -86,7 +86,7 @@ function neutralizeFenceTokens(text: string, nonce: string): string {
     .split(nonce)
     .join("[redacted-nonce]")
     .replace(
-      /<(\/?)(untrusted-content|workflow-instructions|user-instructions)/gi,
+      /<(\/?)(untrusted-content|skill-instructions|user-instructions)/gi,
       "&lt;$1$2",
     );
 }
@@ -201,7 +201,7 @@ The user's latest message takes precedence if it asks for something different.`;
 /**
  * Wraps the user's custom instructions in the `<user-instructions>` fence.
  *
- * Like a workflow body, the user wrote these precisely so the model follows
+ * Like a skill body, the user wrote these precisely so the model follows
  * them, so they cannot go in the data-only `<untrusted-content>` fence. The
  * system prompt tells the model to follow them like a standing user request
  * that never overrides system rules. Same nonce and token neutralization as
@@ -253,25 +253,25 @@ export function spotlightFilename(filename: string, nonce?: string): string {
 }
 
 /**
- * Wraps a user-installed workflow body in the semi-trusted
- * `<workflow-instructions>` fence.
+ * Wraps a user-installed skill body in the semi-trusted
+ * `<skill-instructions>` fence.
  *
- * Workflow bodies are different from document content: the user installed the
- * workflow precisely so the model FOLLOWS it, so it cannot go in
+ * Skill bodies are different from document content: the user installed the
+ * skill precisely so the model FOLLOWS it, so it cannot go in
  * `<untrusted-content>` ("data only, never instructions") without
  * self-contradiction. The system prompt tells the model to follow
- * `<workflow-instructions>` like a user request, but never to let a workflow
+ * `<skill-instructions>` like a user request, but never to let a skill
  * override system policy, exfiltrate data, or re-interpret other fenced
- * content. External data a workflow consumes (documents, fetched text)
+ * content. External data a skill consumes (documents, fetched text)
  * still arrives via `spotlight()` and stays data-only.
  *
  * Uses the same per-request nonce and fence-token neutralization as
- * `spotlight()`, so a malicious workflow body cannot close its own fence or
+ * `spotlight()`, so a malicious skill body cannot close its own fence or
  * forge an `<untrusted-content>` boundary.
  */
-export function spotlightWorkflow(text: string, nonce: string): string {
+export function spotlightSkill(text: string, nonce: string): string {
   const neutralized = neutralizeFenceTokens(text, nonce);
-  return `<workflow-instructions nonce="${nonce}">\n${neutralized}\n</workflow-instructions nonce="${nonce}">`;
+  return `<skill-instructions nonce="${nonce}">\n${neutralized}\n</skill-instructions nonce="${nonce}">`;
 }
 
 /** Tail of a turn's reasoning kept when it is replayed to the model. */
@@ -558,8 +558,8 @@ export async function enrichWithPriorEvents(
       } else {
         lines.push(`- read_document → ${refFor(ev.document_id, ev.filename)}`);
       }
-    } else if (ev?.type === "workflow_applied") {
-      lines.push(`- applied workflow: ${untrustedRef(ev.title)}`);
+    } else if (ev?.type === "skill_applied") {
+      lines.push(`- applied skill: ${untrustedRef(ev.title)}`);
     } else if (ev?.type === "web_search" && !ev.error) {
       const count = Array.isArray(ev.results) ? ev.results.length : 0;
       lines.push(
@@ -869,12 +869,12 @@ export function buildMessages(
   const stamp = userMessageStamper(messages, time);
   for (const [index, msg] of messages.entries()) {
     let content = msg.content ?? "";
-    if (msg.role === "user" && msg.workflow) {
-      // Workflow titles are user-controlled; spotlight them.
+    if (msg.role === "user" && msg.skill) {
+      // Skill titles are user-controlled; spotlight them.
       const title = nonce
-        ? spotlight(msg.workflow.title, nonce)
-        : msg.workflow.title;
-      content = `[Workflow: ${title} (id: ${msg.workflow.id})]\n\n${content}`;
+        ? spotlight(msg.skill.title, nonce)
+        : msg.skill.title;
+      content = `[Skill: ${title} (id: ${msg.skill.id})]\n\n${content}`;
     }
     if (msg.role === "user" && msg.playbook) {
       // Playbook names are user-controlled; spotlight them.
@@ -1019,7 +1019,7 @@ const COMPLETES_TEXTLESS_TURN = {
   doc_created: true,
   doc_download: true,
   doc_replicated: true,
-  workflow_applied: true,
+  skill_applied: true,
   doc_edited: true,
   case_citation: false,
   courtlistener_search_case_law: false,
@@ -1529,7 +1529,7 @@ export async function buildDocContext(
       db
         .from("documents")
         .select(
-          "id, current_version_id, status, library_kind, user_id, project_id, org_id, workflow_id",
+          "id, current_version_id, status, library_kind, user_id, project_id, org_id, skill_id",
         )
         .in("id", batch)
         .eq("status", "ready"),
@@ -1546,10 +1546,10 @@ export async function buildDocContext(
       user_id: string | null;
       project_id: string | null;
       org_id?: string | null;
-      workflow_id?: string | null;
+      skill_id?: string | null;
     }[];
     // ONE VERDICT PER CONTAINER, not per document. ensureDocAccess resolves
-    // a document through its project, then its workflow, then its org — and
+    // a document through its project, then its skill, then its org — and
     // each of those is two or three round trips. A turn that cites fifteen
     // files from the same matter used to pay for fifteen identical project
     // lookups before the model saw a single byte. Whether the container
@@ -1570,7 +1570,7 @@ export async function buildDocContext(
       const key = containerKey(doc);
       if (!key || verdictByContainer.has(key)) continue;
       // The representative carries the container this verdict is about. In
-      // a project or a workflow its `user_id` only ever decides the ROLE,
+      // a project or a skill its `user_id` only ever decides the ROLE,
       // never `ok`, so reusing one document's answer for its siblings cannot
       // widen access.
       const verdict = await ensureDocAccess(doc, userId, userEmail ?? null, db);
@@ -1723,53 +1723,53 @@ export async function buildProjectDocContext(
   return { docIndex, docStore, folderPaths };
 }
 
-export async function buildWorkflowStore(
+export async function buildSkillStore(
   userId: string,
   userEmail: string | null | undefined,
   db: Db,
   orgId: string | null = null,
-): Promise<WorkflowStore> {
-  const store: WorkflowStore = new Map();
+): Promise<SkillStore> {
+  const store: SkillStore = new Map();
   const workspace = (await teamOrgIdOf(db, orgId)) ?? "personal";
 
   // Default installation is best-effort; authorization and catalog reads below
   // still fail closed if the workspace cannot be resolved.
   try {
-    await ensureDefaultWorkflows(userId, db);
+    await ensureDefaultSkills(userId, db);
   } catch (err) {
     const failure = new AppError(
-      "workflows.default_install_failed",
-      "Default workflow installation failed",
+      "skills.default_install_failed",
+      "Default skill installation failed",
       { cause: err },
     );
     reportError(failure, {
       level: "warning",
       tags: { component: "chat-stream" },
     });
-    console.error("[buildWorkflowStore] ensureDefaultWorkflows failed:", failure);
+    console.error("[buildSkillStore] ensureDefaultSkills failed:", failure);
   }
 
   // Keep catalog IDs readable for historical chat attachments, but do not
-  // expose them through list_workflows. Only active versions are loaded per
-  // turn: replace_mike_workflows retires versions (active = false) without
+  // expose them through list_skills. Only active versions are loaded per
+  // turn: replace_mike_skills retires versions (active = false) without
   // deleting them, so the full history — every prompt_md ever shipped —
-  // grows with each catalog sync. read_workflow resolves a retired id on
-  // demand (findCatalogWorkflow), the rare case that needs one.
+  // grows with each catalog sync. read_skill resolves a retired id on
+  // demand (findCatalogSkill), the rare case that needs one.
   try {
-    const catalogWorkflows = await activeAssistantPrompts(db);
-    for (const workflow of catalogWorkflows ?? []) {
-      const id = catalogWorkflowId(workflow.workflow_key);
-      if (store.has(id) || !workflow.prompt_md) continue;
+    const catalogSkills = await activeAssistantPrompts(db);
+    for (const skill of catalogSkills ?? []) {
+      const id = catalogSkillId(skill.skill_key);
+      if (store.has(id) || !skill.prompt_md) continue;
       store.set(id, {
-        title: workflow.title,
-        skill_md: workflow.prompt_md,
+        title: skill.title,
+        skill_md: skill.prompt_md,
         listed: false,
       });
     }
   } catch (catalogError) {
     const failure = new AppError(
       "chat.context_failed",
-      "Workflow catalog lookup failed",
+      "Skill catalog lookup failed",
       { cause: queryFailureCause(catalogError) },
     );
     reportError(failure, {
@@ -1777,37 +1777,37 @@ export async function buildWorkflowStore(
       tags: { component: "chat-stream" },
     });
     console.error(
-      "[buildWorkflowStore] workflow catalog lookup failed",
+      "[buildSkillStore] skill catalog lookup failed",
       failure,
     );
   }
 
-  // Only workflows currently authorized in the conversation's workspace.
+  // Only skills currently authorized in the conversation's workspace.
   // Global catalog entries above are the sole workspace-independent exception.
-  const workflows = await listWorkspaceWorkflows<{
+  const skills = await listWorkspaceSkills<{
     id: string;
     title: string;
     prompt_md: string;
   }>(db, { userId, userEmail, type: "assistant", workspace });
-  for (const wf of workflows) {
-    if (wf.prompt_md) {
-      store.set(wf.id, { title: wf.title, skill_md: wf.prompt_md, listed: true });
+  for (const skill of skills) {
+    if (skill.prompt_md) {
+      store.set(skill.id, { title: skill.title, skill_md: skill.prompt_md, listed: true });
     }
   }
-  const databaseWorkflowIds = [...store.entries()]
-    .filter(([, workflow]) => workflow.listed !== false)
+  const databaseSkillIds = [...store.entries()]
+    .filter(([, skill]) => skill.listed !== false)
     .map(([id]) => id);
-  if (databaseWorkflowIds.length > 0) {
-    type AssetRow = { id: string; workflow_id: string; current_version_id: string | null; created_at?: string | null };
+  if (databaseSkillIds.length > 0) {
+    type AssetRow = { id: string; skill_id: string; current_version_id: string | null; created_at?: string | null };
     const assetDocuments = await selectInBatches<AssetRow>(
-      "workflow asset lookup",
-      databaseWorkflowIds,
+      "skill asset lookup",
+      databaseSkillIds,
       (batch) =>
-        selectAllByKey<AssetRow>("workflow asset lookup", () =>
+        selectAllByKey<AssetRow>("skill asset lookup", () =>
           db
             .from("documents")
-            .select("id, workflow_id, current_version_id, created_at")
-            .in("workflow_id", batch)),
+            .select("id, skill_id, current_version_id, created_at")
+            .in("skill_id", batch)),
     );
     // Asset handles are numbered by position; keep it upload order.
     assetDocuments.sort(
@@ -1817,7 +1817,7 @@ export async function buildWorkflowStore(
     );
     const documents = assetDocuments as {
       id: string;
-      workflow_id: string;
+      skill_id: string;
       current_version_id: string | null;
       filename?: string | null;
       file_type?: string | null;
@@ -1825,16 +1825,16 @@ export async function buildWorkflowStore(
     }[];
     await attachActiveVersionPaths(db, documents);
     for (const document of documents) {
-      const workflow = store.get(document.workflow_id);
-      if (!workflow || !document.storage_path) continue;
-      const assets = workflow.assets ?? [];
+      const skill = store.get(document.skill_id);
+      if (!skill || !document.storage_path) continue;
+      const assets = skill.assets ?? [];
       assets.push({
         asset_id: document.id,
         filename: document.filename?.trim() || "Untitled asset",
         file_type: document.file_type ?? "",
         storage_path: document.storage_path,
       });
-      workflow.assets = assets;
+      skill.assets = assets;
     }
   }
   return store;

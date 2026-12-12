@@ -10,7 +10,7 @@ cd "$(dirname "$0")/../.."
 
 test -x desktop/local-stack/bin/pg/bin/postgres || { echo "run local:fetch first"; exit 1; }
 test -f backend/dist/index.js || { echo "run local:build first"; exit 1; }
-test -f backend/dist/workflow-catalog/catalog.json || { echo "run local:build to bundle offline workflows"; exit 1; }
+test -f backend/dist/skill-catalog/catalog.json || { echo "run local:build to bundle offline skills"; exit 1; }
 test -f frontend/.next/standalone/frontend/server.js || { echo "run local:build first"; exit 1; }
 
 # Also cover cached fetch output when staging directly. This must precede

@@ -432,8 +432,8 @@ function PrivacyData({
                 <SettingsLabel>Export account JSON</SettingsLabel>
                 <SettingsDescription>
                   {workspace === PERSONAL_WORKSPACE
-                    ? "Download account metadata, projects, document metadata, workflows, playbooks, and review data as JSON."
-                    : "Download your projects, document metadata, workflows, playbooks, and review data here as JSON."}
+                    ? "Download account metadata, projects, document metadata, skills, playbooks, and review data as JSON."
+                    : "Download your projects, document metadata, skills, playbooks, and review data here as JSON."}
                 </SettingsDescription>
               </div>
               <PillButtonUI

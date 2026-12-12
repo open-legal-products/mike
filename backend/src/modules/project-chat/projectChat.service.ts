@@ -19,7 +19,7 @@ import {
     buildProjectDocContext,
     buildMessages,
     buildUserPersonalisationPrompt,
-    buildWorkflowStore,
+    buildSkillStore,
     attachPriorReasoning,
     enrichWithPriorEvents,
     loadUserMessageSentTimes,
@@ -132,7 +132,7 @@ export type PreparedProjectChatStream = {
     docIndex: Awaited<ReturnType<typeof buildProjectDocContext>>["docIndex"];
     docStore: Awaited<ReturnType<typeof buildProjectDocContext>>["docStore"];
     apiMessages: ReturnType<typeof buildMessages>;
-    workflowStore: Awaited<ReturnType<typeof buildWorkflowStore>>;
+    skillStore: Awaited<ReturnType<typeof buildSkillStore>>;
     legalResearchUs: boolean;
     webSearch: WebSearchPlan | null;
     apiKeys: Awaited<ReturnType<typeof getUserModelSettings>>["api_keys"];
@@ -437,7 +437,7 @@ export async function prepareProjectChatStream(
                 role: "user",
                 content: lastUser.content,
                 files: lastUser.files ?? null,
-                workflow: lastUser.workflow ?? null,
+                skill: lastUser.skill ?? null,
                 author_user_id: userId,
             });
         if (userMessageError) {
@@ -457,7 +457,7 @@ export async function prepareProjectChatStream(
         });
     }
 
-    // From here on a throw (document context, workflow store) would strand
+    // From here on a throw (document context, skill store) would strand
     // the conversation turn opened above: the route's finally block only runs
     // once this function has returned it. Release on the way out instead.
     try {
@@ -574,7 +574,7 @@ export async function prepareProjectChatStream(
             recordForUser,
         );
 
-        const workflowStore = await buildWorkflowStore(userId, userEmail, db, projectAccess.project.org_id ?? null);
+        const skillStore = await buildSkillStore(userId, userEmail, db, projectAccess.project.org_id ?? null);
 
         return {
             ok: true,
@@ -590,7 +590,7 @@ export async function prepareProjectChatStream(
                 docIndex,
                 docStore,
                 apiMessages,
-                workflowStore,
+                skillStore,
                 legalResearchUs,
                 webSearch: webSearchPlanFor(
                     modelSettings.web_search,

@@ -206,7 +206,7 @@ however many users hit it.
   still invalid after the automatic recompile, timeouts, and provider errors
   are warnings; crashes and storage or database failures are errors.
 - Process lifecycle: boot configuration failures, worker-thread crashes and
-  respawns, graceful-shutdown errors, workflow-sync job failures. Unhandled
+  respawns, graceful-shutdown errors, skill-sync job failures. Unhandled
   promise rejections are reported and then still exit the process, exactly
   as Node does with reporting disabled; enabling Sentry never changes how
   the process lives or dies.
@@ -360,11 +360,11 @@ the backend, Next server/edge, browser, and all Word add-in entries.
   `network_failure_count` and `outage_minutes`. Parser retry verdicts stay local;
   event kinds identify deterministic parse failures without transmitting parser
   input or output.
-- The workflow sync job reports GitHub's HTTP status as `dependency_status`
+- The skill sync job reports GitHub's HTTP status as `dependency_status`
   (none when the response was cut off after a 200; the transport's code is
-  `failure_code`, such as `UND_ERR_SOCKET`), the kind `workflows.source_rate_limited` or `workflows.source_unavailable`,
-  `workflow_source_auth` (`token` or `anonymous`; never the token) and
-  `workflow_catalog` (`kept` when the install went on with the catalog it had,
+  `failure_code`, such as `UND_ERR_SOCKET`), the kind `skills.source_rate_limited` or `skills.source_unavailable`,
+  `skill_source_auth` (`token` or `anonymous`; never the token) and
+  `skill_catalog` (`kept` when the install went on with the catalog it had,
   `missing` when there was none and the job failed).
 - Process warnings retain finite `warning_name`, Node `DEPnnnn` or reviewed
   SDK `warning_code`, finite `warning_emitter`/`warning_event`, and bounded

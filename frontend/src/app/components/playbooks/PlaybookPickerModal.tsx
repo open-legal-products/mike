@@ -29,7 +29,7 @@ function ruleNames(playbook: Playbook) {
   ].map((rule) => rule.name || "Untitled rule");
 }
 
-/** Picks a playbook to run in chat; laid out like the workflow picker. */
+/** Picks a playbook to run in chat; laid out like the skill picker. */
 function PlaybookPickerModalForWorkspace({
   open,
   onClose,

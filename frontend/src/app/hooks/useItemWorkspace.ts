@@ -32,7 +32,7 @@ export function notifyWorkspaceSwitched(name: string, reason?: string): void {
  * Opening an item opens its workspace.
  *
  * The lists, the sidebar and whatever is started next all follow the active
- * workspace, so a project, chat, review or workflow reached from a link
+ * workspace, so a project, chat, review or skill reached from a link
  * while another workspace is active would sit under the wrong name. The page
  * showing the item says which workspace it belongs to, and the active one
  * changes to match, with a notice saying so.
@@ -42,7 +42,7 @@ export function notifyWorkspaceSwitched(name: string, reason?: string): void {
  * home rather than back here.
  *
  * `orgId` is the item's organization, null for a personal one, and undefined
- * while that is not known or does not apply (a built-in workflow belongs to
+ * while that is not known or does not apply (a built-in skill belongs to
  * no workspace). Only an organization the person belongs to is switched to.
  */
 export function useItemWorkspace(

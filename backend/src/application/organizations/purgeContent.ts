@@ -4,7 +4,7 @@ import { recordAudit } from "../../lib/audit";
 import type { OrgResult } from "../../lib/orgs";
 import type { Db } from "../../lib/supabase";
 import {
-    deleteOrgWorkflows,
+    deleteOrgSkills,
     deleteOrgDocuments,
     deleteOrgChats,
     deleteOrgMemories,
@@ -78,7 +78,7 @@ export async function deleteOrgData(
  */
 export async function deleteOrgContent(db: Db, orgId: string): Promise<void> {
     await deleteOrgProjects(db, orgId);
-    await deleteOrgWorkflows(db, orgId);
+    await deleteOrgSkills(db, orgId);
     await deleteOrgDocuments(db, orgId);
     await deleteOrgTabularReviews(db, orgId);
     await deleteOrgChats(db, orgId);

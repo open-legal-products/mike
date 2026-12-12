@@ -30,12 +30,12 @@ const PUBLIC_TABLES = [
   "document_edits",
   "document_versions",
   "documents",
-  "hidden_workflows",
+  "hidden_skills",
   "library_folders",
-  "default_workflow_installations",
+  "default_skill_installations",
   "quick_actions",
-  "mike_workflows",
-  "mike_workflow_assets",
+  "mike_skills",
+  "mike_skill_assets",
   "project_subfolders",
   "projects",
   "tabular_cells",
@@ -57,9 +57,9 @@ const PUBLIC_TABLES = [
   "word_chat_messages",
   "word_chats",
   "word_documents",
-  "workflow_open_source_submissions",
-  "workflow_shares",
-  "workflows",
+  "skill_open_source_submissions",
+  "skill_shares",
+  "skills",
 ];
 
 maybeDescribe("Supabase stack — auth contract + RLS deny-all firewall", () => {
@@ -345,10 +345,10 @@ maybeDescribe("Supabase stack — auth contract + RLS deny-all firewall", () => 
     }
   });
 
-  it("deleting a default workflow removes its Quick Action but preserves its installation marker", async () => {
+  it("deleting a default skill removes its Quick Action but preserves its installation marker", async () => {
     const defaultKey = `delete-verification-${Date.now()}`;
-    const workflowResult = await admin
-      .from("workflows")
+    const skillResult = await admin
+      .from("skills")
       .insert({
         user_id: userA,
         title: "Deletable default verification",
@@ -356,78 +356,78 @@ maybeDescribe("Supabase stack — auth contract + RLS deny-all firewall", () => 
       })
       .select("id")
       .single();
-    expect(workflowResult.error).toBeNull();
-    const workflowId = workflowResult.data!.id;
+    expect(skillResult.error).toBeNull();
+    const skillId = skillResult.data!.id;
 
     const installationResult = await admin
-      .from("default_workflow_installations")
+      .from("default_skill_installations")
       .insert({
         user_id: userA,
         default_key: defaultKey,
-        workflow_id: workflowId,
+        skill_id: skillId,
       });
     expect(installationResult.error).toBeNull();
     const actionResult = await admin.from("quick_actions").insert({
       user_id: userA,
-      workflow_id: workflowId,
+      skill_id: skillId,
       name: "Verify cascade",
       prompt: "Verify cascade",
     });
     expect(actionResult.error).toBeNull();
 
     const deletionResult = await admin
-      .from("workflows")
+      .from("skills")
       .delete()
-      .eq("id", workflowId);
+      .eq("id", skillId);
     expect(deletionResult.error).toBeNull();
 
     const installation = await admin
-      .from("default_workflow_installations")
-      .select("workflow_id")
+      .from("default_skill_installations")
+      .select("skill_id")
       .eq("user_id", userA)
       .eq("default_key", defaultKey)
       .single();
     expect(installation.error).toBeNull();
-    expect(installation.data?.workflow_id).toBeNull();
+    expect(installation.data?.skill_id).toBeNull();
 
     const actions = await admin
       .from("quick_actions")
       .select("id")
-      .eq("workflow_id", workflowId);
+      .eq("skill_id", skillId);
     expect(actions.error).toBeNull();
     expect(actions.data).toEqual([]);
 
     await admin
-      .from("default_workflow_installations")
+      .from("default_skill_installations")
       .delete()
       .eq("user_id", userA)
       .eq("default_key", defaultKey);
   });
 
-  it.each(["default_workflow_installations", "quick_actions"] as const)(
+  it.each(["default_skill_installations", "quick_actions"] as const)(
     "%s: populated rows are accessible only through the service role",
     async (table) => {
-      const workflowId = randomUUID();
+      const skillId = randomUUID();
       const rowId = randomUUID();
-      const workflow = await admin.from("workflows").insert({
-        id: workflowId,
+      const skill = await admin.from("skills").insert({
+        id: skillId,
         user_id: userA,
-        title: "Workflow metadata access verification",
+        title: "Skill metadata access verification",
         type: "assistant",
       });
-      expect(workflow.error).toBeNull();
+      expect(skill.error).toBeNull();
 
       const row: {
         id: string;
         user_id: string;
-        workflow_id: string;
+        skill_id: string;
         name?: string;
         prompt?: string;
         default_key?: string;
       } = {
         id: rowId,
         user_id: userA,
-        workflow_id: workflowId,
+        skill_id: skillId,
         ...(table === "quick_actions"
           ? { name: "Private quick action", prompt: "Private prompt" }
           : { default_key: `access-verification-${rowId}` }),
@@ -494,7 +494,7 @@ maybeDescribe("Supabase stack — auth contract + RLS deny-all firewall", () => 
         expect(deleted.data).toEqual([{ id: rowId }]);
       } finally {
         await admin.from(table).delete().eq("id", rowId);
-        await admin.from("workflows").delete().eq("id", workflowId);
+        await admin.from("skills").delete().eq("id", skillId);
       }
     },
   );

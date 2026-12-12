@@ -448,7 +448,7 @@ function OrganizationAssignmentList({
 }
 
 /**
- * Who can open an organization's project or workflow.
+ * Who can open an organization's project or skill.
  *
  * Whether an item is public or private is set with its other details, not
  * here. This editor is what follows from that choice:
@@ -498,7 +498,7 @@ export function OrganizationAccessEditor({
     ownerLabel?: string;
     /**
      * What the item is called in the descriptions. Read off `ownerLabel`
-     * when not given, which only tells a workflow from a project.
+     * when not given, which only tells a skill from a project.
      */
     resourceNoun?: string;
     loading?: boolean;
@@ -515,7 +515,7 @@ export function OrganizationAccessEditor({
     /** Set on the item's details, and only read here. */
     visibility?: ContentVisibility;
     /**
-     * What every member holds on a public item. Projects and workflows give
+     * What every member holds on a public item. Projects and skills give
      * Editor, so only ownership is left to hand out; playbooks give Viewer,
      * so editing is handed out person by person as on a private item.
      */
@@ -599,8 +599,8 @@ export function OrganizationAccessEditor({
         }));
     const resourceNoun =
         resourceNounProp ??
-        (ownerLabel.toLowerCase().startsWith("workflow")
-            ? "workflow"
+        (ownerLabel.toLowerCase().startsWith("skill")
+            ? "skill"
             : "project");
     const organizationLabel = organizationName || "the organisation";
     const peopleDescription = isPublic

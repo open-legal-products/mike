@@ -54,7 +54,7 @@ import {
 } from "./errorReporting";
 import { MIKE_SENTRY_DSN } from "@mike/client";
 import { diagnosticEvent } from "@mike/client";
-import { MikeApiError, downloadDocumentsZip, updateWorkflow } from "./mikeApi";
+import { MikeApiError, downloadDocumentsZip, updateSkill } from "./mikeApi";
 import { notifyError } from "./userFacingError";
 
 afterEach(() => {
@@ -214,17 +214,17 @@ describe("API operation identity before capture", () => {
         vi.useFakeTimers();
         state.enabled = true;
         vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: "internal_error" }), {
-            status: 500, headers: { "x-request-id": "req-workflow" },
+            status: 500, headers: { "x-request-id": "req-skill" },
         })));
-        const error = await updateWorkflow("workflow-id", { skill_md: "# Workflow" }).catch((error: unknown) => error);
+        const error = await updateSkill("skill-id", { skill_md: "# Skill" }).catch((error: unknown) => error);
         expect(error).toBeInstanceOf(MikeApiError);
         expect(Sentry.captureException).toHaveBeenCalledTimes(1);
-        expect(state.scopes[0].setTag).toHaveBeenCalledWith("operation", "workflows.run");
+        expect(state.scopes[0].setTag).toHaveBeenCalledWith("operation", "skills.run");
         await vi.advanceTimersByTimeAsync(1000);
-        notifyError(error, { operation: "workflows.run" });
+        notifyError(error, { operation: "skills.run" });
         expect(Sentry.captureException).toHaveBeenCalledTimes(1);
         expect(Sentry.captureMessage).not.toHaveBeenCalled();
-        expect(state.scopes[0].setTag).toHaveBeenCalledWith("request_id", "req-workflow");
+        expect(state.scopes[0].setTag).toHaveBeenCalledWith("request_id", "req-skill");
     });
 
     it("does not require a screen to report and deduplicates the same API error", () => {

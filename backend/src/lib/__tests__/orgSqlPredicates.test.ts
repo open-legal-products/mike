@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { shippedMigration } from "../../__tests__/helpers/shippedMigration";
 
 // ---------------------------------------------------------------------------
 // Static checks on the org RPCs' SQL.
@@ -17,9 +18,8 @@ import { resolve } from "node:path";
 
 const ROOT = resolve(__dirname, "../../..");
 const SOURCES = {
-    "migrations/20260904_01_organization_access.sql": readFileSync(
-        resolve(ROOT, "migrations/20260904_01_organization_access.sql"),
-        "utf8",
+    "migrations/20260904_01_organization_access.sql": shippedMigration(
+        "20260904_01_organization_access.sql",
     ),
     "schema.sql": readFileSync(resolve(ROOT, "schema.sql"), "utf8"),
 };
@@ -48,7 +48,7 @@ describe.each(Object.entries(SOURCES))("%s", (_name, sql) => {
         expect(offenders).toEqual([]);
     });
 
-    it("derives workflow capabilities from the effective resource role", () => {
+    it("derives skill capabilities from the effective resource role", () => {
         const orgArms = [
             ...sql.matchAll(/org_shared as \(([\s\S]*?)\n  \),/g),
         ].map(([, body]) => body);
@@ -99,7 +99,7 @@ it("the final schema and access-grant migration contain no jsonb share predicate
     }
 });
 
-it("keeps organization-wide scope exclusive to projects and workflows", () => {
+it("keeps organization-wide scope exclusive to projects and skills", () => {
     // A chat or review can belong to an organization on its own (see the
     // standalone tests below), but it is never opened to the whole
     // organization: it has no visibility and no per-member overrides, only
@@ -121,10 +121,7 @@ it("keeps organization-wide scope exclusive to projects and workflows", () => {
 // its TypeScript twin.
 describe("standalone chats and reviews in an organization", () => {
     const schema = SOURCES["schema.sql"];
-    const migration = readFileSync(
-        resolve(ROOT, "migrations/20261012_07_standalone_org_content.sql"),
-        "utf8",
-    );
+    const migration = shippedMigration("20261012_07_standalone_org_content.sql");
     const functionSource = (sql: string, name: string) => {
         const start = sql.indexOf(`create or replace function public.${name}(`);
         expect(start, `${name} is defined`).toBeGreaterThanOrEqual(0);
@@ -145,10 +142,7 @@ describe("standalone chats and reviews in an organization", () => {
 
     // Match each function to the latest migration that defines it. The
     // retention migration adds archive visibility checks to chat/review access.
-    const handover = readFileSync(
-        resolve(ROOT, "migrations/20261013_01_member_handover.sql"),
-        "utf8",
-    );
+    const handover = shippedMigration("20261013_01_member_handover.sql");
 
     it("a fresh install defines org_is_team exactly as the migration does", () => {
         expect(functionSource(schema, "org_is_team")).toBe(
@@ -156,10 +150,7 @@ describe("standalone chats and reviews in an organization", () => {
         );
     });
 
-    const retention = readFileSync(
-        resolve(ROOT, "migrations/20261013_05_org_departure_retention.sql"),
-        "utf8",
-    );
+    const retention = shippedMigration("20261013_05_org_departure_retention.sql");
 
     it.each([
         ["standalone_org_access_role", handover],
@@ -229,11 +220,11 @@ describe("standalone chats and reviews in an organization", () => {
         const body = functionSource(schema, "org_members_departure_items");
         expect(body.match(/and not exists \(select 1 from public.org_members m/g)).toHaveLength(4);
         expect(body.match(/g.role='owner' and not \(holder.user_id = any\(p_user_ids\)\)/g)).toHaveLength(4);
-        expect(body).toContain("d.project_id is null and d.workflow_id is null and d.archived_at is null");
+        expect(body).toContain("d.project_id is null and d.skill_id is null and d.archived_at is null");
         const cleanup = functionSource(schema, "cleanup_removed_org_member_overrides");
         expect(cleanup).toContain("insert into public.org_departure_archives");
         expect(cleanup).toContain("archived_at=now(),user_id=null");
-        for (const table of ["projects", "workflows", "chats", "tabular_reviews", "documents"])
+        for (const table of ["projects", "skills", "chats", "tabular_reviews", "documents"])
             expect(cleanup).not.toContain(`delete from public.${table} where`);
     });
 
@@ -263,10 +254,7 @@ describe("standalone chats and reviews in an organization", () => {
 // SQL twins of resolveOrgContentRole (lib/access.ts), and every list RPC
 // decides visibility through them.
 describe("private-by-default organization access in SQL", () => {
-    const migration = readFileSync(
-        resolve(ROOT, "migrations/20261011_03_org_private_by_default.sql"),
-        "utf8",
-    );
+    const migration = shippedMigration("20261011_03_org_private_by_default.sql");
     const roleFunction = (sql: string, name: string) => {
         const start = sql.indexOf(`create or replace function public.${name}(`);
         expect(start).toBeGreaterThan(-1);
@@ -278,7 +266,7 @@ describe("private-by-default organization access in SQL", () => {
         ["the migration", migration],
     ])("%s", (_name, sql) => {
         it("constrains visibility, and keeps personal items private", () => {
-            for (const table of ["projects", "workflows"]) {
+            for (const table of ["projects", "skills"]) {
                 expect(sql).toContain(`${table}_visibility_check`);
                 expect(sql).toContain(`${table}_visibility_scope_check`);
             }
@@ -296,13 +284,13 @@ describe("private-by-default organization access in SQL", () => {
                 "public.project_access_scope(vp.id, vp.org_id, vp.visibility) as access_scope",
             );
             expect(sql).toContain(
-                "public.workflow_access_scope(w.id, w.org_id, w.visibility) as access_scope",
+                "public.skill_access_scope(w.id, w.org_id, w.visibility) as access_scope",
             );
             // A denial is not sharing.
             expect(roleFunction(sql, "project_access_scope")).toContain(
                 "o.role <> 'deny'",
             );
-            expect(roleFunction(sql, "workflow_access_scope")).toContain(
+            expect(roleFunction(sql, "skill_access_scope")).toContain(
                 "o.role <> 'deny'",
             );
         });
@@ -311,7 +299,7 @@ describe("private-by-default organization access in SQL", () => {
     it("makes existing organization content public, once", () => {
         // Nobody loses access on upgrade...
         expect(migration).toMatch(
-            /update public\.workflows\s+set visibility = 'organization'\s+where org_id is not null/,
+            /update public\.skills\s+set visibility = 'organization'\s+where org_id is not null/,
         );
         expect(migration).toMatch(
             /update public\.projects\s+set visibility =\s+case when org_id is not null then 'organization' else 'private' end/,
@@ -333,14 +321,8 @@ describe("private-by-default organization access in SQL", () => {
 // The role functions first shipped with "an owner owns everything"; the
 // schema and the later migration carry the rule that replaced it.
 describe("an organization owner's standing on content in SQL", () => {
-    const first = readFileSync(
-        resolve(ROOT, "migrations/20261011_03_org_private_by_default.sql"),
-        "utf8",
-    );
-    const current = readFileSync(
-        resolve(ROOT, "migrations/20261012_04_org_owner_private_access.sql"),
-        "utf8",
-    );
+    const first = shippedMigration("20261011_03_org_private_by_default.sql");
+    const current = shippedMigration("20261012_04_org_owner_private_access.sql");
     const body = (sql: string, name: string) => {
         const start = sql.indexOf(`create or replace function public.${name}(`);
         expect(start).toBeGreaterThan(-1);
@@ -352,7 +334,7 @@ describe("an organization owner's standing on content in SQL", () => {
         expect([...order].sort((x, y) => x - y)).toEqual(order);
     };
 
-    it.each(["project_access_role", "workflow_access_role"])(
+    it.each(["project_access_role", "skill_access_role"])(
         "%s, as first shipped, gave an owner everything",
         (name) => {
             // History: a migration that has run is not edited.
@@ -368,7 +350,7 @@ describe("an organization owner's standing on content in SQL", () => {
     ])("%s", (_name, sql) => {
         it.each([
             ["project_access_role", "public.project_is_ownerless("],
-            ["workflow_access_role", "public.workflow_is_ownerless("],
+            ["skill_access_role", "public.skill_is_ownerless("],
         ])(
             "%s resolves creator, owner of a public or ownerless item, override, then public, then nothing",
             (name, ownerless) => {
@@ -397,7 +379,7 @@ describe("an organization owner's standing on content in SQL", () => {
             },
         );
 
-        it.each(["project_is_ownerless", "workflow_is_ownerless"])(
+        it.each(["project_is_ownerless", "skill_is_ownerless"])(
             "%s means the creator is gone and no member is an Owner",
             (name) => {
                 const text = body(sql, name);
@@ -438,7 +420,7 @@ describe("an organization owner's standing on content in SQL", () => {
         it("closes the ownerless functions to client roles", () => {
             for (const signature of [
                 "project_is_ownerless(uuid, uuid, uuid)",
-                "workflow_is_ownerless(uuid, uuid, uuid)",
+                "skill_is_ownerless(uuid, uuid, uuid)",
                 "org_item_is_ownerless(text, uuid)",
                 "ownerless_org_item_ids(uuid[])",
             ]) {
@@ -474,10 +456,7 @@ describe("an organization owner's standing on content in SQL", () => {
 // both, on the paged list AND its select-all sibling, or "select all" picks
 // rows the visible list does not show.
 describe("public and not-public list scopes in SQL", () => {
-    const migration = readFileSync(
-        resolve(ROOT, "migrations/20261012_01_public_private_list_scopes.sql"),
-        "utf8",
-    );
+    const migration = shippedMigration("20261012_01_public_private_list_scopes.sql");
     describe.each([
         ["schema.sql", SOURCES["schema.sql"]],
         ["the migration", migration],
@@ -501,7 +480,7 @@ describe("public and not-public list scopes in SQL", () => {
             );
         });
 
-        it("filters workflows the same way, on the list and its ids", () => {
+        it("filters skills the same way, on the list and its ids", () => {
             expect(
                 sql.split(
                     "or (p_scope = 'public' and vw.access_scope = 'organization')",
@@ -518,10 +497,7 @@ describe("public and not-public list scopes in SQL", () => {
 
 it("keeps at least one owner per organization in SQL", () => {
     const schema = SOURCES["schema.sql"];
-    const migration = readFileSync(
-        resolve(ROOT, "migrations/20261011_01_org_owner_role.sql"),
-        "utf8",
-    );
+    const migration = shippedMigration("20261011_01_org_owner_role.sql");
     for (const sql of [schema, migration]) {
         expect(sql).toContain("check (role in ('owner', 'admin', 'member'))");
         expect(sql).toContain("org_members_last_owner_guard");
@@ -547,10 +523,7 @@ it("keeps at least one owner per organization in SQL", () => {
 });
 
 it("backfills owners only into organizations that have none", () => {
-    const migration = readFileSync(
-        resolve(ROOT, "migrations/20261011_01_org_owner_role.sql"),
-        "utf8",
-    );
+    const migration = shippedMigration("20261011_01_org_owner_role.sql");
     const backfill = migration.slice(
         migration.indexOf("update public.org_members m"),
         migration.indexOf("-- 4. Content access"),

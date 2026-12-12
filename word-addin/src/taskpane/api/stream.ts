@@ -231,9 +231,9 @@ export async function streamAssistant(
       role: string;
       content: string;
       files?: { filename: string; document_id?: string }[];
-      // Workflow runs travel as a reference — the backend resolves the body
-      // server-side (inside the <workflow-instructions> fence), same as the web.
-      workflow?: { id: string; title: string };
+      // Skill runs travel as a reference — the backend resolves the body
+      // server-side (inside the <skill-instructions> fence), same as the web.
+      skill?: { id: string; title: string };
       // A playbook travels the same way; the engine tells the model to run it.
       playbook?: { id: string; title: string };
     }[];

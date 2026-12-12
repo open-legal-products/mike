@@ -12,7 +12,7 @@ const OPTIONS: { value: ContentVisibility; label: string }[] = [
 
 /**
  * The "Organisational Access" choice for an organization's project or
- * workflow, as it appears among the item's details. The label names what
+ * skill, as it appears among the item's details. The label names what
  * Private and Public are relative to: "Public" is public to the
  * organization, not to the world.
  *
@@ -34,7 +34,7 @@ export function AccessVisibilityField({
     visibility: ContentVisibility;
     onChange: (visibility: ContentVisibility) => void;
     organizationName?: string | null;
-    resourceNoun: "project" | "workflow" | "playbook";
+    resourceNoun: "project" | "skill" | "playbook";
     disabled?: boolean;
 }) {
     const labelId = useId();

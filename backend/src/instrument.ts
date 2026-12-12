@@ -32,7 +32,7 @@ function detectRole(): SentryRole {
   if (!isMainThread) return "worker-thread";
   const entry = path.basename(process.argv[1] ?? "");
   if (entry.startsWith("worker")) return "worker";
-  if (entry.startsWith("syncWorkflows")) return "job";
+  if (entry.startsWith("syncSkills")) return "job";
   return "api";
 }
 

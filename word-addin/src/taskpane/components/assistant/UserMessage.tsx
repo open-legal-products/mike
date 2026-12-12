@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import playbookIcon from "@icons/features/playbook.svg";
-import workflowIcon from "@icons/features/workflow.svg";
+import skillIcon from "@icons/features/skill.svg";
 import { ExcerptModalUI, ExcerptPillUI, PlaybookPillUI } from "@mike/ui";
 import { parseExcerpts, type MessageExcerpt } from "@mike/client";
 import { FileTypeIcon } from "../documents/DirectoryIcons";
@@ -10,18 +10,18 @@ const COLLAPSED_CONTENT_HEIGHT = 144;
 
 /**
  * Right-aligned user bubble, duplicated from the web app's UserMessage
- * including the same file/workflow chips used by the frontend assistant.
+ * including the same file/skill chips used by the frontend assistant.
  * Memoized: user turns never change while an answer streams below them.
  */
 function UserMessageImpl({
   content,
   files,
-  workflow,
+  skill,
   playbook,
 }: {
   content: string;
   files?: { filename: string; document_id?: string }[];
-  workflow?: { id: string; title: string };
+  skill?: { id: string; title: string };
   /** The playbook this message ran, as the web thread shows it. */
   playbook?: { id: string; title: string };
 }): React.ReactElement {
@@ -108,7 +108,7 @@ function UserMessageImpl({
             )}
           </div>
         )}
-        {(workflow ||
+        {(skill ||
           playbook ||
           (files && files.length > 0) ||
           excerpts.length > 0) && (
@@ -122,10 +122,10 @@ function UserMessageImpl({
                 onOpen={() => setOpenExcerpt(excerpt)}
               />
             ))}
-            {workflow && (
+            {skill && (
               <div className="inline-flex items-center gap-1 rounded-full border border-blue-600 bg-blue-600 py-0.5 pl-2 pr-2.5 text-xs text-white shadow">
-                <img src={workflowIcon} alt="" className="h-3.5 w-3.5 shrink-0" />
-                <span className="max-w-[140px] truncate">{workflow.title}</span>
+                <img src={skillIcon} alt="" className="h-3.5 w-3.5 shrink-0" />
+                <span className="max-w-[140px] truncate">{skill.title}</span>
               </div>
             )}
             {playbook && (

@@ -60,8 +60,8 @@ export function toolCallLabel(name: string): string {
     if (name === "find_in_document") return "Searching document...";
     if (name === "find_documents") return "Searching documents...";
     if (name === "replicate_document") return "Copying document...";
-    if (name === "read_workflow") return "Reading workflow...";
-    if (name === "list_workflows") return "Loading workflows...";
+    if (name === "read_skill") return "Reading skill...";
+    if (name === "list_skills") return "Loading skills...";
     if (name === "list_documents") return "Loading documents...";
     if (name === "courtlistener_search_case_law")
         return "Searching case law...";

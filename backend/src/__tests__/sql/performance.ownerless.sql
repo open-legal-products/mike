@@ -18,11 +18,11 @@ begin
   insert into public.project_org_access_overrides(project_id,org_id,user_id,role) values(pid,org,member_id,'editor');
   insert into public.projects(org_id,user_id,name,visibility,archived_at) values(org,null,'Archived','private',now());
   insert into public.projects(org_id,user_id,name,visibility) select org,null,'Bulk '||n,'private' from generate_series(1,200) n;
-  insert into public.workflows(org_id,user_id,title,type,visibility) values(org,null,'No creator','assistant','private'),
+  insert into public.skills(org_id,user_id,title,type,visibility) values(org,null,'No creator','assistant','private'),
     (org,member_id,'Creator here','assistant','private'),(org,gone,'Creator elsewhere','assistant','private');
-  insert into public.workflows(org_id,user_id,title,type,visibility) values(org,null,'Rescued','assistant','private') returning id into wid;
-  insert into public.workflow_org_access_overrides(workflow_id,org_id,user_id,role) values(wid,org,member_id,'owner');
-  insert into public.workflows(org_id,user_id,title,type,visibility,archived_at) values(org,null,'Archived','assistant','private',now());
+  insert into public.skills(org_id,user_id,title,type,visibility) values(org,null,'Rescued','assistant','private') returning id into wid;
+  insert into public.skill_org_access_overrides(skill_id,org_id,user_id,role) values(wid,org,member_id,'owner');
+  insert into public.skills(org_id,user_id,title,type,visibility,archived_at) values(org,null,'Archived','assistant','private',now());
   perform set_config('mike.test_ownerless_orgs',array[org,other_org]::text,true);
 end;
 $$;
@@ -30,17 +30,17 @@ create temporary table ownerless_expected as
   select 'project'::text kind,p.id item_id from public.projects p
     where p.org_id=any(current_setting('mike.test_ownerless_orgs')::uuid[]) and p.visibility<>'organization'
       and public.project_is_ownerless(p.id,p.user_id,p.org_id)
-  union all select 'workflow',w.id from public.workflows w
+  union all select 'skill',w.id from public.skills w
     where w.org_id=any(current_setting('mike.test_ownerless_orgs')::uuid[]) and w.visibility<>'organization'
-      and public.workflow_is_ownerless(w.id,w.user_id,w.org_id);
+      and public.skill_is_ownerless(w.id,w.user_id,w.org_id);
 -- From here on a per-item verdict call is a failure.
 create or replace function public.project_is_ownerless(p_project_id uuid,p_project_user_id uuid,p_org_id uuid)
 returns boolean language plpgsql stable set search_path=public as $$
 begin raise exception 'ownerless list called project_is_ownerless per item'; end;
 $$;
-create or replace function public.workflow_is_ownerless(p_workflow_id uuid,p_workflow_user_id uuid,p_org_id uuid)
+create or replace function public.skill_is_ownerless(p_skill_id uuid,p_skill_user_id uuid,p_org_id uuid)
 returns boolean language plpgsql stable set search_path=public as $$
-begin raise exception 'ownerless list called workflow_is_ownerless per item'; end;
+begin raise exception 'ownerless list called skill_is_ownerless per item'; end;
 $$;
 do $$
 declare actual jsonb; expected jsonb;

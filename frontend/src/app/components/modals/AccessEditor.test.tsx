@@ -427,14 +427,14 @@ describe("OrganizationAccessEditor — public and private", () => {
         ).toBeInTheDocument();
     });
 
-    it("names a workflow's owners on a public workflow", () => {
+    it("names a skill's owners on a public skill", () => {
         renderEditor({
             visibility: "organization",
-            ownerLabel: "Workflow owners",
+            ownerLabel: "Skill owners",
             assignments: [],
         });
         expect(
-            screen.getByRole("searchbox", { name: "Workflow owners" }),
+            screen.getByRole("searchbox", { name: "Skill owners" }),
         ).toBeInTheDocument();
     });
 
@@ -756,13 +756,13 @@ describe("OrganizationAccessEditor — public items members only view", () => {
                 members={members}
                 assignments={[]}
                 visibility="organization"
-                ownerLabel="Workflow owners"
+                ownerLabel="Skill owners"
                 onAssign={vi.fn()}
                 onRemove={vi.fn()}
             />,
         );
         expect(
-            screen.getByRole("searchbox", { name: "Workflow owners" }),
+            screen.getByRole("searchbox", { name: "Skill owners" }),
         ).toBeInTheDocument();
         expect(
             screen.getByText("No additional Owners added."),

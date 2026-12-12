@@ -131,7 +131,7 @@ the button appears on the login page within a minute, with no redeploy.
 - **First request after idle.** The API container stops after five minutes
   without traffic; the next request starts it again, which takes about six
   seconds.
-- **Built-in workflows.** The worker loads the workflow catalog from GitHub
+- **Built-in skills.** The worker loads the skill catalog from GitHub
   when it starts. GitHub's anonymous API limit is shared by Vercel's outbound
   addresses, so the download can be refused; the worker retries for two
   hours. Set `MIKE_WORKFLOWS_GITHUB_TOKEN` (a token with no scopes is enough)

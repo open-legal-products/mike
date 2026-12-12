@@ -54,7 +54,7 @@ create temporary table private_doc_expected(org_id uuid,document_id uuid,actor t
 do $$
 declare owner_id uuid:=gen_random_uuid(); member_id uuid:=gen_random_uuid(); org uuid:=gen_random_uuid();
   project uuid:=gen_random_uuid(); project_chat uuid:=gen_random_uuid(); chat uuid:=gen_random_uuid(); closed_chat uuid:=gen_random_uuid();
-  review uuid:=gen_random_uuid(); project_review uuid:=gen_random_uuid(); workflow uuid:=gen_random_uuid(); row_id uuid:=gen_random_uuid();
+  review uuid:=gen_random_uuid(); project_review uuid:=gen_random_uuid(); skill uuid:=gen_random_uuid(); row_id uuid:=gen_random_uuid();
   d uuid[];
 begin
   insert into auth.users(id,email) values(owner_id,owner_id||'@example.test'),(member_id,member_id||'@example.test');
@@ -62,9 +62,9 @@ begin
   insert into public.org_members(org_id,user_id,role) values(org,owner_id,'owner'),(org,member_id,'member');
   select array_agg(gen_random_uuid()) into d from generate_series(1,10);
   insert into public.projects(id,org_id,user_id,name,visibility) values(project,org,member_id,'Private matter','private');
-  insert into public.workflows(id,org_id,user_id,title,type,visibility) values(workflow,org,member_id,'Private workflow','assistant','private');
-  insert into public.documents(id,org_id,user_id,project_id,workflow_id) values
-    (d[1],org,member_id,project,null),(d[2],org,member_id,null,workflow);
+  insert into public.skills(id,org_id,user_id,title,type,visibility) values(skill,org,member_id,'Private skill','assistant','private');
+  insert into public.documents(id,org_id,user_id,project_id,skill_id) values
+    (d[1],org,member_id,project,null),(d[2],org,member_id,null,skill);
   insert into public.documents(id,org_id,user_id) select x,org,member_id from unnest(d[3:10]) x;
   update public.documents set archived_at=now() where id=d[10];
   insert into public.chats(id,org_id,user_id,project_id,title) values(project_chat,org,member_id,project,'Project chat'),
@@ -79,7 +79,7 @@ begin
   insert into public.tabular_review_rows(id,review_id,label,row_type,document_id) values(row_id,project_review,'Row','document',d[6]);
   insert into public.tabular_review_row_sources(row_id,document_id) values(row_id,d[7]);
   perform public.open_org_private_content(org,owner_id,'project',project);
-  perform public.open_org_private_content(org,owner_id,'workflow',workflow);
+  perform public.open_org_private_content(org,owner_id,'skill',skill);
   perform public.open_org_private_content(org,owner_id,'chat',chat);
   perform public.open_org_private_content(org,owner_id,'tabular_review',review);
   -- Many opened items with long histories: the old check expanded all of them.

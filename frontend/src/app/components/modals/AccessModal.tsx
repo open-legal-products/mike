@@ -40,7 +40,7 @@ export interface AccessControls {
     /** What the item is called where the dialog describes sharing it. */
     resourceNoun?: string;
     /**
-     * For an organization's project or workflow: whether it is public (open
+     * For an organization's project or skill: whether it is public (open
      * to every member) or private (shared with individuals). It is set on
      * the item's details, and decides what this modal offers.
      */

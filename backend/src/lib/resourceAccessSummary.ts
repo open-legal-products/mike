@@ -1,7 +1,7 @@
 import { queryFailureCause, selectInBatches } from "./batchedQuery";
 import type { Db } from "./supabase";
 
-type ResourceKind = "project" | "workflow";
+type ResourceKind = "project" | "skill";
 
 export type AccessSummaryRow = {
   id: string;
@@ -59,16 +59,16 @@ export async function ensureResourceAccessSummaries<T extends AccessSummaryRow>(
   }
 
   const ids = rows.map((row) => row.id);
-  const resourceTable = kind === "project" ? "projects" : "workflows";
+  const resourceTable = kind === "project" ? "projects" : "skills";
   const grantTable =
-    kind === "project" ? "project_access_grants" : "workflow_shares";
+    kind === "project" ? "project_access_grants" : "skill_shares";
   // Inside an organization an item is shared through per-member roles, not
   // direct grants. A 'deny' is not sharing.
   const overrideTable =
     kind === "project"
       ? "project_org_access_overrides"
-      : "workflow_org_access_overrides";
-  const grantResourceKey = kind === "project" ? "project_id" : "workflow_id";
+      : "skill_org_access_overrides";
+  const grantResourceKey = kind === "project" ? "project_id" : "skill_id";
   const sharedInAnOrganization = rows.some(
     (row) => row.access_scope === "shared" && typeof row.org_id === "string",
   );

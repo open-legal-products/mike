@@ -298,7 +298,7 @@ export async function requireAuth(
 
   res.locals.userId = user.id;
   // `userEmail` is an AUTHORIZATION input, not a display value: direct grants
-  // (projects, chats, reviews, workflows) and organization invitations are
+  // (projects, chats, reviews, skills) and organization invitations are
   // all matched against it. An address the account has not proved it owns
   // must therefore match nothing — otherwise signing up as someone else's
   // address (before they do) inherits whatever was shared or extended to it.

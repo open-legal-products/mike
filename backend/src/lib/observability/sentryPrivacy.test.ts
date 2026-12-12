@@ -500,8 +500,8 @@ it('groups a pinned unreachable-dependency condition as one issue per cause', ()
 
 it('keeps a bounded folded network-failure count and drops anything else', () => {
   expect(diagnosticEvent({ tags: { network_failure_count: 37 } }).tags).toEqual({ network_failure_count: 37 });
-  expect(diagnosticEvent({ tags: { workflow_source_auth: 'anonymous', workflow_catalog: 'kept' } }).tags).toEqual({ workflow_source_auth: 'anonymous', workflow_catalog: 'kept' });
-  expect(diagnosticEvent({ tags: { workflow_source_auth: 'ghp_private', workflow_catalog: 'private' } }).tags).toEqual({});
+  expect(diagnosticEvent({ tags: { skill_source_auth: 'anonymous', skill_catalog: 'kept' } }).tags).toEqual({ skill_source_auth: 'anonymous', skill_catalog: 'kept' });
+  expect(diagnosticEvent({ tags: { skill_source_auth: 'ghp_private', skill_catalog: 'private' } }).tags).toEqual({});
   for (const bad of [0, -1, 100001, 1.5, '37', 'PRIVATE']) {
     expect(diagnosticEvent({ tags: { network_failure_count: bad } }).tags).toEqual({});
   }

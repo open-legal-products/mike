@@ -123,7 +123,7 @@ vi.mock("./TRSidePanel", () => ({
 }));
 vi.mock("./TRChatPanel", () => ({ TRChatPanel: () => null }));
 vi.mock("./AddColumnModal", () => ({ AddColumnModal: () => null }));
-vi.mock("./TRWorkflowModal", () => ({ TRWorkflowModal: () => null }));
+vi.mock("./TRSkillModal", () => ({ TRSkillModal: () => null }));
 vi.mock("../modals/AddDocumentsModal", () => ({
     AddDocumentsModal: () => null,
 }));

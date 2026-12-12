@@ -36,7 +36,7 @@ function fixtures(): Record<string, Row[]> {
     const documents = [
         ...scoped("document"),
         resource("document-departed-project", { project_id: "project-departed", org_id: "old-org" }),
-        resource("document-departed-workflow", { workflow_id: "workflow-departed", org_id: "old-org" }),
+        resource("document-departed-skill", { skill_id: "skill-departed", org_id: "old-org" }),
         resource("document-current-project", { project_id: "project-current", org_id: "current-org", user_id: "colleague" }),
     ];
     return {
@@ -45,11 +45,11 @@ function fixtures(): Record<string, Row[]> {
         project_org_access_overrides: [{ project_id: "project-denied", org_id: "current-org", user_id: userId, role: "deny" }],
         projects,
         project_subfolders: projects.map((row) => ({ id: `folder-${row.id}`, project_id: row.id })),
-        workflows: [
-            resource("workflow-personal"),
-            resource("workflow-current", { org_id: "current-org" }),
-            resource("workflow-departed", { org_id: "old-org" }),
-            resource("workflow-archived", { org_id: "current-org", archived_at: "2026-10-13T00:00:00Z" }),
+        skills: [
+            resource("skill-personal"),
+            resource("skill-current", { org_id: "current-org" }),
+            resource("skill-departed", { org_id: "old-org" }),
+            resource("skill-archived", { org_id: "current-org", archived_at: "2026-10-13T00:00:00Z" }),
         ],
         documents,
         document_versions: documents.map((row) => ({ id: `version-${row.id}`, document_id: row.id })),
@@ -89,7 +89,7 @@ describe("exports enforce current read access", () => {
         expect(personal.workspace).toEqual({ personal: true });
         expect(ids(personal.projects)).toEqual(["project-personal"]);
         expect(ids(personal.project_subfolders)).toEqual(["folder-project-personal"]);
-        expect(ids(personal.workflows)).toEqual(["workflow-personal"]);
+        expect(ids(personal.skills)).toEqual(["skill-personal"]);
         expect(ids(personal.documents)).toEqual(["document-personal"]);
         expect(ids(personal.document_versions)).toEqual(["version-document-personal"]);
         expect(ids(personal.document_edits)).toEqual(["edit-document-personal"]);
@@ -105,7 +105,7 @@ describe("exports enforce current read access", () => {
         expect(firm.workspace).toEqual({ organization_id: "current-org" });
         expect(ids(firm.projects)).toEqual(["project-current"]);
         expect(ids(firm.project_subfolders)).toEqual(["folder-project-current"]);
-        expect(ids(firm.workflows)).toEqual(["workflow-current"]);
+        expect(ids(firm.skills)).toEqual(["skill-current"]);
         expect(ids(firm.documents)).toEqual(["document-current", "document-current-project"]);
         expect(ids(firm.document_versions)).toEqual(["version-document-current", "version-document-current-project"]);
         expect(ids(firm.document_edits)).toEqual(["edit-document-current", "edit-document-current-project"]);
@@ -129,7 +129,7 @@ describe("exports enforce current read access", () => {
         expect(ids(personal.profile!)).toEqual(["profile"]);
         expect(ids(personal.quick_actions!)).toEqual(["quick-action"]);
         expect(personal.org_members).toMatchObject([{ org_id: "current-org", user_id: userId, role: "member" }]);
-        for (const key of ["profile", "api_keys", "router_models", "organizations", "org_members", "org_invitations", "quick_actions", "hidden_workflows"])
+        for (const key of ["profile", "api_keys", "router_models", "organizations", "org_members", "org_invitations", "quick_actions", "hidden_skills"])
             expect(firm).not.toHaveProperty(key);
     });
 

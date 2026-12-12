@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
+import { shippedMigration } from "../../../__tests__/helpers/shippedMigration";
 
 // Opt in with MIKE_TEST_POSTGRES_CONTAINER=supabase_db_backend. The existing
 // application database is never touched: this suite owns a disposable DB.
@@ -24,11 +25,11 @@ describe.skipIf(!container)("private organization content in PostgreSQL", () => 
         if (created) execFileSync("docker", ["exec", container!, "dropdb", "-U", "postgres", "--force", database]);
     });
     it("preserves the permission, scope, revocation and atomic audit boundaries on fresh installs and migration replay", () => {
-        const migration = readFileSync(resolve(process.cwd(), "migrations/20261014_04_org_private_content_access.sql"), "utf8");
+        const migration = shippedMigration("20261014_04_org_private_content_access.sql");
         const assertions = readFileSync(resolve(process.cwd(), "src/modules/orgs/__tests__/orgs.privateContent.sql"), "utf8");
-        const auditMigration = readFileSync(resolve(process.cwd(), "migrations/20261014_05_audit_private_content_access.sql"), "utf8");
+        const auditMigration = shippedMigration("20261014_05_audit_private_content_access.sql");
         const auditAssertions = readFileSync(resolve(process.cwd(), "src/modules/orgs/__tests__/orgs.auditPrivateContent.sql"), "utf8");
-        const paginationMigration = readFileSync(resolve(process.cwd(), "migrations/20261014_08_paginate_organization_audit.sql"), "utf8");
+        const paginationMigration = shippedMigration("20261014_08_paginate_organization_audit.sql");
         const paginationAssertions = readFileSync(resolve(process.cwd(), "src/modules/orgs/__tests__/orgs.auditPagination.sql"), "utf8");
         sql(assertions);
         sql(auditAssertions);

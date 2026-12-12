@@ -50,7 +50,7 @@ vi.mock("../../../../lib/downloadTokens", async (importOriginal) => {
 import { runToolCalls } from "../tools/toolDispatcher";
 import type { DocIndex, DocStore } from "../types";
 
-// Same double as workflowAssetReplication.test.ts: documents echo their
+// Same double as skillAssetReplication.test.ts: documents echo their
 // client-generated ids; versions get deterministic new-version-N ids.
 function replicationDb() {
     const versionRows: Record<string, unknown>[][] = [];
@@ -101,9 +101,9 @@ function replicationDb() {
     return { db, versionRows };
 }
 
-// A DOCX workflow asset with no rendition — the exact case that pays for
+// A DOCX skill asset with no rendition — the exact case that pays for
 // LibreOffice inside replicate_document.
-const SOURCE_LABEL = "workflow-ref-workflow-1-1";
+const SOURCE_LABEL = "skill-ref-skill-1-1";
 function makeStore(): DocStore {
     return new Map([
         [
@@ -111,8 +111,8 @@ function makeStore(): DocStore {
             {
                 filename: "Precedent.docx",
                 file_type: "docx",
-                storage_path: "workflow-assets/precedent.docx",
-                source_kind: "workflow_asset" as const,
+                storage_path: "skill-assets/precedent.docx",
+                source_kind: "skill_asset" as const,
             },
         ],
     ]);

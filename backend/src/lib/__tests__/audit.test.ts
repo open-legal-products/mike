@@ -55,19 +55,19 @@ describe("recordChatTurn artifact mining", () => {
         await recordChatTurn(db, base, [
             { type: "doc_created", filename: "brief.docx", document_id: "d1" },
             { type: "doc_edited", filename: "memo.docx", document_id: "d2" },
-            { type: "workflow_applied", workflow_id: "wf1", title: "Cleanup" },
+            { type: "skill_applied", skill_id: "wf1", title: "Cleanup" },
         ]);
 
         expect(inserts.map((r) => r.action)).toEqual([
             "chat.message",
             "document.generated",
             "document.edited",
-            "workflow.applied",
+            "skill.applied",
         ]);
         expect(inserts[1]).toMatchObject({ title: "brief.docx", document_id: "d1" });
         expect(inserts[3]).toMatchObject({
-            action: "workflow.applied",
-            detail: { workflow_id: "wf1" },
+            action: "skill.applied",
+            detail: { skill_id: "wf1" },
         });
     });
 
