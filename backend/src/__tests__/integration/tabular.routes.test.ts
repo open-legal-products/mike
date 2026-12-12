@@ -479,6 +479,27 @@ describe("tabular.routes", () => {
             ).toBe(false);
         });
 
+        it("refuses a pre-rename `workflow_id` instead of creating a review with no skill", async () => {
+            const res = await request(app)
+                .post("/tabular-review")
+                .set(...AUTH)
+                .send({
+                    title: "From a skill",
+                    document_ids: [],
+                    columns_config: [],
+                    model: "claude-sonnet-5-5",
+                    workflow_id: "11111111-1111-4111-8111-111111111111",
+                });
+
+            expect(res.status).toBe(400);
+            expect(res.body).toEqual({
+                code: "client_out_of_date",
+                detail: expect.stringContaining("Reload"),
+            });
+            expect(supabaseState.inserts).toEqual([]);
+            expect(supabaseState.rpcCalls).toEqual([]);
+        });
+
         it("400s an organization the caller does not belong to, and writes nothing", async () => {
             resolveStandaloneOrgId.mockResolvedValue({
                 ok: false,

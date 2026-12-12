@@ -737,6 +737,41 @@ describe("POST /chat — streaming endpoint", () => {
         expect(runLLMStream).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ["/chat", {}],
+        [
+            "/word-chat",
+            { document_id: "6f783e59-35c4-4ddc-896a-94aa4d05a767" },
+        ],
+        ["/projects/6f783e59-35c4-4ddc-896a-94aa4d05a767/chat", {}],
+    ])(
+        "refuses a pre-rename `workflow` selection on %s instead of dropping it",
+        async (path, extra) => {
+            const res = await request(app)
+                .post(path)
+                .set("Authorization", "Bearer test")
+                .send({
+                    ...VALID_BODY,
+                    ...extra,
+                    messages: [
+                        {
+                            role: "user",
+                            content: "hello",
+                            workflow: { id: "skill-1", title: "Review NDA" },
+                        },
+                    ],
+                });
+
+            expect(res.status).toBe(400);
+            expect(res.body).toEqual({
+                code: "client_out_of_date",
+                detail: expect.stringContaining("Reload"),
+            });
+            expect(runLLMStream).not.toHaveBeenCalled();
+            expect(dbInserts).toEqual([]);
+        },
+    );
+
     it("uses the profile last-selected model when a new chat omits model", async () => {
         const userSettings = await import("../../modules/user/user.settings.js");
         vi.mocked(userSettings.getUserModelSettings).mockResolvedValueOnce({

@@ -31,6 +31,7 @@ import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
 import { createServerSupabase } from "../../lib/supabase";
 import { recordAudit } from "../../lib/audit";
 import { sendInternalError } from "../../lib/httpError";
+import { clientOutOfDateBody } from "../../lib/legacyWorkflowsApi";
 import { isReported, reportError, setOperation } from "../../lib/observability/sentry";
 import { AppError } from "../../lib/appError";
 import { sendServiceFailure } from "../../lib/serviceResult";
@@ -236,6 +237,14 @@ tabularRouter.get("/creators", requireAuth, asyncRoute(async (req, res) => {
 
 // POST /tabular-review
 tabularRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
+    // A pre-rename client names the skill `workflow_id`; without this the
+    // review would be created with no skill link.
+    if (
+        req.body?.workflow_id !== undefined &&
+        req.body?.skill_id === undefined
+    ) {
+        return void res.status(400).json(clientOutOfDateBody());
+    }
     const {
         title,
         document_ids,

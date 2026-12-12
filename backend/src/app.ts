@@ -33,6 +33,7 @@ import {
 } from "./modules/memory/memory.routes";
 import { playbooksRouter } from "./modules/playbooks/playbooks.routes";
 import { manifestPublicKey } from "./lib/manifestSigning";
+import { legacyWorkflowsApiGone } from "./lib/legacyWorkflowsApi";
 import {
   handleUnhandledError,
   protectInternalErrorResponses,
@@ -303,6 +304,9 @@ app.put(
   legacyUploadRemoved,
 );
 app.post("/projects/:projectId/documents", legacyUploadRemoved);
+// The pre-3.0 workflow API, every method and subpath. It sits behind the
+// general limiter and reads neither the body nor the session.
+app.use(["/workflows", "/workflow-addons"], legacyWorkflowsApiGone);
 app.get("/projects/:projectId/export", exportLimiter);
 // Scheduling an async export costs what the synchronous project export above
 // costs — a whole-corpus walk, just on a worker — so it shares its budget.

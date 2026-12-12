@@ -15,6 +15,10 @@ import { z } from "zod";
 
 import { AppError } from "../../lib/appError";
 import {
+  CLIENT_OUT_OF_DATE_CODE,
+  CLIENT_OUT_OF_DATE_MESSAGE,
+} from "../../lib/legacyWorkflowsApi";
+import {
   ALLOWED_DOCUMENT_TYPES,
   ALLOWED_DOCUMENT_TYPES_LABEL,
   contentTypeForDocumentType,
@@ -174,11 +178,36 @@ export class UploadSessionValidationError extends AppError {
   }
 }
 
+/**
+ * A skill-asset upload from a client built before the skills rename: the
+ * `workflow` destination scope, a `workflow_reference_*` purpose, or a
+ * `workflow_id` destination. Refused by name so the user is told to reload
+ * rather than shown a schema error.
+ */
+function isPreRenameManifest(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const { purpose, destination } = value as {
+    purpose?: unknown;
+    destination?: unknown;
+  };
+  if (typeof purpose === "string" && purpose.startsWith("workflow_")) {
+    return true;
+  }
+  if (!destination || typeof destination !== "object") return false;
+  const legacy = destination as { scope?: unknown; workflow_id?: unknown };
+  return legacy.scope === "workflow" || legacy.workflow_id !== undefined;
+}
+
 export function parseUploadSessionRequest(
   value: unknown,
   userId: string,
   sessionId = randomUUID(),
 ): ParsedUploadSessionRequest {
+  if (isPreRenameManifest(value)) {
+    throw new UploadSessionValidationError(CLIENT_OUT_OF_DATE_MESSAGE, {
+      code: CLIENT_OUT_OF_DATE_CODE,
+    });
+  }
   const parsed = requestSchema.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];

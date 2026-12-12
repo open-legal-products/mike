@@ -149,6 +149,34 @@ describe("chat request validation", () => {
         expect(parseChatMessages(value)).toEqual({ ok: false, detail });
     });
 
+    it("refuses a pre-rename `workflow` selection anywhere in the history", () => {
+        expect(
+            parseChatMessages([
+                { role: "user", content: "hello" },
+                { role: "assistant", content: "hi" },
+                {
+                    role: "user",
+                    content: "again",
+                    workflow: { id: "skill-1", title: "Review NDA" },
+                },
+            ]),
+        ).toEqual({
+            ok: false,
+            code: "client_out_of_date",
+            detail: expect.stringContaining("Reload the page"),
+        });
+        expect(
+            parseChatMessages([
+                {
+                    role: "user",
+                    content: "hello",
+                    skill: { id: "skill-1", title: "Review NDA" },
+                    workflow: { id: "skill-1", title: "Review NDA" },
+                },
+            ]),
+        ).toMatchObject({ ok: true });
+    });
+
     it("normalizes optional identifiers without enumerating model names", () => {
         expect(parseOptionalChatId(" chat-1 ")).toEqual({
             ok: true,

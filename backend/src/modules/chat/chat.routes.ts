@@ -521,7 +521,9 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
             : {};
     const parsedMessages = parseChatMessages(body.messages);
     if (!parsedMessages.ok) {
-        return void res.status(400).json({ detail: parsedMessages.detail });
+        return void res
+            .status(400)
+            .json({ code: parsedMessages.code, detail: parsedMessages.detail });
     }
     const parsedChatId = parseOptionalChatId(body.chat_id);
     if (!parsedChatId.ok) {

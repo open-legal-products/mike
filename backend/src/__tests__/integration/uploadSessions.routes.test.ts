@@ -347,6 +347,41 @@ function skillManifest() {
   };
 }
 
+describe("upload session from a pre-rename client", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    [
+      "a workflow destination",
+      {
+        purpose: "document_create",
+        destination: { scope: "workflow", workflow_id: SKILL_ID },
+      },
+    ],
+    [
+      "a workflow reference purpose",
+      {
+        purpose: "workflow_reference_create",
+        destination: { workflow_id: SKILL_ID },
+      },
+    ],
+  ])("refuses %s and asks for a reload", async (_label, body) => {
+    const response = await request(app)
+      .post("/upload-sessions")
+      .send({ ...skillManifest(), ...body });
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({
+      code: "client_out_of_date",
+      detail: expect.stringContaining("Reload"),
+    });
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.getSignedUploadUrl).not.toHaveBeenCalled();
+  });
+});
+
 describe("upload session skill destination", () => {
   beforeEach(() => {
     vi.clearAllMocks();

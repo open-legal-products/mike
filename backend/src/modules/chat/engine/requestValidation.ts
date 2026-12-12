@@ -7,10 +7,14 @@ import {
 } from "./types";
 import { REASONING_LEVELS, type ReasoningLevel } from "../../../lib/llm/types";
 import { isUuid } from "../../../lib/uuid";
+import {
+  CLIENT_OUT_OF_DATE_CODE,
+  CLIENT_OUT_OF_DATE_MESSAGE,
+} from "../../../lib/legacyWorkflowsApi";
 
 type ValidationResult<T> =
   | { ok: true; value: T }
-  | { ok: false; detail: string };
+  | { ok: false; detail: string; code?: string };
 
 export type ChatDocumentReference = {
   filename: string;
@@ -209,6 +213,16 @@ export function parseChatMessages(
       return {
         ok: false,
         detail: `messages[${index}].content must be a string or null`,
+      };
+    }
+
+    // A client from before the skills rename sends `workflow`. Parsing on
+    // without it would run the turn without the skill the user picked.
+    if (message.workflow !== undefined && message.skill === undefined) {
+      return {
+        ok: false,
+        code: CLIENT_OUT_OF_DATE_CODE,
+        detail: CLIENT_OUT_OF_DATE_MESSAGE,
       };
     }
 
