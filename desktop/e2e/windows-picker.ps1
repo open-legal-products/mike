@@ -11,59 +11,79 @@ if ($OwnerHandle -eq 0 -or !(Test-Path -LiteralPath $FilePath -PathType Leaf)) {
 }
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-Add-Type -Namespace Mike -Name Picker -MemberDefinition @'
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+# The common dialog exposes different UI Automation IDs on different
+# versions of Windows. Find the visible edit inside its file name combo
+# and the default button using the native controls of this popup only.
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class MikePicker {
+    private delegate bool Visit(IntPtr window, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Visit visitor, IntPtr data);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int size);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+
+    private static string ClassName(IntPtr handle) {
+        var name = new StringBuilder(128);
+        GetClassName(handle, name, name.Capacity);
+        return name.ToString();
+    }
+
+    public static IntPtr[] Controls(IntPtr dialog) {
+        var field = IntPtr.Zero;
+        var open = IntPtr.Zero;
+        int candidates = 0;
+        EnumChildWindows(dialog, (handle, unused) => {
+            if (!IsWindowVisible(handle)) return true;
+            var name = ClassName(handle);
+            if (name == "Button" && GetDlgCtrlID(handle) == 1) open = handle; // IDOK
+            if (name == "Edit" && ClassName(GetParent(handle)) == "ComboBox") {
+                field = handle;
+                candidates++;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return new [] { candidates == 1 ? field : IntPtr.Zero, open };
+    }
+}
 '@
 
-function Find-Control($parent, $property, $value) {
-    $condition = [PropertyCondition]::new($property, $value)
-    $parent.FindFirst([TreeScope]::Descendants, $condition)
-}
-
 $owner = [IntPtr]::new($OwnerHandle)
-$automationId = [AutomationElement]::AutomationIdProperty
-$controlType = [AutomationElement]::ControlTypeProperty
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $waitingFor = "an enabled dialog owned by Electron"
 while ($timer.Elapsed.TotalSeconds -lt 30) {
     Start-Sleep -Milliseconds 150
     # GW_ENABLEDPOPUP returns the owner itself when there is no enabled popup.
-    $popup = [Mike.Picker]::GetWindow($owner, 6)
+    $popup = [MikePicker]::GetWindow($owner, 6)
     if ($popup -eq [IntPtr]::Zero -or $popup -eq $owner) { continue }
-    if ([Mike.Picker]::GetAncestor($popup, 3) -ne $owner) { continue } # GA_ROOTOWNER
+    if ([MikePicker]::GetAncestor($popup, 3) -ne $owner) { continue } # GA_ROOTOWNER
 
     $dialog = [AutomationElement]::FromHandle($popup)
     if ($dialog.Current.ClassName -ne "#32770") { continue }
 
-    # Use the common dialog's IDs, independent of the Windows display language.
-    # Restrict the edit lookup to File name so it cannot select the address bar.
-    $waitingFor = "the File name control"
-    $edit = Find-Control $dialog $automationId "FileNameControlHost"
-    if (!$edit) { $edit = Find-Control $dialog $automationId "1148" }
-    if (!$edit) { continue }
-    if ($edit.Current.ControlType -ne [ControlType]::Edit) {
-        $edit = Find-Control $edit $controlType ([ControlType]::Edit)
-    }
-    if (!$edit -or !$edit.Current.IsEnabled) { continue }
-
+    $waitingFor = "a unique editable file name"
+    $edit, $open = [MikePicker]::Controls($popup)
+    if ($edit -eq [IntPtr]::Zero) { continue }
     $waitingFor = "the Open button"
-    # The default Open control can be exposed as a split button.
-    $open = $dialog.FindFirst([TreeScope]::Descendants, [AndCondition]::new(
-        [PropertyCondition]::new($automationId, "1"),
-        [PropertyCondition]::new([AutomationElement]::ClassNameProperty, "Button")
-    ))
-    if (!$open) { continue }
+    if ($open -eq [IntPtr]::Zero) { continue }
+
     $waitingFor = "the file name to be accepted"
-    $field = $edit.GetCurrentPattern([ValuePattern]::Pattern)
+    $field = [AutomationElement]::FromHandle($edit).GetCurrentPattern([ValuePattern]::Pattern)
     $field.SetValue($FilePath)
-    if ($field.Current.Value -cne $FilePath -or !$open.Current.IsEnabled) { continue }
-    $open.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    if ($field.Current.Value -cne $FilePath) { continue }
+    # BM_CLICK works for both ordinary and split Open buttons.
+    if (![MikePicker]::PostMessage($open, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)) {
+        throw "Could not click Open"
+    }
     $waitingFor = "the Open dialog to close"
     while ($timer.Elapsed.TotalSeconds -lt 30) {
-        if ([Mike.Picker]::GetWindow($owner, 6) -ne $popup) { exit 0 }
+        if ([MikePicker]::GetWindow($owner, 6) -ne $popup) { exit 0 }
         Start-Sleep -Milliseconds 100
     }
 }
