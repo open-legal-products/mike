@@ -222,8 +222,22 @@ The engine keeps separate decisions separate, which has two visible effects:
   the start of the next one, is refused with a message for the model to pass
   on. A substitution over a pending insertion or deletion first accepts it,
   as the XML rewriter always did.
-- Two edits in one call may not touch each other; the second is reported back
-  so the model can combine them.
+- Two inline edits in one call may not touch each other; the second is
+  reported back so the model can combine them. A paragraph inserted after a
+  paragraph whose end is also edited uses its next neighbour in the same
+  container, copying the requested paragraph's look, to keep the decisions
+  independent. For an ordinary insertion without `format_like`, this rerouting
+  requires matching uniform source font and paragraph properties (list membership
+  and level are restored separately). Inherited, mixed, or otherwise differing
+  source properties that cannot be proven safe are conservatively refused. A
+  successful same-call font edit of the copy neighbour must also be an identical
+  whole-paragraph write on the anchor; partial or differing writes are refused.
+  The earlier safe edits remain, with no insertion card, bytes, or replay step.
+  Explicit `format_like` retains its existing best-effort semantics.
+  If there is no safe neighbour (for example, at the end of a table cell), the
+  insertion is refused. If saved revision IDs are missing or shared between
+  cards, the whole call is refused without publishing its bytes or replay.
+  A pending card with no revision ID cannot be marked accepted or rejected.
 
 A package the engine will not open, or whose paragraphs do not line up with
 the accepted view, falls back to the XML rewriter in
