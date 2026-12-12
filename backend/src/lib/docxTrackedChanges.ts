@@ -311,6 +311,8 @@ export function collapseDiff(find: string, replace: string): { deleted: string; 
     let leading = 0;
     const minLen = Math.min(find.length, replace.length);
     while (leading < minLen && find[leading] === replace[leading]) leading++;
+    // Offsets stay in UTF-16 units, but neither boundary may split a code point.
+    if (leading > 0 && find.codePointAt(leading - 1)! > 0xffff) leading--;
     let trailing = 0;
     while (
         trailing < minLen - leading &&
@@ -318,6 +320,7 @@ export function collapseDiff(find: string, replace: string): { deleted: string; 
     ) {
         trailing++;
     }
+    if (trailing > 0 && find.codePointAt(find.length - trailing - 1)! > 0xffff) trailing--;
     const deleted = find.slice(leading, find.length - trailing);
     const inserted = replace.slice(leading, replace.length - trailing);
     return { deleted, inserted, leadingEq: leading, trailingEq: trailing };
