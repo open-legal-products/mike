@@ -269,27 +269,147 @@ remain an unreferenced object. Never remove an object merely because a review
 row is missing after a timeout: history can be deleted after a successful
 publication while its document version stays.
 
-### Workflows renamed to skills
+### Workflows renamed to skills (3.0.0)
 
+3.0.0 renames workflows to skills in the database, the API and every client.
 `20261210_02_rename_workflows_to_skills.sql` renames the workflow tables,
 columns and functions to their skill names (`workflows` becomes `skills`,
 `workflow_id` becomes `skill_id`, and so on) and converts the stored values
-that used the old name. The backend before this release cannot find its tables
-once the migration has run, and the backend from this release cannot find them
-before it, so this upgrade is not a rolling one: stop the API and worker
-processes, apply the migration, reload the PostgREST schema cache, then start
-the new backend, frontend and Word add-in together. A backend rollback needs a
-database restore; take the backup first.
+that used the old name. A 2.x backend cannot find its tables once the
+migration has run, and the 3.0.0 backend cannot find them before it, so this
+upgrade is not a rolling one. Plan a short outage: stop every 2.x backend and
+worker, back up, migrate, check, then start 3.0.0.
 
 The migration rewrites saved answers that applied a workflow, so on a large
 `chat_messages` table it runs for as long as one pass over that table takes.
+It runs in one transaction: if it fails, nothing is renamed and the file stays
+pending.
 
-What changes for an operator:
+> **Already running `main` or a `2.1.0-dev.N` image?** Images built from
+> `main` since 12 December 2026 (`2.1.0-dev.140` and later, and the `main`
+> tag) contain this migration, and Compose's `db-init` or the Vercel start
+> script applies it on start. Check the ledger before following the steps
+> below:
+>
+> ```sql
+> select filename, applied_at from public.schema_migrations
+> where filename = '20261210_02_rename_workflows_to_skills.sql';
+> ```
+>
+> If it returns a row, the database is already renamed: any 2.x backend,
+> worker or `workflow-sync` job still pointed at it is failing and must be
+> replaced, and upgrading to 3.0.0 is an ordinary upgrade.
 
+#### Docker Compose
+
+Run these from the directory with your `docker-compose.yml` and `.env`.
+
+1. Stop the stack, so no 2.x backend or worker is running when `db-init`
+   migrates. Let running assistant answers finish first.
+
+   ```bash
+   docker compose stop
+   ```
+2. Back up the database volume while it is stopped, and note the image tag
+   you are running (`MIKE_IMAGE_TAG`, or the `VERSION` of your checkout). A
+   copy of the stopped volume restores exactly, auth users included:
+
+   ```bash
+   docker volume ls --filter name=db_data      # e.g. mike_db_data
+   docker run --rm -v mike_db_data:/data -v "$PWD":/backup alpine \
+     tar czf /backup/mike-db-before-3.0.0.tgz -C /data .
+   ```
+
+   Object storage is not changed by this upgrade.
+3. Pull 3.0.0: update your checkout (or set `MIKE_IMAGE_TAG=3.0.0` in `.env`),
+   then `docker compose pull`.
+4. Let `db-init` migrate, on its own (this also starts `db` and `auth`):
+
+   ```bash
+   docker compose run --rm db-init
+   ```
+
+   A non-zero exit means a migration failed and was rolled back; nothing is
+   renamed. Fix the cause (see "Forks with their own SQL" below) and run it
+   again.
+5. Check the ledger and the schema:
+
+   ```bash
+   docker compose exec -T db psql -U postgres -c "
+     select filename, applied_at from public.schema_migrations
+     where filename = '20261210_02_rename_workflows_to_skills.sql';
+     select to_regclass('public.skills') as skills,
+            to_regclass('public.workflows') as workflows;"
+   ```
+
+   Expect one ledger row, `skills` present and `workflows` empty (null).
+6. Start the backend without the web app, and smoke-test it. This also starts
+   PostgREST (`rest`) and runs `skill-sync`:
+
+   ```bash
+   docker compose up -d backend
+   docker compose logs rest | grep -i "schema cache"
+   curl -fsS http://localhost:3001/health
+   curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3001/workflows   # 410
+   ```
+
+   PostgREST was stopped during the migration, so it loads the renamed
+   schema when it starts; its log shows the schema cache loaded after the
+   migration time. If you left `rest` running through the migration, run
+   `docker compose restart rest` (a stale cache answers the new table names
+   with `PGRST205`). `/workflows` answers 410: the old API path is gone on
+   purpose (see "After the upgrade"). Use your `BACKEND_PORT` if you changed
+   it.
+7. Start the rest, and remove the `workflow-sync` container the 2.x file
+   created (the service is now `skill-sync`):
+
+   ```bash
+   docker compose up -d --remove-orphans
+   ```
+
+   Sign in, open **Skills**, and reopen a chat that used one.
+
+#### Vercel and other hosts that migrate on start
+
+On Vercel, `backend/scripts/vercel-start.sh` runs `migrate.sh up` whenever an
+API or worker instance boots. The first 3.0.0 instance to start therefore
+renames the tables while 2.x instances may still be serving, and every 2.x
+instance fails from then on. Drain the old deployment before any new instance
+can boot:
+
+1. Back up the database (on Supabase, a backup or point-in-time restore point
+   taken just before you start).
+2. Make sure no preview deployment shares the production `DATABASE_URL` or
+   `POSTGRES_URL_NON_POOLING`. A preview's first request would migrate
+   production.
+3. Stop traffic to the 2.x deployment, for example with a firewall rule that
+   denies everyone but your own IP. Pausing the project also works, but then
+   the new deployment cannot boot either until you resume it.
+4. Deploy and promote 3.0.0, then open it yourself so one instance boots and
+   migrates. Run the ledger check above against the database and confirm the
+   app loads its skills.
+5. Lift the block.
+
+Any other platform that runs `migrate.sh up` in its start command needs the
+same order: no 2.x process running when the first 3.0.0 process starts.
+
+#### After the upgrade
+
+- **Open tabs and task panes.** The web app, Word add-in and desktop app ship
+  with the backend. A browser tab or Word pane left open from 2.x calls the
+  old API: the backend answers it with a 410 (`/workflows`,
+  `/workflow-addons`) or a 400 (a chat, tabular review or upload that still
+  uses the old field names), both with the code `client_out_of_date` and a
+  message asking the user to reload. Nothing the old client sent is accepted
+  under the old names, so nothing is silently dropped. Reloading fixes it.
+- **Word device-only chats** are not in the database, so the migration does
+  not reach them. The 3.0.0 add-in reads their old `workflow` fields as
+  skills when it opens them.
 - The API paths are `/skills` and `/skill-addons`. The web app redirects
   `/workflows` pages to `/skills`.
 - The release job is `npm run sync:skills`, and the Compose service is
-  `skill-sync`. `npm run sync:workflows` still runs the same job.
+  `skill-sync`. `npm run sync:workflows` runs the same command, with the same
+  flags and exit status.
 - `WORKFLOW_CONTRIBUTIONS_ENABLED` and
   `NEXT_PUBLIC_WORKFLOW_CONTRIBUTIONS_ENABLED` are now
   `SKILL_CONTRIBUTIONS_ENABLED` and `NEXT_PUBLIC_SKILL_CONTRIBUTIONS_ENABLED`.
@@ -298,6 +418,117 @@ What changes for an operator:
   `MIKE_WORKFLOWS_GITHUB_TOKEN` keep their names: they name the
   `mike-workflows` repository the catalog comes from. Object-storage keys
   under `workflow-references/` and `mike-workflows/` are unchanged too.
+
+#### Rolling back
+
+There is no down migration. After the rename, a 2.x backend cannot run on
+the migrated database and 3.0.0 cannot run on a restored 2.x one, so a
+rollback means restoring the backup **and** going back to the 2.x images (or
+checkout) together. Anything written after the upgrade is lost. For Compose,
+put the volume copy from step 2 back:
+
+```bash
+docker compose down                          # keeps volumes
+docker volume rm mike_db_data && docker volume create mike_db_data
+docker run --rm -v mike_db_data:/data -v "$PWD":/backup alpine \
+  tar xzf /backup/mike-db-before-3.0.0.tgz -C /data
+MIKE_IMAGE_TAG=<your 2.x tag> docker compose up -d
+```
+
+Do not try to rename the tables back by
+hand: the migration also re-created 37 functions and converted stored values.
+
+#### Forks with their own SQL
+
+The migration renames tables, columns and functions in place. Views,
+policies and foreign keys follow a rename on their own. Two things do not:
+
+- **Objects that depend on a function the migration drops.** The 13
+  functions listed under "Functions" below are dropped and created under new
+  names, without `cascade`. A view, function or other object of yours that
+  depends on one makes the migration fail and roll back.
+- **SQL that names the old objects in text**: PL/pgSQL and string-bodied SQL
+  functions, scheduled jobs, reports, external tools. They keep running until
+  their next call, then fail.
+
+Before upgrading, list both. Anything you did not add yourself belongs to
+Mike, and the migration handles it.
+
+```sql
+-- 1. Objects that depend on the renamed tables or the dropped functions.
+--    Ones that depend on a dropped function block the migration: drop them
+--    first and re-create them against the new names afterwards.
+select pg_describe_object(d.classid, d.objid, d.objsubid) as dependent,
+       pg_describe_object(d.refclassid, d.refobjid, 0) as depends_on
+from pg_depend d
+where d.deptype = 'n'
+  and d.classid not in ('pg_constraint'::regclass, 'pg_trigger'::regclass)
+  and (
+    d.refobjid in (
+      select c.oid from pg_class c
+      where c.relnamespace = 'public'::regnamespace
+        and c.relname in ('workflows', 'hidden_workflows', 'workflow_shares',
+          'workflow_org_access_overrides', 'default_workflow_installations',
+          'mike_workflows', 'mike_workflow_assets', 'workflow_addons',
+          'workflow_open_source_submissions'))
+    or d.refobjid in (
+      select p.oid from pg_proc p
+      where p.pronamespace = 'public'::regnamespace
+        and p.proname in ('get_tabular_reviews_overview',
+          'get_workflow_filter_options', 'get_workflow_ids_overview',
+          'get_workflows_overview', 'install_missing_default_workflows',
+          'replace_mike_workflows', 'workflow_access_role',
+          'workflow_access_scope', 'workflow_is_ownerless',
+          'workflow_list_access'))
+  )
+order by 2, 1;
+
+-- 2. Functions whose source names a workflow object. Run it again after
+--    the upgrade: Mike's own functions no longer match, so whatever is
+--    still listed is yours and fails at its next call until updated.
+select p.oid::regprocedure as function
+from pg_proc p
+where p.pronamespace = 'public'::regnamespace
+  and p.prosrc ~* 'workflow'
+order by 1;
+```
+
+Old and new names, as the migration applies them:
+
+| Kind | Before 3.0.0 | From 3.0.0 |
+| --- | --- | --- |
+| Table | `workflows` | `skills` |
+| Table | `hidden_workflows` | `hidden_skills` |
+| Table | `workflow_shares` | `skill_shares` |
+| Table | `workflow_org_access_overrides` | `skill_org_access_overrides` |
+| Table | `default_workflow_installations` | `default_skill_installations` |
+| Table | `mike_workflows` | `mike_skills` |
+| Table | `mike_workflow_assets` | `mike_skill_assets` |
+| Table | `workflow_addons` | `skill_addons` |
+| Table | `workflow_open_source_submissions` | `skill_open_source_submissions` |
+| Column | `chat_messages.workflow`, `word_chat_messages.workflow` | `.skill` |
+| Column | `workflow_id` on `documents`, `quick_actions`, `tabular_reviews`, `hidden_skills`, `default_skill_installations`, `skill_shares`, `skill_org_access_overrides`, `skill_open_source_submissions` | `skill_id` |
+| Column | `mike_skill_assets.mike_workflow_id` | `mike_skill_id` |
+| Column | `mike_skills.workflow_key` | `skill_key` |
+| Constraint, index, trigger | any name containing `workflow` on the tables above | `workflow` replaced by `skill` |
+| Function | `get_workflows_overview` | `get_skills_overview` |
+| Function | `get_workflow_ids_overview` | `get_skill_ids_overview` |
+| Function | `get_workflow_filter_options` | `get_skill_filter_options` |
+| Function | `install_missing_default_workflows` | `install_missing_default_skills` |
+| Function | `replace_mike_workflows` | `replace_mike_skills` |
+| Function | `workflow_access_role` | `skill_access_role` |
+| Function | `workflow_access_scope` | `skill_access_scope` |
+| Function | `workflow_is_ownerless` | `skill_is_ownerless` |
+| Function | `workflow_list_access` | `skill_list_access` |
+| Function | `get_tabular_reviews_overview` | same name and arguments; its `workflow_id` result column is `skill_id` |
+| Value | `documents.library_kind = 'workflow_asset'` | `'skill_asset'` |
+| Value | `upload_sessions.purpose = 'workflow_reference_create'` / `'workflow_reference_replace'` | `'skill_reference_create'` / `'skill_reference_replace'` |
+| Value | `upload_sessions.destination`: `scope: 'workflow'`, `workflow_id` | `scope: 'skill'`, `skill_id` |
+| Value | `kind = 'workflow'` in `org_departure_archives`, `org_private_content_access`, and `org_departure_events.detail` | `'skill'` |
+| Value | `audit_events.action = 'workflow.applied'`, `surface = 'workflows'`, `detail.workflow_id`, `detail.kind = 'workflow'` | `'skill.applied'`, `'skills'`, `detail.skill_id`, `'skill'` |
+| Value | saved events `{"type": "workflow_applied", "workflow_id": …}` in `chat_messages.content`, `word_chat_messages.content` and queued `audit.chat_turn` jobs, including a subagent's nested `events` | `{"type": "skill_applied", "skill_id": …}` |
+| Value | default quick-action prompts "Execute this workflow on …" | "Execute this skill on …" |
+| Trigger argument | `org_archive_cleanup` and `clear_org_private_item_access` on `skills` pass `'workflow'` | pass `'skill'` |
 
 ### Adopting the ledger on an older deployment
 
@@ -865,7 +1096,7 @@ default tag is the version in `/VERSION` of the checkout you run compose from,
 so images and the database migrations they apply always belong together:
 
 ```bash
-MIKE_IMAGE_TAG=2.1.0
+MIKE_IMAGE_TAG=3.0.0
 docker compose pull
 docker compose up --no-build -d
 ```
