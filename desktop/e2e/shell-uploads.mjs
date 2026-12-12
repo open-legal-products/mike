@@ -39,6 +39,7 @@ export async function checkShellUploads(app, page, root) {
       }
     });
     assert.deepEqual(received, new Map(expected.map((name) => [name, files.get(name)])));
+    console.log("Verified upload", selector);
   }
 
   const first = path.join(root, "Case summary.txt");

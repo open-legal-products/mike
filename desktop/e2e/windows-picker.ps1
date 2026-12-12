@@ -18,11 +18,8 @@ Add-Type -Namespace Mike -Name Picker -MemberDefinition @'
     public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
 '@
 
-function Find-Control($parent, $property, $value, $type) {
+function Find-Control($parent, $property, $value) {
     $condition = [PropertyCondition]::new($property, $value)
-    if ($type) {
-        $condition = [AndCondition]::new($condition, [PropertyCondition]::new($controlType, $type))
-    }
     $parent.FindFirst([TreeScope]::Descendants, $condition)
 }
 
@@ -53,12 +50,21 @@ while ($timer.Elapsed.TotalSeconds -lt 30) {
     if (!$edit -or !$edit.Current.IsEnabled) { continue }
 
     $waitingFor = "the Open button"
-    $open = Find-Control $dialog $automationId "1" ([ControlType]::Button)
+    # The default Open control can be exposed as a split button.
+    $open = $dialog.FindFirst([TreeScope]::Descendants, [AndCondition]::new(
+        [PropertyCondition]::new($automationId, "1"),
+        [PropertyCondition]::new([AutomationElement]::ClassNameProperty, "Button")
+    ))
     if (!$open) { continue }
+    $waitingFor = "the file name to be accepted"
     $field = $edit.GetCurrentPattern([ValuePattern]::Pattern)
     $field.SetValue($FilePath)
     if ($field.Current.Value -cne $FilePath -or !$open.Current.IsEnabled) { continue }
     $open.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
-    exit 0
+    $waitingFor = "the Open dialog to close"
+    while ($timer.Elapsed.TotalSeconds -lt 30) {
+        if ([Mike.Picker]::GetWindow($owner, 6) -ne $popup) { exit 0 }
+        Start-Sleep -Milliseconds 100
+    }
 }
 throw "Timed out waiting for $waitingFor (Electron HWND $OwnerHandle)."

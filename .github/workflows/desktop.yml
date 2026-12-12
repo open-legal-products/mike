@@ -95,6 +95,7 @@ jobs:
         shell: pwsh
         run: ./scripts/install-test-build.ps1 -CheckWindow
       - run: npm run e2e:shell
+        timeout-minutes: 4
 
   unit:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).

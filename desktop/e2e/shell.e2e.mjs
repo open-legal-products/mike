@@ -92,6 +92,8 @@ try {
   app = await launch(profile);
   page = await app.firstWindow();
   await firmWorkspace(page);
+  page.setDefaultTimeout(20_000);
+  console.log("Reopened the saved workspace. Checking file uploads.");
   await checkShellUploads(app, page, root);
   await checkShellNavigation(app, page, origin);
   await firmWorkspace(page);
@@ -106,8 +108,9 @@ try {
   console.log("Packaged shell: connection screen, hosted address refused, self-hosted server saved and reopened, --server-url and bridge isolation passed.");
 } finally {
   try {
-    if (app && !app.process().killed) await app.close();
+    if (app && app.process().exitCode === null) await app.close();
   } finally {
+    server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     await printVideos();
