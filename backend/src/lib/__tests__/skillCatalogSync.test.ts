@@ -340,8 +340,11 @@ function refusingFetch(status: number, headers?: Record<string, string>) {
 
 describe("skill catalog synchronization when GitHub refuses", () => {
   beforeEach(() => {
-    vi.stubEnv("MIKE_WORKFLOWS_GITHUB_TOKEN", "");
-    vi.stubEnv("MIKE_WORKFLOWS_REF", "main");
+    vi.stubEnv("MIKE_SKILLS_GITHUB_TOKEN", "");
+    vi.stubEnv("MIKE_SKILLS_REF", "main");
+    // The settings' earlier names are still read when the new ones are unset.
+    vi.stubEnv("MIKE_WORKFLOWS_GITHUB_TOKEN", undefined);
+    vi.stubEnv("MIKE_WORKFLOWS_REF", undefined);
   });
   afterEach(() => {
     vi.unstubAllEnvs();

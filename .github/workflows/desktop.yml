@@ -200,11 +200,11 @@ jobs:
       # through the GitHub API. Unauthenticated calls share a 60/hour budget
       # per source IP, which hosted runners exhaust — the API answers 403 —
       # so the importer gets the job's own read-only token
-      # (MIKE_WORKFLOWS_GITHUB_TOKEN, see backend/src/lib/skillCatalogSource.ts).
+      # (MIKE_SKILLS_GITHUB_TOKEN, see backend/src/lib/skillCatalogSource.ts).
       - name: Build backend and standalone frontend
         run: npm run local:build --prefix desktop
         env:
-          MIKE_WORKFLOWS_GITHUB_TOKEN: ${{ github.token }}
+          MIKE_SKILLS_GITHUB_TOKEN: ${{ github.token }}
 
       - name: Stage the stack and package MikeOSS.app (ad-hoc signed)
         run: |

@@ -16,9 +16,13 @@ const COMMIT = "a".repeat(40);
 // Anonymous unless a test passes a token, and resolved through the mocked
 // commit lookup, whatever the machine running the suite has configured.
 beforeEach(() => {
-  vi.stubEnv("MIKE_WORKFLOWS_GITHUB_TOKEN", "");
-  vi.stubEnv("MIKE_WORKFLOWS_REF", "main");
-  vi.stubEnv("MIKE_WORKFLOWS_REPOSITORY", "Open-Legal-Products/mike-skills");
+  vi.stubEnv("MIKE_SKILLS_GITHUB_TOKEN", "");
+  vi.stubEnv("MIKE_SKILLS_REF", "main");
+  vi.stubEnv("MIKE_SKILLS_REPOSITORY", "Open-Legal-Products/mike-skills");
+  // The settings' earlier names are still read when the new ones are unset.
+  vi.stubEnv("MIKE_WORKFLOWS_GITHUB_TOKEN", undefined);
+  vi.stubEnv("MIKE_WORKFLOWS_REF", undefined);
+  vi.stubEnv("MIKE_WORKFLOWS_REPOSITORY", undefined);
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -212,6 +216,59 @@ describe("GitHub skill catalog preparation", () => {
   });
 });
 
+describe("skill catalog source settings", () => {
+  const PINNED = "b".repeat(40);
+
+  it("reads the earlier MIKE_WORKFLOWS_* names when the new ones are unset", async () => {
+    vi.stubEnv("MIKE_SKILLS_REPOSITORY", undefined);
+    vi.stubEnv("MIKE_SKILLS_REF", undefined);
+    vi.stubEnv("MIKE_WORKFLOWS_REPOSITORY", "example-org/earlier-catalog");
+    vi.stubEnv("MIKE_WORKFLOWS_REF", PINNED);
+    await expect(resolveSkillSourceCommit()).resolves.toEqual({
+      repository: "example-org/earlier-catalog",
+      ref: PINNED,
+      commit: PINNED,
+    });
+  });
+
+  it("prefers MIKE_SKILLS_* over the earlier names", async () => {
+    vi.stubEnv("MIKE_SKILLS_REPOSITORY", "example-org/catalog");
+    vi.stubEnv("MIKE_SKILLS_REF", PINNED);
+    vi.stubEnv("MIKE_WORKFLOWS_REPOSITORY", "example-org/earlier-catalog");
+    vi.stubEnv("MIKE_WORKFLOWS_REF", "c".repeat(40));
+    await expect(resolveSkillSourceCommit()).resolves.toEqual({
+      repository: "example-org/catalog",
+      ref: PINNED,
+      commit: PINNED,
+    });
+  });
+
+  it("sends a token set under the earlier name when the new one is empty", async () => {
+    vi.stubEnv("MIKE_SKILLS_GITHUB_TOKEN", "");
+    vi.stubEnv("MIKE_WORKFLOWS_GITHUB_TOKEN", "synthetic-earlier-token");
+    const fetchImpl = vi.fn(
+      async (_url: string | URL | Request, _init?: RequestInit) =>
+        new Response(JSON.stringify({ sha: COMMIT }), { status: 200 }),
+    );
+    await resolveSkillSourceCommit({ fetchImpl: fetchImpl as typeof fetch });
+    expect(fetchImpl.mock.calls[0][1]?.headers).toMatchObject({
+      Authorization: "Bearer synthetic-earlier-token",
+    });
+  });
+
+  it("names the current settings when a value is malformed", async () => {
+    vi.stubEnv("MIKE_SKILLS_REPOSITORY", "not-a-repository");
+    await expect(resolveSkillSourceCommit()).rejects.toThrow(
+      "MIKE_SKILLS_REPOSITORY must use the owner/repository form",
+    );
+    vi.stubEnv("MIKE_SKILLS_REPOSITORY", "example-org/catalog");
+    vi.stubEnv("MIKE_SKILLS_REF", " ");
+    await expect(resolveSkillSourceCommit()).rejects.toThrow(
+      "MIKE_SKILLS_REF must be between 1 and 200 characters",
+    );
+  });
+});
+
 function statusFetch(
   responses: Array<{ status: number; headers?: Record<string, string> }>,
 ) {
@@ -257,7 +314,7 @@ describe("GitHub skill source failures", () => {
     },
   );
 
-  it("names MIKE_WORKFLOWS_GITHUB_TOKEN when the anonymous limit is exhausted", async () => {
+  it("names MIKE_SKILLS_GITHUB_TOKEN when the anonymous limit is exhausted", async () => {
     const fetchImpl = statusFetch([
       { status: 403, headers: { "x-ratelimit-remaining": "0" } },
     ]);
@@ -270,9 +327,7 @@ describe("GitHub skill source failures", () => {
       rateLimited: true,
       kind: "skills.source_rate_limited",
     });
-    expect((error as Error).message).toContain(
-      "set MIKE_WORKFLOWS_GITHUB_TOKEN",
-    );
+    expect((error as Error).message).toContain("set MIKE_SKILLS_GITHUB_TOKEN");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -324,8 +379,8 @@ describe("GitHub skill source failures", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it("sends MIKE_WORKFLOWS_GITHUB_TOKEN with the archive download too", async () => {
-    vi.stubEnv("MIKE_WORKFLOWS_GITHUB_TOKEN", "synthetic-token-value");
+  it("sends MIKE_SKILLS_GITHUB_TOKEN with the archive download too", async () => {
+    vi.stubEnv("MIKE_SKILLS_GITHUB_TOKEN", "synthetic-token-value");
     const fetchImpl = vi.fn(
       async (_url: string | URL | Request, _init?: RequestInit) =>
         new Response("refused", {
@@ -346,7 +401,7 @@ describe("GitHub skill source failures", () => {
         retryDelaysMs: [],
       }).catch((caught: unknown) => caught);
       expect(error).toMatchObject({ status: 403, authenticated: true });
-      expect((error as Error).message).not.toContain("set MIKE_WORKFLOWS_GITHUB_TOKEN");
+      expect((error as Error).message).not.toContain("set MIKE_SKILLS_GITHUB_TOKEN");
       expect(fetchImpl).toHaveBeenCalledTimes(2);
       for (const [, init] of fetchImpl.mock.calls) {
         expect(init?.headers).toMatchObject({

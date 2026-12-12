@@ -170,7 +170,7 @@ case "$role" in
     # The catalog lives in the database, so a failed sync only delays new
     # skills. GitHub's anonymous API limit is shared by Vercel's outbound
     # addresses and often answers 403, so retry in the background for two
-    # hours instead of holding up the workers (set MIKE_WORKFLOWS_GITHUB_TOKEN
+    # hours instead of holding up the workers (set MIKE_SKILLS_GITHUB_TOKEN
     # to avoid the limit).
     (
       for attempt in 1 2 3 4 5 6; do

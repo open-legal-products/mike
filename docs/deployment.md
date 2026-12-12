@@ -296,14 +296,18 @@ What changes for an operator:
   The old names are read when the new ones are unset.
 - The catalog repository is now
   [`Open-Legal-Products/mike-skills`](https://github.com/Open-Legal-Products/mike-skills);
-  it was named `mike-workflows`. A deployment that sets
-  `MIKE_WORKFLOWS_REPOSITORY=Open-Legal-Products/mike-workflows` should change
-  the value: the earlier name resolves only while GitHub redirects it. The
-  folders inside the repository (`assistant-workflows/`,
-  `tabular-review-workflows/`) keep their names.
+  it was named `mike-workflows`. A deployment that names
+  `Open-Legal-Products/mike-workflows` in its settings should change the
+  value: the earlier name resolves only while GitHub redirects it. The folders
+  inside the repository (`assistant-workflows/`, `tabular-review-workflows/`)
+  keep their names.
 - `MIKE_WORKFLOWS_REPOSITORY`, `MIKE_WORKFLOWS_REF` and
-  `MIKE_WORKFLOWS_GITHUB_TOKEN` keep their names. Object-storage keys under
-  `workflow-references/` and `mike-workflows/` are unchanged too.
+  `MIKE_WORKFLOWS_GITHUB_TOKEN` are now `MIKE_SKILLS_REPOSITORY`,
+  `MIKE_SKILLS_REF` and `MIKE_SKILLS_GITHUB_TOKEN`. The old names are read
+  when the new ones are unset. A new name that is set wins, so a pinned
+  `MIKE_WORKFLOWS_REF` stops applying once `MIKE_SKILLS_REF` is set.
+- Object-storage keys under `workflow-references/` and `mike-workflows/` are
+  unchanged.
 
 ### Adopting the ledger on an older deployment
 
@@ -391,7 +395,7 @@ cd backend
 npm run sync:skills
 ```
 
-The job resolves `MIKE_WORKFLOWS_REF`, downloads and validates the raw
+The job resolves `MIKE_SKILLS_REF`, downloads and validates the raw
 `Open-Legal-Products/mike-skills` archive, uploads reference assets to the
 configured S3-compatible storage, and transactionally replaces the active
 `mike_skills` catalog. Temporary archive and JSON files are deleted when the
@@ -400,7 +404,7 @@ backend; backend startup itself only reads the database. Docker Compose runs
 this sequence automatically for local/self-hosted deployments.
 
 The commit lookup uses GitHub's REST API, which allows 60 anonymous requests
-an hour per source address. Set `MIKE_WORKFLOWS_GITHUB_TOKEN` (a token with no
+an hour per source address. Set `MIKE_SKILLS_GITHUB_TOKEN` (a token with no
 scopes is enough) when the job reports that the limit is exhausted. If GitHub
 refuses, cannot be reached, or cuts a response off after answering, and
 `mike_skills` already holds active skills, the job keeps them, logs a
