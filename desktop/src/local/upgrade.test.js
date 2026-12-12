@@ -114,8 +114,32 @@ async function startCluster() {
     assert.ok(!fs.existsSync(path.join(pgdata, "postmaster.pid")), `unclean shutdown: ${stderr}`);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   };
-  return { withPg, stop };
+  return { withPg, stop, proc, dir, pgdata };
 }
+
+test("a killed Windows supervisor leaves no database listening", {
+  skip: process.platform !== "win32" || skip,
+}, async () => {
+  const { withPg, proc, dir, pgdata } = await startCluster();
+  try {
+    assert.equal(proc.kill("SIGKILL"), true);
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      try {
+        await withPg((c) => c.query("select 1"));
+      } catch (err) {
+        if (err.code === "ECONNREFUSED") return;
+      }
+      await sleep(100);
+    }
+    assert.fail("the database still accepted connections after the helper exited");
+  } finally {
+    // If the regression returns, clean up the isolated test cluster anyway.
+    spawnSync(path.join(paths.pgBin, "pg_ctl.exe"), ["-D", pgdata, "-m", "fast", "-t", "5", "stop"],
+      { windowsHide: true, env: localEnvironment() });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
 
 // GoTrue owns `auth` and creates auth.users at boot; the product schema only
 // references it (foreign keys, the signup/email triggers, and the password
@@ -162,7 +186,9 @@ async function fingerprint(withPg) {
   const results = await withPg((c) => c.query(sql));
   return (Array.isArray(results) ? results : [results])
     .flatMap((r) => r.rows.map((row) => Object.values(row).join("|")))
-    .join("\n");
+    // git show always uses LF. On Windows pg_get_functiondef preserves
+    // CRLF inside function bodies read from the current checkout.
+    .join("\n").replaceAll("\r\n", "\n");
 }
 
 const baselineSchema = () => git("show", `${BASELINE_REF}:backend/schema.sql`);
