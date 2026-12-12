@@ -29,7 +29,7 @@ const COMMIT = "b".repeat(40);
 
 async function sourceArchive() {
   const zip = new JSZip();
-  const archiveRoot = "mike-workflows-test";
+  const archiveRoot = "mike-skills-test";
   const root = `${archiveRoot}/assistant-workflows/proofread`;
   zip.file(
     `${root}/SKILL.md`,

@@ -18,7 +18,7 @@ const COMMIT = "a".repeat(40);
 beforeEach(() => {
   vi.stubEnv("MIKE_WORKFLOWS_GITHUB_TOKEN", "");
   vi.stubEnv("MIKE_WORKFLOWS_REF", "main");
-  vi.stubEnv("MIKE_WORKFLOWS_REPOSITORY", "Open-Legal-Products/mike-workflows");
+  vi.stubEnv("MIKE_WORKFLOWS_REPOSITORY", "Open-Legal-Products/mike-skills");
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -49,7 +49,7 @@ Run the test skill.
 
 async function archive(options: { duplicate?: boolean } = {}) {
   const zip = new JSZip();
-  const root = "mike-workflows-test/";
+  const root = "mike-skills-test/";
   for (const [key, title] of [
     ["compare-documents", "Compare Documents"],
     ["extract-key-terms", "Extract Key Terms"],

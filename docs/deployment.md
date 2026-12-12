@@ -294,10 +294,16 @@ What changes for an operator:
   `NEXT_PUBLIC_WORKFLOW_CONTRIBUTIONS_ENABLED` are now
   `SKILL_CONTRIBUTIONS_ENABLED` and `NEXT_PUBLIC_SKILL_CONTRIBUTIONS_ENABLED`.
   The old names are read when the new ones are unset.
+- The catalog repository is now
+  [`Open-Legal-Products/mike-skills`](https://github.com/Open-Legal-Products/mike-skills);
+  it was named `mike-workflows`. A deployment that sets
+  `MIKE_WORKFLOWS_REPOSITORY=Open-Legal-Products/mike-workflows` should change
+  the value: the earlier name resolves only while GitHub redirects it. The
+  folders inside the repository (`assistant-workflows/`,
+  `tabular-review-workflows/`) keep their names.
 - `MIKE_WORKFLOWS_REPOSITORY`, `MIKE_WORKFLOWS_REF` and
-  `MIKE_WORKFLOWS_GITHUB_TOKEN` keep their names: they name the
-  `mike-workflows` repository the catalog comes from. Object-storage keys
-  under `workflow-references/` and `mike-workflows/` are unchanged too.
+  `MIKE_WORKFLOWS_GITHUB_TOKEN` keep their names. Object-storage keys under
+  `workflow-references/` and `mike-workflows/` are unchanged too.
 
 ### Adopting the ledger on an older deployment
 
@@ -386,7 +392,7 @@ npm run sync:skills
 ```
 
 The job resolves `MIKE_WORKFLOWS_REF`, downloads and validates the raw
-`Open-Legal-Products/mike-workflows` archive, uploads reference assets to the
+`Open-Legal-Products/mike-skills` archive, uploads reference assets to the
 configured S3-compatible storage, and transactionally replaces the active
 `mike_skills` catalog. Temporary archive and JSON files are deleted when the
 job exits. Run this as a release job before directing traffic to the new

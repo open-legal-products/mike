@@ -6,7 +6,7 @@ import JSZip, { type JSZipObject } from "jszip";
 import { parse as parseYaml } from "yaml";
 import { AppError } from "./appError";
 
-const DEFAULT_REPOSITORY = "Open-Legal-Products/mike-workflows";
+const DEFAULT_REPOSITORY = "Open-Legal-Products/mike-skills";
 const DEFAULT_REF = "main";
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
 const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -931,7 +931,7 @@ export async function prepareSkillCatalog(
   options: SkillCatalogSourceOptions = {},
 ): Promise<PreparedSkillCatalog> {
   const directory = await mkdtemp(
-    path.join(options.temporaryRoot ?? tmpdir(), "mike-workflows-"),
+    path.join(options.temporaryRoot ?? tmpdir(), "mike-skills-"),
   );
   try {
     const archivePath = path.join(directory, "source.zip");

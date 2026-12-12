@@ -128,7 +128,7 @@ variables, and the [Sentry data audit](docs/sentry-data-audit.md).
 ## System skills
 
 Mike's system assistant and tabular-review skills are maintained in the
-[`Open-Legal-Products/mike-workflows`](https://github.com/Open-Legal-Products/mike-workflows)
+[`Open-Legal-Products/mike-skills`](https://github.com/Open-Legal-Products/mike-skills)
 repository. See [Contributing](CONTRIBUTING.md#mike-skills) for how they are
 packaged and synchronized with this application.
 
