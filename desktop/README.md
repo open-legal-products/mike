@@ -122,8 +122,15 @@ with `dist:win` on a Mac also produces the server-only Windows shell.
 Build on Windows x64 to include Windows services and native Node modules.
 A build without the bundled stack has nothing to run on the computer, so its
 first launch shows the connection screen, **Connect to a Mike server**, for a
-self-hosted server. `e2e:shell` checks that screen and a loopback server page
-in that smaller package.
+self-hosted server.
+
+After `npm run dist:shell --prefix desktop`, run `npm run e2e:shell --prefix desktop`
+in a desktop session. The tests use temporary profiles and loopback servers to
+check reconnecting after a network failure, login redirects, connector popups,
+external links, simultaneous downloads with the same name and file uploads.
+On Windows, Windows PowerShell and UI Automation operate the native Open
+dialog for the single file. Playwright selects multiple files and a directory.
+The server checks the bytes and paths, including a nested Unicode filename.
 
 ## Full local workspace
 
@@ -216,7 +223,9 @@ On macOS the web workspace also has Back and Forward buttons beside the window
 controls; they are part of the web app and hidden in a browser. The trackpad's
 swipe-between-pages gesture does the same, on macOS only.
 
-Use Ctrl in place of ⌘ on Windows. These product shortcuts apply in the web workspace.
+On Windows, use Alt+Left and Alt+Right for Back and Forward, or the side
+buttons on your mouse. Both stay within the current workspace. For the other
+shortcuts, use Ctrl in place of ⌘.
 
 ⌘1–⌘5 follow the sidebar's own order; ⌘, goes to the product's settings page
 per mac convention, so the shell's server picker lives on ⌘⇧,.
@@ -548,7 +557,10 @@ CI (`.github/workflows/desktop.yml`) checks the shell and full workspace on
 Apple Silicon and Windows x64. The Windows job runs the database upgrade and
 hard-exit tests, installs the NSIS build in a path containing spaces, and
 drives the installed executable through first run, relaunch, Pi chat, folder
-and startup tests. The Mac job also checks native library linkage, app size
+and startup tests. Both Windows installers must include the English locale
+and keep the Electron shell archive within 2 MiB. The server-only job also
+checks that closing the native window exits cleanly and that the next launch
+restores the saved window size. The Mac job checks native library linkage, app size
 and Pi recovery using POSIX signals. Each runner uploads only screenshots
 to its own `desktop-local-e2e-*` artifact.
 

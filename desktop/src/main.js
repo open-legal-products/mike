@@ -21,6 +21,7 @@ const LOCAL_BOOT_PAGE = path.join(__dirname, "pages", "local-boot.html");
 const FILE_ACCESS_PAGE = path.join(__dirname, "pages", "file-access.html");
 const FILE_ACCESS_URL = pathToFileURL(FILE_ACCESS_PAGE).href;
 const isMac = process.platform === "darwin";
+const isWindows = process.platform === "win32";
 const { selfHostedServerUrl, supportsLocalStack, workspaceMode } = require("./workspace");
 const fileAccess = require("./file-access");
 const loginItems = require("./login-item");
@@ -581,6 +582,17 @@ function createWindow() {
     });
   }
 
+  // Windows sends the same commands for mouse thumb buttons and keyboard
+  // browser keys. Keep these inside the workspace just like the View menu.
+  if (isWindows) {
+    win.on("app-command", (_event, command) => {
+      switch (command) {
+        case "browser-backward": return goHistory(-1);
+        case "browser-forward": return goHistory(1);
+      }
+    });
+  }
+
   win.on("enter-full-screen", applyTitlebarInset);
   win.on("leave-full-screen", applyTitlebarInset);
 
@@ -953,13 +965,13 @@ function buildMenu(url = "") {
         {
           label: "Back",
           enabled: inWebWorkspace,
-          accelerator: "CmdOrCtrl+[",
+          accelerator: isWindows ? "Alt+Left" : "CmdOrCtrl+[",
           click: () => goHistory(-1),
         },
         {
           label: "Forward",
           enabled: inWebWorkspace,
-          accelerator: "CmdOrCtrl+]",
+          accelerator: isWindows ? "Alt+Right" : "CmdOrCtrl+]",
           click: () => goHistory(1),
         },
         { type: "separator" },
@@ -1000,10 +1012,12 @@ function buildMenu(url = "") {
 // InstanceLock — the lock lives in userData.
 // The app is named MikeOSS, but its data stays in the "Mike" folder that
 // existing installations already use.
-app.setPath(
-  "userData",
-  process.env.MIKE_USER_DATA_DIR || path.join(app.getPath("appData"), "Mike"),
-);
+const profileDirectory = process.env.MIKE_USER_DATA_DIR || path.join(app.getPath("appData"), "Mike");
+fs.mkdirSync(profileDirectory, { recursive: true });
+app.setPath("userData", profileDirectory);
+
+// Use electron-builder.json's appId before opening any Windows taskbar items.
+if (isWindows) app.setAppUserModelId("com.openlegalproducts.mike");
 
 // One dock icon, one window; a second launch focuses the first instance.
 if (!app.requestSingleInstanceLock()) {

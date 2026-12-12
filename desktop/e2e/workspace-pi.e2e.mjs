@@ -149,7 +149,9 @@ try {
     .flatMap((item) => item.submenu?.items ?? [])
     .filter((item) => ["Back", "Forward"].includes(item.label))
     .map((item) => `${item.label} ${item.accelerator} ${item.enabled}`));
-  assert.deepEqual(menu, ["Back CmdOrCtrl+[ true", "Forward CmdOrCtrl+] true"]);
+  assert.deepEqual(menu, process.platform === "win32"
+    ? ["Back Alt+Left true", "Forward Alt+Right true"]
+    : ["Back CmdOrCtrl+[ true", "Forward CmdOrCtrl+] true"]);
   if (mac) {
     // Two fingers: the wheel events a trackpad swipe produces.
     await page.mouse.move(700, 400);
@@ -166,6 +168,17 @@ try {
     await swipe("left");
     await page.waitForURL(`${origin}/assistant`, deadline);
     await swipe("right");
+    await page.waitForURL(chatUrl, deadline);
+    await page.getByText(expectedAnswer, { exact: true }).last().waitFor(deadline);
+  }
+  if (process.platform === "win32") {
+    // Deliver the native window events raised by mouse side buttons.
+    const mouseNavigation = (command) => app.evaluate(({ BrowserWindow }, name) => {
+      BrowserWindow.getAllWindows()[0].emit("app-command", {}, name);
+    }, command);
+    await mouseNavigation("browser-backward");
+    await page.waitForURL(`${origin}/assistant`, deadline);
+    await mouseNavigation("browser-forward");
     await page.waitForURL(chatUrl, deadline);
     await page.getByText(expectedAnswer, { exact: true }).last().waitFor(deadline);
   }

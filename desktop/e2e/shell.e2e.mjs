@@ -12,12 +12,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
 import { LAUNCH_ARGS, packagedAppBinary } from "./helpers.mjs";
+import { checkShellNavigation, handleNavigationRoute } from "./shell-navigation.mjs";
+import { checkShellUploads, receiveUpload } from "./shell-uploads.mjs";
 import { printVideos, recordLaunch, videoOptions } from "./video.mjs";
 
 const server = createServer((request, response) => {
+  if (handleNavigationRoute(request, response)) return;
+  if (request.method === "POST" && request.url.startsWith("/upload?")) return receiveUpload(request, response);
   if (request.url === "/") {
     response.writeHead(200, { "content-type": "text/html" });
-    return response.end("<title>Mike test server</title><h1>Firm workspace</h1>");
+    return response.end(`<title>Mike test server</title><h1>Firm workspace</h1>
+      <input type="file" id="single">
+      <input type="file" id="multiple" multiple>
+      <input type="file" id="folder" webkitdirectory>`);
   }
   response.writeHead(404).end();
 });
@@ -39,7 +46,14 @@ try {
   const launch = async (userData, args = []) => recordLaunch(await electron.launch({
     executablePath: packagedAppBinary(path.join(import.meta.dirname, "..")),
     args: [...args, ...LAUNCH_ARGS],
-    env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_SERVER_URL: "" },
+    env: {
+      ...process.env,
+      MIKE_USER_DATA_DIR: userData,
+      MIKE_SERVER_URL: "",
+      MIKE_E2E_CAPTURE_EXTERNAL: path.join(root, "external.txt"),
+      MIKE_DOWNLOAD_DIR: path.join(root, "downloads"),
+      MIKE_E2E_DOWNLOAD_LOG: path.join(root, "downloads.jsonl"),
+    },
     ...videoOptions(),
   }));
   const firmWorkspace = async (page) => {
@@ -78,6 +92,9 @@ try {
   app = await launch(profile);
   page = await app.firstWindow();
   await firmWorkspace(page);
+  await checkShellUploads(app, page, root);
+  await checkShellNavigation(app, page, origin);
+  await firmWorkspace(page);
   await app.close();
 
   // --server-url opens a server for this launch only.
@@ -89,7 +106,7 @@ try {
   console.log("Packaged shell: connection screen, hosted address refused, self-hosted server saved and reopened, --server-url and bridge isolation passed.");
 } finally {
   try {
-    await app?.close();
+    if (app && !app.process().killed) await app.close();
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

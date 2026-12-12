@@ -93,7 +93,7 @@ jobs:
       - name: Install the Windows build
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/install-test-build.ps1
+        run: ./scripts/install-test-build.ps1 -CheckWindow
       - run: npm run e2e:shell
 
   unit:
