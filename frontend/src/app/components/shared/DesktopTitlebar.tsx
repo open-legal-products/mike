@@ -18,8 +18,20 @@ function navigationHistory(): NavigationHistory | null {
 function subscribe(onChange: () => void) {
     const history = navigationHistory();
     if (!history) return () => {};
-    history.addEventListener("currententrychange", onChange);
-    return () => history.removeEventListener("currententrychange", onChange);
+    // Next's app router writes the URL from a useInsertionEffect, and the
+    // Navigation API fires currententrychange synchronously inside that
+    // pushState or replaceState. React refuses an update scheduled there, so
+    // the change is passed on once the commit has finished.
+    let subscribed = true;
+    const notify = () =>
+        queueMicrotask(() => {
+            if (subscribed) onChange();
+        });
+    history.addEventListener("currententrychange", notify);
+    return () => {
+        subscribed = false;
+        history.removeEventListener("currententrychange", notify);
+    };
 }
 
 // Without the Navigation API there is no way to tell, so both stay usable.
