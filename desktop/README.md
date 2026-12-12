@@ -128,8 +128,7 @@ After `npm run dist:shell --prefix desktop`, run `npm run e2e:shell --prefix des
 in a desktop session. The tests use temporary profiles and loopback servers to
 check reconnecting after a network failure, login redirects, connector popups,
 external links, simultaneous downloads with the same name and file uploads.
-On Windows, Windows PowerShell and UI Automation operate the native Open
-dialog for the single file. Playwright selects multiple files and a directory.
+On Windows, a PowerShell test selects one file in the native Open dialog. Playwright selects multiple files and a directory.
 The server checks the bytes and paths, including a nested Unicode filename.
 
 ## Full local workspace
