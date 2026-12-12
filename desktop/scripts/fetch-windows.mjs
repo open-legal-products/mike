@@ -95,7 +95,9 @@ async function prepare() {
 try {
   await prepare();
   const destination = path.resolve(import.meta.dirname, "../local-stack/bin");
-  rmSync(destination, { recursive: true, force: true, maxRetries: 3 });
+  // A database-only fetch must preserve an already built workspace, including
+  // postgrest.exe beside libpq.dll. Full builds replace the entire service tree.
+  if (!postgresOnly) rmSync(destination, { recursive: true, force: true, maxRetries: 3 });
   cpSync(bin, destination, { recursive: true });
   console.log(`==> Staged Windows x64 services in ${destination}`);
 } finally {

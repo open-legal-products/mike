@@ -194,7 +194,7 @@ async function fingerprint(withPg) {
 const baselineSchema = () => git("show", `${BASELINE_REF}:backend/schema.sql`);
 const baselineMigrations = () =>
   git("ls-tree", "--name-only", BASELINE_REF, "backend/migrations/")
-    .split("\n").filter((f) => f.endsWith(".sql")).map((f) => path.basename(f)).sort();
+    .split(/\r?\n/).filter((f) => f.endsWith(".sql")).map((f) => path.basename(f)).sort();
 
 // What an installation created at BASELINE_REF looks like on disk: that
 // commit's schema.sql, and a ledger saying every migration shipped at that
