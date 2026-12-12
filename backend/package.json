@@ -14,7 +14,7 @@
     "prestart": "node scripts/check-node-version.cjs",
     "start": "node --enable-source-maps dist/index.js",
     "sync:skills": "node dist/jobs/syncSkills.js",
-    "sync:workflows": "npm run sync:skills",
+    "sync:workflows": "node dist/jobs/syncSkills.js",
     "test": "vitest run",
     "test:stack": "bash scripts/test-stack.sh",
     "test:coverage": "vitest run --coverage",
