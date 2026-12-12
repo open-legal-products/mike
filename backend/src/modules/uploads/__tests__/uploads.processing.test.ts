@@ -1940,6 +1940,7 @@ describe("upload processing", () => {
       },
       { error: null },
       { error: null },
+      { data: [], error: null },
       { data: [{ id: "session-clean" }], error: null },
       {
         data: [
@@ -1973,6 +1974,43 @@ describe("upload processing", () => {
       ]),
     );
     expect(db.remaining).toHaveLength(0);
+  });
+
+  it("reports a job that stopped renewing its lease, once per job", async () => {
+    const now = Date.now();
+    const abandoned = {
+      id: "job-abandoned",
+      attempts: 1,
+      locked_at: new Date(now - 4 * 60_000).toISOString(),
+    };
+    const sweep = () =>
+      scriptedDb([
+        { error: null },
+        { error: null },
+        { data: [], error: null },
+        { data: [abandoned], error: null },
+        { data: [], error: null },
+        { data: [], error: null },
+      ]);
+
+    const db = sweep();
+    await cleanupUploadSessions(db as never);
+    await cleanupUploadSessions(sweep() as never);
+
+    expect(db.calls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ table: "upload_processing_jobs", operation: "select" }),
+      ]),
+    );
+    expect(mocks.reportError).toHaveBeenCalledTimes(1);
+    const [error, context] = mocks.reportError.mock.calls[0] as [Error & { kind: string }, Record<string, any>];
+    expect(error.kind).toBe("upload.job_abandoned");
+    expect(context).toMatchObject({
+      level: "warning",
+      fingerprint: ["upload-job-abandoned"],
+      extra: { job_id: "job-abandoned", attempts: 1 },
+    });
+    expect(context.extra.silent_seconds).toBeGreaterThanOrEqual(240);
   });
 
   // A document uploaded on its own is filed under the workspace its session
