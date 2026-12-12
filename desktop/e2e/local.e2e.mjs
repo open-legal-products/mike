@@ -30,7 +30,7 @@
 
 import { _electron as electron } from "playwright-core";
 import pg from "pg";
-import { reportStartup } from "./boot-diagnostics.mjs";
+import { reportStartup, watchStartup } from "./boot-diagnostics.mjs";
 import { mkdirSync, rmSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -171,11 +171,7 @@ const launchApp = async () => {
       MIKE_USER_DATA_DIR: USER_DATA_DIR,
     },
   });
-  app.on("console", (message) => {
-    if (!message.text().includes("local stack failed")) return;
-    reportStartup(USER_DATA_DIR, message.text());
-  });
-  return app;
+  return watchStartup(app, USER_DATA_DIR);
 };
 
 // A startup error navigates to the server picker. Stop there instead of

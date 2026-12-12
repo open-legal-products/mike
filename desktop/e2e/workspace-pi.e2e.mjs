@@ -6,9 +6,9 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { _electron as electron } from "playwright-core";
-import { CONTINUE_LOCAL, FILE_ACCESS_HEADING, LAUNCH_ARGS, completeOnboardingIfRequired, continueSetup, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
-import { printVideos, recordLaunch, videoOptions } from "./video.mjs";
+import { CONTINUE_LOCAL, FILE_ACCESS_HEADING, completeOnboardingIfRequired, continueSetup, dismissFirstRunOverlay } from "./helpers.mjs";
+import { launchWorkspace } from "./pi-workspace.mjs";
+import { printVideos } from "./video.mjs";
 
 const model = "local-fixture";
 const toolId = "skill-list-1";
@@ -82,12 +82,7 @@ try {
   await mkdir(artifactDirectory, { recursive: true });
   modelServer.listen(0, "127.0.0.1");
   await once(modelServer, "listening");
-  const launch = async () => recordLaunch(await electron.launch({
-    executablePath: packagedAppBinary(path.join(import.meta.dirname, "..")),
-    args: LAUNCH_ARGS,
-    env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_SERVER_URL: "", MIKE_E2E_OLLAMA_PORT: String(modelServer.address().port) },
-    ...videoOptions(),
-  }));
+  const launch = () => launchWorkspace(userData, { MIKE_E2E_OLLAMA_PORT: String(modelServer.address().port) });
   app = await launch();
   page = await app.firstWindow();
   // The first launch opens the set-up screen of the local workspace, with

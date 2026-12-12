@@ -3,6 +3,16 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
+export function watchStartup(app, userData) {
+  app.on("console", (message) => {
+    if (message.text().includes("local stack failed")) {
+      reportStartup(userData, message.text());
+      reportStartup(userData);
+    }
+  });
+  return app;
+}
+
 export function reportStartup(userData, failure = "") {
   const logs = path.join(userData, "local", "logs");
   const checks = [
@@ -14,7 +24,7 @@ export function reportStartup(userData, failure = "") {
     /migration failed/i, /unsupported/i, /could not connect/i, /password authentication failed/i,
     /connection refused/i, /no such file/i, /not found/i, /address already in use/i,
     /ready to accept connections/i, /fatal/i, /panic/i, /exception/i,
-    /ENOENT/, /EACCES/, /EPERM/, /EADDRINUSE/, /ECONNREFUSED/, /ERR_MODULE_NOT_FOUND/,
+    /frame.*disposed/i, /ERR_ABORTED/, /ERR_FAILED/, /EBUSY/, /ENOENT/, /EACCES/, /EPERM/, /EADDRINUSE/, /ECONNREFUSED/, /ERR_MODULE_NOT_FOUND/,
   ];
   const categories = (message) => checks.filter((test) => test.test(message)).map((test) => test.source);
   if (failure) {

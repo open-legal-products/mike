@@ -657,6 +657,17 @@ async function showConnectPage(error) {
 // the progress page if not.
 let localBootInFlight = null;
 let lastLocalStatus = null;
+
+// Setup and the progress page can swap renderers while services start. Only
+// the progress page listens for these updates. Replay the latest one on load.
+function updateBootPage() {
+  const contents = win?.webContents;
+  if (!lastLocalStatus || !contents || contents.isDestroyed() || contents.isLoadingMainFrame()) return;
+  if (contents.getURL() === pathToFileURL(LOCAL_BOOT_PAGE).href) {
+    contents.send("mike:local-status", lastLocalStatus);
+  }
+}
+
 async function startLocalAndLoad() {
   if (!win) return;
   const { startLocalStack, localStackRunning } = require("./local/supervisor");
@@ -667,7 +678,7 @@ async function startLocalAndLoad() {
     if (localStackRunning()) return;
   } else {
     await loadShellPage(LOCAL_BOOT_PAGE);
-    if (localBootInFlight && lastLocalStatus) win?.webContents.send("mike:local-status", lastLocalStatus);
+    if (localBootInFlight) updateBootPage();
   }
   if (localBootInFlight) return localBootInFlight;
   lastLocalStatus = null;
@@ -675,7 +686,7 @@ async function startLocalAndLoad() {
     try {
       await startLocalStack(app, (msg) => {
         lastLocalStatus = msg;
-        win?.webContents.send("mike:local-status", msg);
+        updateBootPage();
       });
       if (win && win.webContents.getURL() === pathToFileURL(LOCAL_BOOT_PAGE).href) {
         await win.loadURL(LOCAL_FRONTEND_URL);
