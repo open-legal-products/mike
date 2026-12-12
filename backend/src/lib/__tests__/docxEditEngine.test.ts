@@ -199,6 +199,48 @@ describe("alignViewToModel", () => {
 });
 
 describe("applyDocxEdits", () => {
+    it.each([
+        ["emoji sharing a high surrogate", "😀", "😁"],
+        ["CJK sharing a high surrogate", "𠀀", "𠀁"],
+        ["CJK sharing a low surrogate", "𠀀", "𠐀"],
+    ])("roundtrips %s through engine revisions", async (_label, before, after) => {
+        const source = await docxOf([new Paragraph(`Name: ${before}.`)]);
+        const result = await applyDocxEdits(source, [{
+            find: `Name: ${before}.`, replace: `Name: ${after}.`,
+            context_before: "", context_after: "",
+        }], { author: AUTHOR });
+
+        // A missing engine must not turn this into a passing XML-fallback test.
+        expect(result.replay).not.toBeNull();
+        expect(result.errors).toEqual([]);
+        expect(result.changes).toHaveLength(1);
+        const [change] = result.changes;
+        expect(change).toMatchObject({ deletedText: before, insertedText: after });
+        expect(change.wIds.length).toBeGreaterThan(0);
+        await expect(extractDocxBodyText(result.bytes)).resolves.toBe(`Name: ${after}.`);
+        for (const mode of ["accept", "reject"] as const) {
+            const resolved = await resolveDocxRevisions(result.bytes, change.wIds, mode);
+            expect(resolved.found).toBe(true);
+            await expect(extractDocxBodyText(resolved.bytes)).resolves.toBe(
+                `Name: ${mode === "accept" ? after : before}.`,
+            );
+            expect(await bodyXml(resolved.bytes)).not.toMatch(/<w:(?:ins|del)\b/);
+        }
+    });
+
+    it.each(["\ud83d", "\ude00"])("refuses a malformed surrogate %j", async (replace) => {
+        const source = await agreement();
+        const result = await applyDocxEdits(source, [{
+            find: "fee", replace, context_before: "pay the ", context_after: ".",
+        }], { author: AUTHOR });
+
+        expect(result.changes).toEqual([]);
+        expect(result.errors).toEqual([
+            { index: 0, reason: "The text contains characters that cannot be written into the document." },
+        ]);
+        expect(result.bytes).toBe(source);
+    });
+
     it("records a substitution as a tracked change with the ids the file carries", async () => {
         const source = await agreement();
         const result = await applyDocxEdits(source, [{

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import JSZip from "jszip";
 import {
     applyTrackedEdits,
+    collapseDiff,
     extractDocxBodyText,
     extractTrackedChangeIds,
     resolveTrackedChange,
@@ -33,6 +34,21 @@ async function readDocumentXml(bytes: Buffer): Promise<string> {
     const zip = await JSZip.loadAsync(bytes);
     return zip.file("word/document.xml")!.async("string");
 }
+
+describe("collapseDiff", () => {
+    it.each([
+        ["same supplementary text", "😀", "😀", "", "", 2, 0],
+        ["unchanged supplementary affixes", "😀ten𠀀", "😀six𠀀", "ten", "six", 2, 2],
+        ["ordinary minimal range", "the goods", "the services", "good", "service", 4, 1],
+        ["empty strings", "", "", "", "", 0, 0],
+        ["supplementary insertion", "", "😀", "", "😀", 0, 0],
+        ["supplementary deletion", "😀", "", "😀", "", 0, 0],
+        ["insertion after a shared pair", "😀", "😀😁", "", "😁", 2, 0],
+        ["insertion before a shared pair", "😀", "😁😀", "", "😁", 0, 2],
+    ] as const)("keeps UTF-16 offsets for %s", (_label, find, replace, deleted, inserted, leadingEq, trailingEq) => {
+        expect(collapseDiff(find, replace)).toEqual({ deleted, inserted, leadingEq, trailingEq });
+    });
+});
 
 describe("extractDocxBodyText", () => {
     it("joins paragraph texts with newlines", async () => {
@@ -86,6 +102,34 @@ describe("extractDocxBodyText", () => {
 });
 
 describe("applyTrackedEdits", () => {
+    it.each([
+        ["emoji sharing a high surrogate", "😀", "😁"],
+        ["CJK sharing a high surrogate", "𠀀", "𠀁"],
+        ["CJK sharing a low surrogate", "𠀀", "𠐀"],
+    ])("preserves whole %s in tracked replacements", async (_label, before, after) => {
+        const source = await makeDocx(para(`Name: ${before}.`));
+        const result = await applyTrackedEdits(source, [{
+            find: `Name: ${before}.`, replace: `Name: ${after}.`,
+            context_before: "", context_after: "",
+        }]);
+
+        expect(result.errors).toEqual([]);
+        expect(result.changes).toHaveLength(1);
+        const [change] = result.changes;
+        expect(change.deletedText).toBe(before);
+        expect(change.insertedText).toBe(after);
+        const ids = [change.delId!, change.insId!];
+        await expect(extractDocxBodyText(result.bytes)).resolves.toBe(`Name: ${after}.`);
+        for (const mode of ["accept", "reject"] as const) {
+            const resolved = await resolveTrackedChange(result.bytes, ids, mode);
+            expect(resolved.found).toBe(true);
+            await expect(extractDocxBodyText(resolved.bytes)).resolves.toBe(
+                `Name: ${mode === "accept" ? after : before}.`,
+            );
+            expect(await readDocumentXml(resolved.bytes)).not.toMatch(/<w:(?:ins|del)\b/);
+        }
+    });
+
     it("emits a w:del/w:ins pair for a replacement and reports the change", async () => {
         const bytes = await makeDocx(para("The fee is ten dollars."));
         const result = await applyTrackedEdits(bytes, [
