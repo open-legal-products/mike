@@ -148,7 +148,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "release $release -> tags [$tags] (reporting: $reporting, source maps: $upload_maps)"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
 
@@ -201,7 +201,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
 
@@ -279,7 +279,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
 
