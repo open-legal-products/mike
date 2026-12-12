@@ -741,3 +741,47 @@ test("an add-in older than the device-only database says to reopen it", async ({
   await page.getByRole("button", { name: "Chat history" }).click();
   await expect(page.getByText(/Close and reopen the add-in to load them/).first()).toBeVisible();
 });
+
+test("a device-only chat saved before the skills rename keeps its skill on reopen and in the next turn", async ({ addin, page }) => {
+  await addin.mockChatStream(["Noted."]);
+  await sendLocally(addin, page, "Start the thread", "The Supplier shall deliver the goods.");
+  await expect(page.getByText("Noted.")).toHaveCount(1);
+  const chat = await firstLocalChat(page);
+  // Rows as a 2.x pane wrote them: `workflow` on the message, and a
+  // `workflow_applied` event, top level and inside a delegated agent.
+  await seedLocalRows(page, {
+    "word-chat-messages": [
+      {
+        id: "pre-rename-user", chat_id: chat.id, role: "user", content: "Review this NDA",
+        workflow: { id: "skill-1", title: "NDA review" }, created_at: "2020-01-01T00:00:00.000Z", sequence: 2,
+      },
+      {
+        id: "pre-rename-assistant", chat_id: chat.id, role: "assistant", content: "Reviewed.",
+        workflow: { id: "skill-1", title: "NDA review" },
+        events: [
+          { type: "workflow_applied", workflow_id: "skill-1", title: "NDA review" },
+          { type: "subagent", events: [{ type: "workflow_applied", workflow_id: "skill-2", title: "Clause check" }] },
+          { type: "content", text: "Reviewed." },
+        ],
+        created_at: "2020-01-01T00:00:00.000Z", sequence: 3,
+      },
+    ],
+  });
+
+  await addin.reloadTaskpane();
+  await page.getByRole("button", { name: "Chat history" }).click();
+  await page.getByRole("menu").getByRole("menuitem", { name: /Start the thread/ }).click();
+  await expect(page.getByText("Review this NDA", { exact: true })).toBeVisible();
+  await expect(page.getByText("NDA review").first()).toBeVisible();
+
+  await page.getByPlaceholder("How can I help?").fill("And the term?");
+  const requestPromise = page.waitForRequest("**/word-chat");
+  await page.getByRole("button", { name: "Send" }).click();
+  const body = (await requestPromise).postDataJSON() as {
+    messages: { role: string; content: string; skill?: unknown; workflow?: unknown }[];
+  };
+  const reopened = body.messages.find((message) => message.content === "Review this NDA");
+  expect(reopened).toMatchObject({ role: "user", skill: { id: "skill-1", title: "NDA review" } });
+  expect(body.messages.every((message) => message.workflow === undefined)).toBe(true);
+  await expect(page.getByText("Noted.")).toHaveCount(2);
+});

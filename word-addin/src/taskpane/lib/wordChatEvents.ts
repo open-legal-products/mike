@@ -113,7 +113,8 @@ export function normalizeStoredAssistantEvents(
 ): WordAssistantEvent[] {
   if (!Array.isArray(value)) return [];
 
-  return value.flatMap((item): WordAssistantEvent[] => {
+  const events = renameAppliedWorkflowEvents(value);
+  return events.flatMap((item): WordAssistantEvent[] => {
     if (!isRecord(item) || typeof item.type !== "string") return [];
     const event = { ...item, type: item.type };
 
@@ -206,6 +207,41 @@ export function normalizeStoredAssistantEvents(
   });
 }
 
+/**
+ * Device-only chats are never touched by the server's database migration, so
+ * a chat saved before workflows were renamed to skills (3.0.0) still holds
+ * `workflow_applied` events with a `workflow_id`, including inside a
+ * delegated agent's `events`. Same rewrite as the migration.
+ */
+function renameAppliedWorkflowEvents(events: unknown[]): unknown[] {
+  return events.map((item) => {
+    if (!isRecord(item)) return item;
+    if (item.type === "workflow_applied") {
+      const { workflow_id: skillId, ...rest } = item;
+      return {
+        ...rest,
+        type: "skill_applied",
+        ...(skillId !== undefined ? { skill_id: skillId } : {}),
+      };
+    }
+    if (Array.isArray(item.events)) {
+      return { ...item, events: renameAppliedWorkflowEvents(item.events) };
+    }
+    return item;
+  });
+}
+
+/** The message's skill, read from the pre-3.0.0 `workflow` field if need be. */
+function storedSkill(message: SavedMessage): SavedMessage["skill"] {
+  if (message.skill) return message.skill;
+  const legacy = (message as { workflow?: unknown }).workflow;
+  return isRecord(legacy) &&
+    typeof legacy.id === "string" &&
+    typeof legacy.title === "string"
+    ? { id: legacy.id, title: legacy.title }
+    : undefined;
+}
+
 export function messageFromStorage(
   message: SavedMessage,
   fallbackId: string,
@@ -217,7 +253,7 @@ export function messageFromStorage(
       role: "user",
       content: message.content,
       files: message.files,
-      skill: message.skill,
+      skill: storedSkill(message),
       playbook: message.playbook,
       live: false,
     };
@@ -229,7 +265,7 @@ export function messageFromStorage(
     id,
     role: "assistant",
     files: message.files,
-    skill: message.skill,
+    skill: storedSkill(message),
     events,
     ...(message.edits && message.edits.length > 0
       ? { edits: message.edits }
