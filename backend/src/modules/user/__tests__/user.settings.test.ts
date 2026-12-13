@@ -109,6 +109,8 @@ describe("getUserModelSettings router-model allowlist", () => {
             claude: "provider",
             openai: "provider",
             other: "brave",
+            restrictToAllowedDomains: false,
+            allowedDomains: [],
         });
     });
 

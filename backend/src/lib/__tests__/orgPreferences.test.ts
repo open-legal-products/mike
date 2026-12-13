@@ -94,6 +94,8 @@ describe("orgPreferencesFromRow", () => {
                 claude: "provider",
                 openai: "provider",
                 other: "brave",
+                restrictToAllowedDomains: false,
+                allowedDomains: [],
             },
         });
     });

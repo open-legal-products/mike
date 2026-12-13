@@ -229,6 +229,9 @@ import {
     updateUserMemory,
     importSkillAddon,
     listQuickActions,
+    getCliAccounts,
+    loginCliAccount,
+    connectCliAccount,
 } from "./mikeApi";
 
 const fetchMock = vi.fn();
@@ -3982,5 +3985,25 @@ describe("organization preferences", () => {
         const controller = new AbortController();
         await getOrgPreferences("org-1", controller.signal);
         expect(lastFetchCall().init.signal).toBe(controller.signal);
+    });
+});
+
+describe("CLI accounts API", () => {
+    it("reads statuses, starts login, and connects a Claude CLI account", async () => {
+        fetchMock.mockImplementation(async () => jsonResponse({ allowed: true, accounts: [] }));
+        await getCliAccounts();
+        expect(lastFetchCall()).toMatchObject({ url: "/api/user/cli-accounts" });
+
+        await loginCliAccount("claude");
+        expect(lastFetchCall()).toMatchObject({
+            url: "/api/user/cli-accounts/claude/login",
+            init: { method: "POST" },
+        });
+
+        await connectCliAccount("claude");
+        expect(lastFetchCall()).toMatchObject({
+            url: "/api/user/cli-accounts/claude/connect",
+            init: { method: "POST" },
+        });
     });
 });
