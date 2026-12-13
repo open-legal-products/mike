@@ -1115,6 +1115,10 @@ export type OtherFamilyChoice = WebSearchBackend | KeylessWebSearchBackend | "of
 
 export type WebSearchSettings = {
     enabled: boolean;
+    /** When true and `allowedDomains` has entries, only search and read those domains. */
+    restrictToAllowedDomains?: boolean;
+    /** Trusted reference domains (e.g. `laws.boe.gov.sa`, `moj.gov.sa`). */
+    allowedDomains?: string[];
     claude: ProviderFamilyChoice;
     openai: ProviderFamilyChoice;
     /** OpenRouter models' own choice; only the desktop backend has one. */

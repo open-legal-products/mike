@@ -1,3 +1,4 @@
+export * from "./domains";
 export * from "./settings";
 export * from "./plan";
 export * from "./search";

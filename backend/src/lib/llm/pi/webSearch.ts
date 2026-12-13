@@ -90,6 +90,8 @@ export type TurnSearchOptions = {
   maxSearches: number;
   /** The provider keeps responses (OpenAI with retention allowed): replay by reference. */
   stored: boolean;
+  /** When non-empty, restrict provider web search to these domains only. */
+  allowedDomains?: readonly string[];
 };
 
 /**
@@ -124,12 +126,21 @@ export class TurnSearch {
 
   /** The tool definition this provider's search is asked for with. */
   private tool(): Raw {
+    const allowedDomains = this.options.allowedDomains?.length
+      ? [...this.options.allowedDomains]
+      : undefined;
     switch (this.options.kind) {
       case "openai":
-        // @ai-sdk/openai's webSearch({}): no options, so none are sent.
-        return { type: "web_search" };
+        return allowedDomains
+          ? { type: "web_search", filters: { allowed_domains: allowedDomains } }
+          : { type: "web_search" };
       case "anthropic":
-        return { type: "web_search_20250305", name: "web_search", max_uses: this.options.maxSearches };
+        return {
+          type: "web_search_20250305",
+          name: "web_search",
+          max_uses: this.options.maxSearches,
+          ...(allowedDomains ? { allowed_domains: allowedDomains } : {}),
+        };
       case "openrouter":
         return { type: "openrouter:web_search", parameters: { max_uses: this.options.maxSearches } };
     }

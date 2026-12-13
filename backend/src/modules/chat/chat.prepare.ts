@@ -17,6 +17,7 @@ import { getActiveAssistantTurn } from "../../lib/assistantTurnRuns";
 import { reportError } from "../../lib/observability/sentry";
 import { type Db } from "../../lib/supabase";
 import {
+    activeAllowedDomains,
     webSearchPlanFor,
     type WebSearchPlan,
 } from "../../lib/webSearch";
@@ -86,6 +87,7 @@ export type PreparedChatStream = {
     skillStore: Awaited<ReturnType<typeof buildSkillStore>>;
     legalResearchUs: boolean;
     webSearch: WebSearchPlan | null;
+    webSearchAllowedDomains: string[];
     apiKeys: Awaited<ReturnType<typeof getUserModelSettings>>["api_keys"];
     /** The organization the chat belongs to, whose keys and model lists apply. */
     orgId: string | null;
@@ -574,6 +576,9 @@ export async function prepareChatStream(
                     modelSettings.web_search,
                     selectedModel,
                     apiKeys,
+                ),
+                webSearchAllowedDomains: activeAllowedDomains(
+                    modelSettings.web_search,
                 ),
                 apiKeys,
                 orgId: contentOrgId,

@@ -13,6 +13,7 @@ export const tavily: SearchService = {
     maxQueryChars: 400,
     // 432 and 433 are the key's plan and pay-as-you-go limits.
     rejectedStatuses: [401, 432, 433],
+    supportsDomainFilter: true,
 
     async search(query, apiKey, deps) {
         const body = await postJson(
@@ -22,6 +23,9 @@ export const tavily: SearchService = {
                 query,
                 max_results: MAX_SEARCH_RESULTS,
                 search_depth: "basic",
+                ...(deps.allowedDomains?.length
+                    ? { include_domains: [...deps.allowedDomains] }
+                    : {}),
             },
             deps,
         );

@@ -278,6 +278,7 @@ export async function runPiTurn(
           maxSearches: params.providerWebSearch.maxSearches,
           // OpenAI keeps responses where retention is allowed (no store:false).
           stored: target.webSearch === "openai" && providerDataRetentionAllowed(),
+          allowedDomains: params.providerWebSearch.allowedDomains,
         })
       : null;
   const step = (

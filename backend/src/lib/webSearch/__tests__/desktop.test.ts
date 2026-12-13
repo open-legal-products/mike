@@ -28,6 +28,8 @@ describe("web search on the desktop backend", () => {
 
         expect(settings).toEqual({
             enabled: true,
+            restrictToAllowedDomains: false,
+            allowedDomains: [],
             claude: "provider",
             openai: "provider",
             openrouter: "provider",

@@ -1,4 +1,5 @@
 import { isDesktopBackend } from "../desktop";
+import { allowedDomainsFromStored, parseAllowedDomains } from "./domains";
 
 /** Search services that run on an API key. */
 export const WEB_SEARCH_BACKENDS = ["brave", "tavily", "deepseek"] as const;
@@ -52,9 +53,24 @@ export type WebSearchChoice<F extends WebSearchFamily = WebSearchFamily> =
           : never)
     | (typeof DESKTOP_WEB_SEARCH_FAMILY_CHOICES)[F][number];
 
-export type WebSearchSettings = { enabled: boolean } & {
+export type WebSearchSettings = {
+    enabled: boolean;
+    /** When true and `allowedDomains` is non-empty, only search and read those domains. */
+    restrictToAllowedDomains: boolean;
+    /** Trusted reference domains (e.g. `laws.boe.gov.sa`, `moj.gov.sa`). */
+    allowedDomains: string[];
+} & {
     [F in SharedFamily]: WebSearchChoice<F>;
 } & { openrouter?: WebSearchChoice<"openrouter"> };
+
+export function activeAllowedDomains(
+    settings: Pick<WebSearchSettings, "restrictToAllowedDomains" | "allowedDomains"> | null | undefined,
+): string[] {
+    if (!settings?.restrictToAllowedDomains || !settings.allowedDomains?.length) {
+        return [];
+    }
+    return settings.allowedDomains;
+}
 
 export type WebSearchFamilyChoices = {
     readonly [F in SharedFamily]: readonly WebSearchChoice<F>[];
@@ -62,6 +78,8 @@ export type WebSearchFamilyChoices = {
 
 export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
     enabled: false,
+    restrictToAllowedDomains: false,
+    allowedDomains: [],
     claude: "provider",
     openai: "provider",
     other: "off",
@@ -73,6 +91,8 @@ export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
  */
 export const DESKTOP_WEB_SEARCH_SETTINGS: WebSearchSettings = {
     enabled: true,
+    restrictToAllowedDomains: false,
+    allowedDomains: [],
     claude: "provider",
     openai: "provider",
     openrouter: "provider",
@@ -113,6 +133,8 @@ function webSearchFamilies(): WebSearchFamily[] {
 /** Every field a web search value may hold, on either backend. */
 export const WEB_SEARCH_FIELDS = [
     "enabled",
+    "restrictToAllowedDomains",
+    "allowedDomains",
     ...(Object.keys(DESKTOP_WEB_SEARCH_FAMILY_CHOICES) as WebSearchFamily[]),
 ] as const;
 
@@ -120,7 +142,12 @@ export type WebSearchField = (typeof WEB_SEARCH_FIELDS)[number];
 
 /** The fields an update to this backend may name. */
 function webSearchFields(): WebSearchField[] {
-    return ["enabled", ...webSearchFamilies()];
+    return [
+        "enabled",
+        "restrictToAllowedDomains",
+        "allowedDomains",
+        ...webSearchFamilies(),
+    ];
 }
 
 export function isWebSearchChoice<F extends WebSearchFamily>(
@@ -158,6 +185,11 @@ export function webSearchSettingsFromStored(stored: unknown): WebSearchSettings 
             typeof record.enabled === "boolean"
                 ? record.enabled
                 : defaults.enabled,
+        restrictToAllowedDomains:
+            typeof record.restrictToAllowedDomains === "boolean"
+                ? record.restrictToAllowedDomains
+                : defaults.restrictToAllowedDomains,
+        allowedDomains: allowedDomainsFromStored(record.allowedDomains),
         claude: choice("claude"),
         openai: choice("openai"),
         other: choice("other"),
@@ -176,8 +208,12 @@ export function webSearchSettingsToStored(
     const defaults = defaultWebSearchSettings();
     const stored: Record<string, unknown> = {};
     for (const field of WEB_SEARCH_FIELDS) {
-        if (settings[field] !== defaults[field])
-            stored[field] = settings[field];
+        const value = settings[field];
+        if (field === "allowedDomains") {
+            if (Array.isArray(value) && value.length > 0) stored[field] = value;
+            continue;
+        }
+        if (value !== defaults[field]) stored[field] = value;
     }
     return stored;
 }
@@ -214,8 +250,25 @@ export function parseWebSearchUpdate(
     if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
         return { ok: false, detail: "enabled must be a boolean" };
     }
-    const update: Partial<WebSearchSettings> =
-        raw.enabled !== undefined ? { enabled: raw.enabled } : {};
+    if (
+        raw.restrictToAllowedDomains !== undefined &&
+        typeof raw.restrictToAllowedDomains !== "boolean"
+    ) {
+        return {
+            ok: false,
+            detail: "restrictToAllowedDomains must be a boolean",
+        };
+    }
+    const update: Partial<WebSearchSettings> = {};
+    if (raw.enabled !== undefined) update.enabled = raw.enabled;
+    if (raw.restrictToAllowedDomains !== undefined) {
+        update.restrictToAllowedDomains = raw.restrictToAllowedDomains;
+    }
+    if (raw.allowedDomains !== undefined) {
+        const parsedDomains = parseAllowedDomains(raw.allowedDomains);
+        if (!parsedDomains.ok) return parsedDomains;
+        update.allowedDomains = parsedDomains.domains;
+    }
     for (const family of webSearchFamilies()) {
         const value = raw[family];
         if (value === undefined) continue;

@@ -8,6 +8,7 @@ import {
     WebSearchUnavailableError,
     readWebPage,
     searchWeb,
+    urlMatchesAllowedDomains,
     type WebPage,
     type WebSearchAccount,
     type WebSearchPlan,
@@ -239,10 +240,16 @@ type WebToolContext = {
     state: WebTurnState;
     /** Mike's search service, or null when the model searches by itself. */
     account: WebSearchAccount | null;
+    /** When non-empty, only search and read pages on these trusted domains. */
+    allowedDomains?: readonly string[];
     nonce?: string;
     signal?: AbortSignal;
     write: (chunk: string) => void;
 };
+
+export function allowedDomainsSystemPrompt(domains: readonly string[]): string {
+    return `Web search is restricted to these trusted reference websites only: ${domains.join(", ")}. Only search, read, and cite web sources from these domains.`;
+}
 
 const fence = (text: string, nonce?: string) =>
     nonce ? spotlight(text, nonce) : text;
@@ -278,6 +285,7 @@ async function runSearch(
         results = await searchWeb(query, {
             account: ctx.account,
             signal: ctx.signal,
+            allowedDomains: ctx.allowedDomains,
         });
     } catch (error) {
         if (ctx.signal?.aborted) throw error;
@@ -360,6 +368,11 @@ async function runRead(
             error: detail,
         });
     const key = url.length <= MAX_URL_LENGTH ? pageKey(url) : null;
+    if (ctx.allowedDomains?.length && !urlMatchesAllowedDomains(url, ctx.allowedDomains)) {
+        return failed(
+            `This website is outside the allowed reference domains (${ctx.allowedDomains.join(", ")}).`,
+        );
+    }
     if (!key || !ctx.state.readable.has(key)) {
         return failed(
             "This URL did not come from a web search this turn, a page already read, or the user. Search for it first.",

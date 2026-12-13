@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { AppError } from "../appError";
+import { scopeQueryToDomains, urlMatchesAllowedDomains } from "./domains";
 import { SearchApiError } from "./http";
 import { KEYLESS_SEARCH_SERVICES, SEARCH_SERVICES } from "./services";
 import type { SearchService, WebSearchAccount, WebSearchResult } from "./types";
@@ -51,16 +52,26 @@ export function createWebSearch(deps: Deps) {
         apiKey: Key,
         query: string,
         signal: AbortSignal | undefined,
+        allowedDomains?: readonly string[],
     ): Promise<WebSearchResult[]> {
         if (service.requestSpacingMs) {
             await waitForSlot(slotKey, service.requestSpacingMs, signal);
         }
+        const scopedQuery =
+            allowedDomains?.length && !service.supportsDomainFilter
+                ? scopeQueryToDomains(query, allowedDomains, service.maxQueryChars)
+                : query.slice(0, service.maxQueryChars);
         try {
-            return await service.search(
-                query.slice(0, service.maxQueryChars),
+            const results = await service.search(
+                scopedQuery,
                 apiKey,
-                { fetch: deps.fetch, signal },
+                { fetch: deps.fetch, signal, allowedDomains },
             );
+            return allowedDomains?.length
+                ? results.filter((result) =>
+                      urlMatchesAllowedDomains(result.url, allowedDomains),
+                  )
+                : results;
         } catch (error) {
             if (signal?.aborted) throw error;
             const rejected =
@@ -74,9 +85,13 @@ export function createWebSearch(deps: Deps) {
 
     return async function searchWeb(
         query: string,
-        options: { account: WebSearchAccount | null; signal?: AbortSignal },
+        options: {
+            account: WebSearchAccount | null;
+            signal?: AbortSignal;
+            allowedDomains?: readonly string[];
+        },
     ): Promise<WebSearchResult[]> {
-        const { account, signal } = options;
+        const { account, signal, allowedDomains } = options;
         if (!account) throw new WebSearchUnavailableError("not_configured");
         if (account.apiKey !== null) {
             return searchWith(
@@ -85,6 +100,7 @@ export function createWebSearch(deps: Deps) {
                 account.apiKey,
                 query,
                 signal,
+                allowedDomains,
             );
         }
         try {
@@ -94,10 +110,15 @@ export function createWebSearch(deps: Deps) {
                 null,
                 query,
                 signal,
+                allowedDomains,
             );
         } catch (error) {
             if (signal?.aborted || !account.fallback) throw error;
-            return searchWeb(query, { account: account.fallback, signal });
+            return searchWeb(query, {
+                account: account.fallback,
+                signal,
+                allowedDomains,
+            });
         }
     };
 }

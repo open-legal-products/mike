@@ -80,6 +80,11 @@ function toStoredPatch(
     for (const field of WEB_SEARCH_FIELDS) {
         const value = update[field];
         if (value === undefined) continue;
+        if (field === "allowedDomains") {
+            patch[field] =
+                Array.isArray(value) && value.length > 0 ? value : null;
+            continue;
+        }
         patch[field] = value === defaults[field] ? null : value;
     }
     return patch;
