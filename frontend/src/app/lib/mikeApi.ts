@@ -1349,7 +1349,7 @@ export async function saveApiKey(
     });
 }
 
-export type CliAccountProvider = "claude" | "gemini" | "openai";
+export type CliAccountProvider = "claude";
 export type CliAuthType = "subscription" | "api_key" | "unknown";
 
 export interface CliAccountStatus {
@@ -1367,9 +1367,9 @@ export interface CliAccountStatus {
     canStartLogin: boolean;
     capabilities: {
         chat: true;
-        tools: false;
-        webSearch: false;
-        memoryCuration: false;
+        tools: true;
+        webSearch: true;
+        memoryCuration: true;
     };
 }
 

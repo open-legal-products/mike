@@ -81,33 +81,24 @@ Marketplace Supabase project for the database, sign-in and files. See
 Open your new deployment as soon as it is ready: its first visitor creates
 the first account.
 
-### Use your Claude, ChatGPT or Gemini account (no API key)
+### Use your Claude account (no Anthropic API key)
 
-In **Settings → API Keys**, open Anthropic (Claude), OpenAI or Google (Gemini) and use
-**Use my CLI account**. Mike then runs the official command-line tool you are already signed
-in to, so chats use your own account:
+In **Settings → API Keys**, open **Anthropic (Claude)** and use **Use my CLI account**. Mike
+runs the official `claude` CLI you are already signed in to (`claude auth login` or the
+**Sign in** button), without reading or storing your credentials.
 
-| Provider | Tool | Sign in once with |
-| --- | --- | --- |
-| Anthropic (Claude Pro / Max) | `claude` | `claude auth login` (or the **Sign in** button) |
-| OpenAI (ChatGPT Plus / Pro) | `codex` | `codex login` (or the **Sign in** button) |
-| Google (Gemini) | `gemini` | `gemini`, then choose Login with Google |
-
-Mike never sees or stores your login: the tool keeps it. Built-in CLI tools, MCP servers,
-user settings/extensions, and inherited host API-key environment variables are explicitly
-disabled in CLI mode.
-
-**Capabilities & limits in CLI mode:**
-- **Available:** plain text chat.
-- **Unavailable:** Mike document tools, web search, tabular extraction tools, and background
-  memory curation (`requireTools: true` fails explicitly rather than succeeding silently).
-- **Usage & billing:** token usage is recorded from structured CLI output when reported (not
-  fabricated as zero when unavailable), flat-rate CLI usage is never priced at API list rates,
-  and remaining subscription quota is not estimated.
+- **Full Mike tool support:** chat, document reading/editing/redlining, tabular reviews,
+  playbooks, citations, background memory curation (`requireTools: true`), and web search
+  with Trusted Reference Websites (via Tavily, Brave, DeepSeek, or DuckDuckGo on desktop).
+- **Hardened CLI isolation:** built-in Claude CLI tools (`--tools ""`), external MCP servers
+  (`--strict-mcp-config`), user/project settings/hooks (`--setting-sources ""`), slash
+  commands, and inherited host API-key environment variables are explicitly disabled.
+- **Usage & billing:** token usage is recorded from structured CLI output under `claude-cli`
+  when reported (never fabricated as zero when unavailable), flat-rate subscription usage is
+  never priced at API list rates, and remaining subscription quota is not estimated.
 - **Deployment guard:** on for the desktop app and local development, and **off on production
   servers** unless the operator sets `ALLOW_LOCAL_CLI_ACCOUNTS=true` (never enable on a shared
-  server). Google currently refuses the Gemini CLI for personal accounts; use a Gemini API key
-  there.
+  server).
 
 ### Trusted reference websites (domain-restricted web search)
 

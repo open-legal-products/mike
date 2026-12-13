@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -15,7 +14,7 @@ import {
 } from "./types";
 
 /**
- * The CLI bridge runs programs on the machine the backend runs on, as the user
+ * The CLI bridge runs `claude` on the machine the backend runs on, as the user
  * running the backend. That is right for the desktop app and for someone
  * running Mike for themselves, and wrong for a shared server: there it would
  * let every user spend the operator's subscription. So it is on for the
@@ -36,30 +35,21 @@ const RUN_TIMEOUT_MS = 10 * 60_000;
 const OUTPUT_LIMIT_BYTES = 4 * 1024 * 1024;
 
 /**
- * API-key environment variables stripped from CLI child processes so an
- * inherited shell key cannot silently switch a subscription CLI into
+ * API-key environment variables stripped from Claude CLI child processes so an
+ * inherited shell key cannot silently switch a Claude subscription into
  * pay-per-token API billing.
  */
-const PROVIDER_API_KEY_ENVS: Record<CliAccountProvider, readonly string[]> = {
-    claude: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_API_KEY"],
-    openai: ["OPENAI_API_KEY"],
-    gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-};
-
-const ALL_STRIPPED_API_KEY_ENVS: readonly string[] = [
-    ...PROVIDER_API_KEY_ENVS.claude,
-    ...PROVIDER_API_KEY_ENVS.openai,
-    ...PROVIDER_API_KEY_ENVS.gemini,
+const CLAUDE_API_KEY_ENVS: readonly string[] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_API_KEY",
 ];
 
 export function inheritedApiKeyEnvFor(
-    provider: CliAccountProvider,
+    _provider: CliAccountProvider,
     env: NodeJS.ProcessEnv = process.env,
 ): string | null {
-    return (
-        PROVIDER_API_KEY_ENVS[provider].find((name) => !!env[name]?.trim()) ??
-        null
-    );
+    return CLAUDE_API_KEY_ENVS.find((name) => !!env[name]?.trim()) ?? null;
 }
 
 export function sanitizedCliEnv(
@@ -67,7 +57,7 @@ export function sanitizedCliEnv(
     baseEnv: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = { ...baseEnv };
-    for (const key of ALL_STRIPPED_API_KEY_ENVS) {
+    for (const key of CLAUDE_API_KEY_ENVS) {
         delete env[key];
     }
     return {
@@ -87,9 +77,12 @@ export function sanitizedCliEnv(
  */
 export function quoteWinArg(arg: string): string {
     if (arg === "") return '""';
-    return /^[A-Za-z0-9_\-.:=/\\{}]+$/.test(arg)
-        ? arg
-        : `"${arg.replace(/"/g, '\\"')}"`;
+    if (/^[A-Za-z0-9_\-.:=/\\]+$/.test(arg)) return arg;
+    // Escape backslashes before double quotes per Windows CommandLineToArgvW rules.
+    const escaped = arg
+        .replace(/(\\*)"/g, '$1$1\\"')
+        .replace(/(\\+)$/, "$1$1");
+    return `"${escaped}"`;
 }
 
 type Captured = {
@@ -103,8 +96,9 @@ type Captured = {
 
 /**
  * Runs `command` with fixed arguments. On Windows the npm shims are .cmd/.ps1
- * files, which only start through a shell; every argument is a constant or a
- * validated model id, and the prompt goes in on stdin, never on the command line.
+ * files, which only start through a shell; every argument is a constant, a
+ * validated model id, or our static JSON schema, and the prompt goes in on
+ * stdin, never on the command line.
  */
 function spawnCli(
     command: string,
@@ -293,92 +287,6 @@ export function classifyClaudeAuthStatus(rawStdout: string): {
     }
 }
 
-export function classifyCodexAuthStatus(
-    code: number | null,
-    stdout: string,
-    stderr: string,
-): {
-    loggedIn: boolean;
-    authType: CliAuthType;
-    account: string | null;
-    detail: string | null;
-} {
-    const text = plain(`${stdout}\n${stderr}`);
-    const loggedIn = code === 0 && /logged in/i.test(text);
-    if (!loggedIn) {
-        return {
-            loggedIn: false,
-            authType: "unknown",
-            account: null,
-            detail: text.slice(0, 200) || null,
-        };
-    }
-    const line = text.split("\n")[0]?.trim() ?? "";
-    const isApiKey = /api\s*key/i.test(text);
-    const isChatGpt = /chatgpt/i.test(text);
-    const authType: CliAuthType = isApiKey
-        ? "api_key"
-        : isChatGpt
-          ? "subscription"
-          : "unknown";
-    const account = line.replace(/^logged in (using )?/i, "").trim() || null;
-    return {
-        loggedIn: true,
-        authType,
-        account,
-        detail:
-            authType === "api_key"
-                ? "Codex CLI is authenticated with an OpenAI API key, not a ChatGPT subscription."
-                : null,
-    };
-}
-
-export function classifyGeminiAuthFiles(geminiDir: string): {
-    loggedIn: boolean;
-    authType: CliAuthType;
-    account: string | null;
-    detail: string | null;
-} {
-    // Only inspect existence of oauth_creds.json and non-secret selectedType in
-    // settings.json; never read OAuth tokens or treat GEMINI_API_KEY as a subscription.
-    let selectedType = "";
-    try {
-        const raw = fs.readFileSync(path.join(geminiDir, "settings.json"), "utf8");
-        const parsed = JSON.parse(raw) as {
-            security?: { auth?: { selectedType?: unknown } };
-            selectedAuthType?: unknown;
-        };
-        const candidate =
-            parsed?.security?.auth?.selectedType ?? parsed?.selectedAuthType;
-        if (typeof candidate === "string") selectedType = candidate.trim().toLowerCase();
-    } catch {
-        // settings.json optional.
-    }
-    if (selectedType === "gemini-api-key" || selectedType === "vertex-ai") {
-        return {
-            loggedIn: true,
-            authType: "api_key",
-            account: selectedType,
-            detail: "Gemini CLI is configured with an API key, not a Google account login.",
-        };
-    }
-    const hasOauth = fs.existsSync(path.join(geminiDir, "oauth_creds.json"));
-    if (hasOauth) {
-        return {
-            loggedIn: true,
-            authType: "subscription",
-            account: "Google account",
-            detail: null,
-        };
-    }
-    return {
-        loggedIn: false,
-        authType: "unknown",
-        account: null,
-        detail: null,
-    };
-}
-
 async function claudeStatus(command: string): Promise<
     Pick<CliAccountStatus, "installed" | "loggedIn" | "authType" | "account" | "detail">
 > {
@@ -389,34 +297,6 @@ async function claudeStatus(command: string): Promise<
         return { installed: false, loggedIn: false, authType: "unknown", account: null, detail: null };
     }
     return { installed: true, ...classifyClaudeAuthStatus(result.stdout || result.stderr) };
-}
-
-async function codexStatus(command: string): Promise<
-    Pick<CliAccountStatus, "installed" | "loggedIn" | "authType" | "account" | "detail">
-> {
-    const result = await spawnCli(command, ["login", "status"], {
-        timeoutMs: STATUS_TIMEOUT_MS,
-    });
-    if (result.missing) {
-        return { installed: false, loggedIn: false, authType: "unknown", account: null, detail: null };
-    }
-    return { installed: true, ...classifyCodexAuthStatus(result.code, result.stdout, result.stderr) };
-}
-
-async function geminiStatus(command: string): Promise<
-    Pick<CliAccountStatus, "installed" | "loggedIn" | "authType" | "account" | "detail">
-> {
-    const version = await spawnCli(command, ["--version"], {
-        timeoutMs: STATUS_TIMEOUT_MS,
-    });
-    if (version.missing) {
-        return { installed: false, loggedIn: false, authType: "unknown", account: null, detail: null };
-    }
-    const dir = path.join(
-        process.env.MIKE_CLI_HOME_DIR?.trim() || os.homedir(),
-        ".gemini",
-    );
-    return { installed: true, ...classifyGeminiAuthFiles(dir) };
 }
 
 export async function getCliAccountStatus(
@@ -431,7 +311,7 @@ export async function getCliAccountStatus(
         product: info.product,
         install: info.install,
         loginHint: info.loginHint,
-        canStartLogin: provider !== "gemini",
+        canStartLogin: true,
         inheritedApiKeyEnv: inheritedApiKeyEnvFor(provider),
         capabilities: CLI_ACCOUNT_CAPABILITIES,
     };
@@ -445,13 +325,7 @@ export async function getCliAccountStatus(
             detail: "CLI accounts are turned off on this server.",
         };
     }
-    const probe =
-        provider === "claude"
-            ? claudeStatus
-            : provider === "openai"
-              ? codexStatus
-              : geminiStatus;
-    return { ...base, ...(await probe(command)) };
+    return { ...base, ...(await claudeStatus(command)) };
 }
 
 export async function getAllCliAccountStatuses(): Promise<{
@@ -466,10 +340,7 @@ export async function getAllCliAccountStatuses(): Promise<{
     };
 }
 
-/**
- * Opens the CLI's own sign-in (it launches the browser itself) and waits for
- * it to finish. The Gemini CLI can only sign in from its interactive screen.
- */
+/** Opens Claude Code's own browser sign-in (`claude auth login`) and waits for it to finish. */
 export async function startCliLogin(
     provider: CliAccountProvider,
     signal?: AbortSignal,
@@ -477,14 +348,7 @@ export async function startCliLogin(
     if (!cliAccountsAllowed()) {
         return { ok: false, detail: "CLI accounts are turned off on this server." };
     }
-    if (provider === "gemini") {
-        return {
-            ok: false,
-            detail: "Open a terminal, run `gemini`, choose “Login with Google”, then come back and press Connect.",
-        };
-    }
-    const args = provider === "claude" ? ["auth", "login"] : ["login"];
-    const result = await spawnCli(CLI_ACCOUNT_INFO[provider].command, args, {
+    const result = await spawnCli(CLI_ACCOUNT_INFO[provider].command, ["auth", "login"], {
         timeoutMs: 5 * 60_000,
         signal,
     });
@@ -509,6 +373,8 @@ export type CliRunParams = {
     provider: CliAccountProvider;
     model: string;
     prompt: string;
+    /** Optional JSON Schema enforced via `--json-schema` for structured Mike tool turns. */
+    jsonSchema?: Record<string, unknown>;
     signal?: AbortSignal;
     onText?: (chunk: string) => void;
     /** Optional per-call timeout override (primarily for tests). */
@@ -519,7 +385,9 @@ export type CliRunParams = {
 
 export type CliRunResult = {
     text: string;
-    /** Structured token usage reported by the CLI, or null when unavailable. */
+    /** Parsed structured JSON object when `--json-schema` was used. */
+    structuredOutput: unknown;
+    /** Structured token usage reported by Claude CLI, or null when unavailable. */
     usage: TokenUsage | null;
 };
 
@@ -534,78 +402,29 @@ export function buildCliArgs(params: {
     provider: CliAccountProvider;
     model: string;
     emptyMcpPath: string;
-    outputFile: string;
+    jsonSchema?: Record<string, unknown>;
 }): string[] {
     const withModel = SAFE_MODEL.test(params.model);
-    if (params.provider === "claude") {
-        // Explicitly disable all built-in tools, all MCP servers, all user/project
-        // settings/hooks, slash commands, and session persistence while keeping
-        // official ~/.claude auth intact.
-        return [
-            "-p",
-            "--output-format",
-            "json",
-            "--tools",
-            "",
-            "--strict-mcp-config",
-            "--mcp-config",
-            params.emptyMcpPath,
-            "--setting-sources",
-            "",
-            "--disable-slash-commands",
-            "--no-session-persistence",
-            ...(withModel ? ["--model", params.model] : []),
-        ];
-    }
-    if (params.provider === "openai") {
-        // Explicitly disable shell, patch, web search, multi-agent, and all MCP
-        // servers, and emit structured JSONL so token usage can be extracted.
-        return [
-            "exec",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "--ephemeral",
-            "--json",
-            "--color",
-            "never",
-            "-c",
-            'approval_policy="never"',
-            "-c",
-            'web_search="disabled"',
-            "-c",
-            "mcp_servers={}",
-            "-c",
-            "features.shell_tool=false",
-            "-c",
-            "features.unified_exec=false",
-            "-c",
-            "features.apply_patch_freeform=false",
-            "-c",
-            "features.web_search_request=false",
-            "-c",
-            "features.multi_agent=false",
-            "--output-last-message",
-            params.outputFile,
-            ...(withModel ? ["-m", params.model] : []),
-            "-",
-        ];
-    }
-    // Gemini: lock down tools & MCP via system settings + empty extensions/MCP
-    // lists, and emit structured JSON for response text + token stats.
+    // Explicitly disable all built-in CLI tools, all external MCP servers, all
+    // user/project settings/hooks, slash commands, and session persistence
+    // while keeping official ~/.claude auth intact.
     return [
         "-p",
-        "Respond to the message provided on stdin.",
-        "-o",
+        "--output-format",
         "json",
-        "--approval-mode",
-        "plan",
-        "--skip-trust",
-        "--extensions",
+        "--tools",
         "",
-        "--allowed-mcp-server-names",
+        "--strict-mcp-config",
+        "--mcp-config",
+        params.emptyMcpPath,
+        "--setting-sources",
         "",
-        ...(withModel ? ["-m", params.model] : []),
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        ...(params.jsonSchema
+            ? ["--json-schema", JSON.stringify(params.jsonSchema)]
+            : []),
+        ...(withModel ? ["--model", params.model] : []),
     ];
 }
 
@@ -615,129 +434,47 @@ function finiteNumber(value: unknown): number | null {
         : null;
 }
 
-export function parseCliStructuredOutput(
-    provider: CliAccountProvider,
-    stdout: string,
-    fallbackText = "",
-): CliRunResult {
+export function parseCliStructuredOutput(stdout: string): CliRunResult {
     const trimmed = stdout.trim();
-    if (provider === "claude") {
-        try {
-            const parsed = JSON.parse(trimmed) as {
-                result?: unknown;
-                usage?: Record<string, unknown>;
-            };
-            const text =
-                typeof parsed.result === "string"
-                    ? parsed.result.trim()
-                    : fallbackText.trim();
-            const u = parsed.usage;
-            const input = finiteNumber(u?.input_tokens);
-            const output = finiteNumber(u?.output_tokens);
-            const cacheRead = finiteNumber(u?.cache_read_input_tokens) ?? 0;
-            const cacheWrite = finiteNumber(u?.cache_creation_input_tokens) ?? 0;
-            const usage: TokenUsage | null =
-                input !== null && output !== null
-                    ? {
-                          inputTokens: input + cacheRead + cacheWrite,
-                          outputTokens: output,
-                          ...(cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
-                          ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
-                      }
-                    : null;
-            return { text, usage };
-        } catch {
-            return { text: trimmed || fallbackText.trim(), usage: null };
-        }
-    }
-
-    if (provider === "openai") {
-        let lastText = fallbackText.trim();
-        let usage: TokenUsage | null = null;
-        for (const rawLine of trimmed.split(/\r?\n/)) {
-            const line = rawLine.trim();
-            if (!line.startsWith("{")) continue;
-            try {
-                const event = JSON.parse(line) as {
-                    type?: unknown;
-                    item?: { type?: unknown; text?: unknown };
-                    usage?: Record<string, unknown>;
-                };
-                if (
-                    event.type === "item.completed" &&
-                    event.item?.type === "agent_message" &&
-                    typeof event.item.text === "string" &&
-                    event.item.text.trim()
-                ) {
-                    lastText = event.item.text.trim();
-                }
-                if (event.type === "turn.completed" && event.usage) {
-                    const input = finiteNumber(event.usage.input_tokens);
-                    const output = finiteNumber(event.usage.output_tokens);
-                    const cached = finiteNumber(event.usage.cached_input_tokens) ?? 0;
-                    if (input !== null && output !== null) {
-                        usage = {
-                            inputTokens: input,
-                            outputTokens: output,
-                            ...(cached > 0 ? { cacheReadTokens: cached } : {}),
-                        };
-                    }
-                }
-            } catch {
-                // Ignore non-JSON log lines.
-            }
-        }
-        return { text: lastText, usage };
-    }
-
-    // Gemini `-o json`
     try {
         const parsed = JSON.parse(trimmed) as {
-            response?: unknown;
-            stats?: { models?: Record<string, { tokens?: Record<string, unknown> }> };
+            result?: unknown;
+            structured_output?: unknown;
+            usage?: Record<string, unknown>;
         };
-        const text =
-            typeof parsed.response === "string"
-                ? parsed.response.trim()
-                : fallbackText.trim();
-        let inputTotal = 0;
-        let outputTotal = 0;
-        let cachedTotal = 0;
-        let foundTokens = false;
-        const models = parsed.stats?.models;
-        if (models && typeof models === "object") {
-            for (const entry of Object.values(models)) {
-                const t = entry?.tokens;
-                const prompt = finiteNumber(t?.prompt ?? t?.input);
-                const candidates = finiteNumber(t?.candidates ?? t?.output);
-                const cached = finiteNumber(t?.cached) ?? 0;
-                if (prompt !== null && candidates !== null) {
-                    foundTokens = true;
-                    inputTotal += prompt;
-                    outputTotal += candidates;
-                    cachedTotal += cached;
-                }
+        const text = typeof parsed.result === "string" ? parsed.result.trim() : "";
+        let structuredOutput: unknown = parsed.structured_output;
+        if (structuredOutput === undefined && text.startsWith("{")) {
+            try {
+                structuredOutput = JSON.parse(text);
+            } catch {
+                structuredOutput = undefined;
             }
         }
-        return {
-            text,
-            usage: foundTokens
+        const u = parsed.usage;
+        const input = finiteNumber(u?.input_tokens);
+        const output = finiteNumber(u?.output_tokens);
+        const cacheRead = finiteNumber(u?.cache_read_input_tokens) ?? 0;
+        const cacheWrite = finiteNumber(u?.cache_creation_input_tokens) ?? 0;
+        const usage: TokenUsage | null =
+            input !== null && output !== null
                 ? {
-                      inputTokens: inputTotal,
-                      outputTokens: outputTotal,
-                      ...(cachedTotal > 0 ? { cacheReadTokens: cachedTotal } : {}),
+                      inputTokens: input + cacheRead + cacheWrite,
+                      outputTokens: output,
+                      ...(cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
+                      ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
                   }
-                : null,
-        };
+                : null;
+        return { text, structuredOutput, usage };
     } catch {
-        return { text: trimmed || fallbackText.trim(), usage: null };
+        return { text: trimmed, structuredOutput: undefined, usage: null };
     }
 }
 
 /**
- * One reply from the signed-in CLI in chat-only mode. Tools, MCP servers,
- * extensions, and inherited API-key environment variables are explicitly
- * disabled per provider.
+ * One model call through the signed-in `claude` CLI. Built-in CLI tools,
+ * external MCP servers, user settings/hooks, and inherited API-key environment
+ * variables are explicitly disabled.
  */
 export async function runCliAccount(params: CliRunParams): Promise<CliRunResult> {
     if (!cliAccountsAllowed()) {
@@ -748,32 +485,15 @@ export async function runCliAccount(params: CliRunParams): Promise<CliRunResult>
     const info = CLI_ACCOUNT_INFO[params.provider];
     const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), "mike-cli-"));
     const emptyMcpPath = path.join(workDir, "empty-mcp.json");
-    const geminiSettingsPath = path.join(workDir, "gemini-system-settings.json");
-    const outputFile = path.join(workDir, "last-message.txt");
 
     try {
-        await Promise.all([
-            fsp.writeFile(emptyMcpPath, JSON.stringify({ mcpServers: {} }), "utf8"),
-            fsp.writeFile(
-                geminiSettingsPath,
-                JSON.stringify({
-                    tools: { exclude: ["*"] },
-                    mcp: { allowed: [] },
-                }),
-                "utf8",
-            ),
-        ]);
-
+        await fsp.writeFile(emptyMcpPath, JSON.stringify({ mcpServers: {} }), "utf8");
         const args = buildCliArgs({
             provider: params.provider,
             model: params.model,
             emptyMcpPath,
-            outputFile,
+            jsonSchema: params.jsonSchema,
         });
-        const extraEnv: Record<string, string> =
-            params.provider === "gemini"
-                ? { GEMINI_CLI_SYSTEM_SETTINGS_PATH: geminiSettingsPath }
-                : {};
 
         const result = await spawnCli(
             params.commandOverride ?? info.command,
@@ -783,7 +503,6 @@ export async function runCliAccount(params: CliRunParams): Promise<CliRunResult>
                 signal: params.signal,
                 timeoutMs: params.timeoutMs ?? RUN_TIMEOUT_MS,
                 stdin: params.prompt,
-                extraEnv,
             },
         );
         if (result.aborted || params.signal?.aborted) {
@@ -799,43 +518,27 @@ export async function runCliAccount(params: CliRunParams): Promise<CliRunResult>
         }
         if (result.code !== 0) {
             const raw = plain(result.stderr || result.stdout);
-            if (/IneligibleTierError|no longer supported for Gemini Code Assist/i.test(raw)) {
-                throw new CliAccountError(
-                    "Google no longer allows the Gemini CLI for personal accounts, so this account cannot be used here. Add a Gemini API key in Settings → API Keys instead.",
-                );
-            }
             const reason = raw.split("\n").slice(-4).join(" ").slice(0, 300);
             throw new CliAccountError(
                 `${info.product} could not answer${reason ? `: ${reason}` : "."} If you are signed out, sign in again in Settings → API Keys.`,
             );
         }
 
-        const fileFallback =
-            params.provider === "openai"
-                ? await fsp.readFile(outputFile, "utf8").catch(() => "")
-                : "";
-        const parsed = parseCliStructuredOutput(
-            params.provider,
-            result.stdout,
-            fileFallback,
-        );
-        if (parsed.text) params.onText?.(parsed.text);
+        const parsed = parseCliStructuredOutput(result.stdout);
+        if (parsed.text && !params.jsonSchema) params.onText?.(parsed.text);
         return parsed;
     } finally {
         void fsp.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     }
 }
 
-/** The conversation as one prompt: the CLI takes a single message, not a message list. */
+/** One-shot plain prompt when no Mike tools are declared for a turn. */
 export function cliPrompt(params: {
     systemPrompt?: string;
     messages: Array<{ role: "user" | "assistant"; content: string }>;
 }): string {
     const parts: string[] = [];
     if (params.systemPrompt?.trim()) parts.push(`# Instructions\n${params.systemPrompt.trim()}`);
-    parts.push(
-        "# Note\nTools, file access and web search are not available in this mode. Answer from the conversation and any text provided in it.",
-    );
     if (params.messages.length === 1 && params.messages[0].role === "user") {
         parts.push(`# Message\n${params.messages[0].content}`);
     } else {

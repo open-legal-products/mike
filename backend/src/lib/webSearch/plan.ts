@@ -1,5 +1,6 @@
 import { isDesktopBackend } from "../desktop";
 import { providerForModel } from "../llm/models";
+import { isCliAccountMarker } from "../providerAuth/types";
 import { defaultWebSearchSettings, webSearchDomainPolicy } from "./settings";
 import type {
     WebSearchBackend,
@@ -11,7 +12,9 @@ import type { KeyedWebSearchAccount, WebSearchAccount } from "./types";
 
 export type WebSearchPlan = "provider" | WebSearchService;
 
-export type WebSearchKeys = Partial<Record<WebSearchBackend, string | null>>;
+export type WebSearchKeys = Partial<Record<WebSearchBackend, string | null>> & {
+    claude?: string | null;
+};
 
 // Gemini has a search tool too, but Google requires its search suggestions to
 // be shown wherever results are used, so Mike does not offer it. OpenRouter
@@ -59,6 +62,17 @@ export function webSearchPlanFor(
     const family = familyOf(model);
     const choice = settings[family] ?? defaultWebSearchSettings()[family];
     if (!choice || choice === "off") return null;
+
+    // Claude CLI runs Mike's own tools rather than Anthropic's server-side
+    // web_search_20250305 tool; route "provider" search to a Mike-enforced
+    // search backend so web search + trusted domains work on CLI subscriptions.
+    if (
+        family === "claude" &&
+        choice === "provider" &&
+        isCliAccountMarker(keys?.claude)
+    ) {
+        return enforcedFallbackFor(keys);
+    }
 
     // OpenRouter's provider search tool does not accept domain allowlists.
     // When restriction is active, route to a Mike-enforced backend if available

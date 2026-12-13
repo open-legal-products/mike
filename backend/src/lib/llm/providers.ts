@@ -1,4 +1,4 @@
-import { ProviderConfigurationError, providerFailureResponse } from "./providerErrors";
+import { providerFailureResponse } from "./providerErrors";
 import { normalizeReasoningLevelForModel, providerForModel } from "./models";
 import type {
   CompleteProviderParams,
@@ -10,8 +10,8 @@ import type {
 import { REASONING_LEVELS } from "./types";
 import { isDesktopBackend } from "../desktop";
 import { recordModelUsage } from "./usageRecorder";
-import { cliPrompt, runCliAccount } from "../providerAuth/cliBridge";
-import { cliAccountsAllowed } from "../providerAuth/cliBridge";
+import { cliAccountsAllowed, cliPrompt, runCliAccount } from "../providerAuth/cliBridge";
+import { runClaudeCliToolLoop } from "../providerAuth/cliToolLoop";
 import { isCliAccountMarker, isCliAccountProvider } from "../providerAuth/types";
 import type { UserApiKeys } from "./types";
 
@@ -40,36 +40,15 @@ const aiSdkModelLayer: ModelLayer = {
 };
 
 /**
- * A provider the person connected through their signed-in command-line tool
- * (Settings → API Keys → "Use my CLI account") runs on that tool, not on an
- * API. Only plain chat is offered there: the CLI takes one message and has no
- * access to Mike's document tools. Tasks that require tool calling
- * (`requireTools: true`, such as background memory curation) fail explicitly
- * instead of silently succeeding without running any tools.
+ * A provider connected through the official `claude` CLI (Settings → API Keys →
+ * "Use my CLI account") runs on Claude Code with built-in CLI tools disabled
+ * and Mike's own tools executed through the structured tool loop.
  */
 const cliAccountModelLayer: ModelLayer = {
   async stream(params) {
     const provider = providerForModel(params.model);
     if (!isCliAccountProvider(provider)) throw new Error(`${provider} has no CLI account.`);
-    if (params.requireTools) {
-      throw new ProviderConfigurationError(
-        "This task requires tool calling, which is not supported in CLI account chat-only mode. Add an API key in Settings → API Keys to enable tools and background memory updates.",
-      );
-    }
-    const result = await runCliAccount({
-      provider,
-      model: params.model,
-      prompt: cliPrompt({ systemPrompt: params.systemPrompt, messages: params.messages }),
-      signal: params.abortSignal,
-      onText: (chunk) => {
-        params.callbacks?.onActivity?.();
-        params.callbacks?.onContentDelta?.(chunk);
-      },
-    });
-    if (result.usage) {
-      params.callbacks?.onUsage?.(result.usage, "stop");
-    }
-    return { fullText: result.text };
+    return runClaudeCliToolLoop(params);
   },
   async complete(params) {
     const provider = providerForModel(params.model);

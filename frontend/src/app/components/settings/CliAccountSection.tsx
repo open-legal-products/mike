@@ -14,7 +14,7 @@ import {
 } from "@/app/lib/mikeApi";
 import { notifyError, notifySuccess } from "@/app/lib/userFacingError";
 
-const CLI_PROVIDERS: readonly string[] = ["claude", "gemini", "openai"];
+const CLI_PROVIDERS: readonly string[] = ["claude"];
 
 export function supportsCliAccount(provider: ApiKeyProvider): provider is CliAccountProvider {
     return CLI_PROVIDERS.includes(provider);
@@ -94,10 +94,11 @@ export function CliAccountSection({ provider }: { provider: CliAccountProvider }
                 or storing your credentials.
             </SettingsDescription>
             <SettingsDescription>
-                <strong>Available:</strong> text chat. <strong>Unavailable in CLI mode:</strong>{" "}
-                Mike document tools, web search, tabular extraction tools, and background memory
-                updates. Token usage is recorded only when reported by the CLI (shown as unavailable
-                otherwise); subscription quota remaining is not estimated by Mike.
+                <strong>Full Mike tools enabled:</strong> chat, document reading &amp; editing,
+                tabular reviews, playbooks, trusted-website web search (via Tavily, Brave, DeepSeek,
+                or DuckDuckGo), citations, and memory updates. Built-in CLI shell/filesystem tools
+                and external MCP servers stay disabled. Token usage is recorded when reported by
+                Claude CLI (unavailable otherwise); subscription quota remaining is not estimated.
             </SettingsDescription>
             {status.inheritedApiKeyEnv && (
                 <p className="text-xs text-amber-700 dark:text-amber-400">

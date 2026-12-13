@@ -1,14 +1,16 @@
 /**
- * "Use my CLI account": instead of an API key, a provider can run on the
- * official Claude Code, Codex or Gemini command-line tool that the person has
- * already signed in to with their own account. Mike never sees, copies or
- * refreshes their tokens: the CLI owns the login, Mike only starts it.
+ * "Use my CLI account" (Claude Code): instead of an Anthropic API key, Mike
+ * runs the official `claude` command-line tool that the person has already
+ * signed in to with their Claude subscription. Mike never sees, copies or
+ * refreshes their credentials: the CLI owns the login, Mike only invokes it.
  *
- * A connected provider is stored in the normal encrypted key table with this
- * marker as its "key", so the existing enable/disable/remove flows still work.
+ * Built-in Claude CLI tools and external MCP servers are explicitly disabled;
+ * Mike's own tools (documents, redlining, web search, tabular reviews,
+ * playbooks, citations, memory curation) run through Mike's structured tool
+ * loop inside Mike's own backend.
  */
 
-export const CLI_ACCOUNT_PROVIDERS = ["claude", "gemini", "openai"] as const;
+export const CLI_ACCOUNT_PROVIDERS = ["claude"] as const;
 
 export type CliAccountProvider = (typeof CLI_ACCOUNT_PROVIDERS)[number];
 
@@ -24,7 +26,7 @@ export function isCliAccountMarker(value: string | null | undefined): boolean {
     return typeof value === "string" && value.trim() === CLI_ACCOUNT_MARKER;
 }
 
-/** What each provider's command-line tool is called and how a person installs it. */
+/** What Claude's command-line tool is called and how a person installs it. */
 export const CLI_ACCOUNT_INFO: Record<
     CliAccountProvider,
     { command: string; product: string; install: string; loginHint: string }
@@ -35,32 +37,20 @@ export const CLI_ACCOUNT_INFO: Record<
         install: "npm install -g @anthropic-ai/claude-code",
         loginHint: "claude auth login",
     },
-    openai: {
-        command: "codex",
-        product: "Codex (ChatGPT Plus / Pro)",
-        install: "npm install -g @openai/codex",
-        loginHint: "codex login",
-    },
-    gemini: {
-        command: "gemini",
-        product: "Gemini CLI (Google account)",
-        install: "npm install -g @google/gemini-cli",
-        loginHint: "gemini   (choose “Login with Google”)",
-    },
 };
 
 export type CliAccountCapabilities = {
     chat: true;
-    tools: false;
-    webSearch: false;
-    memoryCuration: false;
+    tools: true;
+    webSearch: true;
+    memoryCuration: true;
 };
 
 export const CLI_ACCOUNT_CAPABILITIES: CliAccountCapabilities = {
     chat: true,
-    tools: false,
-    webSearch: false,
-    memoryCuration: false,
+    tools: true,
+    webSearch: true,
+    memoryCuration: true,
 };
 
 export type CliAccountStatus = {

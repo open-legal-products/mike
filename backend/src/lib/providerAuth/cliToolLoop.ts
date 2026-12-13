@@ -1,0 +1,380 @@
+import { randomUUID } from "node:crypto";
+import {
+    DEFAULT_MAX_ITERATIONS,
+    FOLLOW_UP_FINISH_REASON,
+    INTERRUPTED_FINISH_REASON,
+    normalizeToolInput,
+    stopNotice,
+    streamAbortedError,
+} from "../llm/shared";
+import { loadToolInputChecker } from "../llm/toolInputValidation";
+import type {
+    NormalizedToolCall,
+    NormalizedToolResult,
+    OpenAIToolSchema,
+    StreamChatParams,
+    StreamChatResult,
+} from "../llm/types";
+import { CliAccountError, cliPrompt, runCliAccount } from "./cliBridge";
+
+/**
+ * JSON Schema enforced on each Claude CLI turn when Mike tools are active.
+ * Kept compact and free of special shell characters so it passes cleanly on
+ * both Windows (`cmd.exe`) and POSIX.
+ */
+export const MIKE_TOOL_TURN_SCHEMA: Record<string, unknown> = {
+    type: "object",
+    properties: {
+        action: { type: "string", enum: ["tool_calls", "final"] },
+        tool_calls: {
+            type: "array",
+            items: {
+                type: "object",
+                properties: {
+                    name: { type: "string" },
+                    input: { type: "object" },
+                },
+                required: ["name", "input"],
+            },
+        },
+        answer: { type: "string" },
+    },
+    required: ["action"],
+};
+
+type ParsedToolTurn =
+    | {
+          action: "tool_calls";
+          calls: Array<{ name: string; input: Record<string, unknown> }>;
+      }
+    | { action: "final"; answer: string };
+
+type TranscriptStep = {
+    calls: NormalizedToolCall[];
+    results: NormalizedToolResult[];
+};
+
+function parseToolTurn(
+    structured: unknown,
+    fallbackText: string,
+    requireStructured: boolean,
+): ParsedToolTurn {
+    if (structured && typeof structured === "object" && !Array.isArray(structured)) {
+        const record = structured as {
+            action?: unknown;
+            tool_calls?: unknown;
+            answer?: unknown;
+        };
+        if (record.action === "tool_calls" && Array.isArray(record.tool_calls)) {
+            const calls = record.tool_calls
+                .filter(
+                    (item): item is { name: string; input?: unknown } =>
+                        !!item &&
+                        typeof item === "object" &&
+                        typeof (item as { name?: unknown }).name === "string" &&
+                        !!(item as { name: string }).name.trim(),
+                )
+                .map((item) => ({
+                    name: item.name.trim(),
+                    input: normalizeToolInput(item.input),
+                }));
+            if (calls.length > 0) {
+                return { action: "tool_calls", calls };
+            }
+        }
+        if (record.action === "final" && typeof record.answer === "string") {
+            return { action: "final", answer: record.answer };
+        }
+        if (typeof record.answer === "string" && record.answer.trim()) {
+            return { action: "final", answer: record.answer };
+        }
+    }
+    if (requireStructured) {
+        throw new CliAccountError(
+            "Claude CLI did not return a valid structured tool response for a tool-required task.",
+        );
+    }
+    return { action: "final", answer: fallbackText };
+}
+
+function buildToolStepPrompt(args: {
+    systemPrompt: string;
+    messages: StreamChatParams["messages"];
+    tools: readonly OpenAIToolSchema[];
+    steps: readonly TranscriptStep[];
+    extraUserInstruction?: string;
+    mustFinishWithoutTools?: boolean;
+}): string {
+    const parts: string[] = [];
+    if (args.systemPrompt.trim()) {
+        parts.push(`# Instructions\n${args.systemPrompt.trim()}`);
+    }
+
+    if (args.mustFinishWithoutTools || args.tools.length === 0) {
+        parts.push(
+            "# Response format\nNo tools are available on this final step. Return JSON with action \"final\" and your complete response in \"answer\".",
+        );
+    } else {
+        const toolCatalog = args.tools.map((t) => ({
+            name: t.function.name,
+            description: t.function.description,
+            parameters: t.function.parameters,
+        }));
+        parts.push(
+            [
+                "# Mike tools",
+                "You do NOT have shell or filesystem tools; use ONLY the Mike tools listed below.",
+                "To invoke one or more Mike tools, respond with JSON: {\"action\":\"tool_calls\",\"tool_calls\":[{\"name\":\"<tool_name>\",\"input\":{...}}]}.",
+                "When you have enough information to answer the user (or no tool call is needed), respond with JSON: {\"action\":\"final\",\"answer\":\"<your response>\"}.",
+                "Available tools (JSON schema):",
+                JSON.stringify(toolCatalog),
+            ].join("\n"),
+        );
+    }
+
+    const convoLines = args.messages.map(
+        (m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`,
+    );
+    parts.push(`# Conversation\n${convoLines.join("\n\n")}`);
+
+    if (args.steps.length > 0) {
+        const stepBlocks = args.steps.map((step, index) => {
+            const called = JSON.stringify(
+                step.calls.map((c) => ({ id: c.id, name: c.name, input: c.input })),
+            );
+            const resultById = new Map(step.results.map((r) => [r.tool_use_id, r.content]));
+            const outputs = step.calls
+                .map(
+                    (c) =>
+                        `Tool result [${c.name} / ${c.id}]:\n${resultById.get(c.id) ?? "(no output)"}`,
+                )
+                .join("\n\n");
+            return `## Step ${index + 1}\nAssistant tool_calls: ${called}\n\n${outputs}`;
+        });
+        parts.push(`# Tool execution history\n${stepBlocks.join("\n\n")}`);
+    }
+
+    if (args.extraUserInstruction) {
+        parts.push(`# Follow-up instruction\n${args.extraUserInstruction}`);
+    }
+
+    return parts.join("\n\n");
+}
+
+/**
+ * Runs a full Mike chat/tool turn through the official `claude` CLI while
+ * keeping built-in CLI tools and external MCP servers disabled.
+ */
+export async function runClaudeCliToolLoop(
+    params: StreamChatParams,
+    options?: { commandOverride?: string; timeoutMs?: number },
+): Promise<StreamChatResult> {
+    const tools = params.tools ?? [];
+    const runTools = params.runTools;
+
+    // Plain chat (no Mike tools declared): single un-schematized CLI call.
+    if (!tools.length || !runTools) {
+        if (params.requireTools) {
+            throw new CliAccountError(
+                "This task requires tools, but no tool definitions or runner were provided.",
+            );
+        }
+        const res = await runCliAccount({
+            provider: "claude",
+            model: params.model,
+            prompt: cliPrompt({
+                systemPrompt: params.systemPrompt,
+                messages: params.messages,
+            }),
+            signal: params.abortSignal,
+            timeoutMs: options?.timeoutMs,
+            commandOverride: options?.commandOverride,
+            onText: (chunk) => {
+                params.callbacks?.onActivity?.();
+                params.callbacks?.onContentDelta?.(chunk);
+            },
+        });
+        if (res.usage) {
+            params.callbacks?.onUsage?.(res.usage, "stop");
+        }
+        return { fullText: res.text };
+    }
+
+    const maxIterations = Math.max(1, params.maxIterations ?? DEFAULT_MAX_ITERATIONS);
+    const checker = await loadToolInputChecker();
+    const declaredNames = new Set(tools.map((t) => t.function.name));
+    const validators = new Map(
+        tools.map((t) => [
+            t.function.name,
+            checker?.(t.function.name, t.function.parameters),
+        ]),
+    );
+
+    const steps: TranscriptStep[] = [];
+    let fullText = "";
+
+    const executeToolBatch = async (
+        requested: Array<{ name: string; input: Record<string, unknown> }>,
+        allowedNames: ReadonlySet<string>,
+    ): Promise<TranscriptStep> => {
+        const allCalls: NormalizedToolCall[] = [];
+        const validCalls: NormalizedToolCall[] = [];
+        const syntheticResults: NormalizedToolResult[] = [];
+
+        for (const item of requested) {
+            const id = `call_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
+            params.callbacks?.onToolInputStart?.({ id, name: item.name });
+
+            if (!allowedNames.has(item.name)) {
+                const invalidCall: NormalizedToolCall = {
+                    id,
+                    name: item.name,
+                    input: item.input,
+                    invalid: true,
+                };
+                allCalls.push(invalidCall);
+                params.callbacks?.onToolCallStart?.(invalidCall);
+                syntheticResults.push({
+                    tool_use_id: id,
+                    content: `Model tried to call unavailable tool '${item.name}'. Available tools: ${[...allowedNames].join(", ")}.`,
+                });
+                continue;
+            }
+
+            const check = validators.get(item.name)?.(item.input);
+            if (check && !check.success) {
+                const invalidCall: NormalizedToolCall = {
+                    id,
+                    name: item.name,
+                    input: item.input,
+                    invalid: true,
+                };
+                allCalls.push(invalidCall);
+                params.callbacks?.onToolCallStart?.(invalidCall);
+                syntheticResults.push({
+                    tool_use_id: id,
+                    content: `Invalid input for tool ${item.name}: ${check.error}`,
+                });
+                continue;
+            }
+
+            const validCall: NormalizedToolCall = {
+                id,
+                name: item.name,
+                input: item.input,
+            };
+            allCalls.push(validCall);
+            validCalls.push(validCall);
+            params.callbacks?.onToolCallStart?.(validCall);
+        }
+
+        let executedResults: NormalizedToolResult[] = [];
+        if (validCalls.length > 0) {
+            executedResults = await runTools(validCalls);
+        }
+        return {
+            calls: allCalls,
+            results: [...syntheticResults, ...executedResults],
+        };
+    };
+
+    for (let iteration = 0; iteration < maxIterations; iteration++) {
+        if (params.abortSignal?.aborted) throw streamAbortedError();
+        const isLastStep = iteration === maxIterations - 1;
+        const mustFinishWithoutTools =
+            isLastStep && params.finishWithoutToolsOnLastStep === true;
+
+        const prompt = buildToolStepPrompt({
+            systemPrompt: params.systemPrompt,
+            messages: params.messages,
+            tools: mustFinishWithoutTools ? [] : tools,
+            steps,
+            mustFinishWithoutTools,
+        });
+
+        const res = await runCliAccount({
+            provider: "claude",
+            model: params.model,
+            prompt,
+            jsonSchema: MIKE_TOOL_TURN_SCHEMA,
+            signal: params.abortSignal,
+            timeoutMs: options?.timeoutMs,
+            commandOverride: options?.commandOverride,
+        });
+        params.callbacks?.onActivity?.();
+
+        const turn = parseToolTurn(
+            res.structuredOutput,
+            res.text,
+            params.requireTools === true,
+        );
+
+        if (turn.action === "tool_calls" && !mustFinishWithoutTools) {
+            try {
+                const stepRecord = await executeToolBatch(turn.calls, declaredNames);
+                steps.push(stepRecord);
+                if (res.usage) {
+                    params.callbacks?.onUsage?.(res.usage, "tool-calls");
+                }
+            } catch (error) {
+                if (res.usage) {
+                    params.callbacks?.onUsage?.(res.usage, INTERRUPTED_FINISH_REASON);
+                }
+                throw error;
+            }
+            continue;
+        }
+
+        const answer =
+            turn.action === "final" ? turn.answer : res.text;
+        if (res.usage) {
+            params.callbacks?.onUsage?.(res.usage, "stop");
+        }
+        fullText = answer;
+        if (answer) {
+            params.callbacks?.onContentDelta?.(answer);
+        }
+
+        // Optional follow-up tool step (e.g., cite_sources repair).
+        const followUp = params.followUp?.(answer) ?? null;
+        if (followUp) {
+            const followUpTool = tools.find(
+                (t) => t.function.name === followUp.tool,
+            );
+            if (followUpTool) {
+                const fuPrompt = buildToolStepPrompt({
+                    systemPrompt: params.systemPrompt,
+                    messages: [
+                        ...params.messages,
+                        { role: "assistant", content: answer },
+                    ],
+                    tools: [followUpTool],
+                    steps,
+                    extraUserInstruction: followUp.instruction,
+                });
+                const fuRes = await runCliAccount({
+                    provider: "claude",
+                    model: params.model,
+                    prompt: fuPrompt,
+                    jsonSchema: MIKE_TOOL_TURN_SCHEMA,
+                    signal: params.abortSignal,
+                    timeoutMs: options?.timeoutMs,
+                    commandOverride: options?.commandOverride,
+                });
+                if (fuRes.usage) {
+                    params.callbacks?.onUsage?.(fuRes.usage, FOLLOW_UP_FINISH_REASON);
+                }
+                const fuTurn = parseToolTurn(fuRes.structuredOutput, fuRes.text, false);
+                if (fuTurn.action === "tool_calls") {
+                    await executeToolBatch(fuTurn.calls, new Set([followUp.tool]));
+                }
+            }
+        }
+
+        return { fullText };
+    }
+
+    const notice = stopNotice(maxIterations, maxIterations, "tool-calls");
+    if (notice) params.callbacks?.onStopNotice?.(notice);
+    return { fullText };
+}
