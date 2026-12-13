@@ -1,3 +1,4 @@
+import { useInsertionEffect } from "react";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +25,7 @@ describe("DesktopTitlebar", () => {
         ).toHaveClass("hidden");
     });
 
-    it("offers only the directions the history can move in, and follows it", () => {
+    it("offers only the directions the history can move in, and follows it", async () => {
         const history = stubNavigation({ canGoBack: false, canGoForward: false });
         render(<DesktopTitlebar />);
         const back = screen.getByRole("button", { name: "Back", hidden: true });
@@ -32,12 +33,46 @@ describe("DesktopTitlebar", () => {
         expect(back).toBeDisabled();
         expect(forward).toBeDisabled();
 
-        act(() => {
+        await act(async () => {
             history.canGoBack = true;
             history.dispatchEvent(new Event("currententrychange"));
         });
         expect(back).toBeEnabled();
         expect(forward).toBeDisabled();
+    });
+
+    it("follows a history entry written from an insertion effect without updating inside it", async () => {
+        // Next's app router writes the URL from a useInsertionEffect, and the
+        // Navigation API fires currententrychange synchronously inside
+        // pushState: React refuses any update scheduled there.
+        const history = stubNavigation({ canGoBack: false, canGoForward: false });
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+        function HistoryWriter({ entry }: { entry: number }) {
+            useInsertionEffect(() => {
+                if (entry === 0) return;
+                history.canGoBack = true;
+                history.dispatchEvent(new Event("currententrychange"));
+            }, [entry]);
+            return null;
+        }
+        const { rerender } = render(
+            <>
+                <DesktopTitlebar />
+                <HistoryWriter entry={0} />
+            </>,
+        );
+        await act(async () => {
+            rerender(
+                <>
+                    <DesktopTitlebar />
+                    <HistoryWriter entry={1} />
+                </>,
+            );
+        });
+        expect(consoleError).not.toHaveBeenCalledWith(
+            expect.stringContaining("useInsertionEffect must not schedule updates"),
+        );
+        expect(screen.getByRole("button", { name: "Back", hidden: true })).toBeEnabled();
     });
 
     it("moves through the page's own history", async () => {
