@@ -1,4 +1,4 @@
-// "Open Mike when you log in": the macOS login item, asked about on the
+// "Open Mike when you log in": the system login item, asked about on the
 // set-up screen and changed from the Mike menu.
 //
 // This module is the only caller of Electron's login item API, and it calls
@@ -56,11 +56,11 @@ function memoryStub() {
 }
 
 /**
- * The login item for this process. `supported` is false off macOS: the
+ * The login item for this process. `supported` is false outside macOS and Windows: the
  * set-up screen leaves the choice out and nothing is registered.
  */
 function loginItem({ app, platform = process.platform, env = process.env, fsImpl = fs }) {
-  if (platform !== "darwin") {
+  if (platform !== "darwin" && platform !== "win32") {
     return { supported: false, kind: "none", get: () => ({ openAtLogin: false, status: "not-registered" }), set: () => {} };
   }
   let backend;
@@ -71,7 +71,9 @@ function loginItem({ app, platform = process.platform, env = process.env, fsImpl
       kind: "system",
       get: () => {
         const settings = app.getLoginItemSettings();
-        return { openAtLogin: settings.openAtLogin === true, status: settings.status ?? null };
+        // Task Manager can disable a Windows startup item without removing it.
+        const enabled = platform !== "win32" || settings.executableWillLaunchAtLogin !== false;
+        return { openAtLogin: enabled && settings.openAtLogin === true, status: settings.status ?? null };
       },
       set: (openAtLogin) => app.setLoginItemSettings({ openAtLogin }),
     };
@@ -79,7 +81,7 @@ function loginItem({ app, platform = process.platform, env = process.env, fsImpl
   return { supported: true, ...backend };
 }
 
-/** Apply a choice and return the state macOS reports afterwards. */
+/** Apply a choice and return the state the system reports afterwards. */
 function applyLoginChoice(item, choice) {
   if (typeof choice !== "boolean") throw new Error(`Open at login must be true or false, got ${choice}`);
   if (!item.supported) return item.get();

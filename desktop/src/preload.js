@@ -7,6 +7,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("mikeDesktop", {
+  platform: process.platform,
   getServerUrl: () => ipcRenderer.invoke("mike:get-server-url"),
   setServerUrl: (url) => ipcRenderer.invoke("mike:set-server-url", url),
   retry: () => ipcRenderer.invoke("mike:retry"),

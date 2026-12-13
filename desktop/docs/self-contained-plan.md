@@ -101,7 +101,7 @@ service_role tokens).
   before packaging.
 
 ### Phase 2 — packaging (~1.5–2 weeks)
-- `desktop/scripts/build-local-stack.sh`: compile backend, Next standalone
+- `desktop/scripts/build-local-stack.mjs`: compile backend, Next standalone
   build, fetch pinned Postgres + PostgREST binaries, build GoTrue for
   darwin/arm64; stage as `extraResources`.
 - Signing: every nested Mach-O (postgres, postgrest, gotrue, dylibs) must be

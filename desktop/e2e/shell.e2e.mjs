@@ -1,5 +1,5 @@
-// The packaged app without the bundled stack (dist:shell, and every Windows
-// build): there is nothing to run on this computer, so the first launch shows
+// The packaged app without the bundled stack (dist:shell):
+// there is nothing to run on this computer, so the first launch shows
 // the connection screen. It starts empty, refuses a Mike-hosted address, and
 // saves and opens a self-hosted one, here a loopback page. A launch with
 // --server-url opens that server without saving it. Neither page of the
@@ -12,12 +12,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
 import { LAUNCH_ARGS, packagedAppBinary } from "./helpers.mjs";
+import { checkShellNavigation, handleNavigationRoute } from "./shell-navigation.mjs";
+import { checkShellUploads, receiveUpload } from "./shell-uploads.mjs";
 import { printVideos, recordLaunch, videoOptions } from "./video.mjs";
 
 const server = createServer((request, response) => {
+  if (handleNavigationRoute(request, response)) return;
+  if (request.method === "POST" && request.url.startsWith("/upload?")) return receiveUpload(request, response);
   if (request.url === "/") {
     response.writeHead(200, { "content-type": "text/html" });
-    return response.end("<title>Mike test server</title><h1>Firm workspace</h1>");
+    return response.end(`<title>Mike test server</title><h1>Firm workspace</h1>
+      <input type="file" id="single">
+      <input type="file" id="multiple" multiple>
+      <input type="file" id="folder" webkitdirectory>`);
   }
   response.writeHead(404).end();
 });
@@ -37,9 +44,16 @@ try {
   await once(server, "listening");
   const origin = `http://127.0.0.1:${server.address().port}`;
   const launch = async (userData, args = []) => recordLaunch(await electron.launch({
-    executablePath: process.env.MIKE_E2E_BINARY || packagedAppBinary(path.join(import.meta.dirname, "..")),
+    executablePath: packagedAppBinary(path.join(import.meta.dirname, "..")),
     args: [...args, ...LAUNCH_ARGS],
-    env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_SERVER_URL: "" },
+    env: {
+      ...process.env,
+      MIKE_USER_DATA_DIR: userData,
+      MIKE_SERVER_URL: "",
+      MIKE_E2E_CAPTURE_EXTERNAL: path.join(root, "external.txt"),
+      MIKE_DOWNLOAD_DIR: path.join(root, "downloads"),
+      MIKE_E2E_DOWNLOAD_LOG: path.join(root, "downloads.jsonl"),
+    },
     ...videoOptions(),
   }));
   const firmWorkspace = async (page) => {
@@ -58,7 +72,7 @@ try {
   await page.getByRole("heading", { name: "Connect to a Mike server" }).waitFor({ timeout: 60_000 });
   const address = page.getByLabel("Server URL");
   assert.equal(await address.inputValue(), "");
-  assert.equal(await page.getByRole("button", { name: "Run locally on this Mac" }).isVisible(), false);
+  assert.equal(await page.locator("#run-local").isVisible(), false);
 
   await address.fill("https://app.mikeoss.com");
   await page.getByRole("button", { name: "Save & Connect" }).click();
@@ -78,6 +92,11 @@ try {
   app = await launch(profile);
   page = await app.firstWindow();
   await firmWorkspace(page);
+  page.setDefaultTimeout(20_000);
+  console.log("Reopened the saved workspace. Checking file uploads.");
+  await checkShellUploads(app, page, root);
+  await checkShellNavigation(app, page, origin);
+  await firmWorkspace(page);
   await app.close();
 
   // --server-url opens a server for this launch only.
@@ -89,8 +108,9 @@ try {
   console.log("Packaged shell: connection screen, hosted address refused, self-hosted server saved and reopened, --server-url and bridge isolation passed.");
 } finally {
   try {
-    await app?.close();
+    if (app && app.process().exitCode === null) await app.close();
   } finally {
+    server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     await printVideos();

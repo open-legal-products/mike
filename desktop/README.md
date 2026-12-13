@@ -1,15 +1,18 @@
 # Mike desktop
 
-## Apple Silicon app
+## Windows x64 and Apple Silicon
 
-The first launch opens the set-up screen, **Set up Mike on this Mac**;
-**Continue**, then **Continue on this Mac**, opens the full Mike workspace.
+The first launch opens **Set up Mike on this PC** on Windows or **Set up Mike
+on this Mac** on macOS. Choose a download folder and whether Mike should
+start at login. Select **Continue**, then **Continue on this PC** or
+**Continue on this Mac** to open the full workspace. To change either
+preference later, use **Mike → Files and Startup…**.
 The assistant, project and document views, model picker, skills, tabular
 reviews and history use the same frontend as the server deployment. Existing
 local accounts, documents, settings and conversations use their original data
 paths. To use a Mike server that you or your firm runs instead, choose
-**Mike → Change Server…** (⌘⇧,). The app has no default server and does not
-open a Mike-hosted one.
+**Mike → Change Server…** (Ctrl+Shift+, on Windows or ⌘⇧, on macOS). The app has
+no default server and does not open a Mike-hosted one.
 
 The bundled backend uses Pi for streaming OpenAI Responses and local Ollama
 chat completions. Select the model and configure credentials through Mike’s
@@ -20,7 +23,46 @@ restart Mike can repair an interrupted write in the original conversation.
 If generation was interrupted before a result existed, the chat shows that
 it was interrupted and lets you continue.
 
-### Build and test
+### Windows
+
+Use the x64 setup executable from a Windows build. The local services need the
+[Microsoft Visual C++ Redistributable for x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+No separate Node, Go, Docker or PostgreSQL installation is needed to run Mike.
+Mike stores its settings under `%APPDATA%\Mike` and its local workspace under
+`%LOCALAPPDATA%\Mike\local` to keep the database out of roaming profiles.
+Downloads initially go to `%USERPROFILE%\Mike`
+unless you select a different folder.
+
+To build from source, use Windows x64 with Git, x64 Node 22.19 or later,
+Go 1.25.8 or later, and the Windows `tar.exe`. Run these commands in PowerShell
+from the repository root.
+
+```powershell
+npm ci --prefix backend
+npm ci --prefix frontend
+npm ci --prefix desktop
+npm run dist:win --prefix desktop
+npm test --prefix desktop
+npm run e2e:local --prefix desktop
+npm run e2e:workspace-pi --prefix desktop
+npm run e2e:file-access --prefix desktop
+```
+
+On Windows x64 both `dist` and `dist:win` fetch and verify the service
+archives, compile the two Go executables, build and stage the workspace,
+and produce the NSIS installer and `desktop/dist/win-unpacked/MikeOSS.exe`.
+The installer is unsigned unless Windows signing credentials are configured.
+The packaged tests use the unpacked executable by default. To test an
+installation, set `$env:MIKE_E2E_BINARY` to the full path of the installed
+`MikeOSS.exe`. Quit other local Mike instances first to free the service ports.
+
+The database launcher uses `pg_ctl` in a Windows job object so it can shut
+down PostgreSQL cleanly on quit and prevent an orphaned database on a crash.
+PostgREST sits beside the bundled `libpq.dll`. The pinned GoTrue release
+uses a Unix-only socket option, so the Windows build substitutes Go’s standard
+TCP listener in the temporary source tree. The address stays on loopback.
+
+### Build and test on Apple Silicon
 
 With Node 22.19 or newer, Go, and the macOS command line build tools installed,
 run from the repository root:
@@ -73,22 +115,32 @@ the paths are printed at the end. Recording needs Playwright's ffmpeg, once:
 from the page four times a second and encoded when the suite ends, so a launch
 `e2e:pi-recovery` kills on purpose still has a video up to the kill.
 
-`dist:shell` builds the portable shell; `dist:win` targets Windows x64.
+### Server-only builds
+
+`dist:shell` builds the portable shell on either platform. Cross-building
+with `dist:win` on a Mac also produces the server-only Windows shell.
+Build on Windows x64 to include Windows services and native Node modules.
 A build without the bundled stack has nothing to run on the computer, so its
 first launch shows the connection screen, **Connect to a Mike server**, for a
-self-hosted server. `e2e:shell` checks that screen and a loopback server page
-in that smaller package.
+self-hosted server.
 
-## Full local workspace on Apple Silicon
+After `npm run dist:shell --prefix desktop`, run `npm run e2e:shell --prefix desktop`
+in a desktop session. The tests use temporary profiles and loopback servers to
+check reconnecting after a network failure, login redirects, connector popups,
+external links, simultaneous downloads with the same name and file uploads.
+On Windows, a PowerShell test selects one file in the native Open dialog. Playwright selects multiple files and a directory.
+The server checks the bytes and paths, including a nested Unicode filename.
+
+## Full local workspace
 
 The self-contained build includes the web app, backend, database, authentication,
 filesystem storage and a validated skill catalog. **Continue** on the set-up
-screen, then **Continue on this Mac**, opens a persistent local workspace without
-creating an account on any server or filling out a practice questionnaire.
+screen, then **Continue on this PC** or **Continue on this Mac**, opens a
+persistent local workspace without creating an account on any server or filling out a practice questionnaire.
 Optional profile details remain in Settings. Self-hosted server connections
 remain available from **Mike → Change Server…**.
 
-This build targets Apple Silicon. All local services bind to loopback; their
+All local services bind to loopback; their
 environment excludes shell provider credentials and reporting configuration.
 Cookie-session requests go through the bundled frontend's same-origin API proxy.
 Skill assets ship with the application, so the initial workspace requires no
@@ -102,7 +154,7 @@ below). The local guest uses the same authenticated API as other accounts; its
 random credentials remain in this installation. Removing app data removes the
 workspace.
 
-`dist:local` produces an ad-hoc signed developer build. A public drag-to-Applications
+On macOS, `dist:local` produces an ad-hoc signed developer build. A public drag-to-Applications
 download must use `dist:local:signed` with an Apple Developer certificate and
 notarization credentials.
 LibreOffice-dependent document conversions still require LibreOffice; chat,
@@ -115,7 +167,7 @@ screen when the server is unreachable.
 The shell's bundled pages can change the connection and start the local stack.
 Those operations are denied to the hosted web app and child frames. The local
 frontend's main frame has one additional read-only bridge: it can obtain this
-installation's generated guest credentials for **Continue on this Mac**. A
+installation's generated guest credentials for the local sign-in button. A
 normal browser or a remote deployment receives no local guest credentials.
 
 ## Native PostgREST linkage
@@ -170,7 +222,9 @@ On macOS the web workspace also has Back and Forward buttons beside the window
 controls; they are part of the web app and hidden in a browser. The trackpad's
 swipe-between-pages gesture does the same, on macOS only.
 
-Use Ctrl in place of ⌘ on Windows. These product shortcuts apply in the web workspace.
+On Windows, use Alt+Left and Alt+Right for Back and Forward, or the side
+buttons on your mouse. Both stay within the current workspace. For the other
+shortcuts, use Ctrl in place of ⌘.
 
 ⌘1–⌘5 follow the sidebar's own order; ⌘, goes to the product's settings page
 per mac convention, so the shell's server picker lives on ⌘⇧,.
@@ -256,15 +310,19 @@ runtime; browser requests use the frontend's same-origin `/api` gateway.
 The product uses the same web application and backend as the compose stack,
 with filesystem storage and explicit local runtime configuration.
 
+The workspace directory is `%LOCALAPPDATA%\Mike\local` on Windows and
+`~/Library/Application Support/Mike/local` on macOS. An explicit
+`MIKE_USER_DATA_DIR` keeps the workspace in the profile’s `local` directory.
+
 Per-install secrets (JWT secret, anon/service keys, DB password, signing
 secrets and local guest credentials) are minted on first run into
-`userData/local/secrets.json`; no installation secrets ship in the build. The
+the workspace’s `secrets.json` file. No installation secrets ship in the build. The
 Supabase gateway accepts only this installation's anon or service-role API key
 and rejects browser requests. Keys remain in the server processes; no placeholder
 key or Supabase token is baked into frontend JavaScript. Documents are plain files
-under `userData/local/storage` (backend `STORAGE_DRIVER=fs`); downloads use
+under `storage` (backend `STORAGE_DRIVER=fs`); downloads use
 expiring HMAC blob-token URLs instead of S3 presigning. Postgres data lives
-in `userData/local/pgdata`; each service logs to `userData/local/logs/`.
+in `pgdata`. Each service logs to `logs/` in the same workspace.
 
 ```bash
 npm run local:fetch    # once: postgres + postgrest binaries, gotrue built from source (needs go)
@@ -292,7 +350,8 @@ Known limits (deliberate v1 scope): password reset by email needs an SMTP
 server, so it's unavailable in local mode (stated on the connect screen);
 LLM calls still need a per-user API key (Settings → API Keys) or a local
 Ollama; docx→pdf renditions activate only if LibreOffice is installed (the
-supervisor auto-detects `/Applications/LibreOffice.app`) — without it the
+supervisor checks `/Applications/LibreOffice.app` and the standard Windows
+Program Files directories) — without it the
 product falls back to client-side docx preview, as designed.
 
 `local:fetch` also downloads the upstream license/copyright files for the exact
@@ -301,7 +360,7 @@ are already cached. `local:stage` verifies and includes those notices alongside
 Mike's root `LICENSE` and `SOURCE.json` with source URLs and the build commit.
 The staged files live in `local-stack/app/` and travel with the application.
 
-## Signing & notarization (for a distributable release)
+## macOS signing and notarization
 
 The development builds use an ad-hoc signature for local testing. To hand a `.dmg` to end users
 without the "damaged" Gatekeeper block, the build must be **signed with a
@@ -456,8 +515,8 @@ npm run icon   # renders via Electron's Chromium, then iconutil → icon.icns
 
 ## Tests
 
-`npm test` (`node --test src/local/*.test.js`) is fast and has no services to
-start, with one deliberate exception:
+`npm test` runs the desktop test suite. Most tests run without external
+services. The database tests use the fetched PostgreSQL binaries.
 
 - `src/local/upgrade.test.js` is the desktop counterpart of the repo's
   `schema-drift.yml` job, run through the app's **own** migration runner
@@ -493,10 +552,16 @@ instead of parsing, while this suite passed. A failure here names the document,
 the text row and job status, and points at that cause; the screenshot is
 `local-04b-extracted.png`. DOCX extraction through LibreOffice is not covered.
 
-CI (`.github/workflows/desktop.yml`) runs both on Apple Silicon runners: the
-unit job on every desktop/backend/frontend change, and the packaged job — the
-full fetch → build → stage → package → e2e pipeline, ad-hoc signed — on the same
-triggers. Screenshots land in the `desktop-local-e2e` artifact.
+CI (`.github/workflows/desktop.yml`) checks the shell and full workspace on
+Apple Silicon and Windows x64. The Windows job runs the database upgrade and
+hard-exit tests, installs the NSIS build in a path containing spaces, and
+drives the installed executable through first run, relaunch, Pi chat, folder
+and startup tests. Both Windows installers must include the English locale
+and keep the Electron shell archive within 2 MiB. The server-only job also
+checks that closing the native window exits cleanly and that the next launch
+restores the saved window size. The Mac job checks native library linkage, app size
+and Pi recovery using POSIX signals. Each runner uploads only screenshots
+to its own `desktop-local-e2e-*` artifact.
 
 ## E2E (shell flows against a running stack)
 

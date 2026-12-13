@@ -7,12 +7,119 @@ const path = require("node:path");
 const {
   assertBackendNodeSupported,
   hasExited,
+  initdbArgs,
+  postgresOptions,
+  stopPostgres,
+  serviceError,
+  startPostgrest,
   startLocalStack,
   stopLocalStack,
   localStackActive,
 } = require("./supervisor");
+const { dataPaths, stackPaths } = require("./config");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test("the Windows package uses the supervisor and resolves PostgREST beside libpq", (t) => {
+  const original = process.resourcesPath;
+  process.resourcesPath = path.resolve("Mike Desktop", "resources");
+  t.after(() => { process.resourcesPath = original; });
+  const paths = stackPaths({ isPackaged: true }, "win32");
+  const bin = path.join(process.resourcesPath, "local-stack", "bin");
+  const pg = path.join(bin, "pg", "bin");
+  assert.equal(paths.initdb, path.join(pg, "initdb.exe"));
+  assert.equal(paths.postgres, path.join(pg, "mike-postgres.exe"));
+  assert.equal(paths.postgrest, path.join(pg, "postgrest.exe"));
+  assert.equal(paths.gotrue, path.join(bin, "gotrue.exe"));
+  const mac = stackPaths({ isPackaged: true }, "darwin");
+  assert.equal(mac.postgres, path.join(pg, "postgres"));
+  assert.equal(mac.postgrest, path.join(bin, "postgrest"));
+});
+
+test("Windows stores the database and secrets locally and respects isolated profiles", () => {
+  const app = { getPath: () => path.resolve("profile") };
+  const env = { LOCALAPPDATA: path.resolve("Local AppData") };
+  const root = path.join(env.LOCALAPPDATA, "Mike", "local");
+  assert.equal(dataPaths(app, "win32", env).pgdata, path.join(root, "pgdata"));
+  assert.equal(dataPaths(app, "win32", env).secretsFile, path.join(root, "secrets.json"));
+  for (const paths of [
+    dataPaths(app, "win32", { ...env, MIKE_USER_DATA_DIR: app.getPath() }),
+    dataPaths(app, "win32", {}),
+    dataPaths(app, "darwin", env),
+  ]) assert.equal(paths.root, path.join(app.getPath(), "local"));
+});
+
+test("Windows keeps the database path out of pg_ctl's shell command and uses clean shutdown", () => {
+  const profile = "C:\\Users\\A & B\\Mike\\pgdata";
+  assert.deepEqual(initdbArgs(profile, "win32"),
+    ["-D", profile, "-U", "postgres", "-E", "UTF8", "--locale=C"]);
+  assert.deepEqual(postgresOptions(profile, 42810, "win32"),
+    { args: ["42810"], env: { PGDATA: profile }, stdin: "pipe" });
+  const signals = [];
+  const child = { stdin: { destroy: () => signals.push("EOF") }, kill: (signal) => signals.push(signal) };
+  stopPostgres(child, "win32");
+  stopPostgres(child, "darwin");
+  assert.deepEqual(signals, ["EOF", "SIGINT"]);
+});
+
+test("Windows DLL loading failures are distinguishable from a database error", () => {
+  assert.equal(serviceError("initdb", 0xc0000135).code, "MIKE_MISSING_RUNTIME");
+  assert.equal(serviceError("postgres", -1073741515).code, "MIKE_MISSING_RUNTIME");
+  assert.equal(serviceError("postgres", 1).code, undefined);
+});
+
+// Use a real child and the normal readiness and shutdown code. A stale
+// child in the supervisor list would fail the next readiness check.
+for (const [platform, code, failures, attempts] of [
+  ["win32", 3, 2, 3],
+  ["win32", 3, 3, 3],
+  ["win32", 1, 1, 1],
+  ["darwin", 3, 1, 1],
+]) {
+  test(`PostgREST on ${platform} after ${failures} exit(s) with ${code} starts ${attempts} time(s)`, async (t) => {
+    const logs = fs.mkdtempSync(path.join(os.tmpdir(), "Mike data API "));
+    t.after(async () => {
+      await stopLocalStack();
+      fs.rmSync(logs, { recursive: true, force: true, maxRetries: 3 });
+    });
+    const count = path.join(logs, "attempts");
+    const ready = path.join(logs, "ready");
+    const script = `
+      const fs = require("node:fs");
+      const [count, ready] = process.argv.slice(1);
+      fs.appendFileSync(count, "x");
+      if (fs.statSync(count).size <= ${failures}) process.exit(${code});
+      fs.writeFileSync(ready, "ready");
+      setInterval(() => {}, 1000);
+    `;
+    const startup = startPostgrest({
+      bin: process.execPath, dirs: { logs }, platform,
+      args: ["-e", script, count, ready], probe: () => fs.existsSync(ready),
+    });
+    if (failures < attempts) await startup;
+    else await assert.rejects(startup, new RegExp(`postgrest exited with code ${code}`));
+    assert.equal(fs.statSync(count).size, attempts);
+  });
+}
+
+test("a missing service reports a boot failure instead of an unhandled spawn error", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "Mike Missing "));
+  const original = process.resourcesPath;
+  const previousProfile = process.env.MIKE_USER_DATA_DIR;
+  process.env.MIKE_USER_DATA_DIR = tmp;
+  process.resourcesPath = path.join(tmp, "resources");
+  t.after(() => {
+    if (previousProfile === undefined) delete process.env.MIKE_USER_DATA_DIR;
+    else process.env.MIKE_USER_DATA_DIR = previousProfile;
+    process.resourcesPath = original;
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const data = path.join(tmp, "local", "pgdata");
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, "PG_VERSION"), "17\n");
+  await assert.rejects(startLocalStack({ isPackaged: true, getPath: () => tmp }), { code: "ENOENT" });
+  assert.equal(localStackActive(), false);
+});
 
 // The stop loop and the boot-time crash detector both ask "is this child
 // gone?". A process killed by a signal never gets an exit CODE — Node reports

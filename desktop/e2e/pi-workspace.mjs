@@ -1,4 +1,4 @@
-// Shared plumbing for the packaged suites that drive the full Mac workspace
+// Shared plumbing for the packaged suites that drive the full workspace
 // with Pi behind it (pi-recovery, pi-live).
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -6,7 +6,8 @@ import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
-import { FILE_ACCESS_HEADING, LAUNCH_ARGS, completeOnboardingIfRequired, continueSetup, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
+import { CONTINUE_LOCAL, FILE_ACCESS_HEADING, LAUNCH_ARGS, completeOnboardingIfRequired, continueSetup, dismissFirstRunOverlay, packagedAppBinary } from "./helpers.mjs";
+import { watchStartup } from "./boot-diagnostics.mjs";
 import { markKilled, recordLaunch, videoOptions } from "./video.mjs";
 
 export const ORIGIN = "http://localhost:42815";
@@ -14,12 +15,13 @@ export const ARTIFACTS = path.join(import.meta.dirname, "artifacts");
 export const deadline = { timeout: 90_000 };
 
 export async function launchWorkspace(userData, env = {}, args = []) {
-  return recordLaunch(await electron.launch({
+  const app = await electron.launch({
     executablePath: packagedAppBinary(path.join(import.meta.dirname, "..")),
     args: [...args, ...LAUNCH_ARGS],
     env: { ...process.env, MIKE_USER_DATA_DIR: userData, MIKE_SERVER_URL: "", ...env },
     ...videoOptions(),
-  }));
+  });
+  return recordLaunch(watchStartup(app, userData));
 }
 
 /**
@@ -32,13 +34,18 @@ export async function launchWorkspace(userData, env = {}, args = []) {
 export async function openAssistant(app) {
   const page = await app.firstWindow();
   const setup = page.getByRole("heading", { name: FILE_ACCESS_HEADING });
-  const guest = page.getByRole("button", { name: "Continue on this Mac" });
+  const guest = page.getByRole("button", { name: CONTINUE_LOCAL });
   const input = page.getByPlaceholder("How can I help?");
-  await setup.or(guest).or(input).first().waitFor({ timeout: 120_000 });
+  const connection = page.getByRole("heading", { name: "Connect to a Mike server" });
+  const waitForScreen = async (screens) => {
+    await screens.or(connection).first().waitFor({ timeout: 120_000 });
+    if (await connection.isVisible()) throw new Error("Local startup returned to the connection screen");
+  };
+  await waitForScreen(setup.or(guest).or(input));
   if (await setup.isVisible()) await continueSetup(page).catch(() => {});
   // A caller may have pressed Continue itself, so the screen can go between
   // the two checks above; either way wait for what follows it.
-  await guest.or(input).first().waitFor({ timeout: 120_000 });
+  await waitForScreen(guest.or(input));
   if (!(await input.isVisible())) {
     await guest.click(deadline);
     await completeOnboardingIfRequired(page);

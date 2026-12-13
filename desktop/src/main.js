@@ -21,7 +21,8 @@ const LOCAL_BOOT_PAGE = path.join(__dirname, "pages", "local-boot.html");
 const FILE_ACCESS_PAGE = path.join(__dirname, "pages", "file-access.html");
 const FILE_ACCESS_URL = pathToFileURL(FILE_ACCESS_PAGE).href;
 const isMac = process.platform === "darwin";
-const { selfHostedServerUrl, workspaceMode } = require("./workspace");
+const isWindows = process.platform === "win32";
+const { selfHostedServerUrl, supportsLocalStack, workspaceMode } = require("./workspace");
 const fileAccess = require("./file-access");
 const loginItems = require("./login-item");
 // Exact bundled file URLs: sibling paths and subframes receive no privileges.
@@ -581,6 +582,17 @@ function createWindow() {
     });
   }
 
+  // Windows sends the same commands for mouse thumb buttons and keyboard
+  // browser keys. Keep these inside the workspace just like the View menu.
+  if (isWindows) {
+    win.on("app-command", (_event, command) => {
+      switch (command) {
+        case "browser-backward": return goHistory(-1);
+        case "browser-forward": return goHistory(1);
+      }
+    });
+  }
+
   win.on("enter-full-screen", applyTitlebarInset);
   win.on("leave-full-screen", applyTitlebarInset);
 
@@ -603,7 +615,7 @@ async function serverReachable(url) {
 }
 
 function localStackAvailable() {
-  if (!isMac || process.arch !== "arm64") return false;
+  if (!supportsLocalStack(process.platform, process.arch)) return false;
   try {
     const { stackPaths } = require("./local/config");
     return fs.existsSync(stackPaths(app).gotrue);
@@ -645,6 +657,17 @@ async function showConnectPage(error) {
 // the progress page if not.
 let localBootInFlight = null;
 let lastLocalStatus = null;
+
+// Setup and the progress page can swap renderers while services start. Only
+// the progress page listens for these updates. Replay the latest one on load.
+function updateBootPage() {
+  const contents = win?.webContents;
+  if (!lastLocalStatus || !contents || contents.isDestroyed() || contents.isLoadingMainFrame()) return;
+  if (contents.getURL() === pathToFileURL(LOCAL_BOOT_PAGE).href) {
+    contents.send("mike:local-status", lastLocalStatus);
+  }
+}
+
 async function startLocalAndLoad() {
   if (!win) return;
   const { startLocalStack, localStackRunning } = require("./local/supervisor");
@@ -655,7 +678,7 @@ async function startLocalAndLoad() {
     if (localStackRunning()) return;
   } else {
     await loadShellPage(LOCAL_BOOT_PAGE);
-    if (localBootInFlight && lastLocalStatus) win?.webContents.send("mike:local-status", lastLocalStatus);
+    if (localBootInFlight) updateBootPage();
   }
   if (localBootInFlight) return localBootInFlight;
   lastLocalStatus = null;
@@ -663,7 +686,7 @@ async function startLocalAndLoad() {
     try {
       await startLocalStack(app, (msg) => {
         lastLocalStatus = msg;
-        win?.webContents.send("mike:local-status", msg);
+        updateBootPage();
       });
       if (win && win.webContents.getURL() === pathToFileURL(LOCAL_BOOT_PAGE).href) {
         await win.loadURL(LOCAL_FRONTEND_URL);
@@ -671,7 +694,9 @@ async function startLocalAndLoad() {
     } catch (err) {
       console.error("[mike-desktop] local stack failed", err);
       if (win && win.webContents.getURL() === pathToFileURL(LOCAL_BOOT_PAGE).href) {
-        await showConnectPage("The local workspace could not start. See the local service logs for details.");
+        await showConnectPage(err?.code === "MIKE_MISSING_RUNTIME"
+          ? "A Windows runtime is missing. Install the Microsoft Visual C++ Redistributable (x64), then try again."
+          : "The local workspace could not start. See the local service logs for details.");
       }
     } finally {
       localBootInFlight = null;
@@ -693,7 +718,7 @@ async function showFileAccessPage({ revisit }) {
   fileAccessReturnUrl = revisit && isHttp(current) ? current : null;
   const settings = loadSettings();
   const item = currentLoginItem();
-  // On revisit the login item shows what macOS reports, since it can be
+  // On revisit the login item shows what the system reports, since it can be
   // removed in System Settings; on first run it starts on.
   const login = revisit ? item.get() : { openAtLogin: loginItems.recordedLoginChoice(settings) ?? true, status: "" };
   const saveFolder = fileAccess.recordedSaveFolder(settings) ?? proposedSaveFolder();
@@ -813,7 +838,8 @@ ipcMain.handle("mike:show-folder", (event, which) => {
   } else {
     return;
   }
-  openExternalOrCapture(pathToFileURL(folder).href);
+  if (process.env.MIKE_E2E_CAPTURE_EXTERNAL) openExternalOrCapture(pathToFileURL(folder).href);
+  else return shell.openPath(folder);
 });
 ipcMain.handle("mike:guest-credentials", (event) => {
   // The one bridge call the PRODUCT may make (everything above is
@@ -866,7 +892,7 @@ function buildMenu(url = "") {
           accelerator: "CmdOrCtrl+,",
           click: () => navigate("/settings"),
         },
-        ...(isMac && currentMode() === "local" ? [{
+        ...(currentMode() === "local" ? [{
           label: "Files and Startup…",
           click: () => void showFileAccessPage({ revisit: true }),
         }] : []),
@@ -950,13 +976,13 @@ function buildMenu(url = "") {
         {
           label: "Back",
           enabled: inWebWorkspace,
-          accelerator: "CmdOrCtrl+[",
+          accelerator: isWindows ? "Alt+Left" : "CmdOrCtrl+[",
           click: () => goHistory(-1),
         },
         {
           label: "Forward",
           enabled: inWebWorkspace,
-          accelerator: "CmdOrCtrl+]",
+          accelerator: isWindows ? "Alt+Right" : "CmdOrCtrl+]",
           click: () => goHistory(1),
         },
         { type: "separator" },
@@ -997,10 +1023,12 @@ function buildMenu(url = "") {
 // InstanceLock — the lock lives in userData.
 // The app is named MikeOSS, but its data stays in the "Mike" folder that
 // existing installations already use.
-app.setPath(
-  "userData",
-  process.env.MIKE_USER_DATA_DIR || path.join(app.getPath("appData"), "Mike"),
-);
+const profileDirectory = process.env.MIKE_USER_DATA_DIR || path.join(app.getPath("appData"), "Mike");
+fs.mkdirSync(profileDirectory, { recursive: true });
+app.setPath("userData", profileDirectory);
+
+// Use electron-builder.json's appId before opening any Windows taskbar items.
+if (isWindows) app.setAppUserModelId("com.openlegalproducts.mike");
 
 // One dock icon, one window; a second launch focuses the first instance.
 if (!app.requestSingleInstanceLock()) {

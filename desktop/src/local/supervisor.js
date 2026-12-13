@@ -1,6 +1,5 @@
 // The local stack supervisor — docker-compose reimplemented as a process
-// tree, so `Mike.app` can run the entire product on one Mac with nothing
-// installed.
+// tree, so Mike can run the entire product locally.
 //
 // It boots, in dependency order (mirroring compose's depends_on/healthcheck
 // chain): Postgres → GoTrue (runs its own auth migrations) → product schema
@@ -59,16 +58,32 @@ function hasExited(proc) {
   return proc.exitCode !== null || proc.signalCode !== null;
 }
 
-function spawnService(name, bin, args, { env, cwd, dirs }) {
+function serviceError(message, status) {
+  const error = new Error(message);
+  // Windows STATUS_DLL_NOT_FOUND may arrive as a signed or unsigned value.
+  if (status >>> 0 === 0xc0000135) error.code = "MIKE_MISSING_RUNTIME";
+  return error;
+}
+
+function spawnService(name, bin, args, { env, cwd, dirs, stdin = "ignore" }) {
   throwIfAborted();
   const out = log(dirs, name);
-  const proc = spawn(bin, args, {
-    env: localEnvironment(env),
-    cwd,
-    stdio: ["ignore", out, out],
-  });
-  children.push({ name, proc });
-  return proc;
+  try {
+    const proc = spawn(bin, args, {
+      env: localEnvironment(env),
+      cwd,
+      stdio: [stdin, out, out],
+      windowsHide: true,
+    });
+    const child = { name, proc };
+    // A missing or unusable binary must reach the boot failure page instead
+    // of crashing the main process via an unhandled 'error' event.
+    proc.on("error", (error) => { child.error = error; });
+    children.push(child);
+    return proc;
+  } finally {
+    fs.closeSync(out);
+  }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -78,18 +93,24 @@ async function waitFor(name, probe, { timeoutMs = 60_000, intervalMs = 400 } = {
   let lastErr;
   while (Date.now() < deadline) {
     throwIfAborted();
+    let ready = false;
     try {
-      if (await probe()) return;
+      ready = await probe();
     } catch (err) {
       lastErr = err;
     }
+    throwIfAborted();
     // A crashed child never becomes healthy — fail fast with its name so the
     // error page can point at the right log file.
-    const dead = children.find((c) => hasExited(c.proc));
+    const dead = children.find((c) => c.error || hasExited(c.proc));
     if (dead) {
+      if (dead.error) throw dead.error;
       const how = dead.proc.signalCode ? `on ${dead.proc.signalCode}` : `with code ${dead.proc.exitCode}`;
-      throw new Error(`${dead.name} exited ${how} while waiting for ${name}`);
+      const error = serviceError(`${dead.name} exited ${how} while waiting for ${name}`, dead.proc.exitCode);
+      error.service = dead.name;
+      throw error;
     }
+    if (ready) return;
     await sleep(intervalMs);
   }
   throw new Error(`timed out waiting for ${name}${lastErr ? `: ${lastErr.message}` : ""}`);
@@ -107,6 +128,30 @@ function httpOk(url, allow = [200]) {
       resolve(false);
     });
   });
+}
+
+// The Windows PostgREST executable can exit with status 3 before opening
+// its port, including on a clean relaunch. Only retry that early exit. Keep
+// the database and auth service running, and never retry a timed-out listener.
+async function startPostgrest({ bin, dirs, env, platform = process.platform, args = [],
+  probe = () => httpOk(`http://127.0.0.1:${PORTS.postgrest}/`, [200, 401]) }) {
+  for (let attempt = 1; ; attempt++) {
+    const proc = spawnService("postgrest", bin, args, { dirs, env });
+    try {
+      await waitFor("postgrest", probe);
+      return;
+    } catch (error) {
+      if (platform !== "win32" || error.service !== "postgrest" || proc.exitCode !== 3 || attempt >= 3) {
+        throw error;
+      }
+      // waitFor monitors every child. Retire only this exited instance.
+      const index = children.findIndex((child) => child.proc === proc);
+      if (index === -1) throw error;
+      children.splice(index, 1);
+      console.warn("[mike-desktop] PostgREST exited with code 3 during startup. Retrying.");
+      await sleep(250 * attempt);
+    }
+  }
 }
 
 // --- Postgres helpers -------------------------------------------------------
@@ -169,6 +214,11 @@ function hydratePgSymlinks(paths) {
   }
 }
 
+function initdbArgs(pgdata, platform = process.platform) {
+  return ["-D", pgdata, "-U", "postgres", "-E", "UTF8",
+    ...(platform === "win32" ? ["--locale=C"] : [])];
+}
+
 function initdbIfNeeded(paths, dirs, secrets, status) {
   if (fs.existsSync(path.join(dirs.pgdata, "PG_VERSION"))) return;
   status("Creating local database (first run)…");
@@ -176,20 +226,46 @@ function initdbIfNeeded(paths, dirs, secrets, status) {
   fs.writeFileSync(pwfile, secrets.dbPassword + "\n", { mode: 0o600 });
   try {
     const res = spawnSync(
-      path.join(paths.pgBin, "initdb"),
-      ["-D", dirs.pgdata, "-U", "postgres", "-E", "UTF8",
-       "--auth=scram-sha-256", `--pwfile=${pwfile}`],
-      { encoding: "utf8", env: localEnvironment() },
+      paths.initdb,
+      [...initdbArgs(dirs.pgdata), "--auth=scram-sha-256", `--pwfile=${pwfile}`],
+      { encoding: "utf8", env: localEnvironment(), windowsHide: true },
     );
+    if (res.error) throw res.error;
     if (res.status !== 0) {
-      throw new Error(`initdb failed: ${(res.stderr || "").slice(0, 2000)}`);
+      throw serviceError(`initdb failed (${res.status}): ${(res.stderr || "").slice(0, 2000)}`, res.status);
     }
   } finally {
     fs.rmSync(pwfile, { force: true });
   }
 }
 
+// On Windows Node's SIGINT would terminate the database immediately. The
+// helper runs pg_ctl with the current user's privileges restricted and
+// translates EOF on its control pipe into a fast, clean shutdown.
+function postgresOptions(pgdata, port, platform = process.platform) {
+  if (platform === "win32") {
+    return { args: [String(port)], env: { PGDATA: pgdata }, stdin: "pipe" };
+  }
+  return {
+    args: ["-D", pgdata, "-p", String(port), "-c", "listen_addresses=127.0.0.1", "-k", ""],
+    stdin: "ignore",
+  };
+}
+
+function stopPostgres(proc, platform = process.platform) {
+  if (platform === "win32") proc.stdin.destroy();
+  else proc.kill("SIGINT");
+}
+
 function findSoffice() {
+  if (process.platform === "win32") {
+    for (const root of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]) {
+      if (!root) continue;
+      const candidate = path.join(root, "LibreOffice", "program", "soffice.exe");
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return null;
+  }
   const candidate = "/Applications/LibreOffice.app/Contents/MacOS/soffice";
   return fs.existsSync(candidate) ? candidate : null;
 }
@@ -206,13 +282,13 @@ function findSoffice() {
  * will get, so the rule lives in one place and the Node checked is the Node
  * the backend runs on. It runs as a child process rather than a require():
  * its path is only known at run time (repo checkout or app bundle).
- * `env` is merged over process.env (tests use it to fake the version).
+ * `env` overrides the local environment (tests use it to fake the version).
  */
 function assertBackendNodeSupported(backendDir, env = {}) {
   const check = spawnSync(
     process.execPath,
     [path.join(backendDir, "scripts", "check-node-version.cjs")],
-    { cwd: backendDir, env: { ...process.env, ...env, ELECTRON_RUN_AS_NODE: "1" }, encoding: "utf8" },
+    { cwd: backendDir, env: localEnvironment({ ...env, ELECTRON_RUN_AS_NODE: "1" }), encoding: "utf8", windowsHide: true },
   );
   if (check.status !== 0) {
     const problem = (check.stderr || "").trim() || String(check.error || `exit ${check.status}`);
@@ -251,14 +327,12 @@ async function startLocalStack(app, status = () => {}) {
       const pid = Number(fs.readFileSync(pidFile, "utf8").split("\n")[0]);
       try {
         process.kill(pid, 0); // alive — a previous instance still runs
-      } catch {
-        fs.rmSync(pidFile, { force: true });
+      } catch (error) {
+        if (error.code === "ESRCH") fs.rmSync(pidFile, { force: true });
       }
     }
-    spawnService("postgres", path.join(paths.pgBin, "postgres"),
-      ["-D", dirs.pgdata, "-p", String(PORTS.postgres),
-       "-c", "listen_addresses=127.0.0.1", "-k", ""],
-      { dirs });
+    const { args, ...options } = postgresOptions(dirs.pgdata, PORTS.postgres);
+    spawnService("postgres", paths.postgres, args, { ...options, dirs });
     await waitFor("postgres", () => pgReachable(secrets));
     await schema.bootstrapRoles((fn) => withPg(secrets, fn), secrets.dbPassword);
     throwIfAborted();
@@ -319,7 +393,8 @@ async function startLocalStack(app, status = () => {}) {
 
     // 4. PostgREST
     status("Starting data API…");
-    spawnService("postgrest", paths.postgrest, [], {
+    await startPostgrest({
+      bin: paths.postgrest,
       dirs,
       env: {
         PGRST_DB_URI: `postgres://authenticator:${encodeURIComponent(secrets.dbPassword)}@127.0.0.1:${PORTS.postgres}/postgres`,
@@ -330,8 +405,6 @@ async function startLocalStack(app, status = () => {}) {
         PGRST_SERVER_PORT: String(PORTS.postgrest),
       },
     });
-    await waitFor("postgrest", () =>
-      httpOk(`http://127.0.0.1:${PORTS.postgrest}/`, [200, 401]));
 
     // 5. Gateway proxy (in-process)
     gatewayServer = await startGateway({ anonKey: secrets.anonKey, serviceRoleKey: secrets.serviceRoleKey });
@@ -406,14 +479,14 @@ async function startLocalStack(app, status = () => {}) {
     status("Ready");
     return { frontendUrl: FRONTEND_URL };
   } catch (err) {
-    await stopLocalStack(paths);
+    await stopLocalStack();
     throw err;
   } finally {
     booting = false;
   }
 }
 
-async function stopLocalStack(paths) {
+async function stopLocalStack() {
   running = false;
   if (booting) aborted = true;
   if (gatewayServer) {
@@ -424,9 +497,8 @@ async function stopLocalStack(paths) {
   for (const { name, proc } of [...children].reverse()) {
     if (hasExited(proc)) continue;
     try {
-      // SIGINT is postgres "fast shutdown" (rollback + clean stop) and a
-      // normal terminate for the Node/Go services.
-      proc.kill(name === "postgres" ? "SIGINT" : "SIGTERM");
+      if (name === "postgres") stopPostgres(proc);
+      else proc.kill("SIGTERM");
     } catch { /* already gone */ }
   }
   const deadline = Date.now() + 10_000;
@@ -454,6 +526,11 @@ function localStackActive() {
 
 module.exports = {
   assertBackendNodeSupported,
+  initdbArgs,
+  postgresOptions,
+  stopPostgres,
+  serviceError,
+  startPostgrest,
   startLocalStack,
   stopLocalStack,
   localStackRunning,

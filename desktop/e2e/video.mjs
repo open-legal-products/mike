@@ -18,8 +18,10 @@ const FRAME_INTERVAL_MS = 250;
 const launches = [];
 
 function ffmpegBinary() {
-  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH
-    || path.join(homedir(), process.platform === "darwin" ? "Library/Caches/ms-playwright" : ".cache/ms-playwright");
+  const base = process.platform === "win32"
+    ? process.env.LOCALAPPDATA || path.join(homedir(), "AppData", "Local")
+    : path.join(homedir(), process.platform === "darwin" ? "Library/Caches" : ".cache");
+  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(base, "ms-playwright");
   if (!existsSync(cache)) return null;
   for (const entry of readdirSync(cache).filter((name) => name.startsWith("ffmpeg-")).sort().reverse()) {
     const folder = path.join(cache, entry);

@@ -58,7 +58,10 @@ test("the screen stays due until a folder and the login choice are recorded", ()
   assert.equal(fileAccessScreenDue({ ...folder, ...login }, "darwin"), false);
   // Installations that answered the earlier Downloads question are asked once more.
   assert.equal(fileAccessScreenDue({ downloadsAccess: { outcome: "granted" }, ...login }, "darwin"), true);
-  for (const platform of ["win32", "linux"]) assert.equal(fileAccessScreenDue({}, platform), false);
+  assert.equal(fileAccessScreenDue({}, "linux"), false);
+  assert.equal(fileAccessScreenDue({}, "win32"), true);
+  assert.equal(fileAccessScreenDue(folder, "win32"), true);
+  assert.equal(fileAccessScreenDue({ ...folder, ...login }, "win32"), false);
 });
 
 test("downloads save silently to the chosen folder, and to Downloads when none was chosen", () => {

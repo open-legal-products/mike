@@ -1,13 +1,18 @@
-// The regular Apple Silicon download carries the same frontend, services and
-// skills as Mike's original self-contained Mac app. Other platforms use
-// the portable shell until their native services are available.
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { supportsLocalStack } from "../src/workspace.js";
 
 const desktop = path.join(import.meta.dirname, "..");
 const signed = process.argv.includes("--signed");
 const builderOptions = process.argv.slice(2).filter((arg) => arg !== "--signed");
-const scripts = process.platform === "darwin" && process.arch === "arm64"
+// The local stack includes platform-specific services and Node modules.
+// Keep cross-building the Windows server-only installer from macOS possible.
+const crossWindows = builderOptions.includes("--win") && process.platform !== "win32";
+if (crossWindows) console.log("Building the Windows shell. Run on Windows x64 to include the local workspace.");
+if (signed && (process.platform !== "darwin" || crossWindows)) {
+  throw new Error("dist:signed uses Developer ID signing on macOS only.");
+}
+const scripts = !crossWindows && supportsLocalStack(process.platform, process.arch)
   ? ["local:fetch", "local:build", "local:stage", signed ? "dist:local:signed" : "dist:local"]
   : [signed ? "dist:shell:signed" : "dist:shell"];
 for (const script of scripts) {

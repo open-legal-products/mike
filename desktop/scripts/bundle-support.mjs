@@ -4,11 +4,20 @@ import path from "node:path";
 
 export const LICENSE_FILE = /^(licen[cs]e|copying|notice|authors|third[-_]party)/i;
 
-const isAiSdk = (name) => name === "ai" || name.startsWith("@ai-sdk/") || name === "@openrouter/ai-sdk-provider";
+export const isAiSdk = (name) => name === "ai" || name.startsWith("@ai-sdk/") || name === "@openrouter/ai-sdk-provider";
+
+// Next's standalone trace includes build metadata and development files.
+// Keep product assets, code, and package notices, including Markdown licenses.
+export function stageFrontendFile(relative) {
+  const parts = relative.split(/[\\/]/);
+  const name = parts.at(-1);
+  if (/^\.env(?:\.|$)/i.test(name) || name.endsWith(".nft.json")) return false;
+  return !parts.includes("node_modules") || LICENSE_FILE.test(name) || !/\.(map|d\.[cm]?ts|md)$/i.test(name);
+}
 
 /** The installed package directory and name an esbuild metafile input belongs to. */
 function packageOf(input) {
-  const match = input.match(/^(.*node_modules\/((?:@[^/]+\/)?[^/]+))\//);
+  const match = input.replaceAll("\\", "/").match(/^(.*node_modules\/((?:@[^/]+\/)?[^/]+))\//);
   return match ? { dir: match[1], name: match[2] } : null;
 }
 
@@ -26,8 +35,8 @@ export function assertNoAiSdk(inputs) {
 export function assertModuleUrlUse(file, source, marker, allowed, skip = () => false) {
   let module = "";
   const offenders = new Set();
-  for (const line of source.split("\n")) {
-    if (/^\/\/ \S/.test(line)) module = line.slice(3);
+  for (const line of source.split(/\r?\n/)) {
+    if (/^\/\/ \S/.test(line)) module = line.slice(3).replaceAll("\\", "/");
     else if (line.includes(marker) && !skip(line) && !allowed.has(module)) offenders.add(module || line);
   }
   if (offenders.size > 0) {

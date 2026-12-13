@@ -21,17 +21,23 @@ const BACKEND_URL = `http://localhost:${PORTS.backend}`;
 
 // Where the binaries and built app live. Dev mode runs straight out of the
 // repo checkout; the packaged app carries the same layout in resources.
-function stackPaths(app) {
+function stackPaths(app, platform = process.platform) {
   const repoRoot = path.resolve(__dirname, "..", "..", "..");
   const base = app.isPackaged
     ? path.join(process.resourcesPath, "local-stack")
     : path.join(repoRoot, "desktop", "local-stack");
+  const bin = path.join(base, "bin");
+  const pgBin = path.join(bin, "pg", "bin");
+  const windows = platform === "win32";
   return {
-    bin: path.join(base, "bin"),
-    pgBin: path.join(base, "bin", "pg", "bin"),
-    gotrue: path.join(base, "bin", "gotrue"),
-    gotrueMigrations: path.join(base, "bin", "gotrue-migrations"),
-    postgrest: path.join(base, "bin", "postgrest"),
+    bin,
+    pgBin,
+    postgres: path.join(pgBin, windows ? "mike-postgres.exe" : "postgres"),
+    initdb: path.join(pgBin, windows ? "initdb.exe" : "initdb"),
+    gotrue: path.join(bin, windows ? "gotrue.exe" : "gotrue"),
+    gotrueMigrations: path.join(bin, "gotrue-migrations"),
+    // Windows resolves libpq.dll and its dependencies beside the executable.
+    postgrest: windows ? path.join(pgBin, "postgrest.exe") : path.join(bin, "postgrest"),
     backendDir: app.isPackaged
       ? path.join(base, "app", "backend")
       : path.join(repoRoot, "backend"),
@@ -45,10 +51,14 @@ function stackPaths(app) {
   };
 }
 
-// Per-install mutable state, quarantined under userData/local so wiping it
-// resets the local product without touching shell settings.
-function dataPaths(app) {
-  const root = path.join(app.getPath("userData"), "local");
+// Keep a live database, files and secrets out of Windows roaming profiles.
+// The shell keeps its original settings path. Explicit test profiles always
+// contain their own workspace, even when LOCALAPPDATA is present.
+function dataPaths(app, platform = process.platform, env = process.env) {
+  const base = platform === "win32" && !env.MIKE_USER_DATA_DIR && env.LOCALAPPDATA
+    ? path.join(env.LOCALAPPDATA, "Mike")
+    : app.getPath("userData");
+  const root = path.join(base, "local");
   return {
     root,
     pgdata: path.join(root, "pgdata"),
