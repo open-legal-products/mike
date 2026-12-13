@@ -107,6 +107,17 @@ import {
 import { isWorkspaceExportType } from "../../application/exports/exportContracts";
 import { getApiKeyStatus, saveApiKey, setApiKeyEnabled } from "./user.service";
 import { log } from "../../lib/log";
+import {
+    cliAccountsAllowed,
+    getAllCliAccountStatuses,
+    getCliAccountStatus,
+    startCliLogin,
+} from "../../lib/providerAuth/cliBridge";
+import {
+    CLI_ACCOUNT_MARKER,
+    isCliAccountMarker,
+    isCliAccountProvider,
+} from "../../lib/providerAuth/types";
 
 export const userRouter = Router();
 
@@ -537,6 +548,12 @@ userRouter.put(
 
         const apiKey =
             typeof req.body?.api_key === "string" ? req.body.api_key : null;
+        // The CLI-account marker is only ever stored by the connect route
+        // below, which first checks the CLI is installed and signed in.
+        if (isCliAccountMarker(apiKey))
+            return void res.status(400).json({
+                detail: "Use Settings → API Keys → Use my CLI account to connect a CLI.",
+            });
         const settings =
             req.body && typeof req.body === "object"
                 ? (req.body as { settings?: unknown }).settings
@@ -581,6 +598,68 @@ userRouter.patch(
         );
         if (!result.ok) return sendServiceFailure(res, result);
         res.json(result.data);
+    }),
+);
+
+// GET /user/cli-accounts — which signed-in command-line tools this machine has.
+userRouter.get("/cli-accounts", requireAuth, asyncRoute(async (_req, res) => {
+    setOperation("settings.keys");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json(await getAllCliAccountStatuses());
+}));
+
+// POST /user/cli-accounts/:provider/login — run the CLI's own browser sign-in.
+userRouter.post(
+    "/cli-accounts/:provider/login",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+        setOperation("settings.keys");
+        const provider = req.params.provider;
+        if (!isCliAccountProvider(provider))
+            return void res.status(400).json({ detail: "Unsupported provider" });
+        if (!cliAccountsAllowed())
+            return void res.status(403).json({ detail: "CLI accounts are turned off on this server." });
+        const abort = new AbortController();
+        res.on("close", () => abort.abort());
+        const result = await startCliLogin(provider, abort.signal);
+        res.status(result.ok ? 200 : 400).json({
+            ...result,
+            status: await getCliAccountStatus(provider),
+        });
+    }),
+);
+
+// POST /user/cli-accounts/:provider/connect — run this provider on the CLI.
+userRouter.post(
+    "/cli-accounts/:provider/connect",
+    requireAuth,
+    asyncRoute(async (req, res) => {
+        setOperation("settings.keys");
+        const provider = req.params.provider;
+        if (!isCliAccountProvider(provider))
+            return void res.status(400).json({ detail: "Unsupported provider" });
+        if (!cliAccountsAllowed())
+            return void res.status(403).json({ detail: "CLI accounts are turned off on this server." });
+        const status = await getCliAccountStatus(provider);
+        if (!status.installed)
+            return void res.status(400).json({
+                detail: `${status.command} is not installed. Install it with: ${status.install}`,
+            });
+        if (!status.loggedIn)
+            return void res.status(400).json({
+                detail: `${status.product} is not signed in. Sign in first.`,
+            });
+        const result = await saveApiKey(createServerSupabase(), {
+            userId: res.locals.userId as string,
+            provider,
+            apiKey: CLI_ACCOUNT_MARKER,
+        });
+        if (!result.ok) {
+            if (result.kind === "save_failed")
+                return void sendInternalError(res, result.error);
+            return void res.status(400).json({ detail: result.detail });
+        }
+        res.json(result.status);
     }),
 );
 

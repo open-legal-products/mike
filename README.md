@@ -81,6 +81,25 @@ Marketplace Supabase project for the database, sign-in and files. See
 Open your new deployment as soon as it is ready: its first visitor creates
 the first account.
 
+### Use your Claude, ChatGPT or Gemini account (no API key)
+
+In **Settings → API Keys**, open Anthropic (Claude), OpenAI or Google (Gemini) and use
+**Use my CLI account**. Mike then runs the official command-line tool you are already signed
+in to, so chats use your own subscription:
+
+| Provider | Tool | Sign in once with |
+| --- | --- | --- |
+| Anthropic (Claude Pro / Max) | `claude` | `claude auth login` (or the **Sign in** button) |
+| OpenAI (ChatGPT Plus / Pro) | `codex` | `codex login` (or the **Sign in** button) |
+| Google (Gemini) | `gemini` | `gemini`, then choose Login with Google |
+
+Mike never sees or stores your login: the tool keeps it. Limits: chat only (no document tools
+or web search in this mode), and it only works where the backend runs on your own machine.
+It is on for the desktop app and local development, and **off on production servers** unless
+the operator sets `ALLOW_LOCAL_CLI_ACCOUNTS=true` (never do this on a shared server: every
+user would spend the operator's subscription). Google currently refuses the Gemini CLI for
+personal accounts; use a Gemini API key there.
+
 ### Telemetry
 
 Mike sends scrubbed error reports (no document content, user identities, or

@@ -1345,6 +1345,51 @@ export async function saveApiKey(
     });
 }
 
+export type CliAccountProvider = "claude" | "gemini" | "openai";
+
+export interface CliAccountStatus {
+    provider: CliAccountProvider;
+    command: string;
+    product: string;
+    installed: boolean;
+    loggedIn: boolean;
+    account: string | null;
+    detail: string | null;
+    install: string;
+    loginHint: string;
+    canStartLogin: boolean;
+}
+
+export interface CliAccountsResponse {
+    allowed: boolean;
+    accounts: CliAccountStatus[];
+}
+
+/** Which signed-in Claude Code, Codex and Gemini command-line tools this machine has. */
+export async function getCliAccounts(): Promise<CliAccountsResponse> {
+    return apiRequest<CliAccountsResponse>("settings.keys", "/user/cli-accounts");
+}
+
+/** Runs the CLI's own browser sign-in; resolves once it has finished. */
+export async function loginCliAccount(
+    provider: CliAccountProvider,
+): Promise<{ ok: boolean; detail: string; status: CliAccountStatus }> {
+    return apiRequest("settings.keys", `/user/cli-accounts/${provider}/login`, {
+        method: "POST",
+    });
+}
+
+/** Runs this provider on the signed-in CLI instead of an API key. */
+export async function connectCliAccount(
+    provider: CliAccountProvider,
+): Promise<ApiKeyStatus> {
+    return apiRequest<ApiKeyStatus>(
+        "settings.keys",
+        `/user/cli-accounts/${provider}/connect`,
+        { method: "POST" },
+    );
+}
+
 export async function setApiKeyEnabled(
     provider: ApiKeyProvider,
     enabled: boolean,
