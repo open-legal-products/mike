@@ -17,7 +17,7 @@ type OpenSourceContributorMode = "named" | "anonymous";
 type OpenSourceStatus = "idle" | "loading" | "complete";
 
 const SKILLS_REPO_URL =
-    "https://github.com/Open-Legal-Products/mike-workflows";
+    "https://github.com/Open-Legal-Products/mike-skills";
 
 interface OpenSourceSkillModalProps {
     open: boolean;
@@ -187,7 +187,7 @@ export function OpenSourceSkillModal({
                             rel="noopener noreferrer"
                             className="font-medium text-gray-950 underline decoration-gray-300 underline-offset-4 transition-colors hover:text-gray-600"
                         >
-                            Open-Legal-Products/mike-workflows
+                            Open-Legal-Products/mike-skills
                         </a>{" "}
                         repo. You&apos;ll be notified by email if your skill
                         is accepted.
@@ -314,7 +314,7 @@ export function OpenSourceSkillModal({
                                             rel="noopener noreferrer"
                                             className="font-medium text-gray-900 underline decoration-gray-300 underline-offset-4 transition-colors hover:text-gray-600"
                                         >
-                                            Open-Legal-Products/mike-workflows
+                                            Open-Legal-Products/mike-skills
                                         </a>{" "}
                                         <label
                                             htmlFor="open-source-disclosure-consent"

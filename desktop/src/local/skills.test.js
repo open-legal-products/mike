@@ -13,7 +13,7 @@ async function fixture(t) {
   const temporaryPath = path.join(root, "source.txt");
   await fs.writeFile(temporaryPath, bytes);
   const document = {
-    source_repository: "Open-Legal-Products/mike-workflows", source_ref: "main", source_commit: "a".repeat(40),
+    source_repository: "Open-Legal-Products/mike-skills", source_ref: "main", source_commit: "a".repeat(40),
     skills: [{ skill_key: "example", title: "Example", assets: [{
       filename: "reference.txt", file_type: "txt", size_bytes: bytes.length,
       content_hash: createHash("sha256").update(bytes).digest("hex"), temporary_path: temporaryPath,
