@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { abortable } from "../abortable";
 import {
     DEFAULT_MAX_ITERATIONS,
     FOLLOW_UP_FINISH_REASON,
     INTERRUPTED_FINISH_REASON,
+    logFollowUpFailure,
+    missingToolResultError,
     normalizeToolInput,
     stopNotice,
     streamAbortedError,
@@ -144,10 +147,13 @@ function buildToolStepPrompt(args: {
             );
             const resultById = new Map(step.results.map((r) => [r.tool_use_id, r.content]));
             const outputs = step.calls
-                .map(
-                    (c) =>
-                        `Tool result [${c.name} / ${c.id}]:\n${resultById.get(c.id) ?? "(no output)"}`,
-                )
+                .map((c) => {
+                    const content = resultById.get(c.id);
+                    if (content === undefined) {
+                        throw missingToolResultError(c);
+                    }
+                    return `Tool result [${c.name} / ${c.id}]:\n${content}`;
+                })
                 .join("\n\n");
             return `## Step ${index + 1}\nAssistant tool_calls: ${called}\n\n${outputs}`;
         });
@@ -167,10 +173,11 @@ function buildToolStepPrompt(args: {
  */
 export async function runClaudeCliToolLoop(
     params: StreamChatParams,
-    options?: { commandOverride?: string; timeoutMs?: number },
+    options?: { commandOverride?: string; timeoutMs?: number; idleTimeoutMs?: number },
 ): Promise<StreamChatResult> {
     const tools = params.tools ?? [];
     const runTools = params.runTools;
+    const onActivity = () => params.callbacks?.onActivity?.();
 
     // Plain chat (no Mike tools declared): single un-schematized CLI call.
     if (!tools.length || !runTools) {
@@ -179,21 +186,29 @@ export async function runClaudeCliToolLoop(
                 "This task requires tools, but no tool definitions or runner were provided.",
             );
         }
-        const res = await runCliAccount({
-            provider: "claude",
-            model: params.model,
-            prompt: cliPrompt({
-                systemPrompt: params.systemPrompt,
-                messages: params.messages,
-            }),
-            signal: params.abortSignal,
-            timeoutMs: options?.timeoutMs,
-            commandOverride: options?.commandOverride,
-            onText: (chunk) => {
-                params.callbacks?.onActivity?.();
-                params.callbacks?.onContentDelta?.(chunk);
-            },
-        });
+        let res;
+        try {
+            res = await runCliAccount({
+                provider: "claude",
+                model: params.model,
+                prompt: cliPrompt({
+                    systemPrompt: params.systemPrompt,
+                    messages: params.messages,
+                }),
+                signal: params.abortSignal,
+                timeoutMs: options?.timeoutMs,
+                idleTimeoutMs: options?.idleTimeoutMs,
+                commandOverride: options?.commandOverride,
+                onActivity,
+                onText: (chunk) => {
+                    onActivity();
+                    params.callbacks?.onContentDelta?.(chunk);
+                },
+            });
+        } catch (error) {
+            if (params.abortSignal?.aborted) throw streamAbortedError();
+            throw error;
+        }
         if (res.usage) {
             params.callbacks?.onUsage?.(res.usage, "stop");
         }
@@ -270,7 +285,25 @@ export async function runClaudeCliToolLoop(
 
         let executedResults: NormalizedToolResult[] = [];
         if (validCalls.length > 0) {
-            executedResults = await runTools(validCalls);
+            if (params.abortSignal?.aborted) {
+                throw streamAbortedError();
+            }
+            try {
+                executedResults = params.abortSignal
+                    ? await abortable(runTools(validCalls), params.abortSignal)
+                    : await runTools(validCalls);
+            } catch (error) {
+                if (params.abortSignal?.aborted) {
+                    throw streamAbortedError();
+                }
+                throw error;
+            }
+            const returnedIds = new Set(executedResults.map((r) => r.tool_use_id));
+            for (const call of validCalls) {
+                if (!returnedIds.has(call.id)) {
+                    throw missingToolResultError(call);
+                }
+            }
         }
         return {
             calls: allCalls,
@@ -292,16 +325,24 @@ export async function runClaudeCliToolLoop(
             mustFinishWithoutTools,
         });
 
-        const res = await runCliAccount({
-            provider: "claude",
-            model: params.model,
-            prompt,
-            jsonSchema: MIKE_TOOL_TURN_SCHEMA,
-            signal: params.abortSignal,
-            timeoutMs: options?.timeoutMs,
-            commandOverride: options?.commandOverride,
-        });
-        params.callbacks?.onActivity?.();
+        let res;
+        try {
+            res = await runCliAccount({
+                provider: "claude",
+                model: params.model,
+                prompt,
+                jsonSchema: MIKE_TOOL_TURN_SCHEMA,
+                signal: params.abortSignal,
+                timeoutMs: options?.timeoutMs,
+                idleTimeoutMs: options?.idleTimeoutMs,
+                commandOverride: options?.commandOverride,
+                onActivity,
+            });
+        } catch (error) {
+            if (params.abortSignal?.aborted) throw streamAbortedError();
+            throw error;
+        }
+        onActivity();
 
         const turn = parseToolTurn(
             res.structuredOutput,
@@ -336,37 +377,47 @@ export async function runClaudeCliToolLoop(
         }
 
         // Optional follow-up tool step (e.g., cite_sources repair).
+        // A non-abort failure here must keep the already-emitted answer.
         const followUp = params.followUp?.(answer) ?? null;
         if (followUp) {
             const followUpTool = tools.find(
                 (t) => t.function.name === followUp.tool,
             );
             if (followUpTool) {
-                const fuPrompt = buildToolStepPrompt({
-                    systemPrompt: params.systemPrompt,
-                    messages: [
-                        ...params.messages,
-                        { role: "assistant", content: answer },
-                    ],
-                    tools: [followUpTool],
-                    steps,
-                    extraUserInstruction: followUp.instruction,
-                });
-                const fuRes = await runCliAccount({
-                    provider: "claude",
-                    model: params.model,
-                    prompt: fuPrompt,
-                    jsonSchema: MIKE_TOOL_TURN_SCHEMA,
-                    signal: params.abortSignal,
-                    timeoutMs: options?.timeoutMs,
-                    commandOverride: options?.commandOverride,
-                });
-                if (fuRes.usage) {
-                    params.callbacks?.onUsage?.(fuRes.usage, FOLLOW_UP_FINISH_REASON);
-                }
-                const fuTurn = parseToolTurn(fuRes.structuredOutput, fuRes.text, false);
-                if (fuTurn.action === "tool_calls") {
-                    await executeToolBatch(fuTurn.calls, new Set([followUp.tool]));
+                if (params.abortSignal?.aborted) throw streamAbortedError();
+                try {
+                    const fuPrompt = buildToolStepPrompt({
+                        systemPrompt: params.systemPrompt,
+                        messages: [
+                            ...params.messages,
+                            { role: "assistant", content: answer },
+                        ],
+                        tools: [followUpTool],
+                        steps,
+                        extraUserInstruction: followUp.instruction,
+                    });
+                    const fuRes = await runCliAccount({
+                        provider: "claude",
+                        model: params.model,
+                        prompt: fuPrompt,
+                        jsonSchema: MIKE_TOOL_TURN_SCHEMA,
+                        signal: params.abortSignal,
+                        timeoutMs: options?.timeoutMs,
+                        idleTimeoutMs: options?.idleTimeoutMs,
+                        commandOverride: options?.commandOverride,
+                        onActivity,
+                    });
+                    onActivity();
+                    if (fuRes.usage) {
+                        params.callbacks?.onUsage?.(fuRes.usage, FOLLOW_UP_FINISH_REASON);
+                    }
+                    const fuTurn = parseToolTurn(fuRes.structuredOutput, fuRes.text, false);
+                    if (fuTurn.action === "tool_calls") {
+                        await executeToolBatch(fuTurn.calls, new Set([followUp.tool]));
+                    }
+                } catch (error) {
+                    if (params.abortSignal?.aborted) throw streamAbortedError();
+                    logFollowUpFailure("claude", error);
                 }
             }
         }

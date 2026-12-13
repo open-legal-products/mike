@@ -98,6 +98,10 @@ describe("Claude CLI hardening flags, Windows quoting & env sanitization", () =>
             emptyMcpPath: "/tmp/empty-mcp.json",
             jsonSchema: MIKE_TOOL_TURN_SCHEMA,
         });
+        expect(args).toContain("--output-format");
+        expect(args[args.indexOf("--output-format") + 1]).toBe("stream-json");
+        expect(args).toContain("--verbose");
+        expect(args).toContain("--include-partial-messages");
         expect(args).toContain("--tools");
         expect(args[args.indexOf("--tools") + 1]).toBe("");
         expect(args).toContain("--strict-mcp-config");
@@ -178,6 +182,23 @@ describe("Claude CLI hardening flags, Windows quoting & env sanitization", () =>
             text: "Plain answer",
             structuredOutput: undefined,
             usage: null,
+        });
+        expect(
+            parseCliStructuredOutput(
+                [
+                    JSON.stringify({ type: "stream_event", event: { type: "content_block_delta" } }),
+                    JSON.stringify({ type: "assistant", message: { content: [] } }),
+                    JSON.stringify({
+                        type: "result",
+                        structured_output: { action: "final", answer: "Streamed OK" },
+                        usage: { input_tokens: 12, output_tokens: 8 },
+                    }),
+                ].join("\n"),
+            ),
+        ).toEqual({
+            text: "",
+            structuredOutput: { action: "final", answer: "Streamed OK" },
+            usage: { inputTokens: 12, outputTokens: 8 },
         });
     });
 });
@@ -401,6 +422,248 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
                 ],
             }),
         ).toContain("User: A\n\nAssistant: B\n\nUser: C");
+    });
+
+    it("keeps the completed answer when follow-up fails, but still propagates explicit abort", async () => {
+        process.env.NODE_ENV = "development";
+        const mock = await createMockCli(`
+            const fs = require("fs");
+            const stdin = fs.readFileSync(0, "utf8");
+            if (stdin.includes("# Follow-up instruction")) {
+                if (stdin.includes("WAIT_FOR_ABORT")) {
+                    setInterval(() => {}, 1000);
+                    return;
+                }
+                console.error("simulated follow-up CLI failure");
+                process.exit(1);
+            }
+            console.log(JSON.stringify({
+                type: "result",
+                structured_output: { action: "final", answer: "Final legal summary [1]." },
+                usage: { input_tokens: 40, output_tokens: 12 },
+            }));
+        `);
+
+        const citeTool: OpenAIToolSchema = {
+            type: "function",
+            function: {
+                name: "cite_sources",
+                description: "Record citations",
+                parameters: { type: "object", properties: {} },
+            },
+        };
+
+        try {
+            let emitted = "";
+            const res = await runClaudeCliToolLoop(
+                {
+                    model: "claude-sonnet-5-5",
+                    systemPrompt: "Summarize",
+                    messages: [{ role: "user", content: "Summarize" }],
+                    tools: [citeTool],
+                    runTools: async () => [],
+                    followUp: () => ({
+                        tool: "cite_sources",
+                        instruction: "Record citations for [1].",
+                    }),
+                    callbacks: {
+                        onContentDelta: (delta) => {
+                            emitted += delta;
+                        },
+                    },
+                },
+                { commandOverride: mock.command },
+            );
+            expect(res.fullText).toBe("Final legal summary [1].");
+            expect(emitted).toBe("Final legal summary [1].");
+
+            // Explicit abort during follow-up must still reject with AbortError.
+            const controller = new AbortController();
+            setTimeout(() => controller.abort(), 150);
+            await expect(
+                runClaudeCliToolLoop(
+                    {
+                        model: "claude-sonnet-5-5",
+                        systemPrompt: "Summarize",
+                        messages: [{ role: "user", content: "Summarize" }],
+                        tools: [citeTool],
+                        abortSignal: controller.signal,
+                        runTools: async () => [],
+                        followUp: () => ({
+                            tool: "cite_sources",
+                            instruction: "WAIT_FOR_ABORT",
+                        }),
+                    },
+                    { commandOverride: mock.command, timeoutMs: 10_000 },
+                ),
+            ).rejects.toMatchObject({ name: "AbortError" });
+        } finally {
+            await fsp.rm(mock.dir, { recursive: true, force: true });
+        }
+    });
+
+    it("unwinds promptly on AbortSignal while runTools is pending", async () => {
+        process.env.NODE_ENV = "development";
+        const mock = await createMockCli(`
+            console.log(JSON.stringify({
+                type: "result",
+                structured_output: {
+                    action: "tool_calls",
+                    tool_calls: [{ name: "slow_tool", input: {} }],
+                },
+                usage: { input_tokens: 20, output_tokens: 10 },
+            }));
+        `);
+        const slowTool: OpenAIToolSchema = {
+            type: "function",
+            function: {
+                name: "slow_tool",
+                description: "Hangs until aborted",
+                parameters: { type: "object", properties: {} },
+            },
+        };
+        const controller = new AbortController();
+        const startedAt = Date.now();
+        try {
+            await expect(
+                runClaudeCliToolLoop(
+                    {
+                        model: "claude-sonnet-5-5",
+                        systemPrompt: "Run tool",
+                        messages: [{ role: "user", content: "Go" }],
+                        tools: [slowTool],
+                        abortSignal: controller.signal,
+                        runTools: async () => {
+                            setTimeout(() => controller.abort(), 100);
+                            return new Promise(() => {
+                                // Intentionally never resolves.
+                            });
+                        },
+                    },
+                    { commandOverride: mock.command },
+                ),
+            ).rejects.toMatchObject({ name: "AbortError" });
+            expect(Date.now() - startedAt).toBeLessThan(3_000);
+        } finally {
+            await fsp.rm(mock.dir, { recursive: true, force: true });
+        }
+    });
+
+    it("fails instead of substituting (no output) when runTools omits a tool result", async () => {
+        process.env.NODE_ENV = "development";
+        const mock = await createMockCli(`
+            console.log(JSON.stringify({
+                type: "result",
+                structured_output: {
+                    action: "tool_calls",
+                    tool_calls: [{ name: "read_document", input: { doc_id: "doc-1" } }],
+                },
+                usage: { input_tokens: 20, output_tokens: 10 },
+            }));
+        `);
+        const readTool: OpenAIToolSchema = {
+            type: "function",
+            function: {
+                name: "read_document",
+                description: "Read doc",
+                parameters: {
+                    type: "object",
+                    properties: { doc_id: { type: "string" } },
+                    required: ["doc_id"],
+                },
+            },
+        };
+        try {
+            await expect(
+                runClaudeCliToolLoop(
+                    {
+                        model: "claude-sonnet-5-5",
+                        systemPrompt: "Read",
+                        messages: [{ role: "user", content: "Read doc-1" }],
+                        tools: [readTool],
+                        runTools: async () => [],
+                    },
+                    { commandOverride: mock.command },
+                ),
+            ).rejects.toThrow(/Tool read_document returned no result for call/i);
+        } finally {
+            await fsp.rm(mock.dir, { recursive: true, force: true });
+        }
+    });
+
+    it("forwards real stream-json progress events to onActivity and enforces idle timeout on silent hangs", async () => {
+        process.env.NODE_ENV = "development";
+        // Active CLI: emits stream_event every 120ms for 480ms (> idleTimeoutMs: 280ms), then completes.
+        const activeMock = await createMockCli(`
+            let count = 0;
+            const timer = setInterval(() => {
+                count += 1;
+                console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", index: count } }));
+                if (count >= 4) {
+                    clearInterval(timer);
+                    console.log(JSON.stringify({
+                        type: "result",
+                        structured_output: { action: "final", answer: "Long response finished." },
+                        usage: { input_tokens: 30, output_tokens: 15 },
+                    }));
+                }
+            }, 120);
+        `);
+        // Silent CLI: never prints anything.
+        const silentMock = await createMockCli(`setInterval(() => {}, 1000);`);
+
+        const dummyTool: OpenAIToolSchema = {
+            type: "function",
+            function: {
+                name: "noop",
+                description: "No-op",
+                parameters: { type: "object", properties: {} },
+            },
+        };
+
+        try {
+            const onActivity = vi.fn();
+            const res = await runClaudeCliToolLoop(
+                {
+                    model: "claude-sonnet-5-5",
+                    systemPrompt: "Answer",
+                    messages: [{ role: "user", content: "Slowly answer" }],
+                    tools: [dummyTool],
+                    runTools: async () => [],
+                    callbacks: { onActivity },
+                },
+                {
+                    commandOverride: activeMock.command,
+                    timeoutMs: 10_000,
+                    idleTimeoutMs: 280,
+                },
+            );
+            expect(res.fullText).toBe("Long response finished.");
+            // At least 4 stream_event ticks + result event + loop tick.
+            expect(onActivity.mock.calls.length).toBeGreaterThanOrEqual(4);
+
+            const silentStart = Date.now();
+            await expect(
+                runClaudeCliToolLoop(
+                    {
+                        model: "claude-sonnet-5-5",
+                        systemPrompt: "Answer",
+                        messages: [{ role: "user", content: "Hang silently" }],
+                        tools: [dummyTool],
+                        runTools: async () => [],
+                    },
+                    {
+                        commandOverride: silentMock.command,
+                        timeoutMs: 10_000,
+                        idleTimeoutMs: 250,
+                    },
+                ),
+            ).rejects.toThrow(/took too long/i);
+            expect(Date.now() - silentStart).toBeLessThan(3_000);
+        } finally {
+            await fsp.rm(activeMock.dir, { recursive: true, force: true });
+            await fsp.rm(silentMock.dir, { recursive: true, force: true });
+        }
     });
 });
 

@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isDesktopBackend } from "../desktop";
+import { streamChunkTimeouts, streamRunDeadlines } from "../runtimeConfig";
 import type { TokenUsage } from "../llm/types";
 import {
     CLI_ACCOUNT_CAPABILITIES,
@@ -94,6 +95,46 @@ type Captured = {
     missing: boolean;
 };
 
+function resolveCliDeadlines(timeoutMsOverride?: number): {
+    idleTimeoutMs: number;
+    wallTimeoutMs: number;
+} {
+    if (timeoutMsOverride !== undefined) {
+        return {
+            idleTimeoutMs: timeoutMsOverride,
+            wallTimeoutMs: timeoutMsOverride,
+        };
+    }
+    const chunkMs = streamChunkTimeouts().chunkMs;
+    const runIdleMs = streamRunDeadlines().idleMs;
+    // Stay strictly below streamRuns' idle deadline so a truly silent CLI is
+    // terminated cleanly by this bridge, while real progress events re-arm both.
+    const idleTimeoutMs = Math.max(
+        10_000,
+        Math.min(chunkMs, Math.max(10_000, runIdleMs - 15_000)),
+    );
+    return {
+        idleTimeoutMs,
+        wallTimeoutMs: Math.max(idleTimeoutMs, RUN_TIMEOUT_MS),
+    };
+}
+
+function isProgressJsonEvent(line: string): boolean {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) return false;
+    try {
+        const parsed = JSON.parse(trimmed) as { type?: unknown };
+        return (
+            parsed.type === "stream_event" ||
+            parsed.type === "assistant" ||
+            parsed.type === "result" ||
+            parsed.type === "content_block_delta"
+        );
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Runs `command` with fixed arguments. On Windows the npm shims are .cmd/.ps1
  * files, which only start through a shell; every argument is a constant, a
@@ -107,8 +148,10 @@ function spawnCli(
         cwd?: string;
         signal?: AbortSignal;
         timeoutMs: number;
+        idleTimeoutMs?: number;
         stdin?: string;
         extraEnv?: Record<string, string>;
+        onActivity?: () => void;
     },
 ): Promise<Captured> {
     return new Promise((resolve) => {
@@ -154,15 +197,18 @@ function spawnCli(
         }
         let stdout = "";
         let stderr = "";
+        let lineBuffer = "";
         let timedOut = false;
         let aborted = false;
         let missing = false;
         let settled = false;
         let killTimer: ReturnType<typeof setTimeout> | null = null;
+        let idleTimer: ReturnType<typeof setTimeout> | null = null;
         const finish = (code: number | null) => {
             if (settled) return;
             settled = true;
-            clearTimeout(timer);
+            clearTimeout(wallTimer);
+            if (idleTimer) clearTimeout(idleTimer);
             if (killTimer) clearTimeout(killTimer);
             options.signal?.removeEventListener("abort", onAbort);
             resolve({ code, stdout, stderr, timedOut, aborted, missing });
@@ -200,17 +246,38 @@ function spawnCli(
             aborted = true;
             kill();
         };
-        const timer = setTimeout(() => {
+        const wallTimer = setTimeout(() => {
             timedOut = true;
             kill();
         }, options.timeoutMs);
-        timer.unref?.();
+        wallTimer.unref?.();
+
+        const idleMs = options.idleTimeoutMs ?? options.timeoutMs;
+        const armIdleTimer = () => {
+            if (idleTimer) clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => {
+                timedOut = true;
+                kill();
+            }, idleMs);
+            idleTimer.unref?.();
+        };
+        armIdleTimer();
+
         options.signal?.addEventListener("abort", onAbort, { once: true });
 
         child.stdout?.setEncoding("utf8");
         child.stderr?.setEncoding("utf8");
         child.stdout?.on("data", (chunk: string) => {
             if (stdout.length < OUTPUT_LIMIT_BYTES) stdout += chunk;
+            lineBuffer += chunk;
+            const lines = lineBuffer.split(/\r?\n/);
+            lineBuffer = lines.pop() ?? "";
+            for (const line of lines) {
+                if (isProgressJsonEvent(line)) {
+                    armIdleTimer();
+                    options.onActivity?.();
+                }
+            }
         });
         child.stderr?.on("data", (chunk: string) => {
             if (stderr.length < OUTPUT_LIMIT_BYTES) stderr += chunk;
@@ -220,6 +287,9 @@ function spawnCli(
             finish(null);
         });
         child.on("close", (code) => {
+            if (lineBuffer && isProgressJsonEvent(lineBuffer)) {
+                options.onActivity?.();
+            }
             if (
                 IS_WINDOWS &&
                 code === 1 &&
@@ -377,8 +447,12 @@ export type CliRunParams = {
     jsonSchema?: Record<string, unknown>;
     signal?: AbortSignal;
     onText?: (chunk: string) => void;
+    /** Called whenever a real progress event arrives from Claude CLI's stream-json output. */
+    onActivity?: () => void;
     /** Optional per-call timeout override (primarily for tests). */
     timeoutMs?: number;
+    /** Optional idle-timeout override (primarily for tests). */
+    idleTimeoutMs?: number;
     /** Optional executable override (primarily for mock CLI tests). */
     commandOverride?: string;
 };
@@ -411,7 +485,9 @@ export function buildCliArgs(params: {
     return [
         "-p",
         "--output-format",
-        "json",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
         "--tools",
         "",
         "--strict-mcp-config",
@@ -434,38 +510,56 @@ function finiteNumber(value: unknown): number | null {
         : null;
 }
 
+function extractResultObject(parsed: Record<string, unknown>): CliRunResult {
+    const text = typeof parsed.result === "string" ? parsed.result.trim() : "";
+    let structuredOutput: unknown = parsed.structured_output;
+    if (structuredOutput === undefined && text.startsWith("{")) {
+        try {
+            structuredOutput = JSON.parse(text);
+        } catch {
+            structuredOutput = undefined;
+        }
+    }
+    const u = parsed.usage as Record<string, unknown> | undefined;
+    const input = finiteNumber(u?.input_tokens);
+    const output = finiteNumber(u?.output_tokens);
+    const cacheRead = finiteNumber(u?.cache_read_input_tokens) ?? 0;
+    const cacheWrite = finiteNumber(u?.cache_creation_input_tokens) ?? 0;
+    const usage: TokenUsage | null =
+        input !== null && output !== null
+            ? {
+                  inputTokens: input + cacheRead + cacheWrite,
+                  outputTokens: output,
+                  ...(cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
+                  ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
+              }
+            : null;
+    return { text, structuredOutput, usage };
+}
+
 export function parseCliStructuredOutput(stdout: string): CliRunResult {
     const trimmed = stdout.trim();
-    try {
-        const parsed = JSON.parse(trimmed) as {
-            result?: unknown;
-            structured_output?: unknown;
-            usage?: Record<string, unknown>;
-        };
-        const text = typeof parsed.result === "string" ? parsed.result.trim() : "";
-        let structuredOutput: unknown = parsed.structured_output;
-        if (structuredOutput === undefined && text.startsWith("{")) {
-            try {
-                structuredOutput = JSON.parse(text);
-            } catch {
-                structuredOutput = undefined;
+    // Handle NDJSON from `--output-format stream-json`: locate the final `result`
+    // event (or fall back to parsing a single JSON object).
+    const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    let lastResultEvent: Record<string, unknown> | null = null;
+    for (const line of lines) {
+        if (!line.startsWith("{")) continue;
+        try {
+            const obj = JSON.parse(line) as Record<string, unknown>;
+            if (obj.type === "result") {
+                lastResultEvent = obj;
             }
+        } catch {
+            // Ignore non-JSON lines.
         }
-        const u = parsed.usage;
-        const input = finiteNumber(u?.input_tokens);
-        const output = finiteNumber(u?.output_tokens);
-        const cacheRead = finiteNumber(u?.cache_read_input_tokens) ?? 0;
-        const cacheWrite = finiteNumber(u?.cache_creation_input_tokens) ?? 0;
-        const usage: TokenUsage | null =
-            input !== null && output !== null
-                ? {
-                      inputTokens: input + cacheRead + cacheWrite,
-                      outputTokens: output,
-                      ...(cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
-                      ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
-                  }
-                : null;
-        return { text, structuredOutput, usage };
+    }
+    if (lastResultEvent) {
+        return extractResultObject(lastResultEvent);
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        return extractResultObject(parsed);
     } catch {
         return { text: trimmed, structuredOutput: undefined, usage: null };
     }
@@ -495,14 +589,17 @@ export async function runCliAccount(params: CliRunParams): Promise<CliRunResult>
             jsonSchema: params.jsonSchema,
         });
 
+        const deadlines = resolveCliDeadlines(params.timeoutMs);
         const result = await spawnCli(
             params.commandOverride ?? info.command,
             args,
             {
                 cwd: workDir,
                 signal: params.signal,
-                timeoutMs: params.timeoutMs ?? RUN_TIMEOUT_MS,
+                timeoutMs: deadlines.wallTimeoutMs,
+                idleTimeoutMs: params.idleTimeoutMs ?? deadlines.idleTimeoutMs,
                 stdin: params.prompt,
+                onActivity: params.onActivity,
             },
         );
         if (result.aborted || params.signal?.aborted) {
