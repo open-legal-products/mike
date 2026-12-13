@@ -142,6 +142,11 @@ export class TurnSearch {
           ...(allowedDomains ? { allowed_domains: allowedDomains } : {}),
         };
       case "openrouter":
+        if (allowedDomains?.length) {
+          throw new Error(
+            "OpenRouter provider web search does not support trusted website domain restrictions.",
+          );
+        }
         return { type: "openrouter:web_search", parameters: { max_uses: this.options.maxSearches } };
     }
   }

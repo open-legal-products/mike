@@ -1,4 +1,4 @@
-import { providerFailureResponse } from "./providerErrors";
+import { ProviderConfigurationError, providerFailureResponse } from "./providerErrors";
 import { normalizeReasoningLevelForModel, providerForModel } from "./models";
 import type {
   CompleteProviderParams,
@@ -43,13 +43,20 @@ const aiSdkModelLayer: ModelLayer = {
  * A provider the person connected through their signed-in command-line tool
  * (Settings → API Keys → "Use my CLI account") runs on that tool, not on an
  * API. Only plain chat is offered there: the CLI takes one message and has no
- * access to Mike's document tools.
+ * access to Mike's document tools. Tasks that require tool calling
+ * (`requireTools: true`, such as background memory curation) fail explicitly
+ * instead of silently succeeding without running any tools.
  */
 const cliAccountModelLayer: ModelLayer = {
   async stream(params) {
     const provider = providerForModel(params.model);
     if (!isCliAccountProvider(provider)) throw new Error(`${provider} has no CLI account.`);
-    const fullText = await runCliAccount({
+    if (params.requireTools) {
+      throw new ProviderConfigurationError(
+        "This task requires tool calling, which is not supported in CLI account chat-only mode. Add an API key in Settings → API Keys to enable tools and background memory updates.",
+      );
+    }
+    const result = await runCliAccount({
       provider,
       model: params.model,
       prompt: cliPrompt({ systemPrompt: params.systemPrompt, messages: params.messages }),
@@ -59,17 +66,24 @@ const cliAccountModelLayer: ModelLayer = {
         params.callbacks?.onContentDelta?.(chunk);
       },
     });
-    return { fullText };
+    if (result.usage) {
+      params.callbacks?.onUsage?.(result.usage, "stop");
+    }
+    return { fullText: result.text };
   },
   async complete(params) {
     const provider = providerForModel(params.model);
     if (!isCliAccountProvider(provider)) throw new Error(`${provider} has no CLI account.`);
-    return runCliAccount({
+    const result = await runCliAccount({
       provider,
       model: params.model,
       prompt: cliPrompt({ systemPrompt: params.systemPrompt, messages: [{ role: "user", content: params.user }] }),
       signal: params.abortSignal,
     });
+    if (result.usage) {
+      params.onUsage?.(result.usage);
+    }
+    return result.text;
   },
 };
 

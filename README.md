@@ -85,7 +85,7 @@ the first account.
 
 In **Settings → API Keys**, open Anthropic (Claude), OpenAI or Google (Gemini) and use
 **Use my CLI account**. Mike then runs the official command-line tool you are already signed
-in to, so chats use your own subscription:
+in to, so chats use your own account:
 
 | Provider | Tool | Sign in once with |
 | --- | --- | --- |
@@ -93,12 +93,35 @@ in to, so chats use your own subscription:
 | OpenAI (ChatGPT Plus / Pro) | `codex` | `codex login` (or the **Sign in** button) |
 | Google (Gemini) | `gemini` | `gemini`, then choose Login with Google |
 
-Mike never sees or stores your login: the tool keeps it. Limits: chat only (no document tools
-or web search in this mode), and it only works where the backend runs on your own machine.
-It is on for the desktop app and local development, and **off on production servers** unless
-the operator sets `ALLOW_LOCAL_CLI_ACCOUNTS=true` (never do this on a shared server: every
-user would spend the operator's subscription). Google currently refuses the Gemini CLI for
-personal accounts; use a Gemini API key there.
+Mike never sees or stores your login: the tool keeps it. Built-in CLI tools, MCP servers,
+user settings/extensions, and inherited host API-key environment variables are explicitly
+disabled in CLI mode.
+
+**Capabilities & limits in CLI mode:**
+- **Available:** plain text chat.
+- **Unavailable:** Mike document tools, web search, tabular extraction tools, and background
+  memory curation (`requireTools: true` fails explicitly rather than succeeding silently).
+- **Usage & billing:** token usage is recorded from structured CLI output when reported (not
+  fabricated as zero when unavailable), flat-rate CLI usage is never priced at API list rates,
+  and remaining subscription quota is not estimated.
+- **Deployment guard:** on for the desktop app and local development, and **off on production
+  servers** unless the operator sets `ALLOW_LOCAL_CLI_ACCOUNTS=true` (never enable on a shared
+  server). Google currently refuses the Gemini CLI for personal accounts; use a Gemini API key
+  there.
+
+### Trusted reference websites (domain-restricted web search)
+
+In **Settings → Features → Web Search**, enable **Restrict search to trusted websites** and
+add up to 25 trusted domains (for example, `laws.boe.gov.sa` and `moj.gov.sa`):
+- Requires at least one domain before enabling; if the list is empty while restriction is on,
+  web search is paused rather than falling back to open web search.
+- Enforced across Tavily (`include_domains`), Brave/DuckDuckGo/DeepSeek (`site:` scoping +
+  strict URL filtering), and Anthropic/OpenAI provider search (`allowedDomains`). OpenRouter
+  provider search cannot enforce domain lists, so it routes to a Mike-enforced backend or
+  fails closed.
+- Page reading validates the initial URL, every HTTP redirect hop, and the final URL (both
+  direct fetch and external search-service readers) while preserving private/internal IP
+  protection.
 
 ### Telemetry
 

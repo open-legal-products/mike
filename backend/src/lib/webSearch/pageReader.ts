@@ -3,6 +3,7 @@ import { isBlockedDestinationError } from "../blockedDestination";
 import { reportError } from "../observability/sentry";
 import { guardedFetch, validateRemoteMcpUrl } from "../mcp/client";
 import { extractPdfTextForModel } from "../pdfText";
+import { urlMatchesAllowedDomains } from "./domains";
 import { withTimeout } from "./http";
 import { SEARCH_SERVICES } from "./services";
 import type { WebPage, WebSearchAccount } from "./types";
@@ -94,7 +95,25 @@ function decodeText(body: ArrayBuffer, charset: string | null): string {
     }
 }
 
-async function fetchPage(url: string, signal: AbortSignal | undefined) {
+function assertDomainAllowed(url: string, options: ReadOptions): void {
+    if (options.restrictToAllowedDomains && !options.allowedDomains?.length) {
+        throw new WebPageUnreadableError(
+            "Web search is restricted to trusted websites, but no websites are listed.",
+        );
+    }
+    if (
+        options.allowedDomains?.length &&
+        !urlMatchesAllowedDomains(url, options.allowedDomains)
+    ) {
+        throw new WebPageUnreadableError(
+            "This page redirects to or points outside the allowed reference websites.",
+        );
+    }
+}
+
+async function fetchPage(url: string, options: ReadOptions) {
+    const { signal } = options;
+    assertDomainAllowed(url, options);
     try {
         const response = await guardedFetch(
             url,
@@ -102,7 +121,12 @@ async function fetchPage(url: string, signal: AbortSignal | undefined) {
                 headers: REQUEST_HEADERS,
                 signal: withTimeout(signal, REQUEST_TIMEOUT_MS),
             },
-            { label: "Web page URL", allowHttp: true },
+            {
+                label: "Web page URL",
+                allowHttp: true,
+                assertUrlAllowed: (hopUrl) => assertDomainAllowed(hopUrl, options),
+                ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+            },
         );
         if (!response.ok) {
             await response.body?.cancel().catch(() => undefined);
@@ -110,10 +134,12 @@ async function fetchPage(url: string, signal: AbortSignal | undefined) {
                 `The page answered with HTTP ${response.status}.`,
             );
         }
+        const finalUrl = response.url || url;
+        assertDomainAllowed(finalUrl, options);
         const header = response.headers.get("content-type") ?? "";
         const contentType = header.split(";")[0].trim().toLowerCase();
         return {
-            finalUrl: response.url || url,
+            finalUrl,
             contentType,
             charset: /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(header)?.[1] ?? null,
             body: await readCapped(
@@ -139,9 +165,9 @@ async function fetchPage(url: string, signal: AbortSignal | undefined) {
 
 async function readDirectly(
     url: string,
-    signal: AbortSignal | undefined,
+    options: ReadOptions,
 ): Promise<WebPage> {
-    const { finalUrl, contentType, charset, body } = await fetchPage(url, signal);
+    const { finalUrl, contentType, charset, body } = await fetchPage(url, options);
     if (isPdf(contentType, body)) {
         return { url: finalUrl, title: null, text: await extractPdfTextForModel(body) };
     }
@@ -165,6 +191,12 @@ async function readDirectly(
 type ReadOptions = {
     signal?: AbortSignal;
     account?: WebSearchAccount | null;
+    allowedDomains?: readonly string[];
+    restrictToAllowedDomains?: boolean;
+    /** Optional fetch override for unit tests. */
+    fetchImpl?: Parameters<typeof guardedFetch>[2] extends { fetchImpl?: infer F } ? F : never;
+    /** Optional fetch override for external search service reads (unit tests). */
+    serviceFetch?: typeof fetch;
 };
 
 async function assertPublicAddress(url: string): Promise<void> {
@@ -185,8 +217,9 @@ async function assertPublicAddress(url: string): Promise<void> {
 
 async function readThroughSearchService(
     url: string,
-    { signal, account }: ReadOptions,
+    options: ReadOptions,
 ): Promise<WebPage | null> {
+    const { signal, account } = options;
     // A keyless service reads no pages; Mike reads them itself.
     if (!account || account.apiKey === null) return null;
     const service = SEARCH_SERVICES[account.backend];
@@ -194,11 +227,18 @@ async function readThroughSearchService(
     // A private or internal address must not reach a third-party reader,
     // which would otherwise fetch or log it.
     await assertPublicAddress(url);
+    assertDomainAllowed(url, options);
     try {
-        const page = await service.read(url, account.apiKey, { fetch, signal });
+        const page = await service.read(url, account.apiKey, {
+            fetch: options.serviceFetch ?? fetch,
+            signal,
+            allowedDomains: options.allowedDomains,
+        });
+        // Reject if the external service followed a redirect to a disallowed domain.
+        assertDomainAllowed(page.url || url, options);
         return page.text ? page : null;
     } catch (error) {
-        if (signal?.aborted) throw error;
+        if (signal?.aborted || error instanceof WebPageUnreadableError) throw error;
         // The direct fetch below is the fallback, so the turn goes on; the
         // service failure itself still has to be seen. The kind names it
         // (SearchApiError carries the status as dependency_status) and the
@@ -230,11 +270,13 @@ export async function readWebPage(
     url: string,
     options: ReadOptions = {},
 ): Promise<WebPage> {
+    assertDomainAllowed(url, options);
     // Search services cannot read every page, so one they could not read is
     // read here instead.
     const page =
         (await readThroughSearchService(url, options)) ??
-        (await readDirectly(url, options.signal));
+        (await readDirectly(url, options));
+    assertDomainAllowed(page.url || url, options);
     const text = page.text.trim();
     if (!text) {
         throw new WebPageUnreadableError("The page has no readable text.");

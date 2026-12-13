@@ -79,31 +79,57 @@ export function CliAccountSection({ provider }: { provider: CliAccountProvider }
         }
     };
 
+    const authLabel =
+        status.authType === "subscription"
+            ? "Signed in with subscription"
+            : status.authType === "api_key"
+              ? "Signed in with API key (not subscription)"
+              : "Signed in";
+
     return (
         <div className="space-y-2 rounded-xl border border-gray-200 p-3">
             <p className="text-sm font-medium text-gray-700">Use my CLI account</p>
             <SettingsDescription>
-                {status.product}. Mike runs the tool you already signed in to, so you use your
-                subscription instead of an API key. Mike never sees your login. Chat only: document
-                tools and web search are not available in this mode.
+                {status.product}. Mike runs the official CLI tool you signed in to without reading
+                or storing your credentials.
             </SettingsDescription>
+            <SettingsDescription>
+                <strong>Available:</strong> text chat. <strong>Unavailable in CLI mode:</strong>{" "}
+                Mike document tools, web search, tabular extraction tools, and background memory
+                updates. Token usage is recorded only when reported by the CLI (shown as unavailable
+                otherwise); subscription quota remaining is not estimated by Mike.
+            </SettingsDescription>
+            {status.inheritedApiKeyEnv && (
+                <p className="text-xs text-amber-700 dark:text-amber-400">
+                    Host environment variable <code>{status.inheritedApiKeyEnv}</code> is ignored in
+                    CLI mode so your CLI login is used.
+                </p>
+            )}
             {!status.installed ? (
                 <SettingsDescription>
                     Not installed. Run <code>{status.install}</code>, then reopen this window.
                 </SettingsDescription>
             ) : status.loggedIn ? (
-                <div className="flex items-center justify-between gap-3">
-                    <p className="min-w-0 truncate text-xs text-gray-500">
-                        Signed in{status.account ? `: ${status.account}` : ""}
-                    </p>
-                    <PillButtonUI
-                        tone="blue"
-                        size="sm"
-                        disabled={busy !== null}
-                        onClick={() => void connect()}
-                    >
-                        {busy === "connect" ? "Connecting…" : "Use this account"}
-                    </PillButtonUI>
+                <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-3">
+                        <p className="min-w-0 truncate text-xs text-gray-500">
+                            {authLabel}
+                            {status.account ? `: ${status.account}` : ""}
+                        </p>
+                        <PillButtonUI
+                            tone="blue"
+                            size="sm"
+                            disabled={busy !== null}
+                            onClick={() => void connect()}
+                        >
+                            {busy === "connect" ? "Connecting…" : "Use this account"}
+                        </PillButtonUI>
+                    </div>
+                    {status.detail && (
+                        <p className="text-xs text-amber-700 dark:text-amber-400">
+                            {status.detail}
+                        </p>
+                    )}
                 </div>
             ) : status.canStartLogin ? (
                 <div className="flex items-center justify-between gap-3">

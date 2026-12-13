@@ -457,95 +457,112 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
                     <SettingsDescription>
                       Only search and read pages from the domains you add below
                       (for example, official legal or government websites).
+                      {allowedDomains.length === 0 && !restrictToAllowedDomains
+                        ? " Add at least one website below before turning this on."
+                        : ""}
                     </SettingsDescription>
                   </div>
                   <ToggleSwitchUI
                     checked={restrictToAllowedDomains}
-                    aria-label="Restrict search to trusted websites"
-                    onCheckedChange={(checked) =>
-                      void save("restrictToAllowedDomains", checked)
+                    disabled={
+                      !restrictToAllowedDomains && allowedDomains.length === 0
                     }
+                    aria-label="Restrict search to trusted websites"
+                    onCheckedChange={(checked) => {
+                      if (checked && allowedDomains.length === 0) {
+                        setDomainError(
+                          "Add at least one trusted website before turning on domain restriction.",
+                        );
+                        return;
+                      }
+                      setDomainError(null);
+                      void save("restrictToAllowedDomains", checked);
+                    }}
                   />
                 </SettingsRow>
-                {(restrictToAllowedDomains || allowedDomains.length > 0) && (
-                  <SettingsRow layout="stacked">
-                    <div className="space-y-1">
-                      <label
-                        htmlFor={domainInputId}
-                        className="block text-sm font-medium text-gray-700"
-                      >
-                        Trusted reference websites
-                      </label>
-                      <SettingsDescription>
-                        Paste a domain or URL (e.g.{" "}
-                        <code>laws.boe.gov.sa</code>, <code>moj.gov.sa</code>).
-                        Subdomains of listed domains are included.
-                      </SettingsDescription>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <SettingsTextInput
-                        id={domainInputId}
-                        type="text"
-                        value={domainDraft}
-                        onChange={(event) => {
-                          setDomainDraft(event.target.value);
-                          if (domainError) setDomainError(null);
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") {
-                            event.preventDefault();
-                            void addDomains();
-                          }
-                        }}
-                        placeholder="laws.boe.gov.sa"
-                        aria-invalid={domainError ? true : undefined}
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                      <PillButtonUI
-                        tone="blue"
-                        size="sm"
-                        disabled={!domainDraft.trim()}
-                        onClick={() => void addDomains()}
-                      >
-                        Add
-                      </PillButtonUI>
-                    </div>
-                    {domainError && (
-                      <p className="text-xs text-red-600" role="alert">
-                        {domainError}
-                      </p>
-                    )}
-                    {allowedDomains.length > 0 ? (
-                      <ul
-                        className="flex flex-wrap gap-1.5 pt-1"
-                        aria-label="Trusted reference websites"
-                      >
-                        {allowedDomains.map((domain) => (
-                          <li
-                            key={domain}
-                            className="inline-flex items-center gap-1 rounded-full border border-gray-200 bg-white/70 px-2.5 py-1 text-xs font-medium text-gray-700 dark:border-white/15 dark:bg-white/10 dark:text-gray-200"
+                <SettingsRow layout="stacked">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor={domainInputId}
+                      className="block text-sm font-medium text-gray-700"
+                    >
+                      Trusted reference websites
+                    </label>
+                    <SettingsDescription>
+                      Paste a domain or URL (e.g.{" "}
+                      <code>laws.boe.gov.sa</code>, <code>moj.gov.sa</code>).
+                      Subdomains of listed domains are included. Redirects to
+                      unlisted domains are blocked.
+                    </SettingsDescription>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <SettingsTextInput
+                      id={domainInputId}
+                      type="text"
+                      value={domainDraft}
+                      onChange={(event) => {
+                        setDomainDraft(event.target.value);
+                        if (domainError) setDomainError(null);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void addDomains();
+                        }
+                      }}
+                      placeholder="laws.boe.gov.sa"
+                      aria-invalid={domainError ? true : undefined}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    <PillButtonUI
+                      tone="blue"
+                      size="sm"
+                      disabled={!domainDraft.trim()}
+                      onClick={() => void addDomains()}
+                    >
+                      Add
+                    </PillButtonUI>
+                  </div>
+                  {domainError && (
+                    <p className="text-xs text-red-600" role="alert">
+                      {domainError}
+                    </p>
+                  )}
+                  {restrictToAllowedDomains && allowedDomains.length === 0 && (
+                    <p
+                      className="text-xs text-amber-700 dark:text-amber-400"
+                      role="alert"
+                    >
+                      Web search is paused because trusted-website restriction
+                      is on with no websites listed. Add at least one domain
+                      above or turn off the restriction.
+                    </p>
+                  )}
+                  {allowedDomains.length > 0 && (
+                    <ul
+                      className="flex flex-wrap gap-1.5 pt-1"
+                      aria-label="Trusted reference websites"
+                    >
+                      {allowedDomains.map((domain) => (
+                        <li
+                          key={domain}
+                          className="inline-flex items-center gap-1 rounded-full border border-gray-200 bg-white/70 px-2.5 py-1 text-xs font-medium text-gray-700 dark:border-white/15 dark:bg-white/10 dark:text-gray-200"
+                        >
+                          <span>{domain}</span>
+                          <button
+                            type="button"
+                            onClick={() => void removeDomain(domain)}
+                            aria-label={`Remove ${domain}`}
+                            className="rounded-full p-0.5 text-gray-400 transition-colors hover:bg-gray-200/70 hover:text-gray-700 dark:hover:bg-white/15 dark:hover:text-white"
                           >
-                            <span>{domain}</span>
-                            <button
-                              type="button"
-                              onClick={() => void removeDomain(domain)}
-                              aria-label={`Remove ${domain}`}
-                              className="rounded-full p-0.5 text-gray-400 transition-colors hover:bg-gray-200/70 hover:text-gray-700 dark:hover:bg-white/15 dark:hover:text-white"
-                            >
-                              <X className="h-3 w-3" aria-hidden="true" />
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <SettingsDescription>
-                        Add at least one website domain above to limit searches
-                        to trusted sources.
-                      </SettingsDescription>
-                    )}
-                  </SettingsRow>
-                )}
+                            <X className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </SettingsRow>
               </>
             )}
           </>

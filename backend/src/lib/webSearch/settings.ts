@@ -63,13 +63,32 @@ export type WebSearchSettings = {
     [F in SharedFamily]: WebSearchChoice<F>;
 } & { openrouter?: WebSearchChoice<"openrouter"> };
 
-export function activeAllowedDomains(
-    settings: Pick<WebSearchSettings, "restrictToAllowedDomains" | "allowedDomains"> | null | undefined,
-): string[] {
-    if (!settings?.restrictToAllowedDomains || !settings.allowedDomains?.length) {
-        return [];
+export type WebSearchDomainPolicy =
+    | { kind: "unrestricted" }
+    | { kind: "allowlist"; domains: string[] }
+    | { kind: "blocked_empty" };
+
+export function webSearchDomainPolicy(
+    settings:
+        | Pick<WebSearchSettings, "restrictToAllowedDomains" | "allowedDomains">
+        | null
+        | undefined,
+): WebSearchDomainPolicy {
+    if (!settings?.restrictToAllowedDomains) return { kind: "unrestricted" };
+    if (settings.allowedDomains?.length) {
+        return { kind: "allowlist", domains: settings.allowedDomains };
     }
-    return settings.allowedDomains;
+    return { kind: "blocked_empty" };
+}
+
+export function activeAllowedDomains(
+    settings:
+        | Pick<WebSearchSettings, "restrictToAllowedDomains" | "allowedDomains">
+        | null
+        | undefined,
+): string[] {
+    const policy = webSearchDomainPolicy(settings);
+    return policy.kind === "allowlist" ? policy.domains : [];
 }
 
 export type WebSearchFamilyChoices = {
@@ -268,6 +287,16 @@ export function parseWebSearchUpdate(
         const parsedDomains = parseAllowedDomains(raw.allowedDomains);
         if (!parsedDomains.ok) return parsedDomains;
         update.allowedDomains = parsedDomains.domains;
+    }
+    if (
+        update.restrictToAllowedDomains === true &&
+        update.allowedDomains !== undefined &&
+        update.allowedDomains.length === 0
+    ) {
+        return {
+            ok: false,
+            detail: "Add at least one trusted website before restricting web search.",
+        };
     }
     for (const family of webSearchFamilies()) {
         const value = raw[family];

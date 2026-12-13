@@ -1350,6 +1350,7 @@ export async function saveApiKey(
 }
 
 export type CliAccountProvider = "claude" | "gemini" | "openai";
+export type CliAuthType = "subscription" | "api_key" | "unknown";
 
 export interface CliAccountStatus {
     provider: CliAccountProvider;
@@ -1357,11 +1358,19 @@ export interface CliAccountStatus {
     product: string;
     installed: boolean;
     loggedIn: boolean;
+    authType: CliAuthType;
     account: string | null;
+    inheritedApiKeyEnv: string | null;
     detail: string | null;
     install: string;
     loginHint: string;
     canStartLogin: boolean;
+    capabilities: {
+        chat: true;
+        tools: false;
+        webSearch: false;
+        memoryCuration: false;
+    };
 }
 
 export interface CliAccountsResponse {

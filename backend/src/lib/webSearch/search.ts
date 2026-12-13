@@ -89,9 +89,13 @@ export function createWebSearch(deps: Deps) {
             account: WebSearchAccount | null;
             signal?: AbortSignal;
             allowedDomains?: readonly string[];
+            restrictToAllowedDomains?: boolean;
         },
     ): Promise<WebSearchResult[]> {
-        const { account, signal, allowedDomains } = options;
+        const { account, signal, allowedDomains, restrictToAllowedDomains } = options;
+        if (restrictToAllowedDomains && !allowedDomains?.length) {
+            throw new WebSearchUnavailableError("not_configured");
+        }
         if (!account) throw new WebSearchUnavailableError("not_configured");
         if (account.apiKey !== null) {
             return searchWith(

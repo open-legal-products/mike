@@ -343,9 +343,17 @@ function positionNote(offset: number, end: number, total: number): string {
 }
 
 async function openPage(url: string, ctx: WebToolContext): Promise<WebPage> {
-    const page = await readWebPage(url, { signal: ctx.signal, account: ctx.account });
+    const page = await readWebPage(url, {
+        signal: ctx.signal,
+        account: ctx.account,
+        allowedDomains: ctx.allowedDomains,
+    });
     const redirectedKey = pageKey(page.url);
-    if (redirectedKey) {
+    if (
+        redirectedKey &&
+        (!ctx.allowedDomains?.length ||
+            urlMatchesAllowedDomains(page.url, ctx.allowedDomains))
+    ) {
         ctx.state.readable.add(redirectedKey);
         ctx.state.pages.set(redirectedKey, Promise.resolve(page));
     }
