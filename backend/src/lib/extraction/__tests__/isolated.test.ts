@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -185,11 +185,11 @@ describe("runIsolatedExtraction", () => {
 
   it.skipIf(process.platform === "win32")("removes the scratch directory when the parser cannot be given it", async () => {
     vi.stubEnv("EXTRACTION_USER_ID", "10001");
-    const scratchDirectories = () => readdirSync(tmpdir()).filter((name) => name.startsWith("mike-extraction-")).sort();
-    const before = scratchDirectories();
     vi.mocked(chown).mockRejectedValueOnce(Object.assign(new Error("EPERM"), { code: "EPERM" }));
     await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).rejects.toThrow();
-    expect(scratchDirectories()).toEqual(before);
+    const scratch = String(vi.mocked(chown).mock.calls.at(-1)?.[0]);
+    expect(path.basename(scratch)).toMatch(/^mike-extraction-/);
+    expect(existsSync(scratch)).toBe(false);
   });
 
   it("starts the parser as the backend's own user when EXTRACTION_USER_ID is not set", async () => {

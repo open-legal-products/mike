@@ -454,6 +454,9 @@ async function runSoffice<T>(
       }
     }
 
+    // A process group of its own, so a deadline can stop every process
+    // LibreOffice started.
+    const ownProcessGroup = process.platform !== "win32";
     const attempt = async (importFilter: string): Promise<string> => {
       let stderr = "";
       const sofficeArguments = [
@@ -477,6 +480,7 @@ async function runSoffice<T>(
               ]),
               {
                 cwd: "/",
+                detached: ownProcessGroup,
                 env: {
                   ...sofficeEnvironment(seen(scratch)),
                   ...limitEnvironment,
@@ -487,6 +491,7 @@ async function runSoffice<T>(
             )
           : spawn(...limited(binary, sofficeArguments), {
               cwd: work,
+              detached: ownProcessGroup,
               env: { ...sofficeEnvironment(scratch), ...limitEnvironment },
               ...(userId !== null ? { uid: userId, gid: userId } : {}),
               stdio: ["ignore", "ignore", "pipe"],
@@ -496,7 +501,21 @@ async function runSoffice<T>(
         // would hold this worker slot for the life of the process.
         const deadline = setTimeout(() => {
           timedOut = true;
-          child.kill("SIGKILL");
+          // The soffice launcher starts soffice.bin as a child, which keeps
+          // the stderr pipe open: kill the whole group, and do not wait for
+          // the pipe to close before reporting the timeout.
+          try {
+            if (ownProcessGroup && child.pid) process.kill(-child.pid, "SIGKILL");
+            else child.kill("SIGKILL");
+          } catch {
+            child.kill("SIGKILL");
+          }
+          reject(
+            new ConversionError(
+              "conversion.timeout",
+              `LibreOffice conversion timed out after ${timeoutMs}ms`,
+            ),
+          );
         }, Math.max(1, deadlineAt - Date.now()));
         deadline.unref();
         child.stderr?.on("data", (chunk) => {
@@ -522,12 +541,7 @@ async function runSoffice<T>(
         child.once("close", (code) => {
           clearTimeout(deadline);
           if (timedOut) {
-            reject(
-              new ConversionError(
-                "conversion.timeout",
-                `LibreOffice conversion timed out after ${timeoutMs}ms`,
-              ),
-            );
+            // Already reported when the deadline passed.
           } else if (code === 0 || code === SOFFICE_RESTART_EXIT_CODE) {
             resolve(code);
           } else {
@@ -581,7 +595,7 @@ async function runSoffice<T>(
   } finally {
     // A killed child leaves lock files behind in its user profile.
     await fs.promises
-      .rm(scratch, { recursive: true, force: true })
+      .rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
       .catch(() => {});
     if (jail) await removeAbandonedSockets(path.join(jail, "tmp"));
   }
