@@ -160,6 +160,77 @@ describe("a binary file that names both a Word and a PowerPoint stream", () => {
   });
 });
 
+describe("a file in an older generation of its format", () => {
+  it("is tried with the older importers once the current one cannot load it", async () => {
+    // The stand-in loads it only as Word 95, as LibreOffice does for such a file.
+    const binary = join(directory, "soffice");
+    await writeFile(
+      binary,
+      [
+        "#!/bin/sh",
+        `echo "$@" >> "${directory}/seen-args"`,
+        'case "$*" in *"--infilter=MS Word 95"*) ;; *) exit 0 ;; esac',
+        'out=""; prev=""; for arg in "$@"; do [ "$prev" = "--outdir" ] && out="$arg"; prev="$arg"; last="$arg"; done',
+        'name=$(basename "$last"); printf converted > "$out/${name%.*}.pdf"',
+        "",
+      ].join("\n"),
+    );
+    await chmod(binary, 0o755);
+    const word95 = Buffer.concat([
+      Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+      Buffer.from("WordDocument", "utf16le"),
+    ]);
+    expect((await convert.docxToPdf(word95)).toString()).toBe("converted");
+    const attempts = (await readFile(join(directory, "seen-args"), "utf8")).trim().split("\n");
+    expect(attempts.map((line) => /--infilter=(.*?) --convert-to/.exec(line)?.[1])).toEqual([
+      "MS Word 97",
+      "MS Word 95",
+    ]);
+  });
+
+  it("moves on when LibreOffice fails on a file the importer cannot load", async () => {
+    // Later LibreOffice versions exit with a failure status in that case.
+    const binary = join(directory, "soffice");
+    await writeFile(
+      binary,
+      [
+        "#!/bin/sh",
+        'case "$*" in *"--infilter=PowerPoint 3"*) ;; *) echo "Error: source file could not be loaded" >&2; exit 1 ;; esac',
+        'out=""; prev=""; for arg in "$@"; do [ "$prev" = "--outdir" ] && out="$arg"; prev="$arg"; last="$arg"; done',
+        'name=$(basename "$last"); printf converted > "$out/${name%.*}.pdf"',
+        "",
+      ].join("\n"),
+    );
+    await chmod(binary, 0o755);
+    const powerpoint95 = Buffer.concat([
+      Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+      Buffer.from("PowerPoint Document", "utf16le"),
+    ]);
+    expect((await convert.docxToPdf(powerpoint95)).toString()).toBe("converted");
+  });
+
+  it("gives up with the last importer's failure when none can load it", async () => {
+    const binary = join(directory, "soffice");
+    await writeFile(binary, `#!/bin/sh\necho "$@" >> "${directory}/seen-args"\nexit 0\n`);
+    await chmod(binary, 0o755);
+    const both = Buffer.concat([
+      Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+      Buffer.from("WordDocument", "utf16le"),
+      Buffer.from("PowerPoint Document", "utf16le"),
+    ]);
+    await expect(convert.docxToPdf(both)).rejects.toMatchObject({ kind: "conversion.no_output" });
+    const attempts = (await readFile(join(directory, "seen-args"), "utf8")).trim().split("\n");
+    // Both current importers before any older one.
+    expect(attempts.map((line) => /--infilter=(.*?) --convert-to/.exec(line)?.[1])).toEqual([
+      "MS Word 97",
+      "MS PowerPoint 97",
+      "MS Word 95",
+      "MS WinWord 6.0",
+      "PowerPoint 3",
+    ]);
+  });
+});
+
 describe("convertibleKinds", () => {
   const zip = async (names: string[]) => {
     const { default: JSZip } = await import("jszip");
@@ -181,6 +252,18 @@ describe("convertibleKinds", () => {
     expect(await kinds(ole2("WordDocument"))).toEqual(["doc"]);
     expect(await kinds(ole2("PowerPoint Document"))).toEqual(["ppt"]);
     expect(await kinds(Buffer.from("{\\rtf1 text}"))).toEqual(["rtf"]);
+  });
+
+  it("reads the formats' older generations", async () => {
+    // PowerPoint 4 has its own stream name; Word for Windows 2 its own signature.
+    expect(await kinds(ole2("PP40"))).toEqual(["ppt"]);
+    expect(await kinds(Buffer.from([0xdb, 0xa5, 0x2d, 0x00, 0x31, 0x40]))).toEqual(["word2"]);
+  });
+
+  it("reads a stream name in any letter case", async () => {
+    expect(await kinds(ole2("worddocument"))).toEqual(["doc"]);
+    expect(await kinds(ole2("WORDDOCUMENT"))).toEqual(["doc"]);
+    expect(await kinds(ole2("POWERPOINT DOCUMENT"))).toEqual(["ppt"]);
   });
 
   it("offers both kinds for a binary file that names both streams", async () => {

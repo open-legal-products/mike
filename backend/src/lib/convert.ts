@@ -232,23 +232,41 @@ export function sofficeJail(): Promise<string | null> {
   })());
 }
 
-// LibreOffice import filter for each kind of file this backend converts. The
-// kind is read from the bytes, never from the name: left to itself LibreOffice
-// picks an importer by content, so a file uploaded as report.ppt could be an
-// OpenDocument drawing, whose linked objects it loads from the local disk.
+// LibreOffice import filters for each kind of file this backend converts, the
+// current format's first. The kind is read from the bytes, never from the
+// name: left to itself LibreOffice picks an importer by content, so a file
+// uploaded as report.ppt could be an OpenDocument drawing, whose linked
+// objects it loads from the local disk. Every name here must be one
+// LibreOffice knows: given a name it does not know, it goes back to picking.
 const IMPORT_FILTERS = {
-  docx: "MS Word 2007 XML",
-  pptx: "Impress MS PowerPoint 2007 XML",
-  doc: "MS Word 97",
-  ppt: "MS PowerPoint 97",
-  rtf: "Rich Text Format",
+  docx: ["MS Word 2007 XML"],
+  pptx: ["Impress MS PowerPoint 2007 XML"],
+  // Word 97 and later, then Word 95 and Word 6, which share the container.
+  doc: ["MS Word 97", "MS Word 95", "MS WinWord 6.0"],
+  // PowerPoint 97 and later, then PowerPoint 95 and 4.
+  ppt: ["MS PowerPoint 97", "PowerPoint 3"],
+  // Word for Windows 2, from before the compound file container.
+  word2: ["MS WinWord 5"],
+  rtf: ["Rich Text Format"],
 } as const;
 type ConvertibleKind = keyof typeof IMPORT_FILTERS;
 
+/** Every kind's current importer, then the older ones. */
+function importFilters(kinds: ConvertibleKind[]): string[] {
+  return [
+    ...kinds.map((kind) => IMPORT_FILTERS[kind][0]),
+    ...kinds.flatMap((kind) => IMPORT_FILTERS[kind].slice(1)),
+  ];
+}
+
 const OLE2_SIGNATURE = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 const RTF_SIGNATURE = Buffer.from("{\\rtf");
-const OLE2_WORD_STREAM = Buffer.from("WordDocument", "utf16le");
-const OLE2_POWERPOINT_STREAM = Buffer.from("PowerPoint Document", "utf16le");
+const WORD2_SIGNATURE = Buffer.from([0xdb, 0xa5]);
+// Compound file stream names, lower case: the format compares them without
+// regard to case, and files exist that spell them either way.
+const OLE2_WORD_STREAM = Buffer.from("worddocument", "utf16le");
+const OLE2_POWERPOINT_STREAM = Buffer.from("powerpoint document", "utf16le");
+const OLE2_POWERPOINT4_STREAM = Buffer.from("pp40", "utf16le");
 
 type ByteReader = {
   size: number;
@@ -284,12 +302,17 @@ async function zipDirectoryNames(file: ByteReader): Promise<Set<string> | null> 
   return names;
 }
 
+/** Which of the lower-case needles the file holds, in any letter case. */
 async function whichOccur(file: ByteReader, needles: Buffer[]): Promise<boolean[]> {
   const chunk = 1024 * 1024;
   const overlap = Math.max(...needles.map((needle) => needle.length));
   const found = needles.map(() => false);
   for (let offset = 0; offset < file.size && found.includes(false); offset += chunk) {
-    const bytes = await file.read(offset, Math.min(chunk + overlap, file.size - offset));
+    // A copy, lower-cased byte by byte to match the lower-case needles.
+    const bytes = Buffer.from(await file.read(offset, Math.min(chunk + overlap, file.size - offset)));
+    for (let at = 0; at < bytes.length; at++) {
+      if (bytes[at] >= 0x41 && bytes[at] <= 0x5a) bytes[at] += 0x20;
+    }
     needles.forEach((needle, index) => {
       if (!found[index] && bytes.includes(needle)) found[index] = true;
     });
@@ -298,7 +321,7 @@ async function whichOccur(file: ByteReader, needles: Buffer[]): Promise<boolean[
 }
 
 /**
- * What a file is, from its bytes: a Word or PowerPoint file in either
+ * What a file is, from its bytes: a Word or PowerPoint file of any
  * generation, or RTF (which Word saves under .doc). Empty for anything else.
  * An older binary file that embeds one of the other kind names both streams,
  * so it yields both, the likelier first, for the caller to try in turn.
@@ -310,9 +333,17 @@ export async function convertibleKinds(file: ByteReader): Promise<ConvertibleKin
   if (head.subarray(0, RTF_SIGNATURE.length).equals(RTF_SIGNATURE)) return ["rtf"];
   if (head.equals(OLE2_SIGNATURE)) {
     // The stream names sit in the compound file's directory, as UTF-16.
-    const [word, powerpoint] = await whichOccur(file, [OLE2_WORD_STREAM, OLE2_POWERPOINT_STREAM]);
-    return [...(word ? ["doc" as const] : []), ...(powerpoint ? ["ppt" as const] : [])];
+    const [word, powerpoint, powerpoint4] = await whichOccur(file, [
+      OLE2_WORD_STREAM,
+      OLE2_POWERPOINT_STREAM,
+      OLE2_POWERPOINT4_STREAM,
+    ]);
+    return [
+      ...(word ? ["doc" as const] : []),
+      ...(powerpoint || powerpoint4 ? ["ppt" as const] : []),
+    ];
   }
+  if (head.subarray(0, WORD2_SIGNATURE.length).equals(WORD2_SIGNATURE)) return ["word2"];
   if (head.length >= 4 && head.readUInt32LE(0) === 0x04034b50) {
     const names = await zipDirectoryNames(file);
     if (names?.has("word/document.xml")) return ["docx"];
@@ -397,13 +428,13 @@ async function runSoffice<T>(
       }
     }
 
-    const attempt = async (kind: ConvertibleKind): Promise<string> => {
+    const attempt = async (importFilter: string): Promise<string> => {
       const timeoutMs = uploadConversionTimeoutMs();
       let stderr = "";
       const sofficeArguments = [
         `-env:UserInstallation=${pathToFileURL(seen(profile)).href}`,
         "--headless",
-        `--infilter=${IMPORT_FILTERS[kind]}`,
+        `--infilter=${importFilter}`,
         "--convert-to",
         format,
         "--outdir",
@@ -502,13 +533,18 @@ async function runSoffice<T>(
       return convertedPath;
     };
 
-    for (const [index, kind] of kinds.entries()) {
+    const filters = importFilters(kinds);
+    for (const [index, importFilter] of filters.entries()) {
       try {
-        return await collect(await attempt(kind));
+        return await collect(await attempt(importFilter));
       } catch (error) {
-        // The importer could not load it: try the other kind the file names.
-        const unloadable = error instanceof ConversionError && error.kind === "conversion.no_output";
-        if (!unloadable || index === kinds.length - 1) throw error;
+        // This importer could not load it: try the next the file could be for.
+        // LibreOffice says so by exiting cleanly without a file, or, in later
+        // versions, with a failure status.
+        const unloadable =
+          error instanceof ConversionError &&
+          (error.kind === "conversion.no_output" || error.kind === "conversion.failed");
+        if (!unloadable || index === filters.length - 1) throw error;
       }
     }
     throw new ConversionError("conversion.failed", "LibreOffice conversion failed");

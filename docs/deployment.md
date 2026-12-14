@@ -480,7 +480,10 @@ user when the backend is root, uses a throwaway profile that refuses linked
 content, macros and HTTP(S), and works in a scratch directory that is removed
 afterwards. The backend reads what a file is from its bytes and names the
 importer; a file that is not Word, PowerPoint or RTF is not given to
-LibreOffice, so it is stored without a PDF rendition.
+LibreOffice, so it is stored without a PDF rendition. Word and PowerPoint
+files of every generation back to Word 2 and PowerPoint 4 are recognised.
+A web page, plain text, Word 2003 XML or OpenDocument file saved under a
+`.doc` or `.ppt` name is not, and gets no rendition.
 
 A document can still make LibreOffice open a local file, so the backend image
 also confines it. `SOFFICE_JAIL_DIR` (set by the image to
