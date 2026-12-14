@@ -82,7 +82,7 @@ async function expectLockedDown(): Promise<void> {
   const registry = await readFile(join(directory, "seen-registry"), "utf8");
   expect(registry).toContain('oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value>');
   expect(registry).toContain('oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value>');
-  expect(registry).toContain('oor:name="ooInetProxyType" oor:op="fuse"><value>1</value>');
+  expect(registry).toContain('oor:name="ooInetProxyType" oor:op="fuse"><value>2</value>');
 
   // The scratch directory it ran in (its HOME) is gone.
   const scratch = env.HOME;

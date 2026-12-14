@@ -5,7 +5,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const launches: { command: string; args: string[]; options: Record<string, unknown> }[] = [];
@@ -25,9 +25,10 @@ vi.mock("node:child_process", async (importOriginal) => {
       const code = exitCodes.shift() ?? 0;
       queueMicrotask(() => {
         if (code === 0) {
-          const jailed = command === "chroot";
+          const chroot = command === "chroot" ? 0 : args.indexOf("chroot") + 1;
+          const jailed = command === "chroot" || chroot > 0;
           const outdir = args[args.indexOf("--outdir") + 1];
-          fs.writeFileSync(join(jailed ? args[1] : "", outdir, "source.pdf"), "converted");
+          fs.writeFileSync(join(jailed ? args[chroot + 1] : "", outdir, "source.pdf"), "converted");
         }
         child.emit("close", code);
       });
@@ -94,6 +95,50 @@ describe.skipIf(process.platform === "win32")("LibreOffice in its jail", () => {
     const { docxToPdf } = await import("../convert.js");
     expect((await docxToPdf(RTF)).toString()).toBe("converted");
     expect(launches).toHaveLength(2);
+  });
+
+  it("gives the restart only what is left of the conversion's deadline", async () => {
+    exitCodes = [81, 0];
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const { docxToPdf } = await import("../convert.js");
+    await docxToPdf(RTF, { timeoutMs: 40_000 });
+    const deadlines = timers.mock.calls.map(([, ms]) => ms).filter((ms): ms is number => typeof ms === "number" && ms > 30_000);
+    expect(deadlines).toHaveLength(2);
+    expect(deadlines[0]).toBeLessThanOrEqual(40_000);
+    expect(deadlines[1]).toBeLessThanOrEqual(deadlines[0]);
+  });
+
+  it("starts LibreOffice under a memory limit when the caller sets one", async () => {
+    const { docxToPdf } = await import("../convert.js");
+    await docxToPdf(RTF, { memoryMb: 512 });
+    const [{ command, args, options }] = launches;
+    expect(command).toBe("prlimit");
+    const bytes = 512 * 1024 * 1024;
+    expect(args.slice(0, 5)).toEqual([`--data=${bytes}:${bytes}`, `--as=${bytes + 1024 ** 3}:${bytes + 1024 ** 3}`, "--core=0:0", "--", "chroot"]);
+    expect(args.slice(5, 8)).toEqual(["--userspec=10001:10001", jail, "/usr/lib/libreoffice/program/soffice.bin"]);
+    expect((options.env as Record<string, string>).MALLOC_ARENA_MAX).toBe("2");
+  });
+
+  it("reads a relative SOFFICE_JAIL_DIR from the backend's directory, once", async () => {
+    // chroot is started from "/", where a relative path would name another place.
+    vi.stubEnv("SOFFICE_JAIL_DIR", relative(process.cwd(), jail));
+    const { docxToPdf, sofficeJail } = await import("../convert.js");
+    expect(await sofficeJail()).toBe(jail);
+    await docxToPdf(RTF);
+    expect(launches[0].args[1]).toBe(jail);
+  });
+
+  it("removes sockets that killed conversions left in the jail's /tmp, once they are old", async () => {
+    const abandoned = join(jail, "tmp", "OSL_PIPE_SingleOfficeIPC_old");
+    const live = join(jail, "tmp", "OSL_PIPE_SingleOfficeIPC_live");
+    await writeFile(abandoned, "");
+    await writeFile(live, "");
+    const hourAgo = new Date(Date.now() - 60 * 60_000);
+    fs.utimesSync(abandoned, hourAgo, hourAgo);
+    const { docxToPdf } = await import("../convert.js");
+    await docxToPdf(RTF);
+    // Another conversion's socket may still be in use.
+    expect(fs.readdirSync(join(jail, "tmp"))).toEqual(["OSL_PIPE_SingleOfficeIPC_live"]);
   });
 
   it("runs outside the jail, and says so, where chroot is not permitted", async () => {

@@ -447,6 +447,14 @@ describe("extractionLauncherWarnings", () => {
       expect(extractionLauncherWarnings(withUser("10001"), "linux", 0)).toEqual([]);
     });
 
+    it("treats an id too large for the operating system as no parser user", () => {
+      expect(extractionLauncherWarnings(withUser("2147483647"), "linux", 0)).toEqual([]);
+      expect(extractionLauncherWarnings(withUser("4294967296"), "linux", 0)).toEqual(
+        extractionLauncherWarnings(withUser("not-a-number"), "linux", 0),
+      );
+      expect(extractionLauncherWarnings(withUser("4294967296"), "linux", 0)).not.toEqual([]);
+    });
+
     it("warns that extraction will fail when a backend that is not root is given a parser user", () => {
       const warnings = extractionLauncherWarnings(withUser("10001"), "linux", 1000);
       expect(warnings).toEqual([expect.stringMatching(/only a backend running as root.*will fail/s)]);

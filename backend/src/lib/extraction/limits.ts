@@ -52,5 +52,6 @@ export function extractionUserId(env: NodeJS.ProcessEnv = process.env): number |
   const raw = env.EXTRACTION_USER_ID?.trim();
   if (!raw || !/^\d+$/.test(raw)) return null;
   const id = Number(raw);
-  return id > 0 ? id : null;
+  // What chown and spawn accept as an id.
+  return id > 0 && id <= 2_147_483_647 ? id : null;
 }

@@ -157,8 +157,9 @@ const REGISTRY_SETTINGS: [path: string, name: string, value: string][] = [
   // Never update links on load (Writer: 0 is never; Calc: 2 is never).
   ["/org.openoffice.Office.Writer/Content/Update", "Link", "0"],
   ["/org.openoffice.Office.Calc/Content/Update", "Link", "2"],
-  // A manual proxy on the discard port: an HTTP(S) fetch fails at once.
-  ["/org.openoffice.Inet/Settings", "ooInetProxyType", "1"],
+  // A manual proxy (type 2; 1 would follow the system's) on the discard port:
+  // an HTTP(S) fetch fails at once.
+  ["/org.openoffice.Inet/Settings", "ooInetProxyType", "2"],
   ["/org.openoffice.Inet/Settings", "ooInetHTTPProxyName", "127.0.0.1"],
   ["/org.openoffice.Inet/Settings", "ooInetHTTPProxyPort", "9"],
   ["/org.openoffice.Inet/Settings", "ooInetHTTPSProxyName", "127.0.0.1"],
@@ -199,6 +200,14 @@ const JAIL_BINARY = `${JAIL_PROGRAM_DIRECTORY}/soffice.bin`;
 // soffice.bin asks to be started again after it first writes its profile.
 const SOFFICE_RESTART_EXIT_CODE = 81;
 
+/** A caller's own bounds on one conversion, in place of the upload defaults. */
+export type ConversionLimits = {
+  /** For the whole conversion. Default: UPLOAD_CONVERT_TIMEOUT_MS. */
+  timeoutMs?: number;
+  /** LibreOffice's memory, enforced by prlimit on Linux. Default: no limit. */
+  memoryMb?: number;
+};
+
 let _sofficeJail: Promise<string | null> | null = null;
 
 /**
@@ -209,8 +218,10 @@ let _sofficeJail: Promise<string | null> | null = null;
  */
 export function sofficeJail(): Promise<string | null> {
   return (_sofficeJail ??= (async () => {
-    const directory = process.env.SOFFICE_JAIL_DIR?.trim();
-    if (!directory || process.platform !== "linux" || sofficeUserId() === null) return null;
+    const configured = process.env.SOFFICE_JAIL_DIR?.trim();
+    if (!configured || process.platform !== "linux" || sofficeUserId() === null) return null;
+    // Absolute: chroot is started from "/", not from the backend's directory.
+    const directory = path.resolve(configured);
     if (!executablePath(path.join(directory, JAIL_BINARY))) {
       console.warn(`[convert] SOFFICE_JAIL_DIR is set, but ${path.join(directory, JAIL_BINARY)} is not an executable: LibreOffice runs outside the jail.`);
       return null;
@@ -389,9 +400,24 @@ async function runSoffice<T>(
   fileName: string,
   format: string,
   collect: (convertedPath: string) => Promise<T>,
+  limits: ConversionLimits = {},
 ): Promise<T> {
   const binary = resolveSofficeBinaryPaths()[0];
   if (!binary) throw converterUnavailable();
+  // One deadline for the conversion, however many times LibreOffice starts.
+  const timeoutMs = limits.timeoutMs ?? uploadConversionTimeoutMs();
+  const deadlineAt = Date.now() + timeoutMs;
+  // On Linux a memory limit is set by prlimit, which then starts the command.
+  const limited = (command: string, args: string[]): [string, string[]] => {
+    if (limits.memoryMb === undefined || process.platform !== "linux") return [command, args];
+    // The parser child's own bounds (extraction/isolated.ts): data, and an
+    // address space with room for mapped code.
+    const bytes = limits.memoryMb * 1024 * 1024;
+    const addressBytes = bytes + 1024 ** 3;
+    return ["prlimit", [`--data=${bytes}:${bytes}`, `--as=${addressBytes}:${addressBytes}`, "--core=0:0", "--", command, ...args]];
+  };
+  // Avoid glibc arena reservations exhausting the address space at low use.
+  const limitEnvironment = limits.memoryMb === undefined ? {} : { MALLOC_ARENA_MAX: "2" };
 
   const jail = await sofficeJail();
   // As LibreOffice sees a path: inside the jail, the jail is its root.
@@ -429,7 +455,6 @@ async function runSoffice<T>(
     }
 
     const attempt = async (importFilter: string): Promise<string> => {
-      const timeoutMs = uploadConversionTimeoutMs();
       let stderr = "";
       const sofficeArguments = [
         `-env:UserInstallation=${pathToFileURL(seen(profile)).href}`,
@@ -444,20 +469,25 @@ async function runSoffice<T>(
       const launch = () => new Promise<number | null>((resolve, reject) => {
         const child = jail
           ? spawn(
-              "chroot",
-              [`--userspec=${userId}:${userId}`, jail, JAIL_BINARY, ...sofficeArguments],
+              ...limited("chroot", [
+                `--userspec=${userId}:${userId}`,
+                jail,
+                JAIL_BINARY,
+                ...sofficeArguments,
+              ]),
               {
                 cwd: "/",
                 env: {
                   ...sofficeEnvironment(seen(scratch)),
+                  ...limitEnvironment,
                   LD_LIBRARY_PATH: JAIL_PROGRAM_DIRECTORY,
                 },
                 stdio: ["ignore", "ignore", "pipe"],
               },
             )
-          : spawn(binary, sofficeArguments, {
+          : spawn(...limited(binary, sofficeArguments), {
               cwd: work,
-              env: sofficeEnvironment(scratch),
+              env: { ...sofficeEnvironment(scratch), ...limitEnvironment },
               ...(userId !== null ? { uid: userId, gid: userId } : {}),
               stdio: ["ignore", "ignore", "pipe"],
             });
@@ -467,7 +497,7 @@ async function runSoffice<T>(
         const deadline = setTimeout(() => {
           timedOut = true;
           child.kill("SIGKILL");
-        }, timeoutMs);
+        }, Math.max(1, deadlineAt - Date.now()));
         deadline.unref();
         child.stderr?.on("data", (chunk) => {
           stderr = `${stderr}${String(chunk)}`.slice(-4_096);
@@ -553,16 +583,43 @@ async function runSoffice<T>(
     await fs.promises
       .rm(scratch, { recursive: true, force: true })
       .catch(() => {});
+    if (jail) await removeAbandonedSockets(path.join(jail, "tmp"));
   }
+}
+
+// Longer than any conversion is allowed to run.
+const ABANDONED_SOCKET_AGE_MS = 15 * 60_000;
+
+/**
+ * LibreOffice puts a socket straight into /tmp, whatever TMPDIR says, and a
+ * killed one leaves it there. In the jail nothing else would remove them.
+ */
+async function removeAbandonedSockets(directory: string): Promise<void> {
+  const names = await fs.promises.readdir(directory).catch(() => []);
+  await Promise.all(
+    names
+      .filter((name) => name.startsWith("OSL_PIPE_"))
+      .map(async (name) => {
+        const socket = path.join(directory, name);
+        const { mtimeMs } = await fs.promises.lstat(socket);
+        if (Date.now() - mtimeMs > ABANDONED_SOCKET_AGE_MS) await fs.promises.unlink(socket);
+      })
+      .map((removal) => removal.catch(() => {})),
+  );
 }
 
 function convertBuffer(
   buffer: Buffer,
   fileName: string,
   format: string,
+  limits?: ConversionLimits,
 ): Promise<Buffer> {
-  return runSoffice({ bytes: buffer }, fileName, format, (converted) =>
-    fs.promises.readFile(converted),
+  return runSoffice(
+    { bytes: buffer },
+    fileName,
+    format,
+    (converted) => fs.promises.readFile(converted),
+    limits,
   );
 }
 
@@ -674,9 +731,9 @@ export async function normalizeDocxZipPaths(buffer: Buffer): Promise<Buffer> {
  * Convert a DOCX/DOC buffer to PDF using LibreOffice.
  * Throws if LibreOffice is not installed or conversion fails.
  */
-export async function docxToPdf(buffer: Buffer): Promise<Buffer> {
+export async function docxToPdf(buffer: Buffer, limits?: ConversionLimits): Promise<Buffer> {
   const normalized = await normalizeDocxZipPaths(buffer);
-  return convertBuffer(normalized, "source", "pdf");
+  return convertBuffer(normalized, "source", "pdf", limits);
 }
 
 /**

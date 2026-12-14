@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -14,6 +14,7 @@ import {
   stopExtractionProcess,
 } from "../isolated";
 import { ExtractionParseError } from "../failure";
+import { extractionMemoryMb, extractionTimeoutMs } from "../limits";
 import { diagnosticErrorTags } from "../../observability/sentryPrivacy";
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -182,6 +183,15 @@ describe("runIsolatedExtraction", () => {
     expect(chown).toHaveBeenCalledWith(options?.env?.TMPDIR, 10001, 10001);
   });
 
+  it.skipIf(process.platform === "win32")("removes the scratch directory when the parser cannot be given it", async () => {
+    vi.stubEnv("EXTRACTION_USER_ID", "10001");
+    const scratchDirectories = () => readdirSync(tmpdir()).filter((name) => name.startsWith("mike-extraction-")).sort();
+    const before = scratchDirectories();
+    vi.mocked(chown).mockRejectedValueOnce(Object.assign(new Error("EPERM"), { code: "EPERM" }));
+    await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).rejects.toThrow();
+    expect(scratchDirectories()).toEqual(before);
+  });
+
   it("starts the parser as the backend's own user when EXTRACTION_USER_ID is not set", async () => {
     await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).resolves.toContain("24CV-1234");
     expect(vi.mocked(spawn).mock.calls.at(-1)?.[2]).not.toHaveProperty("uid");
@@ -199,6 +209,8 @@ describe("runIsolatedExtraction", () => {
       await expect(runIsolatedExtraction("documentText", legacy, { fileType: "ppt" })).resolves.toMatchObject({ text: expect.stringContaining("24CV-1234") });
       await expect(runIsolatedExtraction("documentMarkdown", legacy, { fileType: "doc" })).resolves.toContain("24CV-1234");
       expect(convert.docxToPdf).toHaveBeenCalledTimes(3);
+      // Under the parser's own deadline and memory limit, not the upload's.
+      expect(vi.mocked(convert.docxToPdf).mock.calls[0][1]).toEqual({ timeoutMs: extractionTimeoutMs(), memoryMb: extractionMemoryMb() });
       // A file the parser reads itself is not converted.
       await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).resolves.toContain("24CV-1234");
       expect(convert.docxToPdf).toHaveBeenCalledTimes(3);

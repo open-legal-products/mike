@@ -101,7 +101,18 @@ async function startParser(): Promise<Parser> {
   // A separate user, so the parser cannot read the backend's environment
   // (its secrets) from /proc. It owns only its scratch directory.
   const userId = process.platform === "win32" ? null : extractionUserId();
-  if (userId !== null) await chown(scratch, userId, userId);
+  // Until the child's close handler owns the scratch directory, a failure
+  // here has to remove it.
+  try {
+    if (userId !== null) await chown(scratch, userId, userId);
+    return launchParser(command, args, scratch, userId);
+  } catch (error) {
+    await rm(scratch, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+function launchParser(command: string, args: string[], scratch: string, userId: number | null): Parser {
   // No application credentials or inherited NODE_OPTIONS in the parser.
   const env: NodeJS.ProcessEnv = {};
   for (const name of ["PATH", "SystemRoot", "HOME", "LANG", "SOFFICE_BINARY_PATH", "LIBREOFFICE_BINARY_PATH", "LIBRE_OFFICE_EXE"]) {
@@ -145,7 +156,7 @@ function legacyConversion(op: ExtractionOp, fileType: string): { op: ExtractionO
   return legacy && (op === "documentText" || op === "documentMarkdown") ? { op } : null;
 }
 
-async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options: { fileType?: string } = {}): Promise<Result<K>> {
+async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options: { fileType?: string; deadlineAt?: number } = {}): Promise<Result<K>> {
   if (bytes.byteLength > EXTRACTION_MAX_BYTES) throw new ExtractionLimitError("source exceeds 150 MB");
   if (!extractionIsolated()) {
     const { EXTRACTION_OPS } = await import("./ops.js");
@@ -161,9 +172,15 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
   // the PDF: the same two steps the parser would have taken.
   const legacy = legacyConversion(op, options.fileType ?? "");
   if (legacy && (await sofficeJail())) {
+    // The parser's deadline and memory limit cover both steps, as they did
+    // when the parser ran LibreOffice itself.
+    const deadlineAt = Date.now() + extractionTimeoutMs();
     let pdf: Buffer;
     try {
-      pdf = await docxToPdf(Buffer.from(bytes));
+      pdf = await docxToPdf(Buffer.from(bytes), {
+        timeoutMs: extractionTimeoutMs(),
+        memoryMb: extractionMemoryMb(),
+      });
     } catch (error) {
       if (error instanceof ConversionError && error.kind === "conversion.timeout") {
         throw new ExtractionLimitError("parser deadline exceeded");
@@ -171,7 +188,7 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
       throw asExtractionFailure(error);
     }
     const converted = pdf.buffer.slice(pdf.byteOffset, pdf.byteOffset + pdf.byteLength) as ArrayBuffer;
-    return extractInChild(legacy.op, converted, { fileType: "pdf" }) as Promise<Result<K>>;
+    return extractInChild(legacy.op, converted, { fileType: "pdf", deadlineAt }) as Promise<Result<K>>;
   }
   if (parser && parser.memoryMb !== extractionMemoryMb()) await stopExtractionProcess();
   const p = parser ?? (parser = await startParser());
@@ -185,7 +202,7 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
     const timeout = setTimeout(() => {
       failure = new ExtractionLimitError("parser deadline exceeded");
       retire(p);
-    }, extractionTimeoutMs());
+    }, options.deadlineAt === undefined ? extractionTimeoutMs() : Math.max(1, options.deadlineAt - Date.now()));
     const onDiagnostics = (chunk: Buffer) => {
       diagnostics = (diagnostics + chunk.toString()).slice(-8192);
     };
