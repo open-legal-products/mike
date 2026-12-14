@@ -67,9 +67,11 @@ describe("office conversion deadline", () => {
       join(directory, "soffice"),
       `#!/bin/sh\nsleep 30 &\necho $! > "${child}"\nwait\n`,
     );
+    // Long enough for the launcher to have started its child.
+    timing.timeoutMs = 1_500;
     const startedAt = Date.now();
     const failure = await officeFileToPdf(join(directory, "source.docx"), join(directory, "work")).catch((error) => error);
-    expect(failure.message).toMatch(/timed out after 200ms/);
+    expect(failure.message).toMatch(/timed out after 1500ms/);
     expect(Date.now() - startedAt).toBeLessThan(5_000);
     const pid = Number(await readFile(child, "utf8"));
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 2_000 });

@@ -455,8 +455,10 @@ async function runSoffice<T>(
     }
 
     // A process group of its own, so a deadline can stop every process
-    // LibreOffice started.
-    const ownProcessGroup = process.platform !== "win32";
+    // LibreOffice started. Not inside the parser child: the backend stops
+    // that by killing the parser's group, which LibreOffice has to stay in.
+    const ownProcessGroup =
+      process.platform !== "win32" && process.env.MIKE_EXTRACTION_PARSER !== "1";
     const attempt = async (importFilter: string): Promise<string> => {
       let stderr = "";
       const sofficeArguments = [

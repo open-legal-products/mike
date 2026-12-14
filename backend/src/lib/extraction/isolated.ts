@@ -122,6 +122,8 @@ function launchParser(command: string, args: string[], scratch: string, userId: 
   // starts the GUI app again unless each parser child explicitly keeps Node mode.
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
   env.TMPDIR = env.TMP = env.TEMP = scratch;
+  // Tells the converter it runs inside the parser (lib/convert.ts).
+  env.MIKE_EXTRACTION_PARSER = "1";
   // The backend's home is not the parser user's to write (LibreOffice keeps
   // its profile there).
   if (userId !== null) env.HOME = scratch;
