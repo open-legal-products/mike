@@ -418,20 +418,47 @@ describe("extractionLauncherWarnings", () => {
     ({ PATH, EXTRACTION_ISOLATION: isolation }) as NodeJS.ProcessEnv;
 
   it("warns once on Linux when prlimit is not on PATH", () => {
-    const warnings = extractionLauncherWarnings(env(empty), "linux");
+    const warnings = extractionLauncherWarnings(env(empty), "linux", 1000);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/prlimit.*util-linux/s);
   });
 
   it("is quiet when an executable prlimit is on PATH", () => {
-    expect(extractionLauncherWarnings(env(`${empty}${path.delimiter}${withLauncher}`), "linux")).toEqual([]);
+    expect(extractionLauncherWarnings(env(`${empty}${path.delimiter}${withLauncher}`), "linux", 1000)).toEqual([]);
   });
 
   it("is quiet off Linux, where the parser is not launched through prlimit", () => {
-    expect(extractionLauncherWarnings(env(empty), "darwin")).toEqual([]);
+    expect(extractionLauncherWarnings(env(empty), "darwin", 1000)).toEqual([]);
   });
 
   it("is quiet when parser isolation is off", () => {
-    expect(extractionLauncherWarnings(env(empty, "off"), "linux")).toEqual([]);
+    expect(extractionLauncherWarnings(env(empty, "off"), "linux", 0)).toEqual([]);
+  });
+  describe("the parser's own user", () => {
+    const onPath = `${empty}${path.delimiter}${withLauncher}`;
+    const withUser = (id: string) => ({ ...env(onPath), EXTRACTION_USER_ID: id }) as NodeJS.ProcessEnv;
+
+    it("warns when the backend runs as root and the parser would too", () => {
+      const warnings = extractionLauncherWarnings(env(onPath), "linux", 0);
+      expect(warnings).toEqual([expect.stringMatching(/runs as root.*EXTRACTION_USER_ID/s)]);
+    });
+
+    it("is quiet when a root backend starts the parser as another user", () => {
+      expect(extractionLauncherWarnings(withUser("10001"), "linux", 0)).toEqual([]);
+    });
+
+    it("warns that extraction will fail when a backend that is not root is given a parser user", () => {
+      const warnings = extractionLauncherWarnings(withUser("10001"), "linux", 1000);
+      expect(warnings).toEqual([expect.stringMatching(/only a backend running as root.*will fail/s)]);
+    });
+
+    it.each(["0", "root", "-5", "10001x"])("rejects %s as the parser user", (id) => {
+      const warnings = extractionLauncherWarnings(withUser(id), "linux", 0);
+      expect(warnings).toEqual([expect.stringMatching(/must be the numeric id of a user other than root/)]);
+    });
+
+    it("is quiet on Windows, where processes have no user ids", () => {
+      expect(extractionLauncherWarnings(env(empty), "win32", null)).toEqual([]);
+    });
   });
 });

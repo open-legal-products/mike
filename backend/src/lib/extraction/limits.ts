@@ -42,3 +42,15 @@ export function extractionLauncher(platform: NodeJS.Platform = process.platform)
 export function extractionIsolated(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.EXTRACTION_ISOLATION !== "off";
 }
+
+/**
+ * The user the parser child runs as (EXTRACTION_USER_ID, a numeric id that is
+ * also its group), or null to run it as the backend's own user. A separate
+ * user cannot read the backend's environment from /proc/<pid>/environ.
+ */
+export function extractionUserId(env: NodeJS.ProcessEnv = process.env): number | null {
+  const raw = env.EXTRACTION_USER_ID?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return null;
+  const id = Number(raw);
+  return id > 0 ? id : null;
+}

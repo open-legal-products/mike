@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
+import { chown } from "node:fs/promises";
 import { Document, Packer, Paragraph } from "docx";
 import JSZip from "jszip";
 import * as XLSX from "xlsx";
@@ -18,6 +19,10 @@ import { diagnosticErrorTags } from "../../observability/sentryPrivacy";
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, chown: vi.fn(actual.chown) };
 });
 
 beforeEach(() => {
@@ -107,7 +112,7 @@ describe("runIsolatedExtraction", () => {
       writeFileSync(soffice, "#!/nonexistent/interpreter\n");
       chmodSync(soffice, 0o755);
       vi.stubEnv("SOFFICE_BINARY_PATH", soffice);
-      const error = await runIsolatedExtraction("documentText", async () => Uint8Array.from(Buffer.from("legacy doc bytes")).buffer, { fileType: "doc" })
+      const error = await runIsolatedExtraction("documentText", async () => Uint8Array.from(Buffer.from("{\\rtf1 legacy doc bytes}")).buffer, { fileType: "doc" })
         .catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(Error);
       expect(error).not.toBeInstanceOf(ExtractionParseError);
@@ -155,6 +160,27 @@ describe("runIsolatedExtraction", () => {
       if (original) Object.defineProperty(process.versions, "electron", original);
       else delete process.versions.electron;
     }
+  });
+
+  it.skipIf(process.platform === "win32")("starts the parser as EXTRACTION_USER_ID, owning only its scratch directory", async () => {
+    // Taking another user needs root: the real ownership change and user
+    // switch are checked in the backend image; here the parser
+    // starts as this user with the options the backend chose.
+    vi.stubEnv("EXTRACTION_USER_ID", "10001");
+    vi.mocked(chown).mockResolvedValueOnce();
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    vi.mocked(spawn).mockImplementationOnce(((command: string, args: string[], { uid: _uid, gid: _gid, ...options }: object & { uid?: number; gid?: number }) =>
+      actual.spawn(command, args, options)) as unknown as typeof spawn);
+    await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).resolves.toContain("24CV-1234");
+    const options = vi.mocked(spawn).mock.calls.at(-1)?.[2];
+    expect(options).toMatchObject({ uid: 10001, gid: 10001 });
+    expect(options?.env?.HOME).toBe(options?.env?.TMPDIR);
+    expect(chown).toHaveBeenCalledWith(options?.env?.TMPDIR, 10001, 10001);
+  });
+
+  it("starts the parser as the backend's own user when EXTRACTION_USER_ID is not set", async () => {
+    await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).resolves.toContain("24CV-1234");
+    expect(vi.mocked(spawn).mock.calls.at(-1)?.[2]).not.toHaveProperty("uid");
   });
 
   it("does not forward an ambient Electron flag from ordinary Node", async () => {

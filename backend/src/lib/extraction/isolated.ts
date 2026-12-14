@@ -2,11 +2,11 @@
 // a reusable child process keeps parsers warm behind an OS memory boundary.
 import path from "node:path";
 import type { Socket } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chown, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import type { ExtractionOp, ExtractionOps } from "./ops";
-import { EXTRACTION_MAX_BYTES, ExtractionBusyError, ExtractionLimitError, extractionIsolated, extractionLauncher, extractionMemoryMb, extractionTimeoutMs } from "./limits";
+import { EXTRACTION_MAX_BYTES, ExtractionBusyError, ExtractionLimitError, extractionIsolated, extractionLauncher, extractionMemoryMb, extractionTimeoutMs, extractionUserId } from "./limits";
 import { asExtractionFailure, extractionFailureFromWire, type ExtractionFailureWire } from "./failure";
 import { AppError } from "../appError";
 
@@ -96,6 +96,10 @@ async function startParser(): Promise<Parser> {
   const entry = path.join(__dirname, __filename.endsWith(".ts") ? "process.ts" : "process.js");
   const { command, args } = extractionCommand(entry);
   const scratch = await mkdtemp(path.join(tmpdir(), "mike-extraction-"));
+  // A separate user, so the parser cannot read the backend's environment
+  // (its secrets) from /proc. It owns only its scratch directory.
+  const userId = process.platform === "win32" ? null : extractionUserId();
+  if (userId !== null) await chown(scratch, userId, userId);
   // No application credentials or inherited NODE_OPTIONS in the parser.
   const env: NodeJS.ProcessEnv = {};
   for (const name of ["PATH", "SystemRoot", "HOME", "LANG", "SOFFICE_BINARY_PATH", "LIBREOFFICE_BINARY_PATH", "LIBRE_OFFICE_EXE"]) {
@@ -105,10 +109,14 @@ async function startParser(): Promise<Parser> {
   // starts the GUI app again unless each parser child explicitly keeps Node mode.
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
   env.TMPDIR = env.TMP = env.TEMP = scratch;
+  // The backend's home is not the parser user's to write (LibreOffice keeps
+  // its profile there).
+  if (userId !== null) env.HOME = scratch;
   // Avoid glibc arena reservations exhausting RLIMIT_AS at low actual usage.
   env.MALLOC_ARENA_MAX = "2";
   const child = spawn(command, args, {
     env, detached: process.platform !== "win32",
+    ...(userId !== null ? { uid: userId, gid: userId } : {}),
     stdio: ["ignore", "ignore", "pipe", "ipc"], serialization: "advanced",
   });
   const p: Parser = { child, closed: Promise.resolve(), memoryMb: extractionMemoryMb(), started: false, files: 0 };

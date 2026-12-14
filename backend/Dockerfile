@@ -1,12 +1,18 @@
 FROM node:22-slim AS base
 
-# libreoffice-convert shells out to soffice for doc conversion (see src/lib/convert.ts).
+# src/lib/convert.ts runs soffice for document conversion.
 # postgresql-client: docker-compose.yml runs db-init from this image so the
 # schema and migrations applied always belong to the same release as the code
 # (scripts/migrate.sh needs psql).
 RUN apt-get update \
   && apt-get install -y --no-install-recommends libreoffice util-linux postgresql-client ca-certificates \
   && rm -rf /var/lib/apt/lists/*
+
+# The document parser runs as this user, not as root like the backend, so a
+# file that exploits a parser bug cannot read the backend's secrets from
+# /proc/<pid>/environ (src/lib/extraction/isolated.ts). No home, no shell.
+RUN groupadd --system --gid 10001 mike-parser \
+  && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin mike-parser
 
 FROM base AS build
 WORKDIR /app
@@ -52,7 +58,7 @@ ARG GIT_SHA=
 # variables so empty Compose env_file values cannot erase the baked defaults.
 ARG SENTRY_DISABLED=
 ARG SENTRY_DSN=
-ENV NODE_ENV=production NODE_OPTIONS=--enable-source-maps \
+ENV NODE_ENV=production NODE_OPTIONS=--enable-source-maps EXTRACTION_USER_ID=10001 \
     MIKE_VERSION=$MIKE_VERSION GIT_SHA=$GIT_SHA \
     MIKE_BUILD_SENTRY_DISABLED=$SENTRY_DISABLED MIKE_BUILD_SENTRY_DSN=$SENTRY_DSN
 EXPOSE 3001
