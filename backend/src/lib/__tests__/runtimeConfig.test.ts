@@ -457,6 +457,13 @@ describe("extractionLauncherWarnings", () => {
       expect(warnings).toEqual([expect.stringMatching(/must be the numeric id of a user other than root/)]);
     });
 
+    it("warns when a LibreOffice jail is named but cannot be used", () => {
+      const jailed = (id?: string) => ({ ...env(onPath), SOFFICE_JAIL_DIR: "/opt/jail", ...(id ? { EXTRACTION_USER_ID: id } : {}) }) as NodeJS.ProcessEnv;
+      expect(extractionLauncherWarnings(jailed("10001"), "linux", 0)).toEqual([]);
+      expect(extractionLauncherWarnings(jailed(), "linux", 1000)).toEqual([expect.stringMatching(/SOFFICE_JAIL_DIR is set/)]);
+      expect(extractionLauncherWarnings(jailed(), "darwin", 501)).toEqual([]);
+    });
+
     it("is quiet on Windows, where processes have no user ids", () => {
       expect(extractionLauncherWarnings(env(empty), "win32", null)).toEqual([]);
     });

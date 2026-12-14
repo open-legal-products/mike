@@ -9,6 +9,8 @@ import type { ExtractionOp, ExtractionOps } from "./ops";
 import { EXTRACTION_MAX_BYTES, ExtractionBusyError, ExtractionLimitError, extractionIsolated, extractionLauncher, extractionMemoryMb, extractionTimeoutMs, extractionUserId } from "./limits";
 import { asExtractionFailure, extractionFailureFromWire, type ExtractionFailureWire } from "./failure";
 import { AppError } from "../appError";
+import { ConversionError, docxToPdf, sofficeJail } from "../convert";
+import { isPresentationDocumentType, isWordDocumentType } from "../documentTypes";
 
 export { EXTRACTION_MAX_BYTES, ExtractionBusyError, ExtractionLimitError } from "./limits";
 export { ExtractionParseError } from "./failure";
@@ -135,6 +137,14 @@ async function startParser(): Promise<Parser> {
   return p;
 }
 
+/** The op that reads the PDF of a file only LibreOffice can open, if this is one. */
+function legacyConversion(op: ExtractionOp, fileType: string): { op: ExtractionOp } | null {
+  const type = fileType.toLowerCase();
+  if (op === "legacyOfficeText") return { op: "pdfText" };
+  const legacy = type !== "docx" && type !== "pptx" && (isWordDocumentType(type) || isPresentationDocumentType(type));
+  return legacy && (op === "documentText" || op === "documentMarkdown") ? { op } : null;
+}
+
 async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options: { fileType?: string } = {}): Promise<Result<K>> {
   if (bytes.byteLength > EXTRACTION_MAX_BYTES) throw new ExtractionLimitError("source exceeds 150 MB");
   if (!extractionIsolated()) {
@@ -145,6 +155,23 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
       // Classified as the isolated path is, so callers treat both alike.
       throw error instanceof ExtractionLimitError ? error : asExtractionFailure(error);
     }
+  }
+  // The parser cannot confine LibreOffice (chroot needs root), so where there
+  // is a jail the backend converts a legacy file itself and the parser reads
+  // the PDF: the same two steps the parser would have taken.
+  const legacy = legacyConversion(op, options.fileType ?? "");
+  if (legacy && (await sofficeJail())) {
+    let pdf: Buffer;
+    try {
+      pdf = await docxToPdf(Buffer.from(bytes));
+    } catch (error) {
+      if (error instanceof ConversionError && error.kind === "conversion.timeout") {
+        throw new ExtractionLimitError("parser deadline exceeded");
+      }
+      throw asExtractionFailure(error);
+    }
+    const converted = pdf.buffer.slice(pdf.byteOffset, pdf.byteOffset + pdf.byteLength) as ArrayBuffer;
+    return extractInChild(legacy.op, converted, { fileType: "pdf" }) as Promise<Result<K>>;
   }
   if (parser && parser.memoryMb !== extractionMemoryMb()) await stopExtractionProcess();
   const p = parser ?? (parser = await startParser());

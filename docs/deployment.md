@@ -482,6 +482,22 @@ afterwards. The backend reads what a file is from its bytes and names the
 importer; a file that is not Word, PowerPoint or RTF is not given to
 LibreOffice, so it is stored without a PDF rendition.
 
+A document can still make LibreOffice open a local file, so the backend image
+also confines it. `SOFFICE_JAIL_DIR` (set by the image to
+`/opt/mike-soffice-jail`) names a directory holding hard links to the system
+files LibreOffice needs and nothing of the application's; each conversion
+runs under `chroot` in it, with its scratch directory in the jail's `/tmp`.
+Inside, there is no `/proc`, no application directory, no mounted secret, and
+no way to list other conversions' scratch directories. With a jail, legacy
+`.doc` and `.ppt` files are converted by the backend and their PDF is read by
+the parser, because the parser's user cannot use `chroot`.
+
+| Deployment | LibreOffice is confined |
+| --- | --- |
+| Backend Docker image, backend as root | Yes, if the host permits `chroot` (the `CAP_SYS_CHROOT` capability, which Docker grants by default). If it does not, the backend logs a warning on the first conversion and runs LibreOffice unconfined. |
+| Backend Docker image, backend not root | No. A warning is logged at startup. |
+| Your own image or host | No, unless you build a jail the same way (`backend/Dockerfile`) and set `SOFFICE_JAIL_DIR`. |
+
 ## Environment
 
 Copy the maintained examples:

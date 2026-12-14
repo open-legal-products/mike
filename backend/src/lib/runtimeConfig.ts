@@ -290,6 +290,9 @@ export function extractionLauncherWarnings(
   } else if (parserUser === null && backendUserId === 0) {
     warnings.push("The document parser runs as root, like the backend, so a file that exploits a parser bug could read the backend's secrets. Set EXTRACTION_USER_ID to an unprivileged user's id (the official image sets it; docs/deployment.md).");
   }
+  if (env.SOFFICE_JAIL_DIR?.trim() && platform === "linux" && (backendUserId !== 0 || parserUser === null)) {
+    warnings.push("SOFFICE_JAIL_DIR is set, but LibreOffice is only confined to it by a backend running as root with EXTRACTION_USER_ID set: it runs in the backend's own filesystem and can read any file its user can (docs/deployment.md).");
+  }
   return warnings;
 }
 

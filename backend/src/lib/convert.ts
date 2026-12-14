@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -120,6 +120,9 @@ function resolveSofficeBinaryPaths(): string[] {
 //     HTTP(S) to a proxy that is not there;
 //   - it is told which importer to use, from what the bytes are, so a file
 //     cannot arrive as one format and be opened as another;
+//   - where the image provides a jail (SOFFICE_JAIL_DIR), it is confined to
+//     it with chroot, so a linked object can name nothing outside: not the
+//     application's files, not /proc, not another conversion's scratch;
 //   - it works in a scratch directory of its own, removed afterwards.
 const SOFFICE_ENV_ALLOWLIST = [
   "PATH",
@@ -186,6 +189,47 @@ function sofficeUserId(): number | null {
   if (process.platform === "win32") return null;
   if (process.getuid?.() !== 0) return null;
   return extractionUserId();
+}
+
+// LibreOffice's own binary inside the jail. The `soffice` wrapper script
+// refuses to start without /proc, which the jail does not have; the binary
+// needs only its library path.
+const JAIL_PROGRAM_DIRECTORY = "/usr/lib/libreoffice/program";
+const JAIL_BINARY = `${JAIL_PROGRAM_DIRECTORY}/soffice.bin`;
+// soffice.bin asks to be started again after it first writes its profile.
+const SOFFICE_RESTART_EXIT_CODE = 81;
+
+let _sofficeJail: Promise<string | null> | null = null;
+
+/**
+ * The directory LibreOffice is confined to, or null when it runs in the
+ * backend's own filesystem: no SOFFICE_JAIL_DIR, a backend that is not root
+ * or has no parser user (chroot needs root, and root inside a jail can leave
+ * it), or a host that does not permit chroot. Decided once per process.
+ */
+export function sofficeJail(): Promise<string | null> {
+  return (_sofficeJail ??= (async () => {
+    const directory = process.env.SOFFICE_JAIL_DIR?.trim();
+    if (!directory || process.platform !== "linux" || sofficeUserId() === null) return null;
+    if (!executablePath(path.join(directory, JAIL_BINARY))) {
+      console.warn(`[convert] SOFFICE_JAIL_DIR is set, but ${path.join(directory, JAIL_BINARY)} is not an executable: LibreOffice runs outside the jail.`);
+      return null;
+    }
+    try {
+      await fs.promises.access(path.join(directory, "tmp"), fs.constants.W_OK);
+    } catch {
+      console.warn(`[convert] ${path.join(directory, "tmp")} is not writable (a read-only root filesystem?), so LibreOffice runs outside the jail in SOFFICE_JAIL_DIR and can read any file its user can.`);
+      return null;
+    }
+    const permitted = await new Promise<boolean>((resolve) => {
+      execFile("chroot", [directory, "/usr/bin/true"], { env: { PATH: process.env.PATH } }, (error) => resolve(!error));
+    });
+    if (!permitted) {
+      console.warn("[convert] This host does not let the backend use chroot (CAP_SYS_CHROOT), so LibreOffice runs outside the jail in SOFFICE_JAIL_DIR and can read any file its user can.");
+      return null;
+    }
+    return directory;
+  })());
 }
 
 // LibreOffice import filter for each kind of file this backend converts. The
@@ -318,8 +362,11 @@ async function runSoffice<T>(
   const binary = resolveSofficeBinaryPaths()[0];
   if (!binary) throw converterUnavailable();
 
+  const jail = await sofficeJail();
+  // As LibreOffice sees a path: inside the jail, the jail is its root.
+  const seen = (file: string) => (jail ? `/${path.relative(jail, file)}` : file);
   const scratch = await fs.promises.mkdtemp(
-    path.join(os.tmpdir(), "mike-soffice-"),
+    path.join(jail ? path.join(jail, "tmp") : os.tmpdir(), "mike-soffice-"),
   );
   try {
     const profile = path.join(scratch, "profile");
@@ -353,26 +400,36 @@ async function runSoffice<T>(
     const attempt = async (kind: ConvertibleKind): Promise<string> => {
       const timeoutMs = uploadConversionTimeoutMs();
       let stderr = "";
-      await new Promise<void>((resolve, reject) => {
-        const child = spawn(
-          binary,
-          [
-            `-env:UserInstallation=${pathToFileURL(profile).href}`,
-            "--headless",
-            `--infilter=${IMPORT_FILTERS[kind]}`,
-            "--convert-to",
-            format,
-            "--outdir",
-            work,
-            inputPath,
-          ],
-          {
-            cwd: work,
-            env: sofficeEnvironment(scratch),
-            ...(userId !== null ? { uid: userId, gid: userId } : {}),
-            stdio: ["ignore", "ignore", "pipe"],
-          },
-        );
+      const sofficeArguments = [
+        `-env:UserInstallation=${pathToFileURL(seen(profile)).href}`,
+        "--headless",
+        `--infilter=${IMPORT_FILTERS[kind]}`,
+        "--convert-to",
+        format,
+        "--outdir",
+        seen(work),
+        seen(inputPath),
+      ];
+      const launch = () => new Promise<number | null>((resolve, reject) => {
+        const child = jail
+          ? spawn(
+              "chroot",
+              [`--userspec=${userId}:${userId}`, jail, JAIL_BINARY, ...sofficeArguments],
+              {
+                cwd: "/",
+                env: {
+                  ...sofficeEnvironment(seen(scratch)),
+                  LD_LIBRARY_PATH: JAIL_PROGRAM_DIRECTORY,
+                },
+                stdio: ["ignore", "ignore", "pipe"],
+              },
+            )
+          : spawn(binary, sofficeArguments, {
+              cwd: work,
+              env: sofficeEnvironment(scratch),
+              ...(userId !== null ? { uid: userId, gid: userId } : {}),
+              stdio: ["ignore", "ignore", "pipe"],
+            });
         let timedOut = false;
         // LibreOffice can wedge on a malformed document and never exit, which
         // would hold this worker slot for the life of the process.
@@ -410,8 +467,8 @@ async function runSoffice<T>(
                 `LibreOffice conversion timed out after ${timeoutMs}ms`,
               ),
             );
-          } else if (code === 0) {
-            resolve();
+          } else if (code === 0 || code === SOFFICE_RESTART_EXIT_CODE) {
+            resolve(code);
           } else {
             reject(
               new ConversionError(
@@ -422,6 +479,7 @@ async function runSoffice<T>(
           }
         });
       });
+      if ((await launch()) === SOFFICE_RESTART_EXIT_CODE) await launch();
 
       const convertedPath = path.join(
         work,

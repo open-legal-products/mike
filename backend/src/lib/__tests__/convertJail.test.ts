@@ -1,0 +1,114 @@
+// Where the image provides a jail, LibreOffice is started through chroot as
+// the parser user and sees only paths inside it. A real chroot needs root, so
+// the launch is observed here and exercised for real in the backend image.
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const launches: { command: string; args: string[]; options: Record<string, unknown> }[] = [];
+let exitCodes: number[] = [];
+let chrootPermitted = true;
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    execFile: vi.fn((_command: string, _args: string[], _options: object, done: (error: Error | null) => void) => {
+      done(chrootPermitted ? null : new Error("chroot: cannot change root directory"));
+    }),
+    spawn: vi.fn((command: string, args: string[], options: Record<string, unknown>) => {
+      launches.push({ command, args, options });
+      const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill: vi.fn() });
+      const code = exitCodes.shift() ?? 0;
+      queueMicrotask(() => {
+        if (code === 0) {
+          const jailed = command === "chroot";
+          const outdir = args[args.indexOf("--outdir") + 1];
+          fs.writeFileSync(join(jailed ? args[1] : "", outdir, "source.pdf"), "converted");
+        }
+        child.emit("close", code);
+      });
+      return child;
+    }),
+  };
+});
+
+let jail: string;
+
+beforeEach(async () => {
+  launches.length = 0;
+  exitCodes = [];
+  chrootPermitted = true;
+  jail = await mkdtemp(join(tmpdir(), "mike-jail-"));
+  await mkdir(join(jail, "usr/lib/libreoffice/program"), { recursive: true });
+  await mkdir(join(jail, "tmp"));
+  await writeFile(join(jail, "usr/lib/libreoffice/program/soffice.bin"), "");
+  await chmod(join(jail, "usr/lib/libreoffice/program/soffice.bin"), 0o755);
+  await writeFile(join(jail, "soffice"), "");
+  await chmod(join(jail, "soffice"), 0o755);
+  vi.stubEnv("SOFFICE_BINARY_PATH", join(jail, "soffice"));
+  vi.stubEnv("SOFFICE_JAIL_DIR", jail);
+  vi.stubEnv("EXTRACTION_USER_ID", "10001");
+  vi.spyOn(process, "getuid").mockReturnValue(0);
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  vi.spyOn(fs.promises, "chown").mockResolvedValue();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.resetModules();
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  await rm(jail, { recursive: true, force: true });
+});
+
+const RTF = Buffer.from("{\\rtf1 text}");
+
+describe.skipIf(process.platform === "win32")("LibreOffice in its jail", () => {
+  it("starts through chroot as the parser user, with paths as the jail sees them", async () => {
+    const { docxToPdf } = await import("../convert.js");
+    expect((await docxToPdf(RTF)).toString()).toBe("converted");
+
+    expect(launches).toHaveLength(1);
+    const [{ command, args, options }] = launches;
+    expect(command).toBe("chroot");
+    expect(args.slice(0, 3)).toEqual(["--userspec=10001:10001", jail, "/usr/lib/libreoffice/program/soffice.bin"]);
+    // Nothing LibreOffice is told names a path outside the jail.
+    expect(args.slice(3).join(" ")).not.toContain(jail);
+    expect(args[args.indexOf("--outdir") + 1]).toMatch(/^\/tmp\/mike-soffice-[^/]+\/work$/);
+    expect(args.at(-1)).toMatch(/^\/tmp\/mike-soffice-[^/]+\/work\/source$/);
+    expect(args.find((arg) => arg.startsWith("-env:UserInstallation="))).toMatch(/^-env:UserInstallation=file:\/\/\/tmp\/mike-soffice-[^/]+\/profile$/);
+    const env = options.env as Record<string, string>;
+    expect(env.HOME).toMatch(/^\/tmp\/mike-soffice-/);
+    expect(env.LD_LIBRARY_PATH).toBe("/usr/lib/libreoffice/program");
+    // chroot changes user itself; root must still be root to call it.
+    expect(options).not.toHaveProperty("uid");
+    expect(fs.readdirSync(join(jail, "tmp"))).toEqual([]);
+  });
+
+  it("starts LibreOffice again when it asks to be restarted after writing its profile", async () => {
+    exitCodes = [81, 0];
+    const { docxToPdf } = await import("../convert.js");
+    expect((await docxToPdf(RTF)).toString()).toBe("converted");
+    expect(launches).toHaveLength(2);
+  });
+
+  it("runs outside the jail, and says so, where chroot is not permitted", async () => {
+    chrootPermitted = false;
+    const { docxToPdf, sofficeJail } = await import("../convert.js");
+    expect(await sofficeJail()).toBeNull();
+    expect((await docxToPdf(RTF)).toString()).toBe("converted");
+    expect(launches[0].command).toBe(join(jail, "soffice"));
+    expect(launches[0].options).toMatchObject({ uid: 10001, gid: 10001 });
+    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/does not let the backend use chroot/));
+  });
+
+  it("is not used by a backend that is not root", async () => {
+    vi.spyOn(process, "getuid").mockReturnValue(1000);
+    const { sofficeJail } = await import("../convert.js");
+    expect(await sofficeJail()).toBeNull();
+  });
+});
