@@ -24,6 +24,8 @@ beforeEach(async () => {
   // Node cannot emit `close` until the full 30 seconds have elapsed.
   await writeFile(binary, "#!/bin/sh\nexec sleep 30\n");
   await chmod(binary, 0o755);
+  await writeFile(join(directory, "source.docx"), "{\\rtf1 text}");
+  await writeFile(join(directory, "PRIVATE_DOCUMENT.docx"), "{\\rtf1 text}");
   process.env.SOFFICE_BINARY_PATH = binary;
   vi.resetModules();
   ({ officeFileToPdf } = await import("../convert.js"));

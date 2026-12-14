@@ -1,14 +1,13 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { AppError } from "./appError";
+import { extractionUserId } from "./extraction/limits";
 import { uploadConversionTimeoutMs } from "./runtimeConfig";
 
-let _convert:
-  ((buf: Buffer, ext: string, filter: undefined) => Promise<Buffer>) | null =
-  null;
 let _sofficeBinaryPaths: string[] | null = null;
 
 // Server-log text for the operator (never sent to a client). The backend
@@ -109,40 +108,368 @@ function resolveSofficeBinaryPaths(): string[] {
   return _sofficeBinaryPaths;
 }
 
-async function getConvert() {
-  if (!_convert) {
-    const libre = await import("libreoffice-convert");
-    const convertWithOptions = libre.default.convertWithOptions.bind(
-      libre.default,
-    ) as (
-      buf: Buffer,
-      ext: string,
-      filter: undefined,
-      options: { sofficeBinaryPaths?: string[] },
-      callback?: (err: Error | null, result: Buffer) => void,
-    ) => Promise<Buffer> | void;
-    _convert = (buf, ext, filter) =>
-      new Promise<Buffer>((resolve, reject) => {
-        try {
-          const maybePromise = convertWithOptions(
-            buf,
-            ext,
-            filter,
-            { sofficeBinaryPaths: resolveSofficeBinaryPaths() },
-            (err, result) => {
-              if (err) reject(err);
-              else resolve(result);
-            },
-          );
-          if (maybePromise && typeof maybePromise.then === "function") {
-            maybePromise.then(resolve, reject);
-          }
-        } catch (err) {
-          reject(err);
-        }
-      });
+// LibreOffice opens files that people upload, and a document can ask it to
+// load other things: a linked image or object, a local file, a URL built from
+// an environment variable. So it never runs with what the backend holds:
+//
+//   - its environment is built here, from this allowlist, and carries no
+//     application credential;
+//   - it runs as the parser user (EXTRACTION_USER_ID) when the backend is
+//     root, so it cannot read the backend's environment from /proc either;
+//   - its profile refuses linked content, macros and link updates, and sends
+//     HTTP(S) to a proxy that is not there;
+//   - it is told which importer to use, from what the bytes are, so a file
+//     cannot arrive as one format and be opened as another;
+//   - it works in a scratch directory of its own, removed afterwards.
+const SOFFICE_ENV_ALLOWLIST = [
+  "PATH",
+  "Path",
+  "SystemRoot",
+  "SYSTEMROOT",
+  "windir",
+  "LANG",
+  "LC_ALL",
+  "TZ",
+] as const;
+
+export function sofficeEnvironment(
+  scratch: string,
+  env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = {};
+  for (const name of SOFFICE_ENV_ALLOWLIST) {
+    if (env[name] !== undefined) result[name] = env[name];
   }
-  return _convert;
+  result.HOME = result.USERPROFILE = scratch;
+  result.TMPDIR = result.TMP = result.TEMP = scratch;
+  return result;
+}
+
+const REGISTRY_SETTINGS: [path: string, name: string, value: string][] = [
+  // Linked images, objects and sections of a document from an untrusted
+  // location (every location: none is trusted) are not loaded.
+  ["/org.openoffice.Office.Common/Security/Scripting", "BlockUntrustedRefererLinks", "true"],
+  ["/org.openoffice.Office.Common/Security/Scripting", "DisableMacrosExecution", "true"],
+  ["/org.openoffice.Office.Common/Security/Scripting", "MacroSecurityLevel", "3"],
+  // Never update links on load (Writer: 0 is never; Calc: 2 is never).
+  ["/org.openoffice.Office.Writer/Content/Update", "Link", "0"],
+  ["/org.openoffice.Office.Calc/Content/Update", "Link", "2"],
+  // A manual proxy on the discard port: an HTTP(S) fetch fails at once.
+  ["/org.openoffice.Inet/Settings", "ooInetProxyType", "1"],
+  ["/org.openoffice.Inet/Settings", "ooInetHTTPProxyName", "127.0.0.1"],
+  ["/org.openoffice.Inet/Settings", "ooInetHTTPProxyPort", "9"],
+  ["/org.openoffice.Inet/Settings", "ooInetHTTPSProxyName", "127.0.0.1"],
+  ["/org.openoffice.Inet/Settings", "ooInetHTTPSProxyPort", "9"],
+  ["/org.openoffice.Inet/Settings", "ooInetNoProxy", ""],
+];
+
+export function sofficeRegistryModifications(): string {
+  const items = REGISTRY_SETTINGS.map(
+    ([itemPath, name, value]) =>
+      `<item oor:path="${itemPath}"><prop oor:name="${name}" oor:op="fuse"><value>${value}</value></prop></item>`,
+  );
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">',
+    ...items,
+    "</oor:items>",
+    "",
+  ].join("\n");
+}
+
+/**
+ * The user LibreOffice runs as: the parser user when this process is root
+ * and one is configured, otherwise this process's own (a non-root backend,
+ * the parser child itself, Windows).
+ */
+function sofficeUserId(): number | null {
+  if (process.platform === "win32") return null;
+  if (process.getuid?.() !== 0) return null;
+  return extractionUserId();
+}
+
+// LibreOffice import filter for each kind of file this backend converts. The
+// kind is read from the bytes, never from the name: left to itself LibreOffice
+// picks an importer by content, so a file uploaded as report.ppt could be an
+// OpenDocument drawing, whose linked objects it loads from the local disk.
+const IMPORT_FILTERS = {
+  docx: "MS Word 2007 XML",
+  pptx: "Impress MS PowerPoint 2007 XML",
+  doc: "MS Word 97",
+  ppt: "MS PowerPoint 97",
+  rtf: "Rich Text Format",
+} as const;
+type ConvertibleKind = keyof typeof IMPORT_FILTERS;
+
+const OLE2_SIGNATURE = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+const RTF_SIGNATURE = Buffer.from("{\\rtf");
+const OLE2_WORD_STREAM = Buffer.from("WordDocument", "utf16le");
+const OLE2_POWERPOINT_STREAM = Buffer.from("PowerPoint Document", "utf16le");
+
+type ByteReader = {
+  size: number;
+  read(offset: number, length: number): Promise<Buffer>;
+};
+
+/** Names in a ZIP's central directory, or null when it cannot be read. */
+async function zipDirectoryNames(file: ByteReader): Promise<Set<string> | null> {
+  const tailLength = Math.min(file.size, 22 + 0xffff);
+  const tail = await file.read(file.size - tailLength, tailLength);
+  let eocd = -1;
+  for (let at = tail.length - 22; at >= 0; at--) {
+    if (tail.readUInt32LE(at) === 0x06054b50) {
+      eocd = at;
+      break;
+    }
+  }
+  if (eocd < 0) return null;
+  const directorySize = tail.readUInt32LE(eocd + 12);
+  const directoryStart = tail.readUInt32LE(eocd + 16);
+  // ZIP64, or a directory far larger than any Office file has.
+  if (directoryStart === 0xffffffff || directorySize > 8 * 1024 * 1024) return null;
+  if (directoryStart + directorySize > file.size) return null;
+  const directory = await file.read(directoryStart, directorySize);
+  const names = new Set<string>();
+  let at = 0;
+  while (at + 46 <= directory.length && directory.readUInt32LE(at) === 0x02014b50) {
+    const nameLength = directory.readUInt16LE(at + 28);
+    const name = directory.toString("latin1", at + 46, at + 46 + nameLength);
+    names.add(name.replace(/\\/g, "/"));
+    at += 46 + nameLength + directory.readUInt16LE(at + 30) + directory.readUInt16LE(at + 32);
+  }
+  return names;
+}
+
+async function whichOccur(file: ByteReader, needles: Buffer[]): Promise<boolean[]> {
+  const chunk = 1024 * 1024;
+  const overlap = Math.max(...needles.map((needle) => needle.length));
+  const found = needles.map(() => false);
+  for (let offset = 0; offset < file.size && found.includes(false); offset += chunk) {
+    const bytes = await file.read(offset, Math.min(chunk + overlap, file.size - offset));
+    needles.forEach((needle, index) => {
+      if (!found[index] && bytes.includes(needle)) found[index] = true;
+    });
+  }
+  return found;
+}
+
+/**
+ * What a file is, from its bytes: a Word or PowerPoint file in either
+ * generation, or RTF (which Word saves under .doc). Empty for anything else.
+ * An older binary file that embeds one of the other kind names both streams,
+ * so it yields both, the likelier first, for the caller to try in turn.
+ * Reads the signature, then only a ZIP's directory or, for the older binary
+ * formats, the file in slices: never the whole file at once.
+ */
+export async function convertibleKinds(file: ByteReader): Promise<ConvertibleKind[]> {
+  const head = await file.read(0, Math.min(8, file.size));
+  if (head.subarray(0, RTF_SIGNATURE.length).equals(RTF_SIGNATURE)) return ["rtf"];
+  if (head.equals(OLE2_SIGNATURE)) {
+    // The stream names sit in the compound file's directory, as UTF-16.
+    const [word, powerpoint] = await whichOccur(file, [OLE2_WORD_STREAM, OLE2_POWERPOINT_STREAM]);
+    return [...(word ? ["doc" as const] : []), ...(powerpoint ? ["ppt" as const] : [])];
+  }
+  if (head.length >= 4 && head.readUInt32LE(0) === 0x04034b50) {
+    const names = await zipDirectoryNames(file);
+    if (names?.has("word/document.xml")) return ["docx"];
+    if (names?.has("ppt/presentation.xml")) return ["pptx"];
+  }
+  return [];
+}
+
+export function bufferReader(bytes: Buffer): ByteReader {
+  return {
+    size: bytes.length,
+    read: async (offset, length) => bytes.subarray(offset, offset + length),
+  };
+}
+
+async function withFileReader<T>(
+  filePath: string,
+  use: (file: ByteReader) => Promise<T>,
+): Promise<T> {
+  const handle = await fs.promises.open(filePath, "r");
+  try {
+    const { size } = await handle.stat();
+    return await use({
+      size,
+      read: async (offset, length) => {
+        const buffer = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(buffer, 0, length, offset);
+        return buffer.subarray(0, bytesRead);
+      },
+    });
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Convert one file with LibreOffice inside its scratch directory and hand
+ * the converted file's path to `collect` before the directory is removed.
+ * Throws ConversionError, or the unavailable error.
+ */
+async function runSoffice<T>(
+  source: { bytes: Buffer } | { path: string },
+  fileName: string,
+  format: string,
+  collect: (convertedPath: string) => Promise<T>,
+): Promise<T> {
+  const binary = resolveSofficeBinaryPaths()[0];
+  if (!binary) throw converterUnavailable();
+
+  const scratch = await fs.promises.mkdtemp(
+    path.join(os.tmpdir(), "mike-soffice-"),
+  );
+  try {
+    const profile = path.join(scratch, "profile");
+    const profileUser = path.join(profile, "user");
+    const work = path.join(scratch, "work");
+    await fs.promises.mkdir(profileUser, { recursive: true });
+    await fs.promises.mkdir(work);
+    const registry = path.join(profileUser, "registrymodifications.xcu");
+    await fs.promises.writeFile(registry, sofficeRegistryModifications());
+    const inputPath = path.join(work, path.basename(fileName));
+    if ("bytes" in source) await fs.promises.writeFile(inputPath, source.bytes);
+    else await fs.promises.copyFile(source.path, inputPath);
+    const kinds =
+      "bytes" in source
+        ? await convertibleKinds(bufferReader(source.bytes))
+        : await withFileReader(inputPath, convertibleKinds);
+    if (kinds.length === 0) {
+      throw new ConversionError(
+        "conversion.failed",
+        "The file is not a Word, PowerPoint or RTF document, so it was not given to LibreOffice",
+      );
+    }
+
+    const userId = sofficeUserId();
+    if (userId !== null) {
+      for (const owned of [scratch, profile, profileUser, registry, work, inputPath]) {
+        await fs.promises.chown(owned, userId, userId);
+      }
+    }
+
+    const attempt = async (kind: ConvertibleKind): Promise<string> => {
+      const timeoutMs = uploadConversionTimeoutMs();
+      let stderr = "";
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(
+          binary,
+          [
+            `-env:UserInstallation=${pathToFileURL(profile).href}`,
+            "--headless",
+            `--infilter=${IMPORT_FILTERS[kind]}`,
+            "--convert-to",
+            format,
+            "--outdir",
+            work,
+            inputPath,
+          ],
+          {
+            cwd: work,
+            env: sofficeEnvironment(scratch),
+            ...(userId !== null ? { uid: userId, gid: userId } : {}),
+            stdio: ["ignore", "ignore", "pipe"],
+          },
+        );
+        let timedOut = false;
+        // LibreOffice can wedge on a malformed document and never exit, which
+        // would hold this worker slot for the life of the process.
+        const deadline = setTimeout(() => {
+          timedOut = true;
+          child.kill("SIGKILL");
+        }, timeoutMs);
+        deadline.unref();
+        child.stderr?.on("data", (chunk) => {
+          stderr = `${stderr}${String(chunk)}`.slice(-4_096);
+        });
+        child.once("error", (error) => {
+          clearTimeout(deadline);
+          // The binary was found but could not be started. Removed since
+          // discovery or not executable here, the converter is unavailable;
+          // anything else (EAGAIN, EMFILE) is this attempt failing. Either way
+          // the spawn error's errno rides along as the cause.
+          const code = (error as { code?: unknown }).code;
+          reject(
+            code === "ENOENT" || code === "EACCES"
+              ? converterUnavailable(error)
+              : new ConversionError(
+                  "conversion.failed",
+                  "LibreOffice conversion failed",
+                  { cause: error },
+                ),
+          );
+        });
+        child.once("close", (code) => {
+          clearTimeout(deadline);
+          if (timedOut) {
+            reject(
+              new ConversionError(
+                "conversion.timeout",
+                `LibreOffice conversion timed out after ${timeoutMs}ms`,
+              ),
+            );
+          } else if (code === 0) {
+            resolve();
+          } else {
+            reject(
+              new ConversionError(
+                "conversion.failed",
+                `LibreOffice conversion failed with exit code ${code ?? "unknown"}${stderr ? `: ${stderr}` : ""}`,
+              ),
+            );
+          }
+        });
+      });
+
+      const convertedPath = path.join(
+        work,
+        `${path.parse(inputPath).name}.${format}`,
+      );
+      try {
+        await fs.promises.access(convertedPath, fs.constants.R_OK);
+      } catch (error) {
+        // soffice exits 0 without writing anything when it cannot load the
+        // source ("Error: source file could not be loaded" on stderr). That is a
+        // rejected document, not a missing file: the code says so for callers,
+        // the kind names the shape for Sentry, and LibreOffice's reason stays in
+        // the message for the server log (the boundary keeps only code and kind).
+        throw new ConversionError(
+          "conversion.no_output",
+          `LibreOffice exited without producing a file${stderr ? `: ${stderr}` : ""}`,
+          { cause: error },
+        );
+      }
+      return convertedPath;
+    };
+
+    for (const [index, kind] of kinds.entries()) {
+      try {
+        return await collect(await attempt(kind));
+      } catch (error) {
+        // The importer could not load it: try the other kind the file names.
+        const unloadable = error instanceof ConversionError && error.kind === "conversion.no_output";
+        if (!unloadable || index === kinds.length - 1) throw error;
+      }
+    }
+    throw new ConversionError("conversion.failed", "LibreOffice conversion failed");
+  } finally {
+    // A killed child leaves lock files behind in its user profile.
+    await fs.promises
+      .rm(scratch, { recursive: true, force: true })
+      .catch(() => {});
+  }
+}
+
+function convertBuffer(
+  buffer: Buffer,
+  fileName: string,
+  format: string,
+): Promise<Buffer> {
+  return runSoffice({ bytes: buffer }, fileName, format, (converted) =>
+    fs.promises.readFile(converted),
+  );
 }
 
 const ZIP_EOCD_SIGNATURE = 0x06054b50;
@@ -254,25 +581,8 @@ export async function normalizeDocxZipPaths(buffer: Buffer): Promise<Buffer> {
  * Throws if LibreOffice is not installed or conversion fails.
  */
 export async function docxToPdf(buffer: Buffer): Promise<Buffer> {
-  if (resolveSofficeBinaryPaths().length === 0) {
-    throw converterUnavailable();
-  }
-  const convert = await getConvert();
   const normalized = await normalizeDocxZipPaths(buffer);
-  try {
-    return await convert(normalized, ".pdf", undefined);
-  } catch (error) {
-    if (error instanceof AppError) throw error;
-    // The library spawns soffice itself: a spawn failure is the converter
-    // missing or unexecutable, the same condition officeFileToPdf names.
-    const code = (error as { code?: unknown } | null)?.code;
-    if (code === "ENOENT" || code === "EACCES") throw converterUnavailable(error);
-    throw new ConversionError(
-      "conversion.failed",
-      "LibreOffice conversion failed",
-      { cause: error },
-    );
-  }
+  return convertBuffer(normalized, "source", "pdf");
 }
 
 /**
@@ -284,97 +594,17 @@ export async function officeFileToPdf(
   inputPath: string,
   outputDirectory: string,
 ): Promise<string> {
-  const binary = resolveSofficeBinaryPaths()[0];
-  if (!binary) {
-    throw converterUnavailable();
-  }
-
   await fs.promises.mkdir(outputDirectory, { recursive: true });
-  const profileDirectory = path.join(outputDirectory, "libreoffice-profile");
-  await fs.promises.mkdir(profileDirectory, { recursive: true });
-  const profileUrl = pathToFileURL(profileDirectory).href;
-
-  const timeoutMs = uploadConversionTimeoutMs();
-  let stderr = "";
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(
-        binary,
-        [
-          `-env:UserInstallation=${profileUrl}`,
-          "--headless",
-          "--convert-to",
-          "pdf",
-          "--outdir",
-          outputDirectory,
-          inputPath,
-        ],
-        { stdio: ["ignore", "ignore", "pipe"] },
-      );
-      let timedOut = false;
-      // LibreOffice can wedge on a malformed document and never exit, which
-      // would hold this worker slot for the life of the process.
-      const deadline = setTimeout(() => {
-        timedOut = true;
-        child.kill("SIGKILL");
-      }, timeoutMs);
-      deadline.unref();
-      child.stderr.on("data", (chunk) => {
-        stderr = `${stderr}${String(chunk)}`.slice(-4_096);
-      });
-      child.once("error", (error) => {
-        clearTimeout(deadline);
-        // The binary was found but could not be started (removed since
-        // discovery, not executable here): the converter is unavailable, and
-        // the spawn error's errno rides along as the cause.
-        reject(converterUnavailable(error));
-      });
-      child.once("close", (code) => {
-        clearTimeout(deadline);
-        if (timedOut) {
-          reject(
-            new ConversionError(
-              "conversion.timeout",
-              `LibreOffice conversion timed out after ${timeoutMs}ms`,
-            ),
-          );
-        } else if (code === 0) {
-          resolve();
-        } else {
-          reject(
-            new ConversionError(
-              "conversion.failed",
-              `LibreOffice conversion failed with exit code ${code ?? "unknown"}${stderr ? `: ${stderr}` : ""}`,
-            ),
-          );
-        }
-      });
-    });
-  } finally {
-    // A killed child leaves lock files behind in its user profile.
-    await fs.promises
-      .rm(profileDirectory, { recursive: true, force: true })
-      .catch(() => {});
-  }
-
   const outputPath = path.join(
     outputDirectory,
     `${path.parse(inputPath).name}.pdf`,
   );
-  try {
-    await fs.promises.access(outputPath, fs.constants.R_OK);
-  } catch (error) {
-    // soffice exits 0 without writing anything when it cannot load the
-    // source ("Error: source file could not be loaded" on stderr). That is a
-    // rejected document, not a missing file: the code says so for callers,
-    // the kind names the shape for Sentry, and LibreOffice's reason stays in
-    // the message for the server log (the boundary keeps only code and kind).
-    throw new ConversionError(
-      "conversion.no_output",
-      `LibreOffice exited without producing a PDF${stderr ? `: ${stderr}` : ""}`,
-      { cause: error },
-    );
-  }
+  await runSoffice(
+    { path: inputPath },
+    path.basename(inputPath),
+    "pdf",
+    (converted) => fs.promises.copyFile(converted, outputPath),
+  );
   return outputPath;
 }
 
