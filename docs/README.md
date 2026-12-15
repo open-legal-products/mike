@@ -54,6 +54,7 @@
 - [Backend unit-test coverage](testing-coverage.md)
 - [Frontend unit-test coverage](frontend-testing.md)
 - [Mutation testing and the SSE load harness](test-depth.md)
+- [The factory](factory.md) — the checks that run on a fix before review
 
 ## Open-source acknowledgments
 
