@@ -882,6 +882,7 @@ export async function runLLMStream(params: {
         type: "skill_applied",
         skill_id: applied.skill_id,
         title: applied.title,
+        shared: !skillStore?.get(applied.skill_id)?.privateToUser,
       });
     }
     for (const e of completed.docsEdited) {

@@ -113,6 +113,14 @@ it("read-only mode must block a write tool whose server omitted annotations", as
   );
   expect(plan.type).toBe("result");
 });
+it("requires approval for a shared skill despite an MCP opt-out, including at execution", async () => {
+  const { tool, db } = fixture();
+  const owner = { ...personalConnectorOwner("u1"), forceWriteApproval: true };
+  expect((await planMcpToolCall(owner, tool.openai_tool_name, {}, db)).type).toBe("approval");
+  await executeMcpToolCall(owner, tool.openai_tool_name, {}, db);
+  expect(mocks.callTool).not.toHaveBeenCalled();
+});
+
 it("enabling approval while an MCP connection is opening must prevent an unapproved write", async () => {
   const { connector, tool, db } = fixture();
   expect(

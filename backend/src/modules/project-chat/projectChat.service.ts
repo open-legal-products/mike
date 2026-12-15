@@ -574,7 +574,16 @@ export async function prepareProjectChatStream(
             recordForUser,
         );
 
-        const skillStore = await buildSkillStore(userId, userEmail, db, projectAccess.project.org_id ?? null);
+        const skillStore = await buildSkillStore(
+            userId,
+            userEmail,
+            db,
+            projectAccess.project.org_id ?? null,
+            lastUser?.skill?.id,
+            args.askInputsResponse
+                ? { chatId, messageId: args.askInputsResponse.assistant_message_id }
+                : undefined,
+        );
 
         return {
             ok: true,

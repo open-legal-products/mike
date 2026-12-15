@@ -176,7 +176,7 @@ describe("NewSkillModal editing", () => {
         await user.click(publicToggle);
         expect(
             screen.getByText(
-                "Everyone in Elite Law LLP can open and edit this skill.",
+                "Everyone in Elite Law LLP can view and run this skill.",
             ),
         ).toBeInTheDocument();
         await user.click(screen.getByRole("button", { name: "Save" }));
@@ -187,6 +187,22 @@ describe("NewSkillModal editing", () => {
                 expect.objectContaining({ visibility: "organization" }),
             ),
         );
+    });
+
+    it.each([
+        { readOnly: true, allow_publish: true },
+        { readOnly: false, allow_publish: false },
+    ])("disables publication when the owner cannot change it (%o)", ({ readOnly, allow_publish }) => {
+        render(
+            <NewSkillModal
+                open
+                readOnly={readOnly}
+                editSkill={{ ...skill, org_id: "org-1", visibility: "private", allow_publish }}
+                onClose={vi.fn()}
+                onCreated={vi.fn()}
+            />,
+        );
+        expect(screen.getByRole("button", { name: "Public" })).toBeDisabled();
     });
 
     it("does not send the Public setting when it was not changed", async () => {

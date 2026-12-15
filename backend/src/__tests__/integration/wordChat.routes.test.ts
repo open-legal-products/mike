@@ -1304,7 +1304,11 @@ describe("Word chat workspaces", () => {
       error: null,
     };
 
-    const res = await send({ org_id: FIRM });
+    const skill = { id: "builtin-review", title: "Review" };
+    const res = await send({
+      org_id: FIRM,
+      messages: [{ role: "user", content: "Revise this clause", skill }],
+    });
 
     expect(res.status).toBe(200);
     expect(chatInsert()?.payload).toMatchObject({ org_id: FIRM });
@@ -1320,6 +1324,7 @@ describe("Word chat workspaces", () => {
       "u1@test.local",
       expect.anything(),
       FIRM,
+      skill.id,
     );
     expect(runLLMStream).toHaveBeenCalledWith(
       expect.objectContaining({ orgId: FIRM }),

@@ -1583,6 +1583,7 @@ create index if not exists document_edits_version_id_idx
 
 create table if not exists public.skills (
   archived_at timestamptz,
+  creator_authored boolean not null default false,
   id uuid primary key default gen_random_uuid(),
   user_id uuid references auth.users(id) on delete set null,
   title text not null,
@@ -12804,5 +12805,6 @@ insert into public.schema_migrations (filename) values
   ('20261201_40_member_removal_auth_probe.sql'),
   ('20261209_01_api_key_usage.sql'),
   ('20261210_01_api_key_usage_batches.sql'),
-  ('20261210_02_rename_workflows_to_skills.sql')
+  ('20261210_02_rename_workflows_to_skills.sql'),
+  ('20261214_04_skill_creator_authorship.sql')
 on conflict (filename) do nothing;

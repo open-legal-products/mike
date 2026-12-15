@@ -57,6 +57,43 @@ describe("assistant workspace boundaries", () => {
     fake.done();
   });
 
+  it.each([
+    ["u", "private", true],
+    ["u", "shared", false],
+    ["other", "shared", false],
+    ["other", "organization", false],
+    [null, "private", false],
+  ] as const)("checks the selected skill before the first tool call (%s, %s)", async (user_id, access_scope, privateToUser) => {
+    const fake = scriptedDb([
+      { table: "mike_skills", data: [] },
+      { rpc: "get_skills_overview", data: [{ id: "w", user_id, access_scope, title: "Skill", prompt_md: "Steps" }] },
+      { rpc: "get_skills_overview", data: [] },
+      { table: "documents", data: [] },
+    ]);
+    const store = await buildSkillStore("u", undefined, fake.db, null, "w");
+    expect(store.get("w")?.privateToUser).toBe(privateToUser);
+    expect(!!store.sharedSkillUsed).toBe(!privateToUser);
+    fake.done();
+  });
+
+  it.each([
+    { data: { content: [{ type: "skill_applied", skill_id: "removed" }] }, shared: true },
+    { data: { content: [{ type: "delegation", events: [{ type: "skill_applied", skill_id: "w", shared: true }] }] }, shared: true },
+    { data: null, shared: true },
+    { data: { content: [{ type: "skill_applied", skill_id: "w", shared: false }] }, shared: false },
+  ])("rebuilds the shared-skill guard from the resumed answer (%#)", async ({ data, shared }) => {
+    const fake = scriptedDb([
+      { table: "mike_skills", data: [] },
+      { rpc: "get_skills_overview", data: [{ id: "w", user_id: "u", access_scope: "private", title: "Skill", prompt_md: "Steps" }] },
+      { rpc: "get_skills_overview", data: [] },
+      { table: "chat_messages", data },
+      { table: "documents", data: [] },
+    ]);
+    const store = await buildSkillStore("u", undefined, fake.db, null, undefined, { chatId: "chat", messageId: "message" });
+    expect(!!store.sharedSkillUsed).toBe(shared);
+    fake.done();
+  });
+
   it("cache regression: transfers global prompt bodies once per active version", async () => {
     let version = "one", bodies = 0;
     const db = {

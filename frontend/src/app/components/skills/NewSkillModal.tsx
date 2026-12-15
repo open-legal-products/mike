@@ -961,12 +961,10 @@ export function NewSkillModal({
                                 }}
                                 organizationName={organizationName}
                                 resourceNoun="skill"
-                                // Who can open a skill is its owner's
-                                // decision; an editor sees the setting.
                                 disabled={
-                                    loading ||
-                                    (isEditing &&
-                                        editSkill?.is_owner === false)
+                                    loading || viewOnly ||
+                                    (!!editSkill &&
+                                        !(editSkill.allow_publish ?? editSkill.is_owner))
                                 }
                             />
                         ) : null}

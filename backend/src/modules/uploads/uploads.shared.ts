@@ -43,8 +43,8 @@ export type UploadFailure =
 
 export type UploadResult<T> = { ok: true; data: T } | UploadFailure;
 
-/** Outcome of a guard that has nothing to return but success. */
-export type UploadOutcome = { ok: true } | UploadFailure;
+/** A skill asset inherits the workspace of the skill we authorized. */
+export type UploadOutcome = { ok: true; skillId?: string | null; skillOrgId?: string | null } | UploadFailure;
 
 export function failure(
   status: number,

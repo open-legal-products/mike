@@ -167,7 +167,7 @@ export function SkillDetailPage({ id, skillType }: Props) {
 
   const skillRole = roleFromLoaded(skill);
   const readOnly =
-    (skill?.is_system ?? false) || !can(skillRole, "content.edit");
+    skill?.is_system === true || skill?.allow_edit === false || !can(skillRole, "content.edit");
   const canShare = can(skillRole, "access.manage");
   const canOpenSource =
     SKILL_CONTRIBUTIONS_ENABLED && canShare && skill?.is_system !== true;
@@ -598,7 +598,7 @@ export function SkillDetailPage({ id, skillType }: Props) {
       onSelect: () => downloadSkillZip(skill, promptMd, columns),
     },
     {
-      label: "View and Edit details",
+      label: readOnly ? "View details" : "View and Edit details",
       icon: Pencil,
       onSelect: () => setDetailsOpen(true),
     },

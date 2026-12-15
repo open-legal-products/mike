@@ -1,9 +1,9 @@
 import { expect, it, vi } from "vitest";
 
-const canUse = vi.hoisted(() => vi.fn(async () => true));
+const canUse = vi.hoisted(() => vi.fn(async () => "template"));
 vi.mock("../../../../lib/skillWorkspace", async (original) => ({
   ...(await original<typeof import("../../../../lib/skillWorkspace")>()),
-  canUseSkillInWorkspace: canUse,
+  skillUseInWorkspace: canUse,
 }));
 import { runToolCalls } from "../tools/toolDispatcher";
 import type { SkillStore } from "../types";

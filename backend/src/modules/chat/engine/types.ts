@@ -39,6 +39,8 @@ export type SkillStore = Map<
   {
     title: string;
     skill_md: string;
+    /** Only private skills belonging to this user can use their opt-out. */
+    privateToUser?: boolean;
     listed?: boolean;
     assets?: {
       asset_id: string;
@@ -47,7 +49,12 @@ export type SkillStore = Map<
       storage_path: string;
     }[];
   }
->;
+> & {
+  /** Recheck selected skills even when another tool is called first. */
+  selectedSkillId?: string;
+  /** Shared across every batch and delegated call in one answer. */
+  sharedSkillUsed?: boolean;
+};
 
 export type DocIndex = Record<
   string,

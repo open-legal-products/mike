@@ -1017,7 +1017,7 @@ export async function prepareWordChatStream(
       { timeZone, now: new Date(), userSentAt },
       recordForUser,
     );
-    const skillStore = await buildSkillStore(userId, userEmail, db, orgId);
+    const skillStore = await buildSkillStore(userId, userEmail, db, orgId, lastUser?.skill?.id);
 
     return {
       ok: true,

@@ -9,6 +9,7 @@ export function withSkillAccess<T extends object>(
   access: {
     role: ProjectRole;
     allowEdit: boolean;
+    allowPublish: boolean;
     isOwner: boolean;
     sharedByName?: string | null;
   },
@@ -17,6 +18,7 @@ export function withSkillAccess<T extends object>(
     ...skill,
     access_role: access.role,
     allow_edit: access.allowEdit,
+    allow_publish: access.allowPublish,
     is_owner: access.isOwner,
     shared_by_name: access.sharedByName ?? null,
   };
@@ -36,6 +38,7 @@ export function withSystemSkillAccess(skill: LegacyCatalogSkill) {
   return withSkillAccess(skill, {
     role: "viewer",
     allowEdit: false,
+    allowPublish: false,
     isOwner: false,
   });
 }

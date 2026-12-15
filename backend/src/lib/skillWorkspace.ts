@@ -5,18 +5,18 @@ import type { Db } from "./supabase";
 import { PERSONAL_WORKSPACE, workspaceMatches } from "./workspace";
 
 /** Authorization and placement are independent requirements. */
-export async function canUseSkillInWorkspace(
+export async function skillUseInWorkspace(
   db: Db,
   skillId: string,
   userId: string,
   userEmail: string | null | undefined,
   workspace: string,
-): Promise<boolean> {
+): Promise<false | "creator" | "template"> {
   const access = await checkSkillAccess(skillId, userId, userEmail, db);
-  return (
-    access.ok &&
-    workspaceMatches(workspace, await teamOrgIdOf(db, access.skill.org_id))
-  );
+  if (!access.ok || !workspaceMatches(workspace, await teamOrgIdOf(db, access.skill.org_id)))
+    return false;
+  return access.isCreator && access.skill.creator_authored === true &&
+    access.skill.visibility === "private" ? "creator" : "template";
 }
 
 /** Full records for execution and pickers, using the ordinary access-aware RPC. */

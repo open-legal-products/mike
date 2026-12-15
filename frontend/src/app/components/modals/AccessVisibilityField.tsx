@@ -17,9 +17,7 @@ const OPTIONS: { value: ContentVisibility; label: string }[] = [
  * organization, not to the world.
  *
  *   Private  only the individuals it is shared with can open it (the default)
- *   Public   every member of the organization can open and edit it; a
- *            public playbook can be viewed and run, and is edited only by
- *            the people given that role
+ *   Public   members can edit projects, and view and run skills and playbooks
  *
  * It is not offered for a personal item, which has no "everyone" to be opened
  * to and is always shared by naming people.
@@ -41,7 +39,7 @@ export function AccessVisibilityField({
     const descriptionId = useId();
     const organizationLabel = organizationName || "the organisation";
     const publicAbility =
-        resourceNoun === "playbook" ? "view and run" : "open and edit";
+        resourceNoun === "project" ? "open and edit" : "view and run";
 
     return (
         <div

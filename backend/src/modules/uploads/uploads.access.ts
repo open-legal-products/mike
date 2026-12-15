@@ -3,8 +3,7 @@
 // A manifest names where its files should land — a standalone document, a
 // project folder, a library folder, a skill asset, or a specific version
 // of an existing document. This guard proves the caller may write there
-// BEFORE any session row or signed URL exists, so an unauthorized manifest
-// never reaches storage.
+// both before signing a URL and when a queued skill or version write runs.
 //
 // Every rejection is a 404 unless the caller demonstrably knows the resource:
 // a wrong-scope destination must not double as an existence oracle.
@@ -13,12 +12,13 @@ import {
   can,
   checkProjectAccess,
   checkSkillAccess,
-  creatorScopedAllowed,
+  skillContentRole,
   ensureDocAccess,
   resolveStandaloneOrgId,
 } from "../../lib/access";
+import { canManageDocument } from "../documents/documents.service";
 import type { Db } from "../../lib/supabase";
-import type { ParsedUploadSessionRequest } from "./uploads.manifest";
+import type { UploadSessionFile, UploadSessionRequest } from "./uploads.manifest";
 import {
   failure,
   internalFailure,
@@ -32,15 +32,33 @@ import {
 const SKILL_EDIT_FORBIDDEN =
   "You do not have permission to add documents to this skill.";
 
-export async function validateDestinationAccess(
-  manifest: ParsedUploadSessionRequest,
+export async function validateSkillAssetAccess(
+  skillId: string,
   userId: string,
   userEmail: string | undefined,
   db: Db,
 ): Promise<UploadOutcome> {
-  const destination = manifest.destination as Record<string, unknown>;
+  const access = await checkSkillAccess(skillId, userId, userEmail, db);
+  if (!access.ok)
+    return failure(404, { detail: "Skill not found or not editable" });
+  if (!can(skillContentRole(access), "content.edit"))
+    return failure(403, { detail: SKILL_EDIT_FORBIDDEN });
+  return { ok: true, skillId, skillOrgId: access.skill.org_id ?? null };
+}
 
-  if (manifest.purpose === "document_create") {
+export async function validateDestinationAccess(
+  manifest: {
+    purpose: UploadSessionRequest["purpose"];
+    destination: Record<string, unknown>;
+    files: Pick<UploadSessionFile, "file_type" | "target_folder_id">[];
+  },
+  userId: string,
+  userEmail: string | undefined,
+  db: Db,
+): Promise<UploadOutcome> {
+  const { destination } = manifest;
+
+  if (manifest.purpose === "document_create" && destination.scope !== "skill") {
     // Uploaded on its own, a document belongs to the workspace the manifest
     // names: an organization the caller belongs to, or Personal.
     let workspaceOrgId: string | null = null;
@@ -53,32 +71,6 @@ export async function validateDestinationAccess(
       workspaceOrgId = workspace.orgId;
     }
     if (destination.scope === "standalone") return { ok: true };
-    if (destination.scope === "skill") {
-      const skillId = destination.skill_id as string;
-      const { data: skill, error } = await db
-        .from("skills")
-        .select("id, user_id, type")
-        .eq("id", skillId)
-        .maybeSingle();
-      if (error) return internalFailure(error);
-      if (!skill || skill.type !== "assistant") {
-        return failure(404, { detail: "Skill not found or not editable" });
-      }
-      const skillAccess = await checkSkillAccess(
-        skillId,
-        userId,
-        userEmail,
-        db,
-      );
-      // Same split as the project branch below: a skill the caller cannot
-      // see is "not found"; a skill they can open but not edit is refused
-      // with the reason, so a Viewer is not told it vanished.
-      if (!skillAccess.ok)
-        return failure(404, { detail: "Skill not found or not editable" });
-      if (!can(skillAccess.projectRole, "content.edit"))
-        return failure(403, { detail: SKILL_EDIT_FORBIDDEN });
-      return { ok: true };
-    }
     if (destination.scope === "project") {
       const projectId = destination.project_id as string;
       const access = await checkProjectAccess(projectId, userId, userEmail, db);
@@ -153,29 +145,21 @@ export async function validateDestinationAccess(
     if (error) return internalFailure(error);
     if (!document) return failure(404, { detail: "Document not found" });
     const access = await ensureDocAccess(document, userId, userEmail, db);
-    const canEditContent =
-      access.ok && can(access.projectRole, "content.edit");
-    // Replacing a version is creator-scoped (with the admin heir once the
-    // creator's account is gone); skill assets stay editable at the
-    // skill share's edit tier.
-    const canReplace =
-      access.ok &&
-      (creatorScopedAllowed(access, document.user_id) ||
-        (Boolean(document.skill_id) && canEditContent));
     // Split, the way the project branch above already splits: no verdict at
     // all is a 404, and a caller who can open the document but not write to
     // it is refused by name. Collapsing both into 404 told every Viewer
     // their document had disappeared the moment they tried to upload.
     if (!access.ok) return failure(404, { detail: "Document not found" });
-    if (!canEditContent)
+    if (!can(access.projectRole, "content.edit"))
       return failure(403, {
         detail: "You do not have permission to edit content in this project.",
       });
-    if (manifest.purpose === "document_version_replace" && !canReplace)
+    const authorized = { ok: true as const, skillId: document.skill_id };
+    if (manifest.purpose === "document_version_create") return authorized;
+    if (!canManageDocument(access, document))
       return failure(403, {
         detail: "You do not have permission to replace this version.",
       });
-    if (manifest.purpose === "document_version_create") return { ok: true };
 
     const { data: version, error: versionError } = await db
       .from("document_versions")
@@ -195,9 +179,11 @@ export async function validateDestinationAccess(
         detail: `Uploaded file type (${manifest.files[0].file_type}) does not match version type (${version.file_type}).`,
       });
     }
-    return { ok: true };
+    return authorized;
   }
 
+  // Current skill assets and queued legacy references share one permission
+  // check. The worker uses the authorized skill's workspace for the new row.
   const skillId = destination.skill_id as string;
   const { data: skill, error } = await db
     .from("skills")
@@ -205,22 +191,12 @@ export async function validateDestinationAccess(
     .eq("id", skillId)
     .maybeSingle();
   if (error) return internalFailure(error);
-  if (!skill) {
+  if (!skill || (manifest.purpose === "document_create" && skill.type !== "assistant")) {
     return failure(404, { detail: "Skill not found or not editable" });
   }
 
-  const skillAccess = await checkSkillAccess(
-    skillId,
-    userId,
-    userEmail,
-    db,
-  );
-  if (!skillAccess.ok) {
-    return failure(404, { detail: "Skill not found or not editable" });
-  }
-  if (!can(skillAccess.projectRole, "content.edit")) {
-    return failure(403, { detail: SKILL_EDIT_FORBIDDEN });
-  }
+  const skillAccess = await validateSkillAssetAccess(skillId, userId, userEmail, db);
+  if (!skillAccess.ok) return skillAccess;
   if (skill.type === "tabular") {
     return failure(400, {
       detail: "Assets are only supported for assistant skills",
@@ -239,5 +215,5 @@ export async function validateDestinationAccess(
     if (assetError) return internalFailure(assetError);
     if (!asset) return failure(404, { detail: "Asset not found" });
   }
-  return { ok: true };
+  return skillAccess;
 }

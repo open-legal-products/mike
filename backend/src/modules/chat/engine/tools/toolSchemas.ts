@@ -121,7 +121,7 @@ export const SKILL_TOOLS = [
     function: {
       name: "read_skill",
       description:
-        "Read the full instructions (prompt) of a skill by its ID. Call this after list_skills to load a specific skill's prompt, then follow those instructions.",
+        "Read the full instructions (prompt) of a skill by its ID. Use the returned instructions or template according to the skill policy.",
       parameters: {
         type: "object",
         properties: {

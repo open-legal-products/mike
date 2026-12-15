@@ -224,10 +224,18 @@ export async function copyDocumentsToSkillAssets(
       });
     }
 
+    // Publication or a revoked grant can end edit access during a batch copy.
+    const current = await resolveSkillAccess(db, skillId, userId, userEmail);
+    if (!current?.allowEdit) {
+      await enqueueStorageCleanup(db, [...copiedPaths]);
+      return { ok: false, kind: "not_editable" };
+    }
+
     const { error: insertDocumentsError } = await db.from("documents").insert(
       plans.map((plan) => ({
         id: plan.documentId,
         project_id: null,
+        org_id: current.skill.org_id ?? null,
         user_id: userId,
         status: "ready",
         folder_id: null,

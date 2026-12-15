@@ -1,13 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { scriptedDb } from "../../__tests__/helpers/scriptedDb";
-import { canUseSkillInWorkspace, listWorkspaceSkills } from "../skillWorkspace";
+import { skillUseInWorkspace, listWorkspaceSkills } from "../skillWorkspace";
 
 const owned = { id: "wf", user_id: "u", org_id: null };
 
 describe("skill workspace authorization", () => {
+  it.each([
+    [true, "creator"], [false, "template"], [undefined, "template"],
+  ] as const)("requires proven creator authorship (%s) after a skill becomes private", async (creator_authored, expected) => {
+    const fake = scriptedDb([{ table: "skills", data: { ...owned, visibility: "private", creator_authored } }]);
+    expect(await skillUseInWorkspace(fake.db, "wf", "u", null, "personal")).toBe(expected);
+    fake.done();
+  });
+
   it("excludes a Personal skill from an organization even for its owner", async () => {
     const fake = scriptedDb([{ table: "skills", data: owned }]);
-    expect(await canUseSkillInWorkspace(fake.db, "wf", "u", null, "firm")).toBe(false);
+    expect(await skillUseInWorkspace(fake.db, "wf", "u", null, "firm")).toBe(false);
     fake.done();
   });
 
@@ -16,7 +24,7 @@ describe("skill workspace authorization", () => {
       { table: "skills", data: { ...owned, user_id: "someone" } },
       { table: "skill_shares", data: { role: "viewer" } },
     ]);
-    expect(await canUseSkillInWorkspace(fake.db, "wf", "u", "U@EXAMPLE.COM", "firm")).toBe(false);
+    expect(await skillUseInWorkspace(fake.db, "wf", "u", "U@EXAMPLE.COM", "firm")).toBe(false);
     fake.done();
   });
 
@@ -26,7 +34,7 @@ describe("skill workspace authorization", () => {
       { table: "org_members", data: { role: "member" } },
       { table: "organizations", data: { kind: "team" } },
     ]);
-    expect(await canUseSkillInWorkspace(fake.db, "wf", "u", null, workspace)).toBe(false);
+    expect(await skillUseInWorkspace(fake.db, "wf", "u", null, workspace)).toBe(false);
     fake.done();
   });
 
@@ -35,14 +43,14 @@ describe("skill workspace authorization", () => {
       { table: "skills", data: { ...owned, org_id: "firm" } },
       { table: "org_members", data: null },
     ]);
-    expect(await canUseSkillInWorkspace(fake.db, "wf", "u", null, "firm")).toBe(false);
+    expect(await skillUseInWorkspace(fake.db, "wf", "u", null, "firm")).toBe(false);
     expect(fake.calls[1].filters).toContainEqual(["is", "organizations.deleted_at", null]);
     fake.done();
   });
 
   it("refuses archived skills", async () => {
     const fake = scriptedDb([{ table: "skills", data: { ...owned, archived_at: "2026-10-01" } }]);
-    expect(await canUseSkillInWorkspace(fake.db, "wf", "u", null, "personal")).toBe(false);
+    expect(await skillUseInWorkspace(fake.db, "wf", "u", null, "personal")).toBe(false);
     fake.done();
   });
 

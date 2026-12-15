@@ -53,7 +53,7 @@ describe("AccessVisibilityField", () => {
         expect(option("Public")).toHaveAttribute("aria-pressed", "true");
         expect(option("Private")).toHaveAttribute("aria-pressed", "false");
         expect(field()).toHaveAccessibleDescription(
-            "Everyone in Elite Law LLP can open and edit this skill.",
+            "Everyone in Elite Law LLP can view and run this skill.",
         );
     });
 

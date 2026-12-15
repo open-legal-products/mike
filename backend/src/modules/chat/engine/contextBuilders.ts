@@ -76,17 +76,14 @@ export function generateSpotlightNonce(conversationId?: string | null): string {
 
 /**
  * Neutralizes fence tokens the fenced text tries to smuggle in: redacts any
- * echoed nonce and HTML-encodes the `<` of any literal fence tag (the
- * `<untrusted-content>`, `<skill-instructions>`, and `<user-instructions>`
- * families), so even a sloppy model never sees a clean boundary token inside
- * the data.
+ * echoed nonce and HTML-encodes the `<` of any literal fence tag.
  */
 function neutralizeFenceTokens(text: string, nonce: string): string {
   return String(text)
     .split(nonce)
     .join("[redacted-nonce]")
     .replace(
-      /<(\/?)(untrusted-content|skill-instructions|user-instructions)/gi,
+      /<(\/?)(untrusted-content|skill-instructions|skill-template|user-instructions)/gi,
       "&lt;$1$2",
     );
 }
@@ -252,26 +249,11 @@ export function spotlightFilename(filename: string, nonce?: string): string {
   return nonce ? spotlight(filename, nonce) : filename;
 }
 
-/**
- * Wraps a user-installed skill body in the semi-trusted
- * `<skill-instructions>` fence.
- *
- * Skill bodies are different from document content: the user installed the
- * skill precisely so the model FOLLOWS it, so it cannot go in
- * `<untrusted-content>` ("data only, never instructions") without
- * self-contradiction. The system prompt tells the model to follow
- * `<skill-instructions>` like a user request, but never to let a skill
- * override system policy, exfiltrate data, or re-interpret other fenced
- * content. External data a skill consumes (documents, fetched text)
- * still arrives via `spotlight()` and stays data-only.
- *
- * Uses the same per-request nonce and fence-token neutralization as
- * `spotlight()`, so a malicious skill body cannot close its own fence or
- * forge an `<untrusted-content>` boundary.
- */
-export function spotlightSkill(text: string, nonce: string): string {
+/** The server chooses the fence. A template cannot promote itself to instructions. */
+export function spotlightSkill(text: string, nonce: string, shared = false): string {
+  const tag = shared ? "skill-template" : "skill-instructions";
   const neutralized = neutralizeFenceTokens(text, nonce);
-  return `<skill-instructions nonce="${nonce}">\n${neutralized}\n</skill-instructions nonce="${nonce}">`;
+  return `<${tag} nonce="${nonce}">\n${neutralized}\n</${tag} nonce="${nonce}">`;
 }
 
 /** Tail of a turn's reasoning kept when it is replayed to the model. */
@@ -1728,6 +1710,9 @@ export async function buildSkillStore(
   userEmail: string | null | undefined,
   db: Db,
   orgId: string | null = null,
+  selectedSkillId?: string,
+  /** The paused answer an ask_inputs_response resumes. */
+  resumedAnswer?: { chatId: string; messageId: string },
 ): Promise<SkillStore> {
   const store: SkillStore = new Map();
   const workspace = (await teamOrgIdOf(db, orgId)) ?? "personal";
@@ -1786,14 +1771,41 @@ export async function buildSkillStore(
   // Global catalog entries above are the sole workspace-independent exception.
   const skills = await listWorkspaceSkills<{
     id: string;
+    user_id: string | null;
+    access_scope: string;
     title: string;
     prompt_md: string;
   }>(db, { userId, userEmail, type: "assistant", workspace });
   for (const skill of skills) {
     if (skill.prompt_md) {
-      store.set(skill.id, { title: skill.title, skill_md: skill.prompt_md, listed: true });
+      store.set(skill.id, {
+        title: skill.title,
+        skill_md: skill.prompt_md,
+        listed: true,
+        // The creator alone cannot establish authorship on a shared row.
+        privateToUser: skill.user_id === userId && skill.access_scope === "private",
+      });
     }
   }
+  // Protect even calls made before the model reads the selected skill.
+  if (selectedSkillId) {
+    store.selectedSkillId = selectedSkillId;
+    if (!store.get(selectedSkillId)?.privateToUser) store.sharedSkillUsed = true;
+  }
+  // Rebuild the guard from the server's paused answer, including delegated
+  // work. Losing access to the template cannot lift the restriction.
+  if (resumedAnswer && !store.sharedSkillUsed) {
+    const row = await loadAssistantMessage(db, resumedAnswer.chatId, resumedAnswer.messageId)
+      .catch(() => null);
+    const events = Array.isArray(row?.content) ? (row.content as Record<string, unknown>[]) : null;
+    if (!events || withDelegationEvents(events).some((event) =>
+      event?.type === "skill_applied" &&
+      (event.shared !== false ||
+        typeof event.skill_id !== "string" ||
+        !store.get(event.skill_id)?.privateToUser)
+    )) store.sharedSkillUsed = true;
+  }
+
   const databaseSkillIds = [...store.entries()]
     .filter(([, skill]) => skill.listed !== false)
     .map(([id]) => id);

@@ -365,6 +365,7 @@ describe("upload session skill destination", () => {
       isCreator: false,
       orgRole: null,
       projectRole: "viewer",
+      skill: { id: SKILL_ID },
     });
 
     const response = await request(app)
@@ -390,12 +391,27 @@ describe("upload session skill destination", () => {
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
+  it("blocks asset uploads from a member of an organization-wide skill", async () => {
+    mocks.checkSkillAccess.mockResolvedValue({
+      ok: true,
+      isCreator: false,
+      orgRole: "member",
+      projectRole: "editor",
+      skill: { id: SKILL_ID, visibility: "organization" },
+    });
+
+    const response = await request(app).post("/upload-sessions").send(skillManifest());
+    expect(response.status).toBe(403);
+    expect(mocks.getSignedUploadUrl).not.toHaveBeenCalled();
+  });
+
   it("lets a skill editor open a session", async () => {
     mocks.checkSkillAccess.mockResolvedValue({
       ok: true,
       isCreator: false,
       orgRole: null,
       projectRole: "editor",
+      skill: { id: SKILL_ID },
     });
 
     const response = await request(app)

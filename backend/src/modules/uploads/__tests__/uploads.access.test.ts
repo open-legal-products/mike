@@ -78,7 +78,6 @@ describe("upload destination authorization", () => {
           scope: "project",
           project_id: "55555555-5555-4555-8555-555555555555",
         },
-        expected_total_bytes: 4,
         files: [file],
       },
       "11111111-1111-4111-8111-111111111111",
@@ -96,7 +95,6 @@ describe("upload destination authorization", () => {
         destination: {
           document_id: "55555555-5555-4555-8555-555555555555",
         },
-        expected_total_bytes: 4,
         files: [file],
       },
       "11111111-1111-4111-8111-111111111111",
@@ -120,7 +118,6 @@ describe("upload destination authorization", () => {
         destination: {
           skill_id: "55555555-5555-4555-8555-555555555555",
         },
-        expected_total_bytes: 4,
         files: [file],
       },
       "11111111-1111-4111-8111-111111111111",
@@ -148,9 +145,8 @@ describe("upload destination authorization", () => {
         {
           purpose: "document_create",
           destination,
-          expected_total_bytes: 4,
           files: [file],
-        } as never,
+        },
         USER,
         "user@example.com",
         dbWith(rows) as never,

@@ -593,6 +593,7 @@ async function organizationResourceAccess(
 
 type SkillRow = {
     id: string;
+    creator_authored?: boolean;
     user_id: string | null;
     org_id?: string | null;
     visibility?: string | null;
@@ -617,7 +618,7 @@ export async function checkSkillAccess(
 ): Promise<SkillAccess> {
     const { data } = await db
         .from("skills")
-        .select("id, user_id, org_id, visibility, archived_at")
+        .select("id, user_id, org_id, visibility, archived_at, creator_authored")
         .eq("id", skillId)
         .maybeSingle();
     if (!data || data.archived_at) return { ok: false };
@@ -672,9 +673,25 @@ export async function checkSkillAccess(
 }
 
 /**
+ * Organization-wide skills run in other members' assistants. Being a
+ * member (even with a named edit grant) must not confer the power to change
+ * the instructions or their assets. Preserve explicit grants on private
+ * skills and any narrower role assigned to an admin.
+ */
+export function canEditPublishedSkill(access: { isCreator: boolean; orgRole: OrgRole | null }): boolean {
+    return access.isCreator || isOrgAdmin(access.orgRole);
+}
+
+export function skillContentRole(access: Extract<SkillAccess, { ok: true }>): ProjectRole {
+    return access.skill.visibility === "organization" && !canEditPublishedSkill(access)
+        ? "viewer"
+        : access.projectRole;
+}
+
+/**
  * Check whether the current user can access a document the caller has
  * already loaded (saves a round-trip vs. having the helper re-fetch).
- * Project and skill documents inherit their container role exactly.
+ * Project and skill documents inherit their container content permissions.
  * `isCreator` remains row provenance: a project Owner is not the creator of a
  * colleague's document, while that colleague does not gain extra permissions
  * beyond the inherited container role.
@@ -715,7 +732,7 @@ export async function ensureDocAccess(
         );
         return access.ok
             ? resourceAccessFor(
-                  access.projectRole,
+                  skillContentRole(access),
                   access.orgRole,
                   !!doc.user_id && doc.user_id === userId,
               )

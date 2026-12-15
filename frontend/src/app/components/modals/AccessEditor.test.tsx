@@ -436,6 +436,9 @@ describe("OrganizationAccessEditor — public and private", () => {
         expect(
             screen.getByRole("searchbox", { name: "Skill owners" }),
         ).toBeInTheDocument();
+        expect(
+            screen.getByText(/Only its creator and authorised organisation admins can edit published instructions and assets/),
+        ).toBeInTheDocument();
     });
 
     it("lists a public item's creator, added owners and anyone holding another role", async () => {

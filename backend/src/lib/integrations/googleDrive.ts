@@ -31,7 +31,7 @@ import {
 } from "../mcp/client";
 import { ConnectorSetupError } from "../mcp/errors";
 import type { Db } from "../supabase";
-import { type ConnectorOwner, workspaceFilter } from "../connectorOwner";
+import { type ConnectorOwner, requiresWriteApproval, workspaceFilter } from "../connectorOwner";
 import type { ConnectorCallPlan, McpToolEvent } from "../mcp/types";
 import {
     connectorSettingsPatch,
@@ -1188,7 +1188,7 @@ async function recheckDriveWrite(
         throw new GoogleDriveUserError(
             "The Google Drive connection changed. Review the action again.",
         );
-    if (!approved && row.require_write_approval !== false)
+    if (!approved && requiresWriteApproval(owner, row.require_write_approval))
         throw new GoogleDriveUserError(
             "This Google Drive action requires approval in the assistant.",
         );
@@ -1208,7 +1208,7 @@ export async function planGoogleDriveCall(
             input,
             db,
         );
-        if (row.require_write_approval === false) return { type: "run" };
+        if (!requiresWriteApproval(owner, row.require_write_approval)) return { type: "run" };
         const grantId = row.grant_id!;
         const token = await getAccessToken(owner, db, grantId);
         const action = await prepareDriveWrite(name, args, token);
@@ -1353,7 +1353,7 @@ export async function executeGoogleDriveToolCall(
                 args,
                 db,
             );
-            if (row.require_write_approval !== false)
+            if (requiresWriteApproval(owner, row.require_write_approval))
                 throw new GoogleDriveUserError(
                     "This Google Drive action requires approval in the assistant.",
                 );

@@ -1,4 +1,5 @@
 // skills types — implementation behind the module facade.
+import type { OrgRole } from "../../lib/access";
 import { type ProjectRole } from "../../lib/permissions";
 
 // Unexpected data-access failures travel back to the route as the raw error
@@ -95,7 +96,10 @@ export type SkillAccess =
   | {
       skill: SkillRecord;
       role: ProjectRole;
+      isCreator: boolean;
+      orgRole: OrgRole | null;
       allowEdit: boolean;
+      allowPublish: boolean;
       isOwner: boolean;
     }
   | null;

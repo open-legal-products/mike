@@ -1,6 +1,8 @@
 // skills listing — implementation behind the module facade.
 import { listWorkspaceSkills } from "../../lib/skillWorkspace";
 import { type Db } from "../../lib/supabase";
+import { isOrgAdmin, type OrgRole } from "../../lib/access";
+import { selectInBatches } from "../../lib/batchedQuery";
 import { type PaginationParams } from "../../lib/pagination";
 import { type SkillSort } from "../../lib/sort";
 import { workspaceRpcArg, type WorkspaceFilter } from "../../lib/workspace";
@@ -10,6 +12,20 @@ import { ServiceFailure, SkillRecord, SkillType } from "./skills.types";
 
 import { withDatabaseSkill, withDatabaseSkillSummary } from "./skills.serialization";
 import { markDefaultSkills } from "./skills.catalog";
+
+// The Word picker edits directly from the list. The overview RPC's
+// allow_edit reflects the general role, which also allows metadata edits.
+async function applyPublishedSkillPermissions(db: Db, userId: string, skills: SkillRecord[]) {
+  const published = skills.filter((skill) =>
+    skill.access_scope === "organization" && skill.user_id !== userId && skill.allow_edit === true,
+  );
+  const memberships = await selectInBatches<{ org_id: string; role: OrgRole }>(
+    "skill editor roles", published.map((skill) => skill.org_id),
+    (batch) => db.from("active_org_members").select("org_id, role").eq("user_id", userId).in("org_id", batch),
+  );
+  const admins = new Set(memberships.filter(({ role }) => isOrgAdmin(role)).map(({ org_id }) => org_id));
+  for (const skill of published) skill.allow_edit = admins.has(skill.org_id ?? "");
+}
 
 export async function listSkills(
   db: Db,
@@ -38,6 +54,7 @@ export async function listSkills(
     (data ?? []) as SkillRecord[],
   );
   if (accessSummary.error) return { ok: false, error: accessSummary.error };
+  await applyPublishedSkillPermissions(db, userId, accessSummary.rows);
   const databaseSkills = accessSummary.rows.map(withDatabaseSkill);
   return {
     ok: true,
@@ -70,6 +87,7 @@ export async function listSkillsPage(
     (data ?? []) as SkillRecord[],
   );
   if (accessSummary.error) return { ok: false, error: accessSummary.error };
+  await applyPublishedSkillPermissions(db, params.userId, accessSummary.rows);
   const skills = accessSummary.rows.map(withDatabaseSkillSummary);
   return {
     ok: true,

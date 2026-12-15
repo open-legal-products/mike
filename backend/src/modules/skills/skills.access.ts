@@ -1,6 +1,6 @@
 // skills access — implementation behind the module facade.
 import { type Db } from "../../lib/supabase";
-import { checkSkillAccess } from "../../lib/access";
+import { canEditPublishedSkill, checkSkillAccess, skillContentRole } from "../../lib/access";
 import { can } from "../../lib/permissions";
 import { SkillAccess, SkillRecord } from "./skills.types";
 import { skillTypeFrom } from "./skills.serialization";
@@ -23,11 +23,15 @@ export async function resolveSkillAccess(
   if (!skill) return null;
   const verdict = await checkSkillAccess(skillId, userId, userEmail, db);
   if (!verdict.ok) return null;
+  const isOwner = can(verdict.projectRole, "access.manage");
   return {
     skill: skill as SkillRecord,
     role: verdict.projectRole,
-    allowEdit: can(verdict.projectRole, "content.edit"),
-    isOwner: can(verdict.projectRole, "access.manage"),
+    isCreator: verdict.isCreator,
+    orgRole: verdict.orgRole,
+    allowEdit: can(skillContentRole(verdict), "content.edit"),
+    allowPublish: !!skill.org_id && isOwner && canEditPublishedSkill(verdict),
+    isOwner,
   };
 }
 

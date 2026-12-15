@@ -630,7 +630,7 @@ export type AssistantEvent =
         version_id: string;
       }[];
     }
-  | { type: "skill_applied"; skill_id: string; title: string }
+  | { type: "skill_applied"; skill_id: string; title: string; shared?: boolean }
   | {
       type: "doc_edited";
       filename: string;

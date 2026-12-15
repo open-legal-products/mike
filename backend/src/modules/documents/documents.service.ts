@@ -20,6 +20,7 @@
 // creation, activation, replacement, copying, and cleanup use this facade.
 
 export {
+    canManageDocument,
     getDocument,
     deleteDocument,
 } from "./documents.access";

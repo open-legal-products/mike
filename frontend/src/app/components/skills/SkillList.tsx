@@ -83,6 +83,10 @@ const SKILL_TABS: { id: SkillListTab; label: string }[] = [
 ];
 const SKILL_TAB_IDS = SKILL_TABS.map((tab) => tab.id);
 
+function canEditSkill(skill: Skill) {
+  return skill.allow_edit ?? (skill.is_owner !== false);
+}
+
 // Public: open to the whole organization. Private: everything else, whether
 // it is its creator's alone or shared with individuals.
 type AccessFilter = "public" | "private";
@@ -441,7 +445,7 @@ export function SkillList({
             : undefined
         }
         onEditDetails={
-          !appliesToSelection && skill && canManage
+          !appliesToSelection && skill && canEditSkill(skill)
             ? () => router.push(skillDetailPath(skill))
             : undefined
         }
@@ -1071,7 +1075,7 @@ function SkillTable({
                     <RowActions
                       onView={() => onOpen(skill)}
                       onEditDetails={
-                        canManage ? () => onEdit(skill) : undefined
+                        canEditSkill(skill) ? () => onEdit(skill) : undefined
                       }
                       editDetailsLabel="Edit"
                       onDelete={

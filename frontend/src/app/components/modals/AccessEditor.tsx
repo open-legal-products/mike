@@ -606,9 +606,9 @@ export function OrganizationAccessEditor({
     const peopleDescription = isPublic
         ? `Everyone in ${organizationLabel} can already open and run this ${resourceNoun}. Add members who should edit or own it; they are added as Editors, and you can change a person's role in the list below.`
         : `Share this ${resourceNoun} with members of ${organizationLabel}. They are added as Editors; change a person's role in the list below. It cannot be shared outside the organisation.`;
-    // Everyone can already open and edit a public item, so the only standing
-    // left to hand out is ownership of it.
-    const ownerDescription = `Add ${organizationLabel} members as owners with rights to manage access, settings and delete the ${resourceNoun}. Everyone in ${organizationLabel} can already open and edit it.`;
+    const ownerDescription = resourceNoun === "skill"
+        ? `Add ${organizationLabel} members as owners to manage access to this skill. Only its creator and authorised organisation admins can edit published instructions and assets.`
+        : `Add ${organizationLabel} members as owners with rights to manage access, settings and delete the ${resourceNoun}. Everyone in ${organizationLabel} can already open and edit it.`;
     const denyDescription = `Deny ${organizationLabel} members from accessing this ${resourceNoun}, although it is open to everyone else.`;
     // A wall only means something on a public item; on a private one, not
     // being added is the wall. An existing list is still shown, so that

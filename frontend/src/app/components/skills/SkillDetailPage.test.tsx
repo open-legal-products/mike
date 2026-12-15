@@ -49,7 +49,8 @@ vi.mock("@/app/hooks/useQueryParamTab", async () => {
 });
 
 vi.mock("@/app/components/ui/markdown-editor", () => ({
-    MarkdownEditor: () => null,
+    MarkdownEditor: ({ readOnly }: { readOnly: boolean }) =>
+        <textarea aria-label="Skill prompt" readOnly={readOnly} />,
 }));
 vi.mock("./SkillAssets", () => ({
     SkillAssets: () => null,
@@ -113,6 +114,13 @@ describe("SkillDetailPage access mutations", () => {
                 removeEventListener: vi.fn(),
             }),
         );
+    });
+
+    it.each([true, false])("honors the skill content permission for editors (%s)", async (allow_edit) => {
+        vi.mocked(getSkill).mockResolvedValue({ ...skill, is_owner: false, access_role: "editor", allow_edit });
+        render(<SkillDetailPage id="skill-1" skillType="assistant" />);
+        const prompt = await screen.findByRole("textbox", { name: "Skill prompt" });
+        expect(prompt).toHaveProperty("readOnly", !allow_edit);
     });
 
     it.each([1, 2])("matches toolbar and right-click actions for %i selected columns", async (count) => {

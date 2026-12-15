@@ -357,6 +357,17 @@ describe("access helpers", () => {
         ).resolves.toEqual({ ok: false });
     });
 
+    it("locks a published skill's assets even when the member uploaded the file", async () => {
+        const db = makeDb({
+            skills: [{ id: "public", org_id: "org", user_id: "creator", visibility: "organization" }],
+            org_members: [{ org_id: "org", user_id: "member", role: "member" }],
+        });
+        await expect(ensureDocAccess(
+            { user_id: "member", project_id: null, skill_id: "public" },
+            "member", null, db,
+        )).resolves.toMatchObject({ ok: true, isCreator: true, projectRole: "viewer" });
+    });
+
     it("applies skill share edit permissions to skill assets", async () => {
         await expect(
             ensureDocAccess(

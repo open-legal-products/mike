@@ -130,23 +130,38 @@ describe("SkillList pack toolbar", () => {
     );
   });
 
-  it.each([1, 2])("matches toolbar and right-click actions for %i selected skills", async (count) => {
+  it.each([
+    { count: 1, owner: true, allowEdit: undefined, expected: ["View", "Edit", "Delete"] },
+    { count: 1, owner: true, allowEdit: false, expected: ["View", "Delete"] },
+    { count: 1, owner: false, allowEdit: true, expected: ["View", "Edit"] },
+    { count: 2, owner: true, allowEdit: true, expected: ["Delete 2 skills"] },
+  ])("matches actions for $count skills with is_owner=$owner and allow_edit=$allowEdit", async ({ count, owner, allowEdit, expected }) => {
     const user = userEvent.setup();
     activeTab.current = "all";
     skillRows.current = [1, 2].map((index) => ({
-      id: `skill-${index}`, user_id: "user-1", is_owner: true,
+      id: `skill-${index}`, user_id: "user-1", is_owner: owner, allow_edit: allowEdit,
       metadata: { title: `Skill ${index}`, type: "assistant" },
       created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
     }));
     render(<SkillList />);
-    await user.click(screen.getByRole("checkbox", { name: "Select Skill 1" }));
-    if (count === 2) await user.click(screen.getByRole("checkbox", { name: "Select Skill 2" }));
-    await user.click(screen.getByRole("button", { name: "Actions" }));
-    const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
-    expect(items).toEqual(count === 1 ? ["View", "Edit", "Delete"] : ["Delete 2 skills"]);
-    await user.keyboard("{Escape}");
+    const menuItems = () => screen.getAllByRole("menuitem").map((item) => item.textContent);
+    if (count === 1) {
+      await user.click(screen.getAllByRole("button", { name: "Open row actions" })[0]);
+      expect(menuItems()).toEqual(expected);
+      await user.keyboard("{Escape}");
+    }
+    const select = screen.getByRole("checkbox", { name: "Select Skill 1" });
+    if (owner) {
+      await user.click(select);
+      if (count === 2) await user.click(screen.getByRole("checkbox", { name: "Select Skill 2" }));
+      await user.click(screen.getByRole("button", { name: "Actions" }));
+      expect(menuItems()).toEqual(expected);
+      await user.keyboard("{Escape}");
+    } else {
+      expect(select).toBeDisabled();
+    }
     fireEvent.contextMenu(screen.getByText("Skill 1"), { clientX: 40, clientY: 40 });
-    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(items);
+    expect(menuItems()).toEqual(expected);
   });
 
   it("replaces skill tabs with Back on the left inside a pack", async () => {
