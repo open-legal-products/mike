@@ -399,6 +399,57 @@ describe("auth routes", () => {
     }
   });
 
+  it("refuses a disposable address while MIKE_BLOCK_DISPOSABLE_EMAILS is on", async () => {
+    process.env.MIKE_BLOCK_DISPOSABLE_EMAILS = "true";
+    try {
+      const response = await request(app)
+        .post("/auth/signup")
+        .set("Origin", origin)
+        .send({ email: "someone@euploading.com", password: "correct-horse-battery" });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({
+        code: "disposable_email",
+        detail: expect.stringContaining("disposable email addresses"),
+      });
+      expect(authClient.auth.signUp).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.MIKE_BLOCK_DISPOSABLE_EMAILS;
+    }
+  });
+
+  it("signs up a disposable address while MIKE_BLOCK_DISPOSABLE_EMAILS is off", async () => {
+    authClient.auth.signUp.mockResolvedValue({
+      data: { user: { id: "user-2", email: "someone@euploading.com" }, session: null },
+      error: null,
+    });
+    const response = await request(app)
+      .post("/auth/signup")
+      .set("Origin", origin)
+      .send({ email: "someone@euploading.com", password: "correct-horse-battery" });
+
+    expect(response.status).toBe(201);
+    expect(authClient.auth.signUp).toHaveBeenCalledTimes(1);
+  });
+
+  it("signs up an ordinary address while MIKE_BLOCK_DISPOSABLE_EMAILS is on", async () => {
+    process.env.MIKE_BLOCK_DISPOSABLE_EMAILS = "true";
+    try {
+      authClient.auth.signUp.mockResolvedValue({
+        data: { user: { id: "user-3", email: user.email }, session: null },
+        error: null,
+      });
+      const response = await request(app)
+        .post("/auth/signup")
+        .set("Origin", origin)
+        .send({ email: user.email, password: "correct-horse-battery" });
+
+      expect(response.status).toBe(201);
+    } finally {
+      delete process.env.MIKE_BLOCK_DISPOSABLE_EMAILS;
+    }
+  });
+
   it("enforces the sign-up minimum length on the API, not only in the form", async () => {
     const response = await request(app)
       .post("/auth/signup")

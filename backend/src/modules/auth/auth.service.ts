@@ -324,6 +324,18 @@ export function emailSignupOpen(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.MIKE_SIGNUP_EMAIL_CONFIGURED?.trim().toLowerCase() === "true";
 }
 
+/**
+ * Whether email sign-up refuses addresses at disposable (throwaway) email
+ * services (MIKE_BLOCK_DISPOSABLE_EMAILS=true; off by default). Accounts
+ * that Supabase Auth creates on a first Google or SSO sign-in are outside
+ * this API (docs/deployment.md#blocking-disposable-email-addresses).
+ */
+export function disposableEmailsBlocked(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.MIKE_BLOCK_DISPOSABLE_EMAILS?.trim().toLowerCase() === "true";
+}
+
 /** The sentence a would-be user sees while sign-up is closed. */
 export const SIGNUP_EMAIL_NOT_CONFIGURED_DETAIL =
   "Sign-up isn't open on this Mike deployment yet, because it can't send " +
