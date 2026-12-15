@@ -187,4 +187,60 @@ describe("TextToolMarkupFilter", () => {
         expect(filter.feed("A normal answer.")).toBe("A normal answer.");
         expect(filter.flush()).toBe("");
     });
+
+    it("suppresses every marker however it is split across two chunks", () => {
+        const markers = [
+            "<tool_call>",
+            "<TOOLCALL>",
+            "<|tool_call_start|>",
+            "<function=lookup>",
+            '<function name="lookup">',
+            "<｜DSML｜tool_calls>",
+            "<｜DSML｜invoke name=lookup>",
+            "<|DSML|tool_calls>",
+            "<|DSML|invoke name=lookup>",
+        ];
+        for (const marker of markers) {
+            const reply = `Checking. ${marker}{"q":1}`;
+            for (let split = 1; split < reply.length; split++) {
+                const filter = new TextToolMarkupFilter();
+                const visible =
+                    filter.feed(reply.slice(0, split)) +
+                    filter.feed(reply.slice(split)) +
+                    filter.flush();
+                expect(visible, `${marker} split at ${split}`).toBe(
+                    "Checking. ",
+                );
+            }
+        }
+    });
+
+    it("holds back only a tail that could still become a marker", () => {
+        const filter = new TextToolMarkupFilter();
+        const prose = "x < y and <b>bold</b> ".repeat(50);
+        expect(filter.feed(`${prose}<|DSML|tool`)).toBe(prose);
+        // Continuing after a held tail is covered out of process by
+        // textToolMarkupTermination.test.ts.
+        expect(filter.flush()).toBe("<|DSML|tool");
+    });
+
+    // Cases adapted from the reporter's patch (IvanJS17/litt 8c61c383).
+    it("holds back only the last marker beginning in a run of angle brackets", () => {
+        const filter = new TextToolMarkupFilter();
+        expect(filter.feed("<<function")).toBe("<");
+        expect(filter.feed("=f>")).toBe("");
+        expect(filter.flush()).toBe("");
+    });
+
+    it("passes long text full of bare angle brackets through", () => {
+        const filter = new TextToolMarkupFilter();
+        const text = "x<".repeat(50_000);
+        expect(filter.feed(text) + filter.flush()).toBe(text);
+    });
+
+    it("keeps marker positions aligned when lowercasing would lengthen text", () => {
+        const filter = new TextToolMarkupFilter();
+        expect(filter.feed("İstanbul <tool_call>{}")).toBe("İstanbul ");
+        expect(filter.flush()).toBe("");
+    });
 });

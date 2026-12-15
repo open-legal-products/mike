@@ -92,6 +92,11 @@ const TEXT_TOOL_MARKERS = [
   "<|dsml|invoke",
 ];
 
+// A held-back tail is a proper prefix of a marker, so it is shorter than the
+// longest one.
+const MAX_PARTIAL_MARKER_LENGTH =
+  Math.max(...TEXT_TOOL_MARKERS.map((marker) => marker.length)) - 1;
+
 /** Suppress textual tool markup even when its opening marker spans chunks. */
 export class TextToolMarkupFilter {
   private buffer = "";
@@ -100,7 +105,9 @@ export class TextToolMarkupFilter {
   feed(text: string): string {
     if (this.suppressing || !text) return "";
     this.buffer += text;
-    const lower = this.buffer.toLowerCase();
+    // ASCII-only lowercasing keeps indexes aligned with this.buffer;
+    // toLowerCase() can lengthen the string ("İ" becomes two code units).
+    const lower = this.buffer.replace(/[A-Z]+/g, (run) => run.toLowerCase());
     let markerIndex = -1;
     for (const marker of TEXT_TOOL_MARKERS) {
       const index = lower.indexOf(marker);
@@ -115,10 +122,15 @@ export class TextToolMarkupFilter {
       return visible;
     }
 
+    // Only the tail can still grow into a marker. Scanning forward through
+    // that window always advances, so every feed does bounded work.
     for (
-      let index = lower.lastIndexOf("<");
+      let index = lower.indexOf(
+        "<",
+        Math.max(0, lower.length - MAX_PARTIAL_MARKER_LENGTH),
+      );
       index >= 0;
-      index = lower.lastIndexOf("<", index - 1)
+      index = lower.indexOf("<", index + 1)
     ) {
       const suffix = lower.slice(index);
       if (TEXT_TOOL_MARKERS.some((marker) => marker.startsWith(suffix))) {
