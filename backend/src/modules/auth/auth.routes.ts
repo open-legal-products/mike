@@ -20,6 +20,10 @@ import {
 } from "../../lib/httpError";
 import { isAuthUpstreamFailure } from "../../lib/authUpstream";
 import { AppError } from "../../lib/appError";
+import {
+  DISPOSABLE_EMAIL_DETAIL,
+  isDisposableEmail,
+} from "../../lib/disposableEmail";
 import { reportError, setOperation } from "../../lib/observability/sentry";
 import { requestOriginIsWordAddin } from "../../lib/origins";
 import { createServerSupabase } from "../../lib/supabase";
@@ -158,6 +162,12 @@ authRouter.post("/signup", asyncRoute(async (req, res) => {
   }
   const parsed = signupSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res, parsed.error.issues);
+  if (isDisposableEmail(parsed.data.email)) {
+    return res.status(400).json({
+      code: "disposable_email",
+      detail: DISPOSABLE_EMAIL_DETAIL,
+    });
+  }
 
   try {
     const client = createRequestSupabase(req, res);

@@ -46,6 +46,14 @@ const SIGNUP_CLOSED_MESSAGE =
     "log in if you already have an account.";
 
 /**
+ * Shown when the API refuses a disposable (throwaway) address.
+ * Same sentence as the API's `disposable_email` refusal.
+ */
+const DISPOSABLE_EMAIL_MESSAGE =
+    "Temporary or disposable email addresses can't be used to create an " +
+    "account. Sign up with an address you'll keep.";
+
+/**
  * The shared auth table with this screen's deltas. Anything not listed
  * falls through to `describeError` so a 429, a 5xx, or a dropped connection
  * still says what actually happened.
@@ -57,6 +65,7 @@ const SIGNUP_ERROR_MESSAGES = authMessages({
         "Too many signup emails have been requested. Wait a few minutes and try again.",
     request_timeout: "The signup request timed out. Try again.",
     signup_email_not_configured: SIGNUP_CLOSED_MESSAGE,
+    disposable_email: DISPOSABLE_EMAIL_MESSAGE,
 });
 
 /** Classify a signup failure into text a person can act on. */
