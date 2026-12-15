@@ -2,13 +2,15 @@
 // a reusable child process keeps parsers warm behind an OS memory boundary.
 import path from "node:path";
 import type { Socket } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chown, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import type { ExtractionOp, ExtractionOps } from "./ops";
-import { EXTRACTION_MAX_BYTES, ExtractionBusyError, ExtractionLimitError, extractionIsolated, extractionLauncher, extractionMemoryMb, extractionTimeoutMs } from "./limits";
+import { EXTRACTION_MAX_BYTES, ExtractionBusyError, ExtractionLimitError, extractionIsolated, extractionLauncher, extractionMemoryMb, extractionTimeoutMs, extractionUserId } from "./limits";
 import { asExtractionFailure, extractionFailureFromWire, type ExtractionFailureWire } from "./failure";
 import { AppError } from "../appError";
+import { ConversionError, docxToPdf, sofficeJail } from "../convert";
+import { isPresentationDocumentType, isWordDocumentType } from "../documentTypes";
 
 export { EXTRACTION_MAX_BYTES, ExtractionBusyError, ExtractionLimitError } from "./limits";
 export { ExtractionParseError } from "./failure";
@@ -96,6 +98,21 @@ async function startParser(): Promise<Parser> {
   const entry = path.join(__dirname, __filename.endsWith(".ts") ? "process.ts" : "process.js");
   const { command, args } = extractionCommand(entry);
   const scratch = await mkdtemp(path.join(tmpdir(), "mike-extraction-"));
+  // A separate user, so the parser cannot read the backend's environment
+  // (its secrets) from /proc. It owns only its scratch directory.
+  const userId = process.platform === "win32" ? null : extractionUserId();
+  // Until the child's close handler owns the scratch directory, a failure
+  // here has to remove it.
+  try {
+    if (userId !== null) await chown(scratch, userId, userId);
+    return launchParser(command, args, scratch, userId);
+  } catch (error) {
+    await rm(scratch, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+function launchParser(command: string, args: string[], scratch: string, userId: number | null): Parser {
   // No application credentials or inherited NODE_OPTIONS in the parser.
   const env: NodeJS.ProcessEnv = {};
   for (const name of ["PATH", "SystemRoot", "HOME", "LANG", "SOFFICE_BINARY_PATH", "LIBREOFFICE_BINARY_PATH", "LIBRE_OFFICE_EXE"]) {
@@ -105,10 +122,16 @@ async function startParser(): Promise<Parser> {
   // starts the GUI app again unless each parser child explicitly keeps Node mode.
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
   env.TMPDIR = env.TMP = env.TEMP = scratch;
+  // Tells the converter it runs inside the parser (lib/convert.ts).
+  env.MIKE_EXTRACTION_PARSER = "1";
+  // The backend's home is not the parser user's to write (LibreOffice keeps
+  // its profile there).
+  if (userId !== null) env.HOME = scratch;
   // Avoid glibc arena reservations exhausting RLIMIT_AS at low actual usage.
   env.MALLOC_ARENA_MAX = "2";
   const child = spawn(command, args, {
     env, detached: process.platform !== "win32",
+    ...(userId !== null ? { uid: userId, gid: userId } : {}),
     stdio: ["ignore", "ignore", "pipe", "ipc"], serialization: "advanced",
   });
   const p: Parser = { child, closed: Promise.resolve(), memoryMb: extractionMemoryMb(), started: false, files: 0 };
@@ -127,7 +150,15 @@ async function startParser(): Promise<Parser> {
   return p;
 }
 
-async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options: { fileType?: string } = {}): Promise<Result<K>> {
+/** The op that reads the PDF of a file only LibreOffice can open, if this is one. */
+function legacyConversion(op: ExtractionOp, fileType: string): { op: ExtractionOp } | null {
+  const type = fileType.toLowerCase();
+  if (op === "legacyOfficeText") return { op: "pdfText" };
+  const legacy = type !== "docx" && type !== "pptx" && (isWordDocumentType(type) || isPresentationDocumentType(type));
+  return legacy && (op === "documentText" || op === "documentMarkdown") ? { op } : null;
+}
+
+async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options: { fileType?: string; deadlineAt?: number } = {}): Promise<Result<K>> {
   if (bytes.byteLength > EXTRACTION_MAX_BYTES) throw new ExtractionLimitError("source exceeds 150 MB");
   if (!extractionIsolated()) {
     const { EXTRACTION_OPS } = await import("./ops.js");
@@ -137,6 +168,29 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
       // Classified as the isolated path is, so callers treat both alike.
       throw error instanceof ExtractionLimitError ? error : asExtractionFailure(error);
     }
+  }
+  // The parser cannot confine LibreOffice (chroot needs root), so where there
+  // is a jail the backend converts a legacy file itself and the parser reads
+  // the PDF: the same two steps the parser would have taken.
+  const legacy = legacyConversion(op, options.fileType ?? "");
+  if (legacy && (await sofficeJail())) {
+    // The parser's deadline and memory limit cover both steps, as they did
+    // when the parser ran LibreOffice itself.
+    const deadlineAt = Date.now() + extractionTimeoutMs();
+    let pdf: Buffer;
+    try {
+      pdf = await docxToPdf(Buffer.from(bytes), {
+        timeoutMs: extractionTimeoutMs(),
+        memoryMb: extractionMemoryMb(),
+      });
+    } catch (error) {
+      if (error instanceof ConversionError && error.kind === "conversion.timeout") {
+        throw new ExtractionLimitError("parser deadline exceeded");
+      }
+      throw asExtractionFailure(error);
+    }
+    const converted = pdf.buffer.slice(pdf.byteOffset, pdf.byteOffset + pdf.byteLength) as ArrayBuffer;
+    return extractInChild(legacy.op, converted, { fileType: "pdf", deadlineAt }) as Promise<Result<K>>;
   }
   if (parser && parser.memoryMb !== extractionMemoryMb()) await stopExtractionProcess();
   const p = parser ?? (parser = await startParser());
@@ -150,7 +204,7 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
     const timeout = setTimeout(() => {
       failure = new ExtractionLimitError("parser deadline exceeded");
       retire(p);
-    }, extractionTimeoutMs());
+    }, options.deadlineAt === undefined ? extractionTimeoutMs() : Math.max(1, options.deadlineAt - Date.now()));
     const onDiagnostics = (chunk: Buffer) => {
       diagnostics = (diagnostics + chunk.toString()).slice(-8192);
     };

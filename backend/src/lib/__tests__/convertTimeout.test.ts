@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import fs, { existsSync } from "node:fs";
 import { diagnosticErrorTags } from "../observability/sentryPrivacy";
 import { tmpdir } from "node:os";
@@ -24,6 +24,8 @@ beforeEach(async () => {
   // Node cannot emit `close` until the full 30 seconds have elapsed.
   await writeFile(binary, "#!/bin/sh\nexec sleep 30\n");
   await chmod(binary, 0o755);
+  await writeFile(join(directory, "source.docx"), "{\\rtf1 text}");
+  await writeFile(join(directory, "PRIVATE_DOCUMENT.docx"), "{\\rtf1 text}");
   process.env.SOFFICE_BINARY_PATH = binary;
   vi.resetModules();
   ({ officeFileToPdf } = await import("../convert.js"));
@@ -55,6 +57,24 @@ describe("office conversion deadline", () => {
     expect(existsSync(join(outputDirectory, "libreoffice-profile"))).toBe(
       false,
     );
+  });
+
+  it.skipIf(process.platform === "win32")("stops the processes LibreOffice started, without waiting for them", async () => {
+    // The soffice launcher starts soffice.bin as a child, which inherits the
+    // pipe: killing the launcher alone leaves it running and the pipe open.
+    const child = join(directory, "child-pid");
+    await writeFile(
+      join(directory, "soffice"),
+      `#!/bin/sh\nsleep 30 &\necho $! > "${child}"\nwait\n`,
+    );
+    // Long enough for the launcher to have started its child.
+    timing.timeoutMs = 1_500;
+    const startedAt = Date.now();
+    const failure = await officeFileToPdf(join(directory, "source.docx"), join(directory, "work")).catch((error) => error);
+    expect(failure.message).toMatch(/timed out after 1500ms/);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    const pid = Number(await readFile(child, "utf8"));
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 2_000 });
   });
 });
 
