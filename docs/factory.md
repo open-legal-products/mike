@@ -62,3 +62,36 @@ port 9999) unless the file already names a destination. The web app reads
 when both are empty. A failure provoked on
 purpose while reproducing a bug then never lands in a real project, and the
 sink shows the event to compare with the one being reproduced.
+
+## Review gate
+
+`.github/workflows/factory-risk.yml` labels every pull request from the paths
+it changes (`scripts/factory/risk.mjs`):
+
+| Label | Meaning |
+| -- | -- |
+| `risk: needs-human` | Touches workflows, dependencies, the database schema, deployment configuration, auth, billing, stored credentials or the factory's own scripts. A person reviews it. |
+| `risk: low` | Touches none of those. |
+
+The label is set again on every push and when the pull request's base branch
+changes. A renamed file is judged by its old path as well as its new one. When the
+list of changed files cannot be fetched the labels are left as they are, and
+a list shorter than the pull request (GitHub lists at most 3,000 files) is
+labelled `risk: needs-human`.
+
+A repository with paths of its own to protect lists them in
+`scripts/factory/risk-extra.json`, as `[{ "pattern": "^admin/", "why": "the
+admin app" }]`.
+
+The label informs review; it merges nothing. Automatic
+merging of `risk: low` pull requests is not turned on, and should not be until
+the checks above have a record of catching what they are meant to catch.
+
+## Correction loop
+
+When a mistake reaches a pull request, main or users, write a one-page
+postmortem from `docs/templates/postmortem.md` into `docs/incidents/`. It is
+finished when it names a guard and shows the guard failing on the original
+mistake. Prefer, in order: making the mistake impossible, a type, a lint rule
+or script whose message names the fix, a test. A line in the contributor or
+agent instructions is the last resort.
