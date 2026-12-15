@@ -8,8 +8,12 @@
 // setting. The role tag tells an event which runtime it came from; it is
 // derived from how this process was started so the entrypoints stay
 // one-line importers (SENTRY_ROLE overrides it when needed).
+//
+// scopeRoleSecrets comes straight after dotenv, before any module that reads
+// the environment: it removes the secrets this process's role is not granted.
 
 import "dotenv/config";
+import "./scopeRoleSecrets";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { initSentry, type SentryRole } from "./lib/observability/sentry";

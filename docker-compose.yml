@@ -228,9 +228,11 @@ services:
       - ./docker/storage-cors.mjs:/storage-cors.mjs:ro
       - storage_cors:/cors
     entrypoint: /bin/sh
-    command: ["-c", "node /storage-cors.mjs > /cors/storage-cors.json"]
-    # It reads the backend's env_file (provider keys and signing secrets
-    # included) only to print a JSON policy, so it gets no network at all.
+    # The env_file is the backend's, secrets included, and this step needs
+    # none of them: run-role.sh starts it without any (the storage-cors role
+    # in backend/src/lib/roleSecrets.ts). It only prints a JSON policy, so it
+    # gets no network either.
+    command: ["-c", "bash /app/scripts/run-role.sh storage-cors node /storage-cors.mjs > /cors/storage-cors.json"]
     network_mode: none
     restart: "no"
 
@@ -292,7 +294,9 @@ services:
       - R2_ACCESS_KEY_ID=rustfsadmin
       - R2_SECRET_ACCESS_KEY=rustfsadmin
       - R2_BUCKET_NAME=mike
-    command: ["npm", "run", "sync:skills"]
+    # Started with the skill-sync role's secrets only (database, storage and
+    # the GitHub token): no model provider key, no signing or encryption key.
+    command: ["bash", "/app/scripts/run-role.sh", "skill-sync", "npm", "run", "sync:skills"]
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -312,6 +316,11 @@ services:
     #
     # Secrets must NOT be listed in `environment:` below — that section overrides
     # env_file, so a bare name unset on the host blanks out the file's value.
+    #
+    # The image's command starts the server through scripts/run-role.sh, which
+    # leaves out the secrets it does not read (backend/src/lib/roleSecrets.ts):
+    # the skill catalog's GitHub token and anything meant for migrations. With
+    # WORKERS_MODE=none it also leaves out what only the worker reads.
     env_file:
       - path: ./backend/.env
         required: false
@@ -373,7 +382,7 @@ services:
   # worker:
   #   build: *backend-build
   #   image: *backend-image
-  #   command: ["node", "dist/worker.js"]
+  #   command: ["bash", "/app/scripts/run-role.sh", "worker", "node", "dist/worker.js"]
   #   env_file:
   #     - path: ./backend/.env
   #       required: false

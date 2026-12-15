@@ -1,5 +1,7 @@
 import "../instrument";
 import { AppError } from "../lib/appError";
+import { assertRoleSecrets } from "../lib/roleSecrets";
+import { failBoot } from "../lib/processLifecycle";
 import { createServerSupabase } from "../lib/supabase";
 import {
   flushSentry,
@@ -24,6 +26,14 @@ function sourceTags(error: unknown, catalog: "kept" | "missing") {
 
 async function main() {
   setOperation("skills.sync");
+  // Say which secret is missing before the first call that needs it fails
+  // with a storage or database error instead.
+  try {
+    assertRoleSecrets("skill-sync");
+  } catch (error) {
+    await failBoot(error, "role-secrets");
+    return;
+  }
   const sync = await syncSkillCatalogOrKeepExisting(createServerSupabase());
   if (sync.outcome === "kept") {
     // Reported as a warning, not a failure: the install keeps working on the

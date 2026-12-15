@@ -93,7 +93,12 @@ select to_regclass('public.user_profiles') is null as fresh \gset
 select pg_advisory_unlock(2026111701);
 SQL
 
-MIGRATIONS_DIR="$app_dir/migrations" bash "$app_dir/scripts/migrate.sh" up
+# Vercel gives a service one environment, so this script starts with every
+# secret. Each step below that is its own process is started through
+# run-role.sh with only its role's (src/lib/roleSecrets.ts): migrations get
+# the database URL and no provider or signing key.
+run_role="$app_dir/scripts/run-role.sh"
+MIGRATIONS_DIR="$app_dir/migrations" bash "$run_role" bootstrap bash "$app_dir/scripts/migrate.sh" up
 
 # --- 4. Bucket, grants and generated secrets --------------------------------
 # Under the same lock as the schema step: Vercel starts several API instances
@@ -148,7 +153,7 @@ while IFS='|' read -r name value; do
 done < <(psql_db -At -F '|' -c "select name, value from mike_deploy.secrets")
 
 # --- 5. First account ------------------------------------------------------
-node scripts/vercel-admin-user.mjs || true
+bash "$run_role" bootstrap node scripts/vercel-admin-user.mjs || true
 
 # --- 6. Run -----------------------------------------------------------------
 case "$role" in
@@ -164,7 +169,10 @@ case "$role" in
     # duplicated (docs/deployment.md, "Background jobs and Redis").
     export WORKERS_MODE="${WORKERS_MODE:-thread}"
     log "starting API on port $PORT"
-    exec node --enable-source-maps dist/index.js
+    # `serving`: the API's secrets, and the worker's while WORKERS_MODE is not
+    # none. The database URL, the admin password and the integration's other
+    # Postgres credentials stop here.
+    exec bash "$run_role" serving node --enable-source-maps dist/index.js
     ;;
   worker)
     # The catalog lives in the database, so a failed sync only delays new
@@ -172,17 +180,19 @@ case "$role" in
     # addresses and often answers 403, so retry in the background for two
     # hours instead of holding up the workers (set MIKE_SKILLS_GITHUB_TOKEN
     # to avoid the limit).
-    (
+    #
+    # The loop itself runs as skill-sync: it and its sleep outlive this
+    # script, so they must not be left holding the database URL and the rest.
+    # shellcheck disable=SC2016  # expanded by the scoped shell, not this one
+    sync_retry='
       for attempt in 1 2 3 4 5 6; do
-        if node --enable-source-maps dist/jobs/syncSkills.js --fail-if-kept; then
-          exit 0
-        fi
-        log "skill catalog sync failed (attempt $attempt); retrying in 20 minutes"
+        if "$@"; then exit 0; fi
+        echo "$0: skill catalog sync failed (attempt $attempt); retrying in 20 minutes"
         sleep 1200
-      done
-    ) &
+      done'
+    bash "$run_role" skill-sync bash -c "$sync_retry" "vercel-start[$role]" node --enable-source-maps dist/jobs/syncSkills.js --fail-if-kept &
     log "starting background workers"
-    exec node --enable-source-maps dist/worker.js
+    exec bash "$run_role" worker node --enable-source-maps dist/worker.js
     ;;
   *)
     die "unknown role '$role' (expected api or worker)"

@@ -21,6 +21,8 @@ import "./instrument";
 
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
 import { extractionLauncherWarnings } from "./lib/runtimeConfig";
+import { assertRoleSecrets } from "./lib/roleSecrets";
+import { failBoot } from "./lib/processLifecycle";
 import { startAllWorkers, stopAllWorkers } from "./workerRuntime";
 import { flushSentry, reportError } from "./lib/observability/sentry";
 import { drainStdout } from "./lib/log";
@@ -33,6 +35,14 @@ import { log, tpl } from "./lib/log";
 // only start claiming rows once the answer is in, so no job is touched by a
 // worker the database cannot back.
 async function main(): Promise<void> {
+  // Without its own secrets every job this process claims would fail one at a
+  // time; name what is missing and stop before claiming any.
+  try {
+    assertRoleSecrets("worker");
+  } catch (err) {
+    await failBoot(err, "role-secrets");
+    return;
+  }
   // Extraction jobs run the parser here when the API runs WORKERS_MODE=none.
   for (const warning of extractionLauncherWarnings()) {
     log.warn(tpl`[extraction] ${warning}`);

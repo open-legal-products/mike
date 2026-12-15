@@ -82,7 +82,10 @@ ENV NODE_ENV=production NODE_OPTIONS=--enable-source-maps EXTRACTION_USER_ID=100
     MIKE_VERSION=$MIKE_VERSION GIT_SHA=$GIT_SHA \
     MIKE_BUILD_SENTRY_DISABLED=$SENTRY_DISABLED MIKE_BUILD_SENTRY_DSN=$SENTRY_DSN
 EXPOSE 3001
-CMD ["npm", "start"]
+# run-role.sh starts the server without the secrets its role does not read
+# (src/lib/roleSecrets.ts). `serving` is the API, plus the worker's secrets
+# unless WORKERS_MODE=none moves background work to another container.
+CMD ["bash", "/app/scripts/run-role.sh", "serving", "npm", "start"]
 
 # Vercel (docs/vercel.md): vercel.json builds `vercel-api` for the API
 # service, which runs scripts/vercel-start.sh (database bootstrap and

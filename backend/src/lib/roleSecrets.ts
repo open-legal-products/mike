@@ -1,0 +1,301 @@
+// Which backend role may hold which secret.
+//
+// The API, the background worker, the skill sync and the one-shot deployment
+// steps all run from one image, and used to run with one environment. This
+// table says which of them reads each secret, and three things act on it:
+//
+//   1. scripts/run-role.sh starts a role's process without the secrets the
+//      role is not granted, so they are not in its environment at all
+//      (docker-compose.yml, scripts/vercel-start.sh, the image's CMD).
+//   2. scopeRoleSecrets.ts removes them from process.env as the first thing a
+//      process does, which covers a secret that arrived another way: a
+//      bare-metal install's backend/.env, or a worker thread's copy of the
+//      API's environment.
+//   3. assertRoleSecrets refuses to start a role whose own secrets are missing.
+//
+// src/__tests__/roleSecrets.contract.test.ts keeps the table true: every
+// secret the source reads is listed, a role is granted a secret only if code
+// it can load reads it, and withheld only if no code it can load does.
+//
+// This file is loaded before Sentry and before any other module has read the
+// environment. It imports one thing, a table as plain as its own.
+
+import { DEPLOYMENT_SECRET_GRANTS } from "./roleSecrets.deployment";
+
+export const BACKEND_ROLES = [
+  "api",
+  "worker",
+  "skill-sync",
+  "storage-cors",
+  "bootstrap",
+] as const;
+
+/**
+ * - `api`: the HTTP server (src/index.ts).
+ * - `worker`: background jobs, as a process (src/worker.ts) or as a thread of
+ *   the API (src/workerThread.ts).
+ * - `skill-sync`: the one-shot skill catalog import (src/jobs/syncSkills.ts).
+ * - `storage-cors`: the one-shot that prints the bucket CORS policy
+ *   (docker/storage-cors.mjs).
+ * - `bootstrap`: schema, migrations and first-account setup run by the
+ *   deployment before any of the above (scripts/migrate.sh,
+ *   scripts/vercel-start.sh). It is the only role that connects to Postgres
+ *   directly.
+ */
+export type BackendRole = (typeof BACKEND_ROLES)[number];
+
+export function isBackendRole(value: string): value is BackendRole {
+  return (BACKEND_ROLES as readonly string[]).includes(value);
+}
+
+const SERVING = ["api", "worker"] as const;
+const DATA = ["api", "worker", "skill-sync"] as const;
+const API = ["api"] as const;
+const BOOTSTRAP = ["bootstrap"] as const;
+
+// Checked here, so a role misspelt in the deployment's table fails the build.
+const DEPLOYMENT_GRANTS: Readonly<Record<string, readonly BackendRole[]>> =
+  DEPLOYMENT_SECRET_GRANTS;
+
+/**
+ * Every secret the backend or its deployment scripts read, and the roles that
+ * read it. A role not listed for a secret never receives it.
+ */
+export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
+  ...DEPLOYMENT_GRANTS,
+
+  // Database and object storage.
+  SUPABASE_SECRET_KEY: [...DATA, "bootstrap"],
+  R2_ACCESS_KEY_ID: DATA,
+  R2_SECRET_ACCESS_KEY: DATA,
+  REDIS_URL: SERVING,
+
+  // Browser sessions and the Word add-in sign-in handoff: only the API
+  // authenticates a request.
+  SUPABASE_PUBLISHABLE_KEY: [...API, "bootstrap"],
+  SUPABASE_ANON_KEY: [...API, "bootstrap"],
+  AUTH_HANDOFF_ENCRYPTION_SECRET: API,
+
+  // Signing and at-rest encryption.
+  DOWNLOAD_SIGNING_SECRET: DATA,
+  SPOTLIGHT_NONCE_SECRET: SERVING,
+  MANIFEST_SIGNING_KEY: SERVING,
+  USER_API_KEYS_ENCRYPTION_SECRET: SERVING,
+  MCP_CONNECTORS_ENCRYPTION_SECRET: SERVING,
+
+  // Model providers. Jobs call models too (tabular extraction, memory
+  // consolidation, playbook review).
+  ANTHROPIC_API_KEY: SERVING,
+  CLAUDE_API_KEY: SERVING,
+  OPENAI_API_KEY: SERVING,
+  GEMINI_API_KEY: SERVING,
+  MISTRAL_API_KEY: SERVING,
+  XAI_API_KEY: SERVING,
+  OPENROUTER_API_KEY: SERVING,
+  OPENCODE_API_KEY: SERVING,
+  OLLAMA_API_KEY: SERVING,
+  AI_GATEWAY_API_KEY: SERVING,
+  VERCEL_AI_GATEWAY_API_KEY: SERVING,
+  AZURE_API_KEY: SERVING,
+  AZURE_FOUNDRY_API_KEY: SERVING,
+  AWS_BEARER_TOKEN_BEDROCK: SERVING,
+  // Read by the AWS SDK's own credential chain for Bedrock.
+  AWS_ACCESS_KEY_ID: SERVING,
+  AWS_SECRET_ACCESS_KEY: SERVING,
+  AWS_SESSION_TOKEN: SERVING,
+  GOOGLE_VERTEX_CREDENTIALS_JSON: SERVING,
+
+  // Web search.
+  BRAVE_SEARCH_API_KEY: SERVING,
+  TAVILY_API_KEY: SERVING,
+  DEEPSEEK_SEARCH_API_KEY: SERVING,
+
+  // Google Drive, Workspace and connector OAuth clients. Jobs refresh tokens.
+  GOOGLE_DRIVE_OAUTH_CLIENT_SECRET: SERVING,
+  GOOGLE_DRIVE_PICKER_API_KEY: SERVING,
+  GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET: SERVING,
+  GOOGLE_MCP_OAUTH_CLIENT_SECRET: SERVING,
+  SLACK_MCP_OAUTH_CLIENT_SECRET: SERVING,
+
+  // The skill catalog's GitHub token.
+  MIKE_SKILLS_GITHUB_TOKEN: ["skill-sync"],
+  MIKE_WORKFLOWS_GITHUB_TOKEN: ["skill-sync"],
+
+  // Error reporting.
+  SENTRY_DSN: DATA,
+  MIKE_BUILD_SENTRY_DSN: DATA,
+
+  // Direct Postgres access and first-account setup: deployment steps only.
+  // scripts/vercel-start.sh copies the Vercel Supabase integration's names
+  // for the keys Mike uses to Mike's own names.
+  DATABASE_URL: BOOTSTRAP,
+  // psql reads it when DATABASE_URL carries no password.
+  PGPASSWORD: BOOTSTRAP,
+  POSTGRES_URL_NON_POOLING: BOOTSTRAP,
+  SUPABASE_SERVICE_ROLE_KEY: BOOTSTRAP,
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: BOOTSTRAP,
+  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: BOOTSTRAP,
+  MIKE_ADMIN_PASSWORD: BOOTSTRAP,
+
+  // Set on every service by the Vercel Supabase integration and read by
+  // nothing here. Listed so that no serving process keeps them.
+  POSTGRES_URL: BOOTSTRAP,
+  POSTGRES_PRISMA_URL: BOOTSTRAP,
+  POSTGRES_PASSWORD: BOOTSTRAP,
+  SUPABASE_JWT_SECRET: BOOTSTRAP,
+};
+
+/**
+ * The secrets a role cannot start without. `production` ones are optional in
+ * development, where the code falls back to an unsigned or unencrypted path.
+ * The API's own list is enforced, with format checks, by
+ * validateRuntimeConfiguration (lib/runtimeConfig.ts); a test keeps the two in
+ * step.
+ */
+export const REQUIRED_SECRETS: Readonly<
+  Record<
+    BackendRole,
+    { always: readonly string[]; production: readonly string[] }
+  >
+> = {
+  api: {
+    always: ["SUPABASE_SECRET_KEY"],
+    production: ["DOWNLOAD_SIGNING_SECRET", "USER_API_KEYS_ENCRYPTION_SECRET"],
+  },
+  worker: {
+    always: ["SUPABASE_SECRET_KEY"],
+    production: ["DOWNLOAD_SIGNING_SECRET", "USER_API_KEYS_ENCRYPTION_SECRET"],
+  },
+  "skill-sync": { always: ["SUPABASE_SECRET_KEY"], production: [] },
+  "storage-cors": { always: [], production: [] },
+  bootstrap: { always: ["DATABASE_URL"], production: [] },
+};
+
+/**
+ * What an unlisted variable's name has to look like to be treated as a
+ * secret. The API and the worker keep unlisted variables: an operator's
+ * model configuration may name any variable as a key
+ * (MIKE_MODEL_CONFIG_JSON `apiKeyEnv`). The one-shot roles need nothing of
+ * the kind, so for them a secret-shaped name that is not granted is withheld.
+ */
+const SECRET_SHAPED =
+  /SECRET|PASSWORD|PASSWD|CREDENTIAL|(?:^|_)(?:KEY|TOKEN)(?:_|$)|_DSN$|(?:DATABASE|POSTGRES|REDIS)_[A-Z_]*URL/;
+
+/** Whether a variable's name alone marks it as a secret. */
+export function looksLikeSecret(name: string): boolean {
+  return SECRET_SHAPED.test(name);
+}
+
+const KEEPS_UNLISTED: ReadonlySet<BackendRole> = new Set(SERVING);
+
+function granted(name: string, roles: readonly BackendRole[]): boolean | null {
+  if (!Object.hasOwn(SECRET_GRANTS, name)) return null;
+  return SECRET_GRANTS[name].some((role) => roles.includes(role));
+}
+
+/** The secrets one role is granted, sorted. */
+export function secretsForRole(role: BackendRole): string[] {
+  return Object.keys(SECRET_GRANTS)
+    .filter((name) => SECRET_GRANTS[name].includes(role))
+    .sort();
+}
+
+/**
+ * The variables set in `env` that a process running `roles` must not hold.
+ * Several roles in one process (the API with in-process workers) hold the
+ * union of their grants.
+ */
+export function withheldSecrets(
+  roles: readonly BackendRole[],
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const keepsUnlisted = roles.some((role) => KEEPS_UNLISTED.has(role));
+  return Object.keys(env)
+    .filter((name) => {
+      const allowed = granted(name, roles);
+      if (allowed !== null) return !allowed;
+      return !keepsUnlisted && looksLikeSecret(name);
+    })
+    .sort();
+}
+
+/** Remove from `env` what `roles` must not hold. Returns the names removed. */
+export function scopeEnvironment(
+  roles: readonly BackendRole[],
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const removed = withheldSecrets(roles, env);
+  for (const name of removed) delete env[name];
+  return removed;
+}
+
+/** The secrets `role` needs that `env` does not have. */
+export function missingRoleSecrets(
+  role: BackendRole,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const { always, production } = REQUIRED_SECRETS[role];
+  const names =
+    env.NODE_ENV === "production" ? [...always, ...production] : always;
+  return names.filter((name) => !env[name]?.trim());
+}
+
+/**
+ * Stop a role that cannot work. The error has the shape
+ * validateRuntimeConfiguration throws, so a boot report carries the field
+ * names and a fixed reason, never a value.
+ */
+export function assertRoleSecrets(
+  role: BackendRole,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const missing = missingRoleSecrets(role, env);
+  if (missing.length === 0) return;
+  throw Object.assign(
+    new Error(
+      `The ${role} role cannot start without:\n- ${missing
+        .map((name) => `${name} is required`)
+        .join("\n- ")}\n\nSet it for this role (docs/deployment.md, "Secrets by role").`,
+    ),
+    {
+      code: "configuration_invalid",
+      configurationFields: missing,
+      configurationReasons: Object.fromEntries(
+        missing.map((name) => [name, "missing"]),
+      ),
+    },
+  );
+}
+
+/**
+ * The roles a Node process runs, from how it was started. The API runs
+ * background work itself unless WORKERS_MODE=none hands it to a worker
+ * process, so it then holds both roles' secrets.
+ */
+export function processRoles(input: {
+  entry: string;
+  mainThread: boolean;
+  workersMode: string | undefined;
+}): BackendRole[] {
+  if (!input.mainThread) return ["worker"];
+  if (input.entry.startsWith("worker")) return ["worker"];
+  if (input.entry.startsWith("syncSkills")) return ["skill-sync"];
+  return input.workersMode === "none" ? ["api"] : ["api", "worker"];
+}
+
+/** `api`, `worker` or `api,worker` as given to scripts/run-role.sh. */
+export function parseRoles(value: string): BackendRole[] {
+  const names = value
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (names.length === 0) throw new Error("no role given");
+  for (const name of names) {
+    if (!isBackendRole(name)) {
+      throw new Error(
+        `unknown role '${name}' (expected one of: ${BACKEND_ROLES.join(", ")})`,
+      );
+    }
+  }
+  return names as BackendRole[];
+}
