@@ -129,6 +129,8 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   // scripts/vercel-start.sh copies the Vercel Supabase integration's names
   // for the keys Mike uses to Mike's own names.
   DATABASE_URL: BOOTSTRAP,
+  // psql reads it when DATABASE_URL carries no password.
+  PGPASSWORD: BOOTSTRAP,
   POSTGRES_URL_NON_POOLING: BOOTSTRAP,
   SUPABASE_SERVICE_ROLE_KEY: BOOTSTRAP,
   NEXT_PUBLIC_SUPABASE_ANON_KEY: BOOTSTRAP,

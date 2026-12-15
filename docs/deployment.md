@@ -565,7 +565,7 @@ source disagree.
 | `worker` | `node dist/worker.js`, or a thread of the API | The same, without `SUPABASE_PUBLISHABLE_KEY` and `AUTH_HANDOFF_ENCRYPTION_SECRET`: a job never authenticates a browser |
 | `skill-sync` | `npm run sync:skills` | `SUPABASE_SECRET_KEY`, storage, `DOWNLOAD_SIGNING_SECRET`, `MIKE_SKILLS_GITHUB_TOKEN` |
 | `storage-cors` | `docker/storage-cors.mjs` | None |
-| `bootstrap` | `scripts/migrate.sh`, first-account setup | `DATABASE_URL` and the Supabase keys |
+| `bootstrap` | `scripts/migrate.sh`, first-account setup | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password) and the Supabase keys |
 
 No serving process holds `DATABASE_URL`, `MIKE_ADMIN_PASSWORD` or the skill
 catalog's GitHub token, and no setup step holds a model-provider key.

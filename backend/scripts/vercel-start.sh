@@ -180,15 +180,17 @@ case "$role" in
     # addresses and often answers 403, so retry in the background for two
     # hours instead of holding up the workers (set MIKE_SKILLS_GITHUB_TOKEN
     # to avoid the limit).
-    (
+    #
+    # The loop itself runs as skill-sync: it and its sleep outlive this
+    # script, so they must not be left holding the database URL and the rest.
+    # shellcheck disable=SC2016  # expanded by the scoped shell, not this one
+    sync_retry='
       for attempt in 1 2 3 4 5 6; do
-        if bash "$run_role" skill-sync node --enable-source-maps dist/jobs/syncSkills.js --fail-if-kept; then
-          exit 0
-        fi
-        log "skill catalog sync failed (attempt $attempt); retrying in 20 minutes"
+        if "$@"; then exit 0; fi
+        echo "$0: skill catalog sync failed (attempt $attempt); retrying in 20 minutes"
         sleep 1200
-      done
-    ) &
+      done'
+    bash "$run_role" skill-sync bash -c "$sync_retry" "vercel-start[$role]" node --enable-source-maps dist/jobs/syncSkills.js --fail-if-kept &
     log "starting background workers"
     exec bash "$run_role" worker node --enable-source-maps dist/worker.js
     ;;

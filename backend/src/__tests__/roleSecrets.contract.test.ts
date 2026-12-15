@@ -86,6 +86,9 @@ const SET_BY_AN_INTEGRATION = new Set([
   "SUPABASE_JWT_SECRET",
 ]);
 
+/** Read by psql itself, which every database step here runs. */
+const READ_BY_PSQL = new Set(["PGPASSWORD"]);
+
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const full = path.join(dir, name);
@@ -102,7 +105,8 @@ const SOURCES = new Map(
 
 function resolveImport(from: string, specifier: string): string | null {
   if (!specifier.startsWith(".")) return null;
-  const base = path.resolve(path.dirname(from), specifier);
+  // A `.js` specifier names the compiled file; its source is the `.ts`.
+  const base = path.resolve(path.dirname(from), specifier.replace(/\.js$/, ""));
   for (const candidate of [`${base}.ts`, path.join(base, "index.ts")]) {
     if (existsSync(candidate)) return candidate;
   }
@@ -170,6 +174,20 @@ const REACH = Object.fromEntries(
 ) as Record<string, Set<string>>;
 
 describe("secrets by role", () => {
+  it("follows an import written with or without the compiled extension", () => {
+    const from = path.join(SRC, "lib/llm/providers.ts");
+    const target = path.join(SRC, "lib/llm/sdkProviders.ts");
+    expect(resolveImport(from, "./sdkProviders.js")).toBe(target);
+    expect(resolveImport(from, "./sdkProviders")).toBe(target);
+    expect(resolveImport(from, "./pi/index.js")).toBe(
+      path.join(SRC, "lib/llm/pi/index.ts"),
+    );
+    expect(resolveImport(from, "./pi")).toBe(path.join(SRC, "lib/llm/pi/index.ts"));
+    // providers.ts loads sdkProviders.ts only through `import("./sdkProviders.js")`.
+    expect(SOURCES.get(from)).toContain('import("./sdkProviders.js")');
+    expect(REACH.api.has(target)).toBe(true);
+  });
+
   it("lists every secret the source reads from the environment", () => {
     const unlisted = new Set<string>();
     for (const [file, code] of CODE) {
@@ -275,6 +293,11 @@ describe("secrets by role", () => {
         expect(roles, name).toEqual(["bootstrap"]);
         continue;
       }
+      if (READ_BY_PSQL.has(name)) {
+        expect(roles, name).toEqual(["bootstrap"]);
+        expect(scripts, name).toMatch(/\bpsql\b/);
+        continue;
+      }
       if (!onVercel && name !== "DATABASE_URL") continue;
       expect(new RegExp(`\\b${name}\\b`).test(scripts), name).toBe(true);
     }
@@ -297,7 +320,8 @@ describe("secrets by role", () => {
       ["backend/scripts/vercel-start.sh", /"\$run_role" bootstrap node scripts\/vercel-admin-user\.mjs/],
       ["backend/scripts/vercel-start.sh", /exec bash "\$run_role" serving node --enable-source-maps dist\/index\.js/],
       ["backend/scripts/vercel-start.sh", /exec bash "\$run_role" worker node --enable-source-maps dist\/worker\.js/],
-      ["backend/scripts/vercel-start.sh", /"\$run_role" skill-sync node --enable-source-maps dist\/jobs\/syncSkills\.js/],
+      // The retry loop too, not only each attempt: its sleep outlives the script.
+      ["backend/scripts/vercel-start.sh", /^\s*bash "\$run_role" skill-sync bash -c "\$sync_retry" \S+ node --enable-source-maps dist\/jobs\/syncSkills\.js --fail-if-kept &$/m],
     ];
     expect(read("backend/Dockerfile")).not.toBeNull();
     expect(read("docker-compose.yml")).not.toBeNull();
