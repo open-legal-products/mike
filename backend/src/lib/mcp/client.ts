@@ -12,6 +12,7 @@ import { reportError } from "../observability/sentry";
 import { isBlockedIp } from "../privateIp";
 import { configuredApiPublicUrl } from "../runtimeConfig";
 import {
+    BLOCKED_CUSTOM_HEADER_NAMES,
     HEADER_NAME_RE,
     MAX_CUSTOM_HEADER_VALUE_LENGTH,
     MAX_CUSTOM_HEADERS,
@@ -391,8 +392,14 @@ export async function validateRemoteMcpUrl(
 export function headersForAuth(config: McpConnectorAuthConfig) {
     const headers: Record<string, string> = {};
     for (const [key, value] of Object.entries(config.headers ?? {})) {
-        if (typeof value === "string" && key.toLowerCase() !== "host") {
-            headers[key] = value;
+        const trimmedKey = key.trim();
+        if (
+            typeof value === "string" &&
+            HEADER_NAME_RE.test(trimmedKey) &&
+            !BLOCKED_CUSTOM_HEADER_NAMES.has(trimmedKey.toLowerCase()) &&
+            !/[\r\n]/.test(value)
+        ) {
+            headers[trimmedKey] = value;
         }
     }
     if (config.bearerToken?.trim()) {
@@ -415,7 +422,10 @@ export function validateCustomHeaders(
     const headers: Record<string, string> = {};
     for (const [key, value] of entries) {
         const trimmedKey = key.trim();
-        if (!HEADER_NAME_RE.test(trimmedKey) || trimmedKey.toLowerCase() === "host") {
+        if (
+            !HEADER_NAME_RE.test(trimmedKey) ||
+            BLOCKED_CUSTOM_HEADER_NAMES.has(trimmedKey.toLowerCase())
+        ) {
             throw new Error(`Invalid custom header name: ${key}`);
         }
         if (
@@ -424,6 +434,11 @@ export function validateCustomHeaders(
         ) {
             throw new Error(
                 `Custom header ${key} must be a string of ${MAX_CUSTOM_HEADER_VALUE_LENGTH} characters or fewer.`,
+            );
+        }
+        if (/[\r\n]/.test(value)) {
+            throw new Error(
+                `Custom header ${key} must not contain line breaks.`,
             );
         }
         headers[trimmedKey] = value;
