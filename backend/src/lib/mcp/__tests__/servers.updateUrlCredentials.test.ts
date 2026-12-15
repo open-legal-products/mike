@@ -13,6 +13,7 @@ vi.mock("../client", async (importOriginal) => {
 });
 
 import { authConfigPatch, decryptAuthConfig } from "../client";
+import { DbMcpOAuthProvider } from "../oauth";
 import { updateUserMcpConnector } from "../servers";
 import type { ConnectorRow, Db } from "../types";
 
@@ -59,6 +60,10 @@ function makeTestDb(seed: Record<string, Row[]>) {
                 delete() {
                     action = "delete";
                     return builder;
+                },
+                async upsert(row: Row) {
+                    table(name).push({ ...row });
+                    return { error: null };
                 },
                 async maybeSingle() {
                     apply();
@@ -228,5 +233,73 @@ describe("updateUserMcpConnector credential clearing on origin change", () => {
             headers: { "X-Old-Secret": "old-header-value" },
         });
         expect(table("user_mcp_oauth_tokens")).toHaveLength(1);
+    });
+
+    it("aborts a serverUrl update if loading the existing connector fails", async () => {
+        const readFailure = new Error("transient DB read error");
+        let updated = false;
+        const db = {
+            from() {
+                const chain = {
+                    select: () => chain,
+                    eq: () => chain,
+                    update: () => {
+                        updated = true;
+                        return chain;
+                    },
+                    single: async () => ({ data: null, error: readFailure }),
+                };
+                return chain;
+            },
+        } as unknown as Db;
+
+        await expect(
+            updateUserMcpConnector(
+                USER_ID,
+                CONNECTOR_ID,
+                { serverUrl: "https://other-host.example.test/mcp" },
+                db,
+            ),
+        ).rejects.toBe(readFailure);
+        expect(updated).toBe(false);
+    });
+
+    it("rejects an in-flight OAuth saveTokens after the connector moved to a new origin", async () => {
+        const originalConnector = makeConnectorRow({ auth_type: "oauth" });
+        const { db, table } = makeTestDb({
+            user_mcp_connectors: [originalConnector],
+            user_mcp_connector_tools: [],
+            user_mcp_oauth_tokens: [],
+            user_mcp_oauth_states: [],
+        });
+
+        const inFlightProvider = new DbMcpOAuthProvider(
+            db,
+            originalConnector,
+            USER_ID,
+            "initiate",
+            "https://app.example.test/callback",
+        );
+
+        await updateUserMcpConnector(
+            USER_ID,
+            CONNECTOR_ID,
+            { serverUrl: "https://other-host.example.test/mcp" },
+            db,
+        );
+
+        await expect(
+            inFlightProvider.saveTokens({
+                access_token: "old-origin-access",
+                token_type: "Bearer",
+                refresh_token: "old-origin-refresh",
+                expires_in: 3600,
+            }),
+        ).rejects.toThrow("MCP connector URL changed during OAuth authorization.");
+
+        const row = table("user_mcp_connectors")[0] as ConnectorRow;
+        expect(row.auth_type).toBe("none");
+        expect(decryptAuthConfig(row)).toEqual({});
+        expect(table("user_mcp_oauth_tokens")).toHaveLength(0);
     });
 });

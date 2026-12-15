@@ -676,6 +676,25 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             resource: new URL(this.connector.server_url).toString(),
             updated_at: new Date().toISOString(),
         };
+        // Guard against an in-flight OAuth callback completing after the
+        // connector was repointed to a different origin.
+        const { data: latestConnector, error: latestConnectorError } =
+            await this.db
+                .from("user_mcp_connectors")
+                .select("server_url")
+                .eq("id", this.connector.id)
+                .eq("user_id", this.userId)
+                .maybeSingle();
+        if (latestConnectorError) throw latestConnectorError;
+        if (
+            typeof latestConnector?.server_url === "string" &&
+            new URL(latestConnector.server_url).origin !==
+                new URL(this.connector.server_url).origin
+        ) {
+            throw new Error(
+                "MCP connector URL changed during OAuth authorization.",
+            );
+        }
         const { error } = await this.db
             .from("user_mcp_oauth_tokens")
             .upsert(row, { onConflict: "connector_id" });
@@ -689,7 +708,8 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
                 updated_at: new Date().toISOString(),
             })
             .eq("id", this.connector.id)
-            .eq("user_id", this.userId);
+            .eq("user_id", this.userId)
+            .eq("server_url", this.connector.server_url);
         if (connectorError) throw connectorError;
     }
 

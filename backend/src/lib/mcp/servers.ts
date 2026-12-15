@@ -283,7 +283,7 @@ export async function updateUserMcpConnector(
         "bearerToken" in input ||
         "headers" in input;
     const current = needsCurrent
-        ? await loadConnector(userId, connectorId, db).catch(() => null)
+        ? await loadConnector(userId, connectorId, db)
         : null;
     let originChanged = false;
     if (typeof input.serverUrl === "string") {
@@ -328,14 +328,8 @@ export async function updateUserMcpConnector(
             update.auth_type = "none";
     }
 
-    const { data, error } = await db
-        .from("user_mcp_connectors")
-        .update(update)
-        .eq("user_id", userId)
-        .eq("id", connectorId)
-        .select("*")
-        .single();
-    if (error) throw error;
+    // Clear OAuth rows before moving server_url to a new origin so a delete
+    // failure aborts fail-closed without leaving stale tokens on the new host.
     if (originChanged) {
         const { error: tokenDeleteError } = await db
             .from("user_mcp_oauth_tokens")
@@ -348,6 +342,15 @@ export async function updateUserMcpConnector(
             .eq("connector_id", connectorId);
         if (stateDeleteError) throw stateDeleteError;
     }
+
+    const { data, error } = await db
+        .from("user_mcp_connectors")
+        .update(update)
+        .eq("user_id", userId)
+        .eq("id", connectorId)
+        .select("*")
+        .single();
+    if (error) throw error;
     return getUserMcpConnector(userId, connectorId, db).catch(() =>
         toConnectorSummary(data as ConnectorRow),
     );
