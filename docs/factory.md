@@ -34,3 +34,31 @@ are listed as not checked. Deleting a source file counts as changing source.
 A test that cannot load on the base is reported as `cannot load` and never
 counts as proof, though another changed test that runs and fails there still
 does. The run prints the end of each failure, including the load error.
+
+## Fix scope
+
+Giving an error a steadier fingerprint or more context is useful, but the
+failure still happens as often as before. Titled `fix`, such a change gets
+counted as the failure being dealt with. `scripts/factory/fix-scope.mjs`
+refuses a pull request titled `fix…`, in any case and with or without a
+conventional-commit colon, when:
+
+- its scope names reporting: `fix(sentry)`, `fix(observability)`,
+  `fix(logging)` and the like; or
+- it names no scope and every source file it changes is reporting code
+  (`observability/`, `sentry*`, `errorReporting`, `*FailureReport`, `instrument`, the backend `lib/log`,
+  the `app/monitoring` tunnel, frame attribution, instrumentation).
+  `package.json` and lockfiles are not counted as source.
+
+Title a reporting change `chore(observability): …`. A bug that lives in
+reporting code is a fix: name what it stops, for example `fix(chat): …`.
+
+## Local stacks keep their Sentry events
+
+`scripts/e2e-local-stack.sh` points the Sentry DSNs in `backend/.env` and
+`frontend/.env.local` at the local sink (`node scripts/sentry-sink.mjs`,
+port 9999) unless the file already names a destination. The web app reads
+`SENTRY_DSN` before `NEXT_PUBLIC_SENTRY_DSN`, so its two keys are filled only
+when both are empty. A failure provoked on
+purpose while reproducing a bug then never lands in a real project, and the
+sink shows the event to compare with the one being reproduced.
