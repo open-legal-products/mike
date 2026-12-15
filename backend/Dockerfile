@@ -12,6 +12,10 @@ FROM node:22-slim AS base
 # the layer that installs the files cost no space. Its /tmp is where each
 # conversion's scratch directory goes; LibreOffice's user can write there
 # (it needs to) but cannot list it.
+#
+# LibreOffice needs /dev/null and /dev/urandom in the jail. A builder without
+# CAP_MKNOD (Vercel's, any rootless one) cannot make device nodes, so a
+# failure here is not fatal: sofficeJail makes the missing ones at run time.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends libreoffice util-linux postgresql-client ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
@@ -23,9 +27,10 @@ RUN apt-get update \
        if [ -L "/$link" ]; then cp -a "/$link" "/opt/mike-soffice-jail/$link"; fi; \
      done \
   && cp -a /etc /opt/mike-soffice-jail/etc \
-  && mknod -m 666 /opt/mike-soffice-jail/dev/null c 1 3 \
-  && mknod -m 444 /opt/mike-soffice-jail/dev/urandom c 1 9 \
-  && chmod 1733 /opt/mike-soffice-jail/tmp
+  && chmod 1733 /opt/mike-soffice-jail/tmp \
+  && { mknod -m 666 /opt/mike-soffice-jail/dev/null c 1 3 \
+       && mknod -m 444 /opt/mike-soffice-jail/dev/urandom c 1 9 \
+       || echo "mknod is not permitted in this build: the backend makes the jail's device nodes on its first conversion"; }
 
 # The document parser runs as this user, not as root like the backend, so a
 # file that exploits a parser bug cannot read the backend's secrets from

@@ -498,6 +498,7 @@ the parser, because the parser's user cannot use `chroot`.
 | Deployment | LibreOffice is confined |
 | --- | --- |
 | Backend Docker image, backend as root | Yes, if the host permits `chroot` (the `CAP_SYS_CHROOT` capability, which Docker grants by default). If it does not, the backend logs a warning on the first conversion and runs LibreOffice unconfined. |
+| Backend Docker image built without `mknod` (Vercel, a rootless builder) | The build cannot make the jail's `/dev/null` and `/dev/urandom`, so the backend makes them on its first conversion. That needs `CAP_MKNOD` (Docker grants it by default) and a writable jail; without them it logs a warning that names the missing node and runs LibreOffice unconfined. |
 | Backend Docker image, backend not root | No. A warning is logged at startup. |
 | Your own image or host | No, unless you build a jail the same way (`backend/Dockerfile`) and set `SOFFICE_JAIL_DIR`. |
 
