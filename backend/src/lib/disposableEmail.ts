@@ -12,11 +12,10 @@ import { DISPOSABLE_EMAIL_DOMAINS } from "./disposableEmailDomains";
 export function isDisposableEmail(email: string): boolean {
   const at = email.lastIndexOf("@");
   if (at < 0) return false;
-  const domain = email
-    .slice(at + 1)
-    .trim()
-    .toLowerCase()
-    .replace(/\.+$/, "");
+  const domain = withoutTrailingDots(email.slice(at + 1).trim().toLowerCase());
+  // No domain name is longer (RFC 1035), and the walk below is quadratic in
+  // the length, so a longer one is answered here rather than walked.
+  if (domain.length > MAX_DOMAIN_LENGTH) return false;
   const listed = blocklist();
   // Stop before the bare top-level domain: no list entry is one.
   for (let candidate = domain; candidate.includes("."); ) {
@@ -30,6 +29,15 @@ export function isDisposableEmail(email: string): boolean {
 export const DISPOSABLE_EMAIL_DETAIL =
   "Temporary or disposable email addresses can't be used to create an " +
   "account. Sign up with an address you'll keep.";
+
+const MAX_DOMAIN_LENGTH = 253;
+
+// A loop, not /\.+$/: that pattern backtracks polynomially on long runs of dots.
+function withoutTrailingDots(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === ".") end -= 1;
+  return value.slice(0, end);
+}
 
 let domains: ReadonlySet<string> | undefined;
 

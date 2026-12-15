@@ -35,6 +35,13 @@ describe("isDisposableEmail", () => {
     expect(isDisposableEmail("someone@mailinator.com.example.org")).toBe(false);
   });
 
+  it("answers quickly for an address full of dots", () => {
+    const started = performance.now();
+    expect(isDisposableEmail(`someone@${".".repeat(50_000)}x`)).toBe(false);
+    expect(isDisposableEmail(`someone@x${".".repeat(50_000)}`)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it("answers no for something that is not an address", () => {
     expect(isDisposableEmail("mailinator.com")).toBe(false);
     expect(isDisposableEmail("")).toBe(false);
