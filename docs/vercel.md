@@ -72,6 +72,12 @@ step is idempotent:
   does not list it. A value you set on the Vercel project takes precedence.
   Do not change `USER_API_KEYS_ENCRYPTION_SECRET` afterwards, and do not drop
   that table: keys users saved under the old value can no longer be read.
+- Vercel gives a service one environment, so the script starts with every
+  variable of the project. It starts migrations, the skill sync, the API and
+  the worker through `scripts/run-role.sh`, each with only the secrets its
+  role reads ([Secrets by role](deployment.md#secrets-by-role)): the API and
+  the worker run without the Postgres connection strings and
+  `MIKE_ADMIN_PASSWORD`.
 - It turns on first-run setup (`MIKE_FIRST_RUN_SETUP=true`). To create the
   first account without the setup screen instead, set `MIKE_ADMIN_EMAIL` and
   `MIKE_ADMIN_PASSWORD` (at least 10 characters) on the project before the

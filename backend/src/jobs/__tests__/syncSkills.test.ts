@@ -1,13 +1,18 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { diagnosticErrorTags } from "../../lib/observability/sentryPrivacy";
 
 const mocks = vi.hoisted(() => ({
   syncSkillCatalogOrKeepExisting: vi.fn(),
   reportError: vi.fn(),
   flushSentry: vi.fn().mockResolvedValue(undefined),
+  // The real one keeps a marker file between boots; the job only has to call it.
+  failBoot: vi.fn(async () => {
+    process.exit(1);
+  }),
 }));
 
 vi.mock("../../instrument", () => ({}));
+vi.mock("../../lib/processLifecycle", () => ({ failBoot: mocks.failBoot }));
 vi.mock("../../lib/supabase", () => ({ createServerSupabase: () => ({}) }));
 vi.mock("../../lib/observability/sentry", async (importOriginal) => {
   const actual =
@@ -46,11 +51,32 @@ async function runJob(failure: (library: SyncLibrary) => unknown) {
 }
 
 describe("skill sync job", () => {
+  beforeEach(() => {
+    vi.stubEnv("SUPABASE_SECRET_KEY", "service-role-key");
+  });
+
+  it("stops before syncing when its own secret is missing, and names it", async () => {
+    vi.stubEnv("SUPABASE_SECRET_KEY", "");
+    const { code } = await runJob(() => new Error("never reached"));
+
+    expect(code).toBe(1);
+    expect(mocks.syncSkillCatalogOrKeepExisting).not.toHaveBeenCalled();
+    expect(mocks.failBoot).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: "configuration_invalid",
+        configurationFields: ["SUPABASE_SECRET_KEY"],
+      }),
+      "role-secrets",
+    );
+  });
+
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     mocks.reportError.mockClear();
     mocks.flushSentry.mockClear();
+    mocks.failBoot.mockClear();
+    mocks.syncSkillCatalogOrKeepExisting.mockReset();
   });
 
   function restrictedStorage(library: SyncLibrary) {

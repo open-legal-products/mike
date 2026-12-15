@@ -552,6 +552,51 @@ the web app deletes legacy Supabase local/session-storage entries and the Word
 add-in deletes legacy OfficeRuntime access/refresh tokens. Users authenticate
 once to establish the new cookie; tokens are not copied through JavaScript.
 
+### Secrets by role
+
+The API, the background worker, the skill sync and the deployment's setup
+steps run from one image. Each is started with only the secrets it reads.
+`backend/src/lib/roleSecrets.ts` is the list; a test fails when it and the
+source disagree.
+
+| Role | What runs | Secrets it holds |
+| --- | --- | --- |
+| `api` | `node dist/index.js` | Supabase keys, storage, Redis, model-provider and search keys, OAuth client secrets, the signing and encryption secrets, `AUTH_HANDOFF_ENCRYPTION_SECRET` |
+| `worker` | `node dist/worker.js`, or a thread of the API | The same, without `SUPABASE_PUBLISHABLE_KEY` and `AUTH_HANDOFF_ENCRYPTION_SECRET`: a job never authenticates a browser |
+| `skill-sync` | `npm run sync:skills` | `SUPABASE_SECRET_KEY`, storage, `DOWNLOAD_SIGNING_SECRET`, `MIKE_SKILLS_GITHUB_TOKEN` |
+| `storage-cors` | `docker/storage-cors.mjs` | None |
+| `bootstrap` | `scripts/migrate.sh`, first-account setup | `DATABASE_URL` and the Supabase keys |
+
+No serving process holds `DATABASE_URL`, `MIKE_ADMIN_PASSWORD` or the skill
+catalog's GitHub token, and no setup step holds a model-provider key.
+
+Two things enforce this:
+
+- `backend/scripts/run-role.sh <role> <command>` starts the command without
+  the secrets the role is not granted. The image's default command, the
+  Compose services and `scripts/vercel-start.sh` all use it. Start your own
+  processes the same way, for example
+  `bash scripts/run-role.sh worker node dist/worker.js`. `serving` stands for
+  `api`, or `api,worker` unless `WORKERS_MODE=none`.
+- Each process also removes them from its own environment as it starts, which
+  covers an install that keeps everything in `backend/.env`.
+
+With the default `WORKERS_MODE=thread`, the worker threads share the API's
+process, so that process holds both roles' secrets. Each thread's own
+environment still has only the worker's. To keep the API's sign-in secrets
+out of the process that runs jobs, run the worker separately
+([Background jobs and Redis](#background-jobs-and-redis)).
+
+The API and the worker keep variables this list does not name, because a
+model configuration may name any variable as its key
+(`MIKE_MODEL_CONFIG_JSON`). The other roles drop any unlisted variable whose
+name looks like a secret (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`,
+database URLs).
+
+A worker or skill sync that is missing a secret it needs stops at startup and
+names the variable, as the API already did. A secret meant for another role
+is ignored, set or not.
+
 ### Object-storage CORS for direct uploads
 
 Mike's upload-session API gives an authenticated browser a short-lived signed
@@ -1052,8 +1097,10 @@ database queue even when `REDIS_URL` is set.
 
 By default, workers run in a worker thread inside the backend process, so no
 extra process management is needed. To run them on separate hardware, start
-`node dist/worker.js` (any number of instances — work is partitioned safely)
-and set `WORKERS_MODE=none` on the API process. The compose file contains a
+`bash scripts/run-role.sh worker node dist/worker.js` (any number of
+instances — work is partitioned safely) and set `WORKERS_MODE=none` on the
+API process. Each then holds only its own secrets
+([Secrets by role](#secrets-by-role)). The compose file contains a
 commented `worker` service demonstrating this.
 
 ### Document lifecycle migration
