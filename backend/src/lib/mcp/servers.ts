@@ -92,10 +92,12 @@ async function withMcpClient<T>(
     } catch (err) {
         if (err instanceof McpOAuthRequiredError) throw err;
         // OAuth connectors already surface genuine auth failures (401s) through
-        // the auth provider, so probing here would convert *every* tool-call
-        // error into a misleading "OAuth required" and hide the real cause.
-        // Only probe for non-OAuth connectors that may actually need OAuth.
-        if (connector.auth_type !== "oauth") {
+        // the auth provider, and bearer connectors carry user-supplied keys
+        // whose rejection should be reported rather than turning into an OAuth
+        // prompt. Only probe OAuth discovery for unauthenticated connections.
+        const isUnauthenticated =
+            connector.auth_type === "none" && !authConfig.bearerToken?.trim();
+        if (isUnauthenticated) {
             try {
                 await discoverOAuthMetadata(connector.server_url);
                 throw new McpOAuthRequiredError();
