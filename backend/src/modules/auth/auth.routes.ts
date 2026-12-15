@@ -37,7 +37,6 @@ import {
   challengeMfaFactor,
   consumeWordHandoff,
   createFirstAccount,
-  disposableEmailsBlocked,
   emailSignupOpen,
   SIGNUP_EMAIL_NOT_CONFIGURED_DETAIL,
   credentialsSchema,
@@ -163,7 +162,7 @@ authRouter.post("/signup", asyncRoute(async (req, res) => {
   }
   const parsed = signupSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res, parsed.error.issues);
-  if (disposableEmailsBlocked() && isDisposableEmail(parsed.data.email)) {
+  if (isDisposableEmail(parsed.data.email)) {
     return res.status(400).json({
       code: "disposable_email",
       detail: DISPOSABLE_EMAIL_DETAIL,

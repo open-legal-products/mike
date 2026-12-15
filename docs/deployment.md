@@ -820,27 +820,21 @@ HttpOnly cookie. No Supabase access or refresh token enters add-in JavaScript or
 OfficeRuntime storage. The add-in also does not retain Google's provider access
 token or request Google Drive or Gmail access.
 
-## Blocking disposable email addresses
+## Disposable email addresses
 
-Email and password sign-up can refuse addresses at disposable (throwaway)
-email services. It is off by default. To turn it on, set this in
-`backend/.env` (or the backend service environment) and restart the backend:
-
-```dotenv
-MIKE_BLOCK_DISPOSABLE_EMAILS=true
-```
-
-While it is on, `POST /auth/signup` answers an address on the list with
+Email and password sign-up refuses addresses at disposable (throwaway) email
+services. `POST /auth/signup` answers an address on the list with
 `400 disposable_email`, and the sign-up page asks for an address the person
-will keep. A subdomain of a listed domain counts as listed. Other addresses
-sign up as before.
+will keep. A subdomain of a listed domain counts as listed. There is no
+setting to turn this off.
 
 The list is the community
 [disposable-email-domains](https://github.com/disposable-email-domains/disposable-email-domains)
 blocklist (CC0 1.0), pinned to one commit in
 `backend/src/lib/disposableEmailDomains.ts`. Refresh it with
 `node scripts/update-disposable-email-domains.mjs <commit-sha>` and review the
-diff. What it does not cover:
+diff: a domain added upstream is one people can no longer sign up with. What
+it does not cover:
 
 - Accounts Supabase Auth creates on a first Google or SSO sign-in; those
   addresses come from Google or your identity provider.

@@ -46,7 +46,7 @@ const SIGNUP_CLOSED_MESSAGE =
     "log in if you already have an account.";
 
 /**
- * Shown when this deployment refuses a disposable (throwaway) address.
+ * Shown when the API refuses a disposable (throwaway) address.
  * Same sentence as the API's `disposable_email` refusal.
  */
 const DISPOSABLE_EMAIL_MESSAGE =
