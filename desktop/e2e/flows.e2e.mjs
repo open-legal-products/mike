@@ -279,19 +279,21 @@ try {
   let popupInfo = null;
   await step("oauth popup: survives cross-origin navigation", page, async () => {
     assert(popup, "no popup from previous step");
-    // The consent hop, against the REAL callback route: a bogus state makes
-    // the backend serve its failure page, which runs the exact same
-    // opener-postMessage script as success — the whole contract (COOP opt-out
-    // included) without needing a live OAuth provider.
+    // The consent hop, against the REAL callback route: it relays to the web
+    // app's finish route, where a bogus state makes the backend serve its
+    // failure page, which runs the exact same opener-postMessage script as
+    // success — the whole contract (COOP opt-out included) without needing a
+    // live OAuth provider.
     await page.evaluate(
       (url) => {
         window.__mikeE2e.popup.location.href = url;
       },
       `${API_URL}/user/mcp-connectors/oauth/callback?state=mike-e2e-bogus&code=mike-e2e-bogus`,
     );
-    await popup.waitForURL((url) => url.href.startsWith(API_URL), {
-      timeout: 10_000,
-    });
+    await popup.waitForURL(
+      (url) => url.href.startsWith(`${SERVER_URL}/api/user/mcp-connectors/oauth/finish`),
+      { timeout: 10_000 },
+    );
     // The callback page closes itself after ~2.5s — grab the in-popup facts
     // right away, before it goes.
     popupInfo = await popup.evaluate(() => ({
@@ -311,9 +313,9 @@ try {
       !popupInfo.hasBridge,
       "popup has window.mikeDesktop — privileged bridge leaked to child windows",
     );
-    // The strongest proof the back-channel works: the callback page's own
-    // mcp_oauth_result message actually arrived at the opener, from the API
-    // origin (the same origin the connectors page verifies against).
+    // The strongest proof the back-channel works: the finish page's own
+    // mcp_oauth_result message actually arrived at the opener, from the web
+    // app's origin (the same origin the connectors page verifies against).
     const results = await waitFor(
       async () => {
         const r = await page.evaluate(
@@ -325,8 +327,8 @@ try {
     );
     assert(results, "opener never received the callback's mcp_oauth_result");
     assert(
-      results[0].origin === new URL(API_URL).origin,
-      `mcp_oauth_result came from ${results[0].origin}, expected ${new URL(API_URL).origin}`,
+      results[0].origin === new URL(SERVER_URL).origin,
+      `mcp_oauth_result came from ${results[0].origin}, expected ${new URL(SERVER_URL).origin}`,
     );
     assert(
       results[0].success === false,

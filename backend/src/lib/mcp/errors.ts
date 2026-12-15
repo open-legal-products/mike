@@ -1,5 +1,5 @@
 import { AppError } from "../appError";
-import { mcpOAuthProviderFor } from "./providers";
+import { mcpEndpointHintProviderFor } from "./providers";
 
 const MAX_MCP_ERROR_MESSAGE_CHARS = 2_000;
 const POST_ERROR_MARKER = "Error POSTing to endpoint:";
@@ -162,7 +162,7 @@ export function conciseMcpErrorMessage(
     if (serverUrl && diagnostic.httpStatus) {
         try {
             const url = new URL(serverUrl);
-            const hint = mcpOAuthProviderFor(url)?.endpointHint?.(
+            const hint = mcpEndpointHintProviderFor(url)?.endpointHint?.(
                 url,
                 diagnostic.httpStatus,
             );

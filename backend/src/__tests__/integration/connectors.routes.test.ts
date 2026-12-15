@@ -103,6 +103,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     if (ORIGINAL_API_PUBLIC_URL === undefined) delete process.env.API_PUBLIC_URL;
     else process.env.API_PUBLIC_URL = ORIGINAL_API_PUBLIC_URL;
@@ -223,6 +224,26 @@ describe("POST /user/mcp-connectors/:id/oauth/start", () => {
         expect(res.body.code).toBe("connector_setup_required");
         expect(res.body.detail).toContain("administrator setup");
         expect(res.body.detail).not.toContain("localhost");
+    });
+
+    it("expects the popup result from the web app's origin, where the finish page is served", async () => {
+        vi.stubEnv("FRONTEND_URL", "https://app.mike.test");
+        vi.stubEnv("API_PUBLIC_URL", "https://api.mike.test");
+        startUserMcpConnectorOAuth.mockResolvedValue({
+            authorizationUrl: "https://auth.example.test/authorize",
+            alreadyAuthorized: false,
+        });
+
+        const res = await request(app).post("/user/mcp-connectors/c1/oauth/start");
+
+        expect(res.status).toBe(200);
+        expect(res.body.callbackOrigin).toBe("https://app.mike.test");
+        expect(startUserMcpConnectorOAuth).toHaveBeenCalledWith(
+            "u1",
+            "c1",
+            "https://api.mike.test/user/mcp-connectors/oauth/callback",
+            expect.anything(),
+        );
     });
 
     it("keeps every other failure sanitized", async () => {
