@@ -1,4 +1,5 @@
 import { createServerSupabase } from "./supabase";
+import { requestsActAsUser } from "./requestAccessMode";
 import { ProviderConfigurationError } from "./llm/providerErrors";
 import type { Db } from "./supabase";
 import { ACCOUNT_MODEL_LABELS, resolveModel } from "./llm/models";
@@ -249,7 +250,11 @@ async function orgRouterKeyOwners(
             .eq("org_id", orgId)
             .eq("user_id", userId)
             .maybeSingle(),
-        db.from("org_api_keys").select("provider").eq("org_id", orgId),
+        // The keys are a closed table for a signed-in user; the status
+        // function lists them to members.
+        requestsActAsUser()
+            ? db.rpc("org_api_key_status", { p_org_id: orgId })
+            : db.from("org_api_keys").select("provider").eq("org_id", orgId),
     ]);
     if (membership.error) throw membership.error;
     if (keys.error) {

@@ -50,6 +50,21 @@ export function personalCredentialsViaFunctions(owner: { kind: string }): boolea
     return owner.kind === "user" && requestsActAsUser();
 }
 
+/**
+ * An organization's keys are a closed table in DB_ACCESS_MODE=user as well:
+ * members read them, and its owners and admins change them, through the
+ * functions in 20261216_11_rls_orgs.sql.
+ */
+export function orgCredentialsViaFunctions(owner: { kind: string }): boolean {
+    return owner.kind === "org" && requestsActAsUser();
+}
+
+async function orgKeyRows(orgId: string, db: Db): Promise<EncryptedKeyRow[]> {
+    const { data, error } = await db.rpc("org_api_key_secrets", { p_org_id: orgId });
+    if (error) throw error;
+    return (data ?? []) as EncryptedKeyRow[];
+}
+
 async function personalKeyRows(userId: string, db: Db): Promise<EncryptedKeyRow[]> {
     const { data, error } = await db.rpc("user_api_key_rows", { p_user_id: userId });
     if (error) throw error;
@@ -329,6 +344,11 @@ async function loadStatusRows(owner: ApiKeyOwner, db: Db): Promise<StatusRow[]> 
             settings,
             enabled,
         }));
+    if (orgCredentialsViaFunctions(owner)) {
+        const { data, error } = await db.rpc("org_api_key_status", { p_org_id: owner.id });
+        if (error) throw error;
+        return (data ?? []) as StatusRow[];
+    }
     const { table, column } = OWNER_TABLE[owner.kind];
     const { data, error } = await db
         .from(table)
@@ -476,6 +496,7 @@ async function loadKeyRows(
     db: Db,
 ): Promise<EncryptedKeyRow[]> {
     if (personalCredentialsViaFunctions(owner)) return personalKeyRows(owner.id, db);
+    if (orgCredentialsViaFunctions(owner)) return orgKeyRows(owner.id, db);
     const { table, column } = OWNER_TABLE[owner.kind];
     const { data, error } = await db
         .from(table)
@@ -722,6 +743,29 @@ export async function saveApiKeyFor(
         if (error) throw error;
         return;
     }
+    if (orgCredentialsViaFunctions(owner)) {
+        // The functions check that the caller administers the organization,
+        // and record the caller as the key's last saver.
+        const sealed = normalized ? encrypt(normalized) : null;
+        const { error } = sealed
+            ? await db.rpc("save_org_api_key", {
+                  p_org_id: owner.id,
+                  p_provider: provider,
+                  p_encrypted_key: sealed.encrypted_key,
+                  p_iv: sealed.iv,
+                  p_auth_tag: sealed.auth_tag,
+                  p_settings: isSettingsApiKeyProvider(provider)
+                      ? (settings[provider] ?? null)
+                      : null,
+                  p_saved_by: savedBy ?? null,
+              })
+            : await db.rpc("delete_org_api_key", {
+                  p_org_id: owner.id,
+                  p_provider: provider,
+              });
+        if (error) throw error;
+        return;
+    }
     if (!normalized) {
         const { error } = await db
             .from(table)
@@ -768,6 +812,14 @@ export async function getSavedApiKeySettings(
         );
         return row ? { settings: row.settings } : null;
     }
+    if (orgCredentialsViaFunctions(owner)) {
+        const { data, error } = await db.rpc("org_api_key_status", { p_org_id: owner.id });
+        if (error) throw error;
+        const row = ((data ?? []) as StatusRow[]).find(
+            (candidate) => candidate.provider === provider,
+        );
+        return row ? { settings: row.settings } : null;
+    }
     const { table, column } = OWNER_TABLE[owner.kind];
     const { data, error } = await db
         .from(table)
@@ -796,6 +848,15 @@ export async function updateApiKeySettings(
     if (personalCredentialsViaFunctions(owner)) {
         const { data, error } = await db.rpc("update_user_api_key_settings", {
             p_user_id: owner.id,
+            p_provider: provider,
+            p_settings: value,
+        });
+        if (error) throw error;
+        return data === true;
+    }
+    if (orgCredentialsViaFunctions(owner)) {
+        const { data, error } = await db.rpc("update_org_api_key_settings", {
+            p_org_id: owner.id,
             p_provider: provider,
             p_settings: value,
         });
