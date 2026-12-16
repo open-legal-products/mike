@@ -3,9 +3,6 @@
 -- apply the dated incremental migration files in backend/migrations that are
 -- newer than the version of Mike they currently have deployed.
 
--- Functions are defined before some objects their bodies name.
-set check_function_bodies = off;
-
 create extension if not exists "pgcrypto";
 create extension if not exists "pg_trgm";
 
@@ -883,12 +880,12 @@ alter table public.org_router_models enable row level security;
 -- Same body as replace_user_router_models, keyed by organization: validate,
 -- take an advisory lock on org+router so two overlapping saves cannot
 -- interleave their delete+insert, then replace the list.
-CREATE OR REPLACE FUNCTION public.replace_org_router_models(target_org_id uuid, target_router text, target_model_ids text[])
- RETURNS void
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.replace_org_router_models(target_org_id uuid, target_router text, target_model_ids text[])
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 begin
   perform authz.assert_mfa_if_enrolled();
   if not authz.is_trusted_caller() and not authz.is_team_org_admin(target_org_id) then
@@ -1718,25 +1715,23 @@ as $$
 $$;
 
 -- The same question for the backend, which holds an id rather than a row.
-create or replace function public.org_item_is_ownerless(p_kind text, p_item_id uuid)
+create or replace function public.org_item_is_ownerless(
+  p_kind text,
+  p_item_id uuid
+)
 returns boolean
 language sql
 stable
-security definer
-set search_path = ''
+set search_path = public
 as $$
   select case p_kind
     when 'project' then coalesce((
       select public.project_is_ownerless(p.id, p.user_id, p.org_id)
-      from public.projects p
-      where p.id = p_item_id
-        and (authz.is_trusted_caller() or authz.is_org_owner(p.org_id))
+      from public.projects p where p.id = p_item_id
     ), false)
     when 'skill' then coalesce((
       select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
-      from public.skills w
-      where w.id = p_item_id
-        and (authz.is_trusted_caller() or authz.is_org_owner(w.org_id))
+      from public.skills w where w.id = p_item_id
     ), false)
     else false
   end;
@@ -1745,25 +1740,19 @@ $$;
 -- Every private item without an Owner in the given organizations, for the
 -- backend's list filters. Normally empty or close to it.
 create or replace function public.ownerless_org_item_ids(p_org_ids uuid[])
-returns table(kind text, item_id uuid)
+returns table (kind text, item_id uuid)
 language sql
 stable
-security definer
-set search_path = ''
+set search_path = public
 as $$
   -- project_is_ownerless / skill_is_ownerless, written as anti-joins so
   -- the planner evaluates them for the whole set at once instead of calling
   -- a function (three subqueries) per private item. Keep the conditions in
   -- step with those functions: not archived, creator no longer a member of
   -- the item's organization, and no 'owner' override.
-  with orgs as materialized (
-    select distinct requested.id
-    from unnest(p_org_ids) as requested(id)
-    where authz.is_trusted_caller() or authz.is_org_owner(requested.id)
-  )
   select 'project'::text, p.id
   from public.projects p
-  where p.org_id in (select orgs.id from orgs)
+  where p.org_id = any(p_org_ids)
     and p.visibility <> 'organization'
     and p.archived_at is null
     and not exists (
@@ -1777,7 +1766,7 @@ as $$
   union all
   select 'skill'::text, w.id
   from public.skills w
-  where w.org_id in (select orgs.id from orgs)
+  where w.org_id = any(p_org_ids)
     and w.visibility <> 'organization'
     and w.archived_at is null
     and not exists (
@@ -2700,7 +2689,7 @@ returns text
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   target public.chat_messages%rowtype;
 begin
@@ -2740,7 +2729,7 @@ begin
   where id = target.id;
   return 'appended';
 end;
-$function$;
+$$;
 
 -- Record an answer once, against the exact assistant row and ask event that
 -- produced it. This is the idempotency boundary for continuation requests.
@@ -2755,7 +2744,7 @@ returns text
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   target public.chat_messages%rowtype;
 begin
@@ -2818,7 +2807,7 @@ begin
     where public.assistant_turn_runs.user_id = excluded.user_id;
   return 'appended';
 end;
-$function$;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- Word add-in chats
@@ -3240,20 +3229,13 @@ create or replace function public.renew_tabular_review_generation(
 returns boolean
 language sql
 security definer
-set search_path = ''
+set search_path = public, pg_temp
 as $$
   update public.tabular_reviews
      set generation_lease_expires_at = now()
-       + make_interval(secs => greatest(60, least(
-           lease_seconds,
-           case when authz.is_trusted_caller() then 3600 else 300 end
-         )))
+       + make_interval(secs => greatest(60, least(lease_seconds, 3600)))
    where id = target_review_id
      and active_generation_id = target_generation_id
-     and (
-       authz.is_trusted_caller()
-       or authz.role_at_least(authz.review_role(target_review_id), 'editor')
-     )
   returning true;
 $$;
 
@@ -3264,7 +3246,7 @@ create or replace function public.finish_tabular_review_generation(
 returns boolean
 language sql
 security definer
-set search_path = ''
+set search_path = public, pg_temp
 as $$
   update public.tabular_reviews
      set updated_at = now(),
@@ -3272,10 +3254,6 @@ as $$
          generation_lease_expires_at = null
    where id = target_review_id
      and active_generation_id = target_generation_id
-     and (
-       authz.is_trusted_caller()
-       or authz.role_at_least(authz.review_role(target_review_id), 'editor')
-     )
   returning true;
 $$;
 
@@ -3442,7 +3420,7 @@ returns table(id uuid, project_id uuid, user_id text, status text, folder_id uui
 language plpgsql
 stable
 set search_path = public, pg_temp
-as $function$
+as $$
 #variable_conflict use_column
 begin
   perform authz.assert_actor(p_user_id);
@@ -3506,7 +3484,7 @@ begin
   limit greatest(coalesce(p_limit, 50), 1)
   offset greatest(coalesce(p_offset, 0), 0);
 end;
-$function$;
+$$;
 
 create or replace function public.get_library_filter_options(
   p_user_id text,
@@ -3517,7 +3495,7 @@ returns table(file_types text[])
 language plpgsql
 stable
 set search_path = public, pg_temp
-as $function$
+as $$
 #variable_conflict use_column
 begin
   perform authz.assert_actor(p_user_id);
@@ -3539,7 +3517,7 @@ begin
       or d.library_kind = p_library_kind
     );
 end;
-$function$;
+$$;
 
 drop function if exists public.get_project_filter_options(text, text);
 
@@ -3654,7 +3632,7 @@ returns table(id uuid, user_id text)
 language plpgsql
 stable
 set search_path = public, pg_temp
-as $function$
+as $$
 #variable_conflict use_column
 begin
   perform authz.assert_actor(p_user_id);
@@ -3686,7 +3664,7 @@ begin
   limit greatest(coalesce(p_limit, 1000), 1)
   offset greatest(coalesce(p_offset, 0), 0);
 end;
-$function$;
+$$;
 
 -- Resolve uploaded folder paths against the complete server-side hierarchy.
 -- Advisory transaction locks serialize path creation within one project or
@@ -3819,7 +3797,7 @@ create or replace function public.resolve_library_folder_path(
 returns jsonb
 language plpgsql
 set search_path = public
-as $function$
+as $$
 declare
   current_parent_id uuid := base_folder_id;
   folder_row public.library_folders%rowtype;
@@ -3931,7 +3909,7 @@ begin
     'folders', resolved_folders
   );
 end;
-$function$;
+$$;
 
 revoke all on function public.resolve_project_folder_path(uuid, uuid, uuid, text[], text)
   from public, anon, authenticated;
@@ -3956,7 +3934,7 @@ returns void
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $function$
+as $$
 declare
   manifest_file_count integer;
   manifest_total_bytes bigint;
@@ -4171,7 +4149,7 @@ begin
     sealed_storage_path text
   );
 end;
-$function$;
+$$;
 
 -- Extend a live session's deadline after per-file progress. Each successful
 -- completion proves the client is still working, so the deadline slides
@@ -4186,7 +4164,7 @@ returns void
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $function$
+as $$
 begin
   if target_extension_seconds not between 60 and 3600
      or target_max_session_age_seconds not between 600 and 86400 then
@@ -4217,14 +4195,14 @@ begin
   where id = target_session_id
     and status in ('pending_upload', 'verifying', 'uploaded', 'processing');
 end;
-$function$;
+$$;
 
 create or replace function public.refresh_upload_session_status(target_session_id uuid)
 returns text
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $function$
+as $$
 declare
   session_row public.upload_sessions%rowtype;
   pending_file_count integer;
@@ -4298,7 +4276,7 @@ begin
 
   return next_status;
 end;
-$function$;
+$$;
 
 create or replace function public.queue_upload_session_file_processing(
   target_session_id uuid,
@@ -4309,7 +4287,7 @@ returns uuid
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $function$
+as $$
 declare
   session_row public.upload_sessions%rowtype;
   file_row public.upload_session_files%rowtype;
@@ -4361,7 +4339,7 @@ begin
 
   return processing_job_id;
 end;
-$function$;
+$$;
 
 create or replace function public.claim_upload_processing_job(
   target_worker_id text,
@@ -5122,7 +5100,7 @@ returns table(conversation_generation bigint, source_epoch bigint)
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   activity public.memory_conversation_activity%rowtype;
   lease_until timestamptz;
@@ -5209,7 +5187,7 @@ begin
 
   return query select activity.generation, activity.source_epoch;
 end;
-$function$;
+$$;
 
 drop function if exists public.release_memory_conversation_turn(
   text, uuid, uuid, timestamptz
@@ -5224,7 +5202,7 @@ returns boolean
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   activity public.memory_conversation_activity%rowtype;
   next_quiet_until timestamptz;
@@ -5280,7 +5258,7 @@ begin
     and pending.conversation_id = p_conversation_id;
   return true;
 end;
-$function$;
+$$;
 
 create or replace function public.fence_memory_conversation_delete()
 returns trigger
@@ -5542,12 +5520,12 @@ returns setof public.memory_files
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 begin
   perform authz.assert_actor(p_user_id);
   return query select * from public.ensure_user_memory_file_unchecked(p_user_id, p_org_id);
 end;
-$function$;
+$$;
 
 create or replace function public.memory_project_is_private(
   p_project_id uuid
@@ -5685,7 +5663,7 @@ returns table(applied boolean, new_revision bigint)
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   target public.memory_files%rowtype;
   consolidation public.memory_consolidation_states%rowtype;
@@ -5855,7 +5833,7 @@ begin
 
   return query select true, target.revision + 1;
 end;
-$function$;
+$$;
 
 drop function if exists public.wipe_memory_file(uuid, boolean);
 drop function if exists public.wipe_memory_file(uuid, boolean, uuid, text);
@@ -5877,7 +5855,7 @@ returns table(
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 begin
   if not authz.is_trusted_caller() then
     perform authz.assert_actor(p_updated_by);
@@ -5888,7 +5866,7 @@ begin
       p_memory_file_id, p_enabled, p_updated_by, p_source
     );
 end;
-$function$;
+$$;
 
 -- Migration date: 2026-11-01
 -- Batch form of wipe_memory_file for erasure loops (account and
@@ -5911,7 +5889,7 @@ returns table(
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   file_id uuid;
 begin
@@ -5932,7 +5910,7 @@ begin
       from public.wipe_memory_file_unchecked(file_id, p_enabled, p_updated_by, p_source) wiped;
   end loop;
 end;
-$function$;
+$$;
 revoke all on function public.wipe_memory_files(uuid[], boolean, uuid, text)
   from public, anon, authenticated;
 grant execute on function public.wipe_memory_files(uuid[], boolean, uuid, text)
@@ -5945,12 +5923,12 @@ grant execute on function public.wipe_memory_files(uuid[], boolean, uuid, text)
 -- only the person's own memory there; the organization's project memories
 -- are its own, cleared from its Privacy & Data settings.
 drop function if exists public.delete_user_private_memories(uuid);
-CREATE OR REPLACE FUNCTION public.delete_user_private_memories(p_user_id uuid, p_org_id uuid DEFAULT NULL::uuid)
- RETURNS integer
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $$
+create or replace function public.delete_user_private_memories(p_user_id uuid, p_org_id uuid default null::uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to 'public', 'pg_temp'
+as $$
 declare
   target record;
   deleted_projects integer := 0;
@@ -6020,7 +5998,7 @@ returns table(
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   target public.memory_files%rowtype;
   changed_at timestamptz := now();
@@ -6057,7 +6035,7 @@ begin
   return query select true, target.epoch + 1, target.revision + 1,
     changed_at, p_updated_by;
 end;
-$function$;
+$$;
 
 -- Remove superseded scheduler overloads before installing the final API.
 drop function if exists public.schedule_memory_consolidation(
@@ -6079,7 +6057,7 @@ returns table(job_id uuid, generation bigint)
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   state public.memory_consolidation_states%rowtype;
   activity public.memory_conversation_activity%rowtype;
@@ -6429,7 +6407,7 @@ begin
     return query select actor_job_id, actor_generation;
   end if;
 end;
-$function$;
+$$;
 
 create or replace function public.set_memory_consolidation_status(
   p_state_id uuid,
@@ -8201,7 +8179,7 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 declare actor_role text; target_role text;
 begin
   perform authz.assert_actor(p_actor_id);
@@ -8226,7 +8204,7 @@ begin
   perform set_config('mike.departure_successor','',true);
   perform set_config('mike.departure_actor','',true);
 end;
-$function$;
+$$;
 
 create or replace function public.prepare_account_org_departures(p_user_id uuid)
 returns void language plpgsql set search_path = public as $$
@@ -8304,12 +8282,12 @@ drop trigger if exists org_archive_cleanup on public.documents;
 create trigger org_archive_cleanup after delete on public.documents for each row execute function public.org_archive_deleted_item('document');
 
 
-CREATE OR REPLACE FUNCTION public.resolve_org_departure_archive(p_org_id uuid, p_archive_id uuid, p_actor_id uuid, p_successor_id uuid DEFAULT NULL::uuid, p_delete boolean DEFAULT false)
- RETURNS void
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.resolve_org_departure_archive(p_org_id uuid, p_archive_id uuid, p_actor_id uuid, p_successor_id uuid default null::uuid, p_delete boolean default false)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare archived public.org_departure_archives; item_table text; dependent record;
 begin
   if p_delete then
@@ -8436,7 +8414,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 begin
   perform authz.assert_actor(p_actor_id);
   if not authz.is_trusted_caller() and coalesce(public.org_live_member_role(p_org_id, p_actor_id), '') <> 'owner' then
@@ -8448,7 +8426,7 @@ begin
     and exists(select 1 from public.org_members m where m.org_id=p_org_id and m.user_id=p_actor_id and m.role='owner')
   order by a.archived_at,a.id limit greatest(1,least(p_limit,101)) offset greatest(0,p_offset);
 end;
-$function$;
+$$;
 revoke all on function public.list_org_departure_archives(uuid,uuid,integer,integer) from public,anon,authenticated;
 grant execute on function public.list_org_departure_archives(uuid,uuid,integer,integer) to service_role;
 
@@ -8462,7 +8440,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 begin
   perform authz.assert_actor(p_actor_id);
   if not authz.is_trusted_caller() and coalesce(public.org_live_member_role(p_org_id, p_actor_id), '') <> 'owner' then
@@ -8480,7 +8458,7 @@ begin
     and exists(select 1 from public.org_members m where m.org_id=p_org_id and m.user_id=p_actor_id and m.role='owner')
   order by a.expires_at,a.archived_at,a.id limit greatest(1,least(p_limit,5001));
 end;
-$function$;
+$$;
 revoke all on function public.list_org_departure_work(uuid,uuid,integer) from public,anon,authenticated;
 grant execute on function public.list_org_departure_work(uuid,uuid,integer) to service_role;
 
@@ -8753,12 +8731,12 @@ do $$ declare t text; begin
   end loop;
 end $$;
 
-CREATE OR REPLACE FUNCTION public.soft_delete_organization(p_org_id uuid, p_actor_id uuid)
- RETURNS void
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.soft_delete_organization(p_org_id uuid, p_actor_id uuid)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare org public.organizations; actor_role text;
 begin
   perform authz.assert_mfa_if_enrolled();
@@ -8775,12 +8753,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION public.restore_organization(p_org_id uuid, p_actor_id uuid)
- RETURNS void
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.restore_organization(p_org_id uuid, p_actor_id uuid)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare org public.organizations; actor_role text;
 begin
   perform authz.assert_mfa_if_enrolled();
@@ -9353,7 +9331,7 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 declare target_email text;
 begin
   perform authz.assert_actor(p_actor_id);
@@ -9371,14 +9349,14 @@ begin
     values(p_org_id,p_actor_id,'org.private_content.permission_changed',target_email,'organization',
       jsonb_build_object('target_user_id',p_target_id,'enabled',p_enabled));
 end;
-$function$;
+$$;
 
 create or replace function public.open_org_private_content(p_org_id uuid, p_actor_id uuid, p_kind text, p_item_id uuid)
 returns void
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 declare item_title text;
 begin
   perform authz.assert_actor(p_actor_id);
@@ -9397,14 +9375,14 @@ begin
     values(p_org_id,p_actor_id,'org.private_content.opened',left(item_title,300),'organization',
       jsonb_build_object('kind',p_kind,'item_id',p_item_id,'access','viewer'));
 end;
-$function$;
+$$;
 
 create or replace function public.close_org_private_content(p_org_id uuid, p_actor_id uuid, p_kind text, p_item_id uuid)
 returns void
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 begin
   perform authz.assert_actor(p_actor_id);
   delete from public.org_private_content_access where org_id=p_org_id and user_id=p_actor_id and kind=p_kind and item_id=p_item_id;
@@ -9413,7 +9391,7 @@ begin
       values(p_org_id,p_actor_id,'org.private_content.closed','organization',jsonb_build_object('kind',p_kind,'item_id',p_item_id));
   end if;
 end;
-$function$;
+$$;
 
 create or replace function public.list_org_private_content(p_org_id uuid, p_actor_id uuid, p_limit integer DEFAULT 50, p_offset integer DEFAULT 0, p_search text DEFAULT ''::text)
 returns table(kind text, item_id uuid, title text, user_id uuid, display_name text, email text, has_access boolean)
@@ -9421,7 +9399,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 declare page_end bigint := greatest(0,p_offset)::bigint+greatest(1,least(p_limit,101));
 begin
   perform authz.assert_actor(p_actor_id);
@@ -9469,7 +9447,7 @@ begin
     order by lower(item.title) nulls last,item.kind,item.item_id
     limit greatest(1,least(p_limit,101)) offset greatest(0,p_offset);
 end;
-$function$;
+$$;
 
 -- Removal, demotion and revocation erase explicit access rather than letting
 -- old grants reappear when a member is promoted or re-enabled later.
@@ -9524,7 +9502,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 begin
   perform authz.assert_actor(p_user_id);
   return query
@@ -9534,7 +9512,7 @@ begin
       and public.can_access_org_private_content(a.org_id,a.user_id)
     order by a.org_id,a.kind,a.item_id limit 500 offset greatest(0,p_offset);
 end;
-$function$;
+$$;
 revoke all on function public.list_org_private_content_access(uuid[],text,integer) from public,anon,authenticated;
 grant execute on function public.list_org_private_content_access(uuid[],text,integer) to service_role;
 
@@ -9904,7 +9882,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 begin
   perform authz.assert_actor(p_actor_id);
   return query
@@ -9940,7 +9918,7 @@ begin
   limit greatest(0, least(coalesce(p_limit, 21), 51))
   offset greatest(0, coalesce(p_offset, 0));
 end;
-$function$;
+$$;
 revoke all on function public.organization_audit_actors(uuid,uuid,text,integer,integer) from public,anon,authenticated;
 grant execute on function public.organization_audit_actors(uuid,uuid,text,integer,integer) to service_role;
 
@@ -10110,7 +10088,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 declare candidates text; filtered text; result jsonb; ordering text;
 begin
   perform authz.assert_actor(p_actor_id, p_actor_email);
@@ -10187,7 +10165,7 @@ begin
   execute filtered into result using p_org_id,p_actor_id,p_actor_email,coalesce(p_filter,'{}'::jsonb),p_limit,p_offset;
   return result;
 end;
-$function$;
+$$;
 revoke all on function public.organization_audit_events_page(uuid,uuid,text,jsonb,text,text,integer,integer) from public,anon,authenticated;
 grant execute on function public.organization_audit_events_page(uuid,uuid,text,jsonb,text,text,integer,integer) to service_role;
 
@@ -10391,7 +10369,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 declare result jsonb; project_allowed boolean; page_limit integer:=least(greatest(coalesce(p_limit,10),1),20);
 begin
   perform authz.assert_actor(p_user_id, p_user_email);
@@ -10459,7 +10437,7 @@ begin
     ) order by document_id,version_id) from page),'[]'::jsonb)) into result;
   return result;
 end;
-$function$;
+$$;
 
 create or replace function public.read_document_text(
   p_user_id text,
@@ -12293,7 +12271,7 @@ create or replace function public.publish_playbook_review(p_run_id uuid, p_user_
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO ''
-AS $function$
+AS $$
 declare
   v_run public.playbook_runs%rowtype;
   v_current uuid;
@@ -12470,7 +12448,7 @@ begin
   end if;
   return jsonb_build_object('disposition', v_disposition, 'run', to_jsonb(v_run), 'version', v_version);
 end;
-$function$;
+$$;
 revoke all on function public.publish_playbook_review(uuid, uuid, text, jsonb, uuid, uuid, text, jsonb, jsonb)
   from public, anon, authenticated;
 grant execute on function public.publish_playbook_review(uuid, uuid, text, jsonb, uuid, uuid, text, jsonb, jsonb)
@@ -12998,7 +12976,8 @@ stable
 security definer
 set search_path = ''
 as $$
-  select authz.accessible_project_ids();
+  select a.project_id
+  from public.project_list_access(auth.uid()::text, authz.email(), null) a;
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -13420,12 +13399,12 @@ $$;
 -- audit.chat_turn: lib/audit.ts enqueueChatTurnAudit, after a chat turn.
 -- The worker fans the turn out into audit rows attributed to base.userId in
 -- base.orgId, so both are bound to the caller.
-CREATE OR REPLACE FUNCTION authz.job_audit_chat_turn(p_payload jsonb, OUT o_payload jsonb, OUT o_dedupe text, OUT o_max_attempts integer)
- RETURNS record
- LANGUAGE plpgsql
- STABLE
- SET search_path TO ''
-AS $$
+create or replace function authz.job_audit_chat_turn(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
 declare
   v_base jsonb := p_payload -> 'base';
   v_events jsonb := p_payload -> 'events';
@@ -13518,12 +13497,12 @@ $$;
 -- export.build: application/exports/requestExport.ts startUserExport, behind
 -- POST /user/exports. The worker builds an archive of payload.userId's data
 -- (resolving grants with payload.userEmail) and parks it under exports/<user>/.
-CREATE OR REPLACE FUNCTION authz.job_export_build(p_payload jsonb, OUT o_payload jsonb, OUT o_dedupe text, OUT o_max_attempts integer)
- RETURNS record
- LANGUAGE plpgsql
- STABLE
- SET search_path TO ''
-AS $$
+create or replace function authz.job_export_build(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
 declare
   v_type text;
   v_org uuid;
@@ -13708,12 +13687,12 @@ $$;
 -- extraction.extract: lib/queue/extractionQueue.ts enqueueExtraction, from
 -- the tabular generate and regenerate-cell routes. The worker fills a row's
 -- cells with payload.userId's model and API keys.
-CREATE OR REPLACE FUNCTION authz.job_extraction_extract(p_payload jsonb, OUT o_payload jsonb, OUT o_dedupe text, OUT o_max_attempts integer)
- RETURNS record
- LANGUAGE plpgsql
- STABLE
- SET search_path TO ''
-AS $$
+create or replace function authz.job_extraction_extract(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
 declare
   v_review uuid;
   v_row uuid;
@@ -13820,12 +13799,12 @@ $$;
 -- The worker re-reads the run row; the payload adds the document text, the
 -- instructions, the address grants are resolved with and the version the
 -- review's edits must apply to.
-CREATE OR REPLACE FUNCTION authz.job_playbook_review(p_payload jsonb, OUT o_payload jsonb, OUT o_dedupe text, OUT o_max_attempts integer)
- RETURNS record
- LANGUAGE plpgsql
- STABLE
- SET search_path TO ''
-AS $$
+create or replace function authz.job_playbook_review(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
 declare
   v_run uuid;
   v_run_row record;
@@ -15365,12 +15344,12 @@ grant update (
 -- Row-level security cannot tell one column from another, so the owner-only
 -- columns are guarded here: a signed-in caller changes them only as an owner
 -- of the organization. The trusted path is unaffected.
-CREATE OR REPLACE FUNCTION public.organizations_guard_owner_columns()
- RETURNS trigger
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.organizations_guard_owner_columns()
+ returns trigger
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 begin
   perform authz.assert_mfa_if_enrolled();
   if (new.allow_member_exports is distinct from old.allow_member_exports
@@ -16047,12 +16026,12 @@ end;
 $$;
 
 -- The owner/admin check shared by the key writers.
-CREATE OR REPLACE FUNCTION public.org_api_key_assert_manager(p_org_id uuid)
- RETURNS void
- LANGUAGE plpgsql
- STABLE
- SET search_path TO ''
-AS $$
+create or replace function public.org_api_key_assert_manager(p_org_id uuid)
+ returns void
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
 begin
   perform authz.assert_mfa_if_enrolled();
   if not authz.is_trusted_caller() and not authz.is_team_org_admin(p_org_id) then
@@ -16195,6 +16174,81 @@ $$;
 -- organization owner (resolveOrgContentRole). Anyone else is told "no", which
 -- is also what they are told when the check fails.
 
+create or replace function public.org_item_is_ownerless(p_kind text, p_item_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when not (
+      authz.is_trusted_caller()
+      or authz.is_org_owner(case p_kind
+        when 'project' then (select p.org_id from public.projects p where p.id = p_item_id)
+        when 'skill' then (select w.org_id from public.skills w where w.id = p_item_id)
+      end)
+    ) then false
+    else case p_kind
+      when 'project' then coalesce((
+        select public.project_is_ownerless(p.id, p.user_id, p.org_id)
+        from public.projects p where p.id = p_item_id
+      ), false)
+      when 'skill' then coalesce((
+        select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
+        from public.skills w where w.id = p_item_id
+      ), false)
+      else false
+    end
+  end;
+$$;
+
+create or replace function public.ownerless_org_item_ids(p_org_ids uuid[])
+returns table(kind text, item_id uuid)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  -- project_is_ownerless / skill_is_ownerless, written as anti-joins so
+  -- the planner evaluates them for the whole set at once instead of calling
+  -- a function (three subqueries) per private item. Keep the conditions in
+  -- step with those functions: not archived, creator no longer a member of
+  -- the item's organization, and no 'owner' override. Only organizations the
+  -- caller owns are answered for.
+  with owned as materialized (
+    select o.id from unnest(p_org_ids) o(id)
+    where authz.is_trusted_caller() or authz.is_org_owner(o.id)
+  )
+  select 'project'::text, p.id
+  from public.projects p
+  where p.org_id in (select id from owned)
+    and p.visibility <> 'organization'
+    and p.archived_at is null
+    and not exists (
+      select 1 from public.org_members creator
+      where creator.org_id = p.org_id and creator.user_id = p.user_id
+    )
+    and not exists (
+      select 1 from public.project_org_access_overrides o
+      where o.project_id = p.id and o.role = 'owner'
+    )
+  union all
+  select 'skill'::text, w.id
+  from public.skills w
+  where w.org_id in (select id from owned)
+    and w.visibility <> 'organization'
+    and w.archived_at is null
+    and not exists (
+      select 1 from public.org_members creator
+      where creator.org_id = w.org_id and creator.user_id = w.user_id
+    )
+    and not exists (
+      select 1 from public.skill_org_access_overrides o
+      where o.skill_id = w.id and o.role = 'owner'
+    );
+$$;
+
 -- ===========================================================================
 -- Departure archives
 -- ===========================================================================
@@ -16272,12 +16326,12 @@ $$;
 -- recorded after a deletion). Events the database itself records
 -- (private-content access, departures, deletion, restore, purge) cannot be
 -- written this way. The trusted path records for any user, as before.
-CREATE OR REPLACE FUNCTION public.record_audit_event(p_user_id uuid, p_action text, p_status text DEFAULT 'completed'::text, p_title text DEFAULT NULL::text, p_surface text DEFAULT NULL::text, p_org_id uuid DEFAULT NULL::uuid, p_project_id uuid DEFAULT NULL::uuid, p_chat_id uuid DEFAULT NULL::uuid, p_document_id uuid DEFAULT NULL::uuid, p_review_id uuid DEFAULT NULL::uuid, p_model text DEFAULT NULL::text, p_detail jsonb DEFAULT NULL::jsonb, p_user_email text DEFAULT NULL::text)
- RETURNS uuid
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.record_audit_event(p_user_id uuid, p_action text, p_status text default 'completed'::text, p_title text default null::text, p_surface text default null::text, p_org_id uuid default null::uuid, p_project_id uuid default null::uuid, p_chat_id uuid default null::uuid, p_document_id uuid default null::uuid, p_review_id uuid default null::uuid, p_model text default null::text, p_detail jsonb default null::jsonb, p_user_email text default null::text)
+ returns uuid
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare
   v_trusted boolean := authz.is_trusted_caller();
   v_org uuid := p_org_id;
@@ -17139,6 +17193,76 @@ grant execute on function public.resolve_project_folder_path(uuid, uuid, uuid, t
 -- checkProjectAccess, the accessible-project list and the organization's
 -- resource list ask these only for organizations the caller owns. A
 -- signed-in caller gets an answer only there: elsewhere false / nothing.
+
+create or replace function public.org_item_is_ownerless(p_kind text, p_item_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case p_kind
+    when 'project' then coalesce((
+      select public.project_is_ownerless(p.id, p.user_id, p.org_id)
+      from public.projects p
+      where p.id = p_item_id
+        and (authz.is_trusted_caller() or authz.is_org_owner(p.org_id))
+    ), false)
+    when 'skill' then coalesce((
+      select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
+      from public.skills w
+      where w.id = p_item_id
+        and (authz.is_trusted_caller() or authz.is_org_owner(w.org_id))
+    ), false)
+    else false
+  end;
+$$;
+
+create or replace function public.ownerless_org_item_ids(p_org_ids uuid[])
+returns table(kind text, item_id uuid)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  -- project_is_ownerless / skill_is_ownerless, written as anti-joins so
+  -- the planner evaluates them for the whole set at once instead of calling
+  -- a function (three subqueries) per private item. Keep the conditions in
+  -- step with those functions: not archived, creator no longer a member of
+  -- the item's organization, and no 'owner' override.
+  with orgs as materialized (
+    select distinct requested.id
+    from unnest(p_org_ids) as requested(id)
+    where authz.is_trusted_caller() or authz.is_org_owner(requested.id)
+  )
+  select 'project'::text, p.id
+  from public.projects p
+  where p.org_id in (select orgs.id from orgs)
+    and p.visibility <> 'organization'
+    and p.archived_at is null
+    and not exists (
+      select 1 from public.org_members creator
+      where creator.org_id = p.org_id and creator.user_id = p.user_id
+    )
+    and not exists (
+      select 1 from public.project_org_access_overrides o
+      where o.project_id = p.id and o.role = 'owner'
+    )
+  union all
+  select 'skill'::text, w.id
+  from public.skills w
+  where w.org_id in (select orgs.id from orgs)
+    and w.visibility <> 'organization'
+    and w.archived_at is null
+    and not exists (
+      select 1 from public.org_members creator
+      where creator.org_id = w.org_id and creator.user_id = w.user_id
+    )
+    and not exists (
+      select 1 from public.skill_org_access_overrides o
+      where o.skill_id = w.id and o.role = 'owner'
+    );
+$$;
 
 revoke all on function public.org_item_is_ownerless(text, uuid) from public, anon;
 revoke all on function public.ownerless_org_item_ids(uuid[]) from public, anon;
@@ -19676,7 +19800,7 @@ returns setof public.memory_files
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 begin
   if p_org_id is not null and not exists (
     select 1 from public.active_org_members member
@@ -19710,7 +19834,7 @@ begin
       and file.user_id = p_user_id
       and file.org_id is not distinct from p_org_id;
 end;
-$function$;
+$$;
 
 revoke all on function public.ensure_user_memory_file_unchecked(uuid, uuid)
   from public, anon, authenticated;
@@ -19755,7 +19879,7 @@ returns table(
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   target public.memory_files%rowtype;
   changed_at timestamptz := now();
@@ -19792,7 +19916,7 @@ begin
     changed_at,
     p_updated_by;
 end;
-$function$;
+$$;
 
 revoke all on function public.wipe_memory_file_unchecked(uuid, boolean, uuid, text)
   from public, anon, authenticated;
@@ -19829,12 +19953,12 @@ grant execute on function authz.assert_memory_file_manager(uuid) to authenticate
 -- Organization content purge (DELETE /orgs/:orgId/data/:kind, owner only).
 -- The chats and memory files it reaches belong to other members, so a
 -- signed-in owner reaches them only through these.
-CREATE OR REPLACE FUNCTION public.purge_org_chats(p_org_id uuid, p_actor_id uuid)
- RETURNS integer
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.purge_org_chats(p_org_id uuid, p_actor_id uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare
   v_count integer;
 begin
@@ -19851,12 +19975,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION public.wipe_org_memories(p_org_id uuid, p_actor_id uuid)
- RETURNS integer
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.wipe_org_memories(p_org_id uuid, p_actor_id uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare
   v_file uuid;
   v_count integer := 0;
@@ -21714,12 +21838,12 @@ grant execute on function public.playbook_running_replacements(uuid, uuid, text)
 -- deleteOrgPlaybooks (modules/orgs/orgs.dataCleanup.ts) for an organization
 -- owner, who cannot see a private playbook to delete it directly. The storage
 -- triggers queue the files' cleanup. Returns the number of playbooks deleted.
-CREATE OR REPLACE FUNCTION public.purge_org_playbooks(p_org_id uuid, p_user_id uuid)
- RETURNS integer
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.purge_org_playbooks(p_org_id uuid, p_user_id uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare
   v_deleted integer;
 begin
@@ -23022,6 +23146,53 @@ to authenticated, service_role;
 -- user; the extraction worker calls renew/finish with the secret key. A user
 -- needs editor rights on the review, and holds a lease for at most the
 -- application's 300 seconds per claim or renewal.
+
+create or replace function public.renew_tabular_review_generation(
+  target_review_id uuid,
+  target_generation_id uuid,
+  lease_seconds integer default 300
+)
+returns boolean
+language sql
+security definer
+set search_path = ''
+as $$
+  update public.tabular_reviews
+     set generation_lease_expires_at = now()
+       + make_interval(secs => greatest(60, least(
+           lease_seconds,
+           case when authz.is_trusted_caller() then 3600 else 300 end
+         )))
+   where id = target_review_id
+     and active_generation_id = target_generation_id
+     and (
+       authz.is_trusted_caller()
+       or authz.role_at_least(authz.review_role(target_review_id), 'editor')
+     )
+  returning true;
+$$;
+
+create or replace function public.finish_tabular_review_generation(
+  target_review_id uuid,
+  target_generation_id uuid
+)
+returns boolean
+language sql
+security definer
+set search_path = ''
+as $$
+  update public.tabular_reviews
+     set updated_at = now(),
+         active_generation_id = null,
+         generation_lease_expires_at = null
+   where id = target_review_id
+     and active_generation_id = target_generation_id
+     and (
+       authz.is_trusted_caller()
+       or authz.role_at_least(authz.review_role(target_review_id), 'editor')
+     )
+  returning true;
+$$;
 
 revoke all on function
   public.begin_tabular_review_generation(uuid, timestamptz, uuid, integer),
@@ -24470,6 +24641,16 @@ grant execute on function authz.check_request() to authenticated, service_role;
 -- ---------------------------------------------------------------------------
 -- 3. Project ids from the set-based list.
 -- ---------------------------------------------------------------------------
+create or replace function authz.project_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select authz.accessible_project_ids();
+$$;
+
 revoke all on function authz.project_ids() from public, anon;
 grant execute on function authz.project_ids() to authenticated, service_role;
 

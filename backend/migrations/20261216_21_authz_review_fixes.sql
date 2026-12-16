@@ -24,12 +24,12 @@
 -- ---------------------------------------------------------------------------
 -- 1. Job validators
 -- ---------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION authz.job_extraction_extract(p_payload jsonb, OUT o_payload jsonb, OUT o_dedupe text, OUT o_max_attempts integer)
- RETURNS record
- LANGUAGE plpgsql
- STABLE
- SET search_path TO ''
-AS $$
+create or replace function authz.job_extraction_extract(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
 declare
   v_review uuid;
   v_row uuid;
@@ -85,12 +85,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION authz.job_playbook_review(p_payload jsonb, OUT o_payload jsonb, OUT o_dedupe text, OUT o_max_attempts integer)
- RETURNS record
- LANGUAGE plpgsql
- STABLE
- SET search_path TO ''
-AS $$
+create or replace function authz.job_playbook_review(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
 declare
   v_run uuid;
   v_run_row record;
@@ -150,12 +150,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION authz.job_audit_chat_turn(p_payload jsonb, OUT o_payload jsonb, OUT o_dedupe text, OUT o_max_attempts integer)
- RETURNS record
- LANGUAGE plpgsql
- STABLE
- SET search_path TO ''
-AS $$
+create or replace function authz.job_audit_chat_turn(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
 declare
   v_base jsonb := p_payload -> 'base';
   v_events jsonb := p_payload -> 'events';
@@ -245,12 +245,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION authz.job_export_build(p_payload jsonb, OUT o_payload jsonb, OUT o_dedupe text, OUT o_max_attempts integer)
- RETURNS record
- LANGUAGE plpgsql
- STABLE
- SET search_path TO ''
-AS $$
+create or replace function authz.job_export_build(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
 declare
   v_type text;
   v_org uuid;
@@ -365,12 +365,12 @@ $$;
 -- ---------------------------------------------------------------------------
 -- 2. Second-factor check in the functions behind step-up routes
 -- ---------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.org_api_key_assert_manager(p_org_id uuid)
- RETURNS void
- LANGUAGE plpgsql
- STABLE
- SET search_path TO ''
-AS $$
+create or replace function public.org_api_key_assert_manager(p_org_id uuid)
+ returns void
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
 begin
   perform authz.assert_mfa_if_enrolled();
   if not authz.is_trusted_caller() and not authz.is_team_org_admin(p_org_id) then
@@ -379,12 +379,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION public.replace_org_router_models(target_org_id uuid, target_router text, target_model_ids text[])
- RETURNS void
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.replace_org_router_models(target_org_id uuid, target_router text, target_model_ids text[])
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 begin
   perform authz.assert_mfa_if_enrolled();
   if not authz.is_trusted_caller() and not authz.is_team_org_admin(target_org_id) then
@@ -422,12 +422,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION public.soft_delete_organization(p_org_id uuid, p_actor_id uuid)
- RETURNS void
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.soft_delete_organization(p_org_id uuid, p_actor_id uuid)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare org public.organizations; actor_role text;
 begin
   perform authz.assert_mfa_if_enrolled();
@@ -444,12 +444,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION public.restore_organization(p_org_id uuid, p_actor_id uuid)
- RETURNS void
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.restore_organization(p_org_id uuid, p_actor_id uuid)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare org public.organizations; actor_role text;
 begin
   perform authz.assert_mfa_if_enrolled();
@@ -467,12 +467,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION public.purge_org_chats(p_org_id uuid, p_actor_id uuid)
- RETURNS integer
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.purge_org_chats(p_org_id uuid, p_actor_id uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare
   v_count integer;
 begin
@@ -489,12 +489,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION public.wipe_org_memories(p_org_id uuid, p_actor_id uuid)
- RETURNS integer
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.wipe_org_memories(p_org_id uuid, p_actor_id uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare
   v_file uuid;
   v_count integer := 0;
@@ -518,12 +518,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION public.purge_org_playbooks(p_org_id uuid, p_user_id uuid)
- RETURNS integer
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.purge_org_playbooks(p_org_id uuid, p_user_id uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare
   v_deleted integer;
 begin
@@ -540,12 +540,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION public.delete_user_private_memories(p_user_id uuid, p_org_id uuid DEFAULT NULL::uuid)
- RETURNS integer
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'public', 'pg_temp'
-AS $$
+create or replace function public.delete_user_private_memories(p_user_id uuid, p_org_id uuid default null::uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to 'public', 'pg_temp'
+as $$
 declare
   target record;
   deleted_projects integer := 0;
@@ -606,12 +606,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION public.organizations_guard_owner_columns()
- RETURNS trigger
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.organizations_guard_owner_columns()
+ returns trigger
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 begin
   perform authz.assert_mfa_if_enrolled();
   if (new.allow_member_exports is distinct from old.allow_member_exports
@@ -624,12 +624,12 @@ begin
 end;
 $$;
 
-CREATE OR REPLACE FUNCTION public.resolve_org_departure_archive(p_org_id uuid, p_archive_id uuid, p_actor_id uuid, p_successor_id uuid DEFAULT NULL::uuid, p_delete boolean DEFAULT false)
- RETURNS void
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.resolve_org_departure_archive(p_org_id uuid, p_archive_id uuid, p_actor_id uuid, p_successor_id uuid default null::uuid, p_delete boolean default false)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare archived public.org_departure_archives; item_table text; dependent record;
 begin
   if p_delete then
@@ -671,12 +671,12 @@ $$;
 -- ---------------------------------------------------------------------------
 -- 3. Organization audit events
 -- ---------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.record_audit_event(p_user_id uuid, p_action text, p_status text DEFAULT 'completed'::text, p_title text DEFAULT NULL::text, p_surface text DEFAULT NULL::text, p_org_id uuid DEFAULT NULL::uuid, p_project_id uuid DEFAULT NULL::uuid, p_chat_id uuid DEFAULT NULL::uuid, p_document_id uuid DEFAULT NULL::uuid, p_review_id uuid DEFAULT NULL::uuid, p_model text DEFAULT NULL::text, p_detail jsonb DEFAULT NULL::jsonb, p_user_email text DEFAULT NULL::text)
- RETURNS uuid
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO ''
-AS $$
+create or replace function public.record_audit_event(p_user_id uuid, p_action text, p_status text default 'completed'::text, p_title text default null::text, p_surface text default null::text, p_org_id uuid default null::uuid, p_project_id uuid default null::uuid, p_chat_id uuid default null::uuid, p_document_id uuid default null::uuid, p_review_id uuid default null::uuid, p_model text default null::text, p_detail jsonb default null::jsonb, p_user_email text default null::text)
+ returns uuid
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare
   v_trusted boolean := authz.is_trusted_caller();
   v_org uuid := p_org_id;
