@@ -262,7 +262,7 @@ maybeDescribe("cross-domain application paths as the signed-in user", () => {
     // -----------------------------------------------------------------------
 
     it("stores a generated document under the id the guarded version function accepts", async () => {
-        const { generateDocx } = await import("../../modules/chat/engine/tools/documentOps");
+        const { generateDocx } = await import("../../modules/chat/engine/tools/documentOps.js");
         const out = (await generateDocx(
             "Memo",
             [{ heading: "One", content: "Body" }],
