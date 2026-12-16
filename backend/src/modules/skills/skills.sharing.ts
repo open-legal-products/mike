@@ -4,6 +4,10 @@ import { findMissingUserEmails, loadProfileUsersByEmail } from "../../lib/userLo
 import { type ProjectRole } from "../../lib/permissions";
 import { deleteOrgAccessOverride, findAssignableOrgMembers, isOrgAssignableRole, listOrgAccessPeople, setOrgAccessOverrides } from "../../lib/orgAccessOverrides";
 import { resolveSkillAccess, resolveCreatorScopedSkill } from "./skills.access";
+import { dbAccessMode } from "../../lib/userDb";
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type ListSharesResult =
   | { ok: true; shares: unknown[] }
@@ -168,6 +172,41 @@ export async function deleteSkillShare(
 > {
   const { skillId, shareId, userId, userEmail } = params;
 
+  // As the signed-in user, grant rows are closed to direct writes: the
+  // database's unshare_skill applies the Owner check and removes the row.
+  if (dbAccessMode() === "user") {
+    if (!UUID_RE.test(skillId)) return { ok: false, kind: "not_found" };
+    if (!UUID_RE.test(shareId))
+      return {
+        ok: false,
+        kind: "share_not_found",
+        detail: "Access grant not found",
+      };
+    const { data, error } = await db.rpc("unshare_skill", {
+      p_skill_id: skillId,
+      p_user_id: userId,
+      p_user_email: userEmail ?? "",
+      p_share_id: shareId,
+    });
+    if (error?.code === "P0002") return { ok: false, kind: "not_found" };
+    if (error) return { ok: false, kind: "db_error", error };
+    if (data !== true) {
+      const { data: skill } = await db
+        .from("skills")
+        .select("org_id")
+        .eq("id", skillId)
+        .maybeSingle();
+      return {
+        ok: false,
+        kind: "share_not_found",
+        detail: skill?.org_id
+          ? "Access override not found"
+          : "Access grant not found",
+      };
+    }
+    return { ok: true };
+  }
+
   const skill = await resolveCreatorScopedSkill(
     db,
     skillId,
@@ -249,6 +288,25 @@ export async function shareSkill(
       kind: "self_share",
       detail: "You cannot share a skill with yourself.",
     };
+  }
+
+  // As the signed-in user, grant rows are closed to direct writes: the
+  // database's share_skill runs every check below, in the same order and
+  // with the same messages, and writes the batch in one statement.
+  if (dbAccessMode() === "user") {
+    if (!UUID_RE.test(skillId)) return { ok: false, kind: "not_found" };
+    const { error } = await db.rpc("share_skill", {
+      p_skill_id: skillId,
+      p_user_id: userId,
+      p_user_email: userEmail ?? "",
+      p_emails: normalizedEmails,
+      p_role: typeof role === "string" ? role : null,
+    });
+    if (!error) return { ok: true };
+    if (error.code === "P0002") return { ok: false, kind: "not_found" };
+    if (error.code === "22023")
+      return { ok: false, kind: "validation", detail: error.message };
+    return { ok: false, kind: "db_error", error };
   }
 
   // Any effective Owner may manage access. Personal grants are stored by

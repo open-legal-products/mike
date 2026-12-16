@@ -1,5 +1,6 @@
 // skills submissions — implementation behind the module facade.
 import { type Db } from "../../lib/supabase";
+import { dbAccessMode } from "../../lib/userDb";
 import { OpenSourceSubmissionRow, OpenSourceSubmissionSummary, SkillRecord, SkillContributor, DEFAULT_SKILL_CONTRIBUTOR } from "./skills.types";
 
 import { metadataFromSkillRecord, normalizeContributors, contributorFromName } from "./skills.serialization";
@@ -132,6 +133,39 @@ export async function submitOpenSourceSkill(
     publicContributors,
     requestedContributorMode,
   );
+
+  // As the signed-in user the submissions table is closed to writes:
+  // submit_skill_open_source re-reads the skill, takes the snapshot's
+  // content from it, and creates or refreshes the pending submission.
+  if (dbAccessMode() === "user") {
+    const { data, error } = await db.rpc("submit_skill_open_source", {
+      p_skill_id: skillId,
+      p_user_id: userId,
+      p_user_email: userEmail ?? null,
+      p_contributor_mode: requestedContributorMode,
+      p_snapshot: snapshot,
+    });
+    if (error?.code === "P0002") return { ok: false, kind: "not_found" };
+    if (error?.code === "22023")
+      return { ok: false, kind: "validation", detail: error.message };
+    const row = (Array.isArray(data) ? data[0] : data) as
+      | (OpenSourceSubmissionRow & { mode?: string })
+      | null
+      | undefined;
+    if (error || !row) {
+      return {
+        ok: false,
+        kind: "db_error",
+        error: error ?? new Error("Submission returned no data"),
+      };
+    }
+    const mode = row.mode === "updated" ? "updated" : "created";
+    return {
+      ok: true,
+      status: mode === "updated" ? 200 : 201,
+      body: { ...toOpenSourceSubmissionSummary(row), mode },
+    };
+  }
 
   const { data: pendingSubmission, error: pendingError } = await db
     .from("skill_open_source_submissions")
