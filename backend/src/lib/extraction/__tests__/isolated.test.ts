@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -15,6 +15,7 @@ import {
 } from "../isolated";
 import { ExtractionParseError } from "../failure";
 import { extractionMemoryMb, extractionTimeoutMs } from "../limits";
+import { KILL_CONFIRM_MS } from "../parserUser";
 import { diagnosticErrorTags } from "../../observability/sentryPrivacy";
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -170,11 +171,12 @@ describe("runIsolatedExtraction", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32")("starts the parser as EXTRACTION_USER_ID, owning only its scratch directory", async () => {
-    // Taking another user needs root: the real ownership change and user
+  it.skipIf(process.platform === "win32")("starts the parser as EXTRACTION_USER_ID, sharing only its scratch directory", async () => {
+    // Taking another user needs root: the real group change and user
     // switch are checked in the backend image; here the parser
     // starts as this user with the options the backend chose.
     vi.stubEnv("EXTRACTION_USER_ID", "10001");
+    const root = vi.spyOn(process, "getuid").mockReturnValue(0);
     vi.mocked(chown).mockResolvedValueOnce();
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
     vi.mocked(spawn).mockImplementationOnce(((command: string, args: string[], { uid: _uid, gid: _gid, ...options }: object & { uid?: number; gid?: number }) =>
@@ -183,16 +185,124 @@ describe("runIsolatedExtraction", () => {
     const options = vi.mocked(spawn).mock.calls.at(-1)?.[2];
     expect(options).toMatchObject({ uid: 10001, gid: 10001 });
     expect(options?.env?.HOME).toBe(options?.env?.TMPDIR);
-    expect(chown).toHaveBeenCalledWith(options?.env?.TMPDIR, 10001, 10001);
+    expect(chown).toHaveBeenCalledWith(options?.env?.TMPDIR, -1, 10001);
+    root.mockRestore();
   });
 
   it.skipIf(process.platform === "win32")("removes the scratch directory when the parser cannot be given it", async () => {
     vi.stubEnv("EXTRACTION_USER_ID", "10001");
+    const root = vi.spyOn(process, "getuid").mockReturnValue(0);
     vi.mocked(chown).mockRejectedValueOnce(Object.assign(new Error("EPERM"), { code: "EPERM" }));
-    await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).rejects.toThrow();
+    const error = await runIsolatedExtraction("pdfForModel", async () => onePagePdf()).catch((caught: unknown) => caught);
+    root.mockRestore();
+    expect(diagnosticErrorTags(error)).toMatchObject({ error_kind: "extraction.parser_unavailable", failure_code: "EPERM" });
     const scratch = String(vi.mocked(chown).mock.calls.at(-1)?.[0]);
     expect(path.basename(scratch)).toMatch(/^mike-extraction-/);
     expect(existsSync(scratch)).toBe(false);
+  });
+
+  // Never as the backend's own user: with neither root nor the image's
+  // helper, the parser is unavailable, and nothing is started or left behind.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("refuses a parser user it cannot switch to", async () => {
+    vi.stubEnv("EXTRACTION_USER_ID", "10001");
+    vi.stubEnv("MIKE_PARSER_HELPER", "");
+    vi.mocked(chown).mockClear();
+    await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).rejects.toMatchObject({ kind: "extraction.parser_unavailable" });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(chown).not.toHaveBeenCalled();
+  });
+
+  // The backend image runs the backend as mike-backend, which cannot start a
+  // process as another user or signal one: its setuid helper does both. The
+  // real switch is checked in the image (scripts/test-backend-user.cjs); here
+  // a stand-in helper runs the parser as this user.
+  describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("through the backend image's helper", () => {
+    let directory: string;
+    let log: string;
+    beforeEach(() => {
+      directory = mkdtempSync(path.join(tmpdir(), "mike-parser-helper-"));
+      log = path.join(directory, "log");
+      vi.stubEnv("EXTRACTION_USER_ID", "10001");
+    });
+    afterEach(async () => {
+      await stopExtractionProcess();
+      rmSync(directory, { recursive: true, force: true });
+    });
+
+    function helper(body: string): string {
+      const file = path.join(directory, "mike-as-parser");
+      writeFileSync(file, `#!/bin/sh\necho "$*" >> "${log}"\n${body}\n`);
+      chmodSync(file, 0o755);
+      vi.stubEnv("MIKE_PARSER_HELPER", file);
+      return file;
+    }
+
+    const entry = path.join(__dirname, "..", "process.ts");
+    const parse = `  parser) exec "${process.execPath}" --disable-wasm-trap-handler --max-old-space-size="$2" --require "${require.resolve("tsx/cjs")}" "${entry}" ;;`;
+    const remove = '  remove) find "$2" -mindepth 1 -delete ;;';
+
+    it("starts the parser through the helper, which also stops it and its process group", async () => {
+      const fake = helper(['case "$1" in', parse, '  kill) kill -9 -"$2" ;;', remove, "esac"].join("\n"));
+      vi.mocked(chown).mockResolvedValueOnce();
+      await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).resolves.toContain("24CV-1234");
+      const [command, args, options] = vi.mocked(spawn).mock.calls.at(-1)!;
+      expect([command, ...args].slice(-3)).toEqual([fake, "parser", String(extractionMemoryMb())]);
+      expect(options).not.toHaveProperty("uid");
+      expect(options?.env).not.toHaveProperty("EXTRACTION_USER_ID");
+      expect(options?.env).not.toHaveProperty("MIKE_PARSER_HELPER");
+      expect(chown).toHaveBeenCalledWith(options?.env?.TMPDIR, -1, 10001);
+      const { pid } = vi.mocked(spawn).mock.results.at(-1)!.value as ChildProcess;
+      await stopExtractionProcess();
+      await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain(`kill ${pid}\n`));
+      expect(existsSync(options!.env!.TMPDIR!)).toBe(false);
+    });
+
+    it("frees the parser slot when the helper cannot kill the parser", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      // At the process limit, say: the kill never happens.
+      helper(['case "$1" in', parse, "  kill) exit 1 ;;", remove, "esac"].join("\n"));
+      vi.mocked(chown).mockResolvedValue();
+      vi.stubEnv("EXTRACTION_TIMEOUT_MS", "1");
+      const started = Date.now();
+      await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).rejects.toBeInstanceOf(ExtractionLimitError);
+      const parsers = () => vi.mocked(spawn).mock.calls
+        .map(([, args], index) => (args?.includes("parser") ? (vi.mocked(spawn).mock.results[index]!.value as ChildProcess).pid : undefined))
+        .filter((pid) => pid !== undefined);
+      const [stuck] = parsers() as [number];
+      try {
+        expect(Date.now() - started).toBeLessThan(KILL_CONFIRM_MS + 10_000);
+        expect(errors.mock.calls).toEqual(expect.arrayContaining([
+          ["[parser-user]", "The parser user's process group could not be killed", { pid: stuck, reason: expect.stringMatching(/exited with 1$/) }],
+          ["[extraction]", "The parser did not exit after it was killed", { pid: stuck, waitedMs: KILL_CONFIRM_MS }],
+        ]));
+        // The next parse gets a new parser.
+        helper(['case "$1" in', parse, '  kill) kill -9 -"$2" ;;', remove, "esac"].join("\n"));
+        vi.stubEnv("EXTRACTION_TIMEOUT_MS", "60000");
+        await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).resolves.toContain("24CV-1234");
+        expect(parsers()).toEqual([stuck, expect.any(Number)]);
+        expect(() => process.kill(stuck, 0)).not.toThrow();
+      } finally {
+        try { process.kill(-stuck, "SIGKILL"); } catch { /* already gone */ }
+        vi.mocked(chown).mockReset();
+        errors.mockRestore();
+      }
+    }, 40_000);
+
+    it("reports a helper that cannot switch users as the parser being unavailable, with its reason", async () => {
+      helper('echo "mike-as-parser: the container runs with no-new-privileges" >&2\nexit 125');
+      vi.mocked(chown).mockResolvedValueOnce();
+      const error = await runIsolatedExtraction("spreadsheet", async () => workbook()).catch((caught: unknown) => caught);
+      expect(diagnosticErrorTags(error)).toMatchObject({ error_kind: "extraction.parser_unavailable" });
+      expect((error as Error).message).toMatch(/own user.*no-new-privileges/s);
+    });
+
+    it("reports a backend that cannot share the scratch directory as the parser being unavailable", async () => {
+      helper("exit 0");
+      vi.mocked(chown).mockRejectedValueOnce(Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" }));
+      const error = await runIsolatedExtraction("spreadsheet", async () => workbook()).catch((caught: unknown) => caught);
+      expect(diagnosticErrorTags(error)).toMatchObject({ error_kind: "extraction.parser_unavailable", failure_code: "EPERM" });
+      expect(spawn).not.toHaveBeenCalled();
+    });
   });
 
   it("starts the parser as the backend's own user when EXTRACTION_USER_ID is not set", async () => {

@@ -1,5 +1,13 @@
 FROM node:22-trixie-slim AS node-base
 
+FROM node-base AS parser-helper
+# Static, so the setuid helper never starts through the dynamic loader.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends gcc libc6-dev \
+  && rm -rf /var/lib/apt/lists/*
+COPY backend/office/as-parser.c /as-parser.c
+RUN cc -static-pie -O2 -Wall -Wextra -Werror -o /mike-as-parser /as-parser.c
+
 # Compile for the image's architecture. The compiler stays out of the runtime.
 FROM node-base AS office-launcher
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libseccomp-dev
@@ -26,7 +34,8 @@ FROM node-base AS base
 #
 # LibreOffice needs /dev/null and /dev/urandom in the jail. A builder without
 # CAP_MKNOD (Vercel's, any rootless one) cannot make device nodes, so a
-# failure here is not fatal: sofficeJail makes the missing ones at run time.
+# failure here is not fatal: the helper (backend/office/as-parser.c), or
+# sofficeJail for a backend run as root, makes the missing ones at run time.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends libreoffice libseccomp2 util-linux postgresql-client ca-certificates \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libreoffice-core)" ge '4:25.2.3-2+deb13u7' \
@@ -46,11 +55,22 @@ RUN apt-get update \
        && mknod -m 444 /opt/mike-soffice-jail/dev/urandom c 1 9 \
        || echo "mknod is not permitted in this build: the backend makes the jail's device nodes on its first conversion"; }
 
-# The document parser runs as this user, not as root like the backend, so a
-# file that exploits a parser bug cannot read the backend's secrets from
-# /proc/<pid>/environ (src/lib/extraction/isolated.ts). No home, no shell.
+# The backend runs as mike-backend and the document parser and LibreOffice
+# as mike-parser, so a file that exploits a parser bug cannot read the
+# backend's secrets from /proc/<pid>/environ or signal it
+# (src/lib/extraction/parserUser.ts). mike-backend is also in mike-parser's
+# group, to share each conversion's workspace with it. No home, no shell.
 RUN groupadd --system --gid 10001 mike-parser \
-  && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin mike-parser
+  && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin mike-parser \
+  && groupadd --system --gid 10002 mike-backend \
+  && useradd --system --uid 10002 --gid 10002 --groups mike-parser --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin mike-backend
+
+# A process that is not root cannot start another as mike-parser or chroot
+# into the jail. This helper can, and nothing else (backend/office/as-parser.c):
+# setuid root, and only mike-backend's group may run it.
+COPY --from=parser-helper /mike-as-parser /usr/local/libexec/mike-as-parser
+RUN chown root:mike-backend /usr/local/libexec/mike-as-parser \
+  && chmod 4750 /usr/local/libexec/mike-as-parser
 
 # Every conversion starts through this launcher (backend/office/launcher.c),
 # inside the jail as well as outside it: Landlock limits what LibreOffice can
@@ -106,10 +126,18 @@ ARG GIT_SHA=
 ARG SENTRY_DISABLED=
 ARG SENTRY_DSN=
 ENV NODE_ENV=production NODE_OPTIONS=--enable-source-maps EXTRACTION_USER_ID=10001 \
-    SOFFICE_JAIL_DIR=/opt/mike-soffice-jail \
+    SOFFICE_JAIL_DIR=/opt/mike-soffice-jail MIKE_PARSER_HELPER=/usr/local/libexec/mike-as-parser \
     MIKE_VERSION=$MIKE_VERSION GIT_SHA=$GIT_SHA \
     MIKE_BUILD_SENTRY_DISABLED=$SENTRY_DISABLED MIKE_BUILD_SENTRY_DSN=$SENTRY_DSN
 EXPOSE 3001
+# Compose's storage-cors job writes the bucket CORS policy here, into a
+# volume Docker creates owned by mike-backend from this directory.
+RUN mkdir /cors && chown mike-backend:mike-backend /cors
+# Every process in this image (API, worker, db-init, skill sync) runs as
+# mike-backend, not root. A numeric user, so Kubernetes can check runAsNonRoot,
+# and no group: Docker then applies mike-backend's groups from /etc/group,
+# which an explicit "10002:10002" would drop.
+USER 10002
 # run-role.sh starts the server without the secrets its role does not read
 # (src/lib/roleSecrets.ts). `serving` is the API, plus the worker's secrets
 # unless WORKERS_MODE=none moves background work to another container.

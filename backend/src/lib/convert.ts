@@ -1,11 +1,14 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 
 import { AppError } from "./appError";
-import { extractionUserId } from "./extraction/limits";
+import { KILL_CONFIRM_MS, killAsParser, parserUser, removeSharedWorkspace, shareWithParser, sweepJailAsParser } from "./extraction/parserUser";
+import { logError } from "./log";
 import { uploadConversionTimeoutMs } from "./runtimeConfig";
 
 let _sofficeBinaryPaths: string[] | null = null;
@@ -115,7 +118,8 @@ function resolveSofficeBinaryPaths(): string[] {
 //   - its environment is built here, from this allowlist, and carries no
 //     application credential;
 //   - it runs as the parser user (EXTRACTION_USER_ID) when the backend is
-//     root, so it cannot read the backend's environment from /proc either;
+//     root or the backend image's helper can switch to it, so it cannot read
+//     the backend's environment from /proc either;
 //   - its profile refuses linked content, macros and link updates, and sends
 //     HTTP(S) to a proxy that is not there;
 //   - it is told which importer to use, from what the bytes are, so a file
@@ -124,9 +128,9 @@ function resolveSofficeBinaryPaths(): string[] {
 //     it with chroot, so a linked object can name nothing outside: not the
 //     application's files, not /proc, not another conversion's scratch;
 //   - where the image provides a launcher (MIKE_OFFICE_LAUNCHER), it starts
-//     through it, in the jail or not: Landlock lets it read only system
-//     files and write only its scratch directory, and seccomp denies it
-//     network sockets;
+//     through it, in the jail or not, and through the image's helper always:
+//     Landlock lets it read only system files and write only its scratch
+//     directory, and seccomp denies it network sockets;
 //   - it works in a scratch directory of its own, removed afterwards.
 const SOFFICE_ENV_ALLOWLIST = [
   "PATH",
@@ -187,16 +191,30 @@ export function sofficeRegistryModifications(): string {
 }
 
 /**
- * The user LibreOffice runs as: the parser user when this process is root
- * and one is configured, otherwise this process's own (a non-root backend,
- * the parser child itself, Windows).
+ * The user LibreOffice runs as: the parser user when one is configured,
+ * otherwise this process's own (no EXTRACTION_USER_ID, the parser child
+ * itself, Windows). A parser user that this process can neither switch to
+ * (it is not root) nor reach through the backend image's helper makes the
+ * converter unavailable, rather than running LibreOffice as the backend.
  */
-function sofficeUserId(): number | null {
-  if (process.platform === "win32") return null;
-  if (process.getuid?.() !== 0) return null;
-  return extractionUserId();
+function sofficeUser(): { uid: number; helper: string | null } | null {
+  const user = parserUser();
+  if (!user || user.helper || process.getuid?.() === 0) return user;
+  throw new ConversionError(
+    "conversion.unavailable",
+    `EXTRACTION_USER_ID is ${user.uid}, but this backend is neither root nor has the backend image's helper (MIKE_PARSER_HELPER), so it cannot run LibreOffice as that user`,
+  );
 }
 
+// A converter running as another user can replace its output with a link to
+// something only the backend may read. Open the file itself, never a link.
+const OUTPUT_FLAGS =
+  fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+
+// The jail the backend image's helper always confines LibreOffice to, and
+// starts the jail's copy of the launcher in (backend/office/as-parser.c),
+// whatever SOFFICE_JAIL_DIR and MIKE_OFFICE_LAUNCHER say.
+const HELPER_JAIL = "/opt/mike-soffice-jail";
 // LibreOffice's own binary inside the jail. The `soffice` wrapper script
 // refuses to start without /proc, which the jail does not have; the binary
 // needs only its library path.
@@ -275,15 +293,22 @@ let _sofficeJail: Promise<string | null> | null = null;
 
 /**
  * The directory LibreOffice is confined to, or null when it runs in the
- * backend's own filesystem: no SOFFICE_JAIL_DIR, a backend that is not root
- * or has no parser user (chroot needs root, and root inside a jail can leave
- * it), or a host that does not permit chroot or, where the image was built
- * without the jail's device nodes, mknod. Decided once per process.
+ * backend's own filesystem. Through the backend image's helper it is always
+ * the helper's jail: the helper enters it and makes its device nodes if the
+ * image has none, and a host that does not permit chroot (or, then, mknod)
+ * makes the converter unavailable. Otherwise it is SOFFICE_JAIL_DIR,
+ * for a backend that is root and has a parser user (chroot needs root, and
+ * root inside a jail can leave it) on a host that permits chroot and, where
+ * the image was built without the jail's device nodes, mknod. Decided once
+ * per process.
  */
 export function sofficeJail(): Promise<string | null> {
   return (_sofficeJail ??= (async () => {
+    if (process.platform !== "linux") return null;
+    const user = parserUser();
+    if (user?.helper) return HELPER_JAIL;
     const configured = process.env.SOFFICE_JAIL_DIR?.trim();
-    if (!configured || process.platform !== "linux" || sofficeUserId() === null) return null;
+    if (!configured || !user || process.getuid?.() !== 0) return null;
     // Absolute: chroot is started from "/", not from the backend's directory.
     const directory = path.resolve(configured);
     const launcher = officeLauncher();
@@ -465,14 +490,14 @@ async function withFileReader<T>(
 
 /**
  * Convert one file with LibreOffice inside its scratch directory and hand
- * the converted file's path to `collect` before the directory is removed.
+ * the converted file to `collect` before the directory is removed.
  * Throws ConversionError, or the unavailable error.
  */
 async function runSoffice<T>(
   source: { bytes: Buffer } | { path: string },
   fileName: string,
   format: string,
-  collect: (convertedPath: string) => Promise<T>,
+  collect: (converted: FileHandle) => Promise<T>,
   limits: ConversionLimits = {},
 ): Promise<T> {
   const launcher = officeLauncher();
@@ -494,21 +519,25 @@ async function runSoffice<T>(
   // Avoid glibc arena reservations exhausting the address space at low use.
   const limitEnvironment = limits.memoryMb === undefined ? {} : { MALLOC_ARENA_MAX: "2" };
 
+  const user = sofficeUser();
+  const helper = user?.helper ?? null;
   const jail = await sofficeJail();
   // As LibreOffice sees a path: inside the jail, the jail is its root.
   const seen = (file: string) => (jail ? `/${path.relative(jail, file)}` : file);
   const scratch = await fs.promises.mkdtemp(
     path.join(jail ? path.join(jail, JAIL_SCRATCH_DIRECTORY) : os.tmpdir(), "mike-soffice-"),
   );
+  const profile = path.join(scratch, "profile");
+  const profileUser = path.join(profile, "user");
+  const work = path.join(scratch, "work");
+  const registry = path.join(profileUser, "registrymodifications.xcu");
+  const inputPath = path.join(work, path.basename(fileName));
+  // Who else could have written to the workspace, once it is shared.
+  let sharedWith: typeof user = null;
   try {
-    const profile = path.join(scratch, "profile");
-    const profileUser = path.join(profile, "user");
-    const work = path.join(scratch, "work");
     await fs.promises.mkdir(profileUser, { recursive: true });
     await fs.promises.mkdir(work);
-    const registry = path.join(profileUser, "registrymodifications.xcu");
     await fs.promises.writeFile(registry, sofficeRegistryModifications());
-    const inputPath = path.join(work, path.basename(fileName));
     if ("bytes" in source) await fs.promises.writeFile(inputPath, source.bytes);
     else await fs.promises.copyFile(source.path, inputPath);
     const kinds =
@@ -522,10 +551,30 @@ async function runSoffice<T>(
       );
     }
 
-    const userId = sofficeUserId();
-    if (userId !== null) {
-      for (const owned of [scratch, profile, profileUser, registry, work, inputPath]) {
-        await fs.promises.chown(owned, userId, userId);
+    if (user) {
+      // The backend keeps the workspace and shares it with the parser user's
+      // group. Every shared directory is sticky, so a parser cannot rename or
+      // replace what the backend made: the directories it reads the output
+      // from, or what it removes afterwards. The workspace itself is shared
+      // last: until then it is this process's alone (0700), so no parser can
+      // swap a path below it while these follow them.
+      const shared: [string, number][] = [
+        [profile, 0o1770],
+        [profileUser, 0o1770],
+        [registry, 0o660],
+        [work, 0o1770],
+        [inputPath, 0o640],
+        [scratch, 0o1770],
+      ];
+      try {
+        for (const [target, mode] of shared) await shareWithParser(target, user.uid, mode);
+        sharedWith = user;
+      } catch (error) {
+        throw new ConversionError(
+          "conversion.unavailable",
+          `The conversion workspace could not be shared with user ${user.uid}`,
+          { cause: error },
+        );
       }
     }
 
@@ -534,7 +583,11 @@ async function runSoffice<T>(
     // that by killing the parser's group, which LibreOffice has to stay in.
     const ownProcessGroup =
       process.platform !== "win32" && process.env.MIKE_EXTRACTION_PARSER !== "1";
-    const attempt = async (importFilter: string): Promise<string> => {
+    const timedOutError = () => new ConversionError(
+      "conversion.timeout",
+      `LibreOffice conversion timed out after ${timeoutMs}ms`,
+    );
+    const attempt = async (importFilter: string): Promise<FileHandle> => {
       let stderr = "";
       const sofficeArguments = [
         `-env:UserInstallation=${pathToFileURL(seen(profile)).href}`,
@@ -550,10 +603,20 @@ async function runSoffice<T>(
       const program = (file: string): string[] => (launcher ? [launcher, path.resolve(file)] : [file]);
       const launch = () => new Promise<number | null>((resolve, reject) => {
         const [command, ...commandArguments] = program(binary);
-        const child = jail
+        // Through the helper, LibreOffice runs as the parser user in the
+        // helper's jail, under the jail's copy of the launcher, in a process
+        // group of its own that only the helper may kill.
+        const child = helper
+          ? spawn(...limited(helper, ["soffice", ...sofficeArguments]), {
+              cwd: jail ? "/" : work,
+              detached: ownProcessGroup,
+              env: { ...sofficeEnvironment(seen(scratch)), ...limitEnvironment },
+              stdio: ["ignore", "ignore", "pipe"],
+            })
+          : jail
           ? spawn(
               ...limited("chroot", [
-                `--userspec=${userId}:${userId}`,
+                `--userspec=${user!.uid}:${user!.uid}`,
                 jail,
                 ...program(JAIL_BINARY),
                 ...sofficeArguments,
@@ -573,14 +636,27 @@ async function runSoffice<T>(
               cwd: work,
               detached: ownProcessGroup,
               env: { ...sofficeEnvironment(scratch), ...limitEnvironment },
-              ...(userId !== null ? { uid: userId, gid: userId } : {}),
+              ...(user ? { uid: user.uid, gid: user.uid } : {}),
               stdio: ["ignore", "ignore", "pipe"],
             });
         let timedOut = false;
+        let abandon: ReturnType<typeof setTimeout> | undefined;
         // LibreOffice can wedge on a malformed document and never exit, which
         // would hold this worker slot for the life of the process.
         const deadline = setTimeout(() => {
           timedOut = true;
+          if (helper && child.pid) {
+            // Reported once it has closed, so its workspace is removed after
+            // it. A kill that fails (at the process limit, say) must not hold
+            // the slot either: stop waiting after a while.
+            killAsParser(helper, child.pid);
+            abandon = setTimeout(() => {
+              logError("convert", "LibreOffice did not exit after it was killed", { pid: child.pid, waitedMs: KILL_CONFIRM_MS });
+              reject(timedOutError());
+            }, KILL_CONFIRM_MS);
+            abandon.unref();
+            return;
+          }
           // The soffice launcher starts soffice.bin as a child, which keeps
           // the stderr pipe open: kill the whole group, and do not wait for
           // the pipe to close before reporting the timeout.
@@ -590,12 +666,7 @@ async function runSoffice<T>(
           } catch {
             child.kill("SIGKILL");
           }
-          reject(
-            new ConversionError(
-              "conversion.timeout",
-              `LibreOffice conversion timed out after ${timeoutMs}ms`,
-            ),
-          );
+          reject(timedOutError());
         }, Math.max(1, deadlineAt - Date.now()));
         deadline.unref();
         child.stderr?.on("data", (chunk) => {
@@ -620,16 +691,23 @@ async function runSoffice<T>(
         });
         child.once("close", (code) => {
           clearTimeout(deadline);
+          clearTimeout(abandon);
           if (timedOut) {
-            // Already reported when the deadline passed.
+            reject(timedOutError());
           } else if (code === 0 || code === SOFFICE_RESTART_EXIT_CODE) {
             resolve(code);
-          } else if (code === LAUNCHER_SETUP_EXIT_CODE && launcher) {
-            // A host without the kernel support the launcher needs should not
-            // mark a valid document as corrupt.
+          } else if (
+            (helper && code !== null && code >= 125 && code <= 127) ||
+            (launcher && code === LAUNCHER_SETUP_EXIT_CODE)
+          ) {
+            // 125: the helper could not switch users or enter the jail, or
+            // the launcher could not apply its policy (no Landlock ABI 3 or
+            // seccomp); 126/127: prlimit could not run the helper. A host
+            // without that support should not mark a valid document as
+            // corrupt.
             reject(new ConversionError(
               "conversion.unavailable",
-              `Office sandbox unavailable: ${stderr.trim() || "launcher setup failed"}`,
+              `LibreOffice could not be started in its sandbox: ${stderr.trim() || "setup failed"}`,
             ));
           } else {
             reject(
@@ -648,7 +726,7 @@ async function runSoffice<T>(
         `${path.parse(inputPath).name}.${format}`,
       );
       try {
-        await fs.promises.access(convertedPath, fs.constants.R_OK);
+        return await fs.promises.open(convertedPath, OUTPUT_FLAGS);
       } catch (error) {
         // soffice exits 0 without writing anything when it cannot load the
         // source ("Error: source file could not be loaded" on stderr). That is a
@@ -661,13 +739,26 @@ async function runSoffice<T>(
           { cause: error },
         );
       }
-      return convertedPath;
     };
 
     const filters = importFilters(kinds);
     for (const [index, importFilter] of filters.entries()) {
       try {
-        return await collect(await attempt(importFilter));
+        const converted = await attempt(importFilter);
+        try {
+          // Another user's hard link to a file of the backend's would pass
+          // for LibreOffice's output too.
+          const status = await converted.stat();
+          if (!status.isFile() || status.nlink !== 1) {
+            throw new ConversionError(
+              "conversion.no_output",
+              "LibreOffice's output is not a file of its own",
+            );
+          }
+          return await collect(converted);
+        } finally {
+          await converted.close();
+        }
       } catch (error) {
         // This importer could not load it: try the next the file could be for.
         // LibreOffice says so by exiting cleanly without a file, or, in later
@@ -681,10 +772,10 @@ async function runSoffice<T>(
     throw new ConversionError("conversion.failed", "LibreOffice conversion failed");
   } finally {
     // A killed child leaves lock files behind in its user profile.
-    await fs.promises
-      .rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-      .catch(() => {});
-    if (jail) await removeAbandonedSockets(path.join(jail, "tmp"));
+    await removeSharedWorkspace(scratch, sharedWith, [registry, profileUser, profile, inputPath, work]).catch((error: NodeJS.ErrnoException) => {
+      logError("convert", new Error("A conversion workspace could not be removed", { cause: error }), { scratch, code: error.code });
+    });
+    if (jail) await (helper ? sweepJailAsParser(helper) : removeAbandonedSockets(path.join(jail, "tmp")));
   }
 }
 
@@ -719,7 +810,7 @@ function convertBuffer(
     { bytes: buffer },
     fileName,
     format,
-    (converted) => fs.promises.readFile(converted),
+    (converted) => converted.readFile(),
     limits,
   );
 }
@@ -855,7 +946,11 @@ export async function officeFileToPdf(
     { path: inputPath },
     path.basename(inputPath),
     "pdf",
-    (converted) => fs.promises.copyFile(converted, outputPath),
+    (converted) =>
+      pipeline(
+        converted.createReadStream({ autoClose: false }),
+        fs.createWriteStream(outputPath),
+      ),
   );
   return outputPath;
 }

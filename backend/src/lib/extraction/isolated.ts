@@ -2,13 +2,15 @@
 // a reusable child process keeps parsers warm behind an OS memory boundary.
 import path from "node:path";
 import type { Socket } from "node:net";
-import { chown, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import type { ExtractionOp, ExtractionOps } from "./ops";
-import { EXTRACTION_MAX_BYTES, ExtractionBusyError, ExtractionLimitError, extractionIsolated, extractionLauncher, extractionMemoryMb, extractionTimeoutMs, extractionUserId } from "./limits";
+import { EXTRACTION_MAX_BYTES, ExtractionBusyError, ExtractionLimitError, extractionIsolated, extractionLauncher, extractionMemoryMb, extractionTimeoutMs } from "./limits";
+import { KILL_CONFIRM_MS, killAsParser, parserUser, removeSharedWorkspace, shareWithParser } from "./parserUser";
 import { asExtractionFailure, extractionFailureFromWire, type ExtractionFailureWire } from "./failure";
 import { AppError } from "../appError";
+import { logError } from "../log";
 import { ConversionError, docxToPdf, sofficeJail } from "../convert";
 import { isPresentationDocumentType, isWordDocumentType } from "../documentTypes";
 
@@ -26,10 +28,13 @@ type Reply = { ok: true; result: unknown } | ({ ok: false; limited: boolean } & 
  * prlimit is unavailable. Other platforms retain process/heap and input/output
  * bounds, but do not claim the Linux OS-memory guarantee.
  */
-export function extractionCommand(entry: string): { command: string; args: string[] } {
+export function extractionCommand(entry: string, helper: string | null = null): { command: string; args: string[] } {
   const launcher = extractionLauncher();
   const memoryMb = extractionMemoryMb();
-  const nodeArgs = [
+  // The image's helper starts the image's own Node and parser entry with
+  // these same options (backend/office/as-parser.c); it takes only the budget.
+  const program = helper ? [helper, "parser", String(memoryMb)] : [
+    process.execPath,
     "--disable-wasm-trap-handler",
     `--max-old-space-size=${memoryMb}`,
     ...(entry.endsWith(".ts") ? ["--require", require.resolve("tsx/cjs")] : []),
@@ -40,9 +45,9 @@ export function extractionCommand(entry: string): { command: string; args: strin
     // Writable heap/native allocations share the data limit. V8 also reserves
     // address space for code (and the TS loader in dev); bound that separately.
     const addressBytes = bytes + 1024 ** 3;
-    return { command: launcher, args: [`--data=${bytes}:${bytes}`, `--as=${addressBytes}:${addressBytes}`, "--core=0:0", "--", process.execPath, ...nodeArgs] };
+    return { command: launcher, args: [`--data=${bytes}:${bytes}`, `--as=${addressBytes}:${addressBytes}`, "--core=0:0", "--", ...program] };
   }
-  return { command: process.execPath, args: nodeArgs };
+  return { command: program[0], args: program.slice(1) };
 }
 
 // Server-log text for the operator (never sent to a client).
@@ -53,10 +58,20 @@ const PARSER_UNAVAILABLE_MESSAGE =
   "backend Docker image and backend/nixpacks.toml include it, see " +
   "docs/deployment.md). No restart is needed once it is on PATH.";
 
-function killParser(child: ChildProcess): void {
+const PARSER_USER_UNAVAILABLE_MESSAGE =
+  "The document parser could not be started as its own user, so text " +
+  "extraction and DOCX validation fail. The backend image starts it through " +
+  "a setuid helper, which needs a container runtime without " +
+  "no-new-privileges, a mount without nosuid, and CAP_SETUID, CAP_SETGID " +
+  "and CAP_SYS_CHROOT (docs/deployment.md, \"The parser's own user\").";
+
+function killParser(child: ChildProcess, helper: string | null): void {
   if (!child.pid) return;
   if (process.platform === "win32") {
     execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], () => { child.kill("SIGKILL"); });
+  } else if (helper) {
+    // This backend may not signal the parser user's processes itself.
+    killAsParser(helper, child.pid);
   } else {
     // Includes LibreOffice descendants, including after the parser has exited.
     try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
@@ -65,11 +80,14 @@ function killParser(child: ChildProcess): void {
 
 type Parser = {
   child: ChildProcess;
+  helper: string | null;
   closed: Promise<void>;
+  ended: boolean;
   memoryMb: number;
   started: boolean;
   files: number;
   idle?: ReturnType<typeof setTimeout>;
+  abandon?: ReturnType<typeof setTimeout>;
 };
 let parser: Parser | null = null;
 const RECYCLE_AFTER_FILES = 200;
@@ -78,7 +96,19 @@ const IDLE_SHUTDOWN_MS = 60_000;
 function retire(p: Parser): void {
   if (parser === p) parser = null;
   clearTimeout(p.idle);
-  killParser(p.child);
+  killParser(p.child, p.helper);
+  // A kill that fails (at the process limit, say) must not hold the parser
+  // slot for good. Stop waiting: whoever waits on the child sees it close,
+  // and the next parse starts a new parser.
+  if (!p.ended && !p.abandon) {
+    p.abandon = setTimeout(() => {
+      if (p.ended) return;
+      logError("extraction", "The parser did not exit after it was killed", { pid: p.child.pid, waitedMs: KILL_CONFIRM_MS });
+      reference(p, false);
+      p.child.emit("close", null, "SIGKILL");
+    }, KILL_CONFIRM_MS);
+    p.abandon.unref();
+  }
 }
 
 /** Also used at test boundaries so no warm process outlives its configuration. */
@@ -99,23 +129,36 @@ function reference(p: Parser, active: boolean): void {
 
 async function startParser(): Promise<Parser> {
   const entry = path.join(__dirname, __filename.endsWith(".ts") ? "process.ts" : "process.js");
-  const { command, args } = extractionCommand(entry);
-  const scratch = await mkdtemp(path.join(tmpdir(), "mike-extraction-"));
   // A separate user, so the parser cannot read the backend's environment
-  // (its secrets) from /proc. It owns only its scratch directory.
-  const userId = process.platform === "win32" ? null : extractionUserId();
+  // (its secrets) from /proc. It can write only to its scratch directory.
+  const user = parserUser();
+  const helper = user?.helper ?? null;
+  // As in convert.ts: never the backend's own user when a parser user is set.
+  if (user && !helper && process.getuid?.() !== 0) {
+    throw new AppError("extraction.parser_unavailable", PARSER_USER_UNAVAILABLE_MESSAGE);
+  }
+  const { command, args } = extractionCommand(entry, helper);
+  const scratch = await mkdtemp(path.join(tmpdir(), "mike-extraction-"));
   // Until the child's close handler owns the scratch directory, a failure
-  // here has to remove it.
+  // here has to remove it. Nothing of the backend's is inside it, so it is
+  // shared as soon as it exists.
   try {
-    if (userId !== null) await chown(scratch, userId, userId);
-    return launchParser(command, args, scratch, userId);
+    if (user) {
+      try {
+        await shareWithParser(scratch, user.uid, 0o770);
+      } catch (error) {
+        throw new AppError("extraction.parser_unavailable", PARSER_USER_UNAVAILABLE_MESSAGE, { cause: error });
+      }
+    }
+    return launchParser(command, args, scratch, user);
   } catch (error) {
     await rm(scratch, { recursive: true, force: true }).catch(() => {});
     throw error;
   }
 }
 
-function launchParser(command: string, args: string[], scratch: string, userId: number | null): Parser {
+function launchParser(command: string, args: string[], scratch: string, user: ReturnType<typeof parserUser>): Parser {
+  const helper = user?.helper ?? null;
   // No application credentials or inherited NODE_OPTIONS in the parser.
   const env: NodeJS.ProcessEnv = {};
   for (const name of ["PATH", "SystemRoot", "HOME", "LANG", "MIKE_OFFICE_LAUNCHER", "SOFFICE_BINARY_PATH", "LIBREOFFICE_BINARY_PATH", "LIBRE_OFFICE_EXE"]) {
@@ -129,24 +172,29 @@ function launchParser(command: string, args: string[], scratch: string, userId: 
   env.MIKE_EXTRACTION_PARSER = "1";
   // The backend's home is not the parser user's to write (LibreOffice keeps
   // its profile there).
-  if (userId !== null) env.HOME = scratch;
+  if (user) env.HOME = scratch;
   // Avoid glibc arena reservations exhausting RLIMIT_AS at low actual usage.
   env.MALLOC_ARENA_MAX = "2";
+  // detached: the parser leads its own process group, which killParser ends.
   const child = spawn(command, args, {
     env, detached: process.platform !== "win32",
-    ...(userId !== null ? { uid: userId, gid: userId } : {}),
+    ...(user && !helper ? { uid: user.uid, gid: user.uid } : {}),
     stdio: ["ignore", "ignore", "pipe", "ipc"], serialization: "advanced",
   });
-  const p: Parser = { child, closed: Promise.resolve(), memoryMb: extractionMemoryMb(), started: false, files: 0 };
-  const onParentExit = () => killParser(child);
+  const p: Parser = { child, helper, closed: Promise.resolve(), ended: false, memoryMb: extractionMemoryMb(), started: false, files: 0 };
+  const onParentExit = () => killParser(child, helper);
   process.once("exit", onParentExit);
   child.once("spawn", () => { p.started = true; });
   // Idle child errors must still retire the process even without a parse listener.
   child.on("error", () => retire(p));
-  p.closed = new Promise<void>((resolve, reject) => child.once("close", () => {
+  p.closed = new Promise<void>((resolve) => child.once("close", () => {
+    p.ended = true;
+    clearTimeout(p.abandon);
     retire(p);
     process.removeListener("exit", onParentExit);
-    void rm(scratch, { recursive: true, force: true }).then(resolve, reject);
+    void removeSharedWorkspace(scratch, user).catch((error: NodeJS.ErrnoException) => {
+      logError("extraction", new Error("The parser's workspace could not be removed", { cause: error }), { scratch, code: error.code });
+    }).then(resolve);
   }));
   // Idle retirement has no caller awaiting cleanup; active parses do await it.
   void p.closed.catch(() => {});
@@ -234,13 +282,16 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
       failure = p.started ? error : new AppError("extraction.parser_unavailable", PARSER_UNAVAILABLE_MESSAGE, { cause: error });
       retire(p);
     };
-    const onClose = (_code: number | null, signal: NodeJS.Signals | null) => {
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
       cleanup();
       void p.closed.then(() => {
         if (failure instanceof ExtractionLimitError) reject(failure);
         else if (reply?.ok) resolve(reply.result as Result<K>);
         else if (reply) reject(reply.limited ? new ExtractionLimitError(reply.message) : extractionFailureFromWire(reply));
-        else if (signal === "SIGABRT" || /out of memory|allocation failed|cannot allocate memory|failed to map segment|ENOMEM/i.test(diagnostics)) {
+        // 125: the helper refused or could not switch users; 126/127: prlimit could not run it.
+        else if (p.helper && code !== null && code >= 125 && code <= 127) {
+          reject(new AppError("extraction.parser_unavailable", `${PARSER_USER_UNAVAILABLE_MESSAGE} ${diagnostics.trim()}`.trim()));
+        } else if (signal === "SIGABRT" || /out of memory|allocation failed|cannot allocate memory|failed to map segment|ENOMEM/i.test(diagnostics)) {
           reject(new ExtractionLimitError("parser memory budget exceeded"));
         } else if (failure) reject(failure);
         else {

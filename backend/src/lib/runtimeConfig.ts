@@ -1,6 +1,7 @@
 import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 import { extractionIsolated, extractionLauncher, extractionUserId } from "./extraction/limits";
+import { parserHelperProblem } from "./extraction/parserUser";
 
 function required(env: NodeJS.ProcessEnv, names: readonly string[]): string {
   for (const name of names) {
@@ -298,6 +299,7 @@ export function extractionLauncherWarnings(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   backendUserId: number | null = process.getuid?.() ?? null,
+  helperProblem: (helper: string, uid: number) => string | null = parserHelperProblem,
 ): string[] {
   const warnings: string[] = [];
   const launcher = extractionIsolated(env) ? extractionLauncher(platform) : null;
@@ -308,14 +310,25 @@ export function extractionLauncherWarnings(
   }
   if (!extractionIsolated(env) || platform === "win32") return warnings;
   const parserUser = extractionUserId(env);
+  const helper = env.MIKE_PARSER_HELPER?.trim();
+  if (helper && backendUserId === 0) {
+    warnings.push("The backend runs as root, so a bug that allows code execution in it controls the container. The official image runs it as mike-backend (10002); remove the user override (for example `user: root` in Compose).");
+  }
   if (env.EXTRACTION_USER_ID?.trim() && parserUser === null) {
     warnings.push("EXTRACTION_USER_ID must be the numeric id of a user other than root; the document parser runs as the backend's own user.");
-  } else if (parserUser !== null && backendUserId !== 0) {
-    warnings.push(`EXTRACTION_USER_ID is set, but only a backend running as root can start the document parser as user ${parserUser}: text extraction and DOCX uploads will fail. Run the backend as root (the official image does) or unset EXTRACTION_USER_ID.`);
+  } else if (parserUser !== null && backendUserId === parserUser) {
+    warnings.push(`The backend runs as the parser user (EXTRACTION_USER_ID=${parserUser}), so the document parser and LibreOffice share its user and a file that exploits a parser bug could read the backend's secrets. Run the backend as a user of its own (the official image runs it as mike-backend).`);
+  } else if (parserUser !== null && backendUserId !== 0 && !helper) {
+    warnings.push(`EXTRACTION_USER_ID is set, but this backend is neither root nor has the backend image's helper (MIKE_PARSER_HELPER), so it cannot start the document parser or LibreOffice as user ${parserUser}: text extraction, DOCX uploads and Office conversion will fail. Use the official image, run the backend as root, or unset EXTRACTION_USER_ID.`);
+  } else if (parserUser !== null && backendUserId !== 0 && helper) {
+    const problem = helperProblem(helper, parserUser);
+    if (problem) {
+      warnings.push(`The backend cannot start the document parser or LibreOffice as user ${parserUser}, so text extraction, DOCX uploads and Office conversion will fail: ${problem} See "The parser's own user" in docs/deployment.md for what the container runtime must allow.`);
+    }
   } else if (parserUser === null && backendUserId === 0) {
     warnings.push("The document parser runs as root, like the backend, so a file that exploits a parser bug could read the backend's secrets. Set EXTRACTION_USER_ID to an unprivileged user's id (the official image sets it; docs/deployment.md).");
   }
-  if (env.SOFFICE_JAIL_DIR?.trim() && platform === "linux" && (backendUserId !== 0 || parserUser === null)) {
+  if (env.SOFFICE_JAIL_DIR?.trim() && platform === "linux" && !helper && (backendUserId !== 0 || parserUser === null)) {
     warnings.push("SOFFICE_JAIL_DIR is set, but LibreOffice is only confined to it by a backend running as root with EXTRACTION_USER_ID set: it runs in the backend's own filesystem and can read any file its user can (docs/deployment.md).");
   }
   return warnings;
