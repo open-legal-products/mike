@@ -129,7 +129,6 @@ maybeDescribe("storage object access", () => {
 
     afterAll(async () => {
         sql(`
-            drop function if exists authz.playbook_role(uuid);
             delete from public.db_jobs where id in (${q(exportJob)}, ${q(otherExportJob)});
             delete from public.mike_skills where id = ${q(skill)};
             delete from public.upload_sessions where id = ${q(session)};
@@ -288,28 +287,13 @@ maybeDescribe("storage object access", () => {
         expect(await access(owner, keys.staging)).toBe("write");
     });
 
-    it("refuses every playbook object while authz.playbook_role does not exist", async () => {
-        sql("drop function if exists authz.playbook_role(uuid)");
-        expect(await access(owner, keys.playbookSource)).toBeNull();
-        expect(await access(owner, keys.playbookFile)).toBeNull();
-        expect(await access(owner, `playbooks/${owner.id}/${playbook}/sources/${randomUUID()}.pdf`)).toBeNull();
-        // Staged uploads in the caller's own namespace need no playbook.
-        expect(await access(owner, `playbooks/${owner.id}/imports/${randomUUID()}.docx`)).toBe("write");
-    });
-
-    it("applies the playbook's own role to its objects once the helper exists", async () => {
-        // A stand-in with the shape the playbooks migration provides: owner
-        // for the creator, editor for the editor, nothing for anyone else.
+    it("applies the playbook's own role to its objects", async () => {
+        // The playbook is the owner's personal one; shares to confirmed
+        // addresses give the editor and the viewer their roles.
         sql(`
-            create or replace function authz.playbook_role(p_playbook_id uuid) returns text
-            language sql stable security definer set search_path = '' as $$
-              select case
-                when p.user_id = auth.uid() then 'owner'
-                when auth.uid() = ${q(editor.id)}::uuid then 'editor'
-                when auth.uid() = ${q(viewer.id)}::uuid then 'viewer'
-              end
-              from public.playbooks p where p.id = p_playbook_id
-            $$;
+            insert into public.playbook_shares (playbook_id, shared_by_user_id, shared_with_email, role) values
+              (${q(playbook)}, ${q(owner.id)}, ${q(editor.email)}, 'editor'),
+              (${q(playbook)}, ${q(owner.id)}, ${q(viewer.email)}, 'viewer');
         `);
         try {
             for (const key of [keys.playbookSource, keys.playbookFile]) {
@@ -337,7 +321,7 @@ maybeDescribe("storage object access", () => {
             expect(await access(editor, staged)).toBeNull();
             expect(await access(owner, `playbooks/${owner.id}/imports/${randomUUID()}.exe`)).toBeNull();
         } finally {
-            sql("drop function if exists authz.playbook_role(uuid)");
+            sql(`delete from public.playbook_shares where playbook_id = ${q(playbook)}`);
         }
     });
 
