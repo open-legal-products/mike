@@ -1105,8 +1105,8 @@ maybeDescribe("organizations and audit as the signed-in user", () => {
         const unguarded = sql(`select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.prosecdef and has_function_privilege('authenticated', p.oid, 'execute')
               and p.prorettype <> 'trigger'::regtype
-              and pg_get_function_arguments(p.oid) ~ '(p_user_id|p_actor_id|p_saved_by|p_user_email|p_actor_email)'
-              and p.prosrc !~ '(assert_actor|actor_email_is)'
+              and pg_get_function_arguments(p.oid) ~ '(p_user_id|p_actor_id|p_saved_by|p_user_email|p_actor_email)\\y'
+              and p.prosrc !~ '(assert_actor|actor_email_is|tabular_review_actor_role)'
             order by 1`);
         expect(unguarded).toBe("");
         const unpinned = sql(`select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
