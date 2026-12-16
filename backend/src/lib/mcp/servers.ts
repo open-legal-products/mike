@@ -6,6 +6,7 @@ import { type ConnectorOwner, requiresWriteApproval, workspaceFilter } from "../
 import { AppError } from "../appError";
 import { reportError } from "../observability/sentry";
 import { createServerSupabase } from "../supabase";
+import { recordStoredCredentialUse } from "../storedCredentials";
 import {
     authConfigPatch,
     decryptAuthConfig,
@@ -61,6 +62,7 @@ async function withMcpClient<T>(
 ): Promise<T> {
     await validateRemoteMcpUrl(connector.server_url);
     const authConfig = decryptAuthConfig(connector);
+    recordStoredCredentialUse(db, "user_mcp_connectors", connector.id);
     const authProvider =
         connector.auth_type === "oauth"
             ? new DbMcpOAuthProvider(

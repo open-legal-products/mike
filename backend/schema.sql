@@ -668,6 +668,9 @@ create table if not exists public.user_api_keys (
   -- OpenAI-compatible endpoint. Null for single-value keys.
   settings jsonb constraint user_api_keys_settings_check
     check (settings is null or jsonb_typeof(settings) = 'object'),
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique(user_id, provider)
@@ -703,6 +706,9 @@ create table if not exists public.org_api_keys (
   -- Who saved the key last. Provenance for the organization's admins; the
   -- key outlives the account.
   updated_by uuid references auth.users(id) on delete set null,
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique(org_id, provider)
@@ -925,6 +931,9 @@ create table if not exists public.user_mcp_connectors (
   encrypted_auth_config text,
   auth_config_iv text,
   auth_config_tag text,
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint user_mcp_connectors_workspace_member_fkey
@@ -7771,6 +7780,9 @@ CREATE TABLE IF NOT EXISTS public.user_google_drive_tokens (
   disabled_tools text[] NOT NULL DEFAULT '{}',
   -- The Google account this connection signed in as; display only.
   account_email text,
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT user_google_drive_tokens_pkey PRIMARY KEY (id),
@@ -7876,6 +7888,9 @@ create table if not exists public.user_google_workspace_tokens (
   require_write_approval boolean not null default true,
   read_only boolean not null default false,
   disabled_tools text[] not null default '{}',
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   constraint user_google_workspace_tokens_pkey primary key (id),
   constraint user_google_workspace_tokens_workspace_key
     unique nulls not distinct (user_id, org_id, provider),
@@ -7958,6 +7973,9 @@ create table if not exists public.user_courtlistener_connections (
   encrypted_key text,
   iv text,
   auth_tag text,
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint user_courtlistener_connections_key_check check (
@@ -12852,5 +12870,6 @@ insert into public.schema_migrations (filename) values
   ('20261214_04_skill_creator_authorship.sql'),
   ('20261215_01_clear_unconfirmed_signup_passwords.sql'),
   ('20261215_02_upload_claim_skips_capped_users.sql'),
-  ('20261215_03_enable_rls_backend_only_tables.sql')
+  ('20261215_03_enable_rls_backend_only_tables.sql'),
+  ('20261215_07_stored_credential_last_used.sql')
 on conflict (filename) do nothing;

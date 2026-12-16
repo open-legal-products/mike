@@ -4,6 +4,7 @@ import type {
 } from "@mike/contracts";
 import crypto from "node:crypto";
 import type { Db } from "../supabase";
+import { recordStoredCredentialUse } from "../storedCredentials";
 import { type ConnectorOwner, workspaceFilter } from "../connectorOwner";
 import {
   base64Url,
@@ -472,6 +473,11 @@ export async function workspaceAccessToken(
       "Google connection changed or is disconnected. Reconnect it in Settings → Connectors.",
       { kind: "google.auth_failed" },
     );
+  recordStoredCredentialUse(
+    db,
+    "user_google_workspace_tokens",
+    typeof row.id === "string" ? row.id : null,
+  );
   if (Date.parse(String(row.expires_at)) - Date.now() > 60_000)
     return decryptFields(row, "access_token");
   const env = googleWorkspaceEnv();

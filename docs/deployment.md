@@ -700,6 +700,27 @@ A worker or skill sync that is missing a secret it needs stops at startup and
 names the variable, as the API already did. A secret meant for another role
 is ignored, set or not.
 
+### Deleting stored credentials nobody uses
+
+Mike stores credentials people connect: saved model provider, search and
+CourtListener keys, remote MCP connectors with a token or headers, and Google
+Drive, Gmail and Calendar connections. Each records when it was last used to
+call its service (at most once an hour). Set `STORED_CREDENTIAL_MAX_IDLE_DAYS`
+to a whole number of days to delete the ones unused for longer; the person
+connects again to carry on. The background sweep (every
+`STALE_SWEEP_INTERVAL_MS`) does the deleting and logs how many it removed from
+each table.
+
+It is off by default: unset, blank or not a whole number of days deletes
+nothing. A credential's idle time counts from its last use or its last change,
+whichever is later, and never from before tracking began: nothing is deleted
+until the period has passed since 2026-12-15 and since this deployment
+applied `20261215_07_stored_credential_last_used.sql`.
+
+A deleted remote MCP connector goes with its tool list and tool-call audit
+log, as when its owner removes it. Google grants are removed from Mike only;
+they are not revoked at Google.
+
 ### Object-storage CORS for direct uploads
 
 Mike's upload-session API gives an authenticated browser a short-lived signed
