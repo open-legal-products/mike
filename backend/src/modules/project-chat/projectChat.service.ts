@@ -61,7 +61,8 @@ import {
 // module. Crossing module boundaries is only allowed through the facade, so
 // this reaches chat via `chat.service` and re-exports the function by name —
 // the route imports everything it needs from its own service.
-import { updateChatTitle, type ChatWriteResult } from "../chat/chat.service";
+import { reserveAssistantMessage, updateChatTitle, type ChatWriteResult } from "../chat/chat.service";
+import { isUserAccessMode } from "../../lib/dbAccessModeFlag";
 import { log } from "../../lib/log";
 
 export { updateChatTitle };
@@ -87,6 +88,10 @@ Copies created with replicate_document are saved as project documents in this pr
 // The id is still generated up front so the client can associate the streamed
 // UI with the durable row, and `memory_input_message_id` links the turn back
 // to the user message that opened it for the memory curator.
+//
+// As the signed-in user (DB_ACCESS_MODE=user) a user cannot insert an
+// assistant row: the row was reserved when the turn started
+// (openProjectAssistantTurn) and the answer is written into that open turn.
 export async function insertAssistantMessage(
     db: Db,
     args: {
@@ -98,6 +103,17 @@ export async function insertAssistantMessage(
         inputMessageId: string | null;
     },
 ): Promise<ChatWriteResult> {
+    if (isUserAccessMode()) {
+        const { error } = await db.rpc("save_assistant_turn", {
+            p_surface: "chat",
+            p_chat_id: args.chatId,
+            p_message_id: args.assistantMessageId,
+            p_content: args.events.length ? args.events : null,
+            p_citations: args.citations.length ? args.citations : null,
+        });
+        if (error) return { ok: false, error };
+        return { ok: true };
+    }
     const { error } = await db.from("chat_messages").insert({
         id: args.assistantMessageId,
         chat_id: args.chatId,
@@ -110,6 +126,34 @@ export async function insertAssistantMessage(
 
     if (error) return { ok: false, error };
     return { ok: true };
+}
+
+/**
+ * Open the turn a project chat's answer is written into (user mode only).
+ *
+ * With the secret key the answer is inserted when the turn ends, as before.
+ * As the signed-in user the assistant row is reserved now, while the
+ * request's token is certainly valid, and later writes of the answer are
+ * accepted only for this open turn. Returns the error, or null.
+ */
+export async function openProjectAssistantTurn(
+    db: Db,
+    args: {
+        chatId: string;
+        assistantMessageId: string;
+        inputMessageId: string | null;
+        authorUserId: string;
+    },
+): Promise<unknown | null> {
+    if (!isUserAccessMode()) return null;
+    return reserveAssistantMessage({
+        db,
+        table: "chat_messages",
+        id: args.assistantMessageId,
+        chatId: args.chatId,
+        inputMessageId: args.inputMessageId,
+        authorUserId: args.authorUserId,
+    });
 }
 
 export type PreparedProjectChatStream = {

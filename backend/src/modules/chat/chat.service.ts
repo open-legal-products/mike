@@ -67,6 +67,7 @@ export {
   type TabularCellStore,
   TABULAR_TOOLS,
   parseOptionalDocumentContext,
+  closeAssistantTurn,
   createReservedAssistantMessageUpdater,
   createWordClientToolsAdapter,
   isClientToolCallPending,
