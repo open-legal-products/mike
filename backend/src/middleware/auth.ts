@@ -93,14 +93,19 @@ async function enforceLoginMfaIfEnabled(
   db: Db,
   verifier: SupabaseClient,
   token: string,
+  // Already read (auth_session_state, user mode): skips the lookup.
+  knownPreference?: boolean,
 ) {
   if (isLoginMfaBootstrapRoute(req)) return true;
 
-  const { data, error } = await db
-    .from("user_profiles")
-    .select("mfa_on_login")
-    .eq("user_id", res.locals.userId)
-    .maybeSingle();
+  const { data, error } =
+    knownPreference === undefined
+      ? await db
+          .from("user_profiles")
+          .select("mfa_on_login")
+          .eq("user_id", res.locals.userId)
+          .maybeSingle()
+      : { data: { mfa_on_login: knownPreference }, error: null };
 
   if (error) {
     devLog("[auth/mfa] login preference lookup failed", {
@@ -320,11 +325,29 @@ export async function requireAuth(
     db = admin;
   }
 
-  const { data: deletionProfile, error: deletionError } = await db
-    .from("user_profiles")
-    .select("account_deletion_requested_at")
-    .eq("user_id", user.id)
-    .maybeSingle();
+  // In user mode one database function reports both sign-in rules and
+  // copies the address into the profile. It is the only call the database's
+  // request gate lets a session make before it has met those rules
+  // (authz.check_request), so nothing else may precede it.
+  let deletionProfile: { account_deletion_requested_at?: string | null } | null;
+  let deletionError: { message: string; code?: string } | null;
+  let loginMfaPreference: boolean | undefined;
+  if (dbAccessMode() === "user") {
+    const state = await db.rpc("auth_session_state");
+    const row = (Array.isArray(state.data) ? state.data[0] : state.data) as {
+      account_deletion_requested_at?: string | null;
+      mfa_on_login?: boolean;
+    } | null;
+    deletionProfile = row ?? null;
+    deletionError = state.error;
+    loginMfaPreference = row?.mfa_on_login === true;
+  } else {
+    ({ data: deletionProfile, error: deletionError } = await db
+      .from("user_profiles")
+      .select("account_deletion_requested_at")
+      .eq("user_id", user.id)
+      .maybeSingle());
+  }
   if (deletionError) {
     sendInternalError(
       res,
@@ -352,11 +375,11 @@ export async function requireAuth(
   res.locals.token = token;
   // Id only — enough for "how many users are affected", never the email.
   setCurrentUser(user.id);
+  // The address is an authorization input, so a user may not write it: in
+  // user mode auth_session_state above already copied it from auth.users.
   const syncError =
     dbAccessMode() === "user"
-      ? // The address is an authorization input, so a user may not write it.
-        // The function copies it from auth.users for the caller's own row.
-        (await db.rpc("sync_own_profile_email")).error
+      ? null
       : await syncProfileEmail(db, user.id, user.email);
   if (syncError) {
     devLog("[auth/profile-email] sync failed", {
@@ -366,7 +389,9 @@ export async function requireAuth(
       error: syncError.message,
     });
   }
-  if (!(await enforceLoginMfaIfEnabled(req, res, db, admin, token))) {
+  if (
+    !(await enforceLoginMfaIfEnabled(req, res, db, admin, token, loginMfaPreference))
+  ) {
     return;
   }
   // The rest of the request runs with the user's token in context, so that

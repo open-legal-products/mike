@@ -36,6 +36,8 @@ if [[ -z "$SUPABASE_TEST_URL" || -z "$SUPABASE_TEST_SERVICE_ROLE_KEY" || -z "$SU
     exit 1
 fi
 export SUPABASE_TEST_URL SUPABASE_TEST_SERVICE_ROLE_KEY SUPABASE_TEST_ANON_KEY SUPABASE_TEST_DB_URL
+# Lets the gate suite re-sign a session as one that used its second factor.
+export SUPABASE_TEST_JWT_SECRET="$(read_key JWT_SECRET)"
 
 if ! command -v psql >/dev/null 2>&1; then
     echo "psql not found. Install PostgreSQL's client tools before running stack tests." >&2
