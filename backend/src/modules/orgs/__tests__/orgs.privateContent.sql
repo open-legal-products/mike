@@ -109,7 +109,30 @@ begin
   perform pg_temp.assert_true((select count(*)=0 from org_private_content_access where org_id=org and user_id=admin_id),'departure deletes grants');
 
   perform pg_temp.assert_true(not has_table_privilege('authenticated','org_private_content_access','INSERT'),'browser cannot self grant');
-  perform pg_temp.assert_true(not has_function_privilege('authenticated','open_org_private_content(uuid,uuid,text,uuid)','EXECUTE'),'browser cannot impersonate actor');
+  -- Browser cannot impersonate actor: a signed-in member naming the owner (who
+  -- holds the permission) is refused, and asking as themselves is refused for
+  -- want of the permission. Neither call leaves a grant behind.
+  begin
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',member_id,'role','authenticated')::text,true);
+    perform open_org_private_content(org,owner_id,'chat',chat);
+    raise exception 'browser cannot impersonate actor: a member opened content as the owner';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',member_id,'role','authenticated')::text,true);
+    perform open_org_private_content(org,member_id,'chat',chat);
+    raise exception 'a signed-in member opened private content without permission';
+  exception when insufficient_privilege then null;
+  end;
+  perform pg_temp.assert_true(not exists(select 1 from org_private_content_access where org_id=org and kind='chat' and item_id=chat),'refused opens leave no grant');
+  perform set_config('role','authenticated',true);
+  perform set_config('request.jwt.claims',json_build_object('sub',owner_id,'role','authenticated')::text,true);
+  perform open_org_private_content(org,owner_id,'chat',chat);
+  perform set_config('role','none',true);
+  perform set_config('request.jwt.claims','',true);
+  perform pg_temp.assert_true(exists(select 1 from org_private_content_access where org_id=org and user_id=owner_id and kind='chat' and item_id=chat),'the signed-in owner opens content as themselves');
   perform pg_temp.assert_true(not has_function_privilege('anon','list_org_private_content(uuid,uuid,integer,integer,text)','EXECUTE'),'anonymous cannot list');
   perform pg_temp.assert_true(has_function_privilege('service_role','open_org_private_content(uuid,uuid,text,uuid)','EXECUTE'),'server can call RPC');
 end; $$;

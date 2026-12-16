@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -25,12 +25,27 @@ const sources = [
 
 /** The function's definition; `last` takes the one a fresh install keeps. */
 function functionBody(sql: string, name: string, last = false): string {
-  const marker = `create or replace function public.${name}`;
+  const marker = `create or replace function public.${name}(`;
   const start = last ? sql.lastIndexOf(marker) : sql.indexOf(marker);
   expect(start).toBeGreaterThanOrEqual(0);
   const end = sql.indexOf("\n$$;", start);
   expect(end).toBeGreaterThan(start);
   return sql.slice(start, end);
+}
+
+const migrationsDir = resolve(backendRoot, "migrations");
+const migrationFiles = readdirSync(migrationsDir)
+  .filter((file) => file.endsWith(".sql"))
+  .sort();
+
+/** The definition an upgraded database ends with: the newest migration's. */
+function latestMigrationBody(name: string): string {
+  const marker = `create or replace function public.${name}(`;
+  for (const file of [...migrationFiles].reverse()) {
+    const sql = readFileSync(resolve(migrationsDir, file), "utf8");
+    if (sql.includes(marker)) return functionBody(sql, name, true);
+  }
+  throw new Error(`no migration defines public.${name}`);
 }
 
 describe.each(sources)("%s scoped memory SQL", (_name, sql) => {
@@ -157,7 +172,23 @@ describe.each(sources)("%s direct memory writes", (_name, sql) => {
   });
 
   it("erases content while fencing in-flight learning", () => {
-    const body = functionBody(sql, "wipe_memory_file");
+    // Since the signed-in path, the guarded entry point checks the caller and
+    // delegates the erasure itself to an internal function.
+    const entry = functionBody(sql, "wipe_memory_file");
+    const delegated = entry.includes("public.wipe_memory_file_unchecked(");
+    if (delegated) {
+      expect(entry.indexOf("authz.assert_memory_file_manager(")).toBeGreaterThan(0);
+      expect(entry.indexOf("authz.assert_memory_file_manager(")).toBeLessThan(
+        entry.indexOf("public.wipe_memory_file_unchecked("),
+      );
+      expect(sql).toContain(
+        "revoke all on function public.wipe_memory_file_unchecked(uuid, boolean, uuid, text)\n  from public, anon, authenticated;",
+      );
+    }
+    const body = delegated
+      ? functionBody(sql, "wipe_memory_file_unchecked")
+      : entry;
+    expect(body).toContain("for update");
     expect(body).toContain("content = ''");
     expect(body).toContain("content_sha256 = null");
     expect(body).toContain("size_bytes = 0");
@@ -281,6 +312,45 @@ describe.each([
   });
 
   it("hardens every SECURITY DEFINER memory function with pg_temp", () => {
+    // pg_temp last, or an empty search_path with every object qualified
+    // (which leaves nothing for a temporary object to shadow).
+    const publicFunctions = new Set(
+      [...sql.matchAll(/create or replace function public\.(\w+)\(/g)].map(
+        (match) => match[1],
+      ),
+    );
+    const hardened = (name: string) => {
+      const body = functionBody(sql, name);
+      if (
+        body.includes("set search_path = public, pg_temp") ||
+        body.includes("set search_path to 'public', 'pg_temp'")
+      ) {
+        return;
+      }
+      expect(body, `${name} sets a safe search_path`).toContain(
+        "set search_path = ''",
+      );
+      const code = body.replace(/--[^\n]*/g, "");
+      expect(
+        code.match(
+          /\b(?:insert into|update|delete from)\s+(?!(?:public|authz|auth|pg_catalog)\.)[a-z_]\w*|\b(?:from|join)\s+(?!(?:public|authz|auth|pg_catalog)\.)[a-z_]\w*\b(?!\s*\()/gi,
+        ) ?? [],
+        `${name} qualifies every table`,
+      ).toEqual([]);
+      expect(
+        code.match(/(?<![.\w])\w+%rowtype/g) ?? [],
+        `${name} qualifies every row type`,
+      ).toEqual([]);
+      for (const callee of publicFunctions) {
+        expect(
+          new RegExp(`(?<![.\\w])${callee}\\(`).test(code),
+          `${name} calls ${callee} unqualified`,
+        ).toBe(false);
+      }
+    };
+    for (const name of ["wipe_memory_file_unchecked", "ensure_user_memory_file_unchecked"]) {
+      if (sql.includes(`create or replace function public.${name}(`)) hardened(name);
+    }
     for (const name of [
       "create_project_with_memory",
       "lock_memory_conversation_source",
@@ -294,9 +364,7 @@ describe.each([
       "set_memory_consolidation_status",
       "refresh_memory_file_status",
     ]) {
-      expect(functionBody(sql, name)).toContain(
-        "set search_path = public, pg_temp",
-      );
+      hardened(name);
     }
   });
 
@@ -424,10 +492,8 @@ describe("per-workspace memory SQL", () => {
     "write_memory_file",
     "schedule_memory_consolidation",
     "refresh_memory_file_status",
-  ])("a fresh install defines %s exactly as the migration does", (name) => {
-    expect(functionBody(schemaSql, name)).toBe(
-      functionBody(workspaceMigration, name),
-    );
+  ])("a fresh install defines %s exactly as the newest migration does", (name) => {
+    expect(functionBody(schemaSql, name)).toBe(latestMigrationBody(name));
   });
 
   it.each([
@@ -543,13 +609,23 @@ describe("per-workspace memory SQL", () => {
   });
 
   it("starts a new workspace memory as the person left their Personal one", () => {
-    const body = functionBody(schemaSql, "ensure_user_memory_file");
+    // The granted entry point binds the person to the caller, then delegates
+    // to the internal function that holds the logic.
+    const entry = functionBody(schemaSql, "ensure_user_memory_file");
+    expect(entry).toMatch(
+      /perform authz\.assert_actor\(p_user_id\);\s+return query select \* from public\.ensure_user_memory_file_unchecked\(p_user_id, p_org_id\);/,
+    );
+    expect(schemaSql).toContain(
+      "revoke all on function public.ensure_user_memory_file_unchecked(uuid, uuid)\n  from public, anon, authenticated;",
+    );
+    const body = functionBody(schemaSql, "ensure_user_memory_file_unchecked");
     expect(body).toMatch(
       /select personal\.enabled from public\.memory_files personal\s+where personal\.scope = 'user'\s+and personal\.user_id = p_user_id\s+and personal\.org_id is null/,
     );
-    // ... and gives a non-member nothing.
+    // ... and gives a non-member nothing (a member of a deleted organization
+    // counts as a non-member since active_org_members).
     expect(body).toMatch(
-      /if p_org_id is not null and not exists \(\s+select 1 from public\.org_members member/,
+      /if p_org_id is not null and not exists \(\s+select 1 from public\.(?:active_)?org_members member\s+where member\.org_id = p_org_id and member\.user_id = p_user_id\s+\) then\s+return;/,
     );
   });
 
@@ -605,9 +681,9 @@ const scopedDeletionMigration = readFileSync(
 );
 
 describe("workspace-scoped memory deletion SQL", () => {
-  it("a fresh install defines delete_user_private_memories exactly as the migration does", () => {
+  it("a fresh install defines delete_user_private_memories exactly as the newest migration does", () => {
     expect(functionBody(schemaSql, "delete_user_private_memories")).toBe(
-      functionBody(scopedDeletionMigration, "delete_user_private_memories"),
+      latestMigrationBody("delete_user_private_memories"),
     );
   });
 
