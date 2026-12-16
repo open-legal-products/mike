@@ -137,11 +137,11 @@ export type IdleStoredCredentialCounts = Record<StoredCredentialTable, number>;
  * that is set to a whole number of days.
  *
  * A credential is idle when both its last use and its last change are older
- * than the cutoff: a key saved again yesterday is not idle, whatever its
- * last_used_at says. A null last_used_at means "never recorded" and counts
- * from the row's last change. Google Workspace grants have no change time,
- * so a null there counts from STORED_CREDENTIAL_TRACKING_SINCE, which the
- * cutoff is always past.
+ * than the cutoff: a key saved again yesterday, or a Gmail connection made
+ * again or reconfigured yesterday, is not idle, whatever its last_used_at
+ * says. A null last_used_at means "never recorded" and counts from the row's
+ * last change. A token refresh is not a change: the background MCP refresh
+ * leaves the connector's updated_at alone (lib/mcp/oauth.ts).
  *
  * Each removal is what the person's own disconnect does, as one conditional
  * statement, so a credential used between the check and the delete is kept:
@@ -234,6 +234,7 @@ export async function deleteIdleStoredCredentials(
             db
                 .from("user_google_workspace_tokens")
                 .delete()
+                .lt("updated_at", before)
                 .or(idleUse)
                 .select("id"),
         ),

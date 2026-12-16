@@ -131,6 +131,8 @@ export function workspaceDb() {
           read_only: prior?.read_only ?? false,
           disabled_tools: prior?.disabled_tools ?? [],
           ...tokens,
+          // The database function sets this on every (re)connect.
+          updated_at: new Date().toISOString(),
           user_id: state.user_id,
           org_id: state.org_id ?? null,
           provider: state.provider,

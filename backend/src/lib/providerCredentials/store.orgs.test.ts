@@ -493,4 +493,27 @@ describe("when a saved key counts as used", () => {
             ["org_api_keys", "org-tavily-row"],
         ]);
     });
+
+    it("does not record a read that hands no key to work, such as a model list", async () => {
+        const { db, tables } = firm();
+        await saveApiKeyFor(userKeyOwner(USER), "tavily", "user-tavily", db);
+        await saveApiKeyFor(orgKeyOwner(ORG), "tavily", "org-tavily", db);
+        await saveCourtListenerConnection({ userId: USER, orgId: null }, { token: "personal-token" }, db);
+        await saveCourtListenerConnection({ userId: USER, orgId: ORG }, { token: "firm-token" }, db);
+        tables.user_api_keys[0].id = "user-tavily-row";
+        tables.org_api_keys[0].id = "org-tavily-row";
+        tables.user_courtlistener_connections[0].id = "personal-courtlistener-row";
+        tables.user_courtlistener_connections[1].id = "firm-courtlistener-row";
+
+        const personal = await getUserApiKeys(USER, db, { recordUse: false });
+        const firmKeys = await getEffectiveApiKeys(USER, ORG, db, { recordUse: false });
+        // Personal work through the same entry point, and a non-member.
+        await getEffectiveApiKeys(USER, null, db, { recordUse: false });
+        await getEffectiveApiKeys("somebody-else", ORG, db, { recordUse: false });
+
+        // The same keys come back; only the recording is skipped.
+        expect([personal.tavily, personal.courtlistener]).toEqual(["user-tavily", "personal-token"]);
+        expect([firmKeys.tavily, firmKeys.courtlistener]).toEqual(["org-tavily", "firm-token"]);
+        expect(recordStoredCredentialUse).not.toHaveBeenCalled();
+    });
 });

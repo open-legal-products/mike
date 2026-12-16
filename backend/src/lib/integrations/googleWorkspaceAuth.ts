@@ -230,7 +230,8 @@ export async function updateWorkspaceSettings(
   if (!Object.keys(patch).length) return;
   const { data, error } = await db
     .from("user_google_workspace_tokens")
-    .update(patch)
+    // A settings change is a change: it restarts the idle clock.
+    .update({ ...patch, updated_at: new Date().toISOString() })
     .eq("user_id", owner.userId)
     .filter(...workspaceFilter(owner))
     .eq("provider", provider)
@@ -263,7 +264,7 @@ export async function setWorkspaceToolEnabled(
   );
   const { error } = await db
     .from("user_google_workspace_tokens")
-    .update({ disabled_tools: next })
+    .update({ disabled_tools: next, updated_at: new Date().toISOString() })
     .eq("user_id", owner.userId)
     .filter(...workspaceFilter(owner))
     .eq("provider", provider)

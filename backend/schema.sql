@@ -7891,6 +7891,9 @@ create table if not exists public.user_google_workspace_tokens (
   -- When the credential was last used to call the third party, written at
   -- most hourly (20261215_07_stored_credential_last_used.sql).
   last_used_at timestamptz default now(),
+  -- When the grant was last connected again or its settings changed, so
+  -- the idle cleanup never deletes one somebody has just touched.
+  updated_at timestamptz not null default now(),
   constraint user_google_workspace_tokens_pkey primary key (id),
   constraint user_google_workspace_tokens_workspace_key
     unique nulls not distinct (user_id, org_id, provider),
@@ -7936,7 +7939,8 @@ begin
     grant_id = gen_random_uuid(), account_email = excluded.account_email, account_id = excluded.account_id, encrypted_access_token = excluded.encrypted_access_token,
     access_token_iv = excluded.access_token_iv, access_token_tag = excluded.access_token_tag,
     encrypted_refresh_token = excluded.encrypted_refresh_token, refresh_token_iv = excluded.refresh_token_iv, refresh_token_tag = excluded.refresh_token_tag,
-    scope = excluded.scope, expires_at = excluded.expires_at, write_enabled = excluded.write_enabled;
+    scope = excluded.scope, expires_at = excluded.expires_at, write_enabled = excluded.write_enabled,
+    updated_at = now();
   return true;
 end;
 $$;

@@ -220,9 +220,7 @@ describe("deleteIdleStoredCredentials", () => {
                 filters: ["auth_type=eq.none", "encrypted_auth_config=not.is.null", `updated_at=lt.${cutoff}`, idle],
             },
             { table: "user_google_drive_tokens", op: "delete", filters: [`updated_at=lt.${cutoff}`, idle] },
-            // No change time on this table: a null last use counts from the
-            // tracking floor, which the cutoff is past.
-            { table: "user_google_workspace_tokens", op: "delete", filters: [idle] },
+            { table: "user_google_workspace_tokens", op: "delete", filters: [`updated_at=lt.${cutoff}`, idle] },
         ]);
         expect(counts).toEqual({
             user_api_keys: 2,

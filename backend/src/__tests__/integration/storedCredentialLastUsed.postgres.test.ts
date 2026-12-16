@@ -39,6 +39,9 @@ describe.skipIf(!container)("recording when each stored credential was last used
             "create schema auth; create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz,raw_user_meta_data jsonb default '{}',created_at timestamptz default now());",
         );
         sql(readFileSync(resolve("schema.sql"), "utf8"));
+        // Shared by every test, so each one runs on its own.
+        sql(`insert into auth.users(id,email,email_confirmed_at) values ('${USER}','owner@example.test',now());
+          insert into public.organizations(id,name,created_by) values ('${ORG}','A firm','${USER}');`);
     }, 180_000);
     afterAll(() => {
         if (created) execFileSync("docker", ["exec", container!, "dropdb", "-U", "postgres", "--force", database]);
@@ -54,9 +57,8 @@ describe.skipIf(!container)("recording when each stored credential was last used
         // A deployment from before the migration: the same tables, without
         // the column, already holding credentials.
         for (const table of TABLES) sql(`alter table public.${table} drop column last_used_at`);
-        sql(`insert into auth.users(id,email,email_confirmed_at) values ('${USER}','owner@example.test',now());
-          insert into public.organizations(id,name,created_by) values ('${ORG}','A firm','${USER}');
-          insert into public.user_api_keys(user_id,provider,encrypted_key,iv,auth_tag) values ('${USER}','tavily','c','i','t');
+        sql("alter table public.user_google_workspace_tokens drop column updated_at");
+        sql(`insert into public.user_api_keys(user_id,provider,encrypted_key,iv,auth_tag) values ('${USER}','tavily','c','i','t');
           insert into public.org_api_keys(org_id,provider,encrypted_key,iv,auth_tag) values ('${ORG}','brave','c','i','t');
           insert into public.user_courtlistener_connections(user_id,encrypted_key,iv,auth_tag) values ('${USER}','c','i','t');
           insert into public.user_mcp_connectors(user_id,name,server_url,auth_type) values ('${USER}','Remote','https://mcp.example.test','bearer');
@@ -73,6 +75,19 @@ describe.skipIf(!container)("recording when each stored credential was last used
             expect([table, sql(`select count(*) from public.${table} where last_used_at is null or last_used_at < '${startedAt}'`)])
                 .toEqual([table, "0"]);
         }
+        expect(sql(`select count(*) from public.user_google_workspace_tokens where updated_at < '${startedAt}'`)).toBe("0");
+    });
+
+    it("gives Gmail and Calendar grants a change time, set again by a reconnect", () => {
+        expect(sql("select data_type || ' ' || is_nullable || ' ' || column_default from information_schema.columns where table_schema = 'public' and table_name = 'user_google_workspace_tokens' and column_name = 'updated_at'"))
+            .toBe("timestamp with time zone NO now()");
+        sql(`delete from public.user_google_workspace_tokens;
+          insert into public.user_google_workspace_tokens(user_id,provider,account_email,account_id,encrypted_access_token,access_token_iv,access_token_tag,encrypted_refresh_token,refresh_token_iv,refresh_token_tag,scope,expires_at,updated_at,last_used_at)
+            values ('${USER}','gmail','owner@example.test','1','c','i','t','c','i','t','s',now(),now() - interval '400 days',now() - interval '400 days');
+          insert into public.google_workspace_oauth_states(user_id,provider,state_hash,encrypted_state_config,state_config_iv,state_config_tag,expires_at)
+            values ('${USER}','gmail','reconnect','x','x','x',now() + interval '10 minutes');`);
+        expect(sql(`select public.complete_google_workspace_oauth('reconnect','gmail','{"account_email":"owner@example.test","account_id":"1","encrypted_access_token":"a","access_token_iv":"i","access_token_tag":"t","encrypted_refresh_token":"r","refresh_token_iv":"i","refresh_token_tag":"t","scope":"s","expires_at":"2099-01-01T00:00:00Z"}'::jsonb)`)).toBe("t");
+        expect(sql("select count(*) || ' ' || bool_and(updated_at > now() - interval '1 minute') from public.user_google_workspace_tokens")).toBe("1 true");
     });
 
     it("starts a new credential's clock when it is stored", () => {
@@ -81,8 +96,14 @@ describe.skipIf(!container)("recording when each stored credential was last used
     });
 
     it("changes nothing when it runs again", () => {
-        const kept = sql("select string_agg(last_used_at::text, ',' order by provider) from public.user_api_keys");
+        // Its own credential, with a last use the migration could not have
+        // written, so an empty table cannot pass this.
+        sql(`delete from public.org_api_keys;
+          insert into public.org_api_keys(org_id,provider,encrypted_key,iv,auth_tag,last_used_at) values ('${ORG}','tavily','c','i','t','2026-01-02T03:04:05Z');`);
+        const read = () => sql("select count(*) || ' ' || string_agg(last_used_at::text, ',') from public.org_api_keys");
+        const kept = read();
+        expect(kept).toMatch(/^1 2026-01-02/);
         migrate();
-        expect(sql("select string_agg(last_used_at::text, ',' order by provider) from public.user_api_keys")).toBe(kept);
+        expect(read()).toBe(kept);
     });
 });

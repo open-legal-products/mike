@@ -505,8 +505,9 @@ const without = <T,>(
 };
 
 /**
- * Lay one owner's saved keys over `apiKeys`, in place, recording each one
- * that is handed on as used (lib/storedCredentials.ts). Each row REPLACES
+ * Lay one owner's saved keys over `apiKeys`, in place. With `recordUseIn`,
+ * each one handed on is recorded as used there (lib/storedCredentials.ts);
+ * null is a read that hands no key to any work. Each row REPLACES
  * whatever was there for its provider, key and setting together, so a saved
  * key never runs against somebody else's region or resource:
  *
@@ -522,7 +523,7 @@ function overlayKeyRows(
     apiKeys: UserApiKeys,
     rows: EncryptedKeyRow[],
     kind: ApiKeyOwner["kind"],
-    db: Db,
+    recordUseIn: Db | null,
 ): void {
     const providerSettings: ProviderSettings = (apiKeys.providerSettings ??=
         {});
@@ -570,20 +571,37 @@ function overlayKeyRows(
         }
         apiKeys[provider] = savedKey;
         keySources[provider] = kind;
-        recordStoredCredentialUse(db, OWNER_TABLE[kind].table, row.id);
+        if (recordUseIn)
+            recordStoredCredentialUse(recordUseIn, OWNER_TABLE[kind].table, row.id);
     }
 }
+
+/**
+ * `recordUse: false` is for a caller that only looks at which keys exist (a
+ * model list built without calling any provider) and hands none to work:
+ * such a read must not keep an unused credential from going idle. Loading
+ * keys to run work records every saved key in the set, whichever provider
+ * the work then calls.
+ */
+export type ApiKeyLoadOptions = { recordUse?: boolean };
 
 export async function getUserApiKeys(
     userId: string,
     db: Db = createServerSupabase(),
+    options: ApiKeyLoadOptions = {},
 ): Promise<UserApiKeys> {
+    const recordUseIn = options.recordUse === false ? null : db;
     const apiKeys = envApiKeys();
-    overlayKeyRows(apiKeys, await loadKeyRows(userKeyOwner(userId), db), "user", db);
+    overlayKeyRows(
+        apiKeys,
+        await loadKeyRows(userKeyOwner(userId), db),
+        "user",
+        recordUseIn,
+    );
     overlayCourtListenerKey(
         apiKeys,
         await readCourtListenerConnection(personalConnectorOwner(userId), db),
-        db,
+        recordUseIn,
     );
     return apiKeys;
 }
@@ -608,21 +626,28 @@ export async function getEffectiveApiKeys(
     userId: string,
     orgId: string | null | undefined,
     db: Db = createServerSupabase(),
+    options: ApiKeyLoadOptions = {},
 ): Promise<UserApiKeys> {
-    if (!orgId) return getUserApiKeys(userId, db);
+    if (!orgId) return getUserApiKeys(userId, db, options);
 
     if (!(await isOrgMember(userId, orgId, db)))
-        return getUserApiKeys(userId, db);
+        return getUserApiKeys(userId, db, options);
 
+    const recordUseIn = options.recordUse === false ? null : db;
     const apiKeys = envApiKeys();
     // The member's own CourtListener token for this organization, never
     // their Personal one.
     overlayCourtListenerKey(
         apiKeys,
         await readCourtListenerConnection({ userId, orgId }, db),
-        db,
+        recordUseIn,
     );
-    overlayKeyRows(apiKeys, await loadKeyRows(orgKeyOwner(orgId), db), "org", db);
+    overlayKeyRows(
+        apiKeys,
+        await loadKeyRows(orgKeyOwner(orgId), db),
+        "org",
+        recordUseIn,
+    );
     return apiKeys;
 }
 
@@ -831,14 +856,19 @@ export async function saveCourtListenerConnection(
 function overlayCourtListenerKey(
     apiKeys: UserApiKeys,
     connection: (CourtListenerConnection & { id?: string }) | "unmigrated",
-    db: Db,
+    recordUseIn: Db | null,
 ): void {
     if (connection === "unmigrated") return;
     apiKeys.courtlistener = connection.token;
     const keySources = (apiKeys.keySources ??= {});
     if (connection.token) {
         keySources.courtlistener = "user";
-        recordStoredCredentialUse(db, "user_courtlistener_connections", connection.id);
+        if (recordUseIn)
+            recordStoredCredentialUse(
+                recordUseIn,
+                "user_courtlistener_connections",
+                connection.id,
+            );
     } else delete keySources.courtlistener;
 }
 
