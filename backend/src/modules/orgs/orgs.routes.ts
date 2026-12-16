@@ -13,7 +13,7 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { requireAuth, requireMfaIfEnrolled } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
-import { createServerSupabase } from "../../lib/supabase";
+import { requestDb } from "../../lib/userDb";
 import { sendOrgFailure } from "../../lib/orgFailure";
 import { isPersonalOrg } from "../../lib/personalOrgs";
 import { parsePaginationQuery } from "../../lib/pagination";
@@ -64,7 +64,7 @@ export const orgsRouter = Router();
 // deleted. Every route that names an organization answers for it exactly as
 // it does for one that is not there.
 function refusePersonalOrg(req: Request, res: Response, next: NextFunction) {
-    isPersonalOrg(createServerSupabase(), String(req.params.orgId)).then(
+    isPersonalOrg(requestDb(res), String(req.params.orgId)).then(
         (personal) => {
             if (personal)
                 return sendOrgFailure(res, { ok: false, kind: "not_found" });
@@ -76,7 +76,7 @@ function refusePersonalOrg(req: Request, res: Response, next: NextFunction) {
 const requireOrgAuth = [requireAuth, refusePersonalOrg];
 
 orgsRouter.get("/:orgId/private-content", requireOrgAuth, asyncRoute(async (req, res) => {
-    const result = await listPrivateContent(createServerSupabase(), {
+    const result = await listPrivateContent(requestDb(res), {
         orgId: req.params.orgId, userId: res.locals.userId,
         ...parsePaginationQuery(req.query), search: req.query.search,
     });
@@ -85,7 +85,7 @@ orgsRouter.get("/:orgId/private-content", requireOrgAuth, asyncRoute(async (req,
 }));
 
 orgsRouter.put("/:orgId/members/:userId/private-content-permission", requireOrgAuth, asyncRoute(async (req, res) => {
-    const result = await setPrivateContentPermission(createServerSupabase(), {
+    const result = await setPrivateContentPermission(requestDb(res), {
         orgId: req.params.orgId, userId: res.locals.userId,
         targetUserId: req.params.userId, enabled: req.body?.enabled,
     });
@@ -94,7 +94,7 @@ orgsRouter.put("/:orgId/members/:userId/private-content-permission", requireOrgA
 }));
 
 orgsRouter.post("/:orgId/private-content/:kind/:itemId/open", requireOrgAuth, asyncRoute(async (req, res) => {
-    const result = await changePrivateContentAccess(createServerSupabase(), {
+    const result = await changePrivateContentAccess(requestDb(res), {
         orgId: req.params.orgId, userId: res.locals.userId,
         kind: req.params.kind, itemId: req.params.itemId, open: true,
     });
@@ -103,7 +103,7 @@ orgsRouter.post("/:orgId/private-content/:kind/:itemId/open", requireOrgAuth, as
 }));
 
 orgsRouter.delete("/:orgId/private-content/:kind/:itemId", requireOrgAuth, asyncRoute(async (req, res) => {
-    const result = await changePrivateContentAccess(createServerSupabase(), {
+    const result = await changePrivateContentAccess(requestDb(res), {
         orgId: req.params.orgId, userId: res.locals.userId,
         kind: req.params.kind, itemId: req.params.itemId, open: false,
     });
@@ -112,19 +112,19 @@ orgsRouter.delete("/:orgId/private-content/:kind/:itemId", requireOrgAuth, async
 }));
 
 orgsRouter.get("/deleted", requireAuth, asyncRoute(async (_req, res) => {
-    const result = await listDeletedOrganizations(createServerSupabase(), res.locals.userId);
+    const result = await listDeletedOrganizations(requestDb(res), res.locals.userId);
     if (!result.ok) return sendServiceFailure(res, result);
     res.json(result.data);
 }));
 
 orgsRouter.post("/:orgId/restore", requireOrgAuth, requireMfaIfEnrolled, asyncRoute(async (req, res) => {
-    const result = await restoreOrganization(createServerSupabase(), req.params.orgId, res.locals.userId);
+    const result = await restoreOrganization(requestDb(res), req.params.orgId, res.locals.userId);
     if (!result.ok) return sendServiceFailure(res, result);
     res.status(204).send();
 }));
 
 orgsRouter.get("/:orgId/archives", requireOrgAuth, asyncRoute(async (req, res) => {
-    const result = await listDepartureArchives(createServerSupabase(), {
+    const result = await listDepartureArchives(requestDb(res), {
         orgId: req.params.orgId, userId: res.locals.userId,
         ...parsePaginationQuery(req.query),
     });
@@ -134,7 +134,7 @@ orgsRouter.get("/:orgId/archives", requireOrgAuth, asyncRoute(async (req, res) =
 
 // The archive grouped by departed member, for the Departed members view.
 orgsRouter.get("/:orgId/departures", requireOrgAuth, asyncRoute(async (req, res) => {
-    const result = await listDepartures(createServerSupabase(), {
+    const result = await listDepartures(requestDb(res), {
         orgId: req.params.orgId, userId: res.locals.userId,
     });
     if (!result.ok) return sendServiceFailure(res, result);
@@ -143,7 +143,7 @@ orgsRouter.get("/:orgId/departures", requireOrgAuth, asyncRoute(async (req, res)
 
 // Several archived items at once: one member's whole departure, or a selection.
 orgsRouter.post("/:orgId/archives/recover", requireOrgAuth, asyncRoute(async (req, res) => {
-    const result = await resolveDepartureArchives(createServerSupabase(), {
+    const result = await resolveDepartureArchives(requestDb(res), {
         orgId: req.params.orgId, userId: res.locals.userId,
         archiveIds: req.body?.archive_ids, successorId: req.body?.assign_to, delete: false,
     });
@@ -152,7 +152,7 @@ orgsRouter.post("/:orgId/archives/recover", requireOrgAuth, asyncRoute(async (re
 }));
 
 orgsRouter.post("/:orgId/archives/delete", requireOrgAuth, requireMfaIfEnrolled, asyncRoute(async (req, res) => {
-    const result = await resolveDepartureArchives(createServerSupabase(), {
+    const result = await resolveDepartureArchives(requestDb(res), {
         orgId: req.params.orgId, userId: res.locals.userId,
         archiveIds: req.body?.archive_ids, delete: true,
     });
@@ -161,7 +161,7 @@ orgsRouter.post("/:orgId/archives/delete", requireOrgAuth, requireMfaIfEnrolled,
 }));
 
 orgsRouter.post("/:orgId/archives/:archiveId/recover", requireOrgAuth, asyncRoute(async (req, res) => {
-    const result = await resolveDepartureArchive(createServerSupabase(), {
+    const result = await resolveDepartureArchive(requestDb(res), {
         orgId: req.params.orgId, archiveId: req.params.archiveId,
         userId: res.locals.userId, successorId: req.body?.assign_to, delete: false,
     });
@@ -170,7 +170,7 @@ orgsRouter.post("/:orgId/archives/:archiveId/recover", requireOrgAuth, asyncRout
 }));
 
 orgsRouter.delete("/:orgId/archives/:archiveId", requireOrgAuth, requireMfaIfEnrolled, asyncRoute(async (req, res) => {
-    const result = await resolveDepartureArchive(createServerSupabase(), {
+    const result = await resolveDepartureArchive(requestDb(res), {
         orgId: req.params.orgId, archiveId: req.params.archiveId,
         userId: res.locals.userId, delete: true,
     });
@@ -181,7 +181,7 @@ orgsRouter.delete("/:orgId/archives/:archiveId", requireOrgAuth, requireMfaIfEnr
 // GET /orgs — orgs the caller belongs to (with their role + member count).
 orgsRouter.get("/", requireAuth, asyncRoute(async (_req, res) => {
     const userId = res.locals.userId as string;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await listMyOrgs(db, userId);
     if (!result.ok) return sendOrgFailure(res, result);
     res.json(result.orgs);
@@ -190,7 +190,7 @@ orgsRouter.get("/", requireAuth, asyncRoute(async (_req, res) => {
 // POST /orgs — create an org; the caller becomes its first admin.
 orgsRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
     const userId = res.locals.userId as string;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await createOrg(db, { userId, userEmail: res.locals.userEmail, name: req.body?.name });
     if (!result.ok) return sendOrgFailure(res, result);
     res.status(201).json(result.org);
@@ -199,7 +199,7 @@ orgsRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
 // GET /orgs/:orgId — org detail (any member).
 orgsRouter.get("/:orgId", requireOrgAuth, asyncRoute(async (req, res) => {
     const userId = res.locals.userId as string;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await getOrg(db, { userId, orgId: req.params.orgId });
     if (!result.ok) return sendOrgFailure(res, result);
     res.json(result.org);
@@ -208,7 +208,7 @@ orgsRouter.get("/:orgId", requireOrgAuth, asyncRoute(async (req, res) => {
 // PATCH /orgs/:orgId — rename the org (admin only).
 orgsRouter.patch("/:orgId", requireOrgAuth, asyncRoute(async (req, res) => {
     const userId = res.locals.userId as string;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await updateOrg(db, {
         userId,
         userEmail: res.locals.userEmail as string | undefined,
@@ -222,7 +222,7 @@ orgsRouter.patch("/:orgId", requireOrgAuth, asyncRoute(async (req, res) => {
 // GET /orgs/:orgId/logo — the organization's logo, as a data URL (any
 // member). 404 when it has none.
 orgsRouter.get("/:orgId/logo", requireOrgAuth, asyncRoute(async (req, res) => {
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await getOrgLogo(db, {
         userId: res.locals.userId as string,
         orgId: req.params.orgId,
@@ -234,7 +234,7 @@ orgsRouter.get("/:orgId/logo", requireOrgAuth, asyncRoute(async (req, res) => {
 // PUT /orgs/:orgId/logo — set or replace the logo (owner or admin). The body
 // carries the image as a PNG, JPEG or WebP data URL.
 orgsRouter.put("/:orgId/logo", requireOrgAuth, asyncRoute(async (req, res) => {
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await saveOrgLogo(db, {
         actorId: res.locals.userId as string,
         actorEmail: res.locals.userEmail as string | undefined,
@@ -247,7 +247,7 @@ orgsRouter.put("/:orgId/logo", requireOrgAuth, asyncRoute(async (req, res) => {
 
 // DELETE /orgs/:orgId/logo — remove the logo (owner or admin).
 orgsRouter.delete("/:orgId/logo", requireOrgAuth, asyncRoute(async (req, res) => {
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await removeOrgLogo(db, {
         actorId: res.locals.userId as string,
         actorEmail: res.locals.userEmail as string | undefined,
@@ -269,7 +269,7 @@ orgsRouter.delete(
         const kind = req.params.kind;
         if (!isOrgDataKind(kind))
             return void res.status(404).json({ detail: "Not found" });
-        const db = createServerSupabase();
+        const db = requestDb(res);
         const result = await deleteOrgData(db, {
             userId: res.locals.userId as string,
             userEmail: res.locals.userEmail as string | undefined,
@@ -286,7 +286,7 @@ orgsRouter.delete(
 // anyone's personal data as a side effect.
 orgsRouter.delete("/:orgId", requireOrgAuth, requireMfaIfEnrolled, asyncRoute(async (req, res) => {
     const userId = res.locals.userId as string;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await deleteOrg(db, {
         userId,
         userEmail: res.locals.userEmail as string | undefined,
@@ -301,7 +301,7 @@ orgsRouter.delete("/:orgId", requireOrgAuth, requireMfaIfEnrolled, asyncRoute(as
 // are browsed inside those projects rather than as independent org resources.
 orgsRouter.get("/:orgId/resources", requireOrgAuth, asyncRoute(async (req, res) => {
     const userId = res.locals.userId as string;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await listOrgResources(db, {
         userId,
         orgId: req.params.orgId,
@@ -316,7 +316,7 @@ orgsRouter.get("/:orgId/resources", requireOrgAuth, asyncRoute(async (req, res) 
 // GET /orgs/:orgId/members — the accepted roster (any member).
 orgsRouter.get("/:orgId/members", requireOrgAuth, asyncRoute(async (req, res) => {
     const userId = res.locals.userId as string;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await listMembers(db, { userId, orgId: req.params.orgId });
     if (!result.ok) return sendOrgFailure(res, result);
     res.json(result.members);
@@ -325,7 +325,7 @@ orgsRouter.get("/:orgId/members", requireOrgAuth, asyncRoute(async (req, res) =>
 // PATCH /orgs/:orgId/members/:userId — change a member's role (admin only).
 orgsRouter.patch("/:orgId/members/:userId", requireOrgAuth, asyncRoute(async (req, res) => {
     const userId = res.locals.userId as string;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await updateMember(db, {
         actorId: userId,
         actorEmail: res.locals.userEmail as string | undefined,
@@ -340,7 +340,7 @@ orgsRouter.patch("/:orgId/members/:userId", requireOrgAuth, asyncRoute(async (re
 // DELETE /orgs/:orgId/members/:userId — remove a member (admin, or self).
 orgsRouter.delete("/:orgId/members/:userId", requireOrgAuth, asyncRoute(async (req, res) => {
     const userId = res.locals.userId as string;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await removeMember(db, {
         actorId: userId,
         actorEmail: res.locals.userEmail as string | undefined,
@@ -357,7 +357,7 @@ orgsRouter.delete("/:orgId/members/:userId", requireOrgAuth, asyncRoute(async (r
 // leaving, for the caller's own id) would hand over and delete. Asked before
 // the removal, by the dialog that names a successor.
 orgsRouter.get("/:orgId/members/:userId/handover", requireOrgAuth, asyncRoute(async (req, res) => {
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await getMemberHandover(db, {
         actorId: res.locals.userId as string,
         orgId: req.params.orgId,
@@ -380,7 +380,7 @@ orgsRouter.get("/:orgId/members/:userId/handover", requireOrgAuth, asyncRoute(as
 orgsRouter.post("/:orgId/invitations", requireOrgAuth, asyncRoute(async (req, res) => {
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await createInvitation(db, {
         actorId: userId,
         actorEmail: userEmail,
@@ -395,7 +395,7 @@ orgsRouter.post("/:orgId/invitations", requireOrgAuth, asyncRoute(async (req, re
 // GET /orgs/:orgId/invitations — pending/recent invitations (admin only).
 orgsRouter.get("/:orgId/invitations", requireOrgAuth, asyncRoute(async (req, res) => {
     const userId = res.locals.userId as string;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await listInvitations(db, {
         userId,
         orgId: req.params.orgId,
@@ -411,7 +411,7 @@ orgsRouter.delete(
     asyncRoute(async (req, res) => {
         const userId = res.locals.userId as string;
         const userEmail = res.locals.userEmail as string | undefined;
-        const db = createServerSupabase();
+        const db = requestDb(res);
         const result = await cancelInvitation(db, {
             actorId: userId,
             actorEmail: userEmail,
@@ -435,7 +435,7 @@ orgsRouter.post(
     asyncRoute(async (req, res) => {
         const userId = res.locals.userId as string;
         const userEmail = res.locals.userEmail as string | undefined;
-        const db = createServerSupabase();
+        const db = requestDb(res);
         const result = await resendInvitation(db, {
             actorId: userId,
             actorEmail: userEmail,
@@ -457,7 +457,7 @@ orgsRouter.post(
 // GET /orgs/:orgId/api-keys — which providers are set up (any member).
 // Reports configuration only; a saved key is never sent back.
 orgsRouter.get("/:orgId/api-keys", requireOrgAuth, asyncRoute(async (req, res) => {
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await getOrgApiKeySettings(db, {
         userId: res.locals.userId as string,
         orgId: req.params.orgId,
@@ -470,7 +470,7 @@ orgsRouter.get("/:orgId/api-keys", requireOrgAuth, asyncRoute(async (req, res) =
 // organization sets for work in its workspace (any member: they decide what
 // a member's work there shows and runs on).
 orgsRouter.get("/:orgId/preferences", requireOrgAuth, asyncRoute(async (req, res) => {
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await getOrgPreferences(db, {
         userId: res.locals.userId as string,
         orgId: req.params.orgId,
@@ -484,7 +484,7 @@ orgsRouter.get("/:orgId/preferences", requireOrgAuth, asyncRoute(async (req, res
 // No step-up: like a person's own preferences, these choose among what the
 // organization's keys already allow; saving a key is what needs MFA.
 orgsRouter.patch("/:orgId/preferences", requireOrgAuth, asyncRoute(async (req, res) => {
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await updateOrgPreferences(db, {
         actorId: res.locals.userId as string,
         actorEmail: res.locals.userEmail as string | undefined,
@@ -503,7 +503,7 @@ orgsRouter.put(
     requireOrgAuth,
     requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
-        const db = createServerSupabase();
+        const db = requestDb(res);
         const result = await setOrgMemberDataPolicy(db, {
             actorId: res.locals.userId as string,
             actorEmail: res.locals.userEmail as string | undefined,
@@ -529,7 +529,7 @@ orgsRouter.put(
             return void res.status(400).json({
                 detail: "This provider does not keep a model list.",
             });
-        const db = createServerSupabase();
+        const db = requestDb(res);
         const result = await saveOrgRouterModels(db, {
             actorId: res.locals.userId as string,
             actorEmail: res.locals.userEmail as string | undefined,
@@ -552,7 +552,7 @@ orgsRouter.put(
         const provider = normalizeApiKeyProvider(req.params.provider);
         if (!provider)
             return void res.status(400).json({ detail: "Unsupported provider" });
-        const db = createServerSupabase();
+        const db = requestDb(res);
         const result = await saveOrgApiKey(db, {
             actorId: res.locals.userId as string,
             actorEmail: res.locals.userEmail as string | undefined,
@@ -582,7 +582,7 @@ orgsRouter.patch(
             return void res.status(400).json({
                 detail: "A supported provider and boolean enabled value are required.",
             });
-        const db = createServerSupabase();
+        const db = requestDb(res);
         const result = await setOrgApiKeyEnabled(db, {
             actorId: res.locals.userId as string,
             actorEmail: res.locals.userEmail as string | undefined,

@@ -10,7 +10,7 @@ import { chunkArray } from "./arrays";
 import { mapWithConcurrency } from "./concurrency";
 import { normalizeDisplayName, normalizeEmail } from "./userLookup";
 import type { Db } from "./supabase";
-import { DEFAULT_TIME_ZONE, normalizeTimeZone, startOfZonedDay } from "./userTime";
+import { requestsActAsUser } from "./requestDbMode";
 import { PERSONAL_WORKSPACE } from "./workspace";
 
 /** One CSV export is a single flat page; this caps the artifact size. */
@@ -238,15 +238,21 @@ async function affectedUserNames(db: Db, events: AuditRow[]) {
  * acted there, so the name is theirs to see even after they left. A missing
  * name (a purged organization, or a failed read) leaves the row unnamed.
  */
-async function organizationNames(db: Db, events: AuditRow[]) {
+async function organizationNames(db: Db, userId: string, events: AuditRow[]) {
     const ids = [...new Set(events
         .map((event) => event.org_id)
         .filter((id): id is string => typeof id === "string" && Boolean(id)))];
     const names = new Map<string, string>();
     for (const batch of chunkArray(ids, ID_FILTER_CHUNK)) {
-        const { data, error } = await db.from("organizations")
-            .select("id, name")
-            .in("id", batch);
+        // A signed-in user reads only organizations they belong to; one they
+        // have left is still named on their own events, which
+        // audit_organization_names answers for (the ids here are all from
+        // the caller's own page).
+        const { data, error } = requestsActAsUser()
+            ? await db.rpc("audit_organization_names", { p_org_ids: batch, p_actor_id: userId })
+            : await db.from("organizations")
+                .select("id, name")
+                .in("id", batch);
         if (error) continue;
         for (const org of data ?? []) {
             const name = typeof org.name === "string" ? org.name.trim() : "";
@@ -507,7 +513,7 @@ export async function queryEvents(
         : new Map<string, string>();
     // Personal activity spans workspaces, so its rows (and its CSV) name
     // theirs. An organization's own log is a single workspace.
-    const orgNames = q.orgId ? null : await organizationNames(db, result.data);
+    const orgNames = q.orgId ? null : await organizationNames(db, userId, result.data);
 
     return {
         ...result,
