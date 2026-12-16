@@ -104,6 +104,29 @@ describe("recordStoredCredentialUse", () => {
         expect(from).not.toHaveBeenCalled();
     });
 
+    it("tries a failed write again a minute later, not an hour later and not at once", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        let failing = true;
+        const { db, from } = fakeDb(() => (failing ? { error: { code: "57014" } } : {}));
+        const now = Date.parse("2027-01-01T00:00:00.000Z");
+
+        recordStoredCredentialUse(db, "user_mcp_connectors", "c-1", now);
+        await flush();
+        recordStoredCredentialUse(db, "user_mcp_connectors", "c-1", now + 59_000);
+        await flush();
+        expect(from).toHaveBeenCalledTimes(1);
+
+        failing = false;
+        recordStoredCredentialUse(db, "user_mcp_connectors", "c-1", now + 60_000);
+        await flush();
+        expect(from).toHaveBeenCalledTimes(2);
+        // Recorded now: quiet again for the hour.
+        recordStoredCredentialUse(db, "user_mcp_connectors", "c-1", now + 30 * 60_000);
+        await flush();
+        expect(from).toHaveBeenCalledTimes(2);
+        warn.mockRestore();
+    });
+
     it("never throws or rejects, and logs a failure without its message", async () => {
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         const secret = "postgres://user:secret@example.invalid";

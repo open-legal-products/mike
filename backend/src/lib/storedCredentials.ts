@@ -19,6 +19,8 @@ export type StoredCredentialTable =
 
 /** How often one credential's last_used_at is written, at most. */
 export const LAST_USED_WRITE_INTERVAL_MS = 60 * 60 * 1000;
+/** How soon a write that failed may be tried again. */
+export const LAST_USED_RETRY_INTERVAL_MS = 60 * 1000;
 
 /**
  * Credentials this process wrote last_used_at for within the interval, so a
@@ -42,7 +44,8 @@ function failureDetail(error: unknown): Record<string, string> {
  *
  * Fire and forget: it never throws, never waits, and a failed write is only
  * logged, so a request that uses a credential is never slowed or failed by
- * this. Writes at most once an hour per credential.
+ * this. Writes at most once an hour per credential; a failed write is tried
+ * again by a use at least a minute later.
  */
 export function recordStoredCredentialUse(
     db: Db,
@@ -57,6 +60,22 @@ export function recordStoredCredentialUse(
     if (recentlyRecorded.size >= RECENTLY_RECORDED_CAP) recentlyRecorded.clear();
     recentlyRecorded.set(key, now);
 
+    // A write that failed recorded nothing: let a use a minute from now try
+    // again, instead of leaving a used credential looking idle for an hour.
+    // Not at once, so a database that keeps refusing costs one attempt and
+    // one warning a minute per credential, not one per request.
+    const failed = (error: unknown) => {
+        if (recentlyRecorded.get(key) === now)
+            recentlyRecorded.set(
+                key,
+                now - LAST_USED_WRITE_INTERVAL_MS + LAST_USED_RETRY_INTERVAL_MS,
+            );
+        log.warn("stored-credentials", "last-used write failed", {
+            table,
+            ...failureDetail(error),
+        });
+    };
+
     const stale = new Date(now - LAST_USED_WRITE_INTERVAL_MS).toISOString();
     void Promise.resolve()
         .then(() =>
@@ -67,18 +86,9 @@ export function recordStoredCredentialUse(
                 .or(`last_used_at.is.null,last_used_at.lt.${stale}`),
         )
         .then(({ error }) => {
-            if (error)
-                log.warn("stored-credentials", "last-used write failed", {
-                    table,
-                    ...failureDetail(error),
-                });
+            if (error) failed(error);
         })
-        .catch((error: unknown) => {
-            log.warn("stored-credentials", "last-used write failed", {
-                table,
-                ...failureDetail(error),
-            });
-        });
+        .catch(failed);
 }
 
 /** Test seam: forget which credentials this process recorded recently. */
