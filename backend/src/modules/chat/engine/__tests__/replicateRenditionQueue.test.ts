@@ -25,6 +25,8 @@ vi.mock("../../../../lib/storage", async (importOriginal) => {
         ...actual,
         downloadFile: (...args: unknown[]) => downloadFile(...args),
         uploadFile: (...args: unknown[]) => uploadFile(...args),
+        createDownloadUrl: async (_storagePath: string, filename: string) =>
+            `/download/${encodeURIComponent(filename)}`,
     };
 });
 
@@ -40,14 +42,6 @@ vi.mock("../../../../lib/queue/conversionQueue", () => ({
     enqueueConversion: (...args: unknown[]) => enqueueConversion(...args),
 }));
 
-vi.mock("../../../../lib/downloadTokens", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("../../../../lib/downloadTokens")>();
-    return {
-        ...actual,
-        buildDownloadUrl: (_storagePath: string, filename: string) =>
-            `/download/${encodeURIComponent(filename)}`,
-    };
-});
 
 import { runToolCalls } from "../tools/toolDispatcher";
 import type { DocIndex, DocStore } from "../types";

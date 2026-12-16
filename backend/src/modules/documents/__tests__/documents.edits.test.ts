@@ -19,14 +19,12 @@ const access = vi.hoisted(() => ({ ensureDocAccess: vi.fn() }));
 vi.mock("../../../lib/storage", () => ({
   ...storage,
   extractedTextKey: (id: string) => `extracted-text/${id}.txt`,
+  createDownloadUrl: async () => "https://example.test/download",
 }));
 vi.mock("../../../lib/dbq/enqueue", () => dbq);
 vi.mock("../../../lib/docxEditEngine", () => ({ resolveDocxRevisions: docx.resolveTrackedChange }));
 vi.mock("../../../lib/access", () => access);
 vi.mock("../../../lib/permissions", () => ({ can: () => true }));
-vi.mock("../../../lib/downloadTokens", () => ({
-  buildDownloadUrl: () => "https://example.test/download",
-}));
 vi.mock("../../../lib/documentVersions", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   loadActiveVersion: vi.fn(async () => ({

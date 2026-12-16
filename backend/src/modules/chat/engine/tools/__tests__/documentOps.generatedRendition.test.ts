@@ -19,6 +19,7 @@ vi.mock("../../../../../lib/storage", () => ({
   downloadFile: vi.fn(async () => null),
   generatedDocKey: (userId: string, docId: string, filename: string) =>
     `generated/${userId}/${docId}/${filename}`,
+  createDownloadUrl: async (key: string) => `https://dl.test/${key}`,
 }));
 
 const docxToPdf = vi.fn<(buffer: Buffer) => Promise<Buffer>>(async () =>
@@ -37,9 +38,6 @@ vi.mock("../../../../../lib/queue/conversionQueue", () => ({
   enqueueConversion: (data: ConversionJobData) => enqueueConversion(data),
 }));
 
-vi.mock("../../../../../lib/downloadTokens", () => ({
-  buildDownloadUrl: (key: string) => `https://dl.test/${key}`,
-}));
 
 vi.mock("../../../../../lib/supabase", () => ({
   createServerSupabase: vi.fn(),

@@ -2,9 +2,8 @@
 // individual edit in the active DOCX.
 
 import { randomUUID } from "node:crypto";
-import { downloadFile, uploadFile, deleteFileBestEffort, versionStorageKey } from "../../lib/storage";
+import { createDownloadUrl, downloadFile, uploadFile, deleteFileBestEffort, versionStorageKey } from "../../lib/storage";
 import { resolveDocxRevisions } from "../../lib/docxEditEngine";
-import { buildDownloadUrl } from "../../lib/downloadTokens";
 import { contentSha256, loadActiveVersion } from "../../lib/documentVersions";
 import { ensureDocAccess } from "../../lib/access";
 import { can, DOCUMENT_EDIT_FORBIDDEN } from "../../lib/permissions";
@@ -112,7 +111,7 @@ async function resolveEditOnce(
             status: edit.status,
             version_id: doc.current_version_id ?? null,
             download_url: activeForResolved
-                ? buildDownloadUrl(
+                ? await createDownloadUrl(
                       activeForResolved.storage_path,
                       downloadFilenameForVersion(
                           activeForResolved.filename,
@@ -190,7 +189,7 @@ async function resolveEditOnce(
         const payload = {
             ok: true,
             version_id: doc.current_version_id,
-            download_url: buildDownloadUrl(
+            download_url: await createDownloadUrl(
                 latestPath,
                 downloadFilenameForVersion(
                     active?.filename,
@@ -256,7 +255,7 @@ async function resolveEditOnce(
     const payload = {
         ok: true,
         version_id: doc.current_version_id,
-        download_url: buildDownloadUrl(
+        download_url: await createDownloadUrl(
             nextPath,
             downloadFilenameForVersion(
                 active?.filename,
