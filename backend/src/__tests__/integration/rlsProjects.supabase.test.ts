@@ -979,13 +979,22 @@ maybeDescribe("projects under row-level security", () => {
                  explain (analyze, buffers, format json) ${query}; rollback;`).split("\n").slice(1).join("\n");
         const executionMs = (plan: string) => (JSON.parse(plan)[0] as { "Execution Time": number })["Execution Time"];
 
-        it("authz.project_ids() is slow for an organization owner; accessible_project_ids() is not", () => {
+        it("both project-id helpers are fast for an organization owner and agree", () => {
+            // authz.project_ids() once ran the per-row project list (hundreds
+            // of ms here); since 20261216_20 it is the set-based one.
             const [owner] = perfUsers;
-            const slow = executionMs(explain(owner, "select count(*) from authz.project_ids()"));
-            const fast = executionMs(explain(owner, "select count(*) from authz.accessible_project_ids()"));
-            console.info(`[rls perf] org owner, 3000 org projects: authz.project_ids() ${slow.toFixed(1)} ms, authz.accessible_project_ids() ${fast.toFixed(1)} ms`);
-            expect(fast).toBeLessThan(slow);
-            expect(fast).toBeLessThan(200);
+            const shared = executionMs(explain(owner, "select count(*) from authz.project_ids()"));
+            const own = executionMs(explain(owner, "select count(*) from authz.accessible_project_ids()"));
+            console.info(`[rls perf] org owner, 3000 org projects: authz.project_ids() ${shared.toFixed(1)} ms, authz.accessible_project_ids() ${own.toFixed(1)} ms`);
+            expect(shared).toBeLessThan(200);
+            expect(own).toBeLessThan(200);
+            const differing = sql(`begin; select set_config('request.jwt.claims', '{"sub":"${owner.id}","role":"authenticated"}', true);
+                 set local role authenticated;
+                 select count(*) from (
+                   (select * from authz.project_ids() except select * from authz.accessible_project_ids())
+                   union all
+                   (select * from authz.accessible_project_ids() except select * from authz.project_ids())) d; rollback;`).split("\n").pop();
+            expect(differing).toBe("0");
         });
 
         it("list and by-id reads use indexes and stay fast", async () => {
