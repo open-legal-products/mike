@@ -16,7 +16,6 @@ export function googleDriveLimits() {
             1000,
         parseMs:
             positiveInteger("GOOGLE_DRIVE_PARSE_TIMEOUT_SECONDS", 60) * 1000,
-        parserHeapMb: positiveInteger("GOOGLE_DRIVE_PARSER_HEAP_MB", 256),
         expandedBytes:
             positiveInteger("GOOGLE_DRIVE_DOCX_EXPANDED_MB", 300) * 1024 * 1024,
     };

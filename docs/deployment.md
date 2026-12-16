@@ -456,8 +456,8 @@ needed beyond #721's `20261027_01_document_text_failed_jobs.sql`.
 
 ### The parser's own user
 
-The parser runs files from users and the web through PDF, Office and
-LibreOffice code. Its environment is emptied, but on Linux a process can read
+The parser runs files from users, the web and Google Drive through PDF,
+Office and LibreOffice code. Its environment is emptied, but on Linux a process can read
 the environment of any process running as the same user from
 `/proc/<pid>/environ`, so a parser running as the backend's user could read
 the backend's secrets. `EXTRACTION_USER_ID` names the numeric user (and group)

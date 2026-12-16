@@ -93,6 +93,14 @@ jobs:
           curl -fsS "$origin/link-image.jpg" -o /dev/null
           docker exec "$container" node --input-type=module -e 'await import("@sentry/server-runtime-injection/hook")'
 
+      # A Google Drive PDF or DOCX is parsed as the parser user, which cannot
+      # read the backend's environment from /proc.
+      - name: Parse a Google Drive file as the parser user in the built backend image
+        if: matrix.image == 'backend'
+        run: |
+          docker run --rm -i --network none --entrypoint node \
+            -e MIKE_TEST_SECRET=synthetic-secret-not-for-the-parser mike-backend:ci - < scripts/test-drive-extraction-user.cjs
+
       # Compose's storage-cors job runs docker/storage-cors.mjs inside this
       # image against its compiled /app/dist/lib/origins.js (CommonJS) to
       # write the bucket CORS policy. Run it the same way, with no network,

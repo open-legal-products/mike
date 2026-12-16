@@ -9,6 +9,7 @@ import { extractLegacyOfficeText, extractPdfText, extractPdfTextForModel } from 
 import { spreadsheetToLLMText } from "../spreadsheet";
 import { extractDocumentMarkdown } from "./documentMarkdown";
 import { extractDocumentText } from "./documentText";
+import { assertZipExpansionWithin } from "./zipExpansion";
 
 async function mammothRawText(bytes: ArrayBuffer): Promise<string> {
   const mammoth = await import("mammoth");
@@ -38,6 +39,12 @@ export const EXTRACTION_OPS = {
   // (isolated.ts: LibreOffice in its jail is started by the backend).
   pdfText: (bytes: ArrayBuffer) => extractPdfText(bytes),
   rawText: (bytes: ArrayBuffer) => mammothRawText(bytes),
+  /** google_drive_read_file views (lib/integrations/googleDriveExtract.ts). */
+  drivePdfText: (bytes: ArrayBuffer) => extractPdfText(bytes),
+  driveDocxText: async (bytes: ArrayBuffer, _fileType: string, maxExpandedBytes?: number) => {
+    await assertZipExpansionWithin(Buffer.from(bytes), maxExpandedBytes ?? NaN);
+    return mammothRawText(bytes);
+  },
 };
 
 export type ExtractionOps = typeof EXTRACTION_OPS;
