@@ -6,6 +6,12 @@ export const ORG = "11111111-1111-4111-8111-111111111111";
 export const OTHER = "22222222-2222-4222-8222-222222222222";
 export type Row = Record<string, unknown>;
 
+/** Nullable columns the module's inserts leave to the database. */
+const OMITTED_ON_INSERT: Record<string, string[]> = {
+  playbook_runs: ["edited_version_id", "summary", "error", "completed_at"],
+  playbook_imports: ["error", "completed_at"],
+};
+
 /** Execute filters as well as record writes, to exercise tenant isolation. */
 export function database(
   rows: Row[],
@@ -51,6 +57,9 @@ export function database(
       if (op !== "select") {
         writes.push({ table, op, payload });
         if (op === "insert") {
+          // Columns an insert leaves out read back as their default, null.
+          for (const column of OMITTED_ON_INSERT[table] ?? [])
+            if (!(column in payload)) payload[column] = null;
           (tables[table] ??= []).push(payload);
           result = [payload];
         }

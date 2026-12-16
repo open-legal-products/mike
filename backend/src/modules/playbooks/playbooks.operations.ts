@@ -59,6 +59,7 @@ import {
 import { loadCreatorProfiles, type CreatorProfile } from "../../lib/userLookup";
 import { createServerSupabase } from "../../lib/supabase";
 import { playbookImportJobKey, playbookReviewJobKey } from "./playbooks.jobKeys";
+import { actsAsUser } from "./playbooks.dbMode";
 import { loadWorkspacePreferences } from "../../lib/orgPreferences";
 import {
   getEffectiveRouterModels,
@@ -1184,7 +1185,23 @@ export const PLAYBOOK_EDITED_DURING_REPLACEMENT_ERROR =
 async function assertPlaybookNotBeingReplaced(
   db: Db,
   playbookId: string,
+  userId: string,
+  email: string | null | undefined,
 ): Promise<void> {
+  if (actsAsUser()) {
+    // Another user's import rows, and the job queue, are not readable as the
+    // caller: the database answers for the playbook the caller can open.
+    const { data, error } = await db.rpc("playbook_running_replacements", {
+      p_playbook_id: playbookId,
+      p_user_id: userId,
+      p_user_email: email ?? "",
+    });
+    if (error) throw error;
+    const rows = (data ?? []) as (Record<string, unknown> & { job_live: boolean })[];
+    if (rows.some((row) => row.job_live || playbookWorkAttended(row)))
+      throw new PlaybookRequestError(PLAYBOOK_BEING_REPLACED_ERROR, 409);
+    return;
+  }
   const { data, error } = await db
     .from("playbook_imports")
     .select("id, status, started_at, updated_at, target_updated_at")
@@ -1420,7 +1437,10 @@ export async function beginPlaybookImport(
     created_at: now,
     updated_at: now,
   };
-  const attempt = await db.from("playbook_imports").insert(row);
+  // An attempt starts running with no outcome: the columns that record one
+  // are written later, so they are not sent (a user may not insert them).
+  const { error: _error, completed_at: _completedAt, ...inserted } = row;
+  const attempt = await db.from("playbook_imports").insert(inserted);
   if (attempt.error) throw attempt.error;
 
   try {
@@ -1850,9 +1870,6 @@ export async function createPlaybook(
     org_id: orgId,
     // Absent keeps the column's default: private.
     ...(visibility.visibility ? { visibility: visibility.visibility } : {}),
-    source_filename: null,
-    source_storage_key: null,
-    import_model: null,
     created_at: now,
     updated_at: now,
   });
@@ -1877,7 +1894,7 @@ export async function updatePlaybookContent(
   email?: string | null,
 ): Promise<Playbook> {
   const playbook = await editablePlaybook(userId, id, db, email);
-  await assertPlaybookNotBeingReplaced(db, id);
+  await assertPlaybookNotBeingReplaced(db, id, userId, email);
   const parsed = editablePlaybookSchema.safeParse(raw);
   if (!parsed.success)
     throw new PlaybookRequestError(
@@ -2286,7 +2303,16 @@ export async function beginPlaybookReview(args: PlaybookReviewRequest) {
     created_at: startedAt,
     updated_at: startedAt,
   };
-  const inserted = await db.from("playbook_runs").insert(row);
+  // The outcome columns are written only when the review is published or
+  // fails, so they are not sent (a user may not insert them).
+  const {
+    edited_version_id: _editedVersionId,
+    summary: _summary,
+    error: _error,
+    completed_at: _completedAt,
+    ...running
+  } = row;
+  const inserted = await db.from("playbook_runs").insert(running);
   if (inserted.error) throw inserted.error;
   const input: PlaybookReviewInput = {
     runId,

@@ -5,6 +5,7 @@
 
 import crypto from "node:crypto";
 import { createServerSupabase, type Db } from "../../lib/supabase";
+import { actsAsUser } from "./playbooks.dbMode";
 import { downloadFile, headFile, uploadFile } from "../../lib/storage";
 import { removePlaybookObjects } from "./playbooks.reporting";
 import { ExtractionBusyError, ExtractionLimitError, ExtractionParseError, withExtractionRequest } from "../../lib/extraction/isolated";
@@ -130,10 +131,60 @@ async function readSource(
   }
 }
 
+/**
+ * Record a stored source. A user may not write a storage key, so in user
+ * mode the database function derives the key itself (the same formula as
+ * storeSource) and checks the caller may edit the playbook.
+ */
+async function insertSourceRow(
+  db: Db,
+  caller: { userId: string; email: string | undefined },
+  row: {
+    id: string;
+    playbookId: string;
+    filename: string;
+    fileType: PlaybookSourceFileType;
+    storageKey: string;
+    sizeBytes: number;
+    text: string;
+    createdAt: string;
+  },
+): Promise<{ message?: string; code?: string } | null> {
+  if (actsAsUser()) {
+    const { data, error } = await db.rpc("add_playbook_source", {
+      p_playbook_id: row.playbookId,
+      p_user_id: caller.userId,
+      p_user_email: caller.email ?? "",
+      p_source_id: row.id,
+      p_filename: row.filename,
+      p_file_type: row.fileType,
+      p_size_bytes: row.sizeBytes,
+      p_extracted_text: row.text,
+    });
+    if (error) return error;
+    if (data !== row.storageKey)
+      return { message: "The stored source key does not match the database's." };
+    return null;
+  }
+  const { error } = await db.from("playbook_sources").insert({
+    id: row.id,
+    playbook_id: row.playbookId,
+    filename: row.filename,
+    file_type: row.fileType,
+    storage_key: row.storageKey,
+    size_bytes: row.sizeBytes,
+    extracted_text: row.text,
+    text_length: row.text.length,
+    created_by: caller.userId,
+    created_at: row.createdAt,
+  });
+  return error;
+}
+
 async function storeSource(
   db: Db,
   playbook: Playbook,
-  userId: string,
+  caller: { userId: string; email: string | undefined },
   file: { filename: string; fileType: PlaybookSourceFileType; load: () => Promise<ArrayBuffer> },
 ): Promise<PublicPlaybookSource> {
   const existing = await listPlaybookSourceRows(db, playbook.id);
@@ -152,19 +203,21 @@ async function storeSource(
   );
   const createdAt = new Date().toISOString();
   const filename = file.filename.trim().slice(0, 255) || `document.${file.fileType}`;
-  const { error } = await db.from("playbook_sources").insert({
+  const error = await insertSourceRow(db, caller, {
     id,
-    playbook_id: playbook.id,
+    playbookId: playbook.id,
     filename,
-    file_type: file.fileType,
-    storage_key: storageKey,
-    size_bytes: bytes.byteLength,
-    extracted_text: text,
-    text_length: text.length,
-    created_by: userId,
-    created_at: createdAt,
+    fileType: file.fileType,
+    storageKey,
+    sizeBytes: bytes.byteLength,
+    text,
+    createdAt,
   });
   if (error) {
+    if (error.code === "22023") {
+      await removePlaybookObjects([storageKey], { ids: { playbook_id: playbook.id } });
+      throw new PlaybookRequestError(error.message ?? "The document could not be added.");
+    }
     // The row was never written, so the upload is an orphan: removed, and
     // reported if that fails, without changing what the caller sees.
     await removePlaybookObjects([storageKey], { ids: { playbook_id: playbook.id } });
@@ -200,7 +253,7 @@ export async function addPlaybookSourceFromUpload(
   if (!stat)
     throw new PlaybookRequestError("The uploaded document is no longer available.");
   if (stat.size > MAX_PLAYBOOK_SOURCE_FILE_BYTES) throw sizeError();
-  return storeSource(db, playbook, userId, {
+  return storeSource(db, playbook, { userId, email: userEmail }, {
     filename: upload.filename,
     fileType,
     load: async () => {
@@ -234,7 +287,7 @@ export async function addPlaybookSourceFromDocument(
     playbookSourceFileType(source.filename);
   if (!fileType) throw new PlaybookRequestError("Add a .docx or .pdf file.");
   if (source.size > MAX_PLAYBOOK_SOURCE_FILE_BYTES) throw sizeError();
-  return storeSource(db, playbook, userId, {
+  return storeSource(db, playbook, { userId, email: userEmail }, {
     filename: source.filename,
     fileType,
     load: async () => {

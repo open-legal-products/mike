@@ -92,7 +92,10 @@ declare
   signature text := 'public.publish_playbook_review(uuid,uuid,text,jsonb,uuid,uuid,text,jsonb,jsonb)';
 begin
   assert not has_function_privilege('anon', signature, 'EXECUTE'), 'anonymous publication forbidden';
-  assert not has_function_privilege('authenticated', signature, 'EXECUTE'), 'client publication forbidden';
+  -- Callable by a signed-in user since 20261216_16, bound to the caller's own run
+  -- (rlsPlaybooks.supabase.test.ts covers the user path).
+  assert position('authz.assert_actor(p_user_id)' in pg_get_functiondef(signature::regprocedure)) > 0,
+    'client publication is bound to the caller';
   assert has_function_privilege('service_role', signature, 'EXECUTE'), 'service publication permitted';
 
   insert into auth.users(id, email) values
