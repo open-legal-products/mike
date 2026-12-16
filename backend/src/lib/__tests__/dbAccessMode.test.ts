@@ -105,6 +105,29 @@ describe("runtime configuration by database access mode", () => {
     ).not.toThrow();
   });
 
+  it("user mode refuses to run background work inline", () => {
+    const env = {
+      ...base,
+      DB_ACCESS_MODE: "user",
+      SUPABASE_GATE_SECRET: "g".repeat(64),
+      SUPABASE_SECRET_KEY: "secret",
+    };
+    expect(() =>
+      validateRuntimeConfiguration({ ...env, DB_JOBS_ENABLED: "false" }),
+    ).toThrow(/DB_JOBS_ENABLED must not be false when DB_ACCESS_MODE=user/);
+    expect(() =>
+      validateRuntimeConfiguration({ ...env, DB_JOBS_ENABLED: "true" }),
+    ).not.toThrow();
+    // Service mode keeps the inline path it has today.
+    expect(() =>
+      validateRuntimeConfiguration({
+        ...base,
+        SUPABASE_SECRET_KEY: "secret",
+        DB_JOBS_ENABLED: "false",
+      }),
+    ).not.toThrow();
+  });
+
   it("the split deployment starts with no privileged database secret", () => {
     expect(() =>
       validateRuntimeConfiguration({
