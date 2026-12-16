@@ -51,6 +51,13 @@ import {
 
 const maybeDescribe = rlsStackAvailable ? describe : describe.skip;
 
+// The settings above hold for this file only, whether or not the stack runs.
+afterAll(() => {
+    for (const key of Object.keys(process.env))
+        if (!(key in env.saved)) delete process.env[key];
+    Object.assign(process.env, env.saved);
+});
+
 const one = (statement: string) => sql(statement).split("\n").pop() ?? "";
 const count = (statement: string) => Number(one(statement));
 const q = (value: string) => `'${value.replace(/'/g, "''")}'`;
@@ -104,9 +111,6 @@ maybeDescribe("cross-domain application paths as the signed-in user", () => {
         }
         await stack?.cleanup();
         rmSync(process.env.STORAGE_FS_ROOT!, { recursive: true, force: true });
-        for (const key of Object.keys(process.env))
-            if (!(key in env.saved)) delete process.env[key];
-        Object.assign(process.env, env.saved);
     }, 120_000);
 
     const grantsOn = (column: string, id: string, email: string) =>
