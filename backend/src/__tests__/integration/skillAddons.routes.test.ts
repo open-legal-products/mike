@@ -225,7 +225,8 @@ describe("skill add-on catalog routes", () => {
     expect(downloadFile).toHaveBeenCalledWith(
       "mike-workflows/c0a7a1e1-0000-4000-8000-000000000001/precedent.docx",
     );
-    expect(uploadFile).toHaveBeenCalledTimes(2);
+    // Only the .docx itself: EigenPal renders it, so no PDF rendition.
+    expect(uploadFile).toHaveBeenCalledTimes(1);
     expect(insertedDocuments).toEqual([
       expect.objectContaining({
         skill_id: "skill-1",
@@ -238,12 +239,10 @@ describe("skill add-on catalog routes", () => {
         filename: "Precedent.docx",
         file_type: "docx",
         version_number: 1,
-        pdf_storage_path: expect.stringMatching(
-          /^converted-pdfs\/u1\/.+\.pdf$/,
-        ),
+        pdf_storage_path: null,
       }),
     ]);
-    expect(docxToPdf).toHaveBeenCalledOnce();
+    expect(docxToPdf).not.toHaveBeenCalled();
   });
 
   it("answers a fixed 500 for a failed asset copy and reports it once, with the cause", async () => {
@@ -305,7 +304,7 @@ describe("skill add-on catalog routes", () => {
     }
   });
 
-  it("streams an add-on asset and converts presentations for PdfView", async () => {
+  function displayAsset(filename: string, fileType: string, storagePath: string) {
     from.mockImplementation((table: string) => {
       if (table === "mike_skills") {
         return singleQueryReturning({
@@ -316,22 +315,46 @@ describe("skill add-on catalog routes", () => {
       if (table === "mike_skill_assets") {
         return singleQueryReturning({
           id: "reference-1",
-          filename: "Deck.pptx",
-          file_type: "pptx",
-          storage_path: "mike-workflows/c0a7a1e1-0000-4000-8000-000000000001/deck.pptx",
+          filename,
+          file_type: fileType,
+          storage_path: storagePath,
         });
       }
       throw new Error(`Unexpected table ${table}`);
     });
-
-    const response = await request(app).get(
+    return request(app).get(
       "/skill-addons/c0a7a1e1-0000-4000-8000-000000000001/assets/reference-1/display",
+    );
+  }
+
+  it("streams a .pptx add-on asset as-is for the browser's PPTX viewer", async () => {
+    const response = await displayAsset(
+      "Deck.pptx",
+      "pptx",
+      "mike-workflows/c0a7a1e1-0000-4000-8000-000000000001/deck.pptx",
     );
 
     expect(response.status).toBe(200);
     expect(downloadFile).toHaveBeenCalledWith(
       "mike-workflows/c0a7a1e1-0000-4000-8000-000000000001/deck.pptx",
     );
+    expect(docxToPdf).not.toHaveBeenCalled();
+    expect(response.headers["content-type"]).toMatch(
+      /^application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation/,
+    );
+    expect(response.headers["content-disposition"]).toContain("Deck.pptx");
+    // The stored bytes themselves ("reference"), not a rendition.
+    expect(response.headers["content-length"]).toBe(String("reference".length));
+  });
+
+  it("converts a legacy .ppt add-on asset for PdfView", async () => {
+    const response = await displayAsset(
+      "Deck.ppt",
+      "ppt",
+      "mike-workflows/c0a7a1e1-0000-4000-8000-000000000001/deck.ppt",
+    );
+
+    expect(response.status).toBe(200);
     expect(docxToPdf).toHaveBeenCalledTimes(1);
     expect(response.headers["content-type"]).toMatch(/^application\/pdf/);
     expect(response.headers["content-disposition"]).toContain("Deck.pdf");

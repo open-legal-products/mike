@@ -17,6 +17,7 @@ import { FileTypeIcon } from "@/app/components/shared/FileTypeIcon";
 import { DocumentPaneTitle } from "@/app/components/shared/DocumentPaneTitle";
 import { PdfView } from "@/app/components/shared/views/PdfView";
 import { DocxView } from "@/app/components/shared/views/DocxView";
+import { PptxView } from "@/app/components/shared/views/PptxView";
 import { SpreadsheetView } from "@/app/components/shared/views/SpreadsheetView";
 import { CloseButton, NoticeCardUI, PillButtonUI } from "@mike/ui";
 import type { Document } from "@/app/components/shared/types";
@@ -609,6 +610,15 @@ export function DocumentSidePanel({
                                 // A read-only preview: no EigenPal editing toolbar.
                                 toolbarVisible={false}
                                 filename={doc.filename}
+                                key={`${selectedVersionId ?? "current"}:${selectedUploadedAt ?? ""}:${selectedSizeBytes ?? ""}`}
+                                documentId={doc.id}
+                                versionId={selectedVersionId}
+                                displayUrl={displayUrl}
+                            />
+                        ) : selectedViewType === "presentation" ? (
+                            <PptxView
+                                rounded="top-right"
+                                filename={selectedFilename}
                                 key={`${selectedVersionId ?? "current"}:${selectedUploadedAt ?? ""}:${selectedSizeBytes ?? ""}`}
                                 documentId={doc.id}
                                 versionId={selectedVersionId}

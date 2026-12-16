@@ -32,6 +32,16 @@ vi.mock("@/app/components/shared/views/DocxView", () => ({
     );
   },
 }));
+vi.mock("@/app/components/shared/views/PptxView", () => ({
+  PptxView: (props: { documentId: string }) => (
+    <div role="document" aria-label={`Deck ${props.documentId}`} />
+  ),
+}));
+vi.mock("@/app/components/shared/views/PdfView", () => ({
+  PdfView: (props: { doc: { document_id: string } }) => (
+    <div role="document" aria-label={`PDF ${props.doc.document_id}`} />
+  ),
+}));
 vi.mock("@/app/lib/mikeApi", async (original) => ({
   ...(await original<typeof import("@/app/lib/mikeApi")>()),
   ...api,
@@ -361,6 +371,29 @@ describe("playbook runs", () => {
         name: "Document doc-1, revision 1",
       }),
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["Board deck.pptx", "Deck doc-1"],
+    ["Board deck.ppt", "PDF doc-1"],
+    ["Old NDA.pdf", "PDF doc-1"],
+  ])("opens a run on %s in the matching viewer", async (documentName, viewerName) => {
+    api.listPlaybookRuns.mockResolvedValue([
+      run({ documentName, documentId: "doc-1" }),
+    ]);
+    render(
+      <PlaybookRuns playbookId="pb" latestRun={null} {...resultsProps()} />,
+    );
+
+    const results = await screen.findByRole("region", { name: "Run results" });
+    await userEvent.click(
+      await within(results).findByRole("button", { name: "View document" }),
+    );
+    const pane = screen.getByRole("region", { name: "Reviewed document" });
+    expect(
+      within(pane).getByRole("document", { name: viewerName }),
+    ).toBeInTheDocument();
+    expect(viewer.docx).not.toHaveBeenCalled();
   });
 
   it("lists past runs with their outcome and shows the selected run's findings", async () => {

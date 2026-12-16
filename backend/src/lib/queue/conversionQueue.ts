@@ -8,7 +8,10 @@ import { redisEnabled } from "../dbq/driver";
 import { enqueueDbJob } from "../dbq/enqueue";
 import { createServerSupabase } from "../supabase";
 
-/** BullMQ queue that runs DOCX/DOC → PDF conversion off the request thread. */
+/**
+ * BullMQ queue that runs legacy Office (.doc/.ppt) → PDF conversion off the
+ * request thread. DOCX and PPTX get no rendition: the browser renders them.
+ */
 export const CONVERSION_QUEUE = "document-conversion";
 
 export interface ConversionJobData {
@@ -18,9 +21,9 @@ export interface ConversionJobData {
     versionId: string;
     /** Owner — used to derive the converted-PDF storage key. */
     userId: string;
-    /** Storage key of the uploaded original (the DOCX/DOC). */
+    /** Storage key of the uploaded original (the DOC/PPT). */
     storagePath: string;
-    /** "docx" | "doc". */
+    /** "doc" | "ppt". */
     fileType: string;
     /**
      * Storage key the rendition should be written to. Version flows use a

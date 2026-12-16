@@ -32,6 +32,32 @@ vi.mock("../shared/views/PdfView", () => ({
   ),
 }));
 
+vi.mock("../shared/views/DocxView", () => ({
+  DocxView: ({
+    displayUrl,
+    canEdit,
+    defaultMode,
+  }: {
+    displayUrl: string;
+    canEdit?: boolean;
+    defaultMode?: string;
+  }) => (
+    <div
+      data-testid="docx-view"
+      data-can-edit={String(canEdit)}
+      data-mode={defaultMode}
+    >
+      {displayUrl}
+    </div>
+  ),
+}));
+
+vi.mock("../shared/views/PptxView", () => ({
+  PptxView: ({ displayUrl }: { displayUrl: string }) => (
+    <div data-testid="pptx-view">{displayUrl}</div>
+  ),
+}));
+
 vi.mock("../shared/views/SpreadsheetView", () => ({
   SpreadsheetView: ({
     displayUrl,
@@ -133,10 +159,12 @@ describe("SkillAddonPreviewModal", () => {
   });
 
   it.each([
-    ["Precedent.docx", "docx", "pdf-view"],
+    ["Precedent.docx", "docx", "docx-view"],
+    ["Precedent.doc", "doc", "pdf-view"],
     ["Report.pdf", "pdf", "pdf-view"],
     ["Model.xlsx", "xlsx", "spreadsheet-view"],
-    ["Deck.pptx", "pptx", "pdf-view"],
+    ["Deck.pptx", "pptx", "pptx-view"],
+    ["Deck.ppt", "ppt", "pdf-view"],
   ])(
     "opens %s in the matching in-modal viewer",
     async (filename, fileType, testId) => {
@@ -176,6 +204,33 @@ describe("SkillAddonPreviewModal", () => {
       expect(screen.getByText(filename)).toBeVisible();
     },
   );
+
+  it("opens a Word asset read-only in the DOCX viewer", async () => {
+    const user = userEvent.setup();
+    render(
+      <SkillAddonPreviewModal
+        addon={addon([
+          {
+            id: "reference-1",
+            filename: "Precedent.docx",
+            file_type: "docx",
+            size_bytes: 42,
+            created_at: "2026-08-28T00:00:00.000Z",
+          },
+        ])}
+        importing={false}
+        onClose={vi.fn()}
+        onImport={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Assets" }));
+    await user.click(screen.getByRole("button", { name: /Precedent\.docx/ }));
+
+    const viewer = screen.getByTestId("docx-view");
+    expect(viewer).toHaveAttribute("data-can-edit", "false");
+    expect(viewer).toHaveAttribute("data-mode", "view");
+  });
 
   it("tells the spreadsheet preview the modal has no download or upload", async () => {
     const user = userEvent.setup();

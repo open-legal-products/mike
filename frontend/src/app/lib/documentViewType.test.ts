@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveDocumentViewType } from "./documentViewType";
+import {
+  resolveDocumentViewType,
+  resolvePanelDocumentType,
+} from "./documentViewType";
 
 describe("resolveDocumentViewType", () => {
   it.each([
@@ -10,7 +13,8 @@ describe("resolveDocumentViewType", () => {
     ["model.xlsm", null, "spreadsheet"],
     ["model.xls", null, "spreadsheet"],
     ["filing.pdf", null, "pdf"],
-    ["deck.pptx", null, "pdf"],
+    ["deck.pptx", null, "presentation"],
+    ["deck.ppt", null, "pdf"],
     ["unknown.bin", null, "pdf"],
     [null, "spreadsheet", "spreadsheet"],
     [null, "application/vnd.ms-excel", "spreadsheet"],
@@ -23,8 +27,15 @@ describe("resolveDocumentViewType", () => {
     [
       null,
       "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-      "pdf",
+      "presentation",
     ],
+    [null, "application/vnd.ms-powerpoint", "pdf"],
+    [null, "pptx", "presentation"],
+    [null, "ppt", "pdf"],
+    // The wire calls a presentation "pdf"; its title says what it is.
+    ["deck.pptx", "pdf", "presentation"],
+    ["deck.ppt", "pdf", "pdf"],
+    ["deck.pptx", "ppt", "pdf"],
     [null, "application/pdf", "pdf"],
   ] as const)(
     "resolves filename %s and file type %s to %s",
@@ -42,21 +53,33 @@ describe("resolveDocumentViewType", () => {
     ).toBe("docx");
   });
 
-  it("prefers an available PDF rendition for Word documents", () => {
+  it("always opens Word documents in the DOCX editor", () => {
+    // A stored PDF rendition (from before EigenPal) no longer decides.
     expect(
-      resolveDocumentViewType({
-        filename: "contract.docx",
-        preferPdfForWord: true,
-      }),
-    ).toBe("pdf");
+      resolveDocumentViewType({ filename: "contract.docx", fileType: "docx" }),
+    ).toBe("docx");
   });
+});
 
-  it("keeps spreadsheets in the spreadsheet viewer when a PDF rendition exists", () => {
-    expect(
-      resolveDocumentViewType({
-        filename: "model.xlsx",
-        preferPdfForWord: true,
-      }),
-    ).toBe("spreadsheet");
+describe("resolvePanelDocumentType", () => {
+  it.each([
+    ["deck.pptx", "pptx", "pdf"],
+    ["contract.docx", "docx", "docx"],
+    ["model.xlsx", "xlsx", "spreadsheet"],
+    ["filing.pdf", "pdf", "pdf"],
+  ] as const)(
+    "gives %s (%s) the wire type %s",
+    (filename, fileType, expected) => {
+      expect(resolvePanelDocumentType({ filename, fileType })).toBe(expected);
+    },
+  );
+
+  it("round-trips a presentation through its title", () => {
+    const type = resolvePanelDocumentType({
+      filename: "deck.pptx",
+      fileType: "pptx",
+    });
+    expect(resolveDocumentViewType({ filename: "deck.pptx", fileType: type }))
+      .toBe("presentation");
   });
 });

@@ -36,14 +36,26 @@ export function isPresentationDocumentType(fileType: string | null | undefined) 
   return PRESENTATION_TYPES.has((fileType ?? "").toLowerCase());
 }
 
-export function shouldConvertToPdf(fileType: string | null | undefined) {
+/**
+ * The legacy binary Office formats (.doc, .ppt). Nothing in-process reads
+ * them: the browser editors (EigenPal) parse OOXML only, and every text
+ * extractor here does too. They are the only types still passed through
+ * LibreOffice, for a PDF rendition and for their text.
+ */
+export function isLegacyOfficeDocumentType(fileType: string | null | undefined) {
   const normalized = (fileType ?? "").toLowerCase();
-  // Spreadsheets are intentionally excluded: they are rendered natively as a
-  // grid in the frontend (Fortune-sheet) from the raw file bytes rather than a
-  // PDF rendition, which clipped wide/large sheets.
-  return (
-    isWordDocumentType(normalized) || isPresentationDocumentType(normalized)
-  );
+  return normalized === "doc" || normalized === "ppt";
+}
+
+/**
+ * Whether a stored version gets a LibreOffice PDF rendition (at upload, copy
+ * and generation) and whether the display endpoint serves PDF for it. Only
+ * the legacy formats do: .docx and .pptx are rendered in the browser by
+ * EigenPal from their own bytes, and spreadsheets as a grid (Fortune-sheet),
+ * so neither pays for a conversion.
+ */
+export function shouldConvertToPdf(fileType: string | null | undefined) {
+  return isLegacyOfficeDocumentType(fileType);
 }
 
 /**
@@ -57,8 +69,7 @@ export function shouldConvertToPdf(fileType: string | null | undefined) {
 export function requiresLibreOfficeTextExtraction(
   fileType: string | null | undefined,
 ) {
-  const normalized = (fileType ?? "").toLowerCase();
-  return normalized === "doc" || normalized === "ppt";
+  return isLegacyOfficeDocumentType(fileType);
 }
 
 export function contentTypeForDocumentType(fileType: string | null | undefined) {

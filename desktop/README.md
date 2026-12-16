@@ -105,8 +105,9 @@ workspace.
 `dist:local` produces an ad-hoc signed developer build. A public drag-to-Applications
 download must use `dist:local:signed` with an Apple Developer certificate and
 notarization credentials.
-LibreOffice-dependent document conversions still require LibreOffice; chat,
-PDF/text reading and basic workspace operations do not require it.
+Legacy `.doc` and `.ppt` previews and text extraction still require
+LibreOffice; chat, PDF/text reading, `.docx`/`.pptx` viewing and basic
+workspace operations do not require it.
 
 When hosting the Mike web workspace, the desktop shell provides native menus,
 window-state persistence, in-app downloads, OAuth popups, and a connection
@@ -291,9 +292,9 @@ minified; a stack frame's line in `main.js` follows a `// node_modules/...` or
 Known limits (deliberate v1 scope): password reset by email needs an SMTP
 server, so it's unavailable in local mode (stated on the connect screen);
 LLM calls still need a per-user API key (Settings → API Keys) or a local
-Ollama; docx→pdf renditions activate only if LibreOffice is installed (the
-supervisor auto-detects `/Applications/LibreOffice.app`) — without it the
-product falls back to client-side docx preview, as designed.
+Ollama; legacy `.doc`/`.ppt`→PDF renditions activate only if LibreOffice is
+installed (the supervisor auto-detects `/Applications/LibreOffice.app`).
+`.docx` and `.pptx` are always rendered client-side and never need it.
 
 `local:fetch` also downloads the upstream license/copyright files for the exact
 PostgreSQL, native packager, PostgREST and GoTrue versions, even when their binaries

@@ -238,11 +238,11 @@ describe("version copy caller policy", () => {
     expect(fake.rpc.mock.calls[0][1].p_version.pdf_storage_path).toBeNull();
     expect(mocks.uploadFile).toHaveBeenCalledOnce();
   });
-  it("queues conversion when the source has no rendition", async () => {
+  it("queues conversion when a legacy source has no rendition", async () => {
     mocks.active.mockResolvedValue({
       storage_path: "source/key",
-      filename: "Clause.docx",
-      file_type: "docx",
+      filename: "Clause.doc",
+      file_type: "doc",
     });
     const fake = db();
     expect(await createVersionFromDocument(args, fake.db)).toMatchObject({
@@ -252,10 +252,27 @@ describe("version copy caller policy", () => {
       expect.objectContaining({
         documentId: "target",
         versionId: row.id,
+        fileType: "doc",
         finalizeDocumentStatus: false,
       }),
     );
   });
+  it.each(["docx", "pptx"])(
+    "never converts a %s source (EigenPal renders it)",
+    async (fileType) => {
+      mocks.active.mockResolvedValue({
+        storage_path: "source/key",
+        filename: `Clause.${fileType}`,
+        file_type: fileType,
+      });
+      const fake = db();
+      expect(await createVersionFromDocument(args, fake.db)).toMatchObject({
+        ok: true,
+      });
+      expect(mocks.enqueueConversion).not.toHaveBeenCalled();
+      expect(fake.rpc.mock.calls[0][1].p_version.pdf_storage_path).toBeNull();
+    },
+  );
 });
 describe("version deletion caller policy", () => {
   it.each([

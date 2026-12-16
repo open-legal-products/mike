@@ -1,7 +1,11 @@
 # DOCX editor
 
 `DocxView` uses EigenPal for the assistant document panel, IDE document viewer,
-and document side panels. There is no rendering-engine selector. The formatting
+document side panels, the tabular review's source pane, and skill add-on asset
+previews. There is no rendering-engine selector. Every `.docx` opens from its
+own bytes: uploads and generated files are not converted to PDF, and a PDF
+rendition an older upload kept is ignored. Only legacy binary `.doc` files,
+which EigenPal cannot read, still get a LibreOffice PDF and open in `PdfView`. The formatting
 toolbar starts hidden in the assistant side panel and visible in the IDE.
 The title-row **Edit** button controls editing and toolbar visibility in both
 surfaces, with darker text while active. When off, EigenPal enforces read-only
@@ -295,6 +299,36 @@ backend engine test asserts it still logs exactly those steps, and the web
 replay test runs them against the real engine, so a change to either side
 that would break replay fails a test.
 
+## PowerPoint presentations
+
+`PptxView` renders `.pptx` files with EigenPal's PPTX editor
+(`@pptx-editor.dev/core` and `@pptx-editor.dev/react`) in viewing mode,
+wherever a document opens: the assistant document panel, IDE viewer, document
+side panels, tabular review, playbook run results, and skill add-on previews. Like `.docx`, a
+presentation is not converted to PDF on upload or generation; the viewer reads
+the file's own bytes through `/file` or a `displayUrl`. `resolveDocumentViewType`
+returns `"presentation"` for a `.pptx` name or the presentationml MIME type,
+whatever wire type the backend reports. A deck that reaches `PdfView` anyway,
+such as one renamed without a `.pptx` extension (the wire type calls it
+`"pdf"`), is recognised by the presentationml content type `/display` answers
+with, and `PdfView` hands it to `PptxView`. Legacy binary `.ppt` files still
+get a LibreOffice PDF and open in `PdfView`.
+
+The viewer has no formatting toolbar, canvas menu, or slide actions: the slide
+rail keeps only Hide/Show thumbnails, and the speaker-notes pane is read-only
+("No speaker notes" when a slide has none). Below 640px the rail starts folded
+to a strip so the slide keeps the panel's width; the reader can open it. The
+zoom pill and the slide-sorter view stay. Once the deck has loaded (the
+editor's `status` is `ready`, not merely its instance created), a cited
+passage is found with the editor's own search: the first match is selected and
+its slide shown. A citation the deck does not hold clears the selection. The
+`HighlightBubble` docks at the bottom rather than following a painted mark.
+A deck the editor refuses shows the shared "Couldn't open this presentation"
+warning with **Download**; the title row's Download always serves the stored
+bytes, since the viewer cannot change them. The renderer is loaded with
+`next/dynamic` and `ssr: false`: the PPTX packages load only in the browser,
+when a presentation opens, and stay out of the server bundle.
+
 ## Try the editor without backend services
 
 From this checkout, using a supported Node runtime (verification used Node 24):
@@ -311,10 +345,14 @@ controls. Change viewing/editing/suggesting mode with the native toolbar. The lo
 file picker uses a browser blob URL and does not upload the selected document.
 The normal primitive catalog is unchanged.
 
+`npm run catalog:pptx --prefix frontend` serves the PPTX viewer story the same
+way. Open a local `.pptx` with its file picker; it has narrow-panel, citation,
+and invalid-file controls.
+
 After switching to this branch, install dependencies before starting the app.
 Bun users can run `bun install --frozen-lockfile`, then `bun dev`, from
 `frontend/`. Both npm and Bun lockfiles are maintained. No DOCX preparation script
-or copied worker bundle is needed. The standalone catalog excludes EigenPal's
+or copied worker bundle is needed. The standalone catalogs exclude EigenPal's
 packages from dependency prebundling to preserve relative font and WASM assets.
 
 ## Verification

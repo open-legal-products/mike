@@ -19,7 +19,7 @@ import {
     type EditTarget,
     type PanelDocument,
 } from "@/app/components/shared/types";
-import { resolveDocumentViewType } from "@/app/lib/documentViewType";
+import { resolvePanelDocumentType } from "@/app/lib/documentViewType";
 import { cn } from "@/app/lib/utils";
 
 export type ProjectDocumentAnnotation =
@@ -97,7 +97,7 @@ export const ProjectDocumentPanels = memo(function ProjectDocumentPanels({
                       document?.status,
                       document?.pdf_storage_path,
                   ]);
-            const viewType = resolveDocumentViewType({
+            const panelType = resolvePanelDocumentType({
                 filename: tab.filename,
                 fileType: tab.fileType ?? document?.file_type,
             });
@@ -117,7 +117,7 @@ export const ProjectDocumentPanels = memo(function ProjectDocumentPanels({
                 ...sourceDocument,
                 document_id: tab.documentId,
                 title: tab.filename,
-                type: sourceDocument?.type ?? viewType,
+                type: sourceDocument?.type ?? panelType,
                 version_id: versionId,
                 version_number:
                     !tab.versionId ||

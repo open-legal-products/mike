@@ -17,6 +17,7 @@ import { createPdfQuoteMatcher, normalizePdfQuoteText } from "./pdfQuoteSearch";
 import { orderTextItemLines, type TextItemGeometry } from "./pdfTextOrder";
 import { LIQUID_GLASS_TRANSLUCENT_CLASS } from "@mike/ui";
 import { viewRoundingClass, type ViewRounding } from "./viewRounding";
+import { PptxView } from "./PptxView";
 
 interface Props {
     doc: { document_id: string; version_id?: string | null } | null;
@@ -841,6 +842,22 @@ export function PdfView({
                 currentPageRef.current,
             );
         }
+    }
+
+    // The server answered with a deck, not a PDF: a .pptx the caller could
+    // not tell from its title or wire type. It opens in the PPTX viewer.
+    if (result?.type === "presentation" && doc) {
+        return (
+            <PptxView
+                documentId={doc.document_id}
+                versionId={doc.version_id}
+                displayUrl={displayUrl}
+                refetchKey={refetchKey}
+                quotes={quoteList}
+                quoteFocusKey={quoteFocusKey}
+                rounded={rounded}
+            />
+        );
     }
 
     return (

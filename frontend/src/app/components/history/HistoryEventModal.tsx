@@ -11,7 +11,7 @@ import { PillButtonUI, pillButtonUIClassName } from "@mike/ui";
 import { ChevronDown } from "lucide-react";
 import { Modal } from "@/app/components/modals/Modal";
 import { SkeletonLine } from "@/app/components/shared/TablePrimitive";
-import { resolveDocumentViewType } from "@/app/lib/documentViewType";
+import { resolvePanelDocumentType } from "@/app/lib/documentViewType";
 import type { PanelDocument } from "@/app/components/shared/types";
 import {
   getDocument,
@@ -91,7 +91,7 @@ export function HistoryEventModal({
           setDocument({
             document_id: loaded.id,
             title: loaded.filename,
-            type: resolveDocumentViewType({
+            type: resolvePanelDocumentType({
               filename: loaded.filename,
               fileType: loaded.file_type,
             }),

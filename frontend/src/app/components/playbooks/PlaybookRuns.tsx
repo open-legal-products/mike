@@ -15,6 +15,7 @@ import type { EditAnnotation } from "@/app/components/shared/types";
 import { docxRevisionElements } from "@/app/components/shared/views/docxRevisionElements";
 import { DocxView } from "@/app/components/shared/views/DocxView";
 import { PdfView } from "@/app/components/shared/views/PdfView";
+import { PptxView } from "@/app/components/shared/views/PptxView";
 import { SkeletonLine } from "@/app/components/shared/TablePrimitive";
 import { EmptyState } from "@/app/components/ui/empty-state";
 import { LIQUID_GLASS_FLAT_CLASS } from "@/app/components/ui/liquid-surface";
@@ -327,6 +328,15 @@ export function PlaybookRuns({
               defaultMode="view"
               // Read-only here; changes are accepted from the results.
               toolbarVisible={false}
+              rounded={false}
+            />
+          ) : /\.pptx$/i.test(selected.documentName ?? "") ? (
+            // A deck is rendered from its own bytes; it has no PDF rendition.
+            <PptxView
+              key={selected.documentId}
+              documentId={selected.documentId!}
+              refetchKey={documentRevision}
+              filename={selected.documentName ?? undefined}
               rounded={false}
             />
           ) : (
