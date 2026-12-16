@@ -43,6 +43,20 @@ const PURGE: Record<OrgDataKind, (db: Db, orgId: string) => Promise<unknown>> = 
     memories: deleteOrgMemories,
 };
 /**
+ * The owner-only database functions that purge a kind across the
+ * organization for a signed-in owner, who cannot see the private work of the
+ * other members. A kind without one cannot be purged in user mode yet:
+ *   chats            purge_org_chats leaves tabular review chats behind
+ *   tabular-reviews  no function
+ *   projects         no function
+ */
+const USER_MODE_PURGE: Partial<Record<OrgDataKind, (db: Db, orgId: string, userId: string) => PromiseLike<{ error: unknown }>>> = {
+    memories: (db, orgId, userId) =>
+        db.rpc("wipe_org_memories", { p_org_id: orgId, p_actor_id: userId }),
+    playbooks: (db, orgId, userId) =>
+        db.rpc("purge_org_playbooks", { p_org_id: orgId, p_user_id: userId }),
+};
+/**
  * Permanently delete one kind of content across the organization. Owner
  * only: it reaches every member's work, which is the same reach as deleting
  * the organization itself.
@@ -57,9 +71,11 @@ export async function deleteOrgData(
     if (!isOrgOwner(role)) return { ok: false, kind: "owner_required" };
     // The purge reaches every member's work, including what is private to
     // them and so invisible to the owner's own database session: as the
-    // signed-in user it would delete only what the owner can see and report
-    // success. Refused until it runs as a worker job.
-    if (requestsActAsUser())
+    // signed-in user a table delete would remove only what the owner can see
+    // and report success. Kinds with an owner-only purge function use it;
+    // the rest are refused.
+    const userModePurge = requestsActAsUser() ? USER_MODE_PURGE[params.kind] : undefined;
+    if (requestsActAsUser() && !userModePurge)
         return {
             ok: false,
             kind: "conflict",
@@ -67,7 +83,12 @@ export async function deleteOrgData(
         };
 
     try {
-        await PURGE[params.kind](db, params.orgId);
+        if (userModePurge) {
+            const { error } = await userModePurge(db, params.orgId, params.userId);
+            if (error) throw error;
+        } else {
+            await PURGE[params.kind](db, params.orgId);
+        }
     } catch (error) {
         return {
             ok: false,

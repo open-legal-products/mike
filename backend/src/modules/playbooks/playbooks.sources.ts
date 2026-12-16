@@ -6,7 +6,7 @@
 import crypto from "node:crypto";
 import { createServerSupabase, type Db } from "../../lib/supabase";
 import { requestsActAsUser } from "../../lib/requestAccessMode";
-import { downloadFile, headFile, uploadFile } from "../../lib/storage";
+import { downloadFile, headFile, storageBroker, uploadFile } from "../../lib/storage";
 import { removePlaybookObjects } from "./playbooks.reporting";
 import { ExtractionBusyError, ExtractionLimitError, ExtractionParseError, withExtractionRequest } from "../../lib/extraction/isolated";
 import { getFileStreamSource } from "../documents/documents.service";
@@ -315,6 +315,9 @@ export async function deletePlaybookSource(
     .maybeSingle();
   if (error) throw error;
   if (!data) throw new PlaybookRequestError("Source document not found.", 404);
+  // The delete queued the file's durable cleanup (queue_playbook_storage_cleanup).
+  // Through the storage broker the API may not delete objects itself.
+  if (storageBroker()) return;
   await removePlaybookObjects([String(data.storage_key)], {
     ids: { playbook_id: playbookId },
   });
