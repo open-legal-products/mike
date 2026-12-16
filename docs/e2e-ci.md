@@ -184,6 +184,14 @@ the backend and Playwright. Local runs can instead use a live Anthropic key with
 no endpoint override. Local runs without either configuration skip the chat
 flows; CI rejects that incomplete configuration.
 
+`npm run test:e2e:local` prepares the rest the way this workflow does. It
+loads the schema into a fresh Supabase CLI database and syncs the skill
+catalog from GitHub. When `backend/.env` still has the template's placeholder
+storage endpoint, it also starts a RustFS container named `mike-e2e-storage`
+on port 9000 and creates the bucket with the deployment's CORS policy. A
+`.env` that names real storage, or sets `STORAGE_DRIVER`, is left alone.
+Remove the container with `docker rm -f mike-e2e-storage`.
+
 ## Make it merge-blocking
 
 The workflow failing is not enough on its own — GitHub will still allow the merge

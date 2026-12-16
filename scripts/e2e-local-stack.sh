@@ -106,6 +106,47 @@ set_kv .env RATE_LIMIT_UPLOAD_SESSION_MUTATION_MAX 100000
 set_kv .env RATE_LIMIT_UPLOAD_SESSION_POLL_MAX 100000
 set_kv .env RATE_LIMIT_UPLOAD_SESSION_CREATE_MAX_PER_HOUR 100000
 
+# Object storage. CI gives the suite a RustFS container (.github/workflows/
+# e2e.yml); without storage every upload fails. A .env that still carries the
+# template's placeholder endpoint gets the same container here. One that
+# names real storage, or selects STORAGE_DRIVER, is left alone.
+E2E_STORAGE_CONTAINER=mike-e2e-storage
+if secret_unset .env STORAGE_DRIVER "" &&
+    { secret_unset .env R2_ENDPOINT_URL "https://your-account-id.r2.cloudflarestorage.com" ||
+        [ "$(env_value .env R2_ENDPOINT_URL)" = "http://localhost:9000" ]; }; then
+    if [ -z "$(docker ps -q --filter "name=^${E2E_STORAGE_CONTAINER}$")" ]; then
+        docker start "$E2E_STORAGE_CONTAINER" >/dev/null 2>&1 ||
+            docker run -d --name "$E2E_STORAGE_CONTAINER" -p 127.0.0.1:9000:9000 \
+                -e RUSTFS_VOLUMES=/data \
+                -e RUSTFS_ADDRESS=0.0.0.0:9000 \
+                -e RUSTFS_CONSOLE_ENABLE=false \
+                -e RUSTFS_ACCESS_KEY=rustfsadmin \
+                -e RUSTFS_SECRET_KEY=rustfsadmin \
+                rustfs/rustfs:latest >/dev/null || {
+            echo "Could not start the object-storage container on port 9000." >&2
+            echo "Stop whatever holds that port, or point R2_* in backend/.env at your own storage." >&2
+            exit 1
+        }
+    fi
+    set_kv .env R2_ENDPOINT_URL "http://localhost:9000"
+    set_kv .env R2_ACCESS_KEY_ID rustfsadmin
+    set_kv .env R2_SECRET_ACCESS_KEY rustfsadmin
+    set_kv .env R2_BUCKET_NAME mike
+    # The same bucket CORS policy docker-compose installs: browsers PUT uploads
+    # straight to storage.
+    node "$ROOT/docker/storage-cors.mjs" |
+        R2_ENDPOINT_URL=http://localhost:9000 R2_ACCESS_KEY_ID=rustfsadmin \
+            R2_SECRET_ACCESS_KEY=rustfsadmin R2_BUCKET_NAME=mike \
+            node scripts/e2e-storage-bucket.mjs
+fi
+
+# The skill catalog. Production and CI run this job after the schema is in
+# place and before the backend starts; without it no account gets its default
+# skills. It reads GitHub, so a machine that is offline or rate-limited keeps
+# whatever catalog the database already has and the run goes on.
+npx tsx src/jobs/syncSkills.ts ||
+    echo "warning: the skill catalog was not synced; specs that expect default skills will fail" >&2
+
 touch "$FRONTEND/.env.local"
 [ -f "$FRONTEND/.env.local.hosted.bak" ] || cp "$FRONTEND/.env.local" "$FRONTEND/.env.local.hosted.bak"
 set_kv "$FRONTEND/.env.local" API_BASE_URL "http://localhost:3001"
