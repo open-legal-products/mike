@@ -6,7 +6,11 @@
 import { Router } from "express";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
-import { createServerSupabase } from "../../lib/supabase";
+import { requestDb } from "../../lib/userDb";
+import {
+    StorageOperationError,
+    buildContentDisposition,
+} from "../../lib/storage";
 import { sendServiceFailure } from "../../lib/serviceResult";
 import { sendObjectDownload } from "../../lib/objectDownload";
 import {
@@ -57,7 +61,7 @@ export const blobUploadHandler = asyncRoute(async (req, res) => {
 downloadsRouter.get("/:token", requireAuth, asyncRoute(async (req, res) => {
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await resolveTokenDownload(db, {
         token: req.params.token,
         userId,

@@ -26,6 +26,16 @@ import { createFilesystemStorageAdapter } from "./storage/filesystem";
 import { createSupabaseStorageAdapter } from "./storage/supabase";
 import { buildContentDisposition } from "./storage/filenames";
 import { storageReadTimeoutMs } from "./storage/timeouts";
+import path from "node:path";
+import { isMainThread } from "node:worker_threads";
+import { processRoles } from "./roleSecrets";
+import {
+  createBrokerClient,
+  storageBrokerUrl,
+  type BrokerClient,
+} from "./storage/broker";
+import { signDownload } from "./downloadTokens";
+export { StorageBrokerError } from "./storage/broker";
 export { BlobUploadSizeError } from "./storage/filesystem";
 export {
   buildContentDisposition,
@@ -36,7 +46,32 @@ export {
 
 export type { StorageAdapter, StoredObjectMetadata } from "./storage/adapter";
 
+/**
+ * Whether this process reaches storage through the storage broker: only an
+ * API process that runs no background work of its own (WORKERS_MODE=none),
+ * with STORAGE_BROKER_URL set. The worker keeps a direct adapter: it has no
+ * user to act for. lib/roleSecrets.ts refuses to start an API that is told
+ * to use the broker but would also run workers or still holds bucket keys.
+ */
+function configuredBrokerUrl(): string | null {
+  const url = storageBrokerUrl();
+  if (!url) return null;
+  const roles = processRoles({
+    entry: path.basename(process.argv[1] ?? ""),
+    mainThread: isMainThread,
+    workersMode: process.env.WORKERS_MODE,
+  });
+  return roles.length === 1 && roles[0] === "api" ? url : null;
+}
+
+let brokerClient: BrokerClient | null = null;
+
 function createConfiguredAdapter(): StorageAdapter {
+  const url = configuredBrokerUrl();
+  if (url) {
+    brokerClient = createBrokerClient({ baseUrl: url });
+    return brokerClient.adapter;
+  }
   switch (process.env.STORAGE_DRIVER) {
     case "fs":
       return createFilesystemStorageAdapter();
@@ -51,10 +86,15 @@ let adapter: StorageAdapter = createConfiguredAdapter();
 
 export let storageEnabled = adapter.enabled;
 
-export type StorageBackendKind = "s3" | "fs" | "supabase" | "custom";
+export type StorageBackendKind = "s3" | "fs" | "supabase" | "broker" | "custom";
 
-let backendKind: StorageBackendKind =
-  process.env.STORAGE_DRIVER === "fs" ? "fs" : process.env.STORAGE_DRIVER === "supabase" ? "supabase" : "s3";
+let backendKind: StorageBackendKind = brokerClient
+  ? "broker"
+  : process.env.STORAGE_DRIVER === "fs"
+    ? "fs"
+    : process.env.STORAGE_DRIVER === "supabase"
+      ? "supabase"
+      : "s3";
 
 /** Which adapter serves storage, for diagnostics. Never an endpoint or bucket. */
 export function storageBackendKind(): StorageBackendKind {
@@ -66,6 +106,44 @@ export function setStorageAdapter(next: StorageAdapter): void {
   adapter = next;
   storageEnabled = next.enabled;
   backendKind = "custom";
+  brokerClient = null;
+}
+
+/**
+ * Reach storage through a storage broker client (or, with null, go back to
+ * the configured direct adapter). For an in-process API + broker pair in
+ * tests; a deployment sets STORAGE_BROKER_URL instead.
+ */
+export function setStorageBrokerClient(next: BrokerClient | null): void {
+  if (!next) {
+    brokerClient = null;
+    adapter = createConfiguredAdapter();
+    storageEnabled = adapter.enabled;
+    backendKind = brokerClient ? "broker" : "custom";
+    return;
+  }
+  brokerClient = next;
+  adapter = next.adapter;
+  storageEnabled = true;
+  backendKind = "broker";
+}
+
+/** The broker this process uses, or null when it holds a direct adapter. */
+export function storageBroker(): BrokerClient | null {
+  return brokerClient;
+}
+
+/**
+ * A persistent chat download URL ("/download/<token>") for the object at
+ * `key`. With a broker, the broker authorises the signed-in user for the
+ * object and signs the link; the API holds no signing secret. Without one,
+ * it is signed here, as before.
+ */
+export async function createDownloadUrl(key: string, filename: string): Promise<string> {
+  if (brokerClient) {
+    return `/download/${await brokerClient.signDownloadLink(key, filename)}`;
+  }
+  return `/download/${signDownload(key, filename)}`;
 }
 
 export type StorageFailureClass =

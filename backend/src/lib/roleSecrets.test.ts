@@ -5,6 +5,8 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   assertRoleSecrets,
+  assertStorageBrokerSeparation,
+  storageBrokerViolations,
   missingRoleSecrets,
   parseRoles,
   processRoles,
@@ -205,5 +207,88 @@ describe.skipIf(process.platform === "win32")("scripts/run-role.sh", () => {
     expect(result.status).not.toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("unknown role 'apy'");
+  });
+});
+
+describe("storage broker", () => {
+  const BROKERED: NodeJS.ProcessEnv = {
+    STORAGE_BROKER_URL: "http://storage-broker:3002",
+    SUPABASE_GATE_SECRET: "g".repeat(64),
+    R2_ACCESS_KEY_ID: "id",
+    R2_SECRET_ACCESS_KEY: "storage",
+    DOWNLOAD_SIGNING_SECRET: "download",
+    STORAGE_FS_ROOT: "/data",
+    SUPABASE_SECRET_KEY: "service",
+    SUPABASE_PUBLISHABLE_KEY: "publishable",
+    ANTHROPIC_API_KEY: "model",
+  };
+
+  it("grants the broker the storage keys, the signing secret and the user path, never the database key", () => {
+    expect(secretsForRole("storage-broker")).toEqual([
+      "DOWNLOAD_SIGNING_SECRET",
+      "R2_ACCESS_KEY_ID",
+      "R2_SECRET_ACCESS_KEY",
+      "SUPABASE_ANON_KEY",
+      "SUPABASE_GATE_SECRET",
+      "SUPABASE_PUBLISHABLE_KEY",
+    ]);
+    const withheld = withheldSecrets(["storage-broker"], BROKERED);
+    expect(withheld).toContain("SUPABASE_SECRET_KEY");
+    expect(withheld).toContain("ANTHROPIC_API_KEY");
+    expect(withheld).not.toContain("R2_SECRET_ACCESS_KEY");
+    expect(withheld).not.toContain("DOWNLOAD_SIGNING_SECRET");
+  });
+
+  it("takes the storage keys and signing secret from an API that uses the broker", () => {
+    const withheld = withheldSecrets(["api"], BROKERED);
+    for (const name of ["R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "DOWNLOAD_SIGNING_SECRET", "STORAGE_FS_ROOT"]) {
+      expect(withheld, name).toContain(name);
+    }
+    expect(withheld).not.toContain("SUPABASE_GATE_SECRET");
+    expect(withheld).not.toContain("ANTHROPIC_API_KEY");
+  });
+
+  it("leaves a deployment without STORAGE_BROKER_URL exactly as before", () => {
+    const { STORAGE_BROKER_URL: _unused, ...plain } = BROKERED;
+    for (const roles of [["api"], ["api", "worker"], ["worker"]] as const) {
+      const withheld = withheldSecrets(roles, plain);
+      expect(withheld, roles.join()).not.toContain("R2_SECRET_ACCESS_KEY");
+      expect(withheld, roles.join()).not.toContain("DOWNLOAD_SIGNING_SECRET");
+    }
+    expect(storageBrokerViolations(["api", "worker"], plain)).toEqual([]);
+    expect(missingRoleSecrets("api", { NODE_ENV: "production", SUPABASE_SECRET_KEY: "s", USER_API_KEYS_ENCRYPTION_SECRET: "u" })).toEqual([
+      "DOWNLOAD_SIGNING_SECRET",
+    ]);
+  });
+
+  it("keeps a standalone worker's keys even when it shares the API's settings", () => {
+    const withheld = withheldSecrets(["worker"], BROKERED);
+    expect(withheld).not.toContain("R2_SECRET_ACCESS_KEY");
+    expect(withheld).not.toContain("DOWNLOAD_SIGNING_SECRET");
+  });
+
+  it("refuses an API that uses the broker but holds storage keys, runs workers or runs jobs inline", () => {
+    expect(storageBrokerViolations(["api"], BROKERED)).toEqual([
+      "R2_ACCESS_KEY_ID must not be set for the API when STORAGE_BROKER_URL is set",
+      "R2_SECRET_ACCESS_KEY must not be set for the API when STORAGE_BROKER_URL is set",
+      "DOWNLOAD_SIGNING_SECRET must not be set for the API when STORAGE_BROKER_URL is set",
+      "STORAGE_FS_ROOT must not be set for the API when STORAGE_BROKER_URL is set",
+    ]);
+    const clean = { STORAGE_BROKER_URL: "http://storage-broker:3002" };
+    expect(storageBrokerViolations(["api"], clean)).toEqual([]);
+    expect(() => assertStorageBrokerSeparation(["api"], clean)).not.toThrow();
+    expect(storageBrokerViolations(["api", "worker"], clean)[0]).toMatch(/^WORKERS_MODE must be none/);
+    expect(storageBrokerViolations(["api"], { ...clean, DB_JOBS_ENABLED: "false" })[0]).toMatch(/^DB_JOBS_ENABLED/);
+    expect(() => assertStorageBrokerSeparation(["api"], BROKERED)).toThrow(
+      /R2_SECRET_ACCESS_KEY must not be set for the API/,
+    );
+    // The API no longer needs the signing secret to start.
+    expect(missingRoleSecrets("api", { ...clean, NODE_ENV: "production", SUPABASE_SECRET_KEY: "s", USER_API_KEYS_ENCRYPTION_SECRET: "u" })).toEqual([]);
+  });
+
+  it("starts the broker as its own role", () => {
+    expect(processRoles({ entry: "storageBroker.js", mainThread: true, workersMode: undefined })).toEqual(["storage-broker"]);
+    expect(parseRoles("storage-broker")).toEqual(["storage-broker"]);
+    expect(missingRoleSecrets("storage-broker", {})).toEqual(["DOWNLOAD_SIGNING_SECRET", "SUPABASE_GATE_SECRET"]);
   });
 });

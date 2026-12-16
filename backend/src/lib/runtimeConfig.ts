@@ -464,7 +464,11 @@ export function validateRuntimeConfiguration(
   for (const [name, placeholder] of secretChecks) {
     const rawValue = env[name];
     if (!rawValue) {
-      if (env.NODE_ENV === "production") {
+      // With a storage broker the broker signs download links, and the API
+      // must not hold the secret (lib/roleSecrets.ts, BROKER_HELD).
+      const heldByBroker =
+        name === "DOWNLOAD_SIGNING_SECRET" && Boolean(env.STORAGE_BROKER_URL?.trim());
+      if (env.NODE_ENV === "production" && !heldByBroker) {
         errors.push(
           `${name} is required in production; generate a unique value (openssl rand -hex 32)`,
         );

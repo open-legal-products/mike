@@ -16,6 +16,7 @@ import { reportSchemaOutOfDateOnce } from "../lib/schemaOutOfDate";
 import { requestOriginIsTrusted } from "../lib/origins";
 import { devLog, isDev } from "../lib/log";
 import { AppError } from "../lib/appError";
+import { runWithRequestContext } from "../lib/requestContext";
 import {
   reportError,
   requestRoutePattern,
@@ -368,7 +369,9 @@ export async function requireAuth(
   if (!(await enforceLoginMfaIfEnabled(req, res, db, admin, token))) {
     return;
   }
-  next();
+  // The rest of the request runs with the user's token in context, so that
+  // storage calls reach the storage broker as this user (lib/requestContext).
+  runWithRequestContext({ accessToken: token }, () => next());
 }
 
 export async function requireMfaIfEnrolled(

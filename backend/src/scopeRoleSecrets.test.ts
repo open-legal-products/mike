@@ -27,7 +27,7 @@ describe("scopeRoleSecrets", () => {
   let dir: string;
   beforeAll(() => {
     dir = mkdtempSync(path.join(os.tmpdir(), "scope-role-"));
-    for (const entry of ["index.cjs", "worker.cjs", "syncSkills.cjs"]) {
+    for (const entry of ["index.cjs", "worker.cjs", "syncSkills.cjs", "storageBroker.cjs"]) {
       writeFileSync(path.join(dir, entry), PROGRAM);
     }
   });
@@ -69,5 +69,41 @@ describe("scopeRoleSecrets", () => {
     const { main } = start("syncSkills.cjs");
     expect(main).toContain("MIKE_SKILLS_GITHUB_TOKEN");
     expect(main).not.toContain("ANTHROPIC_API_KEY");
+  });
+
+  it("refuses to start an API told to use the storage broker that still holds a bucket key", () => {
+    const result = spawnSync(process.execPath, [path.join(dir, "index.cjs")], {
+      env: {
+        PATH: process.env.PATH,
+        WORKERS_MODE: "none",
+        STORAGE_BROKER_URL: "http://storage-broker:3002",
+        R2_SECRET_ACCESS_KEY: "storage",
+      },
+      encoding: "utf8",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toMatch(/R2_SECRET_ACCESS_KEY must not be set for the API/);
+    expect(result.stderr).not.toContain("storage\n");
+  });
+
+  it("starts an API that uses the broker and holds no storage secret", () => {
+    const { main } = start("index.cjs", {
+      WORKERS_MODE: "none",
+      STORAGE_BROKER_URL: "http://storage-broker:3002",
+    });
+    expect(main).toContain("STORAGE_BROKER_URL");
+  });
+
+  it("leaves the broker its storage keys and no database secret key", () => {
+    const { main } = start("storageBroker.cjs", {
+      R2_SECRET_ACCESS_KEY: "storage",
+      DOWNLOAD_SIGNING_SECRET: "download",
+      SUPABASE_GATE_SECRET: "gate",
+    });
+    expect(main).toEqual(expect.arrayContaining(["R2_SECRET_ACCESS_KEY", "DOWNLOAD_SIGNING_SECRET", "SUPABASE_GATE_SECRET"]));
+    expect(main).not.toContain("SUPABASE_SECRET_KEY");
+    expect(main).not.toContain("ANTHROPIC_API_KEY");
+    expect(main).not.toContain("DATABASE_URL");
   });
 });

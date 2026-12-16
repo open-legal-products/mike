@@ -11,13 +11,21 @@
 
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
-import { processRoles, scopeEnvironment } from "./lib/roleSecrets";
+import {
+  assertStorageBrokerSeparation,
+  processRoles,
+  scopeEnvironment,
+} from "./lib/roleSecrets";
 
 export const PROCESS_ROLES = processRoles({
   entry: path.basename(process.argv[1] ?? ""),
   mainThread: isMainThread,
   workersMode: process.env.WORKERS_MODE,
 });
+
+// Before scoping, which would hide what the process was given: an API told to
+// use the storage broker refuses to start while it could still bypass it.
+assertStorageBrokerSeparation(PROCESS_ROLES);
 
 /** What this process was started with and is not granted; already removed. */
 export const WITHHELD_AT_START: readonly string[] =

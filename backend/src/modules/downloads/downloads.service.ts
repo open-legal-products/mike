@@ -9,8 +9,10 @@ import type { Db } from "../../lib/supabase";
 import type { Readable } from "node:stream";
 import {
     BlobUploadSizeError,
+    StorageOperationError,
     headFile,
     openFileStream,
+    storageBroker,
     writeBlobFromStream,
 } from "../../lib/storage";
 import {
@@ -67,6 +69,27 @@ async function describeObject(
 export async function resolveBlobDownload(
     token: string,
 ): Promise<ServiceResult<ObjectDownload>> {
+    const broker = storageBroker();
+    if (broker) {
+        // The broker minted the capability and alone can verify it.
+        const head = await broker.openBlob(token, "HEAD");
+        if (!head) return failure("not_found", "Invalid or expired link");
+        return ok({
+            size: head.metadata.size,
+            etag: head.metadata.etag,
+            contentType: contentTypeFor(head.filename),
+            filename: head.filename,
+            open: async (signal) => {
+                const opened = await broker
+                    .openBlob(token, "GET", signal)
+                    .catch((error: unknown) => {
+                        throw new StorageOperationError("download", { cause: error });
+                    });
+                if (!opened?.body) throw new StorageOperationError("download");
+                return opened.body;
+            },
+        });
+    }
     const info = verifyBlobToken(token);
     if (!info) return failure("not_found", "Invalid or expired link");
     const download = await describeObject(info.path, info.filename);
@@ -88,6 +111,20 @@ export async function storeBlobUpload(args: {
     contentType: string;
     body: Readable;
 }): Promise<ServiceResult<void>> {
+    const broker = storageBroker();
+    if (broker) {
+        const outcome = await broker
+            .storeBlob(args.token, args.contentType, args.body)
+            .catch((error: unknown) => error as Error);
+        if (outcome instanceof Error) return internalFailure(outcome);
+        if (outcome === "invalid_link")
+            return failure("forbidden", "Invalid or expired upload link");
+        if (outcome === "size_mismatch")
+            return failure("validation", "Upload size does not match the link");
+        if (outcome === "type_mismatch")
+            return failure("validation", "Upload content type does not match the link");
+        return ok(undefined);
+    }
     const info = verifyBlobUploadToken(args.token);
     if (!info) return failure("forbidden", "Invalid or expired upload link");
     const declaredType = args.contentType.split(";")[0].trim();
@@ -120,8 +157,19 @@ export async function resolveTokenDownload(
     | { ok: true; download: ObjectDownload }
     | { ok: false; kind: "invalid_link" | "not_found" }
 > {
-    const info = verifyDownload(args.token);
+    // With a storage broker the API holds no signing secret: the broker
+    // verifies the link and checks that the signed-in user may still read
+    // the object. The checks below run in both modes.
+    const broker = storageBroker();
+    const redeemed = broker
+        ? await broker.redeemDownloadLink(args.token)
+        : null;
+    const info = broker
+        ? redeemed && { path: redeemed.key, filename: redeemed.filename }
+        : verifyDownload(args.token);
     if (!info) return { ok: false, kind: "invalid_link" };
+    // A broker-verified link is ALSO checked against the version row and
+    // the document's access rule below, exactly as a locally verified one.
 
     const { data: version } = await db
         .from("document_versions")
