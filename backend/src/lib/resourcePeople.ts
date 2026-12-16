@@ -40,6 +40,8 @@ export async function listContentPeople(
         project_id: string | null;
         org_id?: string | null;
     },
+    /** The acting user; required in user mode for tabular reviews. */
+    actorId?: string,
 ): Promise<ResourcePeopleResult> {
     if (row.project_id) {
         const { data: project, error } = await db
@@ -65,7 +67,7 @@ export async function listContentPeople(
             : people;
     }
 
-    const listed = await listContentGrants(db, kind, row.id);
+    const listed = await listContentGrants(db, kind, row.id, actorId);
     if (!listed.ok) return listed;
     const profileEmails = listed.grants.map((grant) => grant.email);
     const profileIds = row.user_id ? [row.user_id] : [];
