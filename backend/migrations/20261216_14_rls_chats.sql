@@ -896,7 +896,7 @@ returns text
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   target public.chat_messages%rowtype;
 begin
@@ -936,7 +936,7 @@ begin
   where id = target.id;
   return 'appended';
 end;
-$function$;
+$$;
 
 -- The single-use answer to an ask_inputs pause. Its success reopens the
 -- paused turn's run for the continuation that follows.
@@ -951,7 +951,7 @@ returns text
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   target public.chat_messages%rowtype;
 begin
@@ -1014,7 +1014,7 @@ begin
     where public.assistant_turn_runs.user_id = excluded.user_id;
   return 'appended';
 end;
-$function$;
+$$;
 
 revoke all on function
   public.append_chat_assistant_events(uuid, uuid, uuid, jsonb, jsonb),
@@ -1373,7 +1373,7 @@ returns setof public.memory_files
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 begin
   if p_org_id is not null and not exists (
     select 1 from public.active_org_members member
@@ -1407,7 +1407,7 @@ begin
       and file.user_id = p_user_id
       and file.org_id is not distinct from p_org_id;
 end;
-$function$;
+$$;
 
 revoke all on function public.ensure_user_memory_file_unchecked(uuid, uuid)
   from public, anon, authenticated;
@@ -1418,12 +1418,12 @@ returns setof public.memory_files
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 begin
   perform authz.assert_actor(p_user_id);
   return query select * from public.ensure_user_memory_file_unchecked(p_user_id, p_org_id);
 end;
-$function$;
+$$;
 
 -- A project's memory file, created on first touch by anyone who can open the
 -- project (resolveProjectMemoryContext checks the capability it needs).
@@ -1464,7 +1464,7 @@ returns table(
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   target public.memory_files%rowtype;
   changed_at timestamptz := now();
@@ -1501,7 +1501,7 @@ begin
     changed_at,
     p_updated_by;
 end;
-$function$;
+$$;
 
 revoke all on function public.wipe_memory_file_unchecked(uuid, boolean, uuid, text)
   from public, anon, authenticated;
@@ -1539,7 +1539,7 @@ returns table(
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 begin
   if not authz.is_trusted_caller() then
     perform authz.assert_actor(p_updated_by);
@@ -1550,7 +1550,7 @@ begin
       p_memory_file_id, p_enabled, p_updated_by, p_source
     );
 end;
-$function$;
+$$;
 
 create or replace function public.wipe_memory_files(
   p_ids uuid[],
@@ -1565,7 +1565,7 @@ returns table(
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   file_id uuid;
 begin
@@ -1586,7 +1586,7 @@ begin
       from public.wipe_memory_file_unchecked(file_id, p_enabled, p_updated_by, p_source) wiped;
   end loop;
 end;
-$function$;
+$$;
 
 create or replace function public.delete_user_private_memories(
   p_user_id uuid,
@@ -1596,7 +1596,7 @@ returns integer
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   target record;
   deleted_projects integer := 0;
@@ -1654,7 +1654,7 @@ begin
 
   return deleted_projects;
 end;
-$function$;
+$$;
 
 create or replace function public.enable_memory_file(p_memory_file_id uuid, p_updated_by uuid)
 returns table(
@@ -1664,7 +1664,7 @@ returns table(
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   target public.memory_files%rowtype;
   changed_at timestamptz := now();
@@ -1701,7 +1701,7 @@ begin
   return query select true, target.epoch + 1, target.revision + 1,
     changed_at, p_updated_by;
 end;
-$function$;
+$$;
 
 -- write_memory_file: a signed-in caller writes only by hand ('manual'), as
 -- themselves, into a file they may edit (their own, or a project's as an
@@ -1727,7 +1727,7 @@ returns table(applied boolean, new_revision bigint)
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   target public.memory_files%rowtype;
   consolidation public.memory_consolidation_states%rowtype;
@@ -1897,7 +1897,7 @@ begin
 
   return query select true, target.revision + 1;
 end;
-$function$;
+$$;
 
 -- Conversation turn bookkeeping. The actor is the caller, the conversation
 -- one the caller may write to.
@@ -1913,7 +1913,7 @@ returns table(conversation_generation bigint, source_epoch bigint)
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   activity public.memory_conversation_activity%rowtype;
   lease_until timestamptz;
@@ -2000,7 +2000,7 @@ begin
 
   return query select activity.generation, activity.source_epoch;
 end;
-$function$;
+$$;
 
 -- Releasing a turn: only the caller's own lease.
 create or replace function public.release_memory_conversation_turn(
@@ -2013,7 +2013,7 @@ returns boolean
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   activity public.memory_conversation_activity%rowtype;
   next_quiet_until timestamptz;
@@ -2069,7 +2069,7 @@ begin
     and pending.conversation_id = p_conversation_id;
   return true;
 end;
-$function$;
+$$;
 
 -- Scheduling the curator after a saved turn: the caller schedules their own
 -- turn, in a conversation they may write to, and names a project to curate
@@ -2087,7 +2087,7 @@ returns table(job_id uuid, generation bigint)
 language plpgsql
 security definer
 set search_path to 'public', 'pg_temp'
-as $function$
+as $$
 declare
   state public.memory_consolidation_states%rowtype;
   activity public.memory_conversation_activity%rowtype;
@@ -2437,7 +2437,7 @@ begin
     return query select actor_job_id, actor_generation;
   end if;
 end;
-$function$;
+$$;
 
 -- Organization content purge (DELETE /orgs/:orgId/data/:kind, owner only).
 -- The chats and memory files it reaches belong to other members, so a

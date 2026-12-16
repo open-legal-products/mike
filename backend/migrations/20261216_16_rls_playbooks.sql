@@ -831,7 +831,7 @@ create or replace function public.publish_playbook_review(p_run_id uuid, p_user_
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO ''
-AS $function$
+AS $$
 declare
   v_run public.playbook_runs%rowtype;
   v_current uuid;
@@ -1008,7 +1008,7 @@ begin
   end if;
   return jsonb_build_object('disposition', v_disposition, 'run', to_jsonb(v_run), 'version', v_version);
 end;
-$function$;
+$$;
 
 revoke all on function public.publish_playbook_review(uuid, uuid, text, jsonb, uuid, uuid, text, jsonb, jsonb) from public, anon;
 grant execute on function public.publish_playbook_review(uuid, uuid, text, jsonb, uuid, uuid, text, jsonb, jsonb)

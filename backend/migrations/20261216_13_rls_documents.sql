@@ -1057,7 +1057,7 @@ returns void
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $function$
+as $$
 declare
   manifest_file_count integer;
   manifest_total_bytes bigint;
@@ -1272,7 +1272,7 @@ begin
     sealed_storage_path text
   );
 end;
-$function$;
+$$;
 
 create or replace function public.extend_upload_session_expiry(
   target_session_id uuid,
@@ -1283,7 +1283,7 @@ returns void
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $function$
+as $$
 begin
   if target_extension_seconds not between 60 and 3600
      or target_max_session_age_seconds not between 600 and 86400 then
@@ -1314,14 +1314,14 @@ begin
   where id = target_session_id
     and status in ('pending_upload', 'verifying', 'uploaded', 'processing');
 end;
-$function$;
+$$;
 
 create or replace function public.refresh_upload_session_status(target_session_id uuid)
 returns text
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $function$
+as $$
 declare
   session_row public.upload_sessions%rowtype;
   pending_file_count integer;
@@ -1395,7 +1395,7 @@ begin
 
   return next_status;
 end;
-$function$;
+$$;
 
 create or replace function public.queue_upload_session_file_processing(
   target_session_id uuid,
@@ -1406,7 +1406,7 @@ returns uuid
 language plpgsql
 security definer
 set search_path = public, pg_temp
-as $function$
+as $$
 declare
   session_row public.upload_sessions%rowtype;
   file_row public.upload_session_files%rowtype;
@@ -1458,7 +1458,7 @@ begin
 
   return processing_job_id;
 end;
-$function$;
+$$;
 
 revoke all on function
   public.create_upload_session(uuid, uuid, text, jsonb, timestamp with time zone, jsonb, integer),
@@ -1905,7 +1905,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 declare result jsonb; project_allowed boolean; page_limit integer:=least(greatest(coalesce(p_limit,10),1),20);
 begin
   perform authz.assert_actor(p_user_id, p_user_email);
@@ -1973,7 +1973,7 @@ begin
     ) order by document_id,version_id) from page),'[]'::jsonb)) into result;
   return result;
 end;
-$function$;
+$$;
 
 revoke all on function
   public.document_text_access(uuid, text, text),
@@ -2013,7 +2013,7 @@ returns table(id uuid, project_id uuid, user_id text, status text, folder_id uui
 language plpgsql
 stable
 set search_path = public, pg_temp
-as $function$
+as $$
 #variable_conflict use_column
 begin
   perform authz.assert_actor(p_user_id);
@@ -2077,7 +2077,7 @@ begin
   limit greatest(coalesce(p_limit, 50), 1)
   offset greatest(coalesce(p_offset, 0), 0);
 end;
-$function$;
+$$;
 
 create or replace function public.get_library_filter_options(
   p_user_id text,
@@ -2088,7 +2088,7 @@ returns table(file_types text[])
 language plpgsql
 stable
 set search_path = public, pg_temp
-as $function$
+as $$
 #variable_conflict use_column
 begin
   perform authz.assert_actor(p_user_id);
@@ -2110,7 +2110,7 @@ begin
       or d.library_kind = p_library_kind
     );
 end;
-$function$;
+$$;
 
 create or replace function public.get_library_document_ids(
   p_user_id text,
@@ -2125,7 +2125,7 @@ returns table(id uuid, user_id text)
 language plpgsql
 stable
 set search_path = public, pg_temp
-as $function$
+as $$
 #variable_conflict use_column
 begin
   perform authz.assert_actor(p_user_id);
@@ -2157,7 +2157,7 @@ begin
   limit greatest(coalesce(p_limit, 1000), 1)
   offset greatest(coalesce(p_offset, 0), 0);
 end;
-$function$;
+$$;
 
 create or replace function public.resolve_library_folder_path(
   target_user_id uuid,
@@ -2170,7 +2170,7 @@ create or replace function public.resolve_library_folder_path(
 returns jsonb
 language plpgsql
 set search_path = public
-as $function$
+as $$
 declare
   current_parent_id uuid := base_folder_id;
   folder_row public.library_folders%rowtype;
@@ -2282,7 +2282,7 @@ begin
     'folders', resolved_folders
   );
 end;
-$function$;
+$$;
 
 revoke all on function
   public.search_library_documents(text, text, integer, integer, text, text, text, text, text),

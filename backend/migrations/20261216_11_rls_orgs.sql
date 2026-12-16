@@ -442,7 +442,7 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 declare org public.organizations; actor_role text;
 begin
   perform authz.assert_actor(p_actor_id);
@@ -456,7 +456,7 @@ begin
   insert into public.audit_events(user_id,user_email,org_id,action,title,surface,detail)
     values(p_actor_id,(select email from public.user_profiles where user_id=p_actor_id),p_org_id,'org.deleted',org.name,'organization',jsonb_build_object('purge_after',now()+interval '30 days'));
 end;
-$function$;
+$$;
 
 -- Owner-only restore within the recovery period (live definition, guarded).
 create or replace function public.restore_organization(p_org_id uuid, p_actor_id uuid)
@@ -464,7 +464,7 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 declare org public.organizations; actor_role text;
 begin
   perform authz.assert_actor(p_actor_id);
@@ -479,7 +479,7 @@ begin
   insert into public.audit_events(user_id,user_email,org_id,action,title,surface)
     values(p_actor_id,(select email from public.user_profiles where user_id=p_actor_id),p_org_id,'org.restored',org.name,'organization');
 end;
-$function$;
+$$;
 
 -- Which of these organizations are somebody's personal organization. Answers
 -- isPersonalOrg / teamOrgIdsAmong for any id, as the backend does today: a
@@ -555,7 +555,7 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 declare actor_role text; target_role text;
 begin
   perform authz.assert_actor(p_actor_id);
@@ -580,7 +580,7 @@ begin
   perform set_config('mike.departure_successor','',true);
   perform set_config('mike.departure_actor','',true);
 end;
-$function$;
+$$;
 
 -- What removing these members would hand over and archive (getMemberHandover,
 -- and removeMember before it removes). The guarded entry point over the
@@ -1079,7 +1079,7 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 begin
   if not authz.is_trusted_caller() and not authz.is_team_org_admin(target_org_id) then
     raise exception 'Only an organization owner or admin can change its models' using errcode = '42501';
@@ -1114,7 +1114,7 @@ begin
   from unnest(coalesce(target_model_ids, '{}'::text[]))
     with ordinality as selected(model_id, ordinality);
 end;
-$function$;
+$$;
 
 -- ===========================================================================
 -- Ownerless organization items (lib/access.ts)
@@ -1130,7 +1130,7 @@ language sql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
   select case
     when not (
       authz.is_trusted_caller()
@@ -1151,7 +1151,7 @@ as $function$
       else false
     end
   end;
-$function$;
+$$;
 
 create or replace function public.ownerless_org_item_ids(p_org_ids uuid[])
 returns table(kind text, item_id uuid)
@@ -1159,7 +1159,7 @@ language sql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
   -- project_is_ownerless / skill_is_ownerless, written as anti-joins so
   -- the planner evaluates them for the whole set at once instead of calling
   -- a function (three subqueries) per private item. Keep the conditions in
@@ -1197,7 +1197,7 @@ as $function$
       select 1 from public.skill_org_access_overrides o
       where o.skill_id = w.id and o.role = 'owner'
     );
-$function$;
+$$;
 
 -- ===========================================================================
 -- Departure archives
@@ -1209,7 +1209,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 begin
   perform authz.assert_actor(p_actor_id);
   if not authz.is_trusted_caller() and coalesce(public.org_live_member_role(p_org_id, p_actor_id), '') <> 'owner' then
@@ -1221,7 +1221,7 @@ begin
     and exists(select 1 from public.org_members m where m.org_id=p_org_id and m.user_id=p_actor_id and m.role='owner')
   order by a.archived_at,a.id limit greatest(1,least(p_limit,101)) offset greatest(0,p_offset);
 end;
-$function$;
+$$;
 
 create or replace function public.list_org_departure_work(p_org_id uuid, p_actor_id uuid, p_limit integer DEFAULT 2001)
 returns table(id uuid, kind text, item_id uuid, title text, archived_at timestamp with time zone, expires_at timestamp with time zone, former_user_id uuid, former_display_name text, former_email text, documents integer, chats integer, tabular_reviews integer)
@@ -1229,7 +1229,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 begin
   perform authz.assert_actor(p_actor_id);
   if not authz.is_trusted_caller() and coalesce(public.org_live_member_role(p_org_id, p_actor_id), '') <> 'owner' then
@@ -1247,14 +1247,14 @@ begin
     and exists(select 1 from public.org_members m where m.org_id=p_org_id and m.user_id=p_actor_id and m.role='owner')
   order by a.expires_at,a.archived_at,a.id limit greatest(1,least(p_limit,5001));
 end;
-$function$;
+$$;
 
 create or replace function public.resolve_org_departure_archive(p_org_id uuid, p_archive_id uuid, p_actor_id uuid, p_successor_id uuid DEFAULT NULL::uuid, p_delete boolean DEFAULT false)
 returns void
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 declare archived public.org_departure_archives; item_table text; dependent record;
 begin
   perform authz.assert_actor(p_actor_id);
@@ -1288,7 +1288,7 @@ begin
     case when p_delete then 'item.deleted' else 'item.recovered' end,
     jsonb_build_object('kind',archived.kind,'item_id',archived.item_id,'assigned_to',p_successor_id));
 end;
-$function$;
+$$;
 
 -- ===========================================================================
 -- Private content (owners and permitted admins opening a member's item)
@@ -1300,7 +1300,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 declare page_end bigint := greatest(0,p_offset)::bigint+greatest(1,least(p_limit,101));
 begin
   perform authz.assert_actor(p_actor_id);
@@ -1348,14 +1348,14 @@ begin
     order by lower(item.title) nulls last,item.kind,item.item_id
     limit greatest(1,least(p_limit,101)) offset greatest(0,p_offset);
 end;
-$function$;
+$$;
 
 create or replace function public.set_org_private_content_permission(p_org_id uuid, p_actor_id uuid, p_target_id uuid, p_enabled boolean)
 returns void
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 declare target_email text;
 begin
   perform authz.assert_actor(p_actor_id);
@@ -1373,14 +1373,14 @@ begin
     values(p_org_id,p_actor_id,'org.private_content.permission_changed',target_email,'organization',
       jsonb_build_object('target_user_id',p_target_id,'enabled',p_enabled));
 end;
-$function$;
+$$;
 
 create or replace function public.open_org_private_content(p_org_id uuid, p_actor_id uuid, p_kind text, p_item_id uuid)
 returns void
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 declare item_title text;
 begin
   perform authz.assert_actor(p_actor_id);
@@ -1399,14 +1399,14 @@ begin
     values(p_org_id,p_actor_id,'org.private_content.opened',left(item_title,300),'organization',
       jsonb_build_object('kind',p_kind,'item_id',p_item_id,'access','viewer'));
 end;
-$function$;
+$$;
 
 create or replace function public.close_org_private_content(p_org_id uuid, p_actor_id uuid, p_kind text, p_item_id uuid)
 returns void
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 begin
   perform authz.assert_actor(p_actor_id);
   delete from public.org_private_content_access where org_id=p_org_id and user_id=p_actor_id and kind=p_kind and item_id=p_item_id;
@@ -1415,7 +1415,7 @@ begin
       values(p_org_id,p_actor_id,'org.private_content.closed','organization',jsonb_build_object('kind',p_kind,'item_id',p_item_id));
   end if;
 end;
-$function$;
+$$;
 
 -- listOrgPrivateContentAccess: the items the caller has opened (live verdict).
 create or replace function public.list_org_private_content_access(p_org_ids uuid[], p_user_id text, p_offset integer DEFAULT 0)
@@ -1424,7 +1424,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 begin
   perform authz.assert_actor(p_user_id);
   return query
@@ -1434,7 +1434,7 @@ begin
       and public.can_access_org_private_content(a.org_id,a.user_id)
     order by a.org_id,a.kind,a.item_id limit 500 offset greatest(0,p_offset);
 end;
-$function$;
+$$;
 
 -- hasOrgPrivateContentAccess: the guarded entry point over the internal
 -- verdicts org_private_access_role / org_private_document_access, which the
@@ -1474,7 +1474,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 declare candidates text; filtered text; result jsonb; ordering text;
 begin
   perform authz.assert_actor(p_actor_id, p_actor_email);
@@ -1551,7 +1551,7 @@ begin
   execute filtered into result using p_org_id,p_actor_id,p_actor_email,coalesce(p_filter,'{}'::jsonb),p_limit,p_offset;
   return result;
 end;
-$function$;
+$$;
 
 -- organization_audit_actors (live definition, guarded; plpgsql so a foreign
 -- actor id raises).
@@ -1561,7 +1561,7 @@ language plpgsql
 stable
 security definer
 set search_path = ''
-as $function$
+as $$
 begin
   perform authz.assert_actor(p_actor_id);
   return query
@@ -1597,7 +1597,7 @@ begin
   limit greatest(0, least(coalesce(p_limit, 21), 51))
   offset greatest(0, coalesce(p_offset, 0));
 end;
-$function$;
+$$;
 
 -- The names of the organizations the caller's own events happened in, for
 -- the personal activity view (they acted there, so the name is theirs to see
