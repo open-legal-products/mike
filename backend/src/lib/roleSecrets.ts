@@ -29,6 +29,7 @@ export const BACKEND_ROLES = [
   "skill-sync",
   "storage-cors",
   "bootstrap",
+  "storage-broker",
 ] as const;
 
 /**
@@ -41,7 +42,12 @@ export const BACKEND_ROLES = [
  * - `bootstrap`: schema, migrations and first-account setup run by the
  *   deployment before any of the above (scripts/migrate.sh,
  *   scripts/vercel-start.sh). It is the only role that connects to Postgres
- *   as the owner of the schema.
+ *   directly.
+ * - `storage-broker`: the private service that holds the bucket keys and the
+ *   download-signing secret for the API (src/storageBroker.ts). It reaches
+ *   the database only as the signed-in user whose token it was given, so it
+ *   holds no database secret key. Optional: without STORAGE_BROKER_URL the
+ *   API holds the bucket keys itself, as before.
  */
 export type BackendRole = (typeof BACKEND_ROLES)[number];
 
@@ -53,6 +59,7 @@ const SERVING = ["api", "worker"] as const;
 const DATA = ["api", "worker", "skill-sync"] as const;
 const API = ["api"] as const;
 const BOOTSTRAP = ["bootstrap"] as const;
+const BROKER = "storage-broker" as const;
 
 // Checked here, so a role misspelt in the deployment's table fails the build.
 const DEPLOYMENT_GRANTS: Readonly<Record<string, readonly BackendRole[]>> =
@@ -67,41 +74,25 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
 
   // Database and object storage.
   SUPABASE_SECRET_KEY: [...DATA, "bootstrap"],
-  // The runtime role's connection. Set, it also chooses the direct driver.
-  MIKE_DATABASE_URL: DATA,
-  // The built-in sign-in's own logins, which can do what that role cannot:
-  // sign people in and change how they do, and find and delete an account.
-  MIKE_AUTH_DATABASE_URL: API,
-  MIKE_ACCOUNTS_DATABASE_URL: SERVING,
-  S3_ACCESS_KEY_ID: DATA,
-  S3_SECRET_ACCESS_KEY: DATA,
-  // The older names of the two above (lib/storageSettings.ts).
-  R2_ACCESS_KEY_ID: DATA,
-  R2_SECRET_ACCESS_KEY: DATA,
-  AZURE_STORAGE_CONNECTION_STRING: DATA,
-  // A key file's path, read by Google's own libraries: file storage
-  // (STORAGE_DRIVER=gcs) in every role, Vertex AI in the serving ones.
-  GOOGLE_APPLICATION_CREDENTIALS: DATA,
+  // The API's grant is withdrawn when it uses the storage broker; see
+  // BROKER_HELD below.
+  R2_ACCESS_KEY_ID: [...DATA, BROKER],
+  R2_SECRET_ACCESS_KEY: [...DATA, BROKER],
   REDIS_URL: SERVING,
 
   // Browser sessions and the Word add-in sign-in handoff: only the API
-  // authenticates a request. AUTH_SESSION_SECRET hashes the built-in sign-in's.
-  AUTH_SESSION_SECRET: API,
-  GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET: API,
-  // The mail server's password, for the links the built-in sign-in mails. The
-  // API sends them itself: a job would have to carry the link, and so its token,
-  // through a table that mike_app can read.
-  SMTP_PASSWORD: API,
-  SUPABASE_PUBLISHABLE_KEY: [...API, "bootstrap"],
-  SUPABASE_ANON_KEY: [...API, "bootstrap"],
+  // authenticates a request.
+  SUPABASE_PUBLISHABLE_KEY: [...API, "bootstrap", BROKER],
+  SUPABASE_ANON_KEY: [...API, "bootstrap", BROKER],
   AUTH_HANDOFF_ENCRYPTION_SECRET: API,
   // Proves to the database's request gate that a signed-in user's request
-  // came through this backend (DB_ACCESS_MODE=user). scripts/migrate.sh
-  // registers its hash.
-  SUPABASE_GATE_SECRET: [...API, "bootstrap"],
+  // came through this backend (DB_ACCESS_MODE=user). The broker sends it
+  // with the user's token to ask what the user may do with an object, and
+  // scripts/migrate.sh registers its hash.
+  SUPABASE_GATE_SECRET: [...API, BROKER, "bootstrap"],
 
   // Signing and at-rest encryption.
-  DOWNLOAD_SIGNING_SECRET: DATA,
+  DOWNLOAD_SIGNING_SECRET: [...DATA, BROKER],
   SPOTLIGHT_NONCE_SECRET: SERVING,
   MANIFEST_SIGNING_KEY: SERVING,
   USER_API_KEYS_ENCRYPTION_SECRET: SERVING,
@@ -204,7 +195,82 @@ export const REQUIRED_SECRETS: Readonly<
   "skill-sync": { always: ["SUPABASE_SECRET_KEY"], production: [] },
   "storage-cors": { always: [], production: [] },
   bootstrap: { always: ["DATABASE_URL"], production: [] },
+  "storage-broker": {
+    always: ["DOWNLOAD_SIGNING_SECRET", "SUPABASE_GATE_SECRET"],
+    production: [],
+  },
 };
+
+/**
+ * What gives a process direct access to stored objects or lets it mint
+ * download links: the bucket keys, the filesystem driver's root and the
+ * download-signing secret. With STORAGE_BROKER_URL set the storage broker
+ * holds them and the API must not.
+ */
+export const BROKER_HELD = [
+  "R2_ACCESS_KEY_ID",
+  "R2_SECRET_ACCESS_KEY",
+  "DOWNLOAD_SIGNING_SECRET",
+  "STORAGE_FS_ROOT",
+] as const;
+
+/** Whether a process running `roles` is configured to use the storage broker. */
+export function usesStorageBroker(
+  roles: readonly BackendRole[],
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return roles.includes("api") && Boolean(env.STORAGE_BROKER_URL?.trim());
+}
+
+/**
+ * Why an API configured to use the storage broker must not start, or an
+ * empty list. Checked before the environment is scoped, so it sees what the
+ * process was really given: a key that reached the API and was then deleted
+ * from process.env was still readable by it (its .env file, /proc/self/environ).
+ */
+export function storageBrokerViolations(
+  roles: readonly BackendRole[],
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (!usesStorageBroker(roles, env)) return [];
+  const problems: string[] = [];
+  if (roles.includes("worker")) {
+    problems.push(
+      "WORKERS_MODE must be none: in-process workers would need the bucket keys",
+    );
+  }
+  if (env.DB_JOBS_ENABLED === "false") {
+    problems.push(
+      "DB_JOBS_ENABLED must not be false: inline background work (cleanup, text extraction) would run in the API without a user to act for",
+    );
+  }
+  for (const name of BROKER_HELD) {
+    if (env[name]?.trim()) {
+      problems.push(`${name} must not be set for the API when STORAGE_BROKER_URL is set`);
+    }
+  }
+  return problems;
+}
+
+/** Stop an API that is told to use the broker but could bypass it. */
+export function assertStorageBrokerSeparation(
+  roles: readonly BackendRole[],
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const problems = storageBrokerViolations(roles, env);
+  if (problems.length === 0) return;
+  throw Object.assign(
+    new Error(
+      `The API is configured to use the storage broker (STORAGE_BROKER_URL) but:\n- ${problems.join(
+        "\n- ",
+      )}\n\nGive these settings to the storage-broker role only (docs/deployment.md, "Secrets by role").`,
+    ),
+    {
+      code: "configuration_invalid",
+      configurationFields: problems.map((problem) => problem.split(" ")[0].replace(/:$/, "")),
+    },
+  );
+}
 
 /**
  * What an unlisted variable's name has to look like to be treated as a
@@ -253,8 +319,15 @@ export function withheldSecrets(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const keepsUnlisted = roles.some((role) => KEEPS_UNLISTED.has(role));
+  // An API using the broker without in-process workers loses the storage
+  // grants; with workers it is refused at boot instead (it needs them).
+  const brokered =
+    usesStorageBroker(roles, env) && !roles.includes("worker")
+      ? new Set<string>(BROKER_HELD)
+      : null;
   return Object.keys(env)
     .filter((name) => {
+      if (brokered?.has(name) && !roles.includes(BROKER)) return true;
       const allowed = granted(name, roles);
       if (allowed !== null) return !allowed;
       return !keepsUnlisted && looksLikeSecret(name);
@@ -291,12 +364,12 @@ export function missingRoleSecrets(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const { always, production } = REQUIRED_SECRETS[role];
-  const names = [
-    ...always.filter((name) => name !== "SUPABASE_SECRET_KEY" || needsSupabaseProject(env)),
-    ...(env.NODE_ENV === "production" ? production : []),
-    ...connections(role, env),
-  ];
-  return names.filter((name) => !env[name]?.trim());
+  const names =
+    env.NODE_ENV === "production" ? [...always, ...production] : always;
+  const brokered = usesStorageBroker([role], env);
+  return names
+    .filter((name) => !(brokered && (BROKER_HELD as readonly string[]).includes(name)))
+    .filter((name) => !env[name]?.trim());
 }
 
 /**
@@ -338,6 +411,7 @@ export function processRoles(input: {
 }): BackendRole[] {
   if (!input.mainThread) return ["worker"];
   if (input.entry.startsWith("worker")) return ["worker"];
+  if (input.entry.startsWith("storageBroker")) return ["storage-broker"];
   if (input.entry.startsWith("syncSkills")) return ["skill-sync"];
   return input.workersMode === "none" ? ["api"] : ["api", "worker"];
 }

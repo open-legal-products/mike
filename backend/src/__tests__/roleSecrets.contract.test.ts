@@ -25,6 +25,7 @@ const ENTRY_POINTS: Partial<Record<BackendRole, readonly string[]>> = {
   "skill-sync": ["jobs/syncSkills.ts"],
   // docker/storage-cors.mjs loads exactly this module.
   "storage-cors": ["lib/origins.ts"],
+  "storage-broker": ["storageBroker.ts"],
 };
 
 /** Deployment scripts stand in for an entry point for the bootstrap role. */
