@@ -1,5 +1,6 @@
 import type { Db } from "./supabase";
-import { queryFailureCause, selectInBatches } from "./batchedQuery";
+import { selectInBatches } from "./batchedQuery";
+import { loadProfilesByEmails, loadProfilesByIds } from "./userLookup";
 import type { ProjectRole } from "./permissions";
 
 // Declared here rather than imported from ./access, which imports this file.
@@ -133,12 +134,11 @@ async function findOrgMembersByEmail(
 ): Promise<OrgMemberLookup[]> {
     const emails = emailValues.map((value) => value.trim().toLowerCase());
     try {
-        const profiles = await selectInBatches<{ user_id: string; email: string }>(
-            "member profiles by email",
-            emails,
-            (batch) => db.from("user_profiles").select("user_id, email").in("email", batch),
-        );
-        const memberships = await selectInBatches<{ user_id: string; role: unknown }>(
+        profiles = (await loadProfilesByEmails(db, emails, "member profiles by email")).map((profile) => ({
+            user_id: profile.user_id,
+            email: profile.email ?? "",
+        }));
+        memberships = await selectInBatches(
             "organization memberships",
             profiles.map((profile) => profile.user_id),
             (batch) =>
@@ -332,14 +332,15 @@ export async function listOrgAccessPeople(
     const userIds = memberRows.map(
         (membership) => membership.user_id,
     );
-    const { data: profiles, error: profilesError } = userIds.length
-        ? await db
-              .from("user_profiles")
-              .select("user_id, email, display_name, profile_photo")
-              .in("user_id", userIds)
-        : { data: [], error: null };
-    if (profilesError)
-        return { ok: false, detail: profilesError.message };
+    let profiles: Awaited<ReturnType<typeof loadProfilesByIds>>;
+    try {
+        profiles = await loadProfilesByIds(db, userIds);
+    } catch (error) {
+        return {
+            ok: false,
+            detail: error instanceof Error ? error.message : "Failed to load people",
+        };
+    }
 
     const overrideByUserId = new Map(
         listed.overrides.map((override) => [override.user_id, override.role]),
