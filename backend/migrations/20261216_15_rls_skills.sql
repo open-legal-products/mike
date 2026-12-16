@@ -1500,11 +1500,8 @@ begin
 
   if v_pending is not null then
     update public.skill_open_source_submissions s set
-      submitter_email = p_user_email,
-      submitter_name = v_name,
-      contributor_mode = v_mode,
-      snapshot = v_snapshot,
-      updated_at = now()
+      (submitter_email, submitter_name, contributor_mode, snapshot, updated_at)
+        = (p_user_email, v_name, v_mode, v_snapshot, now())
     where s.id = v_pending
     returning s.* into v_row;
     return query select v_row.id, v_row.status, v_row.submitted_at,
