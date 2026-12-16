@@ -166,6 +166,37 @@ function makeRecordingDb(
     updates: RecordedUpdate[] = [],
 ): Db {
     return {
+        // The closed token and state tables are reached through functions
+        // (lib/mcp/credentialStore.ts); record those calls the same way.
+        async rpc(name: string, args: Record<string, unknown>) {
+            if (name === "user_mcp_oauth_tokens_for")
+                return {
+                    data: (args.p_connector_ids as string[]).map((id) => ({
+                        connector_id: id,
+                    })),
+                    error: null,
+                };
+            if (name === "save_user_mcp_oauth_token")
+                updates.push({
+                    table: "user_mcp_oauth_tokens",
+                    patch: args.p_values as Record<string, unknown>,
+                    column: "connector_id",
+                    value: args.p_connector_id,
+                });
+            if (name === "delete_user_mcp_oauth_token")
+                deletes.push({
+                    table: "user_mcp_oauth_tokens",
+                    column: "connector_id",
+                    value: args.p_connector_id,
+                });
+            if (name === "delete_user_mcp_oauth_state")
+                deletes.push({
+                    table: "user_mcp_oauth_states",
+                    column: "state_hash",
+                    value: args.p_state_hash,
+                });
+            return { data: null, error: null };
+        },
         from(table: string) {
             return {
                 delete() {
@@ -196,6 +227,17 @@ function makeRecordingDb(
 function makeRowStoreDb() {
     const store: { row: Record<string, unknown> | null } = { row: null };
     const db = {
+        async rpc(name: string, args: Record<string, unknown>) {
+            if (name === "user_mcp_oauth_tokens_for")
+                return { data: store.row ? [store.row] : [], error: null };
+            if (name === "save_user_mcp_oauth_token")
+                store.row = {
+                    ...(store.row ?? { connector_id: args.p_connector_id }),
+                    ...(args.p_values as Record<string, unknown>),
+                };
+            if (name === "delete_user_mcp_oauth_token") store.row = null;
+            return { data: null, error: null };
+        },
         from(table: string) {
             return {
                 select() {
@@ -299,23 +341,8 @@ describe("startUserMcpConnectorOAuth", () => {
         loadConnectorMock.mockResolvedValue(connector);
         // No stored token row either — the true first-run state.
         const db = {
-            from() {
-                return {
-                    select() {
-                        return {
-                            eq() {
-                                return {
-                                    maybeSingle: () =>
-                                        Promise.resolve({
-                                            data: null,
-                                            error: null,
-                                        }),
-                                };
-                            },
-                        };
-                    },
-                };
-            },
+            // No stored token row.
+            rpc: () => Promise.resolve({ data: [], error: null }),
         } as unknown as Db;
 
         await expect(
@@ -347,23 +374,8 @@ describe("startUserMcpConnectorOAuth", () => {
         const connector = makeConnector("https://mcp.slack.com/mcp");
         loadConnectorMock.mockResolvedValue(connector);
         const db = {
-            from() {
-                return {
-                    select() {
-                        return {
-                            eq() {
-                                return {
-                                    maybeSingle: () =>
-                                        Promise.resolve({
-                                            data: null,
-                                            error: null,
-                                        }),
-                                };
-                            },
-                        };
-                    },
-                };
-            },
+            // No stored token row.
+            rpc: () => Promise.resolve({ data: [], error: null }),
         } as unknown as Db;
 
         await expect(
@@ -400,23 +412,8 @@ describe("startUserMcpConnectorOAuth", () => {
         const connector = makeConnector("https://mcp.slack.com/mcp");
         loadConnectorMock.mockResolvedValue(connector);
         const db = {
-            from() {
-                return {
-                    select() {
-                        return {
-                            eq() {
-                                return {
-                                    maybeSingle: () =>
-                                        Promise.resolve({
-                                            data: null,
-                                            error: null,
-                                        }),
-                                };
-                            },
-                        };
-                    },
-                };
-            },
+            // No stored token row.
+            rpc: () => Promise.resolve({ data: [], error: null }),
         } as unknown as Db;
 
         await expect(
@@ -436,23 +433,8 @@ describe("startUserMcpConnectorOAuth", () => {
         const connector = makeConnector("https://mcp.slack.com/mcp");
         loadConnectorMock.mockResolvedValue(connector);
         const db = {
-            from() {
-                return {
-                    select() {
-                        return {
-                            eq() {
-                                return {
-                                    maybeSingle: () =>
-                                        Promise.resolve({
-                                            data: null,
-                                            error: null,
-                                        }),
-                                };
-                            },
-                        };
-                    },
-                };
-            },
+            // No stored token row.
+            rpc: () => Promise.resolve({ data: [], error: null }),
         } as unknown as Db;
 
         await expect(
@@ -677,7 +659,19 @@ describe("OAuth approval grant identity", () => {
                 then: (resolve: (result: { error: null }) => unknown) =>
                     Promise.resolve({ error: null }).then(resolve),
             };
-            const db = { from: () => chain } as unknown as Db;
+            const db = {
+                from: () => chain,
+                async rpc(name: string, args: Record<string, unknown>) {
+                    if (name === "user_mcp_oauth_tokens_for")
+                        return { data: [{ ...token }], error: null };
+                    if (name === "save_user_mcp_oauth_token") {
+                        Object.assign(token, args.p_values);
+                        if (args.p_new_grant === true)
+                            token.grant_id = crypto.randomUUID();
+                    }
+                    return { data: null, error: null };
+                },
+            } as unknown as Db;
             const provider = new DbMcpOAuthProvider(
                 db,
                 makeConnector("https://mcp.example.com/mcp"),

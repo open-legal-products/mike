@@ -4,8 +4,16 @@ import type {
 } from "@mike/contracts";
 import crypto from "node:crypto";
 import type { Db } from "../supabase";
-import { recordStoredCredentialUse } from "../storedCredentials";
-import { type ConnectorOwner, workspaceFilter } from "../connectorOwner";
+import type { ConnectorOwner } from "../connectorOwner";
+import {
+  cancelGoogleOAuthState,
+  createGoogleOAuthState,
+  deleteGoogleWorkspaceGrant,
+  isMissingGoogleSchemaError,
+  loadGoogleGrant,
+  loadGoogleOAuthState,
+  updateGoogleGrant,
+} from "./googleGrantStore";
 import {
   base64Url,
   encryptString,
@@ -163,16 +171,9 @@ export async function loadWorkspaceGrant(
   db: Db,
   owner: ConnectorOwner,
   provider: GoogleProvider,
+  options: { recordUse?: boolean } = {},
 ) {
-  const { data, error } = await db
-    .from("user_google_workspace_tokens")
-    .select("*")
-    .eq("user_id", owner.userId)
-    .filter(...workspaceFilter(owner))
-    .eq("provider", provider)
-    .maybeSingle();
-  if (error) throw error;
-  return data as Record<string, unknown> | null;
+  return loadGoogleGrant(db, owner, provider, options);
 }
 export async function workspaceStatus(
   db: Db,
@@ -183,14 +184,6 @@ export async function workspaceStatus(
   const configured = !!(env.clientId && env.clientSecret);
   try {
     const row = await loadWorkspaceGrant(db, owner, provider);
-    const { error } = await db
-      .from("google_workspace_oauth_states")
-      .select("id")
-      .eq("user_id", owner.userId)
-      .filter(...workspaceFilter(owner))
-      .eq("provider", provider)
-      .limit(1);
-    if (error) throw error;
     return {
       configured,
       available: isWorkspaceProviderAvailable(provider),
@@ -204,8 +197,7 @@ export async function workspaceStatus(
       accountEmail: row?.account_email as string | undefined,
     };
   } catch (error) {
-    const code = (error as { code?: string })?.code;
-    if (code === "PGRST205" || code === "42P01")
+    if (isMissingGoogleSchemaError(error))
       return {
         configured,
         available: isWorkspaceProviderAvailable(provider),
@@ -228,17 +220,12 @@ export async function updateWorkspaceSettings(
 ) {
   const patch = connectorSettingsPatch(settings);
   if (!Object.keys(patch).length) return;
-  const { data, error } = await db
-    .from("user_google_workspace_tokens")
-    // A settings change is a change: it restarts the idle clock.
-    .update({ ...patch, updated_at: new Date().toISOString() })
-    .eq("user_id", owner.userId)
-    .filter(...workspaceFilter(owner))
-    .eq("provider", provider)
-    .select("user_id")
-    .maybeSingle();
-  if (error) throw error;
-  if (!data)
+  // A settings change is a change: it restarts the idle clock.
+  const updated = await updateGoogleGrant(db, owner, provider, {
+    ...patch,
+    updated_at: new Date().toISOString(),
+  });
+  if (!updated)
     throw new GoogleWorkspaceError(
       `Connect ${GOOGLE_PROVIDERS[provider].name} first.`,
       { kind: "google.user_error" },
@@ -262,14 +249,13 @@ export async function setWorkspaceToolEnabled(
     toolName,
     enabled,
   );
-  const { error } = await db
-    .from("user_google_workspace_tokens")
-    .update({ disabled_tools: next, updated_at: new Date().toISOString() })
-    .eq("user_id", owner.userId)
-    .filter(...workspaceFilter(owner))
-    .eq("provider", provider)
-    .eq("grant_id", row.grant_id);
-  if (error) throw error;
+  await updateGoogleGrant(
+    db,
+    owner,
+    provider,
+    { disabled_tools: next, updated_at: new Date().toISOString() },
+    { grant_id: row.grant_id },
+  );
 }
 export async function startWorkspaceOAuth(
   db: Db,
@@ -282,24 +268,24 @@ export async function startWorkspaceOAuth(
     throw new ConnectorSetupError(
       googleWorkspaceSetupInstructions(provider, redirectUri),
     );
-  const { error: cleanupError } = await db
-    .from("google_workspace_oauth_states")
-    .delete()
-    .eq("user_id", owner.userId)
-    .filter(...workspaceFilter(owner))
-    .lt("expires_at", new Date().toISOString());
-  if (cleanupError) throw cleanupError;
   const state = base64Url(crypto.randomBytes(24));
   const verifier = base64Url(crypto.randomBytes(32));
-  const { error } = await db.from("google_workspace_oauth_states").insert({
-    user_id: owner.userId,
-    org_id: owner.orgId,
+  // Also clears this person's expired sign-ins in the workspace.
+  await createGoogleOAuthState(
+    db,
+    owner,
     provider,
-    state_hash: stateHash(state),
-    ...encryptFields("state_config", JSON.stringify({ verifier, redirectUri })),
-    expires_at: new Date(Date.now() + 600_000).toISOString(),
-  });
-  if (error) throw error;
+    stateHash(state),
+    encryptFields(
+      "state_config",
+      JSON.stringify({ verifier, redirectUri }),
+    ) as {
+      encrypted_state_config: string;
+      state_config_iv: string;
+      state_config_tag: string;
+    },
+    new Date(Date.now() + 600_000).toISOString(),
+  );
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   url.search = new URLSearchParams({
     client_id: env.clientId,
@@ -354,15 +340,12 @@ export async function completeWorkspaceOAuth(
   state: string,
   code: string,
 ) {
-  const { data, error } = await db
-    .from("google_workspace_oauth_states")
-    .select("*")
-    .eq("state_hash", stateHash(state))
-    .eq("user_id", completingUserId)
-    .eq("provider", provider)
-    .gt("expires_at", new Date().toISOString())
-    .maybeSingle();
-  if (error) throw error;
+  const data = await loadGoogleOAuthState(
+    db,
+    completingUserId,
+    provider,
+    stateHash(state),
+  );
   if (!data)
     throw new GoogleWorkspaceError(
       "Authorization expired or was cancelled. Connect again.",
@@ -440,14 +423,7 @@ export async function cancelWorkspaceOAuth(
   provider: GoogleProvider,
   state: string,
 ) {
-  const { error } = await db
-    .from("google_workspace_oauth_states")
-    .delete()
-    .eq("user_id", owner.userId)
-    .filter(...workspaceFilter(owner))
-    .eq("provider", provider)
-    .eq("state_hash", stateHash(state));
-  if (error) throw error;
+  await cancelGoogleOAuthState(db, owner, provider, stateHash(state));
 }
 export async function disconnectWorkspace(
   db: Db,
@@ -468,17 +444,13 @@ export async function workspaceAccessToken(
   owner: ConnectorOwner,
   provider: GoogleProvider,
 ): Promise<string> {
-  const row = await loadWorkspaceGrant(db, owner, provider);
+  // Reading the grant to call Google records its use for the idle cleanup.
+  const row = await loadWorkspaceGrant(db, owner, provider, { recordUse: true });
   if (!row)
     throw new GoogleWorkspaceError(
       "Google connection changed or is disconnected. Reconnect it in Settings → Connectors.",
       { kind: "google.auth_failed" },
     );
-  recordStoredCredentialUse(
-    db,
-    "user_google_workspace_tokens",
-    typeof row.id === "string" ? row.id : null,
-  );
   if (Date.parse(String(row.expires_at)) - Date.now() > 60_000)
     return decryptFields(row, "access_token");
   const env = googleWorkspaceEnv();
@@ -501,31 +473,23 @@ export async function workspaceAccessToken(
   const token = (await response.json()) as Record<string, unknown>;
   if (!response.ok) {
     if (token.error === "invalid_grant") {
-      const { error } = await db
-        .from("user_google_workspace_tokens")
-        .delete()
-        .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner))
-        .eq("provider", provider)
-        .eq("grant_id", row.grant_id);
-      if (error) throw error;
+      await deleteGoogleWorkspaceGrant(db, owner, provider, row.grant_id);
     }
     throw new GoogleWorkspaceError(
       "Google access could not be refreshed. Reconnect this integration.",
       { kind: response.status >= 500 ? "google.api_failed" : "google.auth_failed", cause: { status: response.status } },
     );
   }
-  const { data: saved, error } = await db
-    .from("user_google_workspace_tokens")
-    .update(tokenPatch(token, provider, row))
-    .eq("user_id", owner.userId)
-    .filter(...workspaceFilter(owner))
-    .eq("provider", provider)
-    .eq("grant_id", row.grant_id)
-    .eq("encrypted_access_token", row.encrypted_access_token)
-    .select("user_id")
-    .maybeSingle();
-  if (error) throw error;
+  const saved = await updateGoogleGrant(
+    db,
+    owner,
+    provider,
+    tokenPatch(token, provider, row),
+    {
+      grant_id: row.grant_id,
+      encrypted_access_token: row.encrypted_access_token,
+    },
+  );
   if (!saved) {
     const current = await loadWorkspaceGrant(db, owner, provider);
     if (

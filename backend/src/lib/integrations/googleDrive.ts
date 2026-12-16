@@ -22,8 +22,15 @@ import crypto from "crypto";
 import { z } from "zod";
 import { createReadStream } from "node:fs";
 import { googleDriveLimits } from "./googleDriveLimits";
-import { createServerSupabase } from "../supabase";
-import { recordStoredCredentialUse } from "../storedCredentials";
+import {
+    cancelGoogleOAuthState,
+    createGoogleOAuthState,
+    deleteGoogleDriveGrant,
+    isMissingGoogleSchemaError,
+    loadGoogleGrant,
+    loadGoogleOAuthState,
+    updateGoogleGrant,
+} from "./googleGrantStore";
 import {
     base64Url,
     decryptString,
@@ -32,7 +39,7 @@ import {
 } from "../mcp/client";
 import { ConnectorSetupError } from "../mcp/errors";
 import type { Db } from "../supabase";
-import { type ConnectorOwner, requiresWriteApproval, workspaceFilter } from "../connectorOwner";
+import { type ConnectorOwner, requiresWriteApproval } from "../connectorOwner";
 import type { ConnectorCallPlan, McpToolEvent } from "../mcp/types";
 import {
     connectorSettingsPatch,
@@ -148,7 +155,6 @@ export function driveScopeGrants(
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 // Pending sign-ins share the Gmail/Calendar state table; Drive's rows are
 // told apart by provider. Drive still keeps its own token table.
-const OAUTH_STATES_TABLE = "google_workspace_oauth_states";
 const OAUTH_STATE_PROVIDER = "google-drive";
 /** Refresh when within this window of expiry so in-flight calls don't 401. */
 const TOKEN_REFRESH_LEEWAY_MS = 60 * 1000;
@@ -236,7 +242,7 @@ export function googleDriveSetupInstructions(redirectUri: string): string {
 export async function startGoogleDriveOAuth(
     owner: ConnectorOwner,
     redirectUri: string,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<{ authorizationUrl: string }> {
     assertGoogleDriveAvailable();
     const env = googleDriveOAuthEnv();
@@ -246,15 +252,6 @@ export async function startGoogleDriveOAuth(
         );
     }
 
-    const { error: cleanupError } = await db
-        .from(OAUTH_STATES_TABLE)
-        .delete()
-        .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner))
-        .eq("provider", OAUTH_STATE_PROVIDER)
-        .lt("expires_at", new Date().toISOString());
-    if (cleanupError) throw cleanupError;
-
     const codeVerifier = base64Url(crypto.randomBytes(32));
     const codeChallenge = base64Url(
         crypto.createHash("sha256").update(codeVerifier).digest(),
@@ -263,17 +260,19 @@ export async function startGoogleDriveOAuth(
     const encrypted = encryptString(
         JSON.stringify({ codeVerifier, redirectUri } satisfies StateConfig),
     );
-    const { error } = await db.from(OAUTH_STATES_TABLE).insert({
-        user_id: owner.userId,
-        org_id: owner.orgId,
-        provider: OAUTH_STATE_PROVIDER,
-        state_hash: stateHash(stateToken),
-        encrypted_state_config: encrypted.encrypted,
-        state_config_iv: encrypted.iv,
-        state_config_tag: encrypted.tag,
-        expires_at: new Date(Date.now() + OAUTH_STATE_TTL_MS).toISOString(),
-    });
-    if (error) throw error;
+    // Also clears this person's expired sign-ins in the workspace.
+    await createGoogleOAuthState(
+        db,
+        owner,
+        OAUTH_STATE_PROVIDER,
+        stateHash(stateToken),
+        {
+            encrypted_state_config: encrypted.encrypted,
+            state_config_iv: encrypted.iv,
+            state_config_tag: encrypted.tag,
+        },
+        new Date(Date.now() + OAUTH_STATE_TTL_MS).toISOString(),
+    );
 
     const url = new URL(GOOGLE_AUTH_ENDPOINT);
     url.searchParams.set("client_id", env.clientId);
@@ -296,17 +295,14 @@ export async function completeGoogleDriveOAuth(
     completingUserId: string,
     state: string,
     code: string,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<{ userId: string }> {
-    const { data, error } = await db
-        .from(OAUTH_STATES_TABLE)
-        .select("*")
-        .eq("state_hash", stateHash(state))
-        .eq("user_id", completingUserId)
-        .eq("provider", OAUTH_STATE_PROVIDER)
-        .gt("expires_at", new Date().toISOString())
-        .maybeSingle();
-    if (error) throw error;
+    const data = await loadGoogleOAuthState(
+        db,
+        completingUserId,
+        OAUTH_STATE_PROVIDER,
+        stateHash(state),
+    );
     if (!data) throw new Error("OAuth state is invalid or expired.");
 
     const decrypted = decryptString(
@@ -472,36 +468,27 @@ type TokenRow = {
     read_only?: boolean;
 };
 
-async function loadTokenRow(owner: ConnectorOwner, db: Db): Promise<TokenRow | null> {
-    const { data, error } = await db
-        .from("user_google_drive_tokens")
-        .select("*")
-        .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner))
-        .maybeSingle();
-    if (error) throw error;
-    return (data as TokenRow | null) ?? null;
+async function loadTokenRow(
+    owner: ConnectorOwner,
+    db: Db,
+    options: { recordUse?: boolean } = {},
+): Promise<TokenRow | null> {
+    return (await loadGoogleGrant(
+        db,
+        owner,
+        OAUTH_STATE_PROVIDER,
+        options,
+    )) as TokenRow | null;
 }
 
 export type GoogleDriveStatus = import("@mike/contracts").GoogleDriveStatus & {
     schemaReady: boolean;
 };
 
-/**
- * PostgREST answers a query against a table it cannot find with PGRST205
- * ("Could not find the table … in the schema cache"); a direct Postgres
- * connection would say 42P01 (undefined_table). Either one means the Drive
- * migration is missing, not that the user is disconnected.
- */
-function isMissingTableError(error: unknown): boolean {
-    if (!error || typeof error !== "object") return false;
-    const code = (error as { code?: unknown }).code;
-    return code === "PGRST205" || code === "42P01";
-}
 
 export async function getGoogleDriveStatus(
     owner: ConnectorOwner,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<GoogleDriveStatus> {
     const env = googleDriveOAuthEnv();
     const configured = !!(env.clientId && env.clientSecret);
@@ -509,16 +496,10 @@ export async function getGoogleDriveStatus(
     let row: TokenRow | null;
     try {
         row = await loadTokenRow(owner, db);
-        const { error } = await db
-            .from(OAUTH_STATES_TABLE)
-            .select("id")
-            .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner))
-            .eq("provider", OAUTH_STATE_PROVIDER)
-            .limit(1);
-        if (error) throw error;
     } catch (error) {
-        if (isMissingTableError(error)) {
+        // The Drive migration (or this one's functions) is missing: not the
+        // same as disconnected.
+        if (isMissingGoogleSchemaError(error)) {
             return {
                 connected: false,
                 scope: null,
@@ -556,26 +537,22 @@ export async function getGoogleDriveStatus(
 export async function updateGoogleDriveSettings(
     owner: ConnectorOwner,
     settings: NativeConnectorSettings,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<void> {
     const patch = connectorSettingsPatch(settings);
     if (!Object.keys(patch).length) return;
-    const { data, error } = await db
-        .from("user_google_drive_tokens")
-        .update({ ...patch, updated_at: new Date().toISOString() })
-        .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner))
-        .select("user_id")
-        .maybeSingle();
-    if (error) throw error;
-    if (!data) throw new GoogleDriveUserError("Connect Google Drive first.");
+    const updated = await updateGoogleGrant(db, owner, OAUTH_STATE_PROVIDER, {
+        ...patch,
+        updated_at: new Date().toISOString(),
+    });
+    if (!updated) throw new GoogleDriveUserError("Connect Google Drive first.");
 }
 
 export async function setGoogleDriveToolEnabled(
     owner: ConnectorOwner,
     toolName: string,
     enabled: boolean,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<void> {
     if (!ALL_GOOGLE_DRIVE_TOOLS.some((tool) => tool.function.name === toolName))
         throw new GoogleDriveUserError("Unknown Google Drive tool.");
@@ -589,19 +566,18 @@ export async function setGoogleDriveToolEnabled(
     );
     // Scoped to the grant that was read, so a connection replaced in between
     // does not inherit a list computed from the old one.
-    let update = db
-        .from("user_google_drive_tokens")
-        .update({ disabled_tools: next, updated_at: new Date().toISOString() })
-        .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner));
-    if (row.grant_id) update = update.eq("grant_id", row.grant_id);
-    const { error } = await update;
-    if (error) throw error;
+    await updateGoogleGrant(
+        db,
+        owner,
+        OAUTH_STATE_PROVIDER,
+        { disabled_tools: next, updated_at: new Date().toISOString() },
+        { grant_id: row.grant_id || undefined },
+    );
 }
 
 export async function disconnectGoogleDrive(
     owner: ConnectorOwner,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<void> {
     // Google revocation is project-wide: it would also invalidate Gmail,
     // Calendar, and other clients sharing this project's grant. Remove this
@@ -617,16 +593,14 @@ export async function disconnectGoogleDrive(
 export async function cancelGoogleDriveOAuth(
     owner: ConnectorOwner,
     state: string,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<void> {
-    const { error } = await db
-        .from(OAUTH_STATES_TABLE)
-        .delete()
-        .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner))
-        .eq("provider", OAUTH_STATE_PROVIDER)
-        .eq("state_hash", stateHash(state));
-    if (error) throw error;
+    await cancelGoogleOAuthState(
+        db,
+        owner,
+        OAUTH_STATE_PROVIDER,
+        stateHash(state),
+    );
 }
 
 async function getAccessToken(
@@ -644,13 +618,13 @@ async function getFreshAccessToken(
     db: Db,
     expectedGrantId?: string,
 ): Promise<{ accessToken: string; expiresAt: string }> {
-    const row = await loadTokenRow(owner, db);
+    // Reading the grant to call Google records its use for the idle cleanup.
+    const row = await loadTokenRow(owner, db, { recordUse: true });
     if (!row?.encrypted_access_token) throw new GoogleDriveAuthRequiredError();
     if (expectedGrantId && row.grant_id !== expectedGrantId)
         throw new GoogleDriveUserError(
             "The Google Drive connection changed. Review the action again.",
         );
-    recordStoredCredentialUse(db, "user_google_drive_tokens", row.id);
 
     const expiresAt = row.expires_at ? Date.parse(row.expires_at) : 0;
     const fresh = expiresAt - Date.now() > TOKEN_REFRESH_LEEWAY_MS;
@@ -694,13 +668,9 @@ async function getFreshAccessToken(
         // A revoked/expired grant is unrecoverable — drop the row so the UI
         // honestly shows "not connected" instead of failing every call.
         if (token.error === "invalid_grant") {
-            const { error } = await db
-                .from("user_google_drive_tokens")
-                .delete()
-                .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner))
-                .eq("encrypted_refresh_token", row.encrypted_refresh_token);
-            if (error) throw error;
+            await deleteGoogleDriveGrant(db, owner, {
+                encrypted_refresh_token: row.encrypted_refresh_token,
+            });
             throw new GoogleDriveAuthRequiredError(
                 "Google Drive access was revoked. Reconnect Google Drive.",
             );
@@ -714,15 +684,9 @@ async function getFreshAccessToken(
     // Compare-and-set: refresh must not recreate a disconnected connection or
     // overwrite a new grant from another tab / another Google account.
     const patch = tokenPatch(token, row);
-    const { data: updated, error } = await db
-        .from("user_google_drive_tokens")
-        .update(patch)
-        .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner))
-        .eq("encrypted_access_token", row.encrypted_access_token)
-        .select("user_id")
-        .maybeSingle();
-    if (error) throw error;
+    const updated = await updateGoogleGrant(db, owner, OAUTH_STATE_PROVIDER, patch, {
+        encrypted_access_token: row.encrypted_access_token,
+    });
     if (!updated) {
         const current = await loadTokenRow(owner, db);
         if (
@@ -810,7 +774,7 @@ export type GoogleDrivePickerSession =
  */
 export async function createGoogleDrivePickerSession(
     owner: ConnectorOwner,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<GoogleDrivePickerSession> {
     assertGoogleDriveAvailable();
     const { developerKey, appId } = googleDrivePickerEnv();
@@ -1291,7 +1255,7 @@ export async function executeApprovedGoogleDriveCall(
 /** Drive writes require the full grant; old read-only connections still read. */
 export async function buildGoogleDriveTools(
     owner: ConnectorOwner,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<unknown[]> {
     // A switched-off service has no tools, even for a user who connected it
     // before the switch; the grant stays until they delete it.
@@ -1345,7 +1309,7 @@ export async function executeGoogleDriveToolCall(
     owner: ConnectorOwner,
     toolName: string,
     args: Record<string, unknown>,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<{ content: string; event: McpToolEvent }> {
     try {
         assertGoogleDriveAvailable();

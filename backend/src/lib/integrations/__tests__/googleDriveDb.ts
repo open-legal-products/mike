@@ -1,5 +1,6 @@
 import type { Db } from "../../supabase";
 import { randomUUID } from "node:crypto";
+import { connectorRpc } from "../../mcp/__tests__/connectorRpcFake";
 
 type Row = Record<string, unknown>;
 export function driveDb(
@@ -14,6 +15,18 @@ export function driveDb(
     const states = options.states ?? [];
     const writes: { table: string; row: Row }[] = [];
     const failures = new Map<string, unknown>();
+    const emulated = connectorRpc({
+        table: (name) =>
+            name === "user_google_drive_tokens" ? tokens : states,
+        failure: (key) => failures.get(key),
+        onWrite: (table, action, row) => {
+            if (action === "delete") options.onDelete?.(table);
+            else {
+                writes.push({ table, row });
+                options.onInsert?.(table, row);
+            }
+        },
+    });
     const db = {
         from(table: string) {
             const rows = table === "user_google_drive_tokens" ? tokens : states;
@@ -103,6 +116,7 @@ export function driveDb(
             return query;
         },
         async rpc(name: string, args: Row) {
+            if (emulated.handles(name)) return emulated.call(name, args);
             if (failures.has(name))
                 return { data: null, error: failures.get(name) };
             if (name === "complete_google_drive_oauth") {

@@ -1,4 +1,5 @@
 import type { Db } from "../types";
+import { connectorRpc } from "./connectorRpcFake";
 
 type Row = Record<string, unknown>;
 type Filter = (row: Row) => boolean;
@@ -65,7 +66,9 @@ export function makeFakeOAuthDb(seed: Record<string, Row[]> = {}) {
         return builder;
     }
 
+    const emulated = connectorRpc({ table });
     const db = {
+        rpc: (name: string, args: Row) => emulated.call(name, args),
         from(name: string) {
             const base = query(name);
             return {

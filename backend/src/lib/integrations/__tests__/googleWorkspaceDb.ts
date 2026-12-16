@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "../../supabase";
+import { connectorRpc } from "../../mcp/__tests__/connectorRpcFake";
 type Row = Record<string, unknown>;
 /** Query fake for service tests; transaction guarantees are tested in Postgres. */
 export function workspaceDb() {
@@ -8,6 +9,10 @@ export function workspaceDb() {
     google_workspace_oauth_states: [],
   };
   const failures = new Map<string, unknown>();
+  const emulated = connectorRpc({
+    table: (name) => tables[name],
+    failure: (key) => failures.get(key),
+  });
   const db = {
     from(table: string) {
       const rows = tables[table];
@@ -104,6 +109,7 @@ export function workspaceDb() {
       return query;
     },
     async rpc(name: string, args: Row) {
+      if (emulated.handles(name)) return emulated.call(name, args);
       if (failures.has(name)) return { data: null, error: failures.get(name) };
       const grants = tables.user_google_workspace_tokens,
         states = tables.google_workspace_oauth_states;
