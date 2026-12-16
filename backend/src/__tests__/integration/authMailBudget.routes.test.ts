@@ -46,7 +46,7 @@ const signup = (email: string) => fromNewClient("/auth/signup").send({ email });
 
 beforeEach(async () => {
   vi.resetModules();
-  ({ app } = await import("../../app"));
+  ({ app } = await import("../../app.js"));
   auth.resetPasswordForEmail.mockReset().mockResolvedValue({ data: {}, error: null });
   auth.signUp.mockReset().mockImplementation(async ({ email }: { email: string }) => ({
     data: { user: { id: `user-${email}`, email }, session: null },

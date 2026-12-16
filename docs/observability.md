@@ -551,12 +551,12 @@ Where the parts come from:
 
 | Build | Release | Image tags |
 | --- | --- | --- |
-| `v<VERSION>` tag, published by CI | `mike@2.1.0+<sha12>` | `2.1.0`, `latest` |
-| push to `main`, published by CI | `mike@2.1.0-dev.<run>+<sha12>` | `2.1.0-dev.<run>`, `main` |
-| your own `docker compose build` with `MIKE_VERSION=$(cat VERSION) GIT_SHA=$(git rev-parse HEAD)` | `mike@2.1.0+<sha12>` | local |
-| your own `docker compose build` without them | `mike@2.1.0` (from `/VERSION`; no commit in the context) | local |
-| a platform build from the repository (Vercel and similar) | `mike@2.1.0+<sha12>` (platform commit variable) | n/a |
-| `npm run build` in a git checkout | `mike@2.1.0+<sha12>` (checkout `HEAD`) | n/a |
+| `v<VERSION>` tag, published by CI | `mike@2.2.0+<sha12>` | `2.2.0`, `latest` |
+| push to `main`, published by CI | `mike@2.2.0-dev.<run>+<sha12>` | `2.2.0-dev.<run>`, `main` |
+| your own `docker compose build` with `MIKE_VERSION=$(cat VERSION) GIT_SHA=$(git rev-parse HEAD)` | `mike@2.2.0+<sha12>` | local |
+| your own `docker compose build` without them | `mike@2.2.0` (from `/VERSION`; no commit in the context) | local |
+| a platform build from the repository (Vercel and similar) | `mike@2.2.0+<sha12>` (platform commit variable) | n/a |
+| `npm run build` in a git checkout | `mike@2.2.0+<sha12>` (checkout `HEAD`) | n/a |
 | a build with no `/VERSION` and no version argument | `mike@0.0.0` | local |
 
 `0.0.0` means the version is unknown: valid but visibly not a release, and the
