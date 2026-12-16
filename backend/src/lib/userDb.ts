@@ -1,32 +1,12 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createServerSupabase, type Db } from "./supabase";
 import { supabaseSessionConfiguration } from "./runtimeConfig";
+import { GATE_SECRET_MIN_LENGTH, dbAccessMode } from "./dbAccessMode";
 
-/**
- * How a user request reaches the database.
- *
- * - `service`: with the secret key, which bypasses row-level security. Access
- *   is decided by application code alone. The default, and the only mode
- *   before the `authz` migrations.
- * - `user`: as the signed-in user. The request carries the user's own token
- *   and the backend's gate header; row-level security policies and guarded
- *   functions decide what it can touch. The process needs no secret key.
- */
-export type DbAccessMode = "service" | "user";
-
-export function dbAccessMode(env: NodeJS.ProcessEnv = process.env): DbAccessMode {
-  const value = (env.DB_ACCESS_MODE ?? "").trim().toLowerCase();
-  if (value === "" || value === "service") return "service";
-  if (value === "user") return "user";
-  throw new Error(
-    `DB_ACCESS_MODE must be "service" or "user" (received "${value}")`,
-  );
-}
+export { dbAccessMode, type DbAccessMode } from "./dbAccessMode";
 
 /** The header authz.check_request() looks for on a signed-in user's request. */
 export const GATE_HEADER = "x-mike-backend";
-
-const GATE_SECRET_MIN_LENGTH = 32;
 
 /**
  * The secret that proves a database request came through this backend. Its

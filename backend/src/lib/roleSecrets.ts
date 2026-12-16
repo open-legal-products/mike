@@ -75,6 +75,10 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   SUPABASE_PUBLISHABLE_KEY: [...API, "bootstrap"],
   SUPABASE_ANON_KEY: [...API, "bootstrap"],
   AUTH_HANDOFF_ENCRYPTION_SECRET: API,
+  // Proves to the database's request gate that a signed-in user's request
+  // came through this backend (DB_ACCESS_MODE=user). scripts/migrate.sh
+  // registers its hash.
+  SUPABASE_GATE_SECRET: [...API, "bootstrap"],
 
   // Signing and at-rest encryption.
   DOWNLOAD_SIGNING_SECRET: DATA,
@@ -299,3 +303,22 @@ export function parseRoles(value: string): BackendRole[] {
   }
   return names as BackendRole[];
 }
+
+/**
+ * Credentials that bypass row-level security or reach Postgres directly.
+ * When the API serves requests as the signed-in user and runs no workers
+ * (DB_ACCESS_MODE=user with WORKERS_MODE=none), it refuses to start if it was
+ * given any of them: a copy of its environment must not be enough to read
+ * another user's rows.
+ */
+export const PRIVILEGED_DATABASE_SECRETS: readonly string[] = [
+  "SUPABASE_SECRET_KEY",
+  "SUPABASE_SERVICE_ROLE_KEY",
+  "SUPABASE_JWT_SECRET",
+  "DATABASE_URL",
+  "POSTGRES_URL",
+  "POSTGRES_URL_NON_POOLING",
+  "POSTGRES_PRISMA_URL",
+  "POSTGRES_PASSWORD",
+  "PGPASSWORD",
+];

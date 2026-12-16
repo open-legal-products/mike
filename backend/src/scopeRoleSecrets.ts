@@ -19,4 +19,6 @@ export const PROCESS_ROLES = processRoles({
   workersMode: process.env.WORKERS_MODE,
 });
 
-scopeEnvironment(PROCESS_ROLES);
+/** What this process was started with and is not granted; already removed. */
+export const WITHHELD_AT_START: readonly string[] =
+  scopeEnvironment(PROCESS_ROLES);

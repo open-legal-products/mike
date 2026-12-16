@@ -3,7 +3,8 @@
 #
 # These tests exercise the REAL stack (GoTrue auth + Postgres RLS) instead of
 # mocks. They are the harness you re-run on every Supabase image bump to prove
-# the auth↔API contract and the deny-all RLS firewall still hold.
+# the auth↔API contract, the request gate and the row-level security policies
+# still hold.
 #
 # Usage:  supabase start   # in the repo, once
 #         npm run test:stack        (from backend/)
@@ -54,6 +55,22 @@ if [[ "$PROJECTS_TABLE" != "projects" ]]; then
         --set ON_ERROR_STOP=1 \
         --file "$SCHEMA_FILE"
 fi
+
+# The suites that act as signed-in users pass the request gate with a secret
+# registered here. An application database loaded before the gate existed
+# has nothing to register it with: say so instead of failing every such test.
+if [[ "$(psql "$SUPABASE_TEST_DB_URL" -XAtq \
+    -c "select to_regprocedure('authz.register_gate_key(text,text)') is not null;")" != "t" ]]; then
+    echo "This stack's Mike schema predates the request gate. Apply the pending migrations" >&2
+    echo "(DATABASE_URL=\"\$SUPABASE_TEST_DB_URL\" scripts/migrate.sh up) or recreate the stack" >&2
+    echo "(supabase stop --no-backup && supabase start)." >&2
+    exit 1
+fi
+export SUPABASE_TEST_GATE_SECRET="${SUPABASE_TEST_GATE_SECRET:-$(openssl rand -hex 32)}"
+psql "$SUPABASE_TEST_DB_URL" -X -q --set ON_ERROR_STOP=1 > /dev/null <<'SQL'
+\set gate `printenv SUPABASE_TEST_GATE_SECRET`
+select authz.register_gate_key(:'gate', 'stack-tests');
+SQL
 
 echo "Running stack integration tests against $SUPABASE_TEST_URL"
 cd "$BACKEND_DIR"

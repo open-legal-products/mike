@@ -63,8 +63,14 @@ const UNCALLED_READERS: ReadonlyArray<{
   functions: readonly string[];
 }> = [
   // The worker loads runtimeConfig for its own settings. Sessions and the
-  // sign-in handoff are read there only by these three, which the API calls.
-  ...["SUPABASE_PUBLISHABLE_KEY", "SUPABASE_ANON_KEY", "AUTH_HANDOFF_ENCRYPTION_SECRET"].map(
+  // sign-in handoff and the request gate are read there only by these three,
+  // which the API calls.
+  ...[
+    "SUPABASE_PUBLISHABLE_KEY",
+    "SUPABASE_ANON_KEY",
+    "AUTH_HANDOFF_ENCRYPTION_SECRET",
+    "SUPABASE_GATE_SECRET",
+  ].map(
     (secret) => ({
       secret,
       role: "worker" as const,

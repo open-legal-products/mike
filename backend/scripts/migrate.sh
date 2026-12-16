@@ -19,6 +19,10 @@
 #                   migration it applied. Creates the ledger table if needed.
 #   mark FILE       Record one migration as applied without running it, for
 #                   a file applied by hand (for example in the SQL editor).
+#   gate            Register SUPABASE_GATE_SECRET with the database's request
+#                   gate (authz.register_gate_key). `up` does this too when
+#                   the variable is set. With GATE_ROTATE=1, every other
+#                   registered gate key is removed afterwards.
 #
 # Environment:
 #   DATABASE_URL    Connection string for a role that owns the public schema
@@ -26,6 +30,8 @@
 #   MIGRATIONS_DIR  Defaults to backend/migrations beside this script.
 #   MIGRATE_LOCK_WAIT  Seconds to wait for another run's lock before giving
 #                   up (default 900).
+#   SUPABASE_GATE_SECRET  The backend's gate secret (DB_ACCESS_MODE=user). Only
+#                   its SHA-256 is stored. Optional.
 #
 # Fresh installs do not need this script: schema.sql creates the ledger with
 # every migration it already contains recorded. Runs against one database
@@ -53,7 +59,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 MIGRATIONS_DIR="${MIGRATIONS_DIR:-$script_dir/../migrations}"
 
 usage() {
-  sed -n '6,28p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '6,34p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -248,6 +254,7 @@ cmd_up() {
   load_state
   if [ ! -s "$tmp/pending" ]; then
     echo "Up to date."
+    register_gate_key
     return 0
   fi
 
@@ -304,6 +311,37 @@ SQL
     die "${name:-a migration} failed; it and every later migration are still pending"
   fi
   echo "Up to date."
+  register_gate_key
+}
+
+# Store the hash of SUPABASE_GATE_SECRET so the request gate accepts the
+# backend's user-mode requests. The secret is read by psql from the
+# environment, never placed on a command line. A no-op when the variable is
+# unset or the database predates the gate.
+register_gate_key() {
+  [ -n "${SUPABASE_GATE_SECRET:-}" ] || return 0
+  if [ "$(query -c "select to_regprocedure('authz.register_gate_key(text,text)') is not null")" != "t" ]; then
+    warn "SUPABASE_GATE_SECRET is set but this database has no request gate yet; nothing registered"
+    return 0
+  fi
+  psql_db > /dev/null <<'SQL' || die "could not register the gate key (it must be at least 32 characters)"
+\set gate `printenv SUPABASE_GATE_SECRET`
+select authz.register_gate_key(:'gate');
+SQL
+  if [ "${GATE_ROTATE:-}" = "1" ]; then
+    psql_db > /dev/null <<'SQL' || die "could not remove the old gate keys"
+\set gate `printenv SUPABASE_GATE_SECRET`
+select authz.revoke_gate_keys(:'gate');
+SQL
+    echo "Gate key registered; other gate keys removed."
+  else
+    echo "Gate key registered."
+  fi
+}
+
+cmd_gate() {
+  [ -n "${SUPABASE_GATE_SECRET:-}" ] || die "SUPABASE_GATE_SECRET is not set"
+  register_gate_key
 }
 
 cmd_baseline() {
@@ -331,7 +369,7 @@ cmd_mark() {
 main() {
   case "${1:-}" in
     -h | --help | help) usage; exit 0 ;;
-    status | up | baseline | mark) ;;
+    status | up | baseline | mark | gate) ;;
     "") usage >&2; exit 1 ;;
     *) die "unknown command: $1 (see --help)" ;;
   esac
