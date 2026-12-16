@@ -333,6 +333,15 @@ describe("runIsolatedExtraction", () => {
       vi.mocked(convert.docxToPdf).mockRejectedValueOnce(new convert.ConversionError("conversion.failed", "failed"));
       const failure = await runIsolatedExtraction("legacyOfficeText", legacy).catch((error: unknown) => error);
       expect(diagnosticErrorTags(failure)).toMatchObject({ error_kind: "conversion.failed" });
+
+      // A jail the backend cannot use fails the extraction; the parser is
+      // not asked to convert the file outside it.
+      vi.mocked(convert.sofficeJail).mockRejectedValueOnce(new convert.ConversionError("conversion.unavailable", "no jail"));
+      vi.mocked(spawn).mockClear();
+      const refused = await runIsolatedExtraction("legacyOfficeText", legacy).catch((error: unknown) => error);
+      expect(diagnosticErrorTags(refused)).toMatchObject({ error_kind: "conversion.unavailable" });
+      expect(convert.docxToPdf).toHaveBeenCalledTimes(5);
+      expect(spawn).not.toHaveBeenCalled();
     } finally {
       const actual = await vi.importActual<typeof import("../../convert")>("../../convert");
       vi.mocked(convert.sofficeJail).mockImplementation(actual.sofficeJail);

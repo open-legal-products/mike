@@ -224,7 +224,12 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
   // is a jail the backend converts a legacy file itself and the parser reads
   // the PDF: the same two steps the parser would have taken.
   const legacy = legacyConversion(op, options.fileType ?? "");
-  if (legacy && (await sofficeJail())) {
+  // A jail the backend was given and cannot use fails the extraction, as the
+  // conversion would have: the parser is not handed the file to convert.
+  const jail = legacy
+    ? await sofficeJail().catch((error: unknown) => { throw asExtractionFailure(error); })
+    : null;
+  if (legacy && jail) {
     // The parser's deadline and memory limit cover both steps, as they did
     // when the parser ran LibreOffice itself.
     const deadlineAt = Date.now() + extractionTimeoutMs();
