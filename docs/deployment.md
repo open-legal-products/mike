@@ -132,6 +132,28 @@ count is replicas × classes × 15-minute windows, not the number of failed
 requests; the quiet repeats are counted in an `[upstream-unavailable] still
 failing` log line at most once a minute.
 
+### Upgrading to the non-root backend image
+
+From this release the backend image runs as `mike-backend` (uid 10002) instead
+of root, and starts the document parser and LibreOffice as `mike-parser`
+through a setuid helper. For a Compose install nothing needs to change:
+`docker compose up` creates the new `storage_cors_policy` volume, which the
+image's user can write, and the old `<project>_storage_cors` volume is no
+longer used (`docker volume rm <project>_storage_cors` removes it). Other
+deployments should check that:
+
+- the runtime allows setuid and keeps `CAP_SETUID`, `CAP_SETGID` and
+  `CAP_SYS_CHROOT` (see "The parser's own user");
+- the container's user is not overridden with an explicit group such as
+  `10002:10002`;
+- every directory the backend writes to (`STORAGE_FS_ROOT`,
+  `RAW_LLM_STREAM_LOG_DIR`, any bind mount) is writable by uid 10002.
+
+The startup log names each of these problems if it finds one. To go back to
+the previous behaviour without rebuilding, run the backend container as root
+(`user: "0"` in Compose, `--user 0` with `docker run`): conversions use the
+old root path and a warning is logged.
+
 ### Before upgrading: secrets copied from the template
 
 The backend refuses to start when `DOWNLOAD_SIGNING_SECRET` or
@@ -470,35 +492,70 @@ Office and LibreOffice code. Its environment is emptied, but on Linux a process 
 the environment of any process running as the same user from
 `/proc/<pid>/environ`, so a parser running as the backend's user could read
 the backend's secrets. `EXTRACTION_USER_ID` names the numeric user (and group)
-id the parser runs as instead; it owns only its scratch directory.
+id the parser runs as instead; it can write only to its scratch directory.
 
 | Deployment | What to do |
 | --- | --- |
-| Backend Docker image (Cloudflare, Compose, Vercel) | Nothing. The image runs the backend as root, creates `mike-parser` (10001) and sets `EXTRACTION_USER_ID=10001`. |
+| Backend Docker image (Cloudflare, Compose, Vercel) | Nothing, if the runtime allows what is listed below. The image runs the backend as `mike-backend` (10002), creates `mike-parser` (10001), sets `EXTRACTION_USER_ID=10001`, and starts the parser and LibreOffice as that user through a small setuid helper (`MIKE_PARSER_HELPER`). |
 | Your own image or a Linux host, backend as root | Create an unprivileged user and group with the same id, and set `EXTRACTION_USER_ID` to it. |
-| Backend not running as root | Leave it unset: only root can start a process as another user, so extraction fails when it is set. The parser then shares the backend's user and can read its environment; to close that, run the backend as root with a parser user. |
+| Backend not running as root, outside the image | Leave it unset: only root can start a process as another user, so text extraction, DOCX uploads and Office conversion fail when it is set. The parser then shares the backend's user and can read its environment; to close that, use the image or run the backend as root with a parser user. |
+
+The backend image's helper (`backend/office/as-parser.c`, installed at
+`/usr/local/libexec/mike-as-parser`, owned by root and runnable only by
+`mike-backend`'s group) becomes `mike-parser` before it does anything the
+backend asks: start the parser, start LibreOffice inside the jail described
+below, or stop or clean up after them. Its program paths are fixed and it
+passes on only a fixed list of environment variables. The backend cannot
+signal the parser or LibreOffice itself, and they cannot read or signal the
+backend. For it to work, the container runtime must allow:
+
+- setuid: no `--security-opt no-new-privileges`, no Compose
+  `security_opt: [no-new-privileges:true]`, no Kubernetes
+  `allowPrivilegeEscalation: false`, and no `nosuid` mount of the image's
+  filesystem;
+- the `CAP_SETUID`, `CAP_SETGID` and `CAP_SYS_CHROOT` capabilities, which
+  Docker grants by default;
+- the image's user `10002` (or `mike-backend`) with no explicit group:
+  `10002:10002` drops the `mike-parser` group the backend needs to share each
+  conversion's workspace. On Kubernetes, if the image's groups are not
+  applied, add `10001` to `supplementalGroups`.
+
+When the runtime does not allow it, the backend never falls back to running
+the parser or LibreOffice as its own user: text extraction and Office
+conversion fail as unavailable.
 
 The backend and worker log a warning at startup when the parser would run as
-root, when `EXTRACTION_USER_ID` is not a numeric id other than 0, and when it
-is set but the backend is not root.
+root, when `EXTRACTION_USER_ID` is not a numeric id other than 0, when it is
+set but the backend can neither switch to it nor use the image's helper, when
+the helper cannot switch users or enter the jail (with the helper's reason),
+when the backend runs as the parser user, and when the image is run as root.
+
+To check a running container: `docker exec <backend> id` shows uid 10002 and
+group 10001, and `docker exec <backend> /usr/local/libexec/mike-as-parser
+check` prints `10001`.
 
 LibreOffice conversions follow the same rule wherever they start (upload
 processing, previews, generated files). `soffice` gets an environment built
 from a short allowlist with no application variable in it, runs as the parser
-user when the backend is root, uses a throwaway profile that refuses linked
-content, macros and HTTP(S), and works in a scratch directory that is removed
-afterwards. The backend reads what a file is from its bytes and names the
-importer; a file that is not Word, PowerPoint or RTF is not given to
+user, uses a throwaway profile that refuses linked content, macros and
+HTTP(S), and works in a scratch directory that is removed afterwards. The
+workspace stays the backend's: it is shared with the parser user's group only,
+its directories are sticky so LibreOffice cannot replace what the backend
+made, and the converted file is read only if it is a regular file of its own,
+never through a link. The backend reads what a file is from its bytes and
+names the importer; a file that is not Word, PowerPoint or RTF is not given to
 LibreOffice, so it is stored without a PDF rendition. Word and PowerPoint
-files of every generation back to Word 2 and PowerPoint 4 are recognised.
-A web page, plain text, Word 2003 XML or OpenDocument file saved under a
-`.doc` or `.ppt` name is not, and gets no rendition.
+files of every generation back to Word 2 and PowerPoint 4 are recognised. A
+web page, plain text, Word 2003 XML or OpenDocument file saved under a `.doc`
+or `.ppt` name is not, and gets no rendition.
 
 A document can still make LibreOffice open a local file, so the backend image
-also confines it. `SOFFICE_JAIL_DIR` (set by the image to
-`/opt/mike-soffice-jail`) names a directory holding hard links to the system
-files LibreOffice needs and nothing of the application's; each conversion
-runs under `chroot` in it, with its scratch directory in the jail's `/var/tmp`.
+also confines it. The image builds `/opt/mike-soffice-jail`, a directory
+holding hard links to the system files LibreOffice needs and nothing of the
+application's; each conversion runs under `chroot` in it, with its scratch
+directory in the jail's `/var/tmp`. The image's helper always uses that jail.
+`SOFFICE_JAIL_DIR` (set by the image to the same directory) names the jail
+for a backend that runs as root instead.
 Inside, there is no `/proc`, no application directory, no mounted secret, and
 no way to list other conversions' scratch directories. With a jail, legacy
 `.doc` and `.ppt` files are converted by the backend and their PDF is read by
@@ -506,9 +563,9 @@ the parser, because the parser's user cannot use `chroot`.
 
 | Deployment | LibreOffice is confined |
 | --- | --- |
-| Backend Docker image, backend as root | Yes, if the host permits `chroot` (the `CAP_SYS_CHROOT` capability, which Docker grants by default). If it does not, the backend logs a warning on the first conversion and runs LibreOffice unconfined. |
-| Backend Docker image built without `mknod` (Vercel, a rootless builder) | The build cannot make the jail's `/dev/null` and `/dev/urandom`, so the backend makes them on its first conversion. That needs `CAP_MKNOD` (Docker grants it by default) and a writable jail; without them it logs a warning that names the missing node and runs LibreOffice unconfined. |
-| Backend Docker image, backend not root | No. A warning is logged at startup. |
+| Backend Docker image, as shipped | Yes. Without `CAP_SYS_CHROOT` (or setuid), a warning is logged at startup and Office conversion fails as unavailable; LibreOffice never runs unconfined. |
+| Backend Docker image, run as root (`user: "0"`) | Yes, if the host permits `chroot`. If it does not, the backend logs a warning on the first conversion and runs LibreOffice unconfined. |
+| Backend Docker image built without `mknod` (Vercel, a rootless builder), run as root | The build cannot make the jail's `/dev/null` and `/dev/urandom`, so the backend makes them on its first conversion. That needs `CAP_MKNOD` (Docker grants it by default) and a writable jail; without them it logs a warning that names the missing node and runs LibreOffice unconfined. |
 | Your own image or host | No, unless you build a jail the same way (`backend/Dockerfile`) and set `SOFFICE_JAIL_DIR`. |
 
 ### Office conversion in the backend image
@@ -1318,6 +1375,12 @@ backend, the backend reports the bind failure and exits instead of starting
 without a listener.
 
 ### Running the backend image
+
+The image runs as the unprivileged user `mike-backend` (uid 10002), not root;
+see "The parser's own user" for what the container runtime must allow.
+Anything the backend writes to must be writable by uid 10002: a
+`STORAGE_FS_ROOT` or `RAW_LLM_STREAM_LOG_DIR` bind mount or volume that an
+older, root-run image wrote needs `chown -R 10002:10002` once.
 
 The backend image sets `NODE_ENV=production`, so it refuses to start unless
 `FRONTEND_URL` and `API_PUBLIC_URL` are set to `https` URLs (and

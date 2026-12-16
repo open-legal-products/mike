@@ -9,6 +9,7 @@ import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const launches: { command: string; args: string[]; options: Record<string, unknown> }[] = [];
+const removals: { args: string[]; options: Record<string, unknown> }[] = [];
 let exitCodes: number[] = [];
 let chrootPermitted = true;
 let mknodPermitted = true;
@@ -27,8 +28,15 @@ vi.mock("node:child_process", async (importOriginal) => {
       done(chrootPermitted ? null : new Error("chroot: cannot change root directory"));
     }),
     spawn: vi.fn((command: string, args: string[], options: Record<string, unknown>) => {
-      launches.push({ command, args, options });
       const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill: vi.fn() });
+      // The parser user's cleanup: what it may remove, here everything.
+      if (command === "rm") {
+        removals.push({ args, options });
+        fs.rmSync(args.at(-1)!, { recursive: true, force: true });
+        queueMicrotask(() => child.emit("close", 0));
+        return child;
+      }
+      launches.push({ command, args, options });
       const code = exitCodes.shift() ?? 0;
       queueMicrotask(() => {
         if (code === 0) {
@@ -43,11 +51,16 @@ vi.mock("node:child_process", async (importOriginal) => {
     }),
   };
 });
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, chown: vi.fn(async () => {}) };
+});
 
 let jail: string;
 
 beforeEach(async () => {
   launches.length = 0;
+  removals.length = 0;
   exitCodes = [];
   chrootPermitted = true;
   mknodPermitted = true;
@@ -65,7 +78,6 @@ beforeEach(async () => {
   vi.stubEnv("EXTRACTION_USER_ID", "10001");
   vi.spyOn(process, "getuid").mockReturnValue(0);
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-  vi.spyOn(fs.promises, "chown").mockResolvedValue();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.resetModules();
 });
@@ -97,6 +109,8 @@ describe.skipIf(process.platform === "win32")("LibreOffice in its jail", () => {
     expect(env.LD_LIBRARY_PATH).toBe("/usr/lib/libreoffice/program");
     // chroot changes user itself; root must still be root to call it.
     expect(options).not.toHaveProperty("uid");
+    // Root never walks a workspace the parser user could write to.
+    expect(removals).toEqual([{ args: ["-rf", "--", expect.stringMatching(/\/var\/tmp\/mike-soffice-[^/]+$/)], options: expect.objectContaining({ uid: 10001, gid: 10001 }) }]);
     expect(fs.readdirSync(join(jail, "var/tmp"))).toEqual([]);
   });
 
@@ -256,5 +270,12 @@ describe.skipIf(process.platform === "win32")("LibreOffice in its jail", () => {
     vi.spyOn(process, "getuid").mockReturnValue(1000);
     const { sofficeJail } = await import("../convert.js");
     expect(await sofficeJail()).toBeNull();
+  });
+
+  it("is always the helper's own jail through the backend image's helper", async () => {
+    vi.spyOn(process, "getuid").mockReturnValue(10002);
+    vi.stubEnv("MIKE_PARSER_HELPER", "/usr/local/libexec/mike-as-parser");
+    const { sofficeJail } = await import("../convert.js");
+    expect(await sofficeJail()).toBe("/opt/mike-soffice-jail");
   });
 });

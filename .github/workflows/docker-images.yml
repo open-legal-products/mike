@@ -147,3 +147,24 @@ jobs:
           echo "$policy"
           test ! -s stderr.txt
           echo "$policy" | jq -e '.CORSRules[0].AllowedOrigins == ["https://mike.example.com","https://word.example.com"]'
+
+      # The backend image runs as mike-backend, and starts the parser and
+      # LibreOffice (inside its jail) as mike-parser through a setuid helper
+      # (backend/office/as-parser.c). Convert and parse a real DOCX and check,
+      # from /proc, who ran what.
+      - name: Backend, parser and LibreOffice run as separate users
+        if: matrix.image == 'backend'
+        run: |
+          docker run --rm --network none \
+            -v "$PWD/scripts/test-backend-user.cjs:/test-backend-user.cjs:ro" \
+            --entrypoint node mike-backend:ci /test-backend-user.cjs
+
+      # Where the runtime blocks setuid, the helper must refuse, and the
+      # backend must say why instead of running anything as its own user.
+      - name: Fail closed under no-new-privileges
+        if: matrix.image == 'backend'
+        run: |
+          out=$(docker run --rm --network none --security-opt no-new-privileges \
+            --entrypoint /usr/local/libexec/mike-as-parser mike-backend:ci check 2>&1) && exit 1
+          echo "$out"
+          echo "$out" | grep -q 'no-new-privileges'
