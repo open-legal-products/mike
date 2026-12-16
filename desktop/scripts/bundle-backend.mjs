@@ -9,7 +9,6 @@
 //   main.js                     the API and its worker threads, one copy
 //   index.js, workerThread.js   entry points the supervisor and the API start
 //   process.js                  the isolated extraction child
-//   googleDriveExtractChild.js  the Google Drive parser child
 //   skill-catalog/              the offline skills, unchanged
 // Bundled code runs from dist/, so __dirname is dist/ everywhere; the backend
 // resolves those child entry points with path.join(__dirname, name).
@@ -112,7 +111,6 @@ const metafiles = [
     },
   }, path.join(out, "main.js")),
   await bundle({ entryPoints: [path.join(dist, "lib/extraction/process.js")] }, path.join(out, "process.js")),
-  await bundle({ entryPoints: [path.join(dist, "lib/integrations/googleDriveExtractChild.js")] }, path.join(out, "googleDriveExtractChild.js")),
 ];
 for (const name of Object.keys(entries)) {
   await fs.writeFile(path.join(out, `${name}.js`), `"use strict";\nrequire("./main.js").run(${JSON.stringify(name)});\n`);
@@ -120,7 +118,7 @@ for (const name of Object.keys(entries)) {
 
 const inputs = [...new Set(metafiles.flatMap((metafile) => Object.keys(metafile.inputs)))];
 assertNoAiSdk(inputs);
-for (const file of ["main.js", "process.js", "googleDriveExtractChild.js"]) {
+for (const file of ["main.js", "process.js"]) {
   const source = await fs.readFile(path.join(out, file), "utf8");
   assertModuleUrlUse(file, source, MODULE_URL, MODULE_URL_ALLOWED, (line) => line.startsWith(`const ${MODULE_URL} =`));
 }

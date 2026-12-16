@@ -280,8 +280,8 @@ node scripts/check-app-size.mjs   # the packaged app's size per part, against it
 
 Packaging ships bundles, not dependency trees. `local:stage` bundles the
 backend with esbuild (`scripts/bundle-backend.mjs`): `dist/` holds `main.js`
-(the API and its worker threads) and the parser children `process.js` and
-`googleDriveExtractChild.js`, and `node_modules/` keeps only `pdfjs-dist` and
+(the API and its worker threads) and the parser child `process.js`, and
+`node_modules/` keeps only `pdfjs-dist` and
 the root of `@earendil-works/pi-codemode`, which load files beside their own
 modules, with their dependencies. The license files of the bundled packages ship
 beside the bundle (`dist/THIRD_PARTY_NOTICES.txt` in the backend). The bundles are not

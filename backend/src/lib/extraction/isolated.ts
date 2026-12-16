@@ -16,7 +16,10 @@ export { EXTRACTION_MAX_BYTES, ExtractionBusyError, ExtractionLimitError } from 
 export { ExtractionParseError } from "./failure";
 
 type Result<K extends ExtractionOp> = Awaited<ReturnType<ExtractionOps[K]>>;
-export type ExtractInSlot = <K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options?: { fileType?: string }) => Promise<Result<K>>;
+/** `timeoutMs` replaces the default parse deadline; `maxExpandedBytes` is the
+ * archive budget of the ops that take one. */
+export type ExtractOptions = { fileType?: string; timeoutMs?: number; maxExpandedBytes?: number };
+export type ExtractInSlot = <K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options?: ExtractOptions) => Promise<Result<K>>;
 type Reply = { ok: true; result: unknown } | ({ ok: false; limited: boolean } & ExtractionFailureWire);
 
 /** Hard OS memory boundary on Linux, including native buffers. Fail closed if
@@ -158,12 +161,12 @@ function legacyConversion(op: ExtractionOp, fileType: string): { op: ExtractionO
   return legacy && (op === "documentText" || op === "documentMarkdown") ? { op } : null;
 }
 
-async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options: { fileType?: string; deadlineAt?: number } = {}): Promise<Result<K>> {
+async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options: ExtractOptions & { deadlineAt?: number } = {}): Promise<Result<K>> {
   if (bytes.byteLength > EXTRACTION_MAX_BYTES) throw new ExtractionLimitError("source exceeds 150 MB");
   if (!extractionIsolated()) {
     const { EXTRACTION_OPS } = await import("./ops.js");
     try {
-      return await EXTRACTION_OPS[op](bytes, options.fileType ?? "") as Result<K>;
+      return await EXTRACTION_OPS[op](bytes, options.fileType ?? "", options.maxExpandedBytes) as Result<K>;
     } catch (error) {
       // Classified as the isolated path is, so callers treat both alike.
       throw error instanceof ExtractionLimitError ? error : asExtractionFailure(error);
@@ -204,7 +207,7 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
     const timeout = setTimeout(() => {
       failure = new ExtractionLimitError("parser deadline exceeded");
       retire(p);
-    }, options.deadlineAt === undefined ? extractionTimeoutMs() : Math.max(1, options.deadlineAt - Date.now()));
+    }, options.deadlineAt === undefined ? options.timeoutMs ?? extractionTimeoutMs() : Math.max(1, options.deadlineAt - Date.now()));
     const onDiagnostics = (chunk: Buffer) => {
       diagnostics = (diagnostics + chunk.toString()).slice(-8192);
     };
@@ -247,7 +250,7 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
         }
       }, reject);
     };
-    const send = () => child.send({ op, bytes, fileType: options.fileType ?? "" }, (error) => {
+    const send = () => child.send({ op, bytes, fileType: options.fileType ?? "", maxExpandedBytes: options.maxExpandedBytes }, (error) => {
       if (error && !reply && !failure) onError(error);
     });
     child.stderr?.on("data", onDiagnostics);

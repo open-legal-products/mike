@@ -101,7 +101,7 @@ Code entry points:
 | OAuth, token access, tools | `backend/src/lib/integrations/googleDrive.ts` |
 | Streamed HTTP limits and temporary files | `backend/src/lib/integrations/googleDriveHttp.ts` |
 | Configurable budgets | `backend/src/lib/integrations/googleDriveLimits.ts` |
-| Parser supervisor / child | `googleDriveExtract.ts` / `googleDriveExtractChild.ts` in the same directory |
+| PDF and DOCX parsing | `googleDriveExtract.ts` in the same directory, on the isolated parser process (`backend/src/lib/extraction/isolated.ts`) |
 | Routes | `backend/src/modules/user/user.routes.ts` |
 | Database lifecycle | `backend/migrations/20260921_02_google_drive_integration.sql` and `backend/schema.sql` |
 | Card and API calls | `frontend/src/app/(pages)/settings/connectors/page.tsx`, `frontend/src/app/lib/mikeApi.ts` |
@@ -159,12 +159,11 @@ The assistant must not claim to have read omitted worksheets or truncated text.
 Binary and text content stream into a private temporary directory rather than
 an API-process buffer. Files are removed in `finally` after success or failure.
 OAuth/metadata responses are separately capped at 1 MiB and 30 seconds.
-PDF/DOCX extraction runs in a child process without deployment secrets, limited
-by heap, elapsed time, and two concurrent parsers per API process. DOCX expansion
-is measured from actual decompressed bytes, not trusted ZIP size declarations;
-archives with more than 1,000 entries are rejected. A V8 heap budget is not a
-hard limit on total process RSS; deployment/container memory limits remain the
-outer resource boundary.
+PDF/DOCX extraction runs on the isolated parser process, without deployment
+secrets and as the parser user where `EXTRACTION_USER_ID` is set, limited by its
+memory limit, elapsed time, and two Drive files in memory per API process. DOCX
+expansion is measured from actual decompressed bytes, not trusted ZIP size
+declarations; archives with more than 1,000 entries are rejected.
 
 Defaults follow Mike's 100 MiB upload allowance for ordinary files. A progressing
 transfer may exceed 30 seconds; idle time and total elapsed time are separate.
@@ -175,9 +174,13 @@ Operators can set these positive-integer environment values in `backend/.env`:
 | `GOOGLE_DRIVE_MAX_FILE_MB` | `100` | Maximum downloaded file size in MiB |
 | `GOOGLE_DRIVE_DOWNLOAD_IDLE_SECONDS` | `30` | Stop after no transfer progress for this long |
 | `GOOGLE_DRIVE_DOWNLOAD_TIMEOUT_SECONDS` | `300` | Overall content-download deadline |
-| `GOOGLE_DRIVE_PARSE_TIMEOUT_SECONDS` | `60` | Kill a parser exceeding this duration |
-| `GOOGLE_DRIVE_PARSER_HEAP_MB` | `256` | V8 heap budget per parser |
+| `GOOGLE_DRIVE_PARSE_TIMEOUT_SECONDS` | `60` | Stop a PDF or DOCX parse that runs this long, and a read still waiting this long for the parser |
 | `GOOGLE_DRIVE_DOCX_EXPANDED_MB` | `300` | Maximum decompressed DOCX bytes in MiB |
+
+PDF and DOCX files are parsed on the same isolated parser process as uploaded
+documents, so its memory limit (`EXTRACTION_MAX_MEMORY_MB`) and its user
+(`EXTRACTION_USER_ID`) apply: see "The parser's own user" in
+[deployment.md](deployment.md).
 
 Invalid/empty/non-positive values use the defaults. Larger settings need
 appropriate temporary disk, memory, and proxy/chat request timeouts. Restart or
