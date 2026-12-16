@@ -121,11 +121,13 @@ describe("LibreOffice runs without the backend's environment", () => {
       '<?xml version="1.0"?><office:document office:mimetype="application/vnd.oasis.opendocument.presentation"/>',
     );
     await writeFile(join(directory, "report.ppt"), flatOpenDocument);
+    // Started one at a time: a rejection nobody is awaiting yet is reported
+    // as unhandled, which fails the run.
     for (const attempt of [
-      convert.docxToPdf(flatOpenDocument),
-      convert.officeFileToPdf(join(directory, "report.ppt"), join(directory, "out")),
+      () => convert.docxToPdf(flatOpenDocument),
+      () => convert.officeFileToPdf(join(directory, "report.ppt"), join(directory, "out")),
     ]) {
-      await expect(attempt).rejects.toMatchObject({ code: "conversion_failed" });
+      await expect(attempt()).rejects.toMatchObject({ code: "conversion_failed" });
     }
     await expect(readFile(join(directory, "seen-env"), "utf8")).rejects.toThrow();
   });
