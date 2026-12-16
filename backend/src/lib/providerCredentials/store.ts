@@ -300,6 +300,16 @@ export async function getApiKeyStatusFor(
     db: Db = createServerSupabase(),
 ): Promise<ApiKeyStatus> {
     const status = envApiKeyStatus();
+    if (personalCredentialsViaFunctions(owner)) {
+        const rows = await ownKeyStatusRows(db);
+        overlayStatusRows(status, rows.filter((row) => row.source === "key"), owner.kind);
+        const courtListener = rows.find((row) => row.source === "courtlistener");
+        overlayCourtListenerStatus(status, {
+            enabled: courtListener ? courtListener.enabled !== false : true,
+            token: courtListener?.has_secret ? STORED_SECRET : null,
+        });
+        return status;
+    }
     overlayStatusRows(status, await loadStatusRows(owner, db), owner.kind);
     if (owner.kind === "user")
         overlayCourtListenerStatus(
@@ -307,6 +317,23 @@ export async function getApiKeyStatusFor(
             await readCourtListenerConnection(personalConnectorOwner(owner.id), db),
         );
     return status;
+}
+
+/** Stands for a stored token in a status that never reads the token. */
+const STORED_SECRET = "stored";
+
+type OwnStatusRow = StatusRow & { source: unknown; has_secret: unknown };
+
+/**
+ * The signed-in user's own key status, from a function that returns no key
+ * material (20261216_23). A session that still owes its second factor may
+ * call it, which the functions returning ciphertext refuse, so the profile
+ * loads before the code is entered.
+ */
+async function ownKeyStatusRows(db: Db): Promise<OwnStatusRow[]> {
+    const { data, error } = await db.rpc("own_api_key_status");
+    if (error) throw error;
+    return (data ?? []) as OwnStatusRow[];
 }
 
 /**
