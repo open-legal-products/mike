@@ -14,7 +14,8 @@ docker compose up -d --force-recreate auth
 ```
 
 Never do this on an instance other people can reach: shares and invitations are
-matched by email.
+matched by email, so anyone who signs up with an address that has no account
+yet would receive everything already shared with it.
 
 ## Production authentication email does not arrive
 
@@ -24,12 +25,33 @@ Supabase dashboard. Mike intentionally shows the same password-reset response
 for registered and unregistered addresses, so that screen cannot confirm
 whether an account exists.
 
+That response is also the same when Mike declined to ask Auth for the mail:
+one address gets at most 5 sign-up and reset messages an hour. Auth also has
+one hourly mail limit for every kind of Auth message on the whole instance.
+When that runs out, Auth answers `over_email_send_rate_limit` ("email rate
+limit exceeded"): a password reset then reports the warning
+`auth.password_reset_failed`, and sign-up says too many sign-up emails were
+requested. Both limits reset within the hour. See "Authentication mail
+budget" in `docs/deployment.md`.
+
 ## A confirmation or password-reset link is rejected
 
 Confirm that the deployed frontend's exact `/auth/callback` URL is present in
 the Supabase Auth redirect allow list and that the Site URL uses the correct
 scheme and hostname. Request a new message after correcting either value;
-authentication links expire and may only be usable once.
+authentication links expire and may only be usable once. In the bundled Docker
+Compose stack they expire after 10 minutes (`GOTRUE_MAILER_OTP_EXP`), and a
+new sign-up for the same unconfirmed address voids the links mailed before it:
+use the newest message. Too many link clicks or sign-in attempts from one
+address in a short time answer `429`; wait a minute and try again. Opening
+links that are no longer valid five times in a row also answers `429`, with a
+`Retry-After` header saying how long to wait: 30 seconds at first, doubling
+with each further stale link up to 5 minutes. Request a new message and open
+only its link; a link that works clears the wait, and it clears by itself an
+hour after the last failed attempt. People who share one public address (an
+office network, or a reverse proxy the gateway has not been told to trust)
+share that count; see "Mailed codes and attempt limits" in
+`docs/deployment.md`.
 
 For a secure email change, Supabase sends messages to both the current and new
 addresses. The change remains pending until both messages are confirmed. If an

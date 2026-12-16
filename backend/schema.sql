@@ -4245,6 +4245,7 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
+  capped_user_ids uuid[];
   candidate_ids uuid[];
   candidate record;
   active_user_jobs integer;
@@ -4258,6 +4259,23 @@ begin
     raise exception using errcode = '22023', message = 'invalid_upload_worker_claim';
   end if;
 
+  -- Users already at the running cap cannot be given another job now, so
+  -- their jobs stay out of the candidate window: the window holds only work
+  -- a worker may claim, and one user's queue cannot hold up everyone
+  -- else's. Live leases are few (about one per worker), so this counts them
+  -- once per user, not once per ready job. It is only a filter: the loop
+  -- below still decides the cap under the per-user lock.
+  select coalesce(array_agg(user_id), '{}')
+    into capped_user_ids
+  from (
+    select user_id
+    from public.upload_processing_jobs
+    where status = 'running'
+      and locked_at > now() - make_interval(secs => target_lease_seconds)
+    group by user_id
+    having count(*) >= target_max_running_per_user
+  ) as capped;
+
   -- Bound the candidate set BEFORE the per-row fairness work. The lateral
   -- running-count below sits under a sort, so without this cap every ready
   -- job pays a count on every poll of every worker even when nothing is
@@ -4269,6 +4287,7 @@ begin
     select id
     from public.upload_processing_jobs
     where attempts < 3
+      and user_id <> all(capped_user_ids)
       and ((
         status = 'queued'
         and available_at <= now()
@@ -12831,5 +12850,7 @@ insert into public.schema_migrations (filename) values
   ('20261210_01_api_key_usage_batches.sql'),
   ('20261210_02_rename_workflows_to_skills.sql'),
   ('20261214_04_skill_creator_authorship.sql'),
+  ('20261215_01_clear_unconfirmed_signup_passwords.sql'),
+  ('20261215_02_upload_claim_skips_capped_users.sql'),
   ('20261215_03_enable_rls_backend_only_tables.sql')
 on conflict (filename) do nothing;

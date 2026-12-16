@@ -14,6 +14,8 @@ export interface AuthUser {
     email: string;
     pendingEmail: string | null;
     createdWithGoogle: boolean;
+    /** Signed up by email and has not chosen a password yet. */
+    passwordPending?: boolean;
 }
 
 export interface MfaFactor {
@@ -152,13 +154,17 @@ export async function login(email: string, password: string) {
     });
 }
 
-export async function signup(email: string, password: string, next: string) {
+/**
+ * Start a sign-up. It takes no password: the mailed link lands on
+ * /signup/password, where whoever opened it chooses one.
+ */
+export async function signup(email: string) {
     return authRequest<{
         user: AuthUser;
         requiresEmailConfirmation: boolean;
     }>("auth.signup", "/signup", {
         method: "POST",
-        body: JSON.stringify({ email, password, next }),
+        body: JSON.stringify({ email }),
     });
 }
 

@@ -39,6 +39,7 @@ import {
   createFirstAccount,
   emailSignupOpen,
   SIGNUP_EMAIL_NOT_CONFIGURED_DETAIL,
+  SIGNUP_PASSWORD_PATH,
   credentialsSchema,
   currentUser,
   emailSchema,
@@ -56,7 +57,7 @@ import {
   signInWithPassword,
   signInOptions,
   signOut,
-  signUpWithPassword,
+  signUpWithEmail,
   startGoogleOAuth,
   ssoRequestSchema,
   startSsoSignIn,
@@ -65,6 +66,7 @@ import {
   updatePassword,
   verificationSchema,
   verifyMfaChallenge,
+  signupEmailSchema,
   signupSchema,
 } from "./auth.service";
 import {
@@ -160,7 +162,7 @@ authRouter.post("/signup", asyncRoute(async (req, res) => {
       detail: SIGNUP_EMAIL_NOT_CONFIGURED_DETAIL,
     });
   }
-  const parsed = signupSchema.safeParse(req.body);
+  const parsed = signupEmailSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res, parsed.error.issues);
   if (isDisposableEmail(parsed.data.email)) {
     return res.status(400).json({
@@ -171,10 +173,12 @@ authRouter.post("/signup", asyncRoute(async (req, res) => {
 
   try {
     const client = createRequestSupabase(req, res);
-    const { data, error } = await signUpWithPassword(
+    // The mailed link returns to the page where the password is chosen,
+    // which then continues to wherever this sign-up was headed.
+    const { data, error } = await signUpWithEmail(
       client,
-      parsed.data,
-      callbackUrl(req, req.body?.next, "/onboarding/profile"),
+      parsed.data.email,
+      callbackUrl(req, SIGNUP_PASSWORD_PATH, SIGNUP_PASSWORD_PATH),
     );
     if (error || !data.user) return authError(res, error);
     res.status(201).json({

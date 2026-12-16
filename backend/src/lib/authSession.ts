@@ -153,6 +153,8 @@ export interface PublicAuthUser {
   email: string;
   pendingEmail: string | null;
   createdWithGoogle: boolean;
+  /** Signed up by email and has not chosen a password yet. */
+  passwordPending: boolean;
 }
 
 export function publicAuthUser(user: User): PublicAuthUser {
@@ -161,5 +163,7 @@ export function publicAuthUser(user: User): PublicAuthUser {
     email: user.email ?? "",
     pendingEmail: user.new_email ?? null,
     createdWithGoogle: user.app_metadata?.provider === "google",
+    // Only steers the user's own screens; nothing is authorized by it.
+    passwordPending: user.user_metadata?.password_pending === true,
   };
 }

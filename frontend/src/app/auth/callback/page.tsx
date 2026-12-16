@@ -17,10 +17,23 @@ import { reportFault,
 } from "@/app/lib/userFacingError";
 import { LINK_SPENT_MESSAGE, authMessages } from "@/app/lib/authMessages";
 
+/** Shown with a "Forgot password" link (see the card below). */
+const OTHER_BROWSER_MESSAGE =
+    "This link was requested in a different browser, or a newer request " +
+    "was started in this one. If you were signing up, your email address is " +
+    "confirmed: choose \u201cForgot password\u201d to set your password.";
+
 /** The shared auth table with this screen's deltas: on the callback route
  *  every spent one-time code is the same spent confirmation link. */
 const CALLBACK_ERROR_MESSAGES = authMessages({
     otp_expired: LINK_SPENT_MESSAGE,
+    // The link does not match the sign-in this browser holds: it holds none
+    // (opened in another browser), or one started after the link was sent
+    // (a second sign-up here). Either way a sign-up link has confirmed the
+    // address by now, but no password was chosen, so point at the one route
+    // that sets one from here.
+    pkce_code_verifier_not_found: OTHER_BROWSER_MESSAGE,
+    bad_code_verifier: OTHER_BROWSER_MESSAGE,
 });
 
 /**
@@ -146,6 +159,16 @@ function AuthCallbackContent() {
                             >
                                 {displayedMessage}
                             </p>
+                            {displayedMessage === OTHER_BROWSER_MESSAGE && (
+                                <p className="mt-3 text-sm text-gray-500">
+                                    <Link
+                                        href="/forgot-password"
+                                        className="font-medium underline underline-offset-2"
+                                    >
+                                        Forgot password
+                                    </Link>
+                                </p>
+                            )}
                             {error?.supportable && (
                                 <p className="mt-3 text-sm text-gray-500">
                                     <a

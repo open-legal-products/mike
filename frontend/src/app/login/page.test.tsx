@@ -5,9 +5,15 @@ import LoginPage from "./page";
 import { AuthApiError } from "@/app/lib/authApi";
 import { GATEWAY_MISCONFIGURED_MESSAGE } from "@mike/client";
 
+/** Also the help for people who never finished signing up. */
+const WRONG_CREDENTIALS =
+    "The email or password is incorrect. If you never finished signing up, " +
+    "choose \u201cForgot password?\u201d to set your password.";
+
 const {
     login,
     signup,
+    updateAuthPassword,
     startGoogleOAuth,
     refreshSession,
     retrySession,
@@ -19,6 +25,7 @@ const {
 } = vi.hoisted(() => ({
     login: vi.fn(),
     signup: vi.fn(),
+    updateAuthPassword: vi.fn(),
     startGoogleOAuth: vi.fn(),
     refreshSession: vi.fn(),
     retrySession: vi.fn(),
@@ -38,6 +45,7 @@ vi.mock("@/app/lib/authApi", async (importOriginal) => ({
     login,
     signup,
     startGoogleOAuth,
+    updateAuthPassword,
 }));
 
 vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
@@ -84,6 +92,7 @@ describe("LoginPage", () => {
         retrySession.mockReset();
         login.mockReset();
         signup.mockReset();
+        updateAuthPassword.mockReset();
         startGoogleOAuth.mockReset();
         delete (window as { mikeDesktop?: unknown }).mikeDesktop;
         refreshSession.mockReset();
@@ -125,7 +134,17 @@ describe("LoginPage", () => {
                 status: 400,
                 code: "invalid_credentials",
             }),
-            "The email or password is incorrect.",
+            WRONG_CREDENTIALS,
+        ],
+        [
+            // Must read exactly like a wrong password: anything else would
+            // tell which addresses have accounts.
+            "an unknown account",
+            Object.assign(new Error("User not found"), {
+                status: 404,
+                code: "user_not_found",
+            }),
+            WRONG_CREDENTIALS,
         ],
         [
             "too many attempts",
@@ -300,10 +319,12 @@ describe("LoginPage", () => {
             await screen.findByRole("button", { name: "Continue on this Mac" }),
         );
 
-        expect(signup).toHaveBeenCalledWith(
-            "guest@mike.local",
-            "per-install-secret",
-            "/onboarding/profile",
+        // Sign-up takes no password; the session it returns sets the
+        // guest's, so the next click logs in with it.
+        expect(signup).toHaveBeenCalledWith("guest@mike.local");
+        expect(updateAuthPassword).toHaveBeenCalledWith("per-install-secret");
+        expect(updateAuthPassword.mock.invocationCallOrder[0]).toBeGreaterThan(
+            signup.mock.invocationCallOrder[0],
         );
         expect(completeUserOnboarding).toHaveBeenCalledWith();
         expect(push).toHaveBeenCalledWith("/assistant");

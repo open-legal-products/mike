@@ -340,14 +340,10 @@ describe("cookie auth client", () => {
         ],
         [
             "signup",
-            () => signup("new@example.test", "long-password", "/onboarding"),
+            () => signup("new@example.test"),
             "/api/auth/signup",
             "POST",
-            {
-                email: "new@example.test",
-                password: "long-password",
-                next: "/onboarding",
-            },
+            { email: "new@example.test" },
         ],
         [
             "Google OAuth",

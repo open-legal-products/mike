@@ -106,7 +106,8 @@ async function startCluster() {
 // GoTrue owns `auth` and creates auth.users at boot; the product schema only
 // references it (foreign keys, the signup/email triggers, and the password
 // capability check). A stub carrying GoTrue's user columns stands in for
-// GoTrue here — the shape of the users table is not under test.
+// GoTrue here — the shape of the users table is not under test, but every
+// column a migration reads must be on it, as it is in GoTrue's own table.
 async function resetDatabase(withPg) {
   await schema.pgExec(withPg, `
     drop schema if exists public cascade;
@@ -131,6 +132,7 @@ async function resetDatabase(withPg) {
       created_at timestamptz default now(),
       updated_at timestamptz default now(),
       phone text unique,
+      phone_confirmed_at timestamptz,
       deleted_at timestamptz,
       is_sso_user boolean not null default false,
       is_anonymous boolean not null default false

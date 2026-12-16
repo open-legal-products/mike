@@ -812,6 +812,223 @@ test every link against the deployed frontend before inviting users. Existing
 deployments must also apply the latest migration so confirmed email changes are
 mirrored into `user_profiles`.
 
+### Mailed codes and attempt limits
+
+Every link Supabase Auth mails (signup confirmation, email change, password
+recovery) carries a numeric code, and Auth's `/verify` endpoint also accepts
+that code typed together with the address. A code is only as strong as the
+number of guesses allowed during its lifetime: a 6-digit code that stays
+valid for 24 hours, with unlimited attempts, can be found in under an hour
+from one machine. Shares and organization invitations are matched to a
+confirmed address, so a guessed confirmation code also hands over whatever
+was shared with that address.
+
+**Bundled Docker Compose Auth.** `docker-compose.yml` and
+`supabase/gateway.conf` set this up:
+
+- 10-digit codes (`GOTRUE_MAILER_OTP_LENGTH`, the most Auth accepts; Mike has
+  no screen that takes a typed code) that expire after 10 minutes
+  (`GOTRUE_MAILER_OTP_EXP`, default `600`; raise it in the root `.env` if
+  your users read mail later, up to `3600`).
+- Auth's own per-client limits (`GOTRUE_RATE_LIMIT_VERIFY`,
+  `GOTRUE_RATE_LIMIT_TOKEN_REFRESH`, `GOTRUE_RATE_LIMIT_OTP`). Auth applies
+  them only when `GOTRUE_RATE_LIMIT_HEADER` names a header carrying the client
+  address; the gateway overwrites `X-Mike-Client-IP` with the caller's
+  address on every request.
+- Per-client nginx limits on `/auth/v1/verify` (10 a minute) and
+  `/auth/v1/token` (30 a minute), answering `429`.
+- Backoff on failed `/auth/v1/verify` attempts, described below.
+- GoTrue's own `/auth/v1/signup` is not served on the public gateway port.
+  Accounts are created through Mike (`POST /api/auth/signup`), which takes an
+  email address only: the password is chosen after opening the mailed link,
+  so an account never carries a password picked by someone without the
+  mailbox. The backend reaches Auth through the gateway's internal listener
+  (`http://gateway:8001`), which Compose does not publish.
+- Nor are Auth's other anonymous mail endpoints (`/auth/v1/otp`,
+  `/auth/v1/recover`, `/auth/v1/magiclink`, `/auth/v1/resend`); see
+  "Authentication mail budget" below. Mike's own screens never call them.
+
+**Backoff on failed attempts.** A flat limit alone lets one client keep
+trying a code at the limit's rate for as long as it likes. The gateway also
+counts the attempts Auth refuses (a wrong or expired link or code; successful
+ones are never counted) and makes each further failure cost more time:
+
+| Failures in a row | Wait before the next attempt |
+|---|---|
+| 1 to 4 | none |
+| 5 | 30 seconds |
+| 6, 7, 8 | 1, 2, 4 minutes |
+| 9 or more | 5 minutes |
+
+The longest wait is shorter than the 10 minutes a mailed link is valid
+(`GOTRUE_MAILER_OTP_EXP`), so a link that arrives while its owner is waiting
+is still valid when the wait ends. Keep `$mike_verify_max_wait_seconds` below
+that lifetime if you change either.
+
+An attempt made during the wait answers `429` with a `Retry-After` header
+and is not passed to Auth, so it cannot test a code and does not lengthen the
+wait. Nobody is locked out for good: when the wait is over the next attempt
+goes through, a correct link or code clears the record, and the record is
+forgotten one hour after the last failure. Someone who opens a stale link a
+few times, or opens the same link twice, never reaches a wait.
+
+Failures are counted under two keys:
+
+- **The client address**, for links and typed codes alike (an IPv6 address
+  counts as its /64). With the numbers above one address gets at most 9
+  attempts during a code's 10 minutes, and at most about 12 an hour after
+  that, against about 110 and 600 under the flat limit alone. A code has
+  10^10 values.
+- **The address a typed code is for**, whatever client sends it. Guesses
+  typed against one mailbox from many client addresses share one record, so
+  spreading them does not help. The mailed **link** carries a hash instead of
+  the address and is not held back by this key: while someone else is
+  guessing codes for an address, its owner can still open the link. Only a
+  correct code *typed* for that address has to wait, for 5 minutes at most,
+  and Mike has no screen that takes a typed code.
+
+What this does not cover: someone who knows an address can compute the hash
+a link would carry for each code and try those from many client addresses.
+Those attempts name no address, so only the per-client record and the flat
+limits apply to each. Reaching a 1% chance of hitting a live code for one
+account within a day takes several hundred thousand client addresses, each
+kept at it all day.
+
+The numbers are `js_var` lines near the top of `supabase/gateway.conf`
+(`$mike_verify_free_failures`, `$mike_verify_base_wait_seconds`,
+`$mike_verify_max_wait_seconds`, `$mike_verify_quiet_seconds`); recreate the
+`gateway` container after changing them. The logic is
+`supabase/verify_backoff.js`, run by nginx's njs module: Compose pins the
+gateway image to a release line that ships it and loads it on the command
+line. The record is kept in the gateway's memory, shared by its worker
+processes, and starts empty when the container restarts. If you run more
+than one gateway, each keeps its own. Refusals are logged by the gateway
+(`docker compose logs gateway | grep "verify backoff"`).
+
+The gateway keys its limits on the TCP peer address. If you put your own
+reverse proxy (Traefik, Caddy, a load balancer) in front of the gateway, every
+user then shares the proxy's address and its budget. Add `set_real_ip_from
+<proxy address or range>;` and `real_ip_header <header>;` to the public server
+in `supabase/gateway.conf`, naming a header your proxy **overwrites** with
+the client address. Never trust a header the client itself can send.
+
+Existing Compose deployments get these settings only when the `auth` and
+`gateway` containers are recreated with the new files and the backend picks
+up its new `SUPABASE_URL`:
+
+```bash
+git pull   # or update docker-compose.yml, supabase/gateway.conf and supabase/verify_backoff.js
+docker compose up -d --force-recreate auth gateway backend skill-sync
+```
+
+If you copy the files instead of pulling, `supabase/verify_backoff.js` must
+sit next to `gateway.conf` before the gateway starts: without it nginx
+refuses the configuration and the gateway does not come up.
+
+If you run the backend outside this Compose file but against its gateway,
+point its `SUPABASE_URL` at a gateway address it can reach on port 8001 (keep
+that port private), or sign-up will answer `404`. Links mailed before the
+change keep their old length and expiry until they are used or expire.
+
+Accounts that signed up before this change and never confirmed their address
+still carry the password typed at sign-up. Migration
+`20261215_01_clear_unconfirmed_signup_passwords.sql` removes it, on the bundled
+stack and on hosted Supabase alike, so nobody can sign in to such an account
+with a password chosen before the mailbox was proven. Their owners sign up
+again (or open the link they already have, if it is still valid) and choose a
+password after confirming. Confirmed accounts are not touched.
+
+**Hosted Supabase.** The repository does not set a hosted project's Auth
+settings. Check these in the Supabase dashboard:
+
+- **Authentication > Rate Limits**: keep "Token verifications" (per 5 minutes
+  per IP) and "Sign-ups and sign-ins" at their defaults (30) or lower.
+- **Authentication > Providers > Email**: keep "Confirm email" and "Secure
+  email change" on; set "Email OTP Length" to 10 and "Email OTP Expiration"
+  to 600-3600 seconds (it must not be the 86400 maximum).
+- Keep `SUPABASE_PUBLISHABLE_KEY` on the server, as Mike already does. With
+  the project URL and that key, anyone can call Auth's own sign-up directly
+  and attach a password of their choice to an address they do not own before
+  its owner confirms it.
+
+**Never set `GOTRUE_MAILER_AUTOCONFIRM=true` (hosted: "Confirm email" off)
+on an instance other people can reach.** Without confirmation, anyone who
+signs up with an address that has no account yet immediately receives every
+share and organization invitation already addressed to it.
+
+### Authentication mail budget
+
+Supabase Auth counts every message it sends (sign-up confirmation, password
+recovery, email change) against **one** hourly limit for the whole instance,
+not per user or per client. Once it is spent, nobody receives any of these
+messages until the hour ends. Sign-up and password reset need no account;
+Mike limits them like this:
+
+| Limit | Default | Variable |
+|---|---|---|
+| Sign-up and reset requests per client address | 10 per hour | `RATE_LIMIT_AUTH_EMAIL_MAX` |
+| Sign-up and reset mail to one mailbox, whatever the client | 5 per hour | `RATE_LIMIT_AUTH_MAIL_RECIPIENT_MAX_PER_HOUR` |
+| Everything Auth sends, bundled Compose Auth | 100 per hour | `GOTRUE_RATE_LIMIT_EMAIL_SENT` (root `.env`) |
+
+On the bundled stack these cover all anonymous Auth mail, because the gateway
+does not serve Auth's own mail endpoints publicly (see above).
+
+The mailbox key ignores case and a `+tag`, and is stored as a digest. A
+password reset that the mailbox limit refuses still answers `204` with an
+empty body, like every other reset request, so the screen never tells anyone
+whether an account exists. Whether a request is refused depends only on how
+often the address was asked for, not on whether it has an account; a client
+that inspects the response headers can tell a refused request from a
+processed one, which also sets the reset flow's cookie. (The per-client limit
+answers `429`, which says nothing about any address.) A sign-up it refuses
+answers `429`. Sign-ups refused for any other reason (sign-up closed, an
+invalid or disposable address, or refused by Auth) mailed nobody and are not
+counted.
+
+`GOTRUE_RATE_LIMIT_EMAIL_SENT` defaults to 100 an hour, where Auth's own
+default is 30. That leaves room for ordinary traffic, such as a team signing
+up together, and spending it through Mike takes more than three times as many
+client addresses as 30 would. In exchange, misuse can make Auth send up to
+100 messages an hour through your SMTP account (an address change counts
+once but mails both the old and the new address).
+Raise it if legitimate mail is refused (Auth then answers
+`over_email_send_rate_limit`); lower it if your SMTP plan allows less. Give
+it a plain number: Auth reads `N/duration` as a different kind of limit. No
+part of it is reserved for any kind of mail: sign-up, reset and signed-in
+email-change messages all draw on it.
+
+Not covered yet:
+
+- Anonymous sign-up and reset requests through the backend, spread over
+  several client addresses and different mailboxes, can still use up the
+  whole budget, after which nobody receives sign-up, recovery or
+  email-change mail until the hour ends. Only the per-client and per-mailbox
+  limits above bound this. Keeping anonymous requests to a part of the
+  budget is deliberately left for a later change.
+- Anyone can use up one address's 5 messages for the hour, after which that
+  address gets no sign-up or reset mail until the hour ends. Its owner can
+  still sign in with a password, Google or SSO. Without this limit the same
+  person could already keep voiding that address's reset links by asking for
+  new ones.
+- Signed-in users changing their address are limited only by Auth, which
+  sends one such message per account per minute at most.
+- Each backend process keeps its own per-client and per-mailbox counts, so
+  with several processes (or on serverless hosting such as Vercel or
+  Cloudflare, every instance) the limits apply per process.
+
+On an existing Compose deployment, recreate `auth`, `gateway` and `backend`
+(the command above) to pick these up.
+
+**Hosted Supabase.** The repository cannot set the project's limit. Under
+**Authentication > Rate Limits**, "Rate limit for sending emails" is the same
+single budget; size it to your traffic (Supabase's built-in mail service
+allows only a few messages an hour, so set up your own SMTP for production).
+Mike's per-client and per-mailbox limits apply to its own sign-up and reset
+routes there too. The project's own `/auth/v1/recover`, `/auth/v1/otp` and
+`/auth/v1/resend` endpoints are outside them, covered only by the project's
+per-IP limits; with the project URL and the publishable key anyone can call
+them, which is another reason to keep that key on the server.
+
 ## Google authentication
 
 Create a **Web application** OAuth client in Google Auth Platform. Its

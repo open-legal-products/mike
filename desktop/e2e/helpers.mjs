@@ -8,7 +8,7 @@
 //     they died with ENOENT before the first assertion ran;
 //   * the signup steps still typed into main's OLD signup form ("Your name" /
 //     "Your organisation" / "Create a password (min. 6 characters)"), which the
-//     auth rework replaced with Email + Password + Confirm Password followed by
+//     auth rework replaced with an email-only form, a password page, then
 //     an /onboarding wizard. Filling a placeholder that no longer
 //     exists is not a soft failure in Playwright: `getByPlaceholder(...).fill()`
 //     blocks until its timeout, so every suite would have died at step 2.
@@ -74,18 +74,17 @@ export const MIN_PASSWORD_LENGTH = 10;
 /**
  * Sign up through the real product UI, starting from /login.
  *
- * Mirrors frontend/src/app/signup/page.tsx: three labelled fields (Email,
- * Password, Confirm Password — none of them carry a placeholder to select on
- * any more, so these go by label) and a "Sign up" submit button. Selecting the
- * submit by its accessible name rather than `button[type=submit]` also keeps us
- * off the Google button, which shares the same form.
+ * Mirrors frontend/src/app/signup/page.tsx and signup/password/page.tsx:
+ * sign-up asks for an email address only, and the password is chosen on the
+ * next page. Selecting each submit by its accessible name rather than
+ * `button[type=submit]` also keeps us off the Google button, which shares
+ * the sign-up form.
  *
- * On a local/autoconfirming stack signUp returns a session, the page shows its
- * "Account created!" card for two seconds and then pushes to
- * /onboarding/profile. Without autoconfirm it lands on /signup/check-email
- * instead — which is why the caller must follow this with
- * completeOnboardingIfRequired(), whose URL wait names the expected
- * destinations explicitly rather than accepting "anything but /login".
+ * On a local/autoconfirming stack signUp returns a session, so the page goes
+ * straight to /signup/password and from there to /onboarding/profile.
+ * Without autoconfirm it lands on /signup/check-email instead and this helper
+ * times out waiting for the password page: these suites need autoconfirm.
+ * The caller follows this with completeOnboardingIfRequired().
  */
 export async function signUpThroughUi(page, { email, password }) {
   if (password.length < MIN_PASSWORD_LENGTH) {
@@ -96,9 +95,11 @@ export async function signUpThroughUi(page, { email, password }) {
   await page.getByRole("link", { name: "Sign up" }).click();
   await page.waitForURL(/\/signup/, { timeout: 15_000 });
   await page.getByLabel("Email", { exact: true }).fill(email);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByLabel("Confirm Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign up", exact: true }).click();
+  await page.waitForURL(/\/signup\/password/, { timeout: 15_000 });
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByLabel("Confirm password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Set password", exact: true }).click();
 }
 
 /**
