@@ -30,6 +30,7 @@ import { getPillClass } from "./pillUtils";
 import { PdfView } from "../shared/views/PdfView";
 import { SpreadsheetView } from "../shared/views/SpreadsheetView";
 import { DocxView } from "../shared/views/DocxView";
+import { PptxView } from "../shared/views/PptxView";
 import { FileTypeIcon } from "../shared/FileTypeIcon";
 import { HighlightBubble } from "../shared/HighlightBubble";
 import { DocumentPaneTitle } from "../shared/DocumentPaneTitle";
@@ -144,10 +145,11 @@ export function TRSidePanel({
         requestedDocument;
     const activeVersionNumber =
         doc?.active_version_number ?? doc?.latest_version_number ?? 1;
+    // DOCX and PPTX are rendered by EigenPal from their own bytes, whether
+    // or not an older upload also left a PDF rendition.
     const documentViewType = resolveDocumentViewType({
         filename: doc?.filename,
         fileType: doc?.file_type,
-        preferPdfForWord: Boolean(doc?.pdf_storage_path),
     });
     const [documentPaneOpen, setDocumentPaneOpen] = useState(
         displayDocument && !!doc,
@@ -398,6 +400,22 @@ export function TRSidePanel({
                                         : undefined
                                 }
                             />
+                        ) : documentViewType === "presentation" ? (
+                            <PptxView
+                                rounded="top-right"
+                                documentId={doc.id}
+                                filename={doc.filename}
+                                quotes={
+                                    docCitation
+                                        ? [
+                                              {
+                                                  page: docCitation.page,
+                                                  quote: docCitation.quote,
+                                              },
+                                          ]
+                                        : undefined
+                                }
+                            />
                         ) : documentViewType === "spreadsheet" ? (
                             <SpreadsheetView
                                 rounded="top-right"
@@ -425,6 +443,9 @@ export function TRSidePanel({
                             <HighlightBubble
                                 hostRef={canvasRef}
                                 highlightKey={JSON.stringify(docCitation)}
+                                // A deck's quote is the editor's own selection,
+                                // with no mark to sit above: dock at once.
+                                hasMark={documentViewType !== "presentation"}
                                 label={
                                     shownNumber === undefined
                                         ? "Citation"

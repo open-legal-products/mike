@@ -483,8 +483,10 @@ describe("importSkillAddon", () => {
     // facade's withDatabaseSkill.
     expect(result).toEqual({ ok: true, data: skillRow });
     expect(downloadFile).toHaveBeenCalledWith("mike-workflows/a1/precedent.docx");
-    // Source bytes plus the converted PDF rendition for a Word file.
-    expect(uploadFile).toHaveBeenCalledTimes(2);
+    // Only the source bytes: EigenPal renders a .docx, so it gets no PDF
+    // rendition.
+    expect(uploadFile).toHaveBeenCalledTimes(1);
+    expect(prepareDocumentDisplay).not.toHaveBeenCalled();
     const documentInsert = calls.find(
       (c) => c.table === "documents" && c.op === "insert",
     );
@@ -502,6 +504,7 @@ describe("importSkillAddon", () => {
       filename: "Precedent.docx",
       file_type: "docx",
       size_bytes: 9,
+      pdf_storage_path: null,
     });
     const ready = calls.find((c) => c.table === "documents" && c.op === "update");
     expect(ready?.payload).toMatchObject({ status: "ready" });
@@ -515,6 +518,8 @@ describe("importSkillAddon", () => {
       contentType: "application/pdf",
       filename: "Precedent.pdf",
     });
+    // A legacy .doc, the one kind of asset that still gets a LibreOffice
+    // rendition, so both of its objects must be cleaned up.
     const { db, calls } = makeDb({
       mike_skills: [{ data: catalogRow, error: null }],
       skills: [{ data: skillRow, error: null }, { data: null, error: null }],
@@ -522,9 +527,9 @@ describe("importSkillAddon", () => {
         {
           data: [
             {
-              filename: "Precedent.docx",
-              file_type: "docx",
-              storage_path: "mike-workflows/a1/precedent.docx",
+              filename: "Precedent.doc",
+              file_type: "doc",
+              storage_path: "mike-workflows/a1/precedent.doc",
               size_bytes: 9,
             },
           ],
@@ -559,7 +564,7 @@ describe("importSkillAddon", () => {
     expect(enqueueStorageCleanup).toHaveBeenCalledTimes(1);
     const [, paths] = enqueueStorageCleanup.mock.calls[0] as [unknown, string[]];
     expect(paths).toHaveLength(2);
-    expect(paths[0]).toMatch(/^documents\/u1\/.+\/source\.docx$/);
+    expect(paths[0]).toMatch(/^documents\/u1\/.+\/source\.doc$/);
     expect(paths[1]).toMatch(/^converted-pdfs\/u1\/.+\.pdf$/);
   });
 });

@@ -12,7 +12,9 @@ import {
 import { TabPillButtonUI } from "@mike/ui";
 import { Modal } from "../modals/Modal";
 import { FileTypeIcon } from "../shared/FileTypeIcon";
+import { DocxView } from "../shared/views/DocxView";
 import { PdfView } from "../shared/views/PdfView";
+import { PptxView } from "../shared/views/PptxView";
 import { SpreadsheetView } from "../shared/views/SpreadsheetView";
 import { skillAddonAssetDisplayUrl } from "@/app/lib/mikeApi";
 import { resolveDocumentViewType } from "@/app/lib/documentViewType";
@@ -213,7 +215,6 @@ function AddonAssetViewer({
     filename: asset.filename,
     fileType: asset.file_type,
     legacyDocViewType: "pdf",
-    preferPdfForWord: true,
   });
 
   if (viewType === "spreadsheet") {
@@ -225,6 +226,31 @@ function AddonAssetViewer({
         displayUrl={displayUrl}
         rounded
         fileActions={false}
+      />
+    );
+  }
+  if (viewType === "docx") {
+    // The display endpoint serves a .docx as itself, for EigenPal.
+    return (
+      <DocxView
+        documentId={asset.id}
+        displayUrl={displayUrl}
+        filename={asset.filename}
+        canEdit={false}
+        defaultMode="view"
+        // A read-only catalog asset: no EigenPal editing toolbar.
+        toolbarVisible={false}
+        rounded
+      />
+    );
+  }
+  if (viewType === "presentation") {
+    return (
+      <PptxView
+        documentId={asset.id}
+        displayUrl={displayUrl}
+        filename={asset.filename}
+        rounded
       />
     );
   }

@@ -351,8 +351,9 @@ export async function getDownloadUrl(
             document_id: documentId,
             filename: downloadFilename,
             version_id: active.id,
-            // Lets the frontend decide between DocView (PDF.js) and DocxView
-            // (docx-preview) without a follow-up round-trip.
+            // True when a legacy .doc or .ppt has its LibreOffice PDF. A
+            // .docx or .pptx from before EigenPal rendered them may still
+            // carry one; viewers ignore it and read the file's own bytes.
             has_pdf_rendition: !!active.pdf_storage_path,
         },
     };

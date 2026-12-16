@@ -857,7 +857,7 @@ describe("upload processing", () => {
         ...baseFile, filename: "valid.docx", file_type: "docx", expected_size_bytes: bytes.length,
       })).resolves.toMatchObject({ id: baseFile.resource_id });
       expect(mocks.copyFile).toHaveBeenCalledOnce();
-      expect(mocks.officeFileToPdf).toHaveBeenCalledOnce();
+      expect(mocks.officeFileToPdf).not.toHaveBeenCalled();
       expect(db.rpc).toHaveBeenCalledWith("create_document_version", expect.objectContaining({ p_activate: true }));
       expect(await readdir(processingTempRoot)).toEqual([]);
     },
@@ -972,7 +972,7 @@ describe("upload processing", () => {
       ...baseFile, filename: "valid.docx", file_type: "docx", expected_size_bytes: bytes.length,
     })).resolves.toMatchObject({ id: baseFile.resource_id });
     expect(mocks.copyFile).toHaveBeenCalledOnce();
-    expect(mocks.officeFileToPdf).toHaveBeenCalledOnce();
+    expect(mocks.officeFileToPdf).not.toHaveBeenCalled();
   });
 
   it("rejects invalid UTF-8 in the main XML", async () => {
@@ -1019,7 +1019,7 @@ describe("upload processing", () => {
       ...baseFile, filename: "generated.docx", file_type: "docx", expected_size_bytes: bytes.length,
     })).resolves.toMatchObject({ id: baseFile.resource_id });
     expect(mocks.copyFile).toHaveBeenCalledOnce();
-    expect(mocks.officeFileToPdf).toHaveBeenCalledOnce();
+    expect(mocks.officeFileToPdf).not.toHaveBeenCalled();
   });
 
   it.each(["_rels/.rels", "word/document.xml"])("rejects %s with forged decompressed size metadata", async (part) => {
@@ -1044,7 +1044,7 @@ describe("upload processing", () => {
       ...baseFile, filename: "valid.docx", file_type: "docx", expected_size_bytes: bytes.length,
     })).resolves.toMatchObject({ id: baseFile.resource_id });
     expect(mocks.copyFile).toHaveBeenCalledOnce();
-    expect(mocks.officeFileToPdf).toHaveBeenCalledOnce();
+    expect(mocks.officeFileToPdf).not.toHaveBeenCalled();
   });
 
   it("rejects malformed content-types XML", async () => {
@@ -1087,16 +1087,39 @@ describe("upload processing", () => {
     expect(mocks.copyFile).not.toHaveBeenCalled();
   });
 
-  it("converts Office files from temporary paths and streams the PDF upload", async () => {
+  it.each([
+    ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    ["pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  ])("stores a %s upload without a LibreOffice rendition", async (fileType, contentType) => {
     const officeBytes = await minimalDocxBytes();
+    mocks.createFileReadStream.mockImplementation(() => Readable.from([officeBytes]));
+    const db = fakeDb({ documents: [{ data: { id: baseFile.resource_id }, error: null }] });
+
+    await expect(processUploadFile(db as never, baseSession, {
+      ...baseFile,
+      expected_size_bytes: officeBytes.length,
+      filename: `contract.${fileType}`,
+      file_type: fileType,
+      content_type: contentType,
+    })).resolves.toMatchObject({ id: baseFile.resource_id, pdf_storage_path: null });
+
+    // EigenPal renders the file in the browser from its own bytes.
+    expect(mocks.officeFileToPdf).not.toHaveBeenCalled();
+    expect(mocks.uploadFileFromPath).not.toHaveBeenCalled();
+    expect(db.rpc).toHaveBeenCalledWith("create_document_version", expect.objectContaining({
+      p_version: expect.objectContaining({ file_type: fileType, pdf_storage_path: null }),
+    }));
+  });
+
+  it("converts legacy Office files from temporary paths and streams the PDF upload", async () => {
+    const officeBytes = Buffer.from("legacy word document");
     mocks.createFileReadStream.mockImplementation(() => Readable.from([officeBytes]));
     const officeFile = {
       ...baseFile,
       expected_size_bytes: officeBytes.length,
-      filename: "contract.docx",
-      file_type: "docx",
-      content_type:
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      filename: "contract.doc",
+      file_type: "doc",
+      content_type: "application/msword",
     };
     const document = {
       id: officeFile.resource_id,
@@ -1107,7 +1130,7 @@ describe("upload processing", () => {
     const db = fakeDb({ documents: [{ data: document, error: null }] });
     mocks.officeFileToPdf.mockImplementation(
       async (inputPath: string, outputDirectory: string) => {
-        expect(inputPath).toBe(join(outputDirectory, "source.docx"));
+        expect(inputPath).toBe(join(outputDirectory, "source.doc"));
         expect(await readFile(inputPath)).toEqual(officeBytes);
         return join(outputDirectory, "source.pdf");
       },
@@ -1125,15 +1148,14 @@ describe("upload processing", () => {
 
   it("keeps the upload and reports a missing LibreOffice once, as a warning grouped by file type", async () => {
     // MIKE-BACKEND-9: the worker on a host without soffice.
-    const officeBytes = await minimalDocxBytes();
+    const officeBytes = Buffer.from("legacy word document");
     mocks.createFileReadStream.mockImplementation(() => Readable.from([officeBytes]));
     const officeFile = {
       ...baseFile,
       expected_size_bytes: officeBytes.length,
-      filename: "PRIVATE_NAME.docx",
-      file_type: "docx",
-      content_type:
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      filename: "PRIVATE_NAME.doc",
+      file_type: "doc",
+      content_type: "application/msword",
     };
     const document = {
       id: officeFile.resource_id,
@@ -1160,8 +1182,8 @@ describe("upload processing", () => {
     });
     expect(context).toMatchObject({
       level: "warning",
-      tags: { component: "upload-worker", stage: "conversion", file_type: "docx" },
-      fingerprint: ["upload-conversion-failed", "docx"],
+      tags: { component: "upload-worker", stage: "conversion", file_type: "doc" },
+      fingerprint: ["upload-conversion-failed", "doc"],
     });
     // Extension only: the filename never reaches the report.
     expect(JSON.stringify(context)).not.toContain("PRIVATE_NAME");
@@ -1184,7 +1206,7 @@ describe("upload processing", () => {
     { purpose: "document_version_replace", destination: { document_id: "doc", version_id: "v" } },
   ] as const)("stops $purpose if the uploader loses access during conversion", async ({ purpose, destination }) => {
     const role = { role: "admin" };
-    const version = { ...currentVersion, file_type: "pptx" };
+    const version = { ...currentVersion, file_type: "ppt" };
     const db = fakeDb({
       documents: [{ data: uploadedAsset }],
       document_versions: [{ data: version }, { data: version }, { data: version }],
@@ -1196,7 +1218,7 @@ describe("upload processing", () => {
       return "/tmp/converted.pdf";
     });
     await expect(processUploadFile(db as never, { ...baseSession, purpose, destination }, {
-      ...baseFile, file_type: "pptx", filename: "slides.pptx",
+      ...baseFile, file_type: "ppt", filename: "slides.ppt",
     })).rejects.toThrow("upload_destination_changed");
     expect(mocks.officeFileToPdf).toHaveBeenCalledOnce();
     expect(db.rpc).not.toHaveBeenCalledWith("create_document_version", expect.anything());
@@ -1368,7 +1390,7 @@ describe("upload processing", () => {
     expect(mocks.uploadFileFromPath).not.toHaveBeenCalled();
   });
 
-  it.each([false, undefined])("replaces DOCX bytes with generate_pdf=%s and invalidates obsolete renditions", async (generatePdf) => {
+  it.each([false, undefined])("replaces DOCX bytes with generate_pdf=%s and invalidates the obsolete rendition", async (generatePdf) => {
     const officeBytes = await minimalDocxBytes();
     mocks.createFileReadStream.mockImplementation(() => Readable.from([officeBytes]));
     const db = scriptedDb([
@@ -1393,15 +1415,16 @@ describe("upload processing", () => {
     })).toEqual({ id: "v" });
 
     expect(mocks.copyFile).toHaveBeenCalledOnce();
-    expect(mocks.officeFileToPdf).toHaveBeenCalledTimes(generatePdf === false ? 0 : 1);
-    expect(mocks.uploadFileFromPath).toHaveBeenCalledTimes(generatePdf === false ? 0 : 1);
+    // A .docx never gets a new rendition, whatever the editor asked for.
+    expect(mocks.officeFileToPdf).not.toHaveBeenCalled();
+    expect(mocks.uploadFileFromPath).not.toHaveBeenCalled();
     expect(db.calls).toContainEqual(expect.objectContaining({
       table: "document_versions", operation: "update",
       payload: expect.objectContaining({
         storage_path: expect.stringMatching(/\/versions\/[^/]+\.docx$/),
         filename: "edited.docx",
         content_sha256: createHash("sha256").update(officeBytes).digest("hex"),
-        pdf_storage_path: generatePdf === false ? null : expect.stringContaining("converted-pdfs/"),
+        pdf_storage_path: null,
         page_count: null,
       }),
     }));

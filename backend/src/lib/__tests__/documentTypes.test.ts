@@ -60,11 +60,14 @@ describe("isPresentationDocumentType", () => {
 });
 
 describe("shouldConvertToPdf", () => {
-    it("converts Word and presentation documents", () => {
-        expect(shouldConvertToPdf("docx")).toBe(true);
+    it("converts only the legacy binary Office formats", () => {
         expect(shouldConvertToPdf("doc")).toBe(true);
-        expect(shouldConvertToPdf("pptx")).toBe(true);
         expect(shouldConvertToPdf("PPT")).toBe(true);
+    });
+
+    it("skips DOCX and PPTX (EigenPal renders them in the browser)", () => {
+        expect(shouldConvertToPdf("docx")).toBe(false);
+        expect(shouldConvertToPdf("PPTX")).toBe(false);
     });
 
     it("deliberately skips spreadsheets (rendered natively as a grid)", () => {

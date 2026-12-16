@@ -49,7 +49,7 @@ function cacheKey(
 }
 
 /**
- * Fetch a document's raw source bytes from /file (used for .docx and
+ * Fetch a document's raw source bytes from /file (used for .docx, .pptx and
  * spreadsheets), optionally targeting a specific version. Results are cached so the DocxView can re-render
  * cheaply when switching between versions, and tab switches don't refetch.
  */

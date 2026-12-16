@@ -12,8 +12,9 @@
         "@fortune-sheet/core": "1.0.4",
         "@fortune-sheet/react": "1.0.4",
         "@opennextjs/cloudflare": "^1.20.17",
+        "@pptx-editor.dev/core": "0.9.1",
+        "@pptx-editor.dev/react": "0.9.1",
         "@radix-ui/react-dropdown-menu": "^2.2.1",
-        "@radix-ui/react-icons": "^1.3.2",
         "@radix-ui/react-popover": "^1.3.1",
         "@sentry/nextjs": "11.12.0",
         "@tiptap/core": "^3.34.0",
@@ -75,6 +76,7 @@
     "sharp": "^0.35.5",
     "source-map-js": "1.2.2",
     "undici@7.29.1": "7.30.1",
+    "ws@8.21.0": "8.23.1",
   },
   "packages": {
     "@adobe/css-tools": ["@adobe/css-tools@4.5.0", "", {}, "sha512-6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cVGtve7dhPOtRkleRyx32GQCYSwDYgaHU3USMm84tNsvKzRCa1Q=="],
@@ -593,6 +595,12 @@
 
     "@poppinss/exception": ["@poppinss/exception@1.2.3", "", {}, "sha512-dCED+QRChTVatE9ibtoaxc+WkdzOSjYTKi/+uacHWIsfodVfpsueo3+DKpgU5Px8qXjgmXkSvhXvSCz3fnP9lw=="],
 
+    "@pptx-editor.dev/core": ["@pptx-editor.dev/core@0.9.1", "", { "dependencies": { "@docx-editor.dev/fonts": "^2.39.0", "@pptx-editor.dev/i18n": "^0.9.1", "bidi-js": "1.1.0", "emf-converter": "5.0.4", "fast-xml-parser": "^5.12.1", "fflate": "^0.8.2" }, "peerDependencies": { "@napi-rs/canvas": "^1.0.9" }, "optionalPeers": ["@napi-rs/canvas"] }, "sha512-Is1ESDljPKhGUcyFzO5TFE+JOQxZQkWkiZsHnEoRdTY1lnS84b9RfhSTLlcgsxvv3Sj/tPzg/rWFZ779LDfuSA=="],
+
+    "@pptx-editor.dev/i18n": ["@pptx-editor.dev/i18n@0.9.1", "", {}, "sha512-WME1/7SpHGJo3SpPNqgi2qA5ZdF9XpLcnmKUP8W0ncfWlLY4jzC4SkLuSfp2WVPt5hhZEvbkXzfV1MH1nUeoug=="],
+
+    "@pptx-editor.dev/react": ["@pptx-editor.dev/react@0.9.1", "", { "dependencies": { "@pptx-editor.dev/i18n": "^0.9.1" }, "peerDependencies": { "@pptx-editor.dev/core": "~0.9.0", "react": "^18.0.0 || ^19.0.0", "react-dom": "^18.0.0 || ^19.0.0" } }, "sha512-TR29g6noDRa3DsC15FPECZs30mImXlkJ3m6/VkfJct2c7l0J7I0M5gHY/T0lGH/31m2rNiviRgmlp89FhXg2jw=="],
+
     "@radix-ui/number": ["@radix-ui/number@1.1.3", "", {}, "sha512-Road2bidD0uu/1BGDOWNdPI06g0lIRy6IF9GZcIrDK2KGItfor8IQwQa+yM2ERgHM1MmHxaxpTzk0/Jp42lNfA=="],
 
     "@radix-ui/primitive": ["@radix-ui/primitive@1.2.0", "", {}, "sha512-KABY+VMIRPJL+Vyzv/335FEhXXD/xDv8BMb1kl48/aXJZMH0LtHCTx5ga5RnxaEP3nZHtmTLf1P9vanmFX46bw=="],
@@ -614,8 +622,6 @@
     "@radix-ui/react-focus-guards": ["@radix-ui/react-focus-guards@1.2.0", "", { "peerDependencies": { "@types/react": "*", "react": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc" }, "optionalPeers": ["@types/react"] }, "sha512-MPm5R0iRGUDrDnPNxmLBkv+X7pN4XKzt+MbWJEuJQsH3NFH4omrbpXpucyYCCKTSt+na/ZxGhEWQrWTZ0285cA=="],
 
     "@radix-ui/react-focus-scope": ["@radix-ui/react-focus-scope@1.3.1", "", { "dependencies": { "@radix-ui/react-compose-refs": "1.1.5", "@radix-ui/react-primitive": "2.2.0", "@radix-ui/react-use-callback-ref": "1.1.5" }, "peerDependencies": { "@types/react": "*", "@types/react-dom": "*", "react": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc", "react-dom": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc" }, "optionalPeers": ["@types/react", "@types/react-dom"] }, "sha512-ugeMhbXt4y5S2T1GnIqbWDKEN962PDwnX1fN0eKOOgf5f63Dh2mn8F1FUySlgW0iF6GiVsRF32DzuDIWTUyQJg=="],
-
-    "@radix-ui/react-icons": ["@radix-ui/react-icons@1.3.2", "", { "peerDependencies": { "react": "^16.x || ^17.x || ^18.x || ^19.0.0 || ^19.0.0-rc" } }, "sha512-fyQIhGDhzfc9pK2kH6Pl9c4BDJGfMkPqkyIgYDthyNYoNg3wVhoJMMh19WS4Up/1KMPFVpNsT2q3WmXn2N1m6g=="],
 
     "@radix-ui/react-id": ["@radix-ui/react-id@1.1.4", "", { "dependencies": { "@radix-ui/react-use-layout-effect": "1.1.4" }, "peerDependencies": { "@types/react": "*", "react": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc" }, "optionalPeers": ["@types/react"] }, "sha512-TMQp2llA+RYn7JcjnrMnz7wN4pcVttPZnRZo52PLQsoLVKzNlVwUeHmfePgTgRluXFvlD3GD5g5MOVVTJCO0qA=="],
 
@@ -2762,6 +2768,10 @@
     "@node-minify/terser/terser": ["terser@5.46.0", "", { "dependencies": { "@jridgewell/source-map": "^0.3.3", "acorn": "^8.15.0", "commander": "^2.20.0", "source-map-support": "~0.5.20" }, "bin": { "terser": "bin/terser" } }, "sha512-jTwoImyr/QbOWFFso3YoU3ik0jBBDJ6JTOQiy/J2YxVJdZCc+5u7skhNwiOR3FQIygFqVUPHl7qbbxtjW2K3Qg=="],
 
     "@opennextjs/cloudflare/cloudflare": ["cloudflare@4.5.0", "", { "dependencies": { "@types/node": "^18.11.18", "@types/node-fetch": "^2.6.4", "abort-controller": "^3.0.0", "agentkeepalive": "^4.2.1", "form-data-encoder": "1.7.2", "formdata-node": "^4.3.2", "node-fetch": "^2.6.7" } }, "sha512-fPcbPKx4zF45jBvQ0z7PCdgejVAPBBCZxwqk1k7krQNfpM07Cfj97/Q6wBzvYqlWXx/zt1S9+m8vnfCe06umbQ=="],
+
+    "@pptx-editor.dev/core/@docx-editor.dev/fonts": ["@docx-editor.dev/fonts@2.45.1", "", { "bin": { "docx-editor-fonts": "dist/cli.js" } }, "sha512-A4XKFjKCPTC6n8C8GtSVlWuXtxzQaS6Jr1xlJ5Kbqx3b4sh/fFTt+CoFEZMgx2nx4EYRw+8+jJik6EP/fdocGg=="],
+
+    "@pptx-editor.dev/core/emf-converter": ["emf-converter@5.0.4", "", { "peerDependencies": { "@napi-rs/canvas": "^1.0.9" }, "optionalPeers": ["@napi-rs/canvas"], "bin": { "emf-converter": "dist/cli.mjs" } }, "sha512-rVUpTNQU94SPp5oIwy9guKD51vYse1oM0aUl3fCpiAq60FVk9Hrdnbp/6Qk0u3enhkjLHeuaeeY1BPwqNYpi9g=="],
 
     "@rollup/plugin-commonjs/estree-walker": ["estree-walker@2.0.2", "", {}, "sha512-Rfkk/Mp/DL7JVje3u18FxFujQlTNR2q6QfMSMB7AvCBx91NGj/ba3kCfza0f6dVDbw7YlRf/nDrn7pQrCCyQ/w=="],
 

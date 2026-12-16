@@ -1,6 +1,6 @@
 import type { DocumentVersion } from "./mikeApi";
 import type { PanelDocument } from "@/app/components/shared/types";
-import { resolveDocumentViewType } from "./documentViewType";
+import { resolvePanelDocumentType } from "./documentViewType";
 
 /** Selecting a version changes the preview, never the document's active version. */
 export function panelDocumentAtVersion(
@@ -11,7 +11,7 @@ export function panelDocumentAtVersion(
     return {
         ...document,
         title,
-        type: resolveDocumentViewType({
+        type: resolvePanelDocumentType({
             filename: title,
             fileType: version.file_type,
         }),

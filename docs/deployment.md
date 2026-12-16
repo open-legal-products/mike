@@ -16,7 +16,9 @@ To run everything on Vercel with a Marketplace Supabase project instead, see
 - At least one supported model-provider API key, or an accessible Ollama server
 - Optional: CourtListener bulk data for case-law tools without a token (each
   user can instead add their own CourtListener token in Settings > Connectors)
-- LibreOffice when DOC/DOCX-to-PDF conversion is required
+- LibreOffice for legacy `.doc` and `.ppt` files (their PDF preview and text
+  extraction). `.docx` and `.pptx` files are rendered in the browser and never
+  need it.
 
 ## Database setup
 
@@ -535,7 +537,10 @@ group 10001, and `docker exec <backend> /usr/local/libexec/mike-as-parser
 check` prints `10001`.
 
 LibreOffice conversions follow the same rule wherever they start (upload
-processing, previews, generated files). `soffice` gets an environment built
+processing, previews, copied versions). Only legacy `.doc` and `.ppt` files
+are converted: `.docx` and `.pptx` are rendered in the browser from their own
+bytes, so neither an upload nor a generated file of those types reaches
+LibreOffice. `soffice` gets an environment built
 from a short allowlist with no application variable in it, runs as the parser
 user, uses a throwaway profile that refuses linked content, macros and
 HTTP(S), and works in a scratch directory that is removed afterwards. The
@@ -1545,8 +1550,9 @@ listed in the run's summary for the decision `.github/grype.yaml` describes.
   install it; elsewhere the backend looks on `PATH`, in the usual Linux
   locations, and in `/Applications/LibreOffice.app` on macOS. Set
   `SOFFICE_BINARY_PATH` to the `soffice` executable for any other location.
-  Without it, Word and presentation uploads are kept without a PDF rendition
-  and the worker logs `conversion_unavailable` once per upload.
+  Without it, legacy `.doc` and `.ppt` uploads are kept without a PDF
+  rendition and the worker logs `conversion_unavailable` once per upload;
+  `.docx` and `.pptx` files do not use it.
 - Confirm the backend can reach the object store with the configured `R2_*`
   credentials before accepting uploads. When it cannot, completing an upload
   answers 503 and the server log names the failing storage operation and the

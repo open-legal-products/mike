@@ -7,10 +7,11 @@ import { reportNetworkFailure } from "@/app/lib/errorReporting";
 import { isNetworkError, reportFlowFailure } from "@/app/lib/userFacingError";
 
 /**
- * PdfView's loader. /display returns PDF bytes (a stored or on-demand PDF
- * rendition) for the files PdfView shows. Anything else is reported as
- * "docx" so a caller can route it to DocxView. Spreadsheets and .docx files
- * read their raw bytes from /file instead (see useFetchDocxBytes).
+ * PdfView's loader. /display returns PDF bytes (the file itself, or a stored
+ * or on-demand rendition of a legacy .doc/.ppt) for the files PdfView shows.
+ * Anything else is reported as "docx" so a caller can route it to DocxView.
+ * Spreadsheets, .docx and .pptx files read their raw bytes from /file
+ * instead (see useFetchDocxBytes).
  */
 export type DocResult =
     | { type: "pdf"; buffer: ArrayBuffer }

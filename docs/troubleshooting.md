@@ -93,10 +93,12 @@ installing a model.
 See [CourtListener integration](courtlistener.md#troubleshooting) for API-token
 and optional bulk-data checks.
 
-## DOC or DOCX conversion fails
+## DOC or PPT conversion fails
 
-Install LibreOffice and restart the backend so its conversion command is
-available on the process path.
+Legacy `.doc` and `.ppt` files are converted to PDF by LibreOffice. Install
+LibreOffice and restart the backend so its conversion command is available on
+the process path. `.docx` and `.pptx` files are rendered in the browser and do
+not need it.
 
 ## Every page says the server isn't set up to reach the Mike API
 

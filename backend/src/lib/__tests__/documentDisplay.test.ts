@@ -26,8 +26,8 @@ describe("loadDocumentDisplay", () => {
     mocks.docxToPdf.mockResolvedValue(Buffer.from("converted"));
   });
 
-  it.each(["doc", "docx", "ppt", "pptx"])(
-    "converts an unrendered %s file to PDF",
+  it.each(["doc", "ppt"])(
+    "converts an unrendered legacy %s file to PDF",
     async (fileType) => {
       const result = await loadDocumentDisplay({
         filename: `Asset.${fileType}`,
@@ -45,11 +45,36 @@ describe("loadDocumentDisplay", () => {
     },
   );
 
+  it.each([
+    ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    ["pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  ])(
+    "serves a %s file's own bytes for the browser editor, never converting it",
+    async (fileType, contentType) => {
+      const result = await loadDocumentDisplay({
+        filename: `Asset.${fileType}`,
+        fileType,
+        storagePath: `asset.${fileType}`,
+        // An upload from before EigenPal rendered this format may still
+        // carry a rendition; it is not what the viewer reads.
+        pdfStoragePath: "asset.pdf",
+      });
+
+      expect(mocks.downloadFile).toHaveBeenCalledExactlyOnceWith(`asset.${fileType}`);
+      expect(mocks.docxToPdf).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        bytes: Buffer.from("source"),
+        contentType,
+        filename: `Asset.${fileType}`,
+      });
+    },
+  );
+
   it("uses a persisted PDF rendition without converting again", async () => {
     const result = await loadDocumentDisplay({
-      filename: "Asset.pptx",
-      fileType: "pptx",
-      storagePath: "asset.pptx",
+      filename: "Asset.ppt",
+      fileType: "ppt",
+      storagePath: "asset.ppt",
       pdfStoragePath: "asset.pdf",
     });
 
