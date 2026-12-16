@@ -91,7 +91,10 @@ export function recordStoredCredentialUse(
             // at the database's clock, under the same hourly rule.
             requestsActAsUser() && OWN_CREDENTIAL_TABLES.has(table)
                 ? db.rpc("record_own_credential_use", { p_table: table, p_id: id })
-                : db
+                : // An organization's key: any member using it may stamp it.
+                  requestsActAsUser() && table === "org_api_keys"
+                  ? db.rpc("touch_org_api_key", { p_key_id: id, p_stale_before: stale })
+                  : db
                       .from(table)
                       .update({ last_used_at: new Date(now).toISOString() })
                       .eq("id", id)

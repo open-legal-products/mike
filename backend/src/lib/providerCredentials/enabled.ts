@@ -15,18 +15,27 @@ export async function setApiKeyEnabledFor(
 ): Promise<ServiceResult<ApiKeyStatus>> {
     const { table, column } = OWNER_TABLE[owner.kind];
     try {
-        if (owner.kind === "user" && requestsActAsUser()) {
-            // The same steps, in one function over the caller's own row.
-            const { data, error } = await db.rpc("set_user_api_key_enabled", {
-                p_user_id: owner.id,
-                p_provider: provider,
-                p_enabled: enabled,
-            });
+        if (requestsActAsUser()) {
+            // The same steps, in one function: over the caller's own row, or
+            // over an organization's row for its owners and admins.
+            const { data, error } = owner.kind === "user"
+                ? await db.rpc("set_user_api_key_enabled", {
+                      p_user_id: owner.id,
+                      p_provider: provider,
+                      p_enabled: enabled,
+                  })
+                : await db.rpc("set_org_api_key_enabled", {
+                      p_org_id: owner.id,
+                      p_provider: provider,
+                      p_enabled: enabled,
+                  });
             if (error) return internalFailure(error);
             if (data === "not_found")
                 return failure(
                     "not_found",
-                    "Save a personal key before changing this provider's status.",
+                    owner.kind === "org"
+                        ? "Save an organization key before changing this provider's status."
+                        : "Save a personal key before changing this provider's status.",
                 );
             return ok(await getApiKeyStatusFor(owner, db));
         }
