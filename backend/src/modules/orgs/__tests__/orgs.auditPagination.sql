@@ -52,7 +52,25 @@ begin
   perform pg_temp.assert_true(result->>'total'='21' and result->'events'='[]'::jsonb,'empty page preserves the total');
   result:=organization_audit_events_page(org,member_id,'');
   perform pg_temp.assert_true(result=jsonb_build_object('events','[]'::jsonb,'total',0),'ordinary members cannot read or count organization events');
-  perform pg_temp.assert_true(not has_function_privilege('authenticated','organization_audit_events_page(uuid,uuid,text,jsonb,text,text,integer,integer)','EXECUTE'),'browser cannot impersonate an audit actor');
+  -- Browser cannot impersonate an audit actor: a signed-in member naming an
+  -- admin is refused; as themselves they read nothing; the admin, signed in,
+  -- reads the same feed.
+  begin
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',member_id,'role','authenticated')::text,true);
+    perform organization_audit_events_page(org,admin_id,'');
+    raise exception 'browser cannot impersonate an audit actor: a member read the feed as an admin';
+  exception when insufficient_privilege then null;
+  end;
+  perform set_config('role','authenticated',true);
+  perform set_config('request.jwt.claims',json_build_object('sub',member_id,'role','authenticated')::text,true);
+  result:=organization_audit_events_page(org,member_id,'');
+  perform set_config('request.jwt.claims',json_build_object('sub',admin_id,'role','authenticated')::text,true);
+  expected:=organization_audit_events_page(org,admin_id,'');
+  perform set_config('role','none',true);
+  perform set_config('request.jwt.claims','',true);
+  perform pg_temp.assert_true(result=jsonb_build_object('events','[]'::jsonb,'total',0),'a signed-in member reads and counts no organization events');
+  perform pg_temp.assert_true(expected->>'total'='21','a signed-in admin reads the organization feed as themselves');
   perform pg_temp.assert_true(not has_function_privilege('authenticated','organization_audit_events(uuid,uuid,text,uuid[])','EXECUTE'),'selected-row helper remains service-only');
   perform set_config('mike.test_audit_org',org::text,true);
   perform set_config('mike.test_audit_actor',admin_id::text,true);

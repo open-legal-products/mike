@@ -33,12 +33,37 @@ begin
     assert actual is not distinct from expected,'directory uses the same workspace authorization set as project lists';
   end loop;
   assert public.search_project_directory(actor::text,'','%_',20,0,null)='[]'::jsonb,'wildcards are literal';
-  select prosrc into body from pg_proc where oid='public.search_project_directory(text,text,text,integer,integer,text)'::regprocedure;
+  -- The function is plpgsql (it checks the caller first); measure the one
+  -- statement it returns.
+  select substring(prosrc from 'return \((.*)\);\s*end;\s*$') into body from pg_proc where oid='public.search_project_directory(text,text,text,integer,integer,text)'::regprocedure;
+  assert body is not null, 'search_project_directory no longer returns a single query to measure';
   body:=replace(replace(replace(replace(replace(replace(body,'p_user_id','$1'),'p_user_email','$2'),'p_search_term','$3'),'p_limit','$4'),'p_offset','$5'),'p_workspace','$6');
   execute 'explain (analyze,format json) '||body into plan using actor::text,actor||'@example.test','Needle'::text,1,0,'personal'::text;
   select max((v->>'Actual Rows')::numeric) into hydrated from jsonb_path_query(plan,'$.** ? (@."Subplan Name" == "CTE page_documents")') v;
   assert hydrated=40,'off-page documents must not enter the hydration CTE';
-  assert not has_function_privilege('authenticated','public.search_project_directory(text,text,text,integer,integer,text)','EXECUTE'),'server-only actor boundary';
+  -- Server-only actor boundary: a signed-in caller can search only as
+  -- themselves, under their own confirmed address.
+  update auth.users set email_confirmed_at=now() where id in (actor,outsider);
+  begin
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',outsider,'role','authenticated')::text,true);
+    perform public.search_project_directory(actor::text,'','Needle',100,0,null);
+    raise exception 'server-only actor boundary: a caller searched as another user';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',outsider,'role','authenticated')::text,true);
+    perform public.search_project_directory(outsider::text,actor||'@example.test','Needle',100,0,null);
+    raise exception 'server-only actor boundary: a caller searched under another user''s address';
+  exception when insufficient_privilege then null;
+  end;
+  perform set_config('role','authenticated',true);
+  perform set_config('request.jwt.claims',json_build_object('sub',actor,'role','authenticated')::text,true);
+  result:=public.search_project_directory(actor::text,actor||'@example.test','Needle',1,0,'personal');
+  perform set_config('role','none',true);
+  perform set_config('request.jwt.claims','',true);
+  assert result->0->>'id'=p1::text and result->1->>'id'=p2::text,'a signed-in caller searches as themselves';
 end;
 $$;
 rollback;

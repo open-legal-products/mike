@@ -17,7 +17,7 @@ begin
 end;
 $$;
 do $$
-declare result jsonb; expected jsonb; ids uuid[]:=array(select id from wipe_files);
+declare result jsonb; expected jsonb; ids uuid[]:=array(select id from wipe_files); owner_a uuid; owner_b uuid; n bigint;
 begin
   -- Duplicates are wiped once; rows come back in id order.
   select jsonb_agg(jsonb_build_array(memory_file_id,new_epoch,new_revision,effective_enabled,mutation_by)) into result
@@ -42,7 +42,34 @@ begin
     raise exception 'invalid source accepted';
   exception when sqlstate '22023' then null;
   end;
-  assert not has_function_privilege('authenticated','public.wipe_memory_files(uuid[],boolean,uuid,text)','EXECUTE'),'service-only';
+  -- Service-only, under the signed-in path: a user may wipe only memory
+  -- they manage, recorded as themselves. Another user's file, or a wipe
+  -- attributed to somebody else, is refused and changes nothing.
+  select user_id into owner_a from public.memory_files where id=ids[1];
+  select user_id into owner_b from public.memory_files where id=ids[2];
+  update public.memory_files set content='remembered',size_bytes=10 where id=any(ids);
+  begin
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',owner_a,'role','authenticated')::text,true);
+    perform public.wipe_memory_files(array[ids[1],ids[2]],false,owner_a,'wipe');
+    raise exception 'service-only: a user wiped another user''s memory';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',owner_a,'role','authenticated')::text,true);
+    perform public.wipe_memory_files(array[ids[1]],false,owner_b,'wipe');
+    raise exception 'service-only: a user recorded a wipe as another user';
+  exception when insufficient_privilege then null;
+  end;
+  assert (select bool_and(content='remembered') from public.memory_files where id=any(ids)),'service-only: refused wipes erased nothing';
+  perform set_config('role','authenticated',true);
+  perform set_config('request.jwt.claims',json_build_object('sub',owner_a,'role','authenticated')::text,true);
+  select count(*) into n from public.wipe_memory_files(array[ids[1]],false,owner_a,'wipe');
+  perform set_config('role','none',true);
+  perform set_config('request.jwt.claims','',true);
+  assert n=1 and (select content='' from public.memory_files where id=ids[1])
+    and (select content='remembered' from public.memory_files where id=ids[2]),'a user wipes their own memory and only that';
   assert has_function_privilege('service_role','public.wipe_memory_files(uuid[],boolean,uuid,text)','EXECUTE'),'service role may call it';
 end;
 $$;
