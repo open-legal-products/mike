@@ -1,0 +1,66 @@
+# Scan a built container image for known vulnerabilities in what it installs.
+#
+# The npm audit gate, CodeQL, gitleaks and Scorecard do not look at the
+# packages `apt-get` puts in an image, so a published CVE in one of them
+# raised no alert.
+#
+# Two passes over the same image, both with .github/grype.yaml:
+#
+#   - every finding, summarised in the run's summary (summary.jq) and kept
+#     whole as an artifact. Never fails: a finding with no fix cannot be
+#     built away, it needs the decision .github/grype.yaml describes;
+#   - the gate: a high or critical finding that has a fix fails the job.
+name: Scan image
+description: Report an image's known vulnerabilities and fail on fixable high or critical ones.
+
+inputs:
+  image:
+    description: The image to scan, as the local Docker daemon knows it.
+    required: true
+  name:
+    description: A short name for the summary heading and the artifact.
+    required: true
+  watch:
+    description: >-
+      A regular expression of package names that open files users upload or
+      the assistant fetches. Their findings are listed at every severity,
+      fixed or not: the gate looks only at high and critical ones with a fix.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: List every finding
+      id: report
+      uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+      with:
+        image: ${{ inputs.image }}
+        config: .github/grype.yaml
+        fail-build: false
+        output-format: json
+        output-file: image-scan-${{ inputs.name }}.json
+
+    - name: Summarise the findings
+      shell: bash
+      env:
+        REPORT: image-scan-${{ inputs.name }}.json
+        NAME: ${{ inputs.name }}
+        WATCH: ${{ inputs.watch }}
+      run: jq -r --arg name "$NAME" --arg watch "$WATCH" -f "$GITHUB_ACTION_PATH/summary.jq" "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: image-scan-${{ inputs.name }}
+        path: image-scan-${{ inputs.name }}.json
+        if-no-files-found: error
+
+    - name: Fail on a high or critical finding that has a fix
+      uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+      with:
+        image: ${{ inputs.image }}
+        config: .github/grype.yaml
+        only-fixed: true
+        severity-cutoff: high
+        fail-build: true
+        output-format: table

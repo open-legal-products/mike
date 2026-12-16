@@ -60,6 +60,14 @@ RUN --mount=type=secret,id=SENTRY_AUTH_TOKEN,env=SENTRY_AUTH_TOKEN \
     npm run build
 
 FROM node:22-slim
+# The base image's packages lag Debian's security updates, so take them here.
+# Build caches keep this layer: change the date to pick up newer fixes when
+# the image scan reports one (.github/grype.yaml).
+ARG PACKAGES_AS_OF=2026-12-15
+RUN : "packages as of ${PACKAGES_AS_OF}" \
+  && apt-get update \
+  && apt-get upgrade -y \
+  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app/dist ./dist
 COPY word-addin/server.mjs ./server.mjs

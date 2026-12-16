@@ -1486,7 +1486,10 @@ The frontend build type-checks `frontend/tsconfig.build.json`, which excludes te
 files, so test fixtures and sibling applications never become build inputs. CI builds all three
 images on every pull request (`.github/workflows/docker-images.yml`), so a
 source change that reaches outside a build context fails before merge instead
-of on the next fresh install.
+of on the next fresh install. The same workflow scans each image for known
+vulnerabilities in its system packages, on every build and once a day: a high
+or critical finding that has a fix fails the job, and one without a fix is
+listed in the run's summary for the decision `.github/grype.yaml` describes.
 
 ## Deployment safety
 

@@ -36,7 +36,14 @@ FROM node-base AS base
 # CAP_MKNOD (Vercel's, any rootless one) cannot make device nodes, so a
 # failure here is not fatal: the helper (backend/office/as-parser.c), or
 # sofficeJail for a backend run as root, makes the missing ones at run time.
-RUN apt-get update \
+#
+# The base image's packages lag Debian's security updates, so take them here.
+# Build caches keep this layer: change the date to pick up newer fixes when
+# the image scan reports one (.github/grype.yaml).
+ARG PACKAGES_AS_OF=2026-12-15
+RUN : "packages as of ${PACKAGES_AS_OF}" \
+  && apt-get update \
+  && apt-get upgrade -y \
   && apt-get install -y --no-install-recommends libreoffice libseccomp2 util-linux postgresql-client ca-certificates \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libreoffice-core)" ge '4:25.2.3-2+deb13u7' \
   && rm -rf /var/lib/apt/lists/* \
