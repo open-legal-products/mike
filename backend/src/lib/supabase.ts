@@ -1,4 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { dbAccessMode } from "./dbAccessMode";
+import { currentRequestContext } from "./requestContext";
 
 /**
  * The server-side database handle every service function takes as its first
@@ -21,8 +23,18 @@ let cachedAdminClient:
 /**
  * Server-side Supabase client using the service role key.
  * Bypasses RLS — only use in API routes after verifying the user.
+ *
+ * With DB_ACCESS_MODE=user a signed-in request reaches the database as its
+ * user (requestDb), and asking for this client inside one is refused: a
+ * forgotten `db` argument would otherwise fall back to the key that row-level
+ * security does not apply to, and nothing would show it.
  */
 export function createServerSupabase(): Db {
+  if (currentRequestContext() && dbAccessMode() === "user") {
+    throw new Error(
+      "The secret-key database client was requested inside a signed-in request while DB_ACCESS_MODE=user; pass the request's client (requestDb) instead",
+    );
+  }
   const url = process.env.SUPABASE_URL || "";
   const key = process.env.SUPABASE_SECRET_KEY || "";
   if (!url || !key) {
