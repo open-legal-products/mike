@@ -1,6 +1,6 @@
 import type { Queue } from "bullmq";
 import { enqueueDbJob } from "../dbq/enqueue";
-import { createServerSupabase, type Db } from "../supabase";
+import type { Db } from "../supabase";
 import {
     EXTRACTION_QUEUE,
     closeExtractionDeliveryQueue,
@@ -91,7 +91,7 @@ export function extractionJobId(
  */
 export async function enqueueExtraction(
     data: ExtractionJobData,
-    db: Db = createServerSupabase(),
+    db: Db,
 ) {
     return enqueueDbJob(db, {
         kind: "extraction.extract",
@@ -124,8 +124,8 @@ export async function removeQueuedExtractionJobs(
     reviewId: string,
     rowIds: string[],
     columnIndexes: number[],
-    generationId?: string | null,
-    db: Db = createServerSupabase(),
+    generationId: string | null | undefined,
+    db: Db,
 ): Promise<{ removed: number; canceled: number }> {
     const jobIds = rowIds.flatMap((rowId) => [
         extractionJobId(reviewId, rowId),

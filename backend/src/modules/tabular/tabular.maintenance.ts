@@ -30,19 +30,16 @@
 //   lets the dead run's lease go, so the sweep calls `finishGenerationIfIdle`
 //   once per generation it touched.
 import { createServerSupabase, type Db } from "../../lib/supabase";
-import { getExtractionQueue, extractionJobId } from "../../lib/queue/extractionQueue";
-import { withRedisTimeout } from "../../lib/queue/connection";
+import { extractionJobId } from "../../lib/queue/extractionQueue";
 // KNOWN LAYERING INVERSION: lib/ normally must not import from modules/, but
 // the cell-finalization primitives are domain logic that belongs to the
 // tabular module. Import them ONLY through the module's service facade; do
 // not add further lib -> modules edges (a follow-up will move this sweep's
 // tabular half into the module instead).
 import { finishGenerationIfIdle } from "./tabular.shared";
-import { redisEnabled } from "../../lib/dbq/driver";
 import { liveDbJobDedupeKeys } from "../../lib/dbq/enqueue";
 import { chunkArray } from "../../lib/arrays";
 import { ID_FILTER_BATCH_SIZE, mutateInBatches, selectInBatches } from "../../lib/batchedQuery";
-import { mapWithConcurrency } from "../../lib/concurrency";
 import { AppError } from "../../lib/appError";
 import { reportError } from "../../lib/observability/sentry";
 import { log } from "../../lib/log";
@@ -103,26 +100,17 @@ async function reviewLeasesHeld(db: Db, reviewIds: string[]): Promise<Set<string
 }
 
 /**
- * Which of these extraction job ids still exist (waiting/active/delayed):
- * one DB query per 50 ids on the Postgres queue, a few concurrent
- * lookups on BullMQ. Fails SAFE — an unanswerable lookup counts as live.
+ * Which of these extraction job ids still have a live db_jobs row
+ * (pending/running), one query per 50 ids. The row is the only signal on
+ * either driver: Redis carries just a delivery of the row id, so a BullMQ
+ * entry does not prove the work is alive. Fails SAFE — an unanswerable
+ * lookup counts as live.
  */
 async function liveExtractionJobs(db: Db, jobIds: string[]): Promise<Set<string>> {
     const live = new Set<string>();
     try {
-        if (redisEnabled()) {
-            const found = await mapWithConcurrency(jobIds, 8, async (jobId) =>
-                (await withRedisTimeout("extraction job lookup", () =>
-                    getExtractionQueue().getJob(jobId),
-                ))
-                    ? jobId
-                    : null,
-            );
-            for (const jobId of found) if (jobId) live.add(jobId);
-        } else {
-            for (const batch of chunkArray(jobIds, ID_FILTER_BATCH_SIZE))
-                for (const key of await liveDbJobDedupeKeys(db, batch)) live.add(key);
-        }
+        for (const batch of chunkArray(jobIds, ID_FILTER_BATCH_SIZE))
+            for (const key of await liveDbJobDedupeKeys(db, batch)) live.add(key);
     } catch (error) {
         console.error("[stale-sweep] extraction job lookup failed", {
             jobs: jobIds.length,

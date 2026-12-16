@@ -30,13 +30,10 @@
 //   lets the dead run's lease go, so the sweep calls `finishGenerationIfIdle`
 //   once per generation it touched.
 import { createServerSupabase, type Db } from "../../lib/supabase";
-import { getConversionQueue, conversionJobId } from "../../lib/queue/conversionQueue";
-import { withRedisTimeout } from "../../lib/queue/connection";
-import { redisEnabled } from "../../lib/dbq/driver";
+import { conversionJobId } from "../../lib/queue/conversionQueue";
 import { liveDbJobDedupeKeys } from "../../lib/dbq/enqueue";
 import { chunkArray } from "../../lib/arrays";
 import { ID_FILTER_BATCH_SIZE, selectInBatches } from "../../lib/batchedQuery";
-import { mapWithConcurrency } from "../../lib/concurrency";
 import { log } from "../../lib/log";
 
 const DEFAULT_DOC_STALE_MS = 30 * 60 * 1000;
@@ -123,26 +120,15 @@ export async function sweepStaleProcessingDocuments(
             if (queueOn && doc.current_version_id && storagePath)
                 jobIdByDoc.set(doc.id, conversionJobId(doc.current_version_id, storagePath));
         }
-        // A job that still exists (waiting/active/delayed) owns its document;
-        // terminal jobs are removed immediately (BullMQ) or freed from the
-        // dedupe index (DB queue), so existence is the liveness signal on
-        // either driver. Asked for the whole page at once (DB queue: one
-        // query per 50 keys) or a few at a time (BullMQ), not serially.
+        // A job whose db_jobs row is still live (pending/running) owns its
+        // document; a terminal job leaves the dedupe index. The row is the
+        // only signal: Redis carries just a delivery of the row id, so a
+        // BullMQ entry does not prove the work is still alive. One query per
+        // 50 keys.
         const jobIds = [...jobIdByDoc.values()];
         const live = new Set<string>();
-        if (redisEnabled()) {
-            const found = await mapWithConcurrency(jobIds, 8, async (jobId) =>
-                (await withRedisTimeout("conversion job lookup", () =>
-                    getConversionQueue().getJob(jobId),
-                ))
-                    ? jobId
-                    : null,
-            );
-            for (const jobId of found) if (jobId) live.add(jobId);
-        } else {
-            for (const batch of chunkArray(jobIds, ID_FILTER_BATCH_SIZE))
-                for (const key of await liveDbJobDedupeKeys(db, batch)) live.add(key);
-        }
+        for (const batch of chunkArray(jobIds, ID_FILTER_BATCH_SIZE))
+            for (const key of await liveDbJobDedupeKeys(db, batch)) live.add(key);
         stale = rows
             .filter((doc) => !live.has(jobIdByDoc.get(doc.id) ?? ""))
             .map((doc) => doc.id);

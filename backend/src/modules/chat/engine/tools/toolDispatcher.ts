@@ -2342,7 +2342,7 @@ export async function runToolCalls(
                         fileType: active?.file_type ?? sourceInfo.file_type,
                         pdfKey: convertedPdfKey(userId, d.id),
                         finalizeDocumentStatus: false,
-                      });
+                      }, db);
                     } catch (enqueueError) {
                       devLog(
                         `[replicate_document] rendition enqueue failed for ${d.filename}:`,

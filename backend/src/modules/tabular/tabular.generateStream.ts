@@ -559,7 +559,7 @@ export async function streamTabularGenerateAsync(args: {
                         userId,
                         rowId,
                         generationId,
-                    });
+                    }, db);
                 } catch (err) {
                     rejectedRows = rowIds.slice(index);
                     log.error("[tabular/generate-async] enqueue failed", {

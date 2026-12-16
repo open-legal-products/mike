@@ -3,7 +3,14 @@ import { tableDb } from "../../../__tests__/helpers/tableDb";
 import { conversionJobId } from "../../../lib/queue/conversionQueue";
 
 const queue = vi.hoisted(() => ({ live: new Set<string>() }));
-vi.mock("../../../lib/dbq/driver", () => ({ redisEnabled: () => false }));
+// With the Redis driver on, a BullMQ entry is only a delivery of a db_jobs
+// row id: it must not keep a document alive. Every lookup would claim one.
+const getJob = vi.hoisted(() => vi.fn(async () => ({ id: "delivery" })));
+vi.mock("../../../lib/dbq/driver", () => ({ redisEnabled: () => true }));
+vi.mock("../../../lib/queue/conversionQueue", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../../../lib/queue/conversionQueue")>()),
+    getConversionQueue: () => ({ getJob }),
+}));
 vi.mock("../../../lib/dbq/enqueue", () => ({
     liveDbJobDedupeKeys: vi.fn(async (_db: unknown, keys: string[]) =>
         keys.filter((key) => queue.live.has(key)),
@@ -63,4 +70,15 @@ it("visits every candidate across pages with equal timestamps, then wraps around
     queue.live.delete(conversionJobId("v-d0001", "d0001.docx"));
     expect(await sweep(fake.db)).toBe(1);
     expect(statusOf(fake, "d0001")).toBe("error");
+});
+
+it("judges liveness by the db_jobs row alone, not by a Redis delivery", async () => {
+    const docs = [liveDoc("held"), { ...orphan("gone"), current_version_id: "v-gone" }];
+    const fake = tableDb({ documents: docs, document_versions: versionsOf(docs) });
+
+    expect(await sweep(fake.db)).toBe(1);
+
+    expect(statusOf(fake, "gone")).toBe("error");
+    expect(statusOf(fake, "held")).toBe("processing");
+    expect(getJob).not.toHaveBeenCalled();
 });

@@ -31,11 +31,9 @@ const rpc = vi.fn<
         params: Record<string, unknown>,
     ) => Promise<{ data: unknown; error: { message: string } | null }>
 >(async () => ({ data: 0, error: null }));
-vi.mock("../../supabase", () => ({
-    createServerSupabase: () => ({
-        rpc: (fn: string, params: Record<string, unknown>) => rpc(fn, params),
-    }),
-}));
+const db = {
+    rpc: (fn: string, params: Record<string, unknown>) => rpc(fn, params),
+} as unknown as Db;
 
 // One stable object per mock: the real getter returns the SAME instance
 // until a wedge replaces it, and the queue getters rebuild on identity
@@ -115,7 +113,7 @@ describe("enqueueConversion", () => {
             process.env.QUEUE_DRIVER = driver;
             try {
                 enqueueDbJob.mockClear();
-                await expect(enqueueConversion(DATA)).resolves.toEqual({
+                await expect(enqueueConversion(DATA, db)).resolves.toEqual({
                     id: "dbjob-1",
                     deduped: false,
                 });
@@ -143,11 +141,11 @@ describe("enqueueConversion", () => {
 
     it("does not dedupe a second replace of the same version", async () => {
         enqueueDbJob.mockClear();
-        await enqueueConversion(DATA);
+        await enqueueConversion(DATA, db);
         await enqueueConversion({
             ...DATA,
             storagePath: "uploads/user-1/doc-1-replaced.docx",
-        });
+        }, db);
         expect(enqueueDbJob.mock.calls[0][1].dedupeKey).not.toBe(
             enqueueDbJob.mock.calls[1][1].dedupeKey,
         );
@@ -159,7 +157,7 @@ describe("enqueueConversion", () => {
             ...DATA,
             pdfKey: "converted-pdfs/user-1/doc-1/slug.pdf",
             finalizeDocumentStatus: false,
-        });
+        }, db);
         const payload = enqueueDbJob.mock.calls[0][1].payload;
         expect(payload.pdfKey).toBe("converted-pdfs/user-1/doc-1/slug.pdf");
         expect(payload.finalizeDocumentStatus).toBe(false);
@@ -167,6 +165,6 @@ describe("enqueueConversion", () => {
 
     it("surfaces an enqueue failure to the caller", async () => {
         enqueueDbJob.mockRejectedValueOnce(new Error("job not allowed"));
-        await expect(enqueueConversion(DATA)).rejects.toThrow("job not allowed");
+        await expect(enqueueConversion(DATA, db)).rejects.toThrow("job not allowed");
     });
 });

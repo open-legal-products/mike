@@ -4,6 +4,8 @@
 // Application service invoked by the user HTTP entrypoint.
 import { AUDIT_EXPORT_LIMIT, canReadOrgAudit, parseQuery, type AuditQuery } from "../../lib/auditExport";
 import { enqueueDbJob } from "../../lib/dbq/enqueue";
+import { getExportJob } from "../../lib/dbq/exportJob";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { EXPORT_TYPES, MAX_ZIP_EXPORT_DOCUMENTS, type ExportType, } from "./exportContracts";
 import type { DbJob } from "../../lib/dbq/types";
 import { describeStoredObject, type ObjectDownload } from "../../lib/objectDownload";
@@ -126,23 +128,22 @@ export async function startUserExport(
 }
 // Shared lookup: an export job is only visible to the user whose data it
 // exports. A foreign or unknown id is a 404 either way, so ids are not
-// probeable.
+// probeable. get_export_job enforces both, and for a signed-in caller also
+// current audit rights; with the secret key the audit check is made here.
 async function loadOwnExportJob(
     db: Db,
     exportId: string,
     userId: string,
 ): Promise<Pick<DbJob, "id" | "status" | "result"> | null> {
-    const { data: job } = await db
-        .from("db_jobs")
-        .select("id, kind, status, payload, result")
-        .eq("id", exportId)
-        .eq("kind", "export.build")
-        .maybeSingle();
-    if (!job || (job.payload as { userId?: string })?.userId !== userId)
+    const job = await getExportJob(db, exportId, userId);
+    if (!job) return null;
+    if (
+        job.auditOrgId &&
+        !requestsActAsUser() &&
+        !(await canReadOrgAudit(db, userId, job.auditOrgId))
+    )
         return null;
-    const orgId = (job.payload as { query?: AuditQuery })?.query?.orgId;
-    if (orgId && !(await canReadOrgAudit(db, userId, orgId))) return null;
-    return job as Pick<DbJob, "id" | "status" | "result">;
+    return { id: job.id, status: job.status, result: job.result };
 }
 /** One downloadable part of a finished export, as the poll reports it. */
 export type ExportPartSummary = { part: number; filename: string; size_bytes: number | null };
