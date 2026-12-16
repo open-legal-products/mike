@@ -118,7 +118,7 @@ async function startParser(): Promise<Parser> {
 function launchParser(command: string, args: string[], scratch: string, userId: number | null): Parser {
   // No application credentials or inherited NODE_OPTIONS in the parser.
   const env: NodeJS.ProcessEnv = {};
-  for (const name of ["PATH", "SystemRoot", "HOME", "LANG", "SOFFICE_BINARY_PATH", "LIBREOFFICE_BINARY_PATH", "LIBRE_OFFICE_EXE"]) {
+  for (const name of ["PATH", "SystemRoot", "HOME", "LANG", "MIKE_OFFICE_LAUNCHER", "SOFFICE_BINARY_PATH", "LIBREOFFICE_BINARY_PATH", "LIBRE_OFFICE_EXE"]) {
     if (process.env[name] !== undefined) env[name] = process.env[name];
   }
   // Packaged desktop backends run under Electron's Node mode. Its executable

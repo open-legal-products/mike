@@ -498,7 +498,7 @@ A document can still make LibreOffice open a local file, so the backend image
 also confines it. `SOFFICE_JAIL_DIR` (set by the image to
 `/opt/mike-soffice-jail`) names a directory holding hard links to the system
 files LibreOffice needs and nothing of the application's; each conversion
-runs under `chroot` in it, with its scratch directory in the jail's `/tmp`.
+runs under `chroot` in it, with its scratch directory in the jail's `/var/tmp`.
 Inside, there is no `/proc`, no application directory, no mounted secret, and
 no way to list other conversions' scratch directories. With a jail, legacy
 `.doc` and `.ppt` files are converted by the backend and their PDF is read by
@@ -510,6 +510,36 @@ the parser, because the parser's user cannot use `chroot`.
 | Backend Docker image built without `mknod` (Vercel, a rootless builder) | The build cannot make the jail's `/dev/null` and `/dev/urandom`, so the backend makes them on its first conversion. That needs `CAP_MKNOD` (Docker grants it by default) and a writable jail; without them it logs a warning that names the missing node and runs LibreOffice unconfined. |
 | Backend Docker image, backend not root | No. A warning is logged at startup. |
 | Your own image or host | No, unless you build a jail the same way (`backend/Dockerfile`) and set `SOFFICE_JAIL_DIR`. |
+
+### Office conversion in the backend image
+
+The image ships LibreOffice from Debian 13 and refuses to build with a
+version older than the first fix for CVE-2026-63278.
+
+Every conversion, in the jail or not, also starts through a launcher
+(`backend/office/launcher.c`) that applies kernel limits before LibreOffice
+runs. It requires an unprivileged converter, Linux Landlock ABI 3 or later,
+and permission to install a seccomp filter. Check the container host as well
+as the image. The launcher refuses to convert if it cannot apply the policy,
+and the conversion is reported as unavailable; uploads can still be stored
+without a PDF preview.
+
+The image sets `MIKE_OFFICE_LAUNCHER` for the API, worker and parser. Leave
+that setting and `TMPDIR=/var/tmp` intact. Each conversion works in a private
+directory and can read only its runtime libraries, fonts and configuration.
+LibreOffice can create and remove its local IPC socket in `/tmp`. Keep
+document storage outside that directory. The launcher denies network socket
+creation. Standalone installations using `SOFFICE_BINARY_PATH` do not get
+the image's Linux policy.
+
+Run the smoke test from the repository root on the target runtime before
+rolling out a new image. It exercises all three conversion paths and the
+parser process with synthetic input, and checks that files a presentation
+links to stay out of the converted output.
+
+```sh
+docker run --rm -i --network none --entrypoint node mike-backend - < scripts/test-office-conversion.cjs
+```
 
 ## Environment
 
@@ -1241,7 +1271,7 @@ and a published version is never rebuilt (a fix is a new patch version).
 `docker compose up --build` still builds from the checkout for development and
 for anyone who patches the code; those images report as `mike@<version>`
 from the checked-out `VERSION`, with no commit unless you pass `GIT_SHA`. A local build reuses whatever
-`node:22-slim` Docker has cached, and an old cached base can be older than
+Node image Docker has cached, and an old cached base can be older than
 the Node 22.19 the images need; run `docker compose build --pull` before `up` to
 refresh it. The backend image
 refuses a too-old base at `npm ci` (`EBADENGINE` / `notsup`) rather than
