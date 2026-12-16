@@ -1,5 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
-import { tableDb } from "../../../__tests__/helpers/tableDb";
+import { tableDb as baseTableDb } from "../../../__tests__/helpers/tableDb";
+
+// Kept rows are renumbered through reorder_tabular_review_rows (only
+// sort_index changes); the in-memory stand-in applies it to its table.
+function tableDb(...args: Parameters<typeof baseTableDb>) {
+  const fake = baseTableDb(...args);
+  const rpc = async (fn: string, params: { p_review_id: string; p_rows: { id: string; sort_index: number }[] }) => {
+    if (fn !== "reorder_tabular_review_rows") return { data: null, error: { message: `unexpected rpc ${fn}` } };
+    let count = 0;
+    for (const { id, sort_index } of params.p_rows) {
+      const row = fake.tables.tabular_review_rows?.find((r) => r.id === id && r.review_id === params.p_review_id);
+      if (row) { row.sort_index = sort_index; count += 1; }
+    }
+    return { data: count, error: null };
+  };
+  Object.assign(fake.db as object, { rpc });
+  return fake;
+}
 
 vi.mock("../../../lib/access", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../lib/access")>()),

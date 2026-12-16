@@ -28,7 +28,7 @@ import {
 } from "../../lib/assistantTurnRuns";
 import { openAssistantSse } from "../../lib/assistantSse";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
-import { createServerSupabase } from "../../lib/supabase";
+import { requestDb } from "../../lib/userDb";
 import { recordAudit } from "../../lib/audit";
 import { sendInternalError } from "../../lib/httpError";
 import { isReported, reportError, setOperation } from "../../lib/observability/sentry";
@@ -163,7 +163,7 @@ function projectIdFilterOf(query: Record<string, unknown>): string | null {
 // GET /tabular-review
 tabularRouter.get("/", requireAuth, asyncRoute(async (req, res) => {
     const query = req.query as Record<string, unknown>;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const userId = res.locals.userId as string;
     const workspace = await resolveWorkspaceFilter(db, userId, query.workspace);
     if (!workspace.ok) return void sendWorkspaceFailure(res, workspace);
@@ -190,7 +190,7 @@ tabularRouter.get("/history-status", requireAuth, asyncRoute(async (req, res) =>
         return void res.status(400).json({ detail: "Provide between 1 and 100 valid review ids" });
     }
     const result = await getTabularReviewHistoryStatuses(
-        createServerSupabase(), res.locals.userId as string,
+        requestDb(res), res.locals.userId as string,
         res.locals.userEmail as string | undefined, [...new Set(ids)],
     );
     if (!result.ok) return void sendTabularFailure(res, result);
@@ -203,7 +203,7 @@ tabularRouter.get("/history-status", requireAuth, asyncRoute(async (req, res) =>
 // have to page through full review payloads just to collect checkboxes.
 tabularRouter.get("/ids", requireAuth, asyncRoute(async (req, res) => {
     const query = req.query as Record<string, unknown>;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const userId = res.locals.userId as string;
     const workspace = await resolveWorkspaceFilter(db, userId, query.workspace);
     if (!workspace.ok) return void sendWorkspaceFailure(res, workspace);
@@ -225,7 +225,7 @@ tabularRouter.get("/ids", requireAuth, asyncRoute(async (req, res) => {
 tabularRouter.get("/creators", requireAuth, asyncRoute(async (req, res) => {
     const projectId = projectIdFilterOf(req.query as Record<string, unknown>);
     if (!projectId) return void res.status(400).json({ detail: "project_id is required" });
-    const result = await listProjectReviewCreators(createServerSupabase(), {
+    const result = await listProjectReviewCreators(requestDb(res), {
         projectId,
         userId: res.locals.userId as string,
         userEmail: res.locals.userEmail as string | undefined,
@@ -256,7 +256,7 @@ tabularRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
         model?: string;
     };
 
-    const result = await createTabularReview(createServerSupabase(), {
+    const result = await createTabularReview(requestDb(res), {
         userId: res.locals.userId as string,
         userEmail: res.locals.userEmail as string | undefined,
         title,
@@ -274,7 +274,7 @@ tabularRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
 
 // POST /tabular-review/prompt (must come before /:reviewId routes)
 tabularRouter.post("/prompt", requireAuth, asyncRoute(async (req, res) => {
-    const result = await draftColumnPrompt(createServerSupabase(), {
+    const result = await draftColumnPrompt(requestDb(res), {
         userId: res.locals.userId as string,
         title: typeof req.body.title === "string" ? req.body.title.trim() : "",
         format: typeof req.body.format === "string" ? req.body.format : "text",
@@ -294,7 +294,7 @@ tabularRouter.post("/prompt", requireAuth, asyncRoute(async (req, res) => {
 // GET /tabular-review/:reviewId
 tabularRouter.get("/:reviewId", requireAuth, asyncRoute(async (req, res) => {
     const { reviewId } = req.params;
-    const result = await getTabularReviewDetail(createServerSupabase(), {
+    const result = await getTabularReviewDetail(requestDb(res), {
         reviewId,
         cellRevision: typeof req.query.cell_revision === "string" ? req.query.cell_revision : undefined,
         userId: res.locals.userId as string,
@@ -318,7 +318,7 @@ tabularRouter.get("/:reviewId", requireAuth, asyncRoute(async (req, res) => {
 // /projects/:id/people. Used by the standalone TR detail page's People
 // modal so the roster can show display_names alongside emails.
 tabularRouter.get("/:reviewId/people", requireAuth, asyncRoute(async (req, res) => {
-    const result = await getTabularReviewPeople(createServerSupabase(), {
+    const result = await getTabularReviewPeople(requestDb(res), {
         reviewId: req.params.reviewId,
         userId: res.locals.userId as string,
         userEmail: res.locals.userEmail as string | undefined,
@@ -329,7 +329,7 @@ tabularRouter.get("/:reviewId/people", requireAuth, asyncRoute(async (req, res) 
 
 // GET /tabular-review/:reviewId/access — role-aware direct grants, admin-only.
 tabularRouter.get("/:reviewId/access", requireAuth, asyncRoute(async (req, res) => {
-    const result = await getTabularReviewAccess(createServerSupabase(), {
+    const result = await getTabularReviewAccess(requestDb(res), {
         reviewId: req.params.reviewId,
         userId: res.locals.userId as string,
         userEmail: res.locals.userEmail as string | undefined,
@@ -340,7 +340,7 @@ tabularRouter.get("/:reviewId/access", requireAuth, asyncRoute(async (req, res) 
 
 // POST /tabular-review/:reviewId/access — grant or re-role one recipient.
 tabularRouter.post("/:reviewId/access", requireAuth, asyncRoute(async (req, res) => {
-    const result = await grantTabularReviewAccess(createServerSupabase(), {
+    const result = await grantTabularReviewAccess(requestDb(res), {
         reviewId: req.params.reviewId,
         userId: res.locals.userId as string,
         userEmail: res.locals.userEmail as string | undefined,
@@ -356,7 +356,7 @@ tabularRouter.delete(
     "/:reviewId/access/:email",
     requireAuth,
     asyncRoute(async (req, res) => {
-        const result = await revokeTabularReviewAccess(createServerSupabase(), {
+        const result = await revokeTabularReviewAccess(requestDb(res), {
             reviewId: req.params.reviewId,
             userId: res.locals.userId as string,
             userEmail: res.locals.userEmail as string | undefined,
@@ -369,7 +369,7 @@ tabularRouter.delete(
 
 // PATCH /tabular-review/:reviewId
 tabularRouter.patch("/:reviewId", requireAuth, asyncRoute(async (req, res) => {
-    const result = await updateTabularReview(createServerSupabase(), {
+    const result = await updateTabularReview(requestDb(res), {
         reviewId: req.params.reviewId,
         userId: res.locals.userId as string,
         userEmail: res.locals.userEmail as string | undefined,
@@ -381,7 +381,7 @@ tabularRouter.patch("/:reviewId", requireAuth, asyncRoute(async (req, res) => {
 
 // DELETE /tabular-review/:reviewId
 tabularRouter.delete("/:reviewId", requireAuth, asyncRoute(async (req, res) => {
-    const result = await deleteTabularReview(createServerSupabase(), {
+    const result = await deleteTabularReview(requestDb(res), {
         reviewId: req.params.reviewId,
         userId: res.locals.userId as string,
         userEmail: res.locals.userEmail as string | undefined,
@@ -398,7 +398,7 @@ tabularRouter.post("/:reviewId/clear-cells", requireAuth, asyncRoute(async (req,
     if (!Array.isArray(row_ids) || row_ids.length === 0)
         return void res.status(400).json({ detail: "row_ids is required" });
 
-    const result = await clearTabularReviewCells(createServerSupabase(), {
+    const result = await clearTabularReviewCells(requestDb(res), {
         reviewId: req.params.reviewId,
         userId: res.locals.userId as string,
         userEmail: res.locals.userEmail as string | undefined,
@@ -424,7 +424,7 @@ tabularRouter.post(
                 .status(400)
                 .json({ detail: "row_id and column_index are required" });
 
-        const result = await regenerateTabularCell(createServerSupabase(), {
+        const result = await regenerateTabularCell(requestDb(res), {
             reviewId: req.params.reviewId,
             userId: res.locals.userId as string,
             userEmail: res.locals.userEmail as string | undefined,
@@ -443,7 +443,7 @@ tabularRouter.post("/:reviewId/generate", requireAuth, asyncRoute(async (req, re
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
     const { reviewId } = req.params;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     // Phase 1 (the pre-lease guards) is still tied to the request: nothing has
     // been claimed yet, so a caller that walks away costs nothing to drop.
     // Once the lease is claimed the SYNCHRONOUS path hands ownership to a
@@ -735,7 +735,7 @@ tabularRouter.post(
         // Edit standing only — not a usable model or keys for the caller, who
         // may not be the collaborator who started the run.
         const gate = await ensureReviewGenerateStopAccess(
-            createServerSupabase(),
+            requestDb(res),
             {
                 reviewId,
                 userId: res.locals.userId as string,
@@ -771,7 +771,7 @@ tabularRouter.get(
     asyncRoute(async (req, res) => {
         setOperation("tabular.run");
         const { reviewId } = req.params;
-        const db = createServerSupabase();
+        const db = requestDb(res);
         const view = await prepareTabularRunView(db, {
             reviewId,
             userId: res.locals.userId as string,
@@ -813,7 +813,7 @@ tabularRouter.get(
 
 // GET /tabular-review/:reviewId/chats — list chats (metadata only, no messages)
 tabularRouter.get("/:reviewId/chats", requireAuth, asyncRoute(async (req, res) => {
-    const result = await listTabularReviewChats(createServerSupabase(), {
+    const result = await listTabularReviewChats(requestDb(res), {
         reviewId: req.params.reviewId,
         userId: res.locals.userId as string,
         userEmail: res.locals.userEmail as string | undefined,
@@ -845,7 +845,7 @@ tabularRouter.get(
         setOperation("tabular.chat");
         const { reviewId, chatId, turnId } = req.params;
         const gate = await ensureReviewChatReadAccess(
-            createServerSupabase(),
+            requestDb(res),
             reviewId,
             chatId,
             res.locals.userId as string,
@@ -878,7 +878,7 @@ tabularRouter.post(
         setOperation("tabular.chat");
         const { reviewId, chatId, turnId } = req.params;
         const gate = await ensureReviewChatWriteAccess(
-            createServerSupabase(),
+            requestDb(res),
             reviewId,
             chatId,
             res.locals.userId as string,
@@ -904,7 +904,7 @@ tabularRouter.delete(
     "/:reviewId/chats/:chatId",
     requireAuth,
     asyncRoute(async (req, res) => {
-        const result = await deleteTabularReviewChat(createServerSupabase(), {
+        const result = await deleteTabularReviewChat(requestDb(res), {
             reviewId: req.params.reviewId,
             chatId: req.params.chatId,
             userId: res.locals.userId as string,
@@ -920,7 +920,7 @@ tabularRouter.patch(
     "/:reviewId/chats/:chatId",
     requireAuth,
     asyncRoute(async (req, res) => {
-        const result = await updateTabularReviewChat(createServerSupabase(), {
+        const result = await updateTabularReviewChat(requestDb(res), {
             reviewId: req.params.reviewId,
             chatId: req.params.chatId,
             userId: res.locals.userId as string,
@@ -943,7 +943,7 @@ tabularRouter.get(
     requireAuth,
     asyncRoute(async (req, res) => {
         const result = await listTabularReviewChatMessages(
-            createServerSupabase(),
+            requestDb(res),
             {
                 reviewId: req.params.reviewId,
                 chatId: req.params.chatId,
@@ -1000,7 +1000,7 @@ tabularRouter.post("/:reviewId/chat", requireAuth, asyncRoute(async (req, res) =
             .json({ detail: "messages must include a user message" });
     }
 
-    const db = createServerSupabase();
+    const db = requestDb(res);
     // Everything before the first SSE byte: the review and its grid, the chat
     // record, the model policy, the persisted user turn, the prompt.
     const preparation = await prepareTabularChat(db, {

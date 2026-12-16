@@ -426,16 +426,20 @@ export async function syncRowsForDocumentChange(
         ),
         columns,
     );
-    // Renumber only kept rows whose position moved; one upsert per page.
-    const moved = order.flatMap((entry, sort_index) => {
-        if (!entry.row || entry.row.sort_index === sort_index) return [];
-        const { source_document_ids: _sources, ...row } = entry.row;
-        return [{ ...row, sort_index }];
-    });
+    // Renumber only kept rows whose position moved; one call per page. Only
+    // sort_index changes, so a caller acting as the user needs no more than
+    // the right to reorder rows (reorder_tabular_review_rows runs under the
+    // caller's own row-level security).
+    const moved = order.flatMap((entry, sort_index) =>
+        !entry.row || entry.row.sort_index === sort_index
+            ? []
+            : [{ id: entry.row.id, sort_index }],
+    );
     for (const batch of chunkArray(moved, 500)) {
-        const { error } = await db
-            .from("tabular_review_rows")
-            .upsert(batch, { onConflict: "id" });
+        const { error } = await db.rpc("reorder_tabular_review_rows", {
+            p_review_id: reviewId,
+            p_rows: batch,
+        });
         if (error) throw new Error(error.message);
     }
 }
