@@ -267,6 +267,17 @@ export async function findMissingUserEmails(db: Db, emails: string[]) {
     return normalizedEmails.filter((email) => !found.has(email));
 }
 
+/**
+ * A user's confirmed address, read from the account with the secret key. For
+ * code that acts for a user outside their request (a job): email-keyed grants
+ * match only an address the account has proved it owns.
+ */
+export async function loadConfirmedEmail(db: Db, userId: string): Promise<string | null> {
+    const { data, error } = await db.auth.admin.getUserById(userId);
+    if (error || !data?.user?.email || !data.user.email_confirmed_at) return null;
+    return data.user.email.toLowerCase();
+}
+
 export async function syncProfileEmail(
     db: Db,
     userId: string,

@@ -17,6 +17,8 @@ import {
 } from "./tabular.shared";
 import { createServerSupabase, type Db } from "../../lib/supabase";
 import { AppError } from "../../lib/appError";
+import { filterAccessibleDocumentIds } from "../../lib/access";
+import { loadConfirmedEmail } from "../../lib/userLookup";
 import { asReportableError } from "../../lib/httpError";
 import { reportError, setOperation } from "../../lib/observability/sentry";
 
@@ -196,6 +198,22 @@ export async function runExtractionJob(
             settled = true;
             return;
         }
+        // The job runs with the secret key, for `userId`. Review access is
+        // not document access: a row can be built from a document this user
+        // cannot open, or can no longer open. Extract nothing from it.
+        const sourceIds = row.source_document_ids ?? [];
+        const readableSourceIds = await filterAccessibleDocumentIds(
+            sourceIds,
+            userId,
+            // Read from the account, never from the job: a payload is not proof.
+            await loadConfirmedEmail(db, userId),
+            db,
+        );
+        if (readableSourceIds.length !== sourceIds.length)
+            throw new AppError(
+                "tabular.generation_failed",
+                "The requester cannot read every source document of this row",
+            );
 
         // 3. Current cell state for this row, keyed by column.
         const { data: cells, error: cellError } = await db
