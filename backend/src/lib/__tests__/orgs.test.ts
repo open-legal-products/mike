@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ownerlessRpcResult } from "../../__tests__/helpers/ownerlessRpc";
 import { handoverRpcResult } from "../../__tests__/helpers/handoverRpc";
+import { orgRpcResult } from "../../__tests__/helpers/orgRpc";
 import { tableDb } from "../../__tests__/helpers/tableDb";
 import {
     acceptInvitation,
@@ -158,7 +159,8 @@ function makeDb(initial: Record<string, Row[]>) {
             })() : null) ??
             (name === "list_org_private_content_access" ? { data: [], error: null } : null) ??
             ownerlessRpcResult(tables, name, args) ??
-            handoverRpcResult(tables, name, args) ?? {
+            handoverRpcResult(tables, name, args) ??
+            orgRpcResult(tables, name, args) ?? {
                 data: null,
                 error: { message: `unexpected rpc ${name}` },
             },
@@ -711,25 +713,20 @@ describe("last-owner protection", () => {
                 { id: "m2", org_id: "o1", user_id: "owner2", role: "owner" },
             ],
         });
-        const realFrom = db.from.bind(db);
-        db.from = (table: string) => {
-            const builder = realFrom(table);
-            if (table !== "org_members") return builder;
-            const originalUpdate = builder.update.bind(builder);
-            builder.update = (payload: Row) => {
-                originalUpdate(payload);
-                builder.single = async () => ({
-                    data: null,
-                    error: {
-                        code: "23514",
-                        message:
-                            'new row violates check "An organization must keep at least one owner"',
-                    },
-                });
-                return builder;
-            };
-            return builder;
-        };
+        // The role change is made by set_org_member_role, where the trigger
+        // fires.
+        const realRpc = db.rpc.bind(db);
+        db.rpc = async (name: string, args?: Row) =>
+            name === "set_org_member_role"
+                ? {
+                      data: null,
+                      error: {
+                          code: "23514",
+                          message:
+                              'new row violates check "An organization must keep at least one owner"',
+                      },
+                  }
+                : realRpc(name, args);
         await expect(
             updateMember(db, {
                 actorId: "owner1",

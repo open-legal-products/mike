@@ -44,7 +44,6 @@ import {
     loadOwnerlessOrgItemIds,
     normalizeEmail,
     resolveOrgContentRole,
-    strongerOrgRole,
     type OrgRole,
 } from "./access";
 import { isOrgAccessOverrideRole } from "./orgAccessOverrides";
@@ -53,7 +52,7 @@ import { log } from "./log";
 
 type DbError = { code?: string; message: string } | null;
 
-/** How long a pending invitation stays acceptable. */
+/** How long a pending invitation stays acceptable (create_org_invitation). */
 export const INVITATION_TTL_DAYS = 14;
 
 /**
@@ -88,15 +87,6 @@ export type InvitationStatus =
     | "expired";
 
 /**
- * The existence pre-checks in createInvitation race with concurrent inserts;
- * the unique indexes backstop correctness, but a raw 23505 would surface as a
- * 500. Map it onto the same 409 the sequential path returns.
- */
-function isUniqueViolation(error: DbError): boolean {
-    return error?.code === "23505";
-}
-
-/**
  * The org_members_protect_last_owner trigger closes the read-then-act race on
  * last-owner protection at the DB level; when it fires, translate its 23514
  * into the same `last_owner` result the sequential in-process check produces.
@@ -106,6 +96,29 @@ function isLastOwnerViolation(error: DbError): boolean {
         error?.code === "23514" &&
         (error?.message ?? "").includes("at least one owner")
     );
+}
+
+/** The first row of a set-returning function's result. */
+function firstRow<T>(data: unknown): T | null {
+    if (Array.isArray(data)) return (data[0] as T | undefined) ?? null;
+    return (data as T | null) ?? null;
+}
+
+/**
+ * The outcome row of an invitation function (create_org_invitation,
+ * change_org_invitation): what happened, and the invitation as it now is.
+ */
+type InvitationOutcome = {
+    outcome: string;
+    invitation: (InvitationRow & { invited_by_email?: string | null }) | null;
+};
+
+/** An invitation as the admin endpoints return it, without the inviter's address. */
+function invitationRow(
+    row: InvitationRow & { invited_by_email?: string | null },
+): InvitationRow {
+    const { invited_by_email: _inviter, ...invitation } = row;
+    return invitation;
 }
 
 export type OrgResult<T> =
@@ -189,28 +202,20 @@ export async function createOrg(
     if (!name)
         return { ok: false, kind: "validation", detail: "name is required" };
 
-    const { data: org, error } = await db
-        .from("organizations")
-        .insert({ name, created_by: params.userId })
-        .select("*")
-        .single();
+    // The organization and its creator's ownership are written together
+    // (create_organization), so there is never an org without an owner. This
+    // is the ONLY path that adds a member without an accepted invitation.
+    const { data, error } = await db.rpc("create_organization", {
+        p_name: name,
+        p_actor_id: params.userId,
+    });
+    const org = firstRow<Record<string, unknown> & { id: string }>(data);
     if (error || !org)
         return {
             ok: false,
             kind: "db_error",
             detail: error?.message ?? "Failed to create organization",
         };
-
-    // The creator is the org's first owner. This is the ONLY path that writes
-    // org_members without an accepted invitation.
-    const { error: memberError } = await db
-        .from("org_members")
-        .insert({ org_id: org.id, user_id: params.userId, role: "owner" });
-    if (memberError) {
-        // Roll back the org so we never leave an org without an owner.
-        await db.from("organizations").delete().eq("id", org.id);
-        return { ok: false, kind: "db_error", detail: memberError.message };
-    }
 
     await recordAudit(db, {
         userId: params.userId, userEmail: params.userEmail,
@@ -586,16 +591,21 @@ export async function updateMember(
         if (owners <= 1) return { ok: false, kind: "last_owner" };
     }
 
-    const { data: member, error } = await db
-        .from("org_members")
-        .update({ role: nextRole, updated_at: new Date().toISOString() })
-        .eq("org_id", params.orgId)
-        .eq("user_id", params.targetUserId)
-        .select("*")
-        .single();
+    // set_org_member_role checks both ends again under a lock on the
+    // organization, and the last-owner trigger still has the final say.
+    const { data, error } = await db.rpc("set_org_member_role", {
+        p_org_id: params.orgId,
+        p_actor_id: params.actorId,
+        p_target_user_id: params.targetUserId,
+        p_role: nextRole,
+    });
+    const member = firstRow<Record<string, unknown>>(data);
     if (error || !member) {
         if (isLastOwnerViolation(error))
             return { ok: false, kind: "last_owner" };
+        if (error?.code === "42501") return { ok: false, kind: "owner_required" };
+        if (error?.code === "P0002" || (!error && !member))
+            return { ok: false, kind: "not_found" };
         return {
             ok: false,
             kind: "db_error",
@@ -630,10 +640,14 @@ async function loadMemberHandover(
     db: Db,
     orgId: string,
     userIds: string[],
+    actorId: string,
 ): Promise<{ ok: true; handover: MemberHandover } | { ok: false; detail: string }> {
-    const { data, error } = await db.rpc("org_members_departure_items", {
+    // Answered only to somebody who may remove each of these members: the
+    // function checks the same rule as authorizeRemovals.
+    const { data, error } = await db.rpc("org_member_departure_preview", {
         p_org_id: orgId,
         p_user_ids: userIds,
+        p_actor_id: actorId,
     });
     // Fail closed until the migration is installed: an empty fallback could
     // remove a member without the shared handover or private retention preview.
@@ -746,7 +760,7 @@ export async function getMemberHandover(
     const userIds = [...new Set([params.targetUserId, ...((otherIds ?? []) as string[])])];
     for (const gate of await authorizeRemovals(db, { ...params, targetUserIds: userIds }))
         if (!gate.ok) return gate;
-    const loaded = await loadMemberHandover(db, params.orgId, userIds);
+    const loaded = await loadMemberHandover(db, params.orgId, userIds, params.actorId);
     if (!loaded.ok)
         return { ok: false, kind: "db_error", detail: loaded.detail };
     return { ok: true, handover: loaded.handover };
@@ -788,6 +802,7 @@ export async function removeMember(
         db,
         params.orgId,
         [params.targetUserId],
+        params.actorId,
     );
     if (!loaded.ok)
         return { ok: false, kind: "db_error", detail: loaded.detail };
@@ -904,11 +919,6 @@ function presentInvitation(row: InvitationRow) {
     return { ...row, status: isExpired(row) ? "expired" : row.status };
 }
 
-function invitationExpiry(): string {
-    return new Date(
-        Date.now() + INVITATION_TTL_DAYS * 24 * 60 * 60 * 1000,
-    ).toISOString();
-}
 
 export async function createInvitation(
     db: Db,
@@ -964,114 +974,79 @@ export async function createInvitation(
     if (!canManageOrgRole(actorRole, role))
         return { ok: false, kind: "owner_required" };
 
-    // Someone who already belongs here needs no invitation. Resolved through
-    // the mirrored profile email so the check never scans auth.users.
-    const { data: profile } = await db
-        .from("user_profiles")
-        .select("user_id")
-        .eq("email", email)
-        .maybeSingle();
-    const existingUserId = (profile as { user_id?: string } | null)?.user_id;
-    if (existingUserId) {
-        const existingRole = await getOrgRole(
-            existingUserId,
-            params.orgId,
-            db,
-        );
-        if (existingRole)
-            return {
-                ok: false,
-                kind: "conflict",
-                detail: "That person is already a member of this organization",
-            };
-    }
-
-    // One live invitation per (org, email). A previously expired one is
-    // re-openable: refresh it in place rather than accumulating dead rows.
-    const { data: existingInvite } = await db
-        .from("org_invitations")
-        .select("*")
-        .eq("org_id", params.orgId)
-        .eq("email", email)
-        .eq("status", "pending")
-        .maybeSingle();
-    const live = existingInvite as InvitationRow | null;
-    if (live && !isExpired(live))
-        return {
-            ok: false,
-            kind: "conflict",
-            detail: "That email already has a pending invitation",
-        };
-    if (live) {
-        const { data: refreshed, error: refreshError } = await db
-            .from("org_invitations")
-            .update({
-                role,
-                invited_by: params.actorId,
-                expires_at: invitationExpiry(),
-            })
-            .eq("id", live.id)
-            .select("*")
-            .single();
-        if (refreshError || !refreshed)
-            return {
-                ok: false,
-                kind: "db_error",
-                detail: refreshError?.message ?? "Failed to create invitation",
-            };
-        await recordAudit(db, {
-            userId: params.actorId,
-            userEmail: params.actorEmail ?? null,
-            action: "org.invite.created",
-            title: email,
-            detail: { org_id: params.orgId, role, invitation_id: live.id },
-        });
-        return {
-            ok: true,
-            invitation: presentInvitation(refreshed as InvitationRow),
-        };
-    }
-
-    const { data: invitation, error } = await db
-        .from("org_invitations")
-        .insert({
-            org_id: params.orgId,
-            email,
-            role,
-            invited_by: params.actorId,
-            status: "pending",
-            expires_at: invitationExpiry(),
-        })
-        .select("*")
-        .single();
-    if (error || !invitation) {
-        if (isUniqueViolation(error))
-            return {
-                ok: false,
-                kind: "conflict",
-                detail: "That email already has a pending invitation",
-            };
-        return {
-            ok: false,
-            kind: "db_error",
-            detail: error?.message ?? "Failed to create invitation",
-        };
-    }
+    // The membership and pending-invitation checks and the write happen in
+    // one transaction (create_org_invitation), which re-checks the actor's
+    // standing. An expired pending invitation is refreshed in place rather
+    // than accumulating dead rows; the unique index backstops a race.
+    const { data, error } = await db.rpc("create_org_invitation", {
+        p_org_id: params.orgId,
+        p_actor_id: params.actorId,
+        p_email: email,
+        p_role: role,
+    });
+    if (error)
+        return { ok: false, kind: "db_error", detail: error.message };
+    const result = firstRow<InvitationOutcome>(data);
+    const failed = invitationFailure(result?.outcome);
+    if (failed) return failed;
+    if (!result?.invitation)
+        return { ok: false, kind: "db_error", detail: "Failed to create invitation" };
+    const invitation = invitationRow(result.invitation);
     await recordAudit(db, {
         userId: params.actorId,
         userEmail: params.actorEmail ?? null,
         action: "org.invite.created",
         title: email,
-        detail: {
-            org_id: params.orgId,
-            role,
-            invitation_id: (invitation as { id: string }).id,
-        },
+        detail: { org_id: params.orgId, role, invitation_id: invitation.id },
     });
-    return {
-        ok: true,
-        invitation: presentInvitation(invitation as InvitationRow),
-    };
+    return { ok: true, invitation: presentInvitation(invitation) };
+}
+
+/**
+ * The failure an invitation function's outcome stands for, or null when it
+ * succeeded. Someone already in the organization, or an address with a live
+ * invitation, is a conflict; the rest mirror the role checks.
+ */
+function invitationFailure(
+    outcome: string | undefined,
+): Extract<OrgResult<never>, { ok: false }> | null {
+    switch (outcome) {
+        case "created":
+        case "refreshed":
+        case "cancelled":
+        case "resent":
+            return null;
+        case "member_exists":
+            return {
+                ok: false,
+                kind: "conflict",
+                detail: "That person is already a member of this organization",
+            };
+        case "pending_exists":
+            return {
+                ok: false,
+                kind: "conflict",
+                detail: "That email already has a pending invitation",
+            };
+        case "answered":
+            return {
+                ok: false,
+                kind: "conflict",
+                detail: "That invitation has already been answered",
+            };
+        case "forbidden":
+            return { ok: false, kind: "forbidden" };
+        case "owner_required":
+            return { ok: false, kind: "owner_required" };
+        case "not_found":
+            return { ok: false, kind: "not_found" };
+        default:
+            return {
+                ok: false,
+                kind: "db_error",
+                detail: "Unexpected invitation outcome",
+            };
+    }
 }
 
 export async function listInvitations(
@@ -1083,28 +1058,58 @@ export async function listInvitations(
     // The roster of who has been asked to join is administrative detail.
     if (!isOrgAdmin(role)) return { ok: false, kind: "forbidden" };
 
-    const { data, error } = await db
-        .from("org_invitations")
-        .select("*")
-        .eq("org_id", params.orgId)
-        .order("created_at", { ascending: false });
+    const { data, error } = await db.rpc("list_org_invitations", {
+        p_org_id: params.orgId,
+        p_actor_id: params.userId,
+    });
+    if (error?.code === "42501") return { ok: false, kind: "forbidden" };
     if (error) return { ok: false, kind: "db_error", detail: error.message };
-    const rows = (data ?? []) as InvitationRow[];
-    const profiles = await attachProfiles(
-        db,
-        rows
-            .filter((r) => r.invited_by)
-            .map((r) => ({ user_id: r.invited_by as string })),
-    );
+    const rows = (data ?? []) as (InvitationRow & {
+        invited_by_email?: string | null;
+    })[];
     return {
         ok: true,
         invitations: rows.map((r) => ({
-            ...presentInvitation(r),
-            invited_by_email: r.invited_by
-                ? (profiles.get(r.invited_by)?.email ?? null)
-                : null,
+            ...presentInvitation(invitationRow(r)),
+            invited_by_email: r.invited_by ? (r.invited_by_email ?? null) : null,
         })),
     };
+}
+
+/**
+ * Withdraw or extend a pending invitation (change_org_invitation). An admin
+ * invitation is an owner's appointment in progress, so only an owner may
+ * withdraw or extend one. A cancelled invitation reads as missing: it was
+ * withdrawn by an admin, not answered by the recipient, and the client's
+ * "may have been cancelled" copy is written for that branch.
+ */
+async function changeInvitation(
+    db: Db,
+    params: { actorId: string; orgId: string; invitationId: string },
+    action: "cancel" | "resend",
+): Promise<
+    | { ok: true; invitation: InvitationRow }
+    | Extract<OrgResult<never>, { ok: false }>
+> {
+    const actorRole = await getOrgRole(params.actorId, params.orgId, db);
+    if (!actorRole) return { ok: false, kind: "not_found" };
+    if (!isOrgAdmin(actorRole)) return { ok: false, kind: "forbidden" };
+
+    const { data, error } = await db.rpc("change_org_invitation", {
+        p_org_id: params.orgId,
+        p_actor_id: params.actorId,
+        p_invitation_id: params.invitationId,
+        p_action: action,
+    });
+    // A malformed id names nothing.
+    if (error?.code === "22P02") return { ok: false, kind: "not_found" };
+    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    const result = firstRow<InvitationOutcome>(data);
+    const failed = invitationFailure(result?.outcome);
+    if (failed) return failed;
+    if (!result?.invitation)
+        return { ok: false, kind: "db_error", detail: "Failed to update invitation" };
+    return { ok: true, invitation: invitationRow(result.invitation) };
 }
 
 export async function cancelInvitation(
@@ -1116,48 +1121,14 @@ export async function cancelInvitation(
         invitationId: string;
     },
 ): Promise<OrgResult<Record<never, never>>> {
-    const actorRole = await getOrgRole(params.actorId, params.orgId, db);
-    if (!actorRole) return { ok: false, kind: "not_found" };
-    if (!isOrgAdmin(actorRole)) return { ok: false, kind: "forbidden" };
-
-    const { data: invite } = await db
-        .from("org_invitations")
-        .select("*")
-        .eq("id", params.invitationId)
-        .eq("org_id", params.orgId)
-        .maybeSingle();
-    const row = invite as InvitationRow | null;
-    if (!row) return { ok: false, kind: "not_found" };
-    // An admin invitation is an owner's appointment in progress; an admin
-    // withdrawing it would be overruling one.
-    if (!canManageOrgRole(actorRole, row.role))
-        return { ok: false, kind: "owner_required" };
-    // A cancelled invitation was withdrawn by an admin, not answered by the
-    // recipient — reporting it as "already answered" tells them something
-    // untrue about their own actions. It reads as missing instead, which is
-    // the branch the client's "may have been cancelled" copy is written for.
-    if (row.status === "cancelled") return { ok: false, kind: "not_found" };
-    if (row.status !== "pending")
-        return {
-            ok: false,
-            kind: "conflict",
-            detail: "That invitation has already been answered",
-        };
-
-    const { error } = await db
-        .from("org_invitations")
-        .update({
-            status: "cancelled",
-            cancelled_at: new Date().toISOString(),
-        })
-        .eq("id", row.id);
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    const changed = await changeInvitation(db, params, "cancel");
+    if (!changed.ok) return changed;
     await recordAudit(db, {
         userId: params.actorId,
         userEmail: params.actorEmail ?? null,
         action: "org.invite.cancelled",
-        title: row.email,
-        detail: { org_id: params.orgId, invitation_id: row.id },
+        title: changed.invitation.email,
+        detail: { org_id: params.orgId, invitation_id: changed.invitation.id },
     });
     return { ok: true };
 }
@@ -1171,66 +1142,26 @@ export async function resendInvitation(
         invitationId: string;
     },
 ): Promise<OrgResult<{ invitation: Record<string, unknown> }>> {
-    const actorRole = await getOrgRole(params.actorId, params.orgId, db);
-    if (!actorRole) return { ok: false, kind: "not_found" };
-    if (!isOrgAdmin(actorRole)) return { ok: false, kind: "forbidden" };
-
-    const { data: invite } = await db
-        .from("org_invitations")
-        .select("*")
-        .eq("id", params.invitationId)
-        .eq("org_id", params.orgId)
-        .maybeSingle();
-    const row = invite as InvitationRow | null;
-    if (!row) return { ok: false, kind: "not_found" };
-    // Extending an admin invitation keeps an appointment open, so it takes
-    // the same standing as making one.
-    if (!canManageOrgRole(actorRole, row.role))
-        return { ok: false, kind: "owner_required" };
     // Resending an answered invitation would silently re-open a decision the
     // recipient already made. Only pending ones (expired included) refresh.
-    // A cancelled invitation was withdrawn by an admin, not answered by the
-    // recipient — reporting it as "already answered" tells them something
-    // untrue about their own actions. It reads as missing instead, which is
-    // the branch the client's "may have been cancelled" copy is written for.
-    if (row.status === "cancelled") return { ok: false, kind: "not_found" };
-    if (row.status !== "pending")
-        return {
-            ok: false,
-            kind: "conflict",
-            detail: "That invitation has already been answered",
-        };
-
-    const { data: refreshed, error } = await db
-        .from("org_invitations")
-        .update({ expires_at: invitationExpiry() })
-        .eq("id", row.id)
-        .select("*")
-        .single();
-    if (error || !refreshed)
-        return {
-            ok: false,
-            kind: "db_error",
-            detail: error?.message ?? "Failed to resend invitation",
-        };
+    const changed = await changeInvitation(db, params, "resend");
+    if (!changed.ok) return changed;
     await recordAudit(db, {
         userId: params.actorId,
         userEmail: params.actorEmail ?? null,
         action: "org.invite.resent",
-        title: row.email,
-        detail: { org_id: params.orgId, invitation_id: row.id },
+        title: changed.invitation.email,
+        detail: { org_id: params.orgId, invitation_id: changed.invitation.id },
     });
-    return {
-        ok: true,
-        invitation: presentInvitation(refreshed as InvitationRow),
-    };
+    return { ok: true, invitation: presentInvitation(changed.invitation) };
 }
 
 /**
- * Invitations addressed to the caller. Matching is by normalized email, which
- * is what makes claim-after-signup work: an invitation created before the
- * recipient had an account is waiting for them the moment their profile
- * carries that address.
+ * Invitations addressed to the caller. Matching is by the caller's confirmed,
+ * normalized address, which is what makes claim-after-signup work: an
+ * invitation created before the recipient had an account is waiting for them
+ * the moment their account carries that address. The invitee is not a member
+ * yet, so list_my_org_invitations is how they see the organization's name.
  */
 export async function listMyInvitations(
     db: Db,
@@ -1239,81 +1170,83 @@ export async function listMyInvitations(
     const email = normalizeEmail(params.userEmail);
     if (!email) return { ok: true, invitations: [] };
 
-    const { data, error } = await db
-        .from("org_invitations")
-        .select("*")
-        .eq("email", email)
-        .eq("status", "pending")
-        .order("created_at", { ascending: false });
+    const { data, error } = await db.rpc("list_my_org_invitations", {
+        p_user_email: email,
+    });
     if (error) return { ok: false, kind: "db_error", detail: error.message };
-
-    const rows = ((data ?? []) as InvitationRow[]).filter((r) => !isExpired(r));
-    if (rows.length === 0) return { ok: true, invitations: [] };
-
-    const orgIds = [...new Set(rows.map((r) => r.org_id))];
-    const { data: orgs } = await db
-        .from("organizations")
-        .select("id, name")
-        .in("id", orgIds)
-        .is("deleted_at", null);
-    const nameById = new Map(
-        ((orgs ?? []) as { id: string; name: string }[]).map((o) => [
-            o.id,
-            o.name,
-        ]),
-    );
-    const profiles = await attachProfiles(
-        db,
-        rows
-            .filter((r) => r.invited_by)
-            .map((r) => ({ user_id: r.invited_by as string })),
-    );
+    const rows = (data ?? []) as (InvitationRow & {
+        org_name?: string | null;
+        invited_by_email?: string | null;
+    })[];
     return {
         ok: true,
-        invitations: rows.filter((r) => nameById.has(r.org_id)).map((r) => ({
-            ...presentInvitation(r),
-            org_name: nameById.get(r.org_id) ?? null,
-            invited_by_email: r.invited_by
-                ? (profiles.get(r.invited_by)?.email ?? null)
-                : null,
-        })),
+        invitations: rows
+            .filter((r) => !isExpired(r))
+            .map((r) => {
+                const { org_name: orgName, ...row } = r;
+                return {
+                    ...presentInvitation(invitationRow(row)),
+                    org_name: orgName ?? null,
+                    invited_by_email: r.invited_by
+                        ? (r.invited_by_email ?? null)
+                        : null,
+                };
+            }),
     };
 }
 
-/** Load an invitation and verify it is this caller's to answer. */
-async function loadAnswerableInvitation(
+type AnswerOutcome = {
+    outcome: string;
+    org_id: string | null;
+    role: OrgRole | null;
+    invited_role: OrgRole | null;
+    email: string | null;
+};
+
+/**
+ * Accept or decline an invitation addressed to the caller
+ * (answer_org_invitation). An invitation addressed to somebody else is
+ * reported as missing rather than forbidden: otherwise the 403/404 split
+ * would confirm that a given invitation id exists for some other address.
+ */
+async function answerInvitation(
     db: Db,
-    params: { userEmail?: string | null; invitationId: string },
+    params: { userId: string; userEmail?: string | null; invitationId: string },
+    accept: boolean,
 ): Promise<
-    | { ok: true; invitation: InvitationRow }
-    | Extract<OrgResult<unknown>, { ok: false }>
+    | { ok: true; answer: AnswerOutcome & { org_id: string; email: string } }
+    | Extract<OrgResult<never>, { ok: false }>
 > {
     const email = normalizeEmail(params.userEmail);
-    const { data } = await db
-        .from("org_invitations")
-        .select("*, organizations!inner(id)")
-        .is("organizations.deleted_at", null)
-        .eq("id", params.invitationId)
-        .maybeSingle();
-    const row = data as InvitationRow | null;
-    // An invitation addressed to somebody else is reported as missing rather
-    // than forbidden: otherwise the 403/404 split would confirm that a given
-    // invitation id exists for some other address.
-    if (!row || !email || row.email !== email)
-        return { ok: false, kind: "not_found" };
-    // A cancelled invitation was withdrawn by an admin, not answered by the
-    // recipient — reporting it as "already answered" tells them something
-    // untrue about their own actions. It reads as missing instead, which is
-    // the branch the client's "may have been cancelled" copy is written for.
-    if (row.status === "cancelled") return { ok: false, kind: "not_found" };
-    if (row.status !== "pending")
-        return {
-            ok: false,
-            kind: "conflict",
-            detail: "That invitation has already been answered",
-        };
-    if (isExpired(row)) return { ok: false, kind: "expired" };
-    return { ok: true, invitation: row };
+    if (!email) return { ok: false, kind: "not_found" };
+    const { data, error } = await db.rpc("answer_org_invitation", {
+        p_invitation_id: params.invitationId,
+        p_user_id: params.userId,
+        p_user_email: email,
+        p_accept: accept,
+    });
+    if (error?.code === "22P02") return { ok: false, kind: "not_found" };
+    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    const answer = firstRow<AnswerOutcome>(data);
+    switch (answer?.outcome) {
+        case "accepted":
+        case "declined":
+            if (!answer.org_id || !answer.email)
+                return { ok: false, kind: "db_error", detail: "Failed to answer invitation" };
+            return { ok: true, answer: { ...answer, org_id: answer.org_id, email: answer.email } };
+        case "answered":
+            return {
+                ok: false,
+                kind: "conflict",
+                detail: "That invitation has already been answered",
+            };
+        case "expired":
+            return { ok: false, kind: "expired" };
+        case "not_found":
+            return { ok: false, kind: "not_found" };
+        default:
+            return { ok: false, kind: "db_error", detail: "Unexpected invitation outcome" };
+    }
 }
 
 export async function acceptInvitation(
@@ -1324,63 +1257,32 @@ export async function acceptInvitation(
         invitationId: string;
     },
 ): Promise<OrgResult<{ org_id: string; role: OrgRole }>> {
-    const loaded = await loadAnswerableInvitation(db, params);
-    if (!loaded.ok) return loaded;
-    const invite = loaded.invitation;
-
     // Acceptance is the only door through which org_members rows appear
-    // (apart from an org's creator). Idempotent for the already-a-member
-    // case: mark the invitation answered rather than 500ing on the unique.
-    const existing = await getOrgRole(params.userId, invite.org_id, db);
-    // Roles are FLOORS, not ceilings. Accepting an admin invitation while
-    // already a member raises you to admin; accepting a member invitation
-    // while already an admin or owner leaves you where you are, because an
-    // invitation is an offer of access, not an instruction to reduce it.
-    // Demotion is what PATCH /orgs/:orgId/members exists for, where an owner
-    // does it on purpose and the last-owner guard gets a say.
-    const effectiveRole: OrgRole = existing
-        ? strongerOrgRole(existing, invite.role)
-        : invite.role;
-
-    if (!existing) {
-        const { error } = await db.from("org_members").insert({
-            org_id: invite.org_id,
-            user_id: params.userId,
-            role: effectiveRole,
-        });
-        if (error && !isUniqueViolation(error))
-            return { ok: false, kind: "db_error", detail: error.message };
-    } else if (effectiveRole !== existing) {
-        const { error } = await db
-            .from("org_members")
-            .update({ role: effectiveRole, updated_at: new Date().toISOString() })
-            .eq("org_id", invite.org_id)
-            .eq("user_id", params.userId);
-        if (error) return { ok: false, kind: "db_error", detail: error.message };
-    }
-
-    const { error: updateError } = await db
-        .from("org_invitations")
-        .update({ status: "accepted", accepted_at: new Date().toISOString() })
-        .eq("id", invite.id);
-    if (updateError)
-        return { ok: false, kind: "db_error", detail: updateError.message };
+    // (apart from an org's creator). Roles are FLOORS, not ceilings:
+    // accepting an admin invitation while already a member raises you to
+    // admin; accepting a member invitation while already an admin or owner
+    // leaves you where you are. Demotion is what PATCH
+    // /orgs/:orgId/members exists for.
+    const answered = await answerInvitation(db, params, true);
+    if (!answered.ok) return answered;
+    const { answer } = answered;
+    const role = isOrgRole(answer.role) ? answer.role : "member";
 
     await recordAudit(db, {
         userId: params.userId,
         userEmail: params.userEmail ?? null,
         action: "org.invite.accepted",
-        title: invite.email,
+        title: answer.email,
         detail: {
-            org_id: invite.org_id,
+            org_id: answer.org_id,
             // The role now in force, not the one that was offered: an audit
             // trail that records the offer cannot answer "what changed?".
-            role: effectiveRole,
-            invited_role: invite.role,
-            invitation_id: invite.id,
+            role,
+            invited_role: answer.invited_role,
+            invitation_id: params.invitationId,
         },
     });
-    return { ok: true, org_id: invite.org_id, role: effectiveRole };
+    return { ok: true, org_id: answer.org_id, role };
 }
 
 export async function declineInvitation(
@@ -1391,22 +1293,16 @@ export async function declineInvitation(
         invitationId: string;
     },
 ): Promise<OrgResult<Record<never, never>>> {
-    const loaded = await loadAnswerableInvitation(db, params);
-    if (!loaded.ok) return loaded;
-    const invite = loaded.invitation;
-
-    const { error } = await db
-        .from("org_invitations")
-        .update({ status: "declined", declined_at: new Date().toISOString() })
-        .eq("id", invite.id);
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    const answered = await answerInvitation(db, params, false);
+    if (!answered.ok) return answered;
+    const { answer } = answered;
 
     await recordAudit(db, {
         userId: params.userId,
         userEmail: params.userEmail ?? null,
         action: "org.invite.declined",
-        title: invite.email,
-        detail: { org_id: invite.org_id, invitation_id: invite.id },
+        title: answer.email,
+        detail: { org_id: answer.org_id, invitation_id: params.invitationId },
     });
     return { ok: true };
 }

@@ -13,6 +13,7 @@
 // failure.
 
 import type { Db } from "./supabase";
+import { requestsActAsUser } from "./requestDbMode";
 
 export const PERSONAL_ORG_KIND = "personal";
 
@@ -40,6 +41,10 @@ export async function isPersonalOrg(
     orgId: string | null | undefined,
 ): Promise<boolean> {
     if (!orgId) return false;
+    if (requestsActAsUser())
+        return (
+            await personalOrgIdsAmong(db, [orgId], "Failed to read the organization's kind")
+        ).has(orgId);
     const { data, error } = await db
         .from("organizations")
         .select("kind")
@@ -78,6 +83,10 @@ export async function teamOrgIdsAmong(
         ...new Set(orgIds.filter((id): id is string => typeof id === "string")),
     ];
     if (ids.length === 0) return new Set();
+    if (requestsActAsUser()) {
+        const personal = await personalOrgIdsAmong(db, ids, "Failed to read the organizations' kinds");
+        return new Set(ids.filter((id) => !personal.has(id)));
+    }
     const { data, error } = await db
         .from("organizations")
         .select("id, kind")
@@ -92,6 +101,31 @@ export async function teamOrgIdsAmong(
             .map((row) => row.id),
     );
     return new Set(ids.filter((id) => !personal.has(id)));
+}
+
+/**
+ * Which of `ids` are personal organizations, for a signed-in user's request.
+ *
+ * Any id is answered, not only organizations the caller belongs to: content
+ * shared from another person's Personal workspace must still follow the
+ * personal rules. A signed-in user cannot read organizations they do not
+ * belong to, so the question goes to personal_org_ids_among, which answers it
+ * and nothing more. A failure throws, as the direct read does.
+ */
+async function personalOrgIdsAmong(
+    db: Db,
+    ids: string[],
+    failure: string,
+): Promise<Set<string>> {
+    const { data, error } = await db.rpc("personal_org_ids_among", {
+        p_org_ids: ids,
+    });
+    if (error) throw new Error(failure);
+    return new Set(
+        ((data ?? []) as unknown[]).filter(
+            (id): id is string => typeof id === "string",
+        ),
+    );
 }
 
 /**

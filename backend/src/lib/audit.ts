@@ -4,6 +4,7 @@
 
 import { enqueueDbJob } from "./dbq/enqueue";
 import type { Db } from "./supabase";
+import { requestsActAsUser } from "./requestDbMode";
 import { AppError } from "./appError";
 import { reportError } from "./observability/sentry";
 import type { StreamStopReason } from "./streamRuns";
@@ -45,7 +46,26 @@ export async function insertAuditEvent(
   db: Db,
   event: AuditEventInput,
 ): Promise<void> {
-  const { error } = await db.from("audit_events").insert({
+  // A signed-in user cannot write the ledger: record_audit_event stamps them
+  // as the actor and checks what the event names. The secret key inserts.
+  const { error } =
+    requestsActAsUser()
+      ? await db.rpc("record_audit_event", {
+          p_user_id: event.userId,
+          p_org_id: event.orgId ?? null,
+          p_user_email: event.userEmail ?? null,
+          p_action: event.action,
+          p_status: event.status ?? "completed",
+          p_title: event.title?.slice(0, 300) ?? null,
+          p_surface: event.surface ?? null,
+          p_project_id: event.projectId ?? null,
+          p_chat_id: event.chatId ?? null,
+          p_document_id: event.documentId ?? null,
+          p_review_id: event.reviewId ?? null,
+          p_model: event.model ?? null,
+          p_detail: event.detail ?? null,
+        })
+      : await db.from("audit_events").insert({
     user_id: event.userId,
     org_id: event.orgId ?? null,
     user_email: event.userEmail ?? null,

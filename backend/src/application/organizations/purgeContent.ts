@@ -3,6 +3,7 @@ import { getOrgRole, isOrgAdmin, isOrgOwner } from "../../lib/access";
 import { recordAudit } from "../../lib/audit";
 import type { OrgResult } from "../../lib/orgs";
 import type { Db } from "../../lib/supabase";
+import { requestsActAsUser } from "../../lib/requestDbMode";
 import {
     deleteOrgSkills,
     deleteOrgDocuments,
@@ -54,6 +55,16 @@ export async function deleteOrgData(
     if (!role) return { ok: false, kind: "not_found" };
     if (!isOrgAdmin(role)) return { ok: false, kind: "forbidden" };
     if (!isOrgOwner(role)) return { ok: false, kind: "owner_required" };
+    // The purge reaches every member's work, including what is private to
+    // them and so invisible to the owner's own database session: as the
+    // signed-in user it would delete only what the owner can see and report
+    // success. Refused until it runs as a worker job.
+    if (requestsActAsUser())
+        return {
+            ok: false,
+            kind: "conflict",
+            detail: "Deleting an organization's content is not available on this deployment yet.",
+        };
 
     try {
         await PURGE[params.kind](db, params.orgId);
