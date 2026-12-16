@@ -49,6 +49,7 @@ import {
 import { isOrgAccessOverrideRole } from "./orgAccessOverrides";
 import { isPersonalOrgRow } from "./personalOrgs";
 import { log } from "./log";
+import { loadProfilesByIds } from "./userLookup";
 
 type DbError = { code?: string; message: string } | null;
 
@@ -487,14 +488,10 @@ async function attachProfiles(
     };
     let data: ProfileRow[];
     try {
-        data = await selectInBatches<ProfileRow>(
-            "member profile lookup",
+        data = await loadProfilesByIds(
+            db,
             rows.map((r) => r.user_id),
-            (batch) =>
-                db
-                    .from("user_profiles")
-                    .select("user_id, email, display_name, profile_photo")
-                    .in("user_id", batch),
+            "member profile lookup",
         );
     } catch (error) {
         // Decoration only (some callers run after a committed mutation):

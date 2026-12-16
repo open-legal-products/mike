@@ -22,6 +22,7 @@ import type { Db } from "./supabase";
 import { normalizeEmail } from "./access";
 import { isProjectRole, type ProjectRole } from "./permissions";
 import { listOrgAccessPeople, type OrgAssignableRole } from "./orgAccessOverrides";
+import { loadProfilesByEmails, loadProfilesByIds } from "./userLookup";
 
 export type ProjectGrant = {
     id: string;
@@ -99,24 +100,25 @@ export async function listProjectPeople(
     const [listed, creatorProfile] = await Promise.all([
         listProjectGrants(db, project.id),
         project.user_id
-            ? db
-                  .from("user_profiles")
-                  .select("user_id, email, display_name, profile_photo")
-                  .eq("user_id", project.user_id)
-                  .maybeSingle()
+            ? loadProfilesByIds(db, [project.user_id]).then(
+                  (rows) => ({ data: rows[0] ?? null, error: null }),
+                  (error: Error) => ({ data: null, error }),
+              )
             : Promise.resolve({ data: null, error: null }),
     ]);
     if (!listed.ok) return listed;
     if (creatorProfile.error)
         return { ok: false, detail: creatorProfile.error.message };
     const emails = listed.grants.map((grant) => grant.email);
-    const { data: profiles, error } = emails.length
-        ? await db
-              .from("user_profiles")
-              .select("user_id, email, display_name, profile_photo")
-              .in("email", emails)
-        : { data: [], error: null };
-    if (error) return { ok: false, detail: error.message };
+    let profiles: Awaited<ReturnType<typeof loadProfilesByEmails>>;
+    try {
+        profiles = await loadProfilesByEmails(db, emails);
+    } catch (error) {
+        return {
+            ok: false,
+            detail: error instanceof Error ? error.message : "Failed to load people",
+        };
+    }
     const profileByEmail = new Map(
         ((profiles ?? []) as {
             user_id: string;
@@ -482,11 +484,8 @@ export async function listProjectAdminContacts(
         { user_id: string; display_name: string | null }
     >();
     if (profileIds.length > 0) {
-        const { data } = await db
-            .from("user_profiles")
-            .select("user_id, email, display_name")
-            .in("user_id", [...new Set(profileIds)]);
-        for (const p of (data ?? []) as {
+        const data = await loadProfilesByIds(db, profileIds).catch(() => []);
+        for (const p of data as {
             user_id: string;
             email: string | null;
             display_name: string | null;
@@ -498,11 +497,8 @@ export async function listProjectAdminContacts(
         }
     }
     if (adminGrantEmails.length > 0) {
-        const { data } = await db
-            .from("user_profiles")
-            .select("user_id, email, display_name")
-            .in("email", adminGrantEmails);
-        for (const p of (data ?? []) as {
+        const data = await loadProfilesByEmails(db, adminGrantEmails).catch(() => []);
+        for (const p of data as {
             user_id: string;
             email: string | null;
             display_name: string | null;

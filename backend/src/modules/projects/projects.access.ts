@@ -11,6 +11,7 @@ import {
   normalizeEmail,
 } from "../../lib/access";
 import { can } from "../../lib/permissions";
+import { loadProfilesByIds } from "../../lib/userLookup";
 import {
   deleteProjectGrant,
   deleteProjectOrgOverride,
@@ -188,20 +189,17 @@ export async function grantProjectAccess(
       kind: "validation",
       detail: "Deny is only available for organization members",
     };
-  const creatorProfile = access.project.user_id
-    ? await db
-        .from("user_profiles")
-        .select("email")
-        .eq("user_id", access.project.user_id)
-        .maybeSingle()
-    : null;
+  // In user mode the creator is someone the caller shares this project with,
+  // so the lookup returns their address.
+  const [creatorProfile] = access.project.user_id
+    ? await loadProfilesByIds(db, [access.project.user_id]).catch(() => [])
+    : [];
   const result = await upsertProjectGrant(db, {
     projectId,
     email: body?.email,
     role,
     createdBy: userId,
-    creatorEmail:
-      (creatorProfile?.data as { email?: string | null } | null)?.email ?? null,
+    creatorEmail: creatorProfile?.email ?? null,
   });
   if (!result.ok) return sharingFailure(result);
   return { ok: true, grant: result.grant as unknown as Record<string, unknown> };

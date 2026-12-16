@@ -8,7 +8,7 @@
 import { getOrgRole, isOrgAdmin } from "./access";
 import { chunkArray } from "./arrays";
 import { mapWithConcurrency } from "./concurrency";
-import { normalizeDisplayName, normalizeEmail } from "./userLookup";
+import { loadProfilesByEmails, loadProfilesByIds, normalizeDisplayName, normalizeEmail } from "./userLookup";
 import type { Db } from "./supabase";
 import { requestsActAsUser } from "./requestAccessMode";
 import { PERSONAL_WORKSPACE } from "./workspace";
@@ -205,9 +205,16 @@ async function affectedUserNames(db: Db, events: AuditRow[]) {
         for (const batch of chunkArray(values, ID_FILTER_CHUNK)) {
             // Fetch names only, scoped to affected people on the final authorized
             // page. An ID never falls back to email, which may have changed owners.
-            const { data, error } = await db.from("user_profiles")
-                .select("user_id, email, display_name")
-                .in(column, batch);
+            // A signed-in user reads other people's names through the exact
+            // lookup functions.
+            const { data, error } = requestsActAsUser()
+                ? await (column === "email"
+                      ? loadProfilesByEmails(db, batch)
+                      : loadProfilesByIds(db, batch)
+                  ).then((rows) => ({ data: rows, error: null }), (error: unknown) => ({ data: null, error }))
+                : await db.from("user_profiles")
+                      .select("user_id, email, display_name")
+                      .in(column, batch);
             if (error) continue; // The recorded identity remains the fallback.
             for (const profile of data ?? []) {
                 const name = normalizeDisplayName(profile.display_name);
@@ -477,10 +484,15 @@ export async function queryEvents(
         // Photos belong only to actors on this authorized organization page.
         // Personal activity omits identities, and CSV exports skip this lookup.
         const profilesQuery = db.from("user_profiles");
-        const { data: profiles, error: profileError } = await (q.orgId
-            ? profilesQuery.select("user_id, display_name, profile_photo")
-            : profilesQuery.select("user_id, display_name")
-        ).in("user_id", userIds);
+        const { data: profiles, error: profileError } = requestsActAsUser()
+            ? await loadProfilesByIds(db, userIds).then(
+                  (rows) => ({ data: rows, error: null }),
+                  (error: unknown) => ({ data: null, error }),
+              )
+            : await (q.orgId
+                  ? profilesQuery.select("user_id, display_name, profile_photo")
+                  : profilesQuery.select("user_id, display_name")
+              ).in("user_id", userIds);
         if (!profileError) {
             for (const profile of profiles ?? []) {
                 displayNameByUserId.set(

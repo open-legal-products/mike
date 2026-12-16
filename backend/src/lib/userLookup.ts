@@ -126,6 +126,42 @@ export async function loadProfileIdentitiesByIds(
     );
 }
 
+/**
+ * Name, address and photo of exact user ids. In user mode the address and
+ * photo come back only for people the caller shares something with
+ * (lookup_profiles_by_ids); everyone else carries a name alone. Throws on
+ * failure.
+ */
+export async function loadProfilesByIds(
+    db: Db,
+    userIds: string[],
+    /** Names a failed read with the secret key. */
+    label = "profile lookup",
+): Promise<ProfileLookupRow[]> {
+    if (viaLookupFunctions()) return lookupByIds(db, userIds);
+    return selectInBatches<ProfileLookupRow>(label, userIds, (batch) =>
+        db.from("user_profiles").select("user_id, email, display_name, profile_photo").in("user_id", batch),
+    );
+}
+
+/**
+ * The accounts registered under exact addresses (lower-cased), with name and
+ * address. In user mode the photo comes back only for people the caller
+ * shares something with (lookup_profiles_by_emails). Throws on failure.
+ */
+export async function loadProfilesByEmails(
+    db: Db,
+    emails: string[],
+    /** Names a failed read with the secret key. */
+    label = "profile lookup by email",
+): Promise<ProfileLookupRow[]> {
+    const normalized = [...new Set(emails.map(normalizeEmail).filter(Boolean))];
+    if (viaLookupFunctions()) return lookupByEmails(db, normalized);
+    return selectInBatches<ProfileLookupRow>(label, normalized, (batch) =>
+        db.from("user_profiles").select("user_id, email, display_name, profile_photo").in("email", batch),
+    );
+}
+
 export type CreatorProfile = {
     display_name: string | null;
     /** Only lists that already expose creator emails may pass this on. */

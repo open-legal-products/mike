@@ -1,5 +1,6 @@
 import type { Db } from "./supabase";
 import { selectInBatches } from "./batchedQuery";
+import { loadProfilesByEmails, loadProfilesByIds } from "./userLookup";
 import type { ProjectRole } from "./permissions";
 
 // Declared here rather than imported from ./access, which imports this file.
@@ -120,9 +121,10 @@ export async function findOrgMembersByEmail(
     let profiles: { user_id: string; email: string }[];
     let memberships: { user_id: string; role: unknown }[];
     try {
-        profiles = await selectInBatches("member profiles by email", emails, (batch) =>
-            db.from("user_profiles").select("user_id, email").in("email", batch),
-        );
+        profiles = (await loadProfilesByEmails(db, emails, "member profiles by email")).map((profile) => ({
+            user_id: profile.user_id,
+            email: profile.email ?? "",
+        }));
         memberships = await selectInBatches(
             "organization memberships",
             profiles.map((profile) => profile.user_id),
@@ -271,14 +273,15 @@ export async function listOrgAccessPeople(
     const userIds = memberRows.map(
         (membership) => membership.user_id,
     );
-    const { data: profiles, error: profilesError } = userIds.length
-        ? await db
-              .from("user_profiles")
-              .select("user_id, email, display_name, profile_photo")
-              .in("user_id", userIds)
-        : { data: [], error: null };
-    if (profilesError)
-        return { ok: false, detail: profilesError.message };
+    let profiles: Awaited<ReturnType<typeof loadProfilesByIds>>;
+    try {
+        profiles = await loadProfilesByIds(db, userIds);
+    } catch (error) {
+        return {
+            ok: false,
+            detail: error instanceof Error ? error.message : "Failed to load people",
+        };
+    }
 
     const overrideByUserId = new Map(
         listed.overrides.map((override) => [override.user_id, override.role]),
