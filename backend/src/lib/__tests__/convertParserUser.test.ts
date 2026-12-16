@@ -84,6 +84,12 @@ afterEach(async () => {
 });
 
 describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("LibreOffice through the backend image's helper", () => {
+  // On Linux the helper's fixed jail would be used, and it exists only in the
+  // image: the stand-in helper works outside it, as it does on macOS.
+  beforeEach(() => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+  });
+
   it("starts in its own process group, in a workspace shared only with the parser user's group", async () => {
     const fake = await helper();
     expect((await convert.docxToPdf(RTF)).toString()).toBe("converted");
