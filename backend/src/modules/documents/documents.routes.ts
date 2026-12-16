@@ -9,7 +9,7 @@ import type { ParamsFlatDictionary } from "express-serve-static-core";
 import type { Readable } from "node:stream";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
-import { createServerSupabase } from "../../lib/supabase";
+import { requestDb } from "../../lib/userDb";
 import { sendServiceFailure } from "../../lib/serviceResult";
 import { sendInternalError } from "../../lib/httpError";
 import { pipeToResponse } from "../../lib/pipeToResponse";
@@ -37,7 +37,7 @@ export const documentsRouter = Router();
 
 // One bounded poll replaces a request per converting document.
 documentsRouter.post("/status", requireAuth, asyncRoute(async (req, res) => {
-    const result = await getDocumentStatuses(createServerSupabase(), {
+    const result = await getDocumentStatuses(requestDb(res), {
         documentIds: req.body?.document_ids,
         userId: res.locals.userId as string,
         userEmail: res.locals.userEmail as string | undefined,
@@ -53,7 +53,7 @@ documentsRouter.get("/:documentId", requireAuth, asyncRoute(async (req, res) => 
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
     const { documentId } = req.params;
-    const db = createServerSupabase();
+    const db = requestDb(res);
 
     const result = await getDocument(documentId, userId, userEmail, db);
     if (!result.ok) {
@@ -74,7 +74,7 @@ documentsRouter.delete("/:documentId", requireAuth, asyncRoute(async (req, res) 
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
     const { documentId } = req.params;
-    const db = createServerSupabase();
+    const db = requestDb(res);
 
     const result = await deleteDocument(documentId, userId, db, userEmail);
     if (!result.ok) {
@@ -95,7 +95,7 @@ documentsRouter.get("/:documentId/display", requireAuth, asyncRoute(async (req, 
     const { documentId } = req.params;
     const versionIdParam =
         typeof req.query.version_id === "string" ? req.query.version_id : null;
-    const db = createServerSupabase();
+    const db = requestDb(res);
 
     const result = await getDisplayableVersion(
         documentId,
@@ -125,7 +125,7 @@ documentsRouter.get("/:documentId/file", requireAuth, asyncRoute(async (req, res
     const { documentId } = req.params;
     const versionIdParam =
         typeof req.query.version_id === "string" ? req.query.version_id : null;
-    const db = createServerSupabase();
+    const db = requestDb(res);
 
     const result = await getFileStreamSource(
         documentId,
@@ -178,7 +178,7 @@ documentsRouter.post("/download-zip", requireAuth, asyncRoute(async (req, res) =
             .status(400)
             .json({ detail: "document_ids or folder_ids is required" });
 
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await resolveZipExportDocuments(
         { documentIds, folderIds, userId, userEmail },
         db,
@@ -235,7 +235,7 @@ documentsRouter.get("/:documentId/url", requireAuth, asyncRoute(async (req, res)
     const { documentId } = req.params;
     const versionIdParam =
         typeof req.query.version_id === "string" ? req.query.version_id : null;
-    const db = createServerSupabase();
+    const db = requestDb(res);
 
     const result = await getDownloadUrl(
         documentId,
@@ -259,7 +259,7 @@ documentsRouter.get("/:documentId/versions", requireAuth, asyncRoute(async (req,
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
     const { documentId } = req.params;
-    const db = createServerSupabase();
+    const db = requestDb(res);
 
     const result = await listVersions(documentId, userId, userEmail, db);
     if (!result.ok)
@@ -286,7 +286,7 @@ documentsRouter.post(
             typeof req.body?.source_document_id === "string"
                 ? req.body.source_document_id
                 : "";
-        const db = createServerSupabase();
+        const db = requestDb(res);
 
         if (!sourceDocumentId) {
             return void res
@@ -344,7 +344,7 @@ documentsRouter.patch(
         const userId = res.locals.userId as string;
         const userEmail = res.locals.userEmail as string | undefined;
         const { documentId, versionId } = req.params;
-        const db = createServerSupabase();
+        const db = requestDb(res);
 
         const result = await renameVersion(
             {
@@ -375,7 +375,7 @@ documentsRouter.delete(
         const userId = res.locals.userId as string;
         const userEmail = res.locals.userEmail as string | undefined;
         const { documentId, versionId } = req.params;
-        const db = createServerSupabase();
+        const db = requestDb(res);
 
         const result = await deleteVersion(
             documentId,
@@ -410,7 +410,7 @@ async function handleEditResolution(
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
     const { documentId, editId } = req.params;
-    const db = createServerSupabase();
+    const db = requestDb(res);
 
     const result = await resolveEdit(
         mode,

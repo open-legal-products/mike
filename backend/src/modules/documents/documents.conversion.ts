@@ -64,6 +64,11 @@ export async function runConversionJob(
 
     if (pdfBuf) {
         const pdfKey = data.pdfKey ?? convertedPdfKey(userId, documentId);
+        // The rendition is written where the job says: only ever under the
+        // rendition prefix for this user and document.
+        if (!isRenditionKeyFor(pdfKey, userId, documentId)) {
+            throw new Error("[conversion-worker] refusing a rendition key outside the document's namespace");
+        }
         await uploadFile(
             pdfKey,
             pdfBuf.buffer.slice(
@@ -134,4 +139,13 @@ export async function setDocumentTerminalStatus(
         .from("documents")
         .update({ status, updated_at: new Date().toISOString() })
         .eq("id", documentId);
+}
+
+const KEY_SLUG = "[A-Za-z0-9_-]{1,64}";
+
+/** convertedPdfKey's forms for this user and document: one segment at most. */
+export function isRenditionKeyFor(key: string, userId: string, documentId: string): boolean {
+    const prefix = `converted-pdfs/${userId}/${documentId}`;
+    if (!key.startsWith(prefix)) return false;
+    return new RegExp(`^(?:\\.pdf|/${KEY_SLUG}\\.pdf)$`).test(key.slice(prefix.length));
 }

@@ -190,9 +190,16 @@ function fakeDb(
   return {
     calls,
     from: vi.fn((table: string) => new Query(table)),
-    rpc: vi.fn(async (name: string, args: { p_version?: Record<string, unknown> }): Promise<QueryResult> => name === "create_document_version"
-      ? { data: { ...args.p_version, version_number: args.p_version?.version_number ?? 3 }, error: null }
-      : { data: "processing", error: null }),
+    rpc: vi.fn(async (name: string, args: { p_version?: Record<string, unknown>; p_patch?: unknown }): Promise<QueryResult> => {
+      // A version replacement is a function call; recorded as the update it is.
+      if (name === "update_document_version_file") {
+        calls.push({ table: "document_versions", operation: "update", payload: args.p_patch });
+        return singleResults.document_versions?.shift() ?? { data: null, error: null };
+      }
+      return name === "create_document_version"
+        ? { data: { ...args.p_version, version_number: args.p_version?.version_number ?? 3 }, error: null }
+        : { data: "processing", error: null };
+    }),
   };
 }
 
@@ -272,9 +279,15 @@ function scriptedDb(results: QueryResult[]) {
   return {
     calls,
     from: vi.fn((table: string) => new Query(table)),
-    rpc: vi.fn(async (name: string, args: { p_version?: Record<string, unknown> }): Promise<QueryResult> => name === "create_document_version"
-      ? { data: { ...args.p_version, version_number: args.p_version?.version_number ?? 3 }, error: null }
-      : { data: "processing", error: null }),
+    rpc: vi.fn(async (name: string, args: { p_version?: Record<string, unknown>; p_patch?: unknown }): Promise<QueryResult> => {
+      if (name === "update_document_version_file") {
+        calls.push({ table: "document_versions", operation: "update", payload: args.p_patch });
+        return next();
+      }
+      return name === "create_document_version"
+        ? { data: { ...args.p_version, version_number: args.p_version?.version_number ?? 3 }, error: null }
+        : { data: "processing", error: null };
+    }),
     remaining: results,
   };
 }
