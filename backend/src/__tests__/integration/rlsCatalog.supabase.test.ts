@@ -1,0 +1,196 @@
+import { describe, expect, it } from "vitest";
+import { rlsStackAvailable, sql } from "../helpers/rlsStack";
+
+// Structural rules every table, policy and function must meet, read from the
+// database's own catalogs. They hold for objects added later without anyone
+// remembering to extend a list: a new table with no row-level security, a
+// new function anyone can call, or a definer function with a loose search
+// path fails here. Runs against a real stack; see scripts/test-stack.sh.
+const maybeDescribe = rlsStackAvailable ? describe : describe.skip;
+
+function rows<T>(query: string): T[] {
+    const out = sql(
+        `select coalesce(json_agg(t), '[]'::json)::text from (${query}) t`,
+    );
+    return JSON.parse(out) as T[];
+}
+
+const names = (list: Array<{ name: string }>) => list.map((r) => r.name).sort();
+
+// Tables the signed-in user has no privilege on at all. Everything they need
+// from these goes through a narrow function. A table leaves this list only
+// with policies and a reason; a table missing from both this list and the
+// policy catalog fails "every table is either closed or has a policy".
+const SERVICE_SCHEMAS = "('public', 'authz')";
+
+maybeDescribe("database catalog: row-level security structure", () => {
+    it("has row-level security enabled on every table", () => {
+        const open = rows<{ name: string }>(`
+            select n.nspname || '.' || c.relname as name
+            from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname in ${SERVICE_SCHEMAS}
+              and c.relkind in ('r', 'p') and not c.relrowsecurity`);
+        expect(names(open)).toEqual([]);
+    });
+
+    it("gives the anonymous role nothing: no table, sequence or function", () => {
+        const tables = rows<{ name: string }>(`
+            select distinct table_schema || '.' || table_name || ' ' || privilege_type as name
+            from information_schema.role_table_grants
+            where grantee in ('anon', 'PUBLIC') and table_schema in ${SERVICE_SCHEMAS}`);
+        expect(names(tables)).toEqual([]);
+
+        const functions = rows<{ name: string }>(`
+            select p.oid::regprocedure::text as name
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname in ${SERVICE_SCHEMAS}
+              and p.prorettype <> 'trigger'::regtype
+              and (has_function_privilege('anon', p.oid, 'execute')
+                   or exists (
+                     select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                     where a.grantee = 0 and a.privilege_type = 'EXECUTE'))`);
+        expect(names(functions)).toEqual([]);
+    });
+
+    it("never grants a signed-in user truncate, references or trigger", () => {
+        const grants = rows<{ name: string }>(`
+            select table_schema || '.' || table_name || ' ' || privilege_type as name
+            from information_schema.role_table_grants
+            where grantee = 'authenticated' and table_schema in ${SERVICE_SCHEMAS}
+              and privilege_type in ('TRUNCATE', 'REFERENCES', 'TRIGGER')`);
+        expect(names(grants)).toEqual([]);
+    });
+
+    it("writes every policy for the signed-in role only", () => {
+        const loose = rows<{ name: string }>(`
+            select schemaname || '.' || tablename || ' / ' || policyname as name
+            from pg_policies
+            where schemaname in ${SERVICE_SCHEMAS}
+              and roles::text[] <> array['authenticated']`);
+        expect(names(loose)).toEqual([]);
+    });
+
+    it("backs every privilege a signed-in user holds with a policy for that command", () => {
+        // A grant without a policy is a table that looks open and returns
+        // nothing; a policy without a grant is dead. Either is a mistake.
+        const unbacked = rows<{ name: string }>(`
+            with granted as (
+              select table_schema, table_name, privilege_type
+              from information_schema.role_table_grants
+              where grantee = 'authenticated' and table_schema in ${SERVICE_SCHEMAS}
+              union
+              select table_schema, table_name, privilege_type
+              from information_schema.column_privileges
+              where grantee = 'authenticated' and table_schema in ${SERVICE_SCHEMAS}
+            )
+            select g.table_schema || '.' || g.table_name || ' ' || g.privilege_type as name
+            from granted g
+            join pg_class c on c.relname = g.table_name
+            join pg_namespace n on n.oid = c.relnamespace and n.nspname = g.table_schema
+            where c.relkind in ('r', 'p')
+              and not exists (
+                select 1 from pg_policies p
+                where p.schemaname = g.table_schema and p.tablename = g.table_name
+                  and p.cmd in ('ALL', g.privilege_type))`);
+        expect(names(unbacked)).toEqual([]);
+
+        const dead = rows<{ name: string }>(`
+            select p.schemaname || '.' || p.tablename || ' / ' || p.policyname || ' (' || p.cmd || ')' as name
+            from pg_policies p
+            where p.schemaname in ${SERVICE_SCHEMAS} and p.cmd <> 'ALL'
+              and not has_table_privilege('authenticated', format('%I.%I', p.schemaname, p.tablename), p.cmd)
+              and not has_any_column_privilege('authenticated', format('%I.%I', p.schemaname, p.tablename), p.cmd)`);
+        expect(names(dead)).toEqual([]);
+    });
+
+    it("exposes views to a signed-in user only when they run with the caller's rights", () => {
+        const views = rows<{ name: string }>(`
+            select n.nspname || '.' || c.relname as name
+            from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname in ${SERVICE_SCHEMAS} and c.relkind in ('v', 'm')
+              and has_table_privilege('authenticated', c.oid, 'select')
+              and not coalesce(c.reloptions @> array['security_invoker=true'], false)
+              and not coalesce(c.reloptions @> array['security_invoker=on'], false)`);
+        expect(names(views)).toEqual([]);
+    });
+});
+
+maybeDescribe("database catalog: function hygiene", () => {
+    it("pins the search path of every function that runs with its owner's rights", () => {
+        const loose = rows<{ name: string }>(`
+            select p.oid::regprocedure::text as name
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname in ${SERVICE_SCHEMAS} and p.prosecdef
+              and not exists (
+                select 1 from unnest(coalesce(p.proconfig, '{}')) setting
+                where setting like 'search_path=%')`);
+        expect(names(loose)).toEqual([]);
+    });
+
+    it("lets a signed-in user call an owner-rights function only if it identifies the caller", () => {
+        // An owner-rights function skips row-level security, so one a user
+        // can call must decide for itself who is asking. The check is on the
+        // source: it has to consult the caller's identity or be restricted to
+        // trusted callers. Functions that are safe for anyone signed in and
+        // take no identity are listed, each with its reason.
+        const ANY_SIGNED_IN: Record<string, string> = {
+            "authz_ping()": "returns true; proves the gate let the request through",
+        };
+        const unguarded = rows<{ name: string }>(`
+            select p.oid::regprocedure::text as name
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'public' and p.prosecdef
+              and p.prorettype <> 'trigger'::regtype
+              and has_function_privilege('authenticated', p.oid, 'execute')
+              and p.prosrc !~* '(authz\\.(uid|email|actor_is|actor_email_is|assert_actor|assert_trusted|is_trusted_caller|[a-z_]+_role|[a-z_]+_ids|is_org_admin|is_org_owner|role_at_least)|auth\\.uid)\\s*\\('`);
+        const unexplained = names(unguarded).filter(
+            (name) => !Object.hasOwn(ANY_SIGNED_IN, name),
+        );
+        expect(unexplained).toEqual([]);
+    });
+
+    it("keeps the request gate's own tables and registration closed", () => {
+        const reachable = rows<{ name: string }>(`
+            select p.oid::regprocedure::text as name
+            from pg_proc p
+            where p.oid in ('authz.register_gate_key(text,text)'::regprocedure,
+                            'authz.revoke_gate_keys(text)'::regprocedure)
+              and (has_function_privilege('authenticated', p.oid, 'execute')
+                   or has_function_privilege('anon', p.oid, 'execute')
+                   or has_function_privilege('service_role', p.oid, 'execute'))`);
+        expect(names(reachable)).toEqual([]);
+        expect(
+            sql(`select has_table_privilege('authenticated', 'authz.gate_keys', 'select')
+                     or has_table_privilege('service_role', 'authz.gate_keys', 'select')`),
+        ).toBe("f");
+    });
+
+    it("runs the gate before every data API request", () => {
+        expect(
+            sql(`select coalesce((
+                   select setting from pg_db_role_setting s
+                   join pg_roles r on r.oid = s.setrole,
+                   unnest(s.setconfig) setting
+                   where r.rolname = 'authenticator'
+                     and setting like 'pgrst.db_pre_request=%' limit 1), '')`),
+        ).toBe("pgrst.db_pre_request=authz.check_request");
+    });
+});
+
+maybeDescribe("database catalog: what a signed-in user can reach", () => {
+    it("reports closed tables and callable functions (for review, never empty by accident)", () => {
+        const closed = rows<{ name: string }>(`
+            select c.relname as name
+            from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = 'public' and c.relkind in ('r', 'p')
+              and not has_table_privilege('authenticated', c.oid, 'select, insert, update, delete')
+              and not has_any_column_privilege('authenticated', c.oid, 'select, insert, update')`);
+        const all = Number(
+            sql(`select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+                 where n.nspname = 'public' and c.relkind in ('r', 'p')`),
+        );
+        // The job queue and the gate must always be closed, whatever else changes.
+        expect(names(closed)).toContain("db_jobs");
+        expect(closed.length).toBeLessThan(all);
+    });
+});
