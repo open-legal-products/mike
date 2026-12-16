@@ -61,8 +61,11 @@ maybeDescribe("request gate: sign-in rules", () => {
     let leaving: RlsUser;
     let bystander: RlsUser;
 
+    // An ordinary read of the caller's own content. (The profile itself is
+    // the one thing a session owing its second factor may still read:
+    // 20261216_23, covered in rlsIntegration.)
     const ownProfile = (who: RlsUser) =>
-        who.db.from("user_profiles").select("user_id").eq("user_id", who.id);
+        who.db.from("chats").select("id").eq("user_id", who.id);
 
     const addVerifiedFactor = (who: RlsUser) =>
         sql(`insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, created_at, updated_at, secret)

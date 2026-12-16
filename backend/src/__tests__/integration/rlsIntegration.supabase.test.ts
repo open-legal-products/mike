@@ -41,6 +41,7 @@ import {
 import { setApiKeyEnabledFor } from "../../lib/providerCredentials/enabled";
 import { acceptInvitation, listMyInvitations } from "../../lib/orgs";
 import { deleteOrgData } from "../../application/organizations/purgeContent";
+import { bootstrapUserProfile, getUserProfile } from "../../modules/user/user.profile.operations";
 import {
     createRlsStack,
     rlsStackAvailable,
@@ -402,6 +403,57 @@ maybeDescribe("cross-domain application paths as the signed-in user", () => {
         expect(left.projects()).toBe(0);
         // Another organization's and personal content is untouched.
         expect(count(`select count(*) from public.projects`)).toBeGreaterThan(0);
+    });
+
+    // -----------------------------------------------------------------------
+    // Signing in with a second factor still owed
+    // -----------------------------------------------------------------------
+
+    it("loads the profile, and nothing else, for a session that owes its second factor", async () => {
+        const user = await stack.createUser("int-mfa");
+        expect((await bootstrapUserProfile(as(user), user.id)).ok).toBe(true);
+        sql(`insert into public.user_api_keys (user_id, provider, encrypted_key, iv, auth_tag, enabled)
+             values (${q(user.id)}, 'openai', 'ciphertext', 'iv', 'tag', true)`);
+        sql(`insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, created_at, updated_at, secret)
+             values (gen_random_uuid(), ${q(user.id)}, 'int-test', 'totp', 'verified', now(), now(), 'JBSWY3DPEHPK3PXP')`);
+        sql(`update public.user_profiles set mfa_on_login = true, display_name = 'Mfa User' where user_id = ${q(user.id)}`);
+        try {
+            // The password-only session is refused everywhere else.
+            expect((await user.db.from("projects").select("id")).error?.message).toBe("mfa_verification_required");
+
+            const profile = await getUserProfile(as(user), user.id);
+            expect(profile.ok).toBe(true);
+            const body = (profile as { body: Record<string, unknown> }).body;
+            expect(body).toMatchObject({ mfaOnLogin: true, displayName: "Mfa User" });
+            expect((body.apiKeyStatus as Record<string, unknown>).openai).toBe(true);
+            expect((await bootstrapUserProfile(as(user), user.id)).ok).toBe(true);
+
+            // The status carries no key material, and only the caller's own.
+            const status = await user.db.rpc("own_api_key_status");
+            expect(status.error).toBeNull();
+            expect(status.data).toEqual([{ source: "key", provider: "openai", settings: null, enabled: true, has_secret: true }]);
+            expect(((await eve.db.rpc("own_api_key_status")).data ?? []) as unknown[]).toHaveLength(0);
+
+            // Ciphertext, writes and every other table stay behind the code.
+            const refused = [
+                user.db.rpc("user_api_key_rows", { p_user_id: user.id }),
+                user.db.rpc("courtlistener_connection_row", { p_user_id: user.id, p_org_id: null }),
+                user.db.rpc("set_own_mfa_on_login", { p_user_id: user.id, p_enabled: false }),
+                user.db.from("user_profiles").update({ display_name: "x" }).eq("user_id", user.id),
+                user.db.from("user_profiles").upsert({ user_id: user.id }),
+                user.db.from("user_profiles").delete().eq("user_id", user.id),
+                user.db.from("chats").select("id"),
+                user.db.from("documents").select("id"),
+                user.db.rpc("authz_ping"),
+            ];
+            for (const call of refused) expect((await call).error?.message).toBe("mfa_verification_required");
+            expect(one(`select display_name from public.user_profiles where user_id = ${q(user.id)}`)).toBe("Mfa User");
+            // The read is of the caller's own row only.
+            expect((await user.db.from("user_profiles").select("user_id")).data).toEqual([{ user_id: user.id }]);
+        } finally {
+            sql(`update public.user_profiles set mfa_on_login = false where user_id = ${q(user.id)}`);
+            sql(`delete from auth.mfa_factors where user_id = ${q(user.id)}`);
+        }
     });
 
     // -----------------------------------------------------------------------
