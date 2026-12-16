@@ -926,9 +926,12 @@ async function persistGeneratedFile(params: {
   orgId?: string | null;
 }) {
   const { title, extension, buffer, userId, db, projectId, orgId } = params;
-  const docId = crypto.randomUUID().replace(/-/g, "");
+  // The storage key names the document (dashes removed), which is what the
+  // guarded version functions accept for a generated file: the document row
+  // is inserted with this id below.
+  const documentId = crypto.randomUUID();
   const filename = safeGeneratedFilename(title, extension);
-  const key = generatedDocKey(userId, docId, filename);
+  const key = generatedDocKey(userId, documentId.replace(/-/g, ""), filename);
   await uploadFile(
     key,
     buffer.buffer.slice(
@@ -942,6 +945,7 @@ async function persistGeneratedFile(params: {
   const { data: docRow, error: docErr } = await db
     .from("documents")
     .insert({
+      id: documentId,
       project_id: projectId ?? null,
       org_id: orgId ?? null,
       user_id: userId,
@@ -954,7 +958,6 @@ async function persistGeneratedFile(params: {
       error: `Failed to record generated document: ${docErr?.message ?? "unknown"}`,
     };
   }
-  const documentId = docRow.id as string;
 
   const { data: versionRow, error: verErr } = await createDocumentVersion(db, {
       document_id: documentId,

@@ -107,11 +107,18 @@ describe("generated document renditions", () => {
       const out = await generatePpt("Deck", SLIDES, "user-1", db as never);
 
       expect(out).not.toHaveProperty("error");
-      expect(out).toHaveProperty("document_id", "doc-db-1");
+      // The document is inserted with the id its storage key names, so the
+      // guarded create_document_version accepts the key for a signed-in user.
+      const document = db.inserts.find((i) => i.table === "documents");
+      const documentId = document?.payload.id as string;
+      expect(documentId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(out).toHaveProperty("document_id", documentId);
       expect(docxToPdf).not.toHaveBeenCalled();
       expect(enqueueConversion).not.toHaveBeenCalled();
       const version = db.inserts.find((i) => i.table === "document_versions");
       expect(version?.payload).toMatchObject({
+        document_id: documentId,
+        storage_path: `generated/user-1/${documentId.replace(/-/g, "")}/Deck.pptx`,
         file_type: "pptx",
         pdf_storage_path: null,
       });
