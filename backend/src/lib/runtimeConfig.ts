@@ -428,6 +428,15 @@ export function validateRuntimeConfiguration(
         `SUPABASE_GATE_SECRET is required when DB_ACCESS_MODE=user and must contain at least ${GATE_SECRET_MIN_LENGTH} characters`,
       );
     }
+    if (env.DB_JOBS_ENABLED === "false") {
+      // With the job queue off, background work (file cleanup, text
+      // extraction, account deletion) runs inline in the request. As the
+      // signed-in user it is refused by design: those steps touch rows and
+      // files no user may write.
+      errors.push(
+        "DB_JOBS_ENABLED must not be false when DB_ACCESS_MODE=user: background work has to run in a worker, which holds the secret key",
+      );
+    }
     if (apiRunsWithoutWorkers(env)) {
       // The split deployment: workers run elsewhere, so nothing in this
       // process needs a credential that bypasses row-level security. Its
