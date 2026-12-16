@@ -12,17 +12,22 @@ import { webSearchPlanFor } from "../webSearch/plan";
 import { DEFAULT_WEB_SEARCH_SETTINGS } from "../webSearch/settings";
 import {
     CliAccountError,
+    StructuredAnswerStreamer,
     buildCliArgs,
     classifyClaudeAuthStatus,
     cliAccountsAllowed,
     cliPrompt,
     parseCliStructuredOutput,
     quoteWinArg,
+    reasoningToCliEffort,
     runCliAccount,
     sanitizedCliEnv,
 } from "./cliBridge";
 import { MIKE_TOOL_TURN_SCHEMA, runClaudeCliToolLoop } from "./cliToolLoop";
 import { CLI_ACCOUNT_MARKER, isCliAccountMarker, isCliAccountProvider } from "./types";
+import { UserFacingError } from "../userFacingError";
+import { ProviderConfigurationError } from "../llm/providerErrors";
+import { streamWithProvider, completeWithProvider } from "../llm/providers";
 
 const IS_WINDOWS = process.platform === "win32";
 
@@ -663,6 +668,174 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
         } finally {
             await fsp.rm(activeMock.dir, { recursive: true, force: true });
             await fsp.rm(silentMock.dir, { recursive: true, force: true });
+        }
+    });
+
+    it("streams thinking_delta, reasoningBlockEnd, and live StructuredOutput answer deltas without duplication", async () => {
+        process.env.NODE_ENV = "development";
+
+        const streamer = new StructuredAnswerStreamer();
+        const chunks: string[] = [];
+        streamer.push('{"action": "final", ', (c) => chunks.push(c));
+        streamer.push('"answer": "Hello \\"Mike\\"\\n', (c) => chunks.push(c));
+        streamer.push('Line \\u0032!"}', (c) => chunks.push(c));
+        expect(chunks.join("")).toBe('Hello "Mike"\nLine 2!');
+
+        const toolStreamer = new StructuredAnswerStreamer();
+        const toolChunks: string[] = [];
+        toolStreamer.push('{"action":"tool_calls","tool_calls":[{"name":"noop","input":{}}]}', (c) =>
+            toolChunks.push(c),
+        );
+        expect(toolChunks).toEqual([]);
+
+        const mock = await createMockCli(`
+            const fs = require("fs");
+            const argv = process.argv.slice(2);
+            const spIdx = argv.indexOf("--system-prompt-file");
+            const effIdx = argv.indexOf("--effort");
+            if (spIdx < 0 || !fs.existsSync(argv[spIdx + 1]) || !fs.readFileSync(argv[spIdx + 1], "utf8").includes("Legal AI")) {
+                console.error("MISSING_SYSTEM_PROMPT_FILE");
+                process.exit(2);
+            }
+            if (effIdx < 0 || argv[effIdx + 1] !== "high") {
+                console.error("MISSING_EFFORT");
+                process.exit(3);
+            }
+            const emit = (obj) => console.log(JSON.stringify(obj));
+            emit({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } } });
+            emit({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Step 1. " } } });
+            emit({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Step 2." } } });
+            emit({ type: "stream_event", event: { type: "content_block_stop", index: 0 } });
+            emit({ type: "stream_event", event: { type: "content_block_start", index: 1, content_block: { type: "tool_use", name: "StructuredOutput" } } });
+            emit({ type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '{"action":"final","answer":"Streamed ' } } });
+            emit({ type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: 'answer."}' } } });
+            emit({ type: "stream_event", event: { type: "content_block_stop", index: 1 } });
+            emit({
+                type: "result",
+                stop_reason: "end_turn",
+                structured_output: { action: "final", answer: "Streamed answer." },
+                usage: { input_tokens: 40, output_tokens: 20 },
+            });
+        `);
+
+        const dummyTool: OpenAIToolSchema = {
+            type: "function",
+            function: { name: "noop", description: "No-op", parameters: { type: "object", properties: {} } },
+        };
+
+        try {
+            const reasoning: string[] = [];
+            let reasoningEnds = 0;
+            const content: string[] = [];
+            const res = await runClaudeCliToolLoop(
+                {
+                    model: "claude-sonnet-5-5",
+                    systemPrompt: "You are Mike, a Legal AI.",
+                    reasoning: "high",
+                    messages: [{ role: "user", content: "Explain." }],
+                    tools: [dummyTool],
+                    runTools: async () => [],
+                    callbacks: {
+                        onReasoningDelta: (d) => reasoning.push(d),
+                        onReasoningBlockEnd: () => {
+                            reasoningEnds += 1;
+                        },
+                        onContentDelta: (d) => content.push(d),
+                    },
+                },
+                { commandOverride: mock.command },
+            );
+            expect(reasoning.join("")).toBe("Step 1. Step 2.");
+            expect(reasoningEnds).toBe(1);
+            expect(content).toEqual(["Streamed ", "answer."]);
+            expect(res.fullText).toBe("Streamed answer.");
+        } finally {
+            await fsp.rm(mock.dir, { recursive: true, force: true });
+        }
+    });
+
+    it("surfaces is_error as UserFacingError, handles max_tokens stopNotice, and respects disabledProviders / server policy", async () => {
+        process.env.NODE_ENV = "development";
+        expect(new CliAccountError("boom")).toBeInstanceOf(UserFacingError);
+        expect(reasoningToCliEffort("none")).toBeUndefined();
+        expect(reasoningToCliEffort("xhigh")).toBe("xhigh");
+
+        const errorMock = await createMockCli(`
+            console.log(JSON.stringify({
+                type: "result",
+                is_error: true,
+                result: "Authentication expired. Please run claude auth login.",
+            }));
+        `);
+        const maxTokensMock = await createMockCli(`
+            console.log(JSON.stringify({
+                type: "result",
+                stop_reason: "max_tokens",
+                structured_output: { action: "final", answer: "Partial text" },
+                usage: { input_tokens: 10, output_tokens: 100 },
+            }));
+        `);
+
+        const dummyTool: OpenAIToolSchema = {
+            type: "function",
+            function: { name: "noop", description: "No-op", parameters: { type: "object", properties: {} } },
+        };
+
+        try {
+            await expect(
+                runCliAccount({
+                    provider: "claude",
+                    model: "claude-sonnet-5-5",
+                    prompt: "Hi",
+                    commandOverride: errorMock.command,
+                }),
+            ).rejects.toThrow(/Authentication expired/i);
+
+            const content: string[] = [];
+            const followUp = vi.fn(() => ({ tool: "noop", instruction: "Should not run" }));
+            const truncated = await runClaudeCliToolLoop(
+                {
+                    model: "claude-sonnet-5-5",
+                    systemPrompt: "Answer",
+                    messages: [{ role: "user", content: "Write a lot" }],
+                    tools: [dummyTool],
+                    runTools: async () => [],
+                    followUp,
+                    callbacks: { onContentDelta: (d) => content.push(d) },
+                },
+                { commandOverride: maxTokensMock.command },
+            );
+            expect(truncated.fullText).toContain("Partial text");
+            expect(truncated.fullText).toContain("output limit");
+            expect(content.join("")).toBe(truncated.fullText);
+            // followUpAllowed forbids followUp on length-truncated answers.
+            expect(followUp).not.toHaveBeenCalled();
+
+            // Disabled provider must reject even when CLI account marker is saved.
+            await expect(
+                streamWithProvider({
+                    model: "claude-sonnet-5-5",
+                    systemPrompt: "Hi",
+                    messages: [{ role: "user", content: "Hi" }],
+                    apiKeys: { claude: CLI_ACCOUNT_MARKER, disabledProviders: ["claude"] },
+                }),
+            ).rejects.toThrow(ProviderConfigurationError);
+
+            // When CLI accounts are disabled on a production server, never leak
+            // CLI_ACCOUNT_MARKER to the HTTP Anthropic API.
+            process.env.NODE_ENV = "production";
+            delete process.env.MIKE_DESKTOP_BACKEND;
+            delete process.env.ALLOW_LOCAL_CLI_ACCOUNTS;
+            await expect(
+                completeWithProvider({
+                    model: "claude-sonnet-5-5",
+                    user: "Hi",
+                    apiKeys: { claude: CLI_ACCOUNT_MARKER },
+                }),
+            ).rejects.toThrow(CliAccountError);
+        } finally {
+            await fsp.rm(errorMock.dir, { recursive: true, force: true });
+            await fsp.rm(maxTokensMock.dir, { recursive: true, force: true });
         }
     });
 });

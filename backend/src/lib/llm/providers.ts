@@ -10,7 +10,9 @@ import type {
 import { REASONING_LEVELS } from "./types";
 import { isDesktopBackend } from "../desktop";
 import { recordModelUsage } from "./usageRecorder";
-import { cliAccountsAllowed, cliPrompt, runCliAccount } from "../providerAuth/cliBridge";
+import { usableProviderFor } from "./providerConfig";
+import { completionReasoningLevel } from "./shared";
+import { cliPrompt, runCliAccount } from "../providerAuth/cliBridge";
 import { runClaudeCliToolLoop } from "../providerAuth/cliToolLoop";
 import { isCliAccountMarker, isCliAccountProvider } from "../providerAuth/types";
 import type { UserApiKeys } from "./types";
@@ -46,17 +48,19 @@ const aiSdkModelLayer: ModelLayer = {
  */
 const cliAccountModelLayer: ModelLayer = {
   async stream(params) {
-    const provider = providerForModel(params.model);
+    const provider = usableProviderFor(params.model, params.apiKeys);
     if (!isCliAccountProvider(provider)) throw new Error(`${provider} has no CLI account.`);
     return runClaudeCliToolLoop(params);
   },
   async complete(params) {
-    const provider = providerForModel(params.model);
+    const provider = usableProviderFor(params.model, params.apiKeys);
     if (!isCliAccountProvider(provider)) throw new Error(`${provider} has no CLI account.`);
     const result = await runCliAccount({
       provider,
       model: params.model,
-      prompt: cliPrompt({ systemPrompt: params.systemPrompt, messages: [{ role: "user", content: params.user }] }),
+      systemPrompt: params.systemPrompt,
+      reasoning: completionReasoningLevel(params.model, true),
+      prompt: cliPrompt({ messages: [{ role: "user", content: params.user }] }),
       signal: params.abortSignal,
     });
     if (result.usage) {
@@ -67,7 +71,7 @@ const cliAccountModelLayer: ModelLayer = {
 };
 
 function usesCliAccount(model: string, apiKeys: UserApiKeys | undefined): boolean {
-  if (!apiKeys || !cliAccountsAllowed()) return false;
+  if (!apiKeys) return false;
   let provider: string;
   try {
     provider = providerForModel(model);

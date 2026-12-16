@@ -105,9 +105,17 @@ export function webSearchBlockedReason(
     if (policy.kind === "blocked_empty") {
         return "Web search is currently paused because trusted-website restriction is enabled with no websites listed. Add at least one domain in Settings → Features → Web Search.";
     }
+    const family = familyOf(model);
+    const choice = settings[family] ?? defaultWebSearchSettings()[family];
+    if (
+        family === "claude" &&
+        choice === "provider" &&
+        isCliAccountMarker(keys?.claude) &&
+        !enforcedFallbackFor(keys)
+    ) {
+        return "Web search with a Claude CLI account on a server uses Tavily, Brave, or DeepSeek. Add a search API key in Settings → Features → Web Search.";
+    }
     if (policy.kind === "allowlist") {
-        const family = familyOf(model);
-        const choice = settings[family] ?? defaultWebSearchSettings()[family];
         if (family === "openrouter" && choice === "provider" && !enforcedFallbackFor(keys)) {
             return "Web search is paused because OpenRouter's built-in search cannot enforce trusted-website restrictions. Choose Tavily, Brave, DeepSeek, or DuckDuckGo in Settings → Features → Web Search.";
         }

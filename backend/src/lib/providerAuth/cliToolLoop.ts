@@ -4,9 +4,12 @@ import {
     DEFAULT_MAX_ITERATIONS,
     FOLLOW_UP_FINISH_REASON,
     INTERRUPTED_FINISH_REASON,
+    followUpAllowed,
+    guardAbortShaped,
     logFollowUpFailure,
     missingToolResultError,
     normalizeToolInput,
+    rethrowable,
     stopNotice,
     streamAbortedError,
 } from "../llm/shared";
@@ -29,6 +32,7 @@ export const MIKE_TOOL_TURN_SCHEMA: Record<string, unknown> = {
     type: "object",
     properties: {
         action: { type: "string", enum: ["tool_calls", "final"] },
+        text: { type: "string" },
         tool_calls: {
             type: "array",
             items: {
@@ -49,6 +53,7 @@ type ParsedToolTurn =
     | {
           action: "tool_calls";
           calls: Array<{ name: string; input: Record<string, unknown> }>;
+          text?: string;
       }
     | { action: "final"; answer: string };
 
@@ -65,6 +70,7 @@ function parseToolTurn(
     if (structured && typeof structured === "object" && !Array.isArray(structured)) {
         const record = structured as {
             action?: unknown;
+            text?: unknown;
             tool_calls?: unknown;
             answer?: unknown;
         };
@@ -82,7 +88,11 @@ function parseToolTurn(
                     input: normalizeToolInput(item.input),
                 }));
             if (calls.length > 0) {
-                return { action: "tool_calls", calls };
+                const text =
+                    typeof record.text === "string" && record.text.length > 0
+                        ? record.text
+                        : undefined;
+                return { action: "tool_calls", calls, ...(text ? { text } : {}) };
             }
         }
         if (record.action === "final" && typeof record.answer === "string") {
@@ -101,7 +111,6 @@ function parseToolTurn(
 }
 
 function buildToolStepPrompt(args: {
-    systemPrompt: string;
     messages: StreamChatParams["messages"];
     tools: readonly OpenAIToolSchema[];
     steps: readonly TranscriptStep[];
@@ -109,9 +118,6 @@ function buildToolStepPrompt(args: {
     mustFinishWithoutTools?: boolean;
 }): string {
     const parts: string[] = [];
-    if (args.systemPrompt.trim()) {
-        parts.push(`# Instructions\n${args.systemPrompt.trim()}`);
-    }
 
     if (args.mustFinishWithoutTools || args.tools.length === 0) {
         parts.push(
@@ -179,6 +185,16 @@ export async function runClaudeCliToolLoop(
     const runTools = params.runTools;
     const onActivity = () => params.callbacks?.onActivity?.();
 
+    const emitStopNotice = (notice: string): string => {
+        if (!notice) return "";
+        if (params.callbacks?.onStopNotice) params.callbacks.onStopNotice(notice);
+        else params.callbacks?.onContentDelta?.(notice);
+        return notice;
+    };
+
+    const finishReasonFromStop = (stopReason?: string): string =>
+        stopReason === "max_tokens" ? "length" : "stop";
+
     // Plain chat (no Mike tools declared): single un-schematized CLI call.
     if (!tools.length || !runTools) {
         if (params.requireTools) {
@@ -191,8 +207,9 @@ export async function runClaudeCliToolLoop(
             res = await runCliAccount({
                 provider: "claude",
                 model: params.model,
+                systemPrompt: params.systemPrompt,
+                reasoning: params.reasoning,
                 prompt: cliPrompt({
-                    systemPrompt: params.systemPrompt,
                     messages: params.messages,
                 }),
                 signal: params.abortSignal,
@@ -204,15 +221,28 @@ export async function runClaudeCliToolLoop(
                     onActivity();
                     params.callbacks?.onContentDelta?.(chunk);
                 },
+                onReasoningDelta: (chunk) => {
+                    onActivity();
+                    params.callbacks?.onReasoningDelta?.(chunk);
+                },
+                onReasoningBlockEnd: () => {
+                    params.callbacks?.onReasoningBlockEnd?.();
+                },
             });
         } catch (error) {
             if (params.abortSignal?.aborted) throw streamAbortedError();
             throw error;
         }
+        const finishReason = finishReasonFromStop(res.stopReason);
         if (res.usage) {
-            params.callbacks?.onUsage?.(res.usage, "stop");
+            params.callbacks?.onUsage?.(res.usage, finishReason);
         }
-        return { fullText: res.text };
+        let plainText = res.text;
+        const notice = stopNotice(1, 1, finishReason, res.stopReason);
+        if (notice) {
+            plainText += emitStopNotice(notice);
+        }
+        return { fullText: plainText };
     }
 
     const maxIterations = Math.max(1, params.maxIterations ?? DEFAULT_MAX_ITERATIONS);
@@ -296,7 +326,7 @@ export async function runClaudeCliToolLoop(
                 if (params.abortSignal?.aborted) {
                     throw streamAbortedError();
                 }
-                throw error;
+                throw guardAbortShaped(rethrowable(error, "Claude"), params.abortSignal);
             }
             const returnedIds = new Set(executedResults.map((r) => r.tool_use_id));
             for (const call of validCalls) {
@@ -318,7 +348,6 @@ export async function runClaudeCliToolLoop(
             isLastStep && params.finishWithoutToolsOnLastStep === true;
 
         const prompt = buildToolStepPrompt({
-            systemPrompt: params.systemPrompt,
             messages: params.messages,
             tools: mustFinishWithoutTools ? [] : tools,
             steps,
@@ -330,6 +359,8 @@ export async function runClaudeCliToolLoop(
             res = await runCliAccount({
                 provider: "claude",
                 model: params.model,
+                systemPrompt: params.systemPrompt,
+                reasoning: params.reasoning,
                 prompt,
                 jsonSchema: MIKE_TOOL_TURN_SCHEMA,
                 signal: params.abortSignal,
@@ -337,6 +368,17 @@ export async function runClaudeCliToolLoop(
                 idleTimeoutMs: options?.idleTimeoutMs,
                 commandOverride: options?.commandOverride,
                 onActivity,
+                onText: (chunk) => {
+                    onActivity();
+                    params.callbacks?.onContentDelta?.(chunk);
+                },
+                onReasoningDelta: (chunk) => {
+                    onActivity();
+                    params.callbacks?.onReasoningDelta?.(chunk);
+                },
+                onReasoningBlockEnd: () => {
+                    params.callbacks?.onReasoningBlockEnd?.();
+                },
             });
         } catch (error) {
             if (params.abortSignal?.aborted) throw streamAbortedError();
@@ -351,6 +393,10 @@ export async function runClaudeCliToolLoop(
         );
 
         if (turn.action === "tool_calls" && !mustFinishWithoutTools) {
+            if (turn.text) {
+                fullText += turn.text;
+                params.callbacks?.onContentDelta?.(turn.text);
+            }
             try {
                 const stepRecord = await executeToolBatch(turn.calls, declaredNames);
                 steps.push(stepRecord);
@@ -368,17 +414,44 @@ export async function runClaudeCliToolLoop(
 
         const answer =
             turn.action === "final" ? turn.answer : res.text;
+        const finishReason = finishReasonFromStop(res.stopReason);
         if (res.usage) {
-            params.callbacks?.onUsage?.(res.usage, "stop");
+            params.callbacks?.onUsage?.(res.usage, finishReason);
         }
-        fullText = answer;
+        fullText += answer;
         if (answer) {
-            params.callbacks?.onContentDelta?.(answer);
+            const alreadyStreamed = res.streamedText ?? "";
+            if (!alreadyStreamed) {
+                params.callbacks?.onContentDelta?.(answer);
+            } else if (
+                answer.startsWith(alreadyStreamed) &&
+                answer.length > alreadyStreamed.length
+            ) {
+                params.callbacks?.onContentDelta?.(answer.slice(alreadyStreamed.length));
+            }
+        }
+
+        const notice = stopNotice(
+            iteration + 1,
+            maxIterations,
+            finishReason,
+            res.stopReason,
+        );
+        if (notice) {
+            fullText += emitStopNotice(notice);
         }
 
         // Optional follow-up tool step (e.g., cite_sources repair).
         // A non-abort failure here must keep the already-emitted answer.
-        const followUp = params.followUp?.(answer) ?? null;
+        const followUp = followUpAllowed({
+            notice,
+            lastFinishReason: finishReason,
+            finishWithoutToolsOnLastStep: params.finishWithoutToolsOnLastStep,
+            iterations: iteration + 1,
+            maxIterations,
+        })
+            ? (params.followUp?.(fullText) ?? null)
+            : null;
         if (followUp) {
             const followUpTool = tools.find(
                 (t) => t.function.name === followUp.tool,
@@ -387,10 +460,9 @@ export async function runClaudeCliToolLoop(
                 if (params.abortSignal?.aborted) throw streamAbortedError();
                 try {
                     const fuPrompt = buildToolStepPrompt({
-                        systemPrompt: params.systemPrompt,
                         messages: [
                             ...params.messages,
-                            { role: "assistant", content: answer },
+                            { role: "assistant", content: fullText },
                         ],
                         tools: [followUpTool],
                         steps,
@@ -399,6 +471,8 @@ export async function runClaudeCliToolLoop(
                     const fuRes = await runCliAccount({
                         provider: "claude",
                         model: params.model,
+                        systemPrompt: params.systemPrompt,
+                        reasoning: params.reasoning,
                         prompt: fuPrompt,
                         jsonSchema: MIKE_TOOL_TURN_SCHEMA,
                         signal: params.abortSignal,
@@ -426,6 +500,8 @@ export async function runClaudeCliToolLoop(
     }
 
     const notice = stopNotice(maxIterations, maxIterations, "tool-calls");
-    if (notice) params.callbacks?.onStopNotice?.(notice);
+    if (notice) {
+        fullText += emitStopNotice(notice);
+    }
     return { fullText };
 }

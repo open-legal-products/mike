@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { isDesktopBackend } from "../desktop";
 import { streamChunkTimeouts, streamRunDeadlines } from "../runtimeConfig";
-import type { TokenUsage } from "../llm/types";
+import { UserFacingError } from "../userFacingError";
+import type { ReasoningLevel, TokenUsage } from "../llm/types";
 import {
     CLI_ACCOUNT_CAPABILITIES,
     CLI_ACCOUNT_INFO,
@@ -119,20 +120,193 @@ function resolveCliDeadlines(timeoutMsOverride?: number): {
     };
 }
 
-function isProgressJsonEvent(line: string): boolean {
+const CLI_EFFORT_LEVELS = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+export type CliEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+
+export function reasoningToCliEffort(
+    reasoning: ReasoningLevel | undefined,
+): CliEffortLevel | undefined {
+    if (!reasoning || reasoning === "none") return undefined;
+    return CLI_EFFORT_LEVELS.has(reasoning)
+        ? (reasoning as CliEffortLevel)
+        : undefined;
+}
+
+/**
+ * Incrementally extracts and streams the decoded `"answer"` string from a
+ * Claude CLI `StructuredOutput` `input_json_delta` stream when
+ * `"action":"final"` is present, so tool-enabled CLI chats stream live token
+ * by token just like the direct Anthropic API.
+ */
+export class StructuredAnswerStreamer {
+    private raw = "";
+    private answerValueStart: number | null = null;
+    private cursor = 0;
+    private done = false;
+    private emitted = "";
+    private isFinalConfirmed = false;
+
+    push(partialJson: string, onDelta: (chunk: string) => void): void {
+        if (this.done || !partialJson) return;
+        this.raw += partialJson;
+
+        if (!this.isFinalConfirmed) {
+            if (/"action"\s*:\s*"final"/.test(this.raw)) {
+                this.isFinalConfirmed = true;
+            } else if (/"action"\s*:\s*"tool_calls"/.test(this.raw)) {
+                this.done = true;
+                return;
+            } else {
+                return;
+            }
+        }
+
+        if (this.answerValueStart === null) {
+            const match = /"answer"\s*:\s*"/.exec(this.raw);
+            if (!match) return;
+            this.answerValueStart = match.index + match[0].length;
+            this.cursor = this.answerValueStart;
+        }
+
+        let out = "";
+        while (this.cursor < this.raw.length) {
+            const ch = this.raw[this.cursor];
+            if (ch === '"') {
+                this.done = true;
+                this.cursor += 1;
+                break;
+            }
+            if (ch === "\\") {
+                if (this.cursor + 1 >= this.raw.length) break; // wait for next chunk
+                const next = this.raw[this.cursor + 1];
+                if (next === "u") {
+                    if (this.cursor + 5 >= this.raw.length) break; // wait for \uXXXX
+                    const hex = this.raw.slice(this.cursor + 2, this.cursor + 6);
+                    if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+                        out += String.fromCharCode(parseInt(hex, 16));
+                        this.cursor += 6;
+                        continue;
+                    }
+                }
+                const unescaped: Record<string, string> = {
+                    '"': '"',
+                    "\\": "\\",
+                    "/": "/",
+                    b: "\b",
+                    f: "\f",
+                    n: "\n",
+                    r: "\r",
+                    t: "\t",
+                };
+                out += unescaped[next] ?? next;
+                this.cursor += 2;
+                continue;
+            }
+            out += ch;
+            this.cursor += 1;
+        }
+
+        if (out) {
+            this.emitted += out;
+            onDelta(out);
+        }
+    }
+
+    get streamedText(): string {
+        return this.emitted;
+    }
+}
+
+type StreamCallbacksInternal = {
+    onActivity?: () => void;
+    onTextDelta?: (chunk: string) => void;
+    onReasoningDelta?: (chunk: string) => void;
+    onReasoningBlockEnd?: () => void;
+    structuredMode?: boolean;
+};
+
+type StreamEventState = {
+    openBlockTypes: Map<number, string>;
+    hasOpenThinking: boolean;
+    streamedText: string;
+    structuredStreamer: StructuredAnswerStreamer;
+    stopReason?: string;
+};
+
+function handleStreamJsonLine(
+    line: string,
+    state: StreamEventState,
+    callbacks: StreamCallbacksInternal,
+): boolean {
     const trimmed = line.trim();
     if (!trimmed.startsWith("{")) return false;
+    let parsed: Record<string, unknown>;
     try {
-        const parsed = JSON.parse(trimmed) as { type?: unknown };
-        return (
-            parsed.type === "stream_event" ||
-            parsed.type === "assistant" ||
-            parsed.type === "result" ||
-            parsed.type === "content_block_delta"
-        );
+        parsed = JSON.parse(trimmed) as Record<string, unknown>;
     } catch {
         return false;
     }
+    const type = parsed.type;
+    const isProgress =
+        type === "stream_event" ||
+        type === "assistant" ||
+        type === "result" ||
+        type === "content_block_delta";
+
+    if (type === "stream_event" && parsed.event && typeof parsed.event === "object") {
+        const ev = parsed.event as Record<string, unknown>;
+        const evType = ev.type;
+        const index = typeof ev.index === "number" ? ev.index : 0;
+
+        if (evType === "content_block_start" && ev.content_block && typeof ev.content_block === "object") {
+            const block = ev.content_block as Record<string, unknown>;
+            if (typeof block.type === "string") {
+                state.openBlockTypes.set(index, block.type);
+                if (block.type === "thinking") {
+                    state.hasOpenThinking = true;
+                }
+            }
+        } else if (evType === "content_block_delta" && ev.delta && typeof ev.delta === "object") {
+            const delta = ev.delta as Record<string, unknown>;
+            if (delta.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
+                state.hasOpenThinking = true;
+                callbacks.onReasoningDelta?.(delta.thinking);
+            } else if (delta.type === "text_delta" && typeof delta.text === "string" && delta.text) {
+                if (!callbacks.structuredMode) {
+                    state.streamedText += delta.text;
+                    callbacks.onTextDelta?.(delta.text);
+                }
+            } else if (
+                delta.type === "input_json_delta" &&
+                typeof delta.partial_json === "string" &&
+                delta.partial_json &&
+                callbacks.structuredMode &&
+                callbacks.onTextDelta
+            ) {
+                state.structuredStreamer.push(delta.partial_json, (chunk) => {
+                    state.streamedText += chunk;
+                    callbacks.onTextDelta?.(chunk);
+                });
+            }
+        } else if (evType === "content_block_stop") {
+            const blockType = state.openBlockTypes.get(index);
+            state.openBlockTypes.delete(index);
+            if (blockType === "thinking" && state.hasOpenThinking) {
+                state.hasOpenThinking = false;
+                callbacks.onReasoningBlockEnd?.();
+            }
+        } else if (evType === "message_delta" && ev.delta && typeof ev.delta === "object") {
+            const delta = ev.delta as Record<string, unknown>;
+            if (typeof delta.stop_reason === "string") {
+                state.stopReason = delta.stop_reason;
+            }
+        }
+    } else if (type === "result" && typeof parsed.stop_reason === "string") {
+        state.stopReason = parsed.stop_reason;
+    }
+
+    return isProgress;
 }
 
 /**
@@ -152,8 +326,12 @@ function spawnCli(
         stdin?: string;
         extraEnv?: Record<string, string>;
         onActivity?: () => void;
+        onTextDelta?: (chunk: string) => void;
+        onReasoningDelta?: (chunk: string) => void;
+        onReasoningBlockEnd?: () => void;
+        structuredMode?: boolean;
     },
-): Promise<Captured> {
+): Promise<Captured & { streamedText: string; streamStopReason?: string }> {
     return new Promise((resolve) => {
         if (options.signal?.aborted) {
             resolve({
@@ -163,10 +341,24 @@ function spawnCli(
                 timedOut: false,
                 aborted: true,
                 missing: false,
+                streamedText: "",
             });
             return;
         }
         const env = sanitizedCliEnv(options.extraEnv);
+        const streamState: StreamEventState = {
+            openBlockTypes: new Map(),
+            hasOpenThinking: false,
+            streamedText: "",
+            structuredStreamer: new StructuredAnswerStreamer(),
+        };
+        const streamCallbacks: StreamCallbacksInternal = {
+            onActivity: options.onActivity,
+            onTextDelta: options.onTextDelta,
+            onReasoningDelta: options.onReasoningDelta,
+            onReasoningBlockEnd: options.onReasoningBlockEnd,
+            structuredMode: options.structuredMode,
+        };
         let child: ChildProcess;
         try {
             child = IS_WINDOWS
@@ -192,6 +384,7 @@ function spawnCli(
                 timedOut: false,
                 aborted: false,
                 missing: true,
+                streamedText: "",
             });
             return;
         }
@@ -211,7 +404,20 @@ function spawnCli(
             if (idleTimer) clearTimeout(idleTimer);
             if (killTimer) clearTimeout(killTimer);
             options.signal?.removeEventListener("abort", onAbort);
-            resolve({ code, stdout, stderr, timedOut, aborted, missing });
+            if (streamState.hasOpenThinking) {
+                streamState.hasOpenThinking = false;
+                options.onReasoningBlockEnd?.();
+            }
+            resolve({
+                code,
+                stdout,
+                stderr,
+                timedOut,
+                aborted,
+                missing,
+                streamedText: streamState.streamedText,
+                streamStopReason: streamState.stopReason,
+            });
         };
         const kill = () => {
             if (child.pid === undefined) return;
@@ -273,7 +479,7 @@ function spawnCli(
             const lines = lineBuffer.split(/\r?\n/);
             lineBuffer = lines.pop() ?? "";
             for (const line of lines) {
-                if (isProgressJsonEvent(line)) {
+                if (handleStreamJsonLine(line, streamState, streamCallbacks)) {
                     armIdleTimer();
                     options.onActivity?.();
                 }
@@ -287,7 +493,7 @@ function spawnCli(
             finish(null);
         });
         child.on("close", (code) => {
-            if (lineBuffer && isProgressJsonEvent(lineBuffer)) {
+            if (lineBuffer && handleStreamJsonLine(lineBuffer, streamState, streamCallbacks)) {
                 options.onActivity?.();
             }
             if (
@@ -443,10 +649,16 @@ export type CliRunParams = {
     provider: CliAccountProvider;
     model: string;
     prompt: string;
+    /** System prompt passed via `--system-prompt-file` so Claude Code's coding-agent prompt is replaced cleanly. */
+    systemPrompt?: string;
+    /** Mike reasoning effort mapped to Claude CLI `--effort`. */
+    reasoning?: ReasoningLevel;
     /** Optional JSON Schema enforced via `--json-schema` for structured Mike tool turns. */
     jsonSchema?: Record<string, unknown>;
     signal?: AbortSignal;
     onText?: (chunk: string) => void;
+    onReasoningDelta?: (chunk: string) => void;
+    onReasoningBlockEnd?: () => void;
     /** Called whenever a real progress event arrives from Claude CLI's stream-json output. */
     onActivity?: () => void;
     /** Optional per-call timeout override (primarily for tests). */
@@ -463,9 +675,15 @@ export type CliRunResult = {
     structuredOutput: unknown;
     /** Structured token usage reported by Claude CLI, or null when unavailable. */
     usage: TokenUsage | null;
+    /** Text already streamed live via `onText` during this call. */
+    streamedText?: string;
+    /** Raw Anthropic stop_reason reported by Claude CLI (e.g. "end_turn", "max_tokens", "pause_turn"). */
+    stopReason?: string;
+    /** True when the CLI's final result event flagged `is_error: true`. */
+    isError?: boolean;
 };
 
-export class CliAccountError extends Error {
+export class CliAccountError extends UserFacingError {
     constructor(message: string) {
         super(message);
         this.name = "CliAccountError";
@@ -476,6 +694,8 @@ export function buildCliArgs(params: {
     provider: CliAccountProvider;
     model: string;
     emptyMcpPath: string;
+    systemPromptPath?: string;
+    effort?: CliEffortLevel;
     jsonSchema?: Record<string, unknown>;
 }): string[] {
     const withModel = SAFE_MODEL.test(params.model);
@@ -497,6 +717,10 @@ export function buildCliArgs(params: {
         "",
         "--disable-slash-commands",
         "--no-session-persistence",
+        ...(params.systemPromptPath
+            ? ["--system-prompt-file", params.systemPromptPath]
+            : []),
+        ...(params.effort ? ["--effort", params.effort] : []),
         ...(params.jsonSchema
             ? ["--json-schema", JSON.stringify(params.jsonSchema)]
             : []),
@@ -510,15 +734,31 @@ function finiteNumber(value: unknown): number | null {
         : null;
 }
 
-function extractResultObject(parsed: Record<string, unknown>): CliRunResult {
+function tryParseJsonObject(text: string): unknown {
+    const trimmed = text.trim();
+    if (!trimmed) return undefined;
+    const candidates = [trimmed];
+    const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+    if (fence?.[1]) candidates.push(fence[1].trim());
+    for (const candidate of candidates) {
+        if (!candidate.startsWith("{")) continue;
+        try {
+            return JSON.parse(candidate);
+        } catch {
+            // Try next candidate.
+        }
+    }
+    return undefined;
+}
+
+function extractResultObject(
+    parsed: Record<string, unknown>,
+    fallbackStopReason?: string,
+): CliRunResult {
     const text = typeof parsed.result === "string" ? parsed.result.trim() : "";
     let structuredOutput: unknown = parsed.structured_output;
-    if (structuredOutput === undefined && text.startsWith("{")) {
-        try {
-            structuredOutput = JSON.parse(text);
-        } catch {
-            structuredOutput = undefined;
-        }
+    if (structuredOutput === undefined) {
+        structuredOutput = tryParseJsonObject(text);
     }
     const u = parsed.usage as Record<string, unknown> | undefined;
     const input = finiteNumber(u?.input_tokens);
@@ -534,7 +774,18 @@ function extractResultObject(parsed: Record<string, unknown>): CliRunResult {
                   ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
               }
             : null;
-    return { text, structuredOutput, usage };
+    const stopReason =
+        typeof parsed.stop_reason === "string"
+            ? parsed.stop_reason
+            : fallbackStopReason;
+    const isError = parsed.is_error === true;
+    return {
+        text,
+        structuredOutput,
+        usage,
+        ...(stopReason ? { stopReason } : {}),
+        ...(isError ? { isError: true } : {}),
+    };
 }
 
 export function parseCliStructuredOutput(stdout: string): CliRunResult {
@@ -543,23 +794,38 @@ export function parseCliStructuredOutput(stdout: string): CliRunResult {
     // event (or fall back to parsing a single JSON object).
     const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     let lastResultEvent: Record<string, unknown> | null = null;
+    let lastStopReason: string | undefined;
     for (const line of lines) {
         if (!line.startsWith("{")) continue;
         try {
             const obj = JSON.parse(line) as Record<string, unknown>;
             if (obj.type === "result") {
                 lastResultEvent = obj;
+            } else if (
+                obj.type === "stream_event" &&
+                obj.event &&
+                typeof obj.event === "object"
+            ) {
+                const ev = obj.event as Record<string, unknown>;
+                if (
+                    ev.type === "message_delta" &&
+                    ev.delta &&
+                    typeof ev.delta === "object" &&
+                    typeof (ev.delta as Record<string, unknown>).stop_reason === "string"
+                ) {
+                    lastStopReason = (ev.delta as Record<string, unknown>).stop_reason as string;
+                }
             }
         } catch {
             // Ignore non-JSON lines.
         }
     }
     if (lastResultEvent) {
-        return extractResultObject(lastResultEvent);
+        return extractResultObject(lastResultEvent, lastStopReason);
     }
     try {
         const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-        return extractResultObject(parsed);
+        return extractResultObject(parsed, lastStopReason);
     } catch {
         return { text: trimmed, structuredOutput: undefined, usage: null };
     }
@@ -579,13 +845,23 @@ export async function runCliAccount(params: CliRunParams): Promise<CliRunResult>
     const info = CLI_ACCOUNT_INFO[params.provider];
     const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), "mike-cli-"));
     const emptyMcpPath = path.join(workDir, "empty-mcp.json");
+    const systemPromptPath = path.join(workDir, "system-prompt.txt");
 
     try {
-        await fsp.writeFile(emptyMcpPath, JSON.stringify({ mcpServers: {} }), "utf8");
+        await Promise.all([
+            fsp.writeFile(emptyMcpPath, JSON.stringify({ mcpServers: {} }), "utf8"),
+            fsp.writeFile(
+                systemPromptPath,
+                params.systemPrompt?.trim() || "You are a helpful AI assistant.",
+                "utf8",
+            ),
+        ]);
         const args = buildCliArgs({
             provider: params.provider,
             model: params.model,
             emptyMcpPath,
+            systemPromptPath,
+            effort: reasoningToCliEffort(params.reasoning),
             jsonSchema: params.jsonSchema,
         });
 
@@ -600,6 +876,10 @@ export async function runCliAccount(params: CliRunParams): Promise<CliRunResult>
                 idleTimeoutMs: params.idleTimeoutMs ?? deadlines.idleTimeoutMs,
                 stdin: params.prompt,
                 onActivity: params.onActivity,
+                onTextDelta: params.onText,
+                onReasoningDelta: params.onReasoningDelta,
+                onReasoningBlockEnd: params.onReasoningBlockEnd,
+                structuredMode: !!params.jsonSchema,
             },
         );
         if (result.aborted || params.signal?.aborted) {
@@ -622,8 +902,26 @@ export async function runCliAccount(params: CliRunParams): Promise<CliRunResult>
         }
 
         const parsed = parseCliStructuredOutput(result.stdout);
-        if (parsed.text && !params.jsonSchema) params.onText?.(parsed.text);
-        return parsed;
+        if (parsed.isError) {
+            const detail = plain(parsed.text).slice(0, 300);
+            throw new CliAccountError(
+                `${info.product} could not answer${detail ? `: ${detail}` : "."} If you are signed out, sign in again in Settings → API Keys.`,
+            );
+        }
+        const stopReason = parsed.stopReason ?? result.streamStopReason;
+        const streamedText = result.streamedText;
+        if (!params.jsonSchema && parsed.text) {
+            if (!streamedText) {
+                params.onText?.(parsed.text);
+            } else if (parsed.text.startsWith(streamedText) && parsed.text.length > streamedText.length) {
+                params.onText?.(parsed.text.slice(streamedText.length));
+            }
+        }
+        return {
+            ...parsed,
+            ...(stopReason ? { stopReason } : {}),
+            ...(streamedText ? { streamedText } : {}),
+        };
     } finally {
         void fsp.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
     }
