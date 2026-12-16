@@ -23,6 +23,17 @@ vi.mock("../../modules/tabular/tabular.shared", async (importOriginal) => ({
     validateSelectedModel: (...a: unknown[]) => validateSelectedModel(...a),
 }));
 
+// The job checks the requester can read every source document of its row;
+// these tests are about the extraction itself, so every source is readable.
+vi.mock("../../lib/access", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../../lib/access")>()),
+    filterAccessibleDocumentIds: async (ids: string[]) => ids,
+}));
+vi.mock("../../lib/userLookup", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../../lib/userLookup")>()),
+    loadConfirmedEmail: async () => "owner@example.test",
+}));
+
 const queryTabularAllColumns = vi.fn();
 vi.mock("../../modules/tabular/tabular.extract", () => ({
     queryTabularAllColumns: (...a: unknown[]) => queryTabularAllColumns(...a),

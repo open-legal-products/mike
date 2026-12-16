@@ -236,14 +236,22 @@ maybeDescribe("accounts: row-level security and guarded functions", () => {
             expect(sql(`select count(*) from public.user_profiles where user_id = '${alice.id}'`)).toBe("1");
         });
 
-        it("keeps the deletion fence readable by its owner and out of their reach", async () => {
+        it("shows the deletion fence to its owner only through the session-state call, and keeps it out of their reach", async () => {
             sql(`update public.user_profiles set account_deletion_requested_at = now() where user_id = '${bob.id}'`);
-            const read = await bob.db.from("user_profiles").select("account_deletion_requested_at").eq("user_id", bob.id).maybeSingle();
-            expect(read.error).toBeNull();
-            expect(read.data?.account_deletion_requested_at).not.toBeNull();
+            try {
+                // The request gate refuses the account everything else (20261216_20).
+                const read = await bob.db.from("user_profiles").select("account_deletion_requested_at").eq("user_id", bob.id).maybeSingle();
+                expect(read.error?.message).toBe("account_deletion_pending");
+                const state = await bob.db.rpc("auth_session_state");
+                expect(state.error).toBeNull();
+                expect(state.data?.[0]?.account_deletion_requested_at).not.toBeNull();
+                expect((await outcome(bob.db.from("user_profiles").update({ account_deletion_requested_at: null }).eq("user_id", bob.id))).errorCode).toBe(PERMISSION_DENIED);
+                expect(sql(`select account_deletion_requested_at is not null from public.user_profiles where user_id = '${bob.id}'`)).toBe("t");
+            } finally {
+                sql(`update public.user_profiles set account_deletion_requested_at = null where user_id = '${bob.id}'`);
+            }
+            // Without the fence the column is still not theirs to write.
             expect((await outcome(bob.db.from("user_profiles").update({ account_deletion_requested_at: null }).eq("user_id", bob.id))).errorCode).toBe(PERMISSION_DENIED);
-            expect(sql(`select account_deletion_requested_at is not null from public.user_profiles where user_id = '${bob.id}'`)).toBe("t");
-            sql(`update public.user_profiles set account_deletion_requested_at = null where user_id = '${bob.id}'`);
         });
     });
 
