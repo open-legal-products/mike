@@ -8,6 +8,7 @@ import {
   type RouterModelsStore,
 } from "./RouterSettingsSection";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
+import { CliAccountSection, supportsCliAccount } from "./CliAccountSection";
 import {
   isVertexServiceAccountKey,
   normalizeAwsRegion,
@@ -197,6 +198,9 @@ export function ByokProviderModal({ provider, enabledToggle, store, onClose }: {
                 <p className="min-w-0 text-sm font-medium text-gray-700">Enabled</p>
                 <div className="shrink-0">{enabledToggle}</div>
               </div>
+            )}
+            {!store && supportsCliAccount(provider.provider) && (
+              <CliAccountSection provider={provider.provider} />
             )}
             {fields}
             {router && (

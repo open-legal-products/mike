@@ -115,6 +115,8 @@ describe("getOrgPreferences", () => {
             claude: "provider",
             openai: "provider",
             other: "off",
+            restrictToAllowedDomains: false,
+            allowedDomains: [],
         });
     });
 });

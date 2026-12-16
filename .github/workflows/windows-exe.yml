@@ -1,0 +1,42 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main, feat/subscription-provider-login]
+    paths:
+      - "desktop/**"
+      - ".github/workflows/windows-exe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-exe:
+    name: Build Windows Portable & Installer (.exe)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist:win:all
+      - name: Upload Windows executables
+        uses: actions/upload-artifact@v4
+        with:
+          name: mike-windows-exe
+          path: |
+            desktop/dist/MikeOSS-Portable-*.exe
+            desktop/dist/MikeOSS-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 30

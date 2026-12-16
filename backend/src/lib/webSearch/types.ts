@@ -26,6 +26,8 @@ export type WebSearchAccount =
 export type SearchApiDeps = {
     fetch: typeof fetch;
     signal?: AbortSignal;
+    /** When non-empty, restrict search results to these domains only. */
+    allowedDomains?: readonly string[];
 };
 
 /** A search service; `Key` is `null` for one that needs no key. */
@@ -36,6 +38,8 @@ export type SearchService<Key extends string | null = string> = {
     rejectedStatuses: readonly number[];
     /** The least time between two requests made with the same key, or by a keyless service. */
     requestSpacingMs?: number;
+    /** True when the service enforces `deps.allowedDomains` natively without `site:` query rewriting. */
+    supportsDomainFilter?: boolean;
     search(
         query: string,
         apiKey: Key,

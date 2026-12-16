@@ -10,6 +10,12 @@ import type {
 import { REASONING_LEVELS } from "./types";
 import { isDesktopBackend } from "../desktop";
 import { recordModelUsage } from "./usageRecorder";
+import { usableProviderFor } from "./providerConfig";
+import { completionReasoningLevel } from "./shared";
+import { cliPrompt, runCliAccount } from "../providerAuth/cliBridge";
+import { runClaudeCliToolLoop } from "../providerAuth/cliToolLoop";
+import { isCliAccountMarker, isCliAccountProvider } from "../providerAuth/types";
+import type { UserApiKeys } from "./types";
 
 export { ollamaAuthHeaders } from "./providerConfig";
 export { bedrockModelSupportsCachePoint } from "./models";
@@ -35,8 +41,49 @@ const aiSdkModelLayer: ModelLayer = {
   },
 };
 
+/**
+ * A provider connected through the official `claude` CLI (Settings → API Keys →
+ * "Use my CLI account") runs on Claude Code with built-in CLI tools disabled
+ * and Mike's own tools executed through the structured tool loop.
+ */
+const cliAccountModelLayer: ModelLayer = {
+  async stream(params) {
+    const provider = usableProviderFor(params.model, params.apiKeys);
+    if (!isCliAccountProvider(provider)) throw new Error(`${provider} has no CLI account.`);
+    return runClaudeCliToolLoop(params);
+  },
+  async complete(params) {
+    const provider = usableProviderFor(params.model, params.apiKeys);
+    if (!isCliAccountProvider(provider)) throw new Error(`${provider} has no CLI account.`);
+    const result = await runCliAccount({
+      provider,
+      model: params.model,
+      systemPrompt: params.systemPrompt,
+      reasoning: completionReasoningLevel(params.model, true),
+      prompt: cliPrompt({ messages: [{ role: "user", content: params.user }] }),
+      signal: params.abortSignal,
+    });
+    if (result.usage) {
+      params.onUsage?.(result.usage);
+    }
+    return result.text;
+  },
+};
+
+function usesCliAccount(model: string, apiKeys: UserApiKeys | undefined): boolean {
+  if (!apiKeys) return false;
+  let provider: string;
+  try {
+    provider = providerForModel(model);
+  } catch {
+    return false;
+  }
+  return isCliAccountProvider(provider) && isCliAccountMarker(apiKeys[provider]);
+}
+
 /** The desktop app's backend runs its model calls on Pi, the web's on the AI SDK. */
-async function modelLayer(): Promise<ModelLayer> {
+async function modelLayer(model?: string, apiKeys?: UserApiKeys): Promise<ModelLayer> {
+  if (model && usesCliAccount(model, apiKeys)) return cliAccountModelLayer;
   if (!isDesktopBackend()) return aiSdkModelLayer;
   const { completePiText, streamPi } = await import("./pi/index.js");
   return { stream: streamPi, complete: completePiText };
@@ -87,7 +134,7 @@ export async function streamWithProvider(
     },
   };
   const pi = isDesktopBackend();
-  const layer = await modelLayer();
+  const layer = await modelLayer(params.model, params.apiKeys);
   try {
     return await layer.stream(tracked);
   } catch (error) {
@@ -193,5 +240,5 @@ export async function completeWithProvider(
         params.onUsage?.(usage);
       }
     : params.onUsage;
-  return (await modelLayer()).complete(onUsage ? { ...params, onUsage } : params);
+  return (await modelLayer(params.model, params.apiKeys)).complete(onUsage ? { ...params, onUsage } : params);
 }

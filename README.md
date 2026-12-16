@@ -83,6 +83,39 @@ Marketplace Supabase project for the database, sign-in and files. See
 Open your new deployment as soon as it is ready: its first visitor creates
 the first account.
 
+### Use your Claude account (no Anthropic API key)
+
+In **Settings → API Keys**, open **Anthropic (Claude)** and use **Use my CLI account**. Mike
+runs the official `claude` CLI you are already signed in to (`claude auth login` or the
+**Sign in** button), without reading or storing your credentials.
+
+- **Full Mike tool support:** chat, document reading/editing/redlining, tabular reviews,
+  playbooks, citations, background memory curation (`requireTools: true`), and web search
+  with Trusted Reference Websites (via Tavily, Brave, DeepSeek, or DuckDuckGo on desktop).
+- **Hardened CLI isolation:** built-in Claude CLI tools (`--tools ""`), external MCP servers
+  (`--strict-mcp-config`), user/project settings/hooks (`--setting-sources ""`), slash
+  commands, and inherited host API-key environment variables are explicitly disabled.
+- **Usage & billing:** token usage is recorded from structured CLI output under `claude-cli`
+  when reported (never fabricated as zero when unavailable), flat-rate subscription usage is
+  never priced at API list rates, and remaining subscription quota is not estimated.
+- **Deployment guard:** on for the desktop app and local development, and **off on production
+  servers** unless the operator sets `ALLOW_LOCAL_CLI_ACCOUNTS=true` (never enable on a shared
+  server).
+
+### Trusted reference websites (domain-restricted web search)
+
+In **Settings → Features → Web Search**, enable **Restrict search to trusted websites** and
+add up to 25 trusted domains (for example, `laws.boe.gov.sa` and `moj.gov.sa`):
+- Requires at least one domain before enabling; if the list is empty while restriction is on,
+  web search is paused rather than falling back to open web search.
+- Enforced across Tavily (`include_domains`), Brave/DuckDuckGo/DeepSeek (`site:` scoping +
+  strict URL filtering), and Anthropic/OpenAI provider search (`allowedDomains`). OpenRouter
+  provider search cannot enforce domain lists, so it routes to a Mike-enforced backend or
+  fails closed.
+- Page reading validates the initial URL, every HTTP redirect hop, and the final URL (both
+  direct fetch and external search-service readers) while preserving private/internal IP
+  protection.
+
 ### Telemetry
 
 Mike sends scrubbed error reports (no document content, user identities, or

@@ -1,0 +1,37 @@
+{
+  "appId": "com.openlegalproducts.mike",
+  "productName": "MikeOSS",
+  "directories": {
+    "output": "dist"
+  },
+  "files": [
+    "src/**/*",
+    "!src/**/*.test.*",
+    "package.json"
+  ],
+  "compression": "maximum",
+  "win": {
+    "target": [
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      },
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "assets/icon-1024.png"
+  },
+  "portable": {
+    "artifactName": "${productName}-Portable-${version}-${arch}.${ext}"
+  },
+  "nsis": {
+    "artifactName": "${productName}-Setup-${version}-${arch}.${ext}",
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true
+  }
+}

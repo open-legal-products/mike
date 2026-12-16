@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { X } from "lucide-react";
 import { ApiKeyField } from "@/app/components/settings/ApiKeyField";
 import { GlassCardUI, PillButtonUI, ToggleSwitchUI } from "@mike/ui";
 import { SettingsHeading } from "@/app/components/settings/SettingsHeading";
 import { SettingsRow } from "@/app/components/settings/SettingsRow";
+import { SettingsTextInput } from "@/app/components/settings/SettingsTextInput";
 import {
   SettingsSelectRow,
   type SettingsSelectOption,
@@ -70,7 +72,34 @@ const DUCKDUCKGO_OPTION: SettingsSelectOption = {
 
 type Field = keyof WebSearchSettings;
 
-type Family = Exclude<Field, "enabled">;
+type Family = Exclude<
+  Field,
+  "enabled" | "restrictToAllowedDomains" | "allowedDomains"
+>;
+
+const MAX_ALLOWED_DOMAINS = 25;
+const VALID_DOMAIN_RE =
+  /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9]{2,59})$/;
+
+function normalizeDomainInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let candidate = trimmed;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
+    try {
+      candidate = new URL(candidate).hostname;
+    } catch {
+      return null;
+    }
+  } else {
+    candidate = (candidate.split(/[/?#]/, 1)[0] ?? "").replace(/:\d+$/, "");
+  }
+  const host = candidate.toLowerCase().replace(/\.+$/, "").replace(/^www\./, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
+    return null;
+  }
+  return VALID_DOMAIN_RE.test(host) ? host : null;
+}
 
 const PROVIDER_FAMILIES: Array<{
   family: "claude" | "openai" | "openrouter";
@@ -135,6 +164,14 @@ function saveAction(field: Field, next: WebSearchSettings[Field]): string {
   if (field === "enabled") {
     return next ? "turn on web search" : "turn off web search";
   }
+  if (field === "restrictToAllowedDomains") {
+    return next
+      ? "restrict web search to trusted websites"
+      : "allow web search across all websites";
+  }
+  if (field === "allowedDomains") {
+    return "update trusted reference websites";
+  }
   const family = PROVIDER_FAMILIES.find((entry) => entry.family === field);
   return `change web search for ${family?.label ?? "other models"}`;
 }
@@ -194,10 +231,15 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
   const [loadError, setLoadError] = useState(false);
   const [loadVersion, setLoadVersion] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [domainDraft, setDomainDraft] = useState("");
+  const [domainError, setDomainError] = useState<string | null>(null);
+  const domainInputId = useId();
   // Per setting, only the newest choice may settle the UI; an older save
   // that resolves late must not overwrite it.
   const latestRequestRef = useRef<Record<Field, number>>({
     enabled: 0,
+    restrictToAllowedDomains: 0,
+    allowedDomains: 0,
     claude: 0,
     openai: 0,
     openrouter: 0,
@@ -250,6 +292,46 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
     setSaving(true);
     await save("enabled", enabled);
     setSaving(false);
+  };
+
+  const allowedDomains = settings?.allowedDomains ?? [];
+  const restrictToAllowedDomains = settings?.restrictToAllowedDomains === true;
+
+  const addDomains = async () => {
+    const tokens = domainDraft
+      .split(/[\s,;]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) return;
+
+    const next = [...allowedDomains];
+    for (const token of tokens) {
+      const normalized = normalizeDomainInput(token);
+      if (!normalized) {
+        setDomainError(
+          `Enter a valid website domain (for example, laws.boe.gov.sa or moj.gov.sa).`,
+        );
+        return;
+      }
+      if (!next.includes(normalized)) next.push(normalized);
+    }
+    if (next.length > MAX_ALLOWED_DOMAINS) {
+      setDomainError(
+        `You can add at most ${MAX_ALLOWED_DOMAINS} trusted websites.`,
+      );
+      return;
+    }
+    setDomainError(null);
+    setDomainDraft("");
+    await save("allowedDomains", next);
+  };
+
+  const removeDomain = async (domain: string) => {
+    setDomainError(null);
+    await save(
+      "allowedDomains",
+      allowedDomains.filter((item) => item !== domain),
+    );
   };
 
   // Sent only by the desktop backend, whose choices differ from the web's:
@@ -365,6 +447,124 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
                 onRemove={() => store.saveKey(service, null)}
               />
             ))}
+            {settings?.enabled && (
+              <>
+                <SettingsRow>
+                  <div className="min-w-0 space-y-1">
+                    <SettingsLabel>
+                      Restrict search to trusted websites
+                    </SettingsLabel>
+                    <SettingsDescription>
+                      Only search and read pages from the domains you add below
+                      (for example, official legal or government websites).
+                      {allowedDomains.length === 0 && !restrictToAllowedDomains
+                        ? " Add at least one website below before turning this on."
+                        : ""}
+                    </SettingsDescription>
+                  </div>
+                  <ToggleSwitchUI
+                    checked={restrictToAllowedDomains}
+                    disabled={
+                      !restrictToAllowedDomains && allowedDomains.length === 0
+                    }
+                    aria-label="Restrict search to trusted websites"
+                    onCheckedChange={(checked) => {
+                      if (checked && allowedDomains.length === 0) {
+                        setDomainError(
+                          "Add at least one trusted website before turning on domain restriction.",
+                        );
+                        return;
+                      }
+                      setDomainError(null);
+                      void save("restrictToAllowedDomains", checked);
+                    }}
+                  />
+                </SettingsRow>
+                <SettingsRow layout="stacked">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor={domainInputId}
+                      className="block text-sm font-medium text-gray-700"
+                    >
+                      Trusted reference websites
+                    </label>
+                    <SettingsDescription>
+                      Paste a domain or URL (e.g.{" "}
+                      <code>laws.boe.gov.sa</code>, <code>moj.gov.sa</code>).
+                      Subdomains of listed domains are included. Redirects to
+                      unlisted domains are blocked.
+                    </SettingsDescription>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <SettingsTextInput
+                      id={domainInputId}
+                      type="text"
+                      value={domainDraft}
+                      onChange={(event) => {
+                        setDomainDraft(event.target.value);
+                        if (domainError) setDomainError(null);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void addDomains();
+                        }
+                      }}
+                      placeholder="laws.boe.gov.sa"
+                      aria-invalid={domainError ? true : undefined}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    <PillButtonUI
+                      tone="blue"
+                      size="sm"
+                      disabled={!domainDraft.trim()}
+                      onClick={() => void addDomains()}
+                    >
+                      Add
+                    </PillButtonUI>
+                  </div>
+                  {domainError && (
+                    <p className="text-xs text-red-600" role="alert">
+                      {domainError}
+                    </p>
+                  )}
+                  {restrictToAllowedDomains && allowedDomains.length === 0 && (
+                    <p
+                      className="text-xs text-amber-700 dark:text-amber-400"
+                      role="alert"
+                    >
+                      Web search is paused because trusted-website restriction
+                      is on with no websites listed. Add at least one domain
+                      above or turn off the restriction.
+                    </p>
+                  )}
+                  {allowedDomains.length > 0 && (
+                    <ul
+                      className="flex flex-wrap gap-1.5 pt-1"
+                      aria-label="Trusted reference websites"
+                    >
+                      {allowedDomains.map((domain) => (
+                        <li
+                          key={domain}
+                          className="inline-flex items-center gap-1 rounded-full border border-gray-200 bg-white/70 px-2.5 py-1 text-xs font-medium text-gray-700 dark:border-white/15 dark:bg-white/10 dark:text-gray-200"
+                        >
+                          <span>{domain}</span>
+                          <button
+                            type="button"
+                            onClick={() => void removeDomain(domain)}
+                            aria-label={`Remove ${domain}`}
+                            className="rounded-full p-0.5 text-gray-400 transition-colors hover:bg-gray-200/70 hover:text-gray-700 dark:hover:bg-white/15 dark:hover:text-white"
+                          >
+                            <X className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </SettingsRow>
+              </>
+            )}
           </>
         )}
       </GlassCardUI>

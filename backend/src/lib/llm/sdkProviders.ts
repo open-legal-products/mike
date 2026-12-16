@@ -141,8 +141,19 @@ async function createAnthropicAdapter(args: {
     // Only Anthropic itself runs the search; compatible gateways do not.
     ...(args.provider === "claude"
       ? {
-          webSearchTool: ({ maxUses }: { maxUses: number }) =>
-            anthropic.tools.webSearch_20250305({ maxUses }),
+          webSearchTool: ({
+            maxUses,
+            allowedDomains,
+          }: {
+            maxUses: number;
+            allowedDomains?: readonly string[];
+          }) =>
+            anthropic.tools.webSearch_20250305({
+              maxUses,
+              ...(allowedDomains?.length
+                ? { allowedDomains: [...allowedDomains] }
+                : {}),
+            }),
         }
       : {}),
   };
@@ -512,7 +523,17 @@ async function buildProviderAdapter(
       modelId: model,
       keySource: keySourceFor(apiKeys, "openai"),
       courtlistenerCitationReminder: true,
-      webSearchTool: () => openai.tools.webSearch({}),
+      webSearchTool: ({
+        allowedDomains,
+      }: {
+        maxUses: number;
+        allowedDomains?: readonly string[];
+      }) =>
+        openai.tools.webSearch(
+          allowedDomains?.length
+            ? { filters: { allowedDomains: [...allowedDomains] } }
+            : {},
+        ),
     };
   }
 

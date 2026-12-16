@@ -34,6 +34,7 @@ import {
   PROVIDER_WEB_READ_SYSTEM_PROMPT,
   WEB_SEARCH_SYSTEM_PROMPT,
   WEB_TOOL_NAMES,
+  allowedDomainsSystemPrompt,
   createWebTurnState,
   runWebToolCall,
   webToolErrorMessage,
@@ -336,6 +337,7 @@ export async function runLLMStream(params: {
   includeResearchTools?: boolean;
   /** How this turn may search the web; null or omitted means it may not. */
   webSearch?: WebSearchPlan | null;
+  webSearchAllowedDomains?: readonly string[];
   /** Expose ask_inputs only to clients that can render and answer it. */
   includeAskInputs?: boolean;
   /**
@@ -439,6 +441,7 @@ export async function runLLMStream(params: {
     extraTools,
     includeResearchTools = true,
     webSearch = null,
+  webSearchAllowedDomains = [],
     includeAskInputs = true,
     connectorApprovals = false,
     allowDocumentMutation = true,
@@ -555,6 +558,9 @@ export async function runLLMStream(params: {
           webSearch === "provider"
             ? PROVIDER_WEB_READ_SYSTEM_PROMPT
             : MIKE_WEB_SEARCH_SYSTEM_PROMPT,
+          ...(webSearchAllowedDomains.length > 0
+            ? [allowedDomainsSystemPrompt(webSearchAllowedDomains)]
+            : []),
         ]
       : []),
     ...(subagentRuns ? [delegateSystemPrompt(subagentDefaults)] : []),
@@ -769,6 +775,7 @@ export async function runLLMStream(params: {
         apiKeys,
         nonce,
         webSearch,
+        webSearchAllowedDomains,
         includeResearchTools,
         citationSources,
         onActivity: params.onActivity,
@@ -958,7 +965,14 @@ export async function runLLMStream(params: {
       abortSignal: signal,
       conversationId,
       providerWebSearch:
-        providerSearches > 0 ? { maxSearches: providerSearches } : null,
+        providerSearches > 0
+          ? {
+              maxSearches: providerSearches,
+              ...(webSearchAllowedDomains.length > 0
+                ? { allowedDomains: webSearchAllowedDomains }
+                : {}),
+            }
+          : null,
       finishWithoutToolsOnLastStep: isSubagent,
       followUp: turnTools.some((tool) => toolName(tool) === CITE_SOURCES_TOOL_NAME)
         ? (answer) => {
@@ -1090,6 +1104,7 @@ export async function runLLMStream(params: {
             runWebToolCall(call, {
               state: webTurnState,
               account: webSearchAccount,
+              allowedDomains: webSearchAllowedDomains,
               nonce,
               signal,
               write,

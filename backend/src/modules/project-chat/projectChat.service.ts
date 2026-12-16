@@ -10,6 +10,7 @@
 
 import type { Db } from "../../lib/supabase";
 import {
+    activeAllowedDomains,
     webSearchPlanFor,
     type WebSearchPlan,
 } from "../../lib/webSearch";
@@ -135,6 +136,7 @@ export type PreparedProjectChatStream = {
     skillStore: Awaited<ReturnType<typeof buildSkillStore>>;
     legalResearchUs: boolean;
     webSearch: WebSearchPlan | null;
+    webSearchAllowedDomains: string[];
     apiKeys: Awaited<ReturnType<typeof getUserModelSettings>>["api_keys"];
     /** The organization the chat belongs to, whose keys and model lists apply. */
     orgId: string | null;
@@ -605,6 +607,9 @@ export async function prepareProjectChatStream(
                     modelSettings.web_search,
                     selectedModel,
                     apiKeys,
+                ),
+                webSearchAllowedDomains: activeAllowedDomains(
+                    modelSettings.web_search,
                 ),
                 apiKeys,
                 orgId: projectAccess.project.org_id ?? null,

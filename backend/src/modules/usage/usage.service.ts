@@ -43,8 +43,11 @@ const DATE_PATTERN =
 /** Labels for the providers a row names, as Settings names them. */
 export const PROVIDER_LABELS: Record<string, string> = {
   claude: "Anthropic",
+  "claude-cli": "Anthropic (CLI account)",
   gemini: "Google Gemini",
+  "gemini-cli": "Google Gemini (CLI account)",
   openai: "OpenAI",
+  "openai-cli": "OpenAI (CLI account)",
   mistral: "Mistral AI",
   xai: "xAI",
   bedrock: "Amazon Bedrock",
@@ -188,7 +191,10 @@ function addInto(into: Totals, row: StoredRow): void {
   into.output_tokens += tokens.outputTokens;
   into.cache_read_tokens += tokens.cacheReadTokens;
   into.cache_write_tokens += tokens.cacheWriteTokens;
-  const cost = listPriceCostMicros(row.model, tokens);
+  // Flat-rate CLI subscription usage is never priced at pay-per-token API list rates.
+  const cost = row.provider.endsWith("-cli")
+    ? null
+    : listPriceCostMicros(row.model, tokens);
   if (cost === null) into.unpriced = true;
   else into.cost_micros = (into.cost_micros ?? 0) + cost;
 }

@@ -507,6 +507,10 @@ type GuardedFetchOptions = {
     label?: string;
     /** Also allow plain http: URLs (public web pages). */
     allowHttp?: boolean;
+    /** Optional policy check run on the initial URL and every redirect hop before fetching. */
+    assertUrlAllowed?: (url: string) => void;
+    /** Optional fetch override for unit tests. */
+    fetchImpl?: typeof undiciFetch;
 };
 
 export async function guardedFetch(
@@ -553,7 +557,9 @@ async function guardedFetchUnlabelled(
             : input instanceof URL
               ? input.toString()
               : input.url;
-    await validateRemoteMcpUrl(url, label, urlOptions);
+    const validatedInitial = await validateRemoteMcpUrl(url, label, urlOptions);
+    options.assertUrlAllowed?.(validatedInitial);
+    const runFetch = options.fetchImpl ?? undiciFetch;
     // The request MUST go through the `undici` package's own `fetch`, not the
     // global one. Node's built-in fetch is a copy of undici frozen at the
     // version Node was built with (6.x on Node 22), while `guardedAgent` comes
@@ -575,7 +581,7 @@ async function guardedFetchUnlabelled(
                   ...(input.body ? { duplex: "half" } : {}),
                   ...init,
               };
-    let response = (await undiciFetch(url, {
+    let response = (await runFetch(url, {
         ...requestInit,
         redirect: "manual",
         dispatcher: guardedAgent,
@@ -610,6 +616,7 @@ async function guardedFetchUnlabelled(
         await response.body?.cancel().catch(() => undefined);
 
         const validated = await validateRemoteMcpUrl(target, label, urlOptions);
+        options.assertUrlAllowed?.(validated);
         // Header names configured for connector authentication are arbitrary,
         // so there is no complete denylist for secrets. On a cross-origin hop,
         // retain only content negotiation and the user agent, none of which
@@ -625,7 +632,7 @@ async function guardedFetchUnlabelled(
             headers = safeHeaders;
         }
         url = validated;
-        response = (await undiciFetch(validated, {
+        response = (await runFetch(validated, {
             ...requestInit,
             method,
             headers: Object.fromEntries(headers.entries()),

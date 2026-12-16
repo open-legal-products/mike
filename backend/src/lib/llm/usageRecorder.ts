@@ -18,6 +18,7 @@ import { log, tpl } from "../log";
 import { safeError } from "../safeError";
 import { getConfiguredModel } from "./registry";
 import { providerForModel } from "./models";
+import { isCliAccountMarker, isCliAccountProvider } from "../providerAuth/types";
 import { configuredModelKeySource, keySourceFor } from "./providerConfig";
 import { usageTokensOf } from "./modelPrices";
 import type {
@@ -96,12 +97,18 @@ export function recordModelUsage(args: {
 }): void {
   try {
     const tokens = usageTokensOf(args.usage);
+    const baseProvider = providerForModel(args.model);
+    const provider =
+      isCliAccountProvider(baseProvider) &&
+      isCliAccountMarker(args.apiKeys?.[baseProvider])
+        ? `${baseProvider}-cli`
+        : baseProvider;
     const row: UsageRow = {
       user_id: args.context.userId,
       org_id: args.context.orgId ?? null,
       day: (args.at ?? new Date()).toISOString().slice(0, 10),
       model: args.model.slice(0, 200),
-      provider: providerForModel(args.model),
+      provider,
       key_source: usageKeySource(args.model, args.apiKeys),
       surface: args.context.surface,
       requests: 1,

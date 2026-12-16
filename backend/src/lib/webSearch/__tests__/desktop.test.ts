@@ -28,6 +28,8 @@ describe("web search on the desktop backend", () => {
 
         expect(settings).toEqual({
             enabled: true,
+            restrictToAllowedDomains: false,
+            allowedDomains: [],
             claude: "provider",
             openai: "provider",
             openrouter: "provider",
@@ -142,6 +144,8 @@ describe("web search on a web deployment", () => {
             claude: "duckduckgo",
             openai: "duckduckgo",
             other: "duckduckgo",
+            restrictToAllowedDomains: false,
+            allowedDomains: [],
         };
         for (const model of MODELS) {
             expect(webSearchPlanFor(forced, model, { brave: "k" })).toBeNull();

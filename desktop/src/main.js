@@ -24,6 +24,7 @@ const isMac = process.platform === "darwin";
 const { selfHostedServerUrl, workspaceMode } = require("./workspace");
 const fileAccess = require("./file-access");
 const loginItems = require("./login-item");
+const { shouldUseLowResourceMode, applyLowResourceFlags } = require("./low-resource");
 // Exact bundled file URLs: sibling paths and subframes receive no privileges.
 const shellPageUrls = new Set([CONNECT_PAGE, LOCAL_BOOT_PAGE, FILE_ACCESS_PAGE].map((page) => pathToFileURL(page).href));
 function isShellPage(url) {
@@ -513,6 +514,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: true,
+      backgroundThrottling: true,
     },
   });
 
@@ -969,6 +971,17 @@ function buildMenu(url = "") {
         { type: "separator" },
         { role: "togglefullscreen" },
         { role: "toggleDevTools" },
+        { type: "separator" },
+        {
+          label: "Low-Resource Mode (Weak GPU)",
+          type: "checkbox",
+          checked: lowResourceEnabled,
+          click: (item) => {
+            saveSettings({ lowResourceMode: item.checked });
+            app.relaunch();
+            app.quit();
+          },
+        },
       ],
     },
     { role: "windowMenu" },
@@ -1001,6 +1014,17 @@ app.setPath(
   "userData",
   process.env.MIKE_USER_DATA_DIR || path.join(app.getPath("appData"), "Mike"),
 );
+
+// Apply weak-GPU / low-resource Chromium flags before app.whenReady().
+const lowResourceEnabled = shouldUseLowResourceMode({
+  platform: process.platform,
+  argv: process.argv,
+  env: process.env,
+  settings: loadSettings(),
+});
+if (lowResourceEnabled) {
+  applyLowResourceFlags(app);
+}
 
 // One dock icon, one window; a second launch focuses the first instance.
 if (!app.requestSingleInstanceLock()) {

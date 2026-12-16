@@ -18,6 +18,8 @@
     "dist": "node scripts/package-desktop.mjs",
     "dist:shell": "electron-builder --config electron-builder.json --publish never",
     "dist:win": "electron-builder --win --x64 --config electron-builder.json --publish never",
+    "dist:win:portable": "electron-builder --win portable --x64 --config electron-builder.win.json --publish never",
+    "dist:win:all": "electron-builder --win --x64 --config electron-builder.win.json --publish never",
     "dist:local": "electron-builder --mac --config electron-builder.local.json",
     "dist:signed": "node scripts/package-desktop.mjs --signed",
     "dist:shell:signed": "electron-builder --mac --config electron-builder.release.json",

@@ -80,6 +80,11 @@ function toStoredPatch(
     for (const field of WEB_SEARCH_FIELDS) {
         const value = update[field];
         if (value === undefined) continue;
+        if (field === "allowedDomains") {
+            patch[field] =
+                Array.isArray(value) && value.length > 0 ? value : null;
+            continue;
+        }
         patch[field] = value === defaults[field] ? null : value;
     }
     return patch;
@@ -90,6 +95,18 @@ export async function saveWebSearchSettings(
     userId: string,
     update: Partial<WebSearchSettings>,
 ): Promise<ServiceResult<WebSearchSettings>> {
+    if (
+        update.restrictToAllowedDomains === true &&
+        update.allowedDomains === undefined
+    ) {
+        const current = await loadWebSearchSettings(db, userId);
+        if (!current.allowedDomains.length) {
+            return failure(
+                "validation",
+                "Add at least one trusted website before restricting web search.",
+            );
+        }
+    }
     const { data, error } = await db.rpc(MERGE_FUNCTION, {
         p_user_id: userId,
         p_patch: toStoredPatch(update),
