@@ -16,6 +16,11 @@ name: Docker images
 
 on:
   workflow_dispatch:
+  # New CVEs are published without a code change, so the images are rebuilt
+  # and scanned every day as well (.github/actions/scan-image). GitHub does
+  # not run schedules in forks until their owner enables them.
+  schedule:
+    - cron: "23 6 * * *"
   push:
     branches: [main]
   # Include stacked PRs whose base is another feature branch.
@@ -49,6 +54,9 @@ jobs:
           - image: backend
             context: .
             dockerfile: backend/Dockerfile
+            # LibreOffice and Poppler open uploaded and fetched files, so
+            # the scan lists their findings at every severity.
+            watch: ^(libreoffice|libuno-|uno-libs|ure$|python3-uno|fonts-opensymbol|libpoppler|poppler-)
           - image: word-addin
             context: .
             dockerfile: word-addin/Dockerfile
@@ -68,8 +76,9 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
           push: false
-          # Load the images exercised by the runtime checks below.
-          load: ${{ matrix.image != 'word-addin' }}
+          # Load every image: the scan and the runtime checks below read
+          # them from the local daemon.
+          load: true
           tags: mike-${{ matrix.image }}:ci
           # GIT_SHA becomes the Sentry release (docs/observability.md); an
           # image without it reports events nobody can map to a commit.
@@ -181,3 +190,11 @@ jobs:
             --entrypoint /usr/local/libexec/mike-as-parser mike-backend:ci check 2>&1) && exit 1
           echo "$out"
           echo "$out" | grep -q 'no-new-privileges'
+
+      # Last, so a finding does not hide a failure of the checks above.
+      - name: Scan the image for known vulnerabilities
+        uses: ./.github/actions/scan-image
+        with:
+          image: mike-${{ matrix.image }}:ci
+          name: ${{ matrix.image }}
+          watch: ${{ matrix.watch }}

@@ -1,0 +1,28 @@
+# Settings for the image vulnerability scan (.github/actions/scan-image).
+#
+# The scan fails a build on a high or critical finding that has a fix: take
+# the fix. For a Debian package, change PACKAGES_AS_OF in the image's
+# Dockerfile to today's date, which rebuilds the layer that upgrades them.
+# Otherwise move to a newer base image, upgrade the package, or drop it.
+#
+# A high or critical finding with no fix does not fail the build. It is
+# listed in the run's summary, and it needs a decision the same day:
+#
+#   1. Can untrusted input reach the package? LibreOffice, the document
+#      parsers, Node and anything they load can: uploaded and fetched files
+#      go through them.
+#   2. If it can, treat it as a vulnerability in Mike: report it privately
+#      as SECURITY.md describes, and mitigate without waiting for the fix:
+#      remove the package, switch to a build that has the fix, or cut what
+#      the program can reach.
+#   3. If it cannot, add an entry under `ignore` below with the reason and
+#      the date to look again.
+#
+# An entry here is a reviewed decision. Never add one to make a build pass.
+
+ignore:
+  # npm packages are gated from the lockfiles by scripts/audit-gate.mjs
+  # (security.yml), which has its own allowlist. Two gates on the same
+  # packages would disagree.
+  - package:
+      type: npm
