@@ -14,6 +14,53 @@ describe("parseTextToolCalls", () => {
         expect(parseTextToolCalls("Here is the answer.", 0)).toEqual([]);
     });
 
+    // A tolerant model's reply is read on the event loop, so openings that
+    // never close must not be rescanned to the end of the text one by one.
+    it.each([
+        ["tag openings with no >", "<tool_call "],
+        ["function openings", "<function="],
+        ["field openings that never close", "<a>"],
+    ])("reads a long run of %s in linear time", (_shape, opening) => {
+        const prefix =
+            opening === "<function="
+                ? "<tool_call>"
+                : opening === "<a>"
+                  ? "<tool_call><function=f>"
+                  : "";
+        const text = prefix + opening.repeat((256 * 1024) / opening.length);
+        const started = performance.now();
+        try {
+            parseTextToolCalls(text, 0);
+        } catch {
+            // Unreadable markup is refused; only the time matters here.
+        }
+        expect(performance.now() - started).toBeLessThan(1_000);
+    });
+
+    it("still reads a tag opening with attributes and a named function", () => {
+        const text = `<tool_call id="1" type="function"><function=${TOOL}><query>MIKE</query></function></tool_call>`;
+        expect(parseTextToolCalls(text, 0)).toEqual([
+            expect.objectContaining({ name: TOOL, input: { query: "MIKE" } }),
+        ]);
+    });
+
+    it("reads fields as before: trimmed, typed, last one wins, unclosed ones skipped", () => {
+        const text = `<tool_call><function=${TOOL}>
+<query>  MIKE & Co  </query><limit> 5 </limit><open><exact>true</exact>
+<nested><query>inner</query></nested><query>last</query></function></tool_call>`;
+        expect(parseTextToolCalls(text, 0)).toEqual([
+            expect.objectContaining({
+                name: TOOL,
+                input: {
+                    query: "last",
+                    limit: 5,
+                    exact: true,
+                    nested: "<query>inner</query>",
+                },
+            }),
+        ]);
+    });
+
     it("reads a well-formed JSON tool_call block", () => {
         const text = `Calling tool.\n<tool_call>{"name":"${TOOL}","arguments":{"query":"MIKE"}}</tool_call>`;
         expect(parseTextToolCalls(text, 0)).toEqual([

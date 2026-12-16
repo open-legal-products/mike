@@ -227,7 +227,9 @@ export async function generateDocx(
     const stripManualNumbering = (
       value: string,
     ): { text: string; levelFromPrefix: number | null } => {
-      const match = value.trim().match(/^(\d+(?:\.\d+)*)(?:[.)])?\s+(.+)$/);
+      // \S after the gap: with (.+) a line that cannot match (text after a
+      // line separator) is retried from every split of a long run of spaces.
+      const match = value.trim().match(/^(\d+(?:\.\d+)*)(?:[.)])?\s+(\S.*)$/);
       if (!match) return { text: value.trim(), levelFromPrefix: null };
       return {
         text: match[2].trim(),
@@ -238,7 +240,7 @@ export async function generateDocx(
       value: string,
     ): { text: string; levelOffset: number | null } => {
       const trimmed = value.trim();
-      const match = trimmed.match(/^(\(([a-z]+)\)|([a-z]+)[.)])\s+(.+)$/i);
+      const match = trimmed.match(/^(\(([a-z]+)\)|([a-z]+)[.)])\s+(\S.*)$/i);
       if (!match) return { text: trimmed, levelOffset: null };
       const marker = (match[2] ?? match[3] ?? "").toLowerCase();
       const isRoman =

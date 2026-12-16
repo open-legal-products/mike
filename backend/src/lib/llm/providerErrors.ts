@@ -101,7 +101,12 @@ function quotaRefusal(error: ApiCallErrorLike): "credits" | "plan" | null {
     const parsed = JSON.parse(body) as { error?: { code?: unknown; type?: unknown } };
     if (parsed?.error?.code === "insufficient_quota" || parsed?.error?.type === "insufficient_quota") return "credits";
   } catch { /* Plain-text provider responses can still carry the known quota verdict below. */ }
-  return /\bquota\b[\s\S]*\blimit:\s*0(?![\d.])/i.test(body) ? "plan" : null;
+  // "quota" followed anywhere later by "limit: 0". Two searches, because the
+  // one expression /quota[\s\S]*limit: 0/ rescans to the end of the body from
+  // every "quota" in it, and the body is whatever the endpoint sent.
+  const quotaAt = body.search(/\bquota\b/i);
+  if (quotaAt < 0) return null;
+  return /\blimit:\s*0(?![\d.])/i.test(body.slice(quotaAt)) ? "plan" : null;
 }
 
 /** Used before the SDK retries and by the job's provider classification. */

@@ -239,7 +239,9 @@ export async function updateAuthEmail(email: string, next: string) {
 }
 
 export async function updateAuthPassword(password: string, signOut = false) {
-    return authRequest<{ user: AuthUser }>("auth.session", "/password", {
+    // sessionsRevoked is sent only when signOut was asked for: false means the
+    // password changed but Auth could not end the account's other sessions.
+    return authRequest<{ user: AuthUser; sessionsRevoked?: boolean }>("auth.session", "/password", {
         method: "PATCH",
         body: JSON.stringify({ password, signOut }),
     });

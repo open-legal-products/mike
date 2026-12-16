@@ -92,6 +92,38 @@ describe("ResetPasswordPage", () => {
         },
     );
 
+    it("says so when the other devices could not be signed out", async () => {
+        updateAuthPassword.mockResolvedValue({
+            user: { id: "user-1" },
+            sessionsRevoked: false,
+        });
+        render(<ResetPasswordPage />);
+
+        await submitPassword("correct-horse-battery");
+
+        expect(await screen.findByText("Password updated")).toBeInTheDocument();
+        expect(screen.getByRole("status")).toHaveTextContent(
+            "We could not sign out your other devices, so they may still be signed in.",
+        );
+        expect(updateAuthPassword).toHaveBeenCalledWith(
+            "correct-horse-battery",
+            true,
+        );
+    });
+
+    it("says nothing more when the other devices were signed out", async () => {
+        updateAuthPassword.mockResolvedValue({
+            user: { id: "user-1" },
+            sessionsRevoked: true,
+        });
+        render(<ResetPasswordPage />);
+
+        await submitPassword("correct-horse-battery");
+
+        expect(await screen.findByText("Password updated")).toBeInTheDocument();
+        expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    });
+
     it("retries with the password that was confirmed, not a later edit", async () => {
         let rejectFirst!: (reason: unknown) => void;
         updateAuthPassword

@@ -644,6 +644,110 @@ describe("auth routes", () => {
     consoleError.mockRestore();
   });
 
+  // auth-js returns a failed revoke as { error } and does not throw.
+  it("reports a sign-out that Auth answered with an error, not only one that threw", async () => {
+    const cause = Object.assign(new Error("upstream unavailable"), { status: 503 });
+    authClient.auth.signOut.mockResolvedValue({ error: cause });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Origin", origin)
+      .send({ scope: "local" });
+
+    expect(response.status).toBe(204);
+    expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
+    expect(reportError).toHaveBeenCalledOnce();
+    expect((reportError.mock.calls[0][0] as AppError).cause).toBe(cause);
+    consoleError.mockRestore();
+  });
+
+  it.each(["resolved", "rejected"])("does not report success for a sign-out everywhere whose revoke %s with an error", async (mode) => {
+    const cause = new Error("upstream unavailable");
+    if (mode === "resolved") authClient.auth.signOut.mockResolvedValue({ error: cause });
+    else authClient.auth.signOut.mockRejectedValue(cause);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Origin", origin)
+      .send({ scope: "global" });
+
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({
+      code: "upstream_unavailable",
+      detail: "You are signed out on this device, but your other sessions could not be ended. Try again in a few minutes.",
+    });
+    // This browser is signed out either way.
+    expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
+    expect(reportError).toHaveBeenCalledOnce();
+    consoleError.mockRestore();
+  });
+
+  it("answers 204 for a sign-out everywhere that Auth accepted", async () => {
+    authClient.auth.signOut.mockResolvedValue({ error: null });
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Origin", origin)
+      .send({ scope: "global" });
+
+    expect(response.status).toBe(204);
+    expect(authClient.auth.signOut).toHaveBeenCalledWith({ scope: "global" });
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
+  describe("password change with sign-out", () => {
+    const changed = { id: "user-1", email: "person@example.test" };
+    beforeEach(() => {
+      authClient.auth.getUser.mockResolvedValue({ data: { user: changed }, error: null });
+      authClient.auth.updateUser.mockResolvedValue({ data: { user: changed }, error: null });
+    });
+
+    it("says the other sessions were ended when Auth revoked them", async () => {
+      authClient.auth.signOut.mockResolvedValue({ error: null });
+
+      const response = await request(app)
+        .patch("/auth/password")
+        .set("Origin", origin)
+        .send({ password: "correct-horse-battery", signOut: true });
+
+      expect(response.status).toBe(200);
+      expect(response.body.sessionsRevoked).toBe(true);
+      expect(authClient.auth.signOut).toHaveBeenCalledWith({ scope: "global" });
+      expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["resolved", "rejected"])("says they were not when the revoke %s with an error, and still changes the password", async (mode) => {
+      const cause = new Error("upstream unavailable");
+      if (mode === "resolved") authClient.auth.signOut.mockResolvedValue({ error: cause });
+      else authClient.auth.signOut.mockRejectedValue(cause);
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const response = await request(app)
+        .patch("/auth/password")
+        .set("Origin", origin)
+        .send({ password: "correct-horse-battery", signOut: true });
+
+      expect(response.status).toBe(200);
+      expect(response.body.sessionsRevoked).toBe(false);
+      expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
+      expect(reportError).toHaveBeenCalledOnce();
+      consoleError.mockRestore();
+    });
+
+    it("sends no sessionsRevoked when no sign-out was asked for", async () => {
+      const response = await request(app)
+        .patch("/auth/password")
+        .set("Origin", origin)
+        .send({ password: "correct-horse-battery" });
+
+      expect(response.status).toBe(200);
+      expect(response.body).not.toHaveProperty("sessionsRevoked");
+      expect(authClient.auth.signOut).not.toHaveBeenCalled();
+    });
+  });
+
   it.each(["resolved", "rejected"])("reports a %s password-reset failure while keeping the indistinguishable 204", async (mode) => {
     const cause = new Error("mailer unavailable");
     if (mode === "resolved") authClient.auth.resetPasswordForEmail.mockResolvedValue({ data: {}, error: cause });
