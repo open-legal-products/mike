@@ -259,6 +259,7 @@ describe("clearTabularReviewCells", () => {
             ["row-1"],
             [0],
             REVIEW.active_generation_id,
+            fake.db,
         );
     });
 

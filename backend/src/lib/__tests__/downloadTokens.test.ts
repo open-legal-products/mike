@@ -116,7 +116,7 @@ describe("buildDownloadUrl", () => {
 
 describe("createDownloadUrl without a storage broker", () => {
     it("returns exactly the link buildDownloadUrl signs", async () => {
-        const { createDownloadUrl } = await import("../storage");
+        const { createDownloadUrl } = await import("../storage.js");
         await expect(
             createDownloadUrl("documents/user/doc.docx", "Contract.docx"),
         ).resolves.toBe(buildDownloadUrl("documents/user/doc.docx", "Contract.docx"));

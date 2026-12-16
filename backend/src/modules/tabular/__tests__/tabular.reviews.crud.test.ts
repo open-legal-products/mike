@@ -706,6 +706,7 @@ describe("getTabularReviewPeople", () => {
             db,
             "tabular_review",
             REVIEW_ROW,
+            WHO.userId,
         );
     });
 

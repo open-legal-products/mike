@@ -970,6 +970,7 @@ export async function getTabularReviewPeople(
         db,
         "tabular_review",
         review as ReviewAccessRow,
+        userId,
     );
     if (!people.ok) return internalFailure(people.detail);
     return { ok: true, data: people };
@@ -1043,7 +1044,7 @@ export async function getTabularReviewAccess(
                 grants: [],
             },
         };
-    const listed = await listContentGrants(db, "tabular_review", args.reviewId);
+    const listed = await listContentGrants(db, "tabular_review", args.reviewId, args.userId);
     if (!listed.ok) return internalFailure(listed.detail);
     return {
         ok: true,
@@ -1135,6 +1136,7 @@ export async function revokeTabularReviewAccess(
         kind: "tabular_review",
         resourceId: args.reviewId,
         email: args.email,
+        actorId: args.userId,
     });
     if (!result.ok) return internalFailure(result.detail);
     if (!result.removed) return failure("not_found", "Access grant not found");
