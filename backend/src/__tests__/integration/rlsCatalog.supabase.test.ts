@@ -45,6 +45,9 @@ maybeDescribe("database catalog: row-level security structure", () => {
             from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname in ${SERVICE_SCHEMAS}
               and p.prorettype <> 'trigger'::regtype
+              -- Functions an extension installed (pg_trgm) are not ours.
+              and not exists (select 1 from pg_depend d
+                              where d.objid = p.oid and d.deptype = 'e')
               and (has_function_privilege('anon', p.oid, 'execute')
                    or exists (
                      select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
@@ -135,6 +138,12 @@ maybeDescribe("database catalog: function hygiene", () => {
         // take no identity are listed, each with its reason.
         const ANY_SIGNED_IN: Record<string, string> = {
             "authz_ping()": "returns true; proves the gate let the request through",
+            "get_skill_addon_asset_files(uuid,uuid)":
+                "files of an active built-in add-on, which every signed-in user may install",
+            "list_tabular_review_grants(uuid,text,uuid)":
+                "delegates to tabular_review_actor_role, which binds the actor to the caller",
+            "tabular_review_has_grants(uuid,text,uuid)":
+                "delegates to tabular_review_actor_role, which binds the actor to the caller",
         };
         const unguarded = rows<{ name: string }>(`
             select p.oid::regprocedure::text as name
