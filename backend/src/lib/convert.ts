@@ -126,7 +126,8 @@ function resolveSofficeBinaryPaths(): string[] {
 //     cannot arrive as one format and be opened as another;
 //   - where the image provides a jail (SOFFICE_JAIL_DIR), it is confined to
 //     it with chroot, so a linked object can name nothing outside: not the
-//     application's files, not /proc, not another conversion's scratch;
+//     application's files, not /proc, not another conversion's scratch
+//     a jail that cannot be used makes the converter unavailable;
 //   - where the image provides a launcher (MIKE_OFFICE_LAUNCHER), it starts
 //     through it, in the jail or not, and through the image's helper always:
 //     Landlock lets it read only system files and write only its scratch
@@ -298,9 +299,11 @@ let _sofficeJail: Promise<string | null> | null = null;
  * image has none, and a host that does not permit chroot (or, then, mknod)
  * makes the converter unavailable. Otherwise it is SOFFICE_JAIL_DIR,
  * for a backend that is root and has a parser user (chroot needs root, and
- * root inside a jail can leave it) on a host that permits chroot and, where
- * the image was built without the jail's device nodes, mknod. Decided once
- * per process.
+ * root inside a jail can leave it). A jail that backend was given and cannot
+ * use (no chroot, no mknod where the image was built without the jail's
+ * device nodes, a missing program, an unwritable scratch directory) makes
+ * the converter unavailable too: LibreOffice never runs outside a jail it
+ * was meant to be in. Decided once per process.
  */
 export function sofficeJail(): Promise<string | null> {
   return (_sofficeJail ??= (async () => {
@@ -312,31 +315,29 @@ export function sofficeJail(): Promise<string | null> {
     // Absolute: chroot is started from "/", not from the backend's directory.
     const directory = path.resolve(configured);
     const launcher = officeLauncher();
+    // Says why once, where an operator reads it, then fails every conversion.
+    const unusable = (reason: string): never => {
+      const message = `${reason}, so Office conversion is unavailable: LibreOffice does not run outside the jail in SOFFICE_JAIL_DIR.`;
+      console.warn(`[convert] ${message}`);
+      throw new ConversionError("conversion.unavailable", message);
+    };
     for (const program of [JAIL_BINARY, ...(launcher ? [launcher] : [])]) {
       if (!executablePath(path.join(directory, program))) {
-        console.warn(`[convert] SOFFICE_JAIL_DIR is set, but ${path.join(directory, program)} is not an executable: LibreOffice runs outside the jail.`);
-        return null;
+        unusable(`SOFFICE_JAIL_DIR is set, but ${path.join(directory, program)} is not an executable`);
       }
     }
     const scratch = path.join(directory, JAIL_SCRATCH_DIRECTORY);
     try {
       await fs.promises.access(scratch, fs.constants.W_OK);
     } catch {
-      console.warn(`[convert] ${scratch} is not writable (a read-only root filesystem?), so LibreOffice runs outside the jail in SOFFICE_JAIL_DIR and can read any file its user can.`);
-      return null;
+      unusable(`${scratch} is not writable (a read-only root filesystem?)`);
     }
     const permitted = await new Promise<boolean>((resolve) => {
       execFile("chroot", [directory, "/usr/bin/true"], { env: { PATH: process.env.PATH } }, (error) => resolve(!error));
     });
-    if (!permitted) {
-      console.warn("[convert] This host does not let the backend use chroot (CAP_SYS_CHROOT), so LibreOffice runs outside the jail in SOFFICE_JAIL_DIR and can read any file its user can.");
-      return null;
-    }
+    if (!permitted) unusable("This host does not let the backend use chroot (CAP_SYS_CHROOT)");
     const deviceProblem = await ensureJailDevices(directory);
-    if (deviceProblem) {
-      console.warn(`[convert] ${deviceProblem}, so LibreOffice runs outside the jail in SOFFICE_JAIL_DIR and can read any file its user can.`);
-      return null;
-    }
+    if (deviceProblem) unusable(deviceProblem);
     return directory;
   })());
 }

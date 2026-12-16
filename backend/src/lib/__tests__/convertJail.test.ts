@@ -131,18 +131,28 @@ describe.skipIf(process.platform === "win32")("LibreOffice in its jail", () => {
     ]);
   });
 
-  it("runs outside the jail, still through the launcher, when the jail has no copy of it", async () => {
+  // A jail that cannot be used never means LibreOffice outside it.
+  const expectUnavailable = async (reason: RegExp) => {
+    const { docxToPdf, sofficeJail } = await import("../convert.js");
+    await expect(sofficeJail()).rejects.toMatchObject({ kind: "conversion.unavailable", code: "conversion_unavailable" });
+    await expect(docxToPdf(RTF)).rejects.toMatchObject({ kind: "conversion.unavailable", message: expect.stringMatching(reason) });
+    expect(launches).toEqual([]);
+    // Said once, however many conversions are refused.
+    expect(vi.mocked(console.warn).mock.calls.filter(([line]) => reason.test(String(line)))).toHaveLength(1);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/Office conversion is unavailable: LibreOffice does not run outside the jail/));
+  };
+
+  it("refuses to convert when the jail has no copy of the launcher", async () => {
     const launcher = join(jail, "launcher");
     await writeFile(launcher, "");
     await chmod(launcher, 0o755);
     vi.stubEnv("MIKE_OFFICE_LAUNCHER", launcher);
-    const { docxToPdf, sofficeJail } = await import("../convert.js");
-    expect(await sofficeJail()).toBeNull();
-    await docxToPdf(RTF);
-    expect(launches[0].command).toBe(launcher);
-    expect(launches[0].args[0]).toBe(join(jail, "soffice"));
-    expect(launches[0].options).toMatchObject({ uid: 10001, gid: 10001 });
-    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/not an executable: LibreOffice runs outside the jail/));
+    await expectUnavailable(/is not an executable/);
+  });
+
+  it("refuses to convert when the jail's scratch directory is not writable", async () => {
+    await rm(join(jail, "var/tmp"), { recursive: true });
+    await expectUnavailable(/var\/tmp is not writable/);
   });
 
   it("starts LibreOffice again when it asks to be restarted after writing its profile", async () => {
@@ -196,14 +206,9 @@ describe.skipIf(process.platform === "win32")("LibreOffice in its jail", () => {
     expect(fs.readdirSync(join(jail, "tmp"))).toEqual(["OSL_PIPE_SingleOfficeIPC_live"]);
   });
 
-  it("runs outside the jail, and says so, where chroot is not permitted", async () => {
+  it("refuses to convert, and says why, where chroot is not permitted", async () => {
     chrootPermitted = false;
-    const { docxToPdf, sofficeJail } = await import("../convert.js");
-    expect(await sofficeJail()).toBeNull();
-    expect((await docxToPdf(RTF)).toString()).toBe("converted");
-    expect(launches[0].command).toBe(join(jail, "soffice"));
-    expect(launches[0].options).toMatchObject({ uid: 10001, gid: 10001 });
-    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/does not let the backend use chroot/));
+    await expectUnavailable(/does not let the backend use chroot/);
   });
 
   it("makes the device nodes an image built without mknod left out", async () => {
@@ -246,14 +251,9 @@ describe.skipIf(process.platform === "win32")("LibreOffice in its jail", () => {
     expect(console.warn).not.toHaveBeenCalled();
   });
 
-  it("runs outside the jail, and says so, where the device nodes cannot be made", async () => {
+  it("refuses to convert, and says why, where the device nodes cannot be made", async () => {
     mknodPermitted = false;
-    const { docxToPdf, sofficeJail } = await import("../convert.js");
-    expect(await sofficeJail()).toBeNull();
-    expect((await docxToPdf(RTF)).toString()).toBe("converted");
-    expect(launches[0].command).toBe(join(jail, "soffice"));
-    expect(launches[0].options).toMatchObject({ uid: 10001, gid: 10001 });
-    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/dev\/null is missing and this host does not let the backend make it \(CAP_MKNOD/));
+    await expectUnavailable(/dev\/null is missing and this host does not let the backend make it \(CAP_MKNOD/);
   });
 
   it("says what is in the way when a device node's place holds something else", async () => {
@@ -261,7 +261,7 @@ describe.skipIf(process.platform === "win32")("LibreOffice in its jail", () => {
     await writeFile(join(jail, "dev/null"), "");
     mknodPermitted = false; // mknod fails on a path that exists
     const { sofficeJail } = await import("../convert.js");
-    expect(await sofficeJail()).toBeNull();
+    await expect(sofficeJail()).rejects.toMatchObject({ kind: "conversion.unavailable" });
     expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/dev\/null exists but is not a character device/));
     expect(console.warn).not.toHaveBeenCalledWith(expect.stringMatching(/CAP_MKNOD/));
   });
