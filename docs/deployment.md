@@ -1363,7 +1363,7 @@ default tag is the version in `/VERSION` of the checkout you run compose from,
 so images and the database migrations they apply always belong together:
 
 ```bash
-MIKE_IMAGE_TAG=2.1.0
+MIKE_IMAGE_TAG=2.2.0
 docker compose pull
 docker compose up --no-build -d
 ```
