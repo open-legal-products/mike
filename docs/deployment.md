@@ -675,6 +675,7 @@ source disagree.
 | `worker` | `node dist/worker.js`, or a thread of the API | The same, without `SUPABASE_PUBLISHABLE_KEY` and `AUTH_HANDOFF_ENCRYPTION_SECRET`: a job never authenticates a browser |
 | `skill-sync` | `npm run sync:skills` | `SUPABASE_SECRET_KEY`, storage, `DOWNLOAD_SIGNING_SECRET`, `MIKE_SKILLS_GITHUB_TOKEN` |
 | `storage-cors` | `docker/storage-cors.mjs` | None |
+| `storage-broker` | `node dist/storageBroker.js` | Storage, `DOWNLOAD_SIGNING_SECRET`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_GATE_SECRET`; no database secret key |
 | `bootstrap` | `scripts/migrate.sh`, first-account setup | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password) and the Supabase keys |
 
 No serving process holds `DATABASE_URL`, `MIKE_ADMIN_PASSWORD` or the skill
@@ -706,6 +707,124 @@ database URLs).
 A worker or skill sync that is missing a secret it needs stops at startup and
 names the variable, as the API already did. A secret meant for another role
 is ignored, set or not.
+
+### Acting as the signed-in user (`DB_ACCESS_MODE=user`)
+
+By default the backend reaches the database with `SUPABASE_SECRET_KEY`, a
+key the database's access rules do not apply to. Whoever copies the API
+process's environment can then read every table over the Supabase Data API.
+
+With `DB_ACCESS_MODE=user` the API makes each request as the user who sent
+it: it forwards that user's own session token, and the database's row-level
+security policies and guarded functions decide what the request may read or
+change. The secret key is then used only by the background worker and the
+deployment's setup steps.
+
+What the API holds instead:
+
+- `SUPABASE_PUBLISHABLE_KEY`, as before.
+- `SUPABASE_GATE_SECRET`, at least 32 characters, distinct from every other
+  secret. It proves a request came through the backend and opens nothing by
+  itself: the database refuses any Data API request that does not carry it,
+  refuses anonymous requests whether or not they carry it, and with it a
+  request still has only its user's access.
+
+To turn it on:
+
+1. Apply the migrations dated `20261216` (a fresh `schema.sql` includes
+   them). They are inert while the backend runs in the default mode.
+2. Generate a gate secret (`openssl rand -hex 32`) and register it with the
+   database. Only its SHA-256 is stored:
+
+   ```bash
+   DATABASE_URL=... SUPABASE_GATE_SECRET=... backend/scripts/migrate.sh gate
+   ```
+
+   `migrate.sh up` also registers it when the variable is set. To replace a
+   secret, register the new one, deploy it, then run the command with
+   `GATE_ROTATE=1`, which removes every other registered secret.
+3. Set `DB_ACCESS_MODE=user` and `SUPABASE_GATE_SECRET` for the API.
+4. Keep the job queue on (`DB_JOBS_ENABLED`, the default). Background work
+   touches rows and files no user may write, so it has to run in a worker;
+   the API refuses to start in this mode with the queue off.
+
+Registering the gate secret is what closes direct access. From the moment a
+secret is registered, the Data API answers only the backend and the secret
+key, in either mode: a browser or script holding the publishable key and a
+user's token is refused.
+
+#### Taking the secret key out of the API process
+
+In one process (`WORKERS_MODE=thread` or `inline`) the worker's secret key is
+still in the API's memory, even though no request uses it. To remove it, run
+the worker separately and give the API no privileged database secret:
+
+- API: `DB_ACCESS_MODE=user`, `WORKERS_MODE=none`, `SUPABASE_URL`,
+  `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_GATE_SECRET`.
+- Worker: `node dist/worker.js` through `scripts/run-role.sh worker`, with
+  `SUPABASE_SECRET_KEY`.
+
+In this arrangement the API refuses to start if `SUPABASE_SECRET_KEY`, a JWT
+signing secret, a database URL or a database password is present in its
+environment, including one that `run-role.sh` would have removed: the point
+is that the process was never given it.
+
+Not available in this arrangement, because each needs the secret key in a
+request that has no signed-in user, or to write a table users may not:
+
+- first-run account setup (`/auth/setup`) and the sign-in options it reads
+  when first-run setup is enabled: create the first account with the setup
+  step before switching;
+- redeeming the Word add-in's sign-in handoff (`POST /auth/handoff`);
+- usage totals for stored provider keys (they are not recorded);
+- an organization-wide purge of chats, tabular reviews or projects (memories
+  and playbooks are purged through owner-only functions).
+
+A chat or tabular run that outlasts the user's session token (one hour by
+default) loses database access part-way. Set the Supabase JWT expiry with
+that in mind.
+
+#### Object storage through the storage broker
+
+The API also holds the bucket's keys and the secret that signs download
+links. The storage broker takes those out of it: a small private service
+that holds them and, before touching any object, asks the database as the
+signed-in user whether that user may read or write it.
+
+```bash
+bash scripts/run-role.sh storage-broker node dist/storageBroker.js
+```
+
+- Broker: the storage settings (`R2_*` or `STORAGE_DRIVER=fs`),
+  `DOWNLOAD_SIGNING_SECRET`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
+  `SUPABASE_GATE_SECRET`. It listens on
+  `STORAGE_BROKER_HOST:STORAGE_BROKER_PORT` (default `127.0.0.1:3002`).
+- API: `STORAGE_BROKER_URL` pointing at it, and none of the bucket keys or
+  the signing secret; the API refuses to start if it has them.
+
+Bind the broker where only the API can reach it. It accepts any signed-in
+user's token and serves exactly what that user may read, and it does not
+authenticate the API itself. With Supabase Storage, use its S3-compatible
+endpoint and S3 access keys: `STORAGE_DRIVER=supabase` needs the database
+secret key, which the broker does not hold. The worker keeps its own storage
+settings and does not use the broker.
+
+#### What this does and does not cover
+
+A copy of the API's environment no longer contains a credential that reads
+other people's rows or files. It still contains what the API needs to act
+for the users it serves, so:
+
+- The gate secret plus an attacker's own account gives that account's own
+  access, including to the database functions directly. Rules the backend
+  enforces in its own code and the database does not (rate limits, some
+  step-up checks on personal settings) do not bind such requests, and they
+  leave no entry in the audit log, which the backend writes.
+- Stored provider keys are encrypted with `USER_API_KEYS_ENCRYPTION_SECRET`,
+  which the API holds, and any member of an organization can make the API
+  use the organization's key. A copied environment together with a member's
+  account can therefore decrypt that organization's provider keys. Rotate
+  them when a member with access you no longer trust leaves.
 
 ### Deleting stored credentials nobody uses
 
