@@ -73,9 +73,10 @@ export type OrgAccessOverride = {
     id: string;
     user_id: string;
     role: OrgAccessOverrideRole;
-    assigned_by: string | null;
+    /** Only on a row just written; rosters do not read who assigned it. */
+    assigned_by?: string | null;
     created_at: string;
-    updated_at: string;
+    updated_at?: string;
 };
 
 export type OrgAccessPerson = {
@@ -372,7 +373,7 @@ export async function listOrgAccessOverrides(
     const config = CONFIG[kind];
     const { data, error } = await db
         .from(config.table)
-        .select("id, user_id, role, assigned_by, created_at, updated_at")
+        .select("id, user_id, role, created_at")
         .eq(config.resourceColumn, resourceId)
         .order("created_at", { ascending: true });
     if (error) {

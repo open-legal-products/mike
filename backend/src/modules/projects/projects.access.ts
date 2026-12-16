@@ -13,16 +13,16 @@ import {
 import { can } from "../../lib/permissions";
 import {
   deleteProjectGrant,
-  listProjectGrants,
+  deleteProjectOrgOverride,
+  listProjectGrantsForManager,
+  setProjectOrgOverrides,
   upsertProjectGrant,
 } from "../../lib/projectAccess";
 import {
-  deleteOrgAccessOverride,
   findOrgMemberByEmail,
   findAssignableOrgMember,
   isOrgAssignableRole,
   listOrgAccessPeople,
-  setOrgAccessOverride,
 } from "../../lib/orgAccessOverrides";
 import { type Db } from "./projects.shared";
 
@@ -46,6 +46,19 @@ const CANNOT_MANAGE: ProjectAccessFailure = {
   kind: "forbidden",
   detail: "Only a project owner can change who has access.",
 };
+
+// The database's sharing functions re-check the actor and the request. A
+// refusal there is the same refusal the checks above give; a validation
+// message is safe to send; anything else is a driver message to log only.
+function sharingFailure(failure: {
+  kind: "validation" | "forbidden" | "db_error";
+  detail: string;
+}): ProjectAccessFailure {
+  if (failure.kind === "validation")
+    return { ok: false, kind: "validation", detail: failure.detail };
+  if (failure.kind === "forbidden") return CANNOT_MANAGE;
+  return { ok: false, kind: "db_error", error: failure.detail };
+}
 
 // GET /projects/:projectId/access — the grant list, for whoever may manage
 // it. This is the management surface: each row carries who granted it and
@@ -86,8 +99,11 @@ export async function listProjectAccess(
       },
     };
   }
-  const listed = await listProjectGrants(db, projectId);
-  if (!listed.ok) return { ok: false, kind: "db_error", error: listed.detail };
+  const listed = await listProjectGrantsForManager(db, { projectId, actorId: userId });
+  if (!listed.ok)
+    return listed.kind === "forbidden"
+      ? CANNOT_MANAGE
+      : { ok: false, kind: "db_error", error: listed.detail };
   return {
     ok: true,
     body: {
@@ -149,15 +165,13 @@ export async function grantProjectAccess(
       access.project.visibility,
     );
     if (!target.ok) return target;
-    const result = await setOrgAccessOverride(db, {
-      kind: "project",
-      resourceId: projectId,
-      orgId: access.project.org_id,
-      userId: target.member.userId,
+    const result = await setProjectOrgOverrides(db, {
+      projectId,
+      userIds: [target.member.userId],
       role,
-      assignedBy: userId,
+      actorId: userId,
     });
-    if (!result.ok) return { ok: false, kind: "db_error", error: result.detail };
+    if (!result.ok) return sharingFailure(result);
     return {
       ok: true,
       grant: {
@@ -189,12 +203,7 @@ export async function grantProjectAccess(
     creatorEmail:
       (creatorProfile?.data as { email?: string | null } | null)?.email ?? null,
   });
-  if (!result.ok) {
-    if (result.kind === "validation")
-      return { ok: false, kind: "validation", detail: result.detail };
-    // result.detail is a raw driver message here — log it, never send it.
-    return { ok: false, kind: "db_error", error: result.detail };
-  }
+  if (!result.ok) return sharingFailure(result);
   return { ok: true, grant: result.grant as unknown as Record<string, unknown> };
 }
 
@@ -236,12 +245,12 @@ export async function revokeProjectAccess(
         };
       return { ok: false, kind: "db_error", error: target.detail };
     }
-    const result = await deleteOrgAccessOverride(db, {
-      kind: "project",
-      resourceId: projectId,
+    const result = await deleteProjectOrgOverride(db, {
+      projectId,
       userId: target.member.userId,
+      actorId: userId,
     });
-    if (!result.ok) return { ok: false, kind: "db_error", error: result.detail };
+    if (!result.ok) return sharingFailure(result);
     if (!result.removed)
       return {
         ok: false,
@@ -254,8 +263,9 @@ export async function revokeProjectAccess(
   const result = await deleteProjectGrant(db, {
     projectId,
     email: targetEmail,
+    actorId: userId,
   });
-  if (!result.ok) return { ok: false, kind: "db_error", error: result.detail };
+  if (!result.ok) return sharingFailure(result);
   if (!result.removed)
     return { ok: false, kind: "not_found", detail: "Access grant not found" };
   return { ok: true };
