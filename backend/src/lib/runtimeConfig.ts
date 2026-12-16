@@ -1,4 +1,11 @@
 import { accessSync, constants, statSync } from "node:fs";
+import {
+  GATE_SECRET_MIN_LENGTH,
+  apiRunsWithoutWorkers,
+  dbAccessMode,
+  type DbAccessMode,
+} from "./dbAccessMode";
+import { PRIVILEGED_DATABASE_SECRETS } from "./roleSecrets";
 import path from "node:path";
 import { authConfigurationErrors, needsSupabaseProject } from "./auth/driver";
 import { connectionUrl, databaseConfigurationErrors } from "./db/driver";
@@ -469,6 +476,7 @@ const CONFIGURATION_REASONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/ is still set to the \.env\.example placeholder/, "placeholder"],
   [/ must contain at least \d+ characters/, "too_short"],
   [/ is required/, "missing"],
+  [/ must not be set for the API/, "privileged_secret_present"],
   [/ is a published Supabase demo key/, "demo_key"],
   [/ must use https in production/, "not_https"],
   [/ must be an absolute URL| must use http or https| must be a URL such as/, "malformed"],
@@ -527,18 +535,52 @@ export function validateWorkerConfiguration(
  */
 export function validateRuntimeConfiguration(
   env: NodeJS.ProcessEnv = process.env,
+  // Variables the process was started with that role scoping has already
+  // removed from `env` (scopeRoleSecrets.ts). They were still handed to the
+  // process, so the split deployment's refusal counts them as present.
+  startedWith: readonly string[] = [],
 ): void {
   const errors = authConfigurationErrors(env);
   const session = supabaseSessionConfiguration(env);
   const builtinAuth = usesBuiltinAuth(env);
 
-  if (needsSupabaseProject(env)) {
-    if (!session.url) errors.push("SUPABASE_URL is required");
-    if (!session.key && !builtinAuth) {
-      errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
-    }
+  if (!session.url) errors.push("SUPABASE_URL is required");
+  if (!session.key) {
+    errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
+  }
+  let accessMode: DbAccessMode = "service";
+  try {
+    accessMode = dbAccessMode(env);
+  } catch (error) {
+    errors.push((error as Error).message);
+  }
+  if (accessMode === "service") {
     if (!env.SUPABASE_SECRET_KEY?.trim()) {
       errors.push("SUPABASE_SECRET_KEY is required");
+    }
+  } else {
+    if ((env.SUPABASE_GATE_SECRET?.trim() ?? "").length < GATE_SECRET_MIN_LENGTH) {
+      errors.push(
+        `SUPABASE_GATE_SECRET is required when DB_ACCESS_MODE=user and must contain at least ${GATE_SECRET_MIN_LENGTH} characters`,
+      );
+    }
+    if (apiRunsWithoutWorkers(env)) {
+      // The split deployment: workers run elsewhere, so nothing in this
+      // process needs a credential that bypasses row-level security. Its
+      // presence is the exposure the split exists to remove, so it is a
+      // refusal to start rather than a warning.
+      for (const name of PRIVILEGED_DATABASE_SECRETS) {
+        if (env[name]?.trim() || startedWith.includes(name)) {
+          errors.push(
+            `${name} must not be set for the API when DB_ACCESS_MODE=user and WORKERS_MODE=none; give it only to the worker`,
+          );
+        }
+      }
+    } else if (!env.SUPABASE_SECRET_KEY?.trim()) {
+      // Workers share this process and still use the secret key.
+      errors.push(
+        "SUPABASE_SECRET_KEY is required while this process also runs workers (set WORKERS_MODE=none and run a separate worker to remove it)",
+      );
     }
   }
 
