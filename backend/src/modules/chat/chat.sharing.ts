@@ -19,6 +19,7 @@ import { getAccessibleChat, type AccessibleChat } from "./chat.access";
 import { normalizeEmail } from "../../lib/access";
 import { failure, internalFailure, ok, type ServiceResult } from "../../lib/serviceResult";
 import { teamOrgIdOf } from "../../lib/personalOrgs";
+import { isUserAccessMode } from "../../lib/dbAccessModeFlag";
 
 // GET /chat/:chatId/people
 export async function listChatPeople(
@@ -53,6 +54,17 @@ export async function grantChatAccess(
     | { ok: false; kind: "validation"; detail: string }
     | { ok: false; kind: "db_error"; detail: string }
 > {
+    // As the signed-in user the creator and organization checks run inside
+    // set_chat_access_grant (another member's profile is not the caller's to
+    // read); upsertContentGrant routes there.
+    if (isUserAccessMode())
+        return upsertContentGrant(db, {
+            kind: "chat",
+            resourceId: args.chatId,
+            email: args.email,
+            role: args.role,
+            createdBy: args.userId,
+        });
     // One creator's email, one row read. This used to scan every profile in
     // the deployment to build two maps and then use a single entry.
     const creatorProfile = args.chat.user_id
@@ -102,12 +114,13 @@ export async function grantChatAccess(
 // DELETE /chat/:chatId/access/:email — revoke one recipient.
 export async function revokeChatAccess(
     db: Db,
-    args: { chatId: string; email: string },
+    args: { chatId: string; email: string; userId?: string },
 ): Promise<{ ok: true; removed: boolean } | { ok: false; detail: string }> {
     return deleteContentGrant(db, {
         kind: "chat",
         resourceId: args.chatId,
         email: args.email,
+        actorId: args.userId,
     });
 }
 
@@ -159,6 +172,19 @@ export async function leaveChat(
     if (!email) return failure("forbidden", "This chat is not shared directly with you.");
     // Never accept a recipient from the request body. Recheck the grant's role
     // in the delete itself so a concurrent promotion cannot remove an owner.
+    // A signed-in user cannot write grants: leave_chat removes only the
+    // caller's own editor or viewer grant.
+    if (isUserAccessMode()) {
+        const { data: left, error: leaveError } = await db.rpc("leave_chat", {
+            p_chat_id: args.chatId,
+            p_user_id: args.userId,
+            p_user_email: email,
+        });
+        if (leaveError) return internalFailure(leaveError);
+        if (left !== true)
+            return failure("forbidden", "This chat is not shared directly with you.");
+        return ok(undefined);
+    }
     const { data, error } = await db.from("chat_access_grants")
         .delete()
         .eq("chat_id", args.chatId)

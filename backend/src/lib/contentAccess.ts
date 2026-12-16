@@ -6,6 +6,7 @@
 import type { Db } from "./supabase";
 import { isProjectRole, type ProjectRole } from "./permissions";
 import { findProfileUserByEmail } from "./userLookup";
+import { isUserAccessMode } from "./dbAccessModeFlag";
 
 const normalizeEmail = (email: string | null | undefined) => {
     const normalized = (email ?? "").trim().toLowerCase();
@@ -14,18 +15,54 @@ const normalizeEmail = (email: string | null | undefined) => {
 
 export type ContentGrantKind = "chat" | "tabular_review";
 
-const GRANT_CONFIG = {
+/*
+ * Grant rows are permissions, so a signed-in user (DB_ACCESS_MODE=user) never
+ * writes them directly: each kind names the database functions that change
+ * them after checking the caller manages the resource and validating the
+ * recipient exactly as upsertContentGrant does. With the secret key the rows
+ * are written directly, as before.
+ *
+ * SEAM: `writeFunctions` is null for a kind whose functions do not exist yet
+ * (tabular reviews: owned by the tabular change). To plug one in, create
+ *   set_<kind>_access_grant(p_resource_id uuid, p_email text, p_role text,
+ *                           p_actor_id uuid) returns the grant row
+ *   remove_<kind>_access_grant(p_resource_id uuid, p_email text,
+ *                              p_actor_id uuid) returns boolean
+ * raising 22023 with the API's message for a validation failure, and name
+ * them here. Nothing else in this file changes.
+ */
+type GrantWriteFunctions = { set: string; remove: string } | null;
+
+const GRANT_CONFIG: Record<
+    ContentGrantKind,
+    {
+        table: string;
+        resourceColumn: string;
+        label: string;
+        writeFunctions: GrantWriteFunctions;
+    }
+> = {
     chat: {
         table: "chat_access_grants",
         resourceColumn: "chat_id",
         label: "chat",
+        writeFunctions: {
+            set: "set_chat_access_grant",
+            remove: "remove_chat_access_grant",
+        },
     },
     tabular_review: {
         table: "tabular_review_access_grants",
         resourceColumn: "tabular_review_id",
         label: "tabular review",
+        writeFunctions: null,
     },
-} as const;
+};
+
+/** The functions to write this kind's grants with, in user mode only. */
+function grantWriteFunctions(kind: ContentGrantKind): GrantWriteFunctions {
+    return isUserAccessMode() ? GRANT_CONFIG[kind].writeFunctions : null;
+}
 
 export type ContentAccessGrant = {
     id: string;
@@ -141,6 +178,29 @@ export async function upsertContentGrant(
         };
     const creatorEmail = normalizeEmail(params.creatorEmail);
     const config = GRANT_CONFIG[params.kind];
+    const functions = grantWriteFunctions(params.kind);
+    if (functions) {
+        // The function checks the caller, the creator, the recipient and the
+        // organization itself.
+        const { data, error } = await db.rpc(functions.set, {
+            p_resource_id: params.resourceId,
+            p_email: email,
+            p_role: params.role,
+            p_actor_id: params.createdBy,
+        });
+        if (error)
+            return error.code === "22023"
+                ? { ok: false, kind: "validation", detail: error.message }
+                : {
+                      ok: false,
+                      kind: "db_error",
+                      detail: error.message ?? `Failed to save ${config.label} grant`,
+                  };
+        const grant = (Array.isArray(data) ? data[0] : data) as ContentAccessGrant | null;
+        if (!grant)
+            return { ok: false, kind: "db_error", detail: `Failed to save ${config.label} grant` };
+        return { ok: true, grant };
+    }
     if (creatorEmail && creatorEmail === email)
         return {
             ok: false,
@@ -211,11 +271,25 @@ export async function deleteContentGrant(
         kind: ContentGrantKind;
         resourceId: string;
         email: string;
+        /** The user revoking; required where grants are written by function. */
+        actorId?: string;
     },
 ): Promise<{ ok: true; removed: boolean } | { ok: false; detail: string }> {
     const email = normalizeEmail(params.email);
     if (!email) return { ok: true, removed: false };
     const config = GRANT_CONFIG[params.kind];
+    const functions = grantWriteFunctions(params.kind);
+    if (functions) {
+        if (!params.actorId)
+            return { ok: false, detail: `Removing a ${config.label} grant needs the acting user` };
+        const { data, error } = await db.rpc(functions.remove, {
+            p_resource_id: params.resourceId,
+            p_email: email,
+            p_actor_id: params.actorId,
+        });
+        if (error) return { ok: false, detail: error.message };
+        return { ok: true, removed: data === true };
+    }
     const { data, error } = await db
         .from(config.table)
         .delete()

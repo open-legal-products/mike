@@ -1,17 +1,39 @@
 import { AppError } from "../../../lib/appError";
 import { reportError } from "../../../lib/observability/sentry";
 import type { Db } from "../../../lib/supabase";
+import { isUserAccessMode } from "../../../lib/dbAccessModeFlag";
 
 type AssistantMessageTable = "chat_messages" | "word_chat_messages";
 
+const surfaceOf = (table: AssistantMessageTable) =>
+  table === "chat_messages" ? "chat" : "word";
+
+/**
+ * Reserve the assistant row a turn streams into.
+ *
+ * As the signed-in user (DB_ACCESS_MODE=user) the row is reserved by
+ * open_assistant_turn, which also opens the run every later write of this
+ * answer is bound to: a user cannot write an assistant row directly. With the
+ * secret key the row is inserted as before.
+ */
 export async function reserveAssistantMessage(args: {
   db: Db;
   table: AssistantMessageTable;
   id: string;
   chatId: string;
-  inputMessageId: string;
+  inputMessageId: string | null;
   authorUserId: string;
 }): Promise<unknown | null> {
+  if (isUserAccessMode()) {
+    const { error } = await args.db.rpc("open_assistant_turn", {
+      p_surface: surfaceOf(args.table),
+      p_chat_id: args.chatId,
+      p_message_id: args.id,
+      p_input_message_id: args.inputMessageId,
+      p_author_user_id: args.authorUserId,
+    });
+    return error;
+  }
   const { error } = await args.db.from(args.table).insert({
     id: args.id,
     chat_id: args.chatId,
@@ -35,16 +57,40 @@ export function createReservedAssistantMessageUpdater(args: {
     if (args.enabled === false) return null;
     let lastError: unknown | null = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const result = await args.db
-        .from(args.table)
-        .update({ content, citations })
-        .eq("id", args.id)
-        .eq("chat_id", args.chatId);
+      const result =
+        isUserAccessMode()
+          ? await args.db.rpc("save_assistant_turn", {
+              p_surface: surfaceOf(args.table),
+              p_chat_id: args.chatId,
+              p_message_id: args.id,
+              p_content: content,
+              p_citations: citations,
+            })
+          : await args.db
+              .from(args.table)
+              .update({ content, citations })
+              .eq("id", args.id)
+              .eq("chat_id", args.chatId);
       lastError = result.error;
       if (!lastError) return null;
     }
     return lastError;
   };
+}
+
+/**
+ * End the run a turn's writes were bound to (user mode only; the secret key
+ * has no runs to close). Best effort: an unclosed run expires on its own.
+ */
+export async function closeAssistantTurn(db: Db, messageId: string | null | undefined): Promise<void> {
+  if (!messageId || !isUserAccessMode()) return;
+  const { error } = await db.rpc("close_assistant_turn", { p_message_id: messageId });
+  if (error) {
+    reportError(
+      new AppError("chat.message_save_failed", "Failed to close the assistant turn", { cause: error }),
+      { level: "warning", tags: { component: "chat-stream" } },
+    );
+  }
 }
 
 export function withoutEmptyAssistantReservations<

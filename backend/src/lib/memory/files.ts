@@ -3,6 +3,7 @@ import { ID_FILTER_BATCH_SIZE } from "../batchedQuery";
 import { createHash } from "node:crypto";
 import { AppError } from "../appError";
 import type { Db } from "../dbq/types";
+import { isUserAccessMode } from "../dbAccessModeFlag";
 
 export const MEMORY_MAX_BYTES = 16 * 1024;
 
@@ -213,6 +214,20 @@ async function ensureOwnerMemoryFile(
     .maybeSingle();
   if (readError) throw new Error("Failed to load memory settings");
   if (existing) return existing as MemoryFileRow;
+
+  // A signed-in user (DB_ACCESS_MODE=user) cannot write memory files: a
+  // project's file is created by ensure_project_memory_file, for anyone who
+  // can open the project.
+  if (isUserAccessMode() && scope === "project") {
+    const { data: ensured, error: ensureError } = await db.rpc(
+      "ensure_project_memory_file",
+      { p_project_id: ownerId },
+    );
+    if (ensureError) throw new Error("Failed to create memory settings");
+    const row = Array.isArray(ensured) ? ensured[0] : ensured;
+    if (!row) throw new Error("Failed to create memory settings");
+    return row as MemoryFileRow;
+  }
 
   const { data, error } = await db
     .from("memory_files")
