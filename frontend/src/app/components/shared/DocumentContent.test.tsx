@@ -285,41 +285,43 @@ it("opens a case citation in the IDE at the cited opinion", () => {
     expect(viewer).not.toHaveBeenCalled();
 });
 
-it.each(["assistant", "project"] as const)(
-    "opens a cited presentation in the PPTX viewer in the %s panel",
-    (surface) => {
-        const deckCitation = { ...citation, filename: "Board deck.pptx", quote: "Change of control" };
-        if (surface === "assistant") {
-            render(
-                <DocumentContent
-                    document={panelDocumentFromCitation(deckCitation)}
-                    mode={{ kind: "citation", citation: deckCitation }}
-                />,
-            );
-        } else {
-            render(
-                <ProjectDocumentPanels
-                    documents={[]}
-                    activeTabId="doc"
-                    onWarningDismiss={vi.fn()}
-                    tabs={[
-                        {
-                            documentId: "doc",
-                            filename: "Board deck.pptx",
-                            annotation: { kind: "citation", citation: deckCitation },
-                        },
-                    ]}
-                />,
-            );
-        }
-        expect(screen.getByText("PPTX canvas")).toBeInTheDocument();
-        expect(screen.queryByText("PDF canvas")).toBeNull();
-        expect(viewerProps()).toMatchObject({
-            documentId: "doc",
-            quotes: [expect.objectContaining({ quote: "Change of control" })],
-        });
-    },
-);
+describe("presentations", () => {
+    it.each(["assistant", "project"] as const)(
+        "opens a cited presentation in the PPTX viewer in the %s panel",
+        (surface) => {
+            const deckCitation = { ...citation, filename: "Board deck.pptx", quote: "Change of control" };
+            if (surface === "assistant") {
+                render(
+                    <DocumentContent
+                        document={panelDocumentFromCitation(deckCitation)}
+                        mode={{ kind: "citation", citation: deckCitation }}
+                    />,
+                );
+            } else {
+                render(
+                    <ProjectDocumentPanels
+                        documents={[]}
+                        activeTabId="doc"
+                        onWarningDismiss={vi.fn()}
+                        tabs={[
+                            {
+                                documentId: "doc",
+                                filename: "Board deck.pptx",
+                                annotation: { kind: "citation", citation: deckCitation },
+                            },
+                        ]}
+                    />,
+                );
+            }
+            expect(screen.getByText("PPTX canvas")).toBeInTheDocument();
+            expect(screen.queryByText("PDF canvas")).toBeNull();
+            expect(viewerProps()).toMatchObject({
+                documentId: "doc",
+                quotes: [expect.objectContaining({ quote: "Change of control" })],
+            });
+        },
+    );
+});
 
 it("maps spreadsheet citation cells into the IDE viewer", () => {
     const sheetCitation = {

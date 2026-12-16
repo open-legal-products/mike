@@ -151,6 +151,12 @@ export function TRSidePanel({
         filename: doc?.filename,
         fileType: doc?.file_type,
     });
+    // The DOCX and PPTX viewers cache bytes per document: a new version or an
+    // in-place edit must fetch again rather than show the previous file.
+    const documentBytesKey = JSON.stringify([
+        doc?.current_version_id ?? null,
+        doc?.content_sha256 ?? doc?.updated_at ?? null,
+    ]);
     const [documentPaneOpen, setDocumentPaneOpen] = useState(
         displayDocument && !!doc,
     );
@@ -387,6 +393,7 @@ export function TRSidePanel({
                             <DocxView
                                 rounded="top-right"
                                 documentId={doc.id}
+                                refetchKey={documentBytesKey}
                                 // A read-only preview: no EigenPal editing toolbar.
                                 toolbarVisible={false}
                                 quotes={
@@ -404,6 +411,7 @@ export function TRSidePanel({
                             <PptxView
                                 rounded="top-right"
                                 documentId={doc.id}
+                                refetchKey={documentBytesKey}
                                 filename={doc.filename}
                                 quotes={
                                     docCitation

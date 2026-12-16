@@ -304,19 +304,24 @@ that would break replay fails a test.
 `PptxView` renders `.pptx` files with EigenPal's PPTX editor
 (`@pptx-editor.dev/core` and `@pptx-editor.dev/react`) in viewing mode,
 wherever a document opens: the assistant document panel, IDE viewer, document
-side panels, tabular review, and skill add-on previews. Like `.docx`, a
+side panels, tabular review, playbook run results, and skill add-on previews. Like `.docx`, a
 presentation is not converted to PDF on upload or generation; the viewer reads
 the file's own bytes through `/file` or a `displayUrl`. `resolveDocumentViewType`
 returns `"presentation"` for a `.pptx` name or the presentationml MIME type,
-whatever wire type the backend reports. Legacy binary `.ppt` files still get a
-LibreOffice PDF and open in `PdfView`.
+whatever wire type the backend reports. A deck that reaches `PdfView` anyway,
+such as one renamed without a `.pptx` extension (the wire type calls it
+`"pdf"`), is recognised by the presentationml content type `/display` answers
+with, and `PdfView` hands it to `PptxView`. Legacy binary `.ppt` files still
+get a LibreOffice PDF and open in `PdfView`.
 
 The viewer has no formatting toolbar, canvas menu, or slide actions: the slide
 rail keeps only Hide/Show thumbnails, and the speaker-notes pane is read-only
 ("No speaker notes" when a slide has none). Below 640px the rail starts folded
 to a strip so the slide keeps the panel's width; the reader can open it. The
-zoom pill and the slide-sorter view stay. A cited passage is found with the
-editor's own search: the first match is selected and its slide shown. The
+zoom pill and the slide-sorter view stay. Once the deck has loaded (the
+editor's `status` is `ready`, not merely its instance created), a cited
+passage is found with the editor's own search: the first match is selected and
+its slide shown. A citation the deck does not hold clears the selection. The
 `HighlightBubble` docks at the bottom rather than following a painted mark.
 A deck the editor refuses shows the shared "Couldn't open this presentation"
 warning with **Download**; the title row's Download always serves the stored

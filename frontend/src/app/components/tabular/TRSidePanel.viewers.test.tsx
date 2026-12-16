@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import type {
     ColumnConfig,
     Document,
@@ -16,14 +16,15 @@ vi.mock("../shared/views/PdfView", () => ({
         <div data-testid="pdf-view">{doc.document_id}</div>
     ),
 }));
+type ViewerProps = { documentId: string; quotes?: Quotes; refetchKey?: string | number };
 vi.mock("../shared/views/DocxView", () => ({
-    DocxView: ({ documentId, quotes }: { documentId: string; quotes?: Quotes }) => (
-        <div data-testid="docx-view" data-quotes={quoteText(quotes)}>{documentId}</div>
+    DocxView: ({ documentId, quotes, refetchKey }: ViewerProps) => (
+        <div data-testid="docx-view" data-quotes={quoteText(quotes)} data-refetch={refetchKey}>{documentId}</div>
     ),
 }));
 vi.mock("../shared/views/PptxView", () => ({
-    PptxView: ({ documentId, quotes }: { documentId: string; quotes?: Quotes }) => (
-        <div data-testid="pptx-view" data-quotes={quoteText(quotes)}>{documentId}</div>
+    PptxView: ({ documentId, quotes, refetchKey }: ViewerProps) => (
+        <div data-testid="pptx-view" data-quotes={quoteText(quotes)} data-refetch={refetchKey}>{documentId}</div>
     ),
 }));
 vi.mock("../shared/views/SpreadsheetView", () => ({
@@ -66,34 +67,54 @@ function renderSource(document: Partial<Document>, citationQuote?: string) {
     );
 }
 
-it.each([
-    ["Agreement.docx", "docx", null, "docx-view"],
-    // An upload from before EigenPal rendered Word files kept a PDF rendition:
-    // the review opens the Word file itself all the same.
-    ["Agreement.docx", "docx", "renditions/doc-1.pdf", "docx-view"],
-    ["Board deck.pptx", "pptx", null, "pptx-view"],
-    ["Board deck.pptx", "pptx", "renditions/doc-1.pdf", "pptx-view"],
-    // Legacy binary Office files still open as their LibreOffice PDF.
-    ["Agreement.doc", "doc", "renditions/doc-1.pdf", "pdf-view"],
-    ["Board deck.ppt", "ppt", "renditions/doc-1.pdf", "pdf-view"],
-])("opens %s (%s, rendition %s) in %s", (filename, fileType, pdfPath, viewer) => {
-    renderSource({ filename, file_type: fileType, pdf_storage_path: pdfPath });
+describe("TRSidePanel source viewers", () => {
+    it.each([
+        ["Agreement.docx", "docx", null, "docx-view"],
+        // An upload from before EigenPal rendered Word files kept a PDF rendition:
+        // the review opens the Word file itself all the same.
+        ["Agreement.docx", "docx", "renditions/doc-1.pdf", "docx-view"],
+        ["Board deck.pptx", "pptx", null, "pptx-view"],
+        ["Board deck.pptx", "pptx", "renditions/doc-1.pdf", "pptx-view"],
+        // Legacy binary Office files still open as their LibreOffice PDF.
+        ["Agreement.doc", "doc", "renditions/doc-1.pdf", "pdf-view"],
+        ["Board deck.ppt", "ppt", "renditions/doc-1.pdf", "pdf-view"],
+    ])("opens %s (%s, rendition %s) in %s", (filename, fileType, pdfPath, viewer) => {
+        renderSource({ filename, file_type: fileType, pdf_storage_path: pdfPath });
 
-    expect(screen.getByTestId(viewer)).toHaveTextContent("doc-1");
-    for (const other of ["docx-view", "pptx-view", "pdf-view"]) {
-        if (other !== viewer) expect(screen.queryByTestId(other)).toBeNull();
-    }
-});
+        expect(screen.getByTestId(viewer)).toHaveTextContent("doc-1");
+        for (const other of ["docx-view", "pptx-view", "pdf-view"]) {
+            if (other !== viewer) expect(screen.queryByTestId(other)).toBeNull();
+        }
+    });
 
-it.each([
-    ["Agreement.docx", "docx", "docx-view"],
-    ["Board deck.pptx", "pptx", "pptx-view"],
-])("passes a cited quote in %s to its viewer", (filename, fileType, viewer) => {
-    renderSource({ filename, file_type: fileType }, "Change of control");
+    it.each([
+        ["Agreement.docx", "docx", "docx-view"],
+        ["Board deck.pptx", "pptx", "pptx-view"],
+    ])("passes a cited quote in %s to its viewer", (filename, fileType, viewer) => {
+        renderSource({ filename, file_type: fileType }, "Change of control");
 
-    expect(screen.getByTestId(viewer)).toHaveAttribute(
-        "data-quotes",
-        "Change of control",
-    );
-    expect(screen.getByLabelText("Clear highlight")).toBeInTheDocument();
+        expect(screen.getByTestId(viewer)).toHaveAttribute(
+            "data-quotes",
+            "Change of control",
+        );
+        expect(screen.getByLabelText("Clear highlight")).toBeInTheDocument();
+    });
+
+    it.each([
+        ["Agreement.docx", "docx", "docx-view"],
+        ["Board deck.pptx", "pptx", "pptx-view"],
+    ])("fetches %s again for a new version or an in-place edit", (filename, fileType, viewer) => {
+        const source = { filename, file_type: fileType, current_version_id: "v1", content_sha256: "a" };
+        const { unmount } = renderSource(source);
+        const first = screen.getByTestId(viewer).getAttribute("data-refetch");
+        unmount();
+
+        renderSource({ ...source, content_sha256: "b" });
+        const edited = screen.getByTestId(viewer).getAttribute("data-refetch");
+        cleanup();
+        renderSource({ ...source, current_version_id: "v2" });
+        const versioned = screen.getByTestId(viewer).getAttribute("data-refetch");
+
+        expect(new Set([first, edited, versioned]).size).toBe(3);
+    });
 });

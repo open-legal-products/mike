@@ -1,7 +1,13 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type RefObject } from "react";
-import { PptxEditor, useDocumentSearch, useOpenFailure } from "@pptx-editor.dev/react";
+import {
+    PptxEditor,
+    useDocumentSearch,
+    useEditorState,
+    useOpenFailure,
+    usePptxEditor,
+} from "@pptx-editor.dev/react";
 import "@pptx-editor.dev/core/styles/editor.css";
 import { quoteSearchTexts } from "./pptxQuoteSearch";
 
@@ -15,36 +21,53 @@ export interface PptxRendererProps {
     onRefused: () => void;
 }
 
+/** Whether the deck itself has loaded, not merely the editor around it. */
+function useDeckLoaded(): boolean {
+    return useEditorState((snapshot) => snapshot.status === "ready");
+}
+
 /**
- * Reports a deck the editor refused to open, whenever it decides: as with
- * DOCX, the refusal of a large file can come after `onReady`.
+ * Reports the deck once it has loaded, and a deck the editor refused to open
+ * whenever it decides: as with DOCX, the refusal of a large file can come
+ * after the deck reported ready. `PptxEditor`'s own `onReady` fires when the
+ * editor instance exists, before the file has opened.
  */
-function OpenFailureReporter({ onRefused }: { onRefused: () => void }) {
+function DeckStatusReporter({ onReady, onRefused }: {
+    onReady: () => void;
+    onRefused: () => void;
+}) {
+    const loaded = useDeckLoaded();
+    const failed = useEditorState((snapshot) => snapshot.status === "error");
     const { failure } = useOpenFailure();
-    useEffect(() => { if (failure) onRefused(); }, [failure, onRefused]);
+    useEffect(() => { if (loaded) onReady(); }, [loaded, onReady]);
+    useEffect(() => { if (failure || failed) onRefused(); }, [failure, failed, onRefused]);
     return null;
 }
 
 /**
- * Shows a cited passage with the editor's own find: the first match is
- * selected and its slide shown. A quote the deck does not hold (or no quote)
- * leaves the reader where they are, with nothing selected by Mike.
+ * Shows a cited passage with the editor's own find, once the deck has
+ * loaded: the first match is selected and its slide shown. A quote the deck
+ * does not hold (or no quote) leaves the reader on their slide with nothing
+ * selected, so an earlier citation's passage does not stay marked.
  */
-function QuoteFinder({ ready, quotes, quoteFocusKey }: {
-    ready: boolean;
+function QuoteFinder({ quotes, quoteFocusKey }: {
     quotes?: readonly string[];
     quoteFocusKey?: string | number;
 }) {
+    const loaded = useDeckLoaded();
+    const editor = usePptxEditor();
     const { find, clear } = useDocumentSearch();
     const quoteKey = JSON.stringify(quotes ?? []);
     useEffect(() => {
-        if (!ready) return;
+        if (!loaded) return;
         const texts = quoteSearchTexts(JSON.parse(quoteKey) as string[]);
         for (const text of texts) {
             if (find(text, { selectFirst: true }).length) return;
         }
+        // The search's clear() resets its query, not the editor's selection.
         clear();
-    }, [ready, quoteKey, quoteFocusKey, find, clear]);
+        editor?.setSelection({ kind: "none" });
+    }, [loaded, quoteKey, quoteFocusKey, find, clear, editor]);
     return null;
 }
 
@@ -94,7 +117,6 @@ function useIsNarrow(ref: RefObject<HTMLElement | null>): boolean {
  */
 export default function PptxRenderer({ bytes, quotes, quoteFocusKey, onReady, onRefused }: PptxRendererProps) {
     const document = useMemo(() => new Uint8Array(bytes), [bytes]);
-    const [ready, setReady] = useState(false);
     const containerRef = useRef<HTMLDivElement>(null);
     const narrow = useIsNarrow(containerRef);
     // Until the reader opens or folds the rail, the panel's width decides.
@@ -115,13 +137,9 @@ export default function PptxRenderer({ bytes, quotes, quoteFocusKey, onReady, on
                     children: VIEW_RAIL_ACTIONS,
                 }}
                 className="h-full min-h-0"
-                onReady={() => {
-                    setReady(true);
-                    onReady();
-                }}
             >
-                <OpenFailureReporter onRefused={onRefused} />
-                <QuoteFinder ready={ready} quotes={quotes} quoteFocusKey={quoteFocusKey} />
+                <DeckStatusReporter onReady={onReady} onRefused={onRefused} />
+                <QuoteFinder quotes={quotes} quoteFocusKey={quoteFocusKey} />
             </PptxEditor>
         </div>
     );
