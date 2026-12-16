@@ -320,8 +320,9 @@ editor's own search: the first match is selected and its slide shown. The
 `HighlightBubble` docks at the bottom rather than following a painted mark.
 A deck the editor refuses shows the shared "Couldn't open this presentation"
 warning with **Download**; the title row's Download always serves the stored
-bytes, since the viewer cannot change them. The renderer is lazy-loaded, so the
-PPTX packages load only when a presentation opens.
+bytes, since the viewer cannot change them. The renderer is loaded with
+`next/dynamic` and `ssr: false`: the PPTX packages load only in the browser,
+when a presentation opens, and stay out of the server bundle.
 
 ## Try the editor without backend services
 

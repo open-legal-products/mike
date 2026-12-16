@@ -1,6 +1,7 @@
 "use client";
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import { Loader2 } from "lucide-react";
 import { useFetchDocxBytes } from "@/app/hooks/useFetchDocxBytes";
 import { downloadBlob } from "@/app/lib/downloadDocument";
@@ -9,7 +10,9 @@ import { DocxRenderBoundary } from "./DocxRenderBoundary";
 import { viewRoundingClass, type ViewRounding } from "./viewRounding";
 import type { CitationQuote } from "../types";
 
-const PptxRenderer = lazy(() => import("./EigenpalPptxRenderer"));
+// The editor only ever runs in the browser (it renders bytes fetched there),
+// so it stays out of the server bundle and its fonts out of the server output.
+const PptxRenderer = dynamic(() => import("./EigenpalPptxRenderer"), { ssr: false });
 const RENDER_ERROR = "This presentation could not be displayed. Please download it to view it.";
 const OPEN_ERROR = "This presentation can't be displayed here. Download it to open it in PowerPoint.";
 const PPTX_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
@@ -117,9 +120,7 @@ function PptxViewContent({
                 <div className="pptx-view-container min-h-0 flex-1" hidden={!!message}>
                     {bytes && (
                         <DocxRenderBoundary key={bufferId(bytes)} onError={onError}>
-                            <Suspense fallback={null}>
-                                <PptxRenderer bytes={bytes} quotes={quoteTexts} quoteFocusKey={quoteFocusKey} onReady={onReady} onRefused={onRefused} />
-                            </Suspense>
+                            <PptxRenderer bytes={bytes} quotes={quoteTexts} quoteFocusKey={quoteFocusKey} onReady={onReady} onRefused={onRefused} />
                         </DocxRenderBoundary>
                     )}
                 </div>
