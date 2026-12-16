@@ -21,6 +21,15 @@ export function runWithRequestContext<T>(context: RequestContext, fn: () => T): 
   return storage.run(context, fn);
 }
 
+/**
+ * Run `fn` as the deployment itself, not as the request that happens to be
+ * on the stack: for work a request triggers but does not own, such as a
+ * timer that flushes totals gathered from many requests.
+ */
+export function runOutsideRequestContext<T>(fn: () => T): T {
+  return storage.exit(fn);
+}
+
 /** The current request's context, or undefined outside a signed-in request. */
 export function currentRequestContext(): RequestContext | undefined {
   return storage.getStore();
