@@ -3,7 +3,7 @@ import { ID_FILTER_BATCH_SIZE } from "../batchedQuery";
 import { createHash } from "node:crypto";
 import { AppError } from "../appError";
 import type { Db } from "../dbq/types";
-import { isUserAccessMode } from "../dbAccessModeFlag";
+import { requestsActAsUser } from "../requestAccessMode";
 
 export const MEMORY_MAX_BYTES = 16 * 1024;
 
@@ -218,7 +218,7 @@ async function ensureOwnerMemoryFile(
   // A signed-in user (DB_ACCESS_MODE=user) cannot write memory files: a
   // project's file is created by ensure_project_memory_file, for anyone who
   // can open the project.
-  if (isUserAccessMode() && scope === "project") {
+  if (requestsActAsUser() && scope === "project") {
     const { data: ensured, error: ensureError } = await db.rpc(
       "ensure_project_memory_file",
       { p_project_id: ownerId },

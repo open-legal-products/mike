@@ -12,7 +12,7 @@ import { createDocumentVersion } from "../documents/documents.service";
 import crypto from "crypto";
 import { AppError } from "../../lib/appError";
 import type { Db } from "../../lib/supabase";
-import { dbAccessMode } from "../../lib/userDb";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { downloadFile, storageKey, uploadFile } from "../../lib/storage";
 import { enqueueStorageCleanup } from "../../lib/dbq/enqueue";
 import { chunkArray } from "../../lib/arrays";
@@ -130,7 +130,7 @@ export async function loadSkillAddonAssetDisplay(
   // A signed-in user cannot read storage keys; the database hands the key
   // of an active add-on's file to the backend (get_skill_addon_asset_files).
   const { data: asset, error: assetError } =
-    dbAccessMode() === "user"
+    requestsActAsUser()
       ? await db
           .rpc("get_skill_addon_asset_files", {
             p_addon_id: addon.id,
@@ -278,7 +278,7 @@ export async function importSkillAddon(
     const { data: assets, error: assetsError } =
       addon.type !== "assistant"
         ? { data: [], error: null }
-        : dbAccessMode() === "user"
+        : requestsActAsUser()
           ? ((await db.rpc("get_skill_addon_asset_files", {
               p_addon_id: addon.id,
             })) as {

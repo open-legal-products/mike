@@ -30,7 +30,8 @@ import {
 import { reportError, setOperation } from "../../lib/observability/sentry";
 import { requestOriginIsWordAddin } from "../../lib/origins";
 import { createServerSupabase } from "../../lib/supabase";
-import { createUserSupabase, dbAccessMode } from "../../lib/userDb";
+import { createUserSupabase } from "../../lib/userDb";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
 import { requireTrustedOrigin } from "../../middleware/trustedOrigin";
@@ -523,7 +524,7 @@ authRouter.post("/exchange", asyncRoute(async (req, res) => {
         // No requireAuth here: the session was just made, so the ticket is
         // stored as its own user rather than with the secret key.
         db:
-          dbAccessMode() === "user"
+          requestsActAsUser()
             ? createUserSupabase(data.session.access_token)
             : undefined,
       });

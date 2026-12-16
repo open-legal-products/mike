@@ -62,7 +62,7 @@ import {
 // this reaches chat via `chat.service` and re-exports the function by name —
 // the route imports everything it needs from its own service.
 import { reserveAssistantMessage, updateChatTitle, type ChatWriteResult } from "../chat/chat.service";
-import { isUserAccessMode } from "../../lib/dbAccessModeFlag";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { log } from "../../lib/log";
 
 export { updateChatTitle };
@@ -103,7 +103,7 @@ export async function insertAssistantMessage(
         inputMessageId: string | null;
     },
 ): Promise<ChatWriteResult> {
-    if (isUserAccessMode()) {
+    if (requestsActAsUser()) {
         const { error } = await db.rpc("save_assistant_turn", {
             p_surface: "chat",
             p_chat_id: args.chatId,
@@ -145,7 +145,7 @@ export async function openProjectAssistantTurn(
         authorUserId: string;
     },
 ): Promise<unknown | null> {
-    if (!isUserAccessMode()) return null;
+    if (!requestsActAsUser()) return null;
     return reserveAssistantMessage({
         db,
         table: "chat_messages",

@@ -17,7 +17,7 @@ import { resolveContentOrgId, resolveStandaloneOrgId } from "../../lib/access";
 import { workspaceRpcArg, type WorkspaceFilter } from "../../lib/workspace";
 import { validateAccessibleProjectId } from "./chat.access";
 import { withChatLeaveAccess } from "./chat.sharing";
-import { isUserAccessMode } from "../../lib/dbAccessModeFlag";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 
 // ---------------------------------------------------------------------------
 // Non-streaming endpoints
@@ -149,7 +149,7 @@ export async function discardRejectedChatInput(
     db: Db,
     args: { chatId: string; inputMessageId: string; userId: string },
 ): Promise<ChatWriteResult> {
-    if (isUserAccessMode()) {
+    if (requestsActAsUser()) {
         const { error } = await db.rpc("discard_rejected_chat_input", {
             p_chat_id: args.chatId,
             p_message_id: args.inputMessageId,
