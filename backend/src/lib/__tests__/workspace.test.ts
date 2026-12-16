@@ -369,7 +369,13 @@ describe("workspace filter SQL", () => {
 
     describe.each(Object.entries(SOURCES))("%s", (_source, sql) => {
         it.each(RPCS)("%s filters on %s", (name, column, arms) => {
-            const body = definition(sql, name);
+            // Since 20261216_14 the chat list RPC checks its caller and
+            // delegates; the query, and its filter, are in chats_overview_rows.
+            const defined =
+                _source === "schema.sql" && name === "get_chats_overview"
+                    ? "chats_overview_rows"
+                    : name;
+            const body = definition(sql, defined);
             const uses = body.split(
                 `public.workspace_matches(p_workspace, ${column})`,
             ).length - 1;
