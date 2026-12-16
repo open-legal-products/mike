@@ -6,8 +6,9 @@
 //
 // It becomes mike-parser, keeps no group, capability or way back to root,
 // sets no_new_privs, and only then acts on its request: run the parser, or
-// LibreOffice inside the image's jail (fixed paths), or kill or clean up
-// after them. The only things it does as root are entering the jail with
+// LibreOffice inside the image's jail through the jail's copy of the Office
+// launcher (backend/office/launcher.c, which adds Landlock and seccomp; fixed
+// paths), or kill or clean up after them. The only things it does as root are entering the jail with
 // chroot and opening the jail's /tmp, both fixed paths that only root can
 // change. The environment is cut to a fixed list of names. Any failure exits
 // 125 before anything runs, and the backend reports the parser or converter
@@ -40,6 +41,8 @@ static const char JAIL[] = "/opt/mike-soffice-jail";
 static const char JAIL_TMP[] = "/opt/mike-soffice-jail/tmp";
 static const char OFFICE_DIRECTORY[] = "/usr/lib/libreoffice/program";
 static const char OFFICE[] = "/usr/lib/libreoffice/program/soffice.bin";
+// The jail's copy of the Office launcher (MIKE_OFFICE_LAUNCHER in the image).
+static const char LAUNCHER[] = "/usr/local/bin/mike-soffice";
 
 // What isolated.ts and convert.ts give their children, and the descriptor of
 // the parser's IPC channel, which Node adds. glibc removes TMPDIR,
@@ -47,7 +50,7 @@ static const char OFFICE[] = "/usr/lib/libreoffice/program/soffice.bin";
 // environment before main, so environment() sets those itself.
 static const char *const ENVIRONMENT[] = {
     "PATH", "LANG", "LC_ALL", "TZ", "HOME", "USERPROFILE", "TMP", "TEMP",
-    "SOFFICE_BINARY_PATH", "LIBREOFFICE_BINARY_PATH", "LIBRE_OFFICE_EXE",
+    "SOFFICE_BINARY_PATH", "LIBREOFFICE_BINARY_PATH", "LIBRE_OFFICE_EXE", "MIKE_OFFICE_LAUNCHER",
     "MIKE_EXTRACTION_PARSER", "NODE_CHANNEL_FD", "NODE_CHANNEL_SERIALIZATION_MODE", NULL,
 };
 
@@ -217,15 +220,22 @@ int main(int argc, char **argv) {
         // The same steps as soffice, which needs the most.
         enter_jail();
         become_parser();
+        if (access(LAUNCHER, X_OK)) fail("the jail has no Office launcher", errno);
         printf("%d\n", PARSER_ID);
         return 0;
     }
     if (strcmp(request, "soffice") == 0) {
         enter_jail();
         become_parser();
-        argv[1] = (char *)OFFICE;
-        execve(OFFICE, argv + 1, environment(1));
-        fail(OFFICE, errno);
+        // The launcher applies Landlock and seccomp, then starts LibreOffice:
+        // LAUNCHER OFFICE ARG... in place of the request's "soffice ARG...".
+        char **args = calloc((size_t)argc + 1, sizeof *args);
+        if (!args) fail("calloc", errno);
+        args[0] = (char *)LAUNCHER;
+        args[1] = (char *)OFFICE;
+        for (int i = 2; i < argc; i++) args[i] = argv[i];
+        execve(LAUNCHER, args, environment(1));
+        fail(LAUNCHER, errno);
     }
     if (strcmp(request, "sweep") == 0 && argc == 2) {
         int directory = open(JAIL_TMP, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);

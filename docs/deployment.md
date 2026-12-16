@@ -575,7 +575,11 @@ version older than the first fix for CVE-2026-63278.
 
 Every conversion, in the jail or not, also starts through a launcher
 (`backend/office/launcher.c`) that applies kernel limits before LibreOffice
-runs. It requires an unprivileged converter, Linux Landlock ABI 3 or later,
+runs. In the image as shipped, the helper enters the jail, becomes the
+parser user for good and only then starts the jail's copy of the launcher,
+so the same LibreOffice process is in the jail, runs as the parser user and
+is under the launcher's limits; the helper's copy cannot be turned off. A
+backend run as root starts the launcher through `chroot`. It requires an unprivileged converter, Linux Landlock ABI 3 or later,
 and permission to install a seccomp filter. Check the container host as well
 as the image. The launcher refuses to convert if it cannot apply the policy,
 and the conversion is reported as unavailable; uploads can still be stored
@@ -590,12 +594,14 @@ creation. Standalone installations using `SOFFICE_BINARY_PATH` do not get
 the image's Linux policy.
 
 Run the smoke test from the repository root on the target runtime before
-rolling out a new image. It exercises all three conversion paths and the
-parser process with synthetic input, and checks that files a presentation
-links to stay out of the converted output.
+rolling out a new image. It exercises all three conversion paths with
+synthetic input, and checks that files a presentation links to stay out of
+the converted output. Run it as the image's user, and as root too if you
+keep `user: "0"` as your rollback.
 
 ```sh
 docker run --rm -i --network none --entrypoint node mike-backend - < scripts/test-office-conversion.cjs
+docker run --rm -i --network none --user 0 --entrypoint node mike-backend - < scripts/test-office-conversion.cjs
 ```
 
 ## Environment

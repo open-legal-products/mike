@@ -2,7 +2,8 @@
 // workflow mounts it like docker/storage-cors.mjs). Checks that the backend
 // is not root, that a real DOCX converts to PDF and is parsed, and that
 // LibreOffice and the parser run as the parser user, which the backend can
-// neither signal nor inspect.
+// neither signal nor inspect, and that LibreOffice runs under the Office
+// launcher's seccomp filter.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { Document, Packer, Paragraph } = require("/app/node_modules/docx");
@@ -15,7 +16,7 @@ const seen = new Map();
 function status(pid) {
   const text = fs.readFileSync(`/proc/${pid}/status`, "utf8");
   const field = (name) => text.match(new RegExp(`^${name}:[ \\t]*(.*)$`, "m"))?.[1].trim();
-  return { uid: field("Uid"), gid: field("Gid"), groups: field("Groups"), noNewPrivs: field("NoNewPrivs") };
+  return { uid: field("Uid"), gid: field("Gid"), groups: field("Groups"), noNewPrivs: field("NoNewPrivs"), filters: Number(field("Seccomp_filters")) };
 }
 
 // What runs while a conversion or parse is under way.
@@ -24,7 +25,9 @@ function watch() {
     for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
       try {
         const command = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
-        const name = command.some((arg) => arg.endsWith("soffice.bin")) ? "soffice.bin"
+        // argv[0]: the launcher names soffice.bin as an argument before it
+        // applies its limits and becomes it.
+        const name = command[0].endsWith("soffice.bin") ? "soffice.bin"
           : command.some((arg) => arg.endsWith("extraction/process.js")) ? "parser" : null;
         if (name && !seen.has(pid)) seen.set(pid, { name, ...status(pid) });
       } catch {
@@ -70,6 +73,8 @@ async function main() {
   for (const [pid, child] of seen) {
     const ids = `${PARSER_ID}\t${PARSER_ID}\t${PARSER_ID}\t${PARSER_ID}`;
     assert.deepEqual([child.uid, child.gid, child.groups, child.noNewPrivs], [ids, ids, "", "1"], `${child.name} (${pid})`);
+    // The container runtime may install a filter of its own; the launcher adds one more.
+    if (child.name === "soffice.bin") assert.ok(child.filters > status(process.pid).filters, `soffice.bin (${pid}) has no seccomp filter of the launcher's`);
   }
   assert.deepEqual(fs.readdirSync(require("node:os").tmpdir()).filter((name) => name.startsWith("mike-")), [], "a workspace was left behind");
   console.log(`The backend ran as uid ${process.getuid()}; ${[...new Set(names)].join(" and ")} as uid ${PARSER_ID}.`);

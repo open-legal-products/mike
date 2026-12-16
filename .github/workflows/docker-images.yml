@@ -101,26 +101,36 @@ jobs:
           docker run --rm -i --network none --entrypoint node \
             -e MIKE_TEST_SECRET=synthetic-secret-not-for-the-parser mike-backend:ci - < scripts/test-drive-extraction-user.cjs
 
-      # The API starts as root and the extraction worker already runs as the
-      # parser user. Both must be able to convert using the shipped image.
+      # The image's backend converts through the setuid helper, a backend
+      # run as root (the documented rollback) through chroot, and the parser
+      # as itself. All three must convert using the shipped image.
       - name: Convert Office files in the built backend image
         if: matrix.image == 'backend'
         run: |
-          docker run --rm -i --network none --entrypoint node mike-backend:ci - < scripts/test-office-conversion.cjs
-          docker run --rm -i --network none --user 10001:10001 --entrypoint node mike-backend:ci - < scripts/test-office-conversion.cjs
-          # Replace only the converter in a fresh, disposable container, once
-          # in the jail and once outside it, and check what the launcher
-          # lets it do. Read the stand-in on stdin so this works with noexec
-          # mounts.
-          for jail in /opt/mike-soffice-jail ""; do
-            docker run --rm -i --network none --entrypoint node \
-              -e OFFICE_TEST_MARKER=synthetic -e SOFFICE_JAIL_DIR="$jail" mike-backend:ci -e '
+          for user in 10002 0 10001:10001; do
+            docker run --rm -i --network none --user "$user" --entrypoint node mike-backend:ci - < scripts/test-office-conversion.cjs
+          done
+          # Replace only the converter in a fresh, disposable container and
+          # check what the launcher lets it do: through the helper (in its
+          # jail), as root in the jail, and as root outside it. Read the
+          # stand-in on stdin so this works with noexec mounts. Writing the
+          # stand-in needs root; the helper run then becomes mike-backend.
+          for mode in helper /opt/mike-soffice-jail ""; do
+            docker run --rm -i --network none --user 0 --entrypoint node \
+              -e OFFICE_TEST_MARKER=synthetic -e MODE="$mode" mike-backend:ci -e '
                 const fs = require("node:fs");
                 const assert = require("node:assert/strict");
-                const { docxToPdf, sofficeJail } = require("./dist/lib/convert.js");
-                const jail = process.env.SOFFICE_JAIL_DIR;
+                const mode = process.env.MODE;
+                const jail = mode === "helper" ? "/opt/mike-soffice-jail" : mode;
+                process.env.SOFFICE_JAIL_DIR = jail;
                 fs.writeFileSync(jail ? `${jail}/usr/lib/libreoffice/program/soffice.bin` : "/usr/bin/soffice", fs.readFileSync(0));
                 fs.writeFileSync(`${jail}/var/tmp/other-workspace`, "synthetic", { mode: 0o644 });
+                if (mode === "helper") {
+                  process.setgroups([10001]);
+                  process.setgid(10002);
+                  process.setuid(10002);
+                }
+                const { docxToPdf, sofficeJail } = require("./dist/lib/convert.js");
                 sofficeJail()
                   .then(used => assert.equal(used, jail || null))
                   .then(() => docxToPdf(Buffer.from("{\\rtf1 sample}")))

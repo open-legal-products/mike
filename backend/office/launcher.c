@@ -1,6 +1,8 @@
 // Linux backend image only. convert.ts has selected an unprivileged uid,
 // emptied the environment and created the scratch directory HOME before
-// starting this process, directly or through chroot into the image's jail.
+// starting this process, directly, through chroot into the image's jail, or
+// through the image's setuid helper (as-parser.c), which has entered the jail
+// and become the parser user for good.
 // Usage: mike-soffice PROGRAM [ARGUMENT...]
 #define _GNU_SOURCE
 #include <errno.h>
@@ -69,6 +71,16 @@ static void restrict_files(const char *home) {
     close(fd);
 }
 
+// HOME is this user's own private directory, or a workspace the backend
+// shares with this user's group only: sticky, so neither can replace what
+// the other made. Never a directory others can use, such as /tmp.
+static int private_workspace(const char *home) {
+    struct stat scratch;
+    if (stat(home, &scratch) || !S_ISDIR(scratch.st_mode) || (scratch.st_mode & 007)) return 0;
+    if (scratch.st_uid == geteuid()) return (scratch.st_mode & 070) == 0;
+    return scratch.st_gid == getegid() && (scratch.st_mode & S_ISVTX);
+}
+
 static void restrict_network(void) {
     // LibreOffice uses local IPC. Deny network sockets regardless of port
     // or protocol, including asynchronous socket creation through io_uring.
@@ -84,10 +96,8 @@ static void restrict_network(void) {
 
 int main(int argc, char **argv) {
     const char *home = getenv("HOME");
-    struct stat scratch;
-    if (argc < 2 || argv[1][0] != '/' || geteuid() == 0 || !home || home[0] != '/' ||
-        stat(home, &scratch) || !S_ISDIR(scratch.st_mode) ||
-        scratch.st_uid != geteuid() || (scratch.st_mode & 077) != 0) {
+    if (argc < 2 || argv[1][0] != '/' || geteuid() == 0 || getegid() == 0 || !home || home[0] != '/' ||
+        !private_workspace(home)) {
         fputs("office: expected an unprivileged user in a private workspace\n", stderr);
         return 125;
     }
