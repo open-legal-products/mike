@@ -1272,6 +1272,38 @@ describe("deleteUserAccountData organization retention", () => {
         );
         expect(deleted).toContain("documents/u1/interrupted-upload.bin");
     });
+
+    it("sweeps unfinished uploads and unclaimed PDF renditions, for this user only", async () => {
+        const { db, tables } = fixture();
+        row(tables.document_versions, "v-colleague")!.pdf_storage_path =
+            "converted-pdfs/u1/d-colleague/v1.pdf";
+        // "u10" starts with "u1": the listing prefix must end at the slash.
+        const stored = [
+            "upload-sessions/u1/s1/f1/staging",
+            "upload-sessions/u1/s1/f2/sealed",
+            "upload-sessions/u10/s9/f9/sealed",
+            "converted-pdfs/u1/d-colleague/v1.pdf",
+            "converted-pdfs/u1/d-personal/v1.pdf",
+            "converted-pdfs/u1/never-linked.pdf",
+            "converted-pdfs/u10/d-theirs/v1.pdf",
+        ];
+        listFilesMock.mockImplementation(async (prefix: string) =>
+            stored.filter((path) => path.startsWith(prefix)),
+        );
+
+        await deleteUserAccountData(db, "u1", null);
+        const deleted = deleteFileMock.mock.calls
+            .map(([path]) => path)
+            .filter((path) => stored.includes(path))
+            .sort();
+
+        expect(deleted).toEqual([
+            "converted-pdfs/u1/d-personal/v1.pdf",
+            "converted-pdfs/u1/never-linked.pdf",
+            "upload-sessions/u1/s1/f1/staging",
+            "upload-sessions/u1/s1/f2/sealed",
+        ]);
+    });
 });
 
 // ---------------------------------------------------------------------------

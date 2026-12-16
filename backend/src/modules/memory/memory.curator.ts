@@ -646,10 +646,22 @@ export async function loadConversation(
   };
 }
 
-function fenced(label: string, content: string): string {
+const EVIDENCE_LABELS = [
+  "existing-memory",
+  "conversation-transcript",
+  "saved-personalisation",
+] as const;
+const EVIDENCE_TAG = new RegExp(`<(/?)(${EVIDENCE_LABELS.join("|")})`, "gi");
+
+/** As `spotlight` does: no literal evidence tag survives inside the content. */
+function fenced(label: (typeof EVIDENCE_LABELS)[number], content: string): string {
   const nonce = randomUUID();
   const close = `</${label}-${nonce}>`;
-  return `<${label}-${nonce}>\n${content.split(close).join("[redacted-boundary]")}\n${close}`;
+  const safe = content
+    .split(close)
+    .join("[redacted-boundary]")
+    .replace(EVIDENCE_TAG, "&lt;$1$2");
+  return `<${label}-${nonce}>\n${safe}\n${close}`;
 }
 
 function savedPersonalisationForPrompt(

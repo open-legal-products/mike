@@ -144,7 +144,10 @@ check_file_arg() {
   case "$1" in
     */*) die "pass a filename, not a path: ${1##*/}" ;;
   esac
-  list_files | grep -Fqx "$1" || die "no migration named $1 in $MIGRATIONS_DIR"
+  # Not `list_files | grep -q`: grep exits at the first match, and under
+  # pipefail a list_files still writing then fails the pipeline.
+  list_files > "$tmp/files"
+  grep -Fqx -- "$1" "$tmp/files" || die "no migration named $1 in $MIGRATIONS_DIR"
 }
 
 # Prints psql commands that take the migration lock, or, when another run

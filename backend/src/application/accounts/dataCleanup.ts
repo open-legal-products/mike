@@ -497,6 +497,12 @@ async function deleteOrphanedUserStorage(db: Db, userId: string) {
                 // an interrupted request never consumed: no row or trigger
                 // owns those.
                 ...(await listFiles(`playbooks/${userId}/`)),
+                // Staged and sealed objects of an upload that had not
+                // finished, and PDF renditions. Session rows cascade with
+                // the user; a rendition a kept version still points at is
+                // claimed below.
+                ...(await listFiles(`upload-sessions/${userId}/`)),
+                ...(await listFiles(`converted-pdfs/${userId}/`)),
             ]),
         ];
         if (paths.length === 0) return;
