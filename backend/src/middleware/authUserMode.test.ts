@@ -66,8 +66,10 @@ describe("requireAuth with DB_ACCESS_MODE=user", () => {
       data: { user: { id: "user-1", email: "User@Example.test", email_confirmed_at: "2026-01-01" } },
       error: null,
     });
-    mocks.profile.mockResolvedValue({ data: { account_deletion_requested_at: null, mfa_on_login: false }, error: null });
-    mocks.rpc.mockResolvedValue({ data: null, error: null });
+    mocks.rpc.mockResolvedValue({
+      data: [{ account_deletion_requested_at: null, mfa_on_login: false }],
+      error: null,
+    });
     mocks.createClient.mockImplementation((_url: string, _key: string, options: ClientOptions) =>
       options?.accessToken
         ? { kind: "user", options, from: userQuery, rpc: mocks.rpc }
@@ -101,15 +103,53 @@ describe("requireAuth with DB_ACCESS_MODE=user", () => {
     expect(db.options.global?.headers).toEqual({ "x-mike-backend": GATE });
   });
 
-  it("copies the address through the database function, never by writing it as the user", async () => {
-    const { run } = call();
+  it("makes one database call for the sign-in rules, and never writes the address as the user", async () => {
+    const { next, run } = call();
     await run();
-    expect(mocks.rpc).toHaveBeenCalledWith("sync_own_profile_email");
+    // auth_session_state reports deletion and the MFA preference and copies
+    // the address; it is the only call the gate allows before those rules.
+    expect(mocks.rpc.mock.calls).toEqual([["auth_session_state"]]);
+    expect(mocks.profile).not.toHaveBeenCalled();
     expect(mocks.syncProfileEmail).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires the second factor when the account asks for it at sign-in", async () => {
+    mocks.rpc.mockResolvedValue({
+      data: [{ account_deletion_requested_at: null, mfa_on_login: true }],
+      error: null,
+    });
+    mocks.assurance.mockResolvedValue({
+      data: { currentLevel: "aal1", nextLevel: "aal2" },
+      error: null,
+    });
+    const first = call();
+    await first.run();
+    expect(first.res.status).toHaveBeenCalledWith(403);
+    expect(first.next).not.toHaveBeenCalled();
+
+    mocks.assurance.mockResolvedValue({
+      data: { currentLevel: "aal2", nextLevel: "aal2" },
+      error: null,
+    });
+    const second = call();
+    await second.run();
+    expect(second.next).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails closed when the sign-in rules cannot be read", async () => {
+    mocks.rpc.mockResolvedValue({ data: null, error: { message: "unavailable", code: "57014" } });
+    const { res, next, run } = call();
+    await run();
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(next).not.toHaveBeenCalled();
   });
 
   it("checks account deletion through the user's client and still refuses a deleted account", async () => {
-    mocks.profile.mockResolvedValue({ data: { account_deletion_requested_at: "2026-10-13" }, error: null });
+    mocks.rpc.mockResolvedValue({
+      data: [{ account_deletion_requested_at: "2026-10-13", mfa_on_login: false }],
+      error: null,
+    });
     const { res, next, run } = call();
     await run();
     expect(res.status).toHaveBeenCalledWith(401);

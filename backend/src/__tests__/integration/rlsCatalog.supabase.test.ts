@@ -140,6 +140,14 @@ maybeDescribe("database catalog: function hygiene", () => {
             "authz_ping()": "returns true; proves the gate let the request through",
             "get_skill_addon_asset_files(uuid,uuid)":
                 "files of an active built-in add-on, which every signed-in user may install",
+            "delete_org_api_key(uuid,text)":
+                "delegates to org_api_key_assert_manager, which requires the caller to administer the organization",
+            "set_org_api_key_enabled(uuid,text,boolean)":
+                "delegates to org_api_key_assert_manager",
+            "update_org_api_key_settings(uuid,text,jsonb)":
+                "delegates to org_api_key_assert_manager",
+            "personal_org_ids_among(uuid[])":
+                "says which of the given organization ids are personal workspaces; personal-workspace rules apply to everyone",
             "list_tabular_review_grants(uuid,text,uuid)":
                 "delegates to tabular_review_actor_role, which binds the actor to the caller",
             "tabular_review_has_grants(uuid,text,uuid)":
