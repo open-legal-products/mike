@@ -9,14 +9,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 vi.mock("../tabular.shared", () => ({
     finishGenerationIfIdle: vi.fn(),
 }));
+// A BullMQ entry is only a delivery of a db_jobs row id: it must not keep a
+// cell alive. Were it asked, this queue would claim every job exists.
+const getJob = vi.hoisted(() => vi.fn(async () => ({ id: "delivery" })));
 vi.mock("../../../lib/queue/extractionQueue", () => ({
-    getExtractionQueue: vi.fn(),
-    extractionJobId: vi.fn(),
+    getExtractionQueue: () => ({ getJob }),
+    extractionJobId: (...parts: unknown[]) => parts.filter((p) => p != null).join("_"),
 }));
-vi.mock("../../../lib/queue/connection", () => ({
-    withRedisTimeout: vi.fn(),
-}));
-vi.mock("../../../lib/dbq/driver", () => ({ redisEnabled: () => false }));
+vi.mock("../../../lib/dbq/driver", () => ({ redisEnabled: () => true }));
 vi.mock("../../../lib/dbq/enqueue", () => ({ liveDbJobDedupeKeys: vi.fn(async () => new Set()) }));
 vi.mock("../../../lib/supabase", () => ({ createServerSupabase: () => ({}) }));
 const reportError = vi.hoisted(() => vi.fn());
@@ -74,5 +74,28 @@ describe("sweepStaleGeneratingCells", () => {
         });
         await expect(sweepStaleGeneratingCells(fake.db)).resolves.toBe(0);
         expect(reportError).not.toHaveBeenCalled();
+    });
+
+    it("flips cells of a lapsed run with no live db_jobs row, whatever Redis holds", async () => {
+        const fake = makeFakeDb({
+            tables: {
+                tabular_cells: {
+                    data: [
+                        { id: "c1", review_id: "r1", row_id: "w1", column_index: 0, generation_id: "g1" },
+                        { id: "c2", review_id: "r1", row_id: "w2", column_index: 0, generation_id: "g1" },
+                    ],
+                    error: null,
+                },
+                tabular_reviews: {
+                    data: [{ id: "r1", active_generation_id: null, generation_lease_expires_at: null }],
+                    error: null,
+                },
+            },
+        });
+
+        await expect(sweepStaleGeneratingCells(fake.db)).resolves.toBe(2);
+
+        expect(fake.calls.filter((call) => call.op === "update")).toHaveLength(1);
+        expect(getJob).not.toHaveBeenCalled();
     });
 });

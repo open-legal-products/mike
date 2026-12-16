@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Queue } from "bullmq";
 import { enqueueDbJob } from "../dbq/enqueue";
-import { createServerSupabase, type Db } from "../supabase";
+import type { Db } from "../supabase";
 import {
     CONVERSION_QUEUE,
     closeConversionDeliveryQueue,
@@ -91,7 +91,7 @@ export function conversionJobId(
  */
 export async function enqueueConversion(
     data: ConversionJobData,
-    db: Db = createServerSupabase(),
+    db: Db,
 ) {
     return enqueueDbJob(db, {
         kind: "conversion.convert",

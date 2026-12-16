@@ -29,11 +29,9 @@ const rpc = vi.fn<
         params: Record<string, unknown>,
     ) => Promise<{ data: unknown; error: { message: string } | null }>
 >(async () => ({ data: 0, error: null }));
-vi.mock("../../supabase", () => ({
-    createServerSupabase: () => ({
-        rpc: (fn: string, params: Record<string, unknown>) => rpc(fn, params),
-    }),
-}));
+const db = {
+    rpc: (fn: string, params: Record<string, unknown>) => rpc(fn, params),
+} as unknown as Db;
 
 vi.mock("../connection", () => ({
     getRedisConnection: () => ({}),
@@ -97,7 +95,7 @@ describe("enqueueExtraction", () => {
         async (driver) => {
             process.env.QUEUE_DRIVER = driver;
             try {
-                await enqueueExtraction({ ...DATA, generationId: "gen-1" });
+                await enqueueExtraction({ ...DATA, generationId: "gen-1" }, db);
                 expect(add).not.toHaveBeenCalled();
                 expect(enqueueDbJob).toHaveBeenCalledTimes(1);
                 expect(enqueueDbJob.mock.calls[0][1]).toEqual({
@@ -113,7 +111,7 @@ describe("enqueueExtraction", () => {
     );
 
     it("uses the column-suffixed key for a single-cell job", async () => {
-        await enqueueExtraction({ ...DATA, columnIndex: 3, generationId: "gen-1" });
+        await enqueueExtraction({ ...DATA, columnIndex: 3, generationId: "gen-1" }, db);
         const input = enqueueDbJob.mock.calls[0][1];
         expect(input.dedupeKey).toBe("extract_rev-1_row-1_3");
         expect(input.payload.columnIndex).toBe(3);
@@ -134,6 +132,7 @@ describe("removeQueuedExtractionJobs", () => {
             ["row-1", "row-2"],
             [0, 1],
             "gen-1",
+            db,
         );
         expect(out).toEqual({ removed: 4, canceled: 0 });
         expect(rpc).toHaveBeenCalledTimes(1);
@@ -171,7 +170,7 @@ describe("removeQueuedExtractionJobs", () => {
 
     it("makes no call when there is nothing to cancel", async () => {
         await expect(
-            removeQueuedExtractionJobs("rev-1", [], [0]),
+            removeQueuedExtractionJobs("rev-1", [], [0], null, db),
         ).resolves.toEqual({ removed: 0, canceled: 0 });
         expect(rpc).not.toHaveBeenCalled();
     });
@@ -179,7 +178,7 @@ describe("removeQueuedExtractionJobs", () => {
     it("throws when the cancellation is refused", async () => {
         rpc.mockResolvedValueOnce({ data: null, error: { message: "not allowed" } });
         await expect(
-            removeQueuedExtractionJobs("rev-1", ["row-1"], []),
+            removeQueuedExtractionJobs("rev-1", ["row-1"], [], null, db),
         ).rejects.toThrow("not allowed");
     });
 });
