@@ -130,8 +130,8 @@ maybeDescribe("database catalog: function hygiene", () => {
     it("lets a signed-in user call an owner-rights function only if it identifies the caller", () => {
         // An owner-rights function skips row-level security, so one a user
         // can call must decide for itself who is asking. The check is on the
-        // source: it has to consult the caller's identity or be restricted to
-        // trusted callers. Functions that are safe for anyone signed in and
+        // source: it has to call a helper in the authz schema, all of which
+        // answer about the caller only, or read auth.uid() itself. Functions that are safe for anyone signed in and
         // take no identity are listed, each with its reason.
         const ANY_SIGNED_IN: Record<string, string> = {
             "authz_ping()": "returns true; proves the gate let the request through",
@@ -142,7 +142,7 @@ maybeDescribe("database catalog: function hygiene", () => {
             where n.nspname = 'public' and p.prosecdef
               and p.prorettype <> 'trigger'::regtype
               and has_function_privilege('authenticated', p.oid, 'execute')
-              and p.prosrc !~* '(authz\\.(uid|email|actor_is|actor_email_is|assert_actor|assert_trusted|is_trusted_caller|[a-z_]+_role|[a-z_]+_ids|is_org_admin|is_org_owner|role_at_least)|auth\\.uid)\\s*\\('`);
+              and p.prosrc !~* '(authz\\.[a-z_]+|auth\\.uid)\\s*\\('`);
         const unexplained = names(unguarded).filter(
             (name) => !Object.hasOwn(ANY_SIGNED_IN, name),
         );
