@@ -52,6 +52,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   delete process.env.SOFFICE_BINARY_PATH;
   for (const name of Object.keys(SECRETS)) delete process.env[name];
   await rm(directory, { recursive: true, force: true });
@@ -92,6 +93,41 @@ async function expectLockedDown(): Promise<void> {
 }
 
 describe("LibreOffice runs without the backend's environment", () => {
+  it("does not launch an ordinary converter with an empty image launcher setting", async () => {
+    vi.stubEnv("MIKE_OFFICE_LAUNCHER", "");
+    await expect(convert.docxToPdf(Buffer.from("{\\rtf1 text}"))).rejects.toMatchObject({
+      kind: "conversion.unavailable",
+    });
+    expect(await readdir(directory)).not.toContain("seen-env");
+  });
+
+  it("does not fall back to an ordinary converter if the image launcher is missing", async () => {
+    vi.stubEnv("MIKE_OFFICE_LAUNCHER", join(directory, "missing-launcher"));
+    await expect(convert.docxToPdf(Buffer.from("{\\rtf1 text}"))).rejects.toMatchObject({
+      cause: { code: "ENOENT" },
+    });
+    expect(await readdir(directory)).not.toContain("seen-env");
+  });
+
+  it("starts the configured converter through the image launcher", async () => {
+    vi.stubEnv("MIKE_OFFICE_LAUNCHER", join(directory, "soffice"));
+    vi.stubEnv("SOFFICE_BINARY_PATH", process.execPath);
+    expect((await convert.docxToPdf(Buffer.from("{\\rtf1 text}"))).toString()).toBe("converted");
+    expect((await readFile(join(directory, "seen-args"), "utf8")).split(" ")[0]).toBe(process.execPath);
+    await expectLockedDown();
+  });
+
+  it("reports failed sandbox setup as unavailable without starting a second converter", async () => {
+    const launcher = join(directory, "unavailable-launcher");
+    await writeFile(launcher, "#!/bin/sh\nexit 125\n", { mode: 0o755 });
+    vi.stubEnv("MIKE_OFFICE_LAUNCHER", launcher);
+    await expect(convert.docxToPdf(Buffer.from("{\\rtf1 text}"))).rejects.toMatchObject({
+      kind: "conversion.unavailable",
+      code: "conversion_unavailable",
+    });
+    expect(await readdir(directory)).not.toContain("seen-env");
+  });
+
   it("for an upload converted on disk", async () => {
     const output = await convert.officeFileToPdf(
       join(directory, "source.docx"),
@@ -279,5 +315,30 @@ describe("convertibleKinds", () => {
     expect(await kinds(ole2("Workbook"))).toEqual([]);
     expect(await kinds(Buffer.from("<html>"))).toEqual([]);
     expect(await kinds(Buffer.alloc(0))).toEqual([]);
+  });
+});
+
+describe("LibreOffice's profile", () => {
+  it("never updates links, runs macros or reaches the network", () => {
+    const settings = Object.fromEntries(
+      [...convert.sofficeRegistryModifications().matchAll(
+        /<item oor:path="([^"]+)"><prop oor:name="([^"]+)" oor:op="fuse"><value>([^<]*)<\/value><\/prop><\/item>/g,
+      )].map(([, path, name, value]) => [`${path}/${name}`, value]),
+    );
+    expect(settings).toEqual({
+      "/org.openoffice.Office.Common/Security/Scripting/BlockUntrustedRefererLinks": "true",
+      "/org.openoffice.Office.Common/Security/Scripting/DisableMacrosExecution": "true",
+      "/org.openoffice.Office.Common/Security/Scripting/MacroSecurityLevel": "3",
+      // sw/inc/linkenum.hxx: NEVER, MANUAL, AUTOMATIC.
+      "/org.openoffice.Office.Writer/Content/Update/Link": "0",
+      // sc/inc/global.hxx ScLkUpdMode: LM_ALWAYS, LM_NEVER, LM_ON_DEMAND.
+      "/org.openoffice.Office.Calc/Content/Update/Link": "1",
+      "/org.openoffice.Inet/Settings/ooInetProxyType": "2",
+      "/org.openoffice.Inet/Settings/ooInetHTTPProxyName": "127.0.0.1",
+      "/org.openoffice.Inet/Settings/ooInetHTTPProxyPort": "9",
+      "/org.openoffice.Inet/Settings/ooInetHTTPSProxyName": "127.0.0.1",
+      "/org.openoffice.Inet/Settings/ooInetHTTPSProxyPort": "9",
+      "/org.openoffice.Inet/Settings/ooInetNoProxy": "",
+    });
   });
 });

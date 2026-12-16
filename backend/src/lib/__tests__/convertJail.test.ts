@@ -55,6 +55,7 @@ beforeEach(async () => {
   jail = await mkdtemp(join(tmpdir(), "mike-jail-"));
   await mkdir(join(jail, "usr/lib/libreoffice/program"), { recursive: true });
   await mkdir(join(jail, "tmp"));
+  await mkdir(join(jail, "var/tmp"), { recursive: true });
   await writeFile(join(jail, "usr/lib/libreoffice/program/soffice.bin"), "");
   await chmod(join(jail, "usr/lib/libreoffice/program/soffice.bin"), 0o755);
   await writeFile(join(jail, "soffice"), "");
@@ -88,15 +89,46 @@ describe.skipIf(process.platform === "win32")("LibreOffice in its jail", () => {
     expect(args.slice(0, 3)).toEqual(["--userspec=10001:10001", jail, "/usr/lib/libreoffice/program/soffice.bin"]);
     // Nothing LibreOffice is told names a path outside the jail.
     expect(args.slice(3).join(" ")).not.toContain(jail);
-    expect(args[args.indexOf("--outdir") + 1]).toMatch(/^\/tmp\/mike-soffice-[^/]+\/work$/);
-    expect(args.at(-1)).toMatch(/^\/tmp\/mike-soffice-[^/]+\/work\/source$/);
-    expect(args.find((arg) => arg.startsWith("-env:UserInstallation="))).toMatch(/^-env:UserInstallation=file:\/\/\/tmp\/mike-soffice-[^/]+\/profile$/);
+    expect(args[args.indexOf("--outdir") + 1]).toMatch(/^\/var\/tmp\/mike-soffice-[^/]+\/work$/);
+    expect(args.at(-1)).toMatch(/^\/var\/tmp\/mike-soffice-[^/]+\/work\/source$/);
+    expect(args.find((arg) => arg.startsWith("-env:UserInstallation="))).toMatch(/^-env:UserInstallation=file:\/\/\/var\/tmp\/mike-soffice-[^/]+\/profile$/);
     const env = options.env as Record<string, string>;
-    expect(env.HOME).toMatch(/^\/tmp\/mike-soffice-/);
+    expect(env.HOME).toMatch(/^\/var\/tmp\/mike-soffice-/);
     expect(env.LD_LIBRARY_PATH).toBe("/usr/lib/libreoffice/program");
     // chroot changes user itself; root must still be root to call it.
     expect(options).not.toHaveProperty("uid");
-    expect(fs.readdirSync(join(jail, "tmp"))).toEqual([]);
+    expect(fs.readdirSync(join(jail, "var/tmp"))).toEqual([]);
+  });
+
+  it("starts the image's launcher inside the jail, which then starts LibreOffice", async () => {
+    await mkdir(join(jail, "usr/local/bin"), { recursive: true });
+    await writeFile(join(jail, "usr/local/bin/mike-soffice"), "");
+    await chmod(join(jail, "usr/local/bin/mike-soffice"), 0o755);
+    vi.stubEnv("MIKE_OFFICE_LAUNCHER", "/usr/local/bin/mike-soffice");
+    const { docxToPdf } = await import("../convert.js");
+    expect((await docxToPdf(RTF)).toString()).toBe("converted");
+    const [{ command, args }] = launches;
+    expect(command).toBe("chroot");
+    expect(args.slice(0, 4)).toEqual([
+      "--userspec=10001:10001",
+      jail,
+      "/usr/local/bin/mike-soffice",
+      "/usr/lib/libreoffice/program/soffice.bin",
+    ]);
+  });
+
+  it("runs outside the jail, still through the launcher, when the jail has no copy of it", async () => {
+    const launcher = join(jail, "launcher");
+    await writeFile(launcher, "");
+    await chmod(launcher, 0o755);
+    vi.stubEnv("MIKE_OFFICE_LAUNCHER", launcher);
+    const { docxToPdf, sofficeJail } = await import("../convert.js");
+    expect(await sofficeJail()).toBeNull();
+    await docxToPdf(RTF);
+    expect(launches[0].command).toBe(launcher);
+    expect(launches[0].args[0]).toBe(join(jail, "soffice"));
+    expect(launches[0].options).toMatchObject({ uid: 10001, gid: 10001 });
+    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/not an executable: LibreOffice runs outside the jail/));
   });
 
   it("starts LibreOffice again when it asks to be restarted after writing its profile", async () => {

@@ -123,6 +123,10 @@ function resolveSofficeBinaryPaths(): string[] {
 //   - where the image provides a jail (SOFFICE_JAIL_DIR), it is confined to
 //     it with chroot, so a linked object can name nothing outside: not the
 //     application's files, not /proc, not another conversion's scratch;
+//   - where the image provides a launcher (MIKE_OFFICE_LAUNCHER), it starts
+//     through it, in the jail or not: Landlock lets it read only system
+//     files and write only its scratch directory, and seccomp denies it
+//     network sockets;
 //   - it works in a scratch directory of its own, removed afterwards.
 const SOFFICE_ENV_ALLOWLIST = [
   "PATH",
@@ -154,9 +158,10 @@ const REGISTRY_SETTINGS: [path: string, name: string, value: string][] = [
   ["/org.openoffice.Office.Common/Security/Scripting", "BlockUntrustedRefererLinks", "true"],
   ["/org.openoffice.Office.Common/Security/Scripting", "DisableMacrosExecution", "true"],
   ["/org.openoffice.Office.Common/Security/Scripting", "MacroSecurityLevel", "3"],
-  // Never update links on load (Writer: 0 is never; Calc: 2 is never).
+  // Never update links on load (Writer: 0 is never; Calc: 1 is never, 2 is
+  // on request). Impress and Draw have no such setting.
   ["/org.openoffice.Office.Writer/Content/Update", "Link", "0"],
-  ["/org.openoffice.Office.Calc/Content/Update", "Link", "2"],
+  ["/org.openoffice.Office.Calc/Content/Update", "Link", "1"],
   // A manual proxy (type 2; 1 would follow the system's) on the discard port:
   // an HTTP(S) fetch fails at once.
   ["/org.openoffice.Inet/Settings", "ooInetProxyType", "2"],
@@ -197,8 +202,25 @@ function sofficeUserId(): number | null {
 // needs only its library path.
 const JAIL_PROGRAM_DIRECTORY = "/usr/lib/libreoffice/program";
 const JAIL_BINARY = `${JAIL_PROGRAM_DIRECTORY}/soffice.bin`;
+// Where each conversion's scratch directory goes, inside the jail. Its /tmp
+// is left to LibreOffice's IPC sockets, which the launcher lets it remove.
+const JAIL_SCRATCH_DIRECTORY = "var/tmp";
 // soffice.bin asks to be started again after it first writes its profile.
 const SOFFICE_RESTART_EXIT_CODE = 81;
+
+/**
+ * The image's sandbox launcher (backend/office/launcher.c), which starts the
+ * program it is given under Landlock and seccomp. Undefined where none is
+ * configured. Once configured, every conversion goes through it: an empty or
+ * broken setting fails the conversion rather than running LibreOffice
+ * without it.
+ */
+function officeLauncher(): string | undefined {
+  return process.env.MIKE_OFFICE_LAUNCHER;
+}
+
+// The launcher reserves this exit status for failing to apply its policy.
+const LAUNCHER_SETUP_EXIT_CODE = 125;
 
 /** A caller's own bounds on one conversion, in place of the upload defaults. */
 export type ConversionLimits = {
@@ -264,14 +286,18 @@ export function sofficeJail(): Promise<string | null> {
     if (!configured || process.platform !== "linux" || sofficeUserId() === null) return null;
     // Absolute: chroot is started from "/", not from the backend's directory.
     const directory = path.resolve(configured);
-    if (!executablePath(path.join(directory, JAIL_BINARY))) {
-      console.warn(`[convert] SOFFICE_JAIL_DIR is set, but ${path.join(directory, JAIL_BINARY)} is not an executable: LibreOffice runs outside the jail.`);
-      return null;
+    const launcher = officeLauncher();
+    for (const program of [JAIL_BINARY, ...(launcher ? [launcher] : [])]) {
+      if (!executablePath(path.join(directory, program))) {
+        console.warn(`[convert] SOFFICE_JAIL_DIR is set, but ${path.join(directory, program)} is not an executable: LibreOffice runs outside the jail.`);
+        return null;
+      }
     }
+    const scratch = path.join(directory, JAIL_SCRATCH_DIRECTORY);
     try {
-      await fs.promises.access(path.join(directory, "tmp"), fs.constants.W_OK);
+      await fs.promises.access(scratch, fs.constants.W_OK);
     } catch {
-      console.warn(`[convert] ${path.join(directory, "tmp")} is not writable (a read-only root filesystem?), so LibreOffice runs outside the jail in SOFFICE_JAIL_DIR and can read any file its user can.`);
+      console.warn(`[convert] ${scratch} is not writable (a read-only root filesystem?), so LibreOffice runs outside the jail in SOFFICE_JAIL_DIR and can read any file its user can.`);
       return null;
     }
     const permitted = await new Promise<boolean>((resolve) => {
@@ -449,6 +475,8 @@ async function runSoffice<T>(
   collect: (convertedPath: string) => Promise<T>,
   limits: ConversionLimits = {},
 ): Promise<T> {
+  const launcher = officeLauncher();
+  if (launcher === "") throw converterUnavailable();
   const binary = resolveSofficeBinaryPaths()[0];
   if (!binary) throw converterUnavailable();
   // One deadline for the conversion, however many times LibreOffice starts.
@@ -470,7 +498,7 @@ async function runSoffice<T>(
   // As LibreOffice sees a path: inside the jail, the jail is its root.
   const seen = (file: string) => (jail ? `/${path.relative(jail, file)}` : file);
   const scratch = await fs.promises.mkdtemp(
-    path.join(jail ? path.join(jail, "tmp") : os.tmpdir(), "mike-soffice-"),
+    path.join(jail ? path.join(jail, JAIL_SCRATCH_DIRECTORY) : os.tmpdir(), "mike-soffice-"),
   );
   try {
     const profile = path.join(scratch, "profile");
@@ -518,13 +546,16 @@ async function runSoffice<T>(
         seen(work),
         seen(inputPath),
       ];
+      // Through the launcher, when there is one, which then starts LibreOffice.
+      const program = (file: string): string[] => (launcher ? [launcher, path.resolve(file)] : [file]);
       const launch = () => new Promise<number | null>((resolve, reject) => {
+        const [command, ...commandArguments] = program(binary);
         const child = jail
           ? spawn(
               ...limited("chroot", [
                 `--userspec=${userId}:${userId}`,
                 jail,
-                JAIL_BINARY,
+                ...program(JAIL_BINARY),
                 ...sofficeArguments,
               ]),
               {
@@ -538,7 +569,7 @@ async function runSoffice<T>(
                 stdio: ["ignore", "ignore", "pipe"],
               },
             )
-          : spawn(...limited(binary, sofficeArguments), {
+          : spawn(...limited(command, [...commandArguments, ...sofficeArguments]), {
               cwd: work,
               detached: ownProcessGroup,
               env: { ...sofficeEnvironment(scratch), ...limitEnvironment },
@@ -593,6 +624,13 @@ async function runSoffice<T>(
             // Already reported when the deadline passed.
           } else if (code === 0 || code === SOFFICE_RESTART_EXIT_CODE) {
             resolve(code);
+          } else if (code === LAUNCHER_SETUP_EXIT_CODE && launcher) {
+            // A host without the kernel support the launcher needs should not
+            // mark a valid document as corrupt.
+            reject(new ConversionError(
+              "conversion.unavailable",
+              `Office sandbox unavailable: ${stderr.trim() || "launcher setup failed"}`,
+            ));
           } else {
             reject(
               new ConversionError(

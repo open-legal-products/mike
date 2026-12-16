@@ -71,9 +71,12 @@ function onePagePdf(): ArrayBuffer {
 
 describe("runIsolatedExtraction", () => {
   it("parses on the parser process and returns the parser's result", async () => {
+    vi.stubEnv("MIKE_OFFICE_LAUNCHER", "/usr/local/bin/mike-soffice");
     const text = await runIsolatedExtraction("spreadsheet", async () => workbook());
     expect(text).toContain("## Sheet: Budget");
     expect(text).toContain("| 2 | Rent | 1200 |");
+    expect(vi.mocked(spawn).mock.calls[0]?.[2]?.env?.MIKE_OFFICE_LAUNCHER)
+      .toBe("/usr/local/bin/mike-soffice");
   });
 
   it("reuses a warm process and recycles it after 200 files", async () => {

@@ -1,6 +1,16 @@
-FROM node:22-slim AS base
+FROM node:22-trixie-slim AS node-base
 
-# src/lib/convert.ts runs soffice for document conversion.
+# Compile for the image's architecture. The compiler stays out of the runtime.
+FROM node-base AS office-launcher
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libseccomp-dev
+COPY backend/office/launcher.c /launcher.c
+RUN cc -O2 -Wall -Wextra -Werror -o /mike-soffice /launcher.c -lseccomp
+
+FROM node-base AS base
+
+# src/lib/convert.ts runs soffice for document conversion. Debian's first
+# trixie fix for CVE-2026-63278 is in DSA-6512-1: check the installed
+# converter's version and allow later security updates.
 # postgresql-client: docker-compose.yml runs db-init from this image so the
 # schema and migrations applied always belong to the same release as the code
 # (scripts/migrate.sh needs psql).
@@ -9,17 +19,20 @@ FROM node:22-slim AS base
 # sofficeJail in src/lib/convert.ts): hard links to the system files it needs
 # and nothing of the application's, so a document that makes it open a local
 # file finds only what every copy of this image contains. Hard links made in
-# the layer that installs the files cost no space. Its /tmp is where each
-# conversion's scratch directory goes; LibreOffice's user can write there
-# (it needs to) but cannot list it.
+# the layer that installs the files cost no space. Its /var/tmp is where each
+# conversion's scratch directory goes, and its /tmp holds only LibreOffice's
+# IPC sockets; LibreOffice's user can write to both (it needs to) but cannot
+# list them.
 #
 # LibreOffice needs /dev/null and /dev/urandom in the jail. A builder without
 # CAP_MKNOD (Vercel's, any rootless one) cannot make device nodes, so a
 # failure here is not fatal: sofficeJail makes the missing ones at run time.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends libreoffice util-linux postgresql-client ca-certificates \
+  && apt-get install -y --no-install-recommends libreoffice libseccomp2 util-linux postgresql-client ca-certificates \
+  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libreoffice-core)" ge '4:25.2.3-2+deb13u7' \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /opt/mike-soffice-jail/usr /opt/mike-soffice-jail/dev /opt/mike-soffice-jail/tmp \
+       /opt/mike-soffice-jail/var/tmp /opt/mike-soffice-jail/var/cache \
   && for entry in bin lib lib64 share; do \
        if [ -e "/usr/$entry" ]; then cp -al "/usr/$entry" "/opt/mike-soffice-jail/usr/$entry"; fi; \
      done \
@@ -27,7 +40,8 @@ RUN apt-get update \
        if [ -L "/$link" ]; then cp -a "/$link" "/opt/mike-soffice-jail/$link"; fi; \
      done \
   && cp -a /etc /opt/mike-soffice-jail/etc \
-  && chmod 1733 /opt/mike-soffice-jail/tmp \
+  && cp -a /var/cache/fontconfig /opt/mike-soffice-jail/var/cache/fontconfig \
+  && chmod 1733 /opt/mike-soffice-jail/tmp /opt/mike-soffice-jail/var/tmp \
   && { mknod -m 666 /opt/mike-soffice-jail/dev/null c 1 3 \
        && mknod -m 444 /opt/mike-soffice-jail/dev/urandom c 1 9 \
        || echo "mknod is not permitted in this build: the backend makes the jail's device nodes on its first conversion"; }
@@ -38,9 +52,18 @@ RUN apt-get update \
 RUN groupadd --system --gid 10001 mike-parser \
   && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin mike-parser
 
+# Every conversion starts through this launcher (backend/office/launcher.c),
+# inside the jail as well as outside it: Landlock limits what LibreOffice can
+# read and write, and a seccomp filter denies it network sockets.
+COPY --from=office-launcher /mike-soffice /usr/local/bin/mike-soffice
+COPY --from=office-launcher /mike-soffice /opt/mike-soffice-jail/usr/local/bin/mike-soffice
+# Leave /tmp for LibreOffice's local IPC socket. Keep all document and
+# parser workspaces outside the directory where it can unlink sockets.
+ENV TMPDIR=/var/tmp MIKE_OFFICE_LAUNCHER=/usr/local/bin/mike-soffice
+
 FROM base AS build
 WORKDIR /app
-# .npmrc sets engine-strict: on a stale cached node:22-slim older than the
+# .npmrc sets engine-strict: on a stale cached Node image older than the
 # engines floor, `npm ci` fails here with "notsup" instead of building an
 # image that crashes at boot (MIKE-BACKEND-3R). `docker compose build --pull`
 # refreshes the base.
