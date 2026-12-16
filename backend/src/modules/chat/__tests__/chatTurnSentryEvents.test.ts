@@ -64,6 +64,8 @@ function emptyDb() {
     // Native Google tool discovery checks each service's optional token row.
     // An unconnected user has no row, not a database lookup failure.
     chain.maybeSingle = vi.fn(async () => ({ data: null, error: null }));
+    // Connector grants are read through functions: none for this user.
+    chain.rpc = vi.fn(async () => ({ data: [], error: null }));
     return chain;
 }
 

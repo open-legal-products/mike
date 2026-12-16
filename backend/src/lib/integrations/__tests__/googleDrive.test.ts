@@ -236,30 +236,15 @@ describe("getGoogleDriveStatus", () => {
         // Before this flag the route answered 500 and the card blamed the
         // OAuth client, which was configured perfectly well.
         const db = {
-            from() {
-                return {
-                    select() {
-                        return {
-                            eq() {
-                                return {
-                                    filter() {
-                                        return this;
-                                    },
-                                    maybeSingle: () =>
-                                        Promise.resolve({
-                                            data: null,
-                                            error: {
-                                                code: "PGRST205",
-                                                message:
-                                                    "Could not find the table 'public.user_google_drive_tokens' in the schema cache",
-                                            },
-                                        }),
-                                };
-                            },
-                        };
+            rpc: () =>
+                Promise.resolve({
+                    data: null,
+                    error: {
+                        code: "PGRST205",
+                        message:
+                            "Could not find the table 'public.user_google_drive_tokens' in the schema cache",
                     },
-                };
-            },
+                }),
         } as unknown as Db;
         const status = await getGoogleDriveStatus(personalConnectorOwner("user-1"), db);
         expect(status).toMatchObject({
@@ -276,32 +261,27 @@ describe("getGoogleDriveStatus", () => {
         ]);
     });
 
+    it("reports a missing grant function (this migration not applied) as schema not ready", async () => {
+        const db = {
+            rpc: () =>
+                Promise.resolve({
+                    data: null,
+                    error: {
+                        code: "PGRST202",
+                        message: "Could not find the function public.google_drive_grant in the schema cache",
+                    },
+                }),
+        } as unknown as Db;
+        expect((await getGoogleDriveStatus(personalConnectorOwner("user-1"), db)).schemaReady).toBe(false);
+    });
+
     it("still surfaces unrelated database errors", async () => {
         const db = {
-            from() {
-                return {
-                    select() {
-                        return {
-                            eq() {
-                                return {
-                                    filter() {
-                                        return this;
-                                    },
-                                    maybeSingle: () =>
-                                        Promise.resolve({
-                                            data: null,
-                                            error: {
-                                                code: "57P01",
-                                                message:
-                                                    "terminating connection",
-                                            },
-                                        }),
-                                };
-                            },
-                        };
-                    },
-                };
-            },
+            rpc: () =>
+                Promise.resolve({
+                    data: null,
+                    error: { code: "57P01", message: "terminating connection" },
+                }),
         } as unknown as Db;
         await expect(getGoogleDriveStatus(personalConnectorOwner("user-1"), db)).rejects.toMatchObject({
             code: "57P01",

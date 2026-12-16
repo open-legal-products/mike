@@ -91,18 +91,30 @@ function makeDb(
         then: (resolve: (value: unknown) => unknown) => Promise.resolve({ data: [toolRow], error: null }).then(resolve),
     };
     return {
-        from(table: string) {
-            if (table === "user_mcp_tool_audit_logs") {
-                return {
-                    insert: (row: Record<string, unknown>) => {
-                        auditRows.push(row);
-                        return Promise.resolve({ error: null });
-                    },
-                };
-            }
+        from() {
             return chain;
         },
+        // The audit ledger and the token table are reached through
+        // functions (lib/mcp/credentialStore.ts).
+        rpc(name: string, args: Record<string, unknown>) {
+            if (name === "record_user_mcp_tool_call") {
+                auditRows.push(auditRowFromArgs(args));
+                return Promise.resolve({ data: null, error: null });
+            }
+            if (name === "user_mcp_oauth_tokens_for")
+                return Promise.resolve({ data: [], error: null });
+            throw new Error(`Unexpected RPC ${name}`);
+        },
     } as unknown as Db;
+}
+
+/** The ledger row record_user_mcp_tool_call writes for these arguments. */
+function auditRowFromArgs(args: Record<string, unknown>): Record<string, unknown> {
+    return Object.fromEntries(
+        Object.entries(args)
+            .filter(([, value]) => value !== null)
+            .map(([key, value]) => [key.replace(/^p_/, ""), value]),
+    );
 }
 
 describe("executeMcpToolCall error path", () => {
@@ -379,11 +391,11 @@ describe("MCP failures in Sentry", () => {
         const base = makeDb(makeTool(), makeConnector(), []);
         const dbError = { code: "42501", message: "permission denied" };
         const db = {
-            from(table: string) {
-                if (table === "user_mcp_tool_audit_logs") {
-                    return { insert: () => Promise.resolve({ error: dbError }) };
-                }
-                return base.from(table);
+            from: (table: string) => base.from(table),
+            rpc(name: string, args: Record<string, unknown>) {
+                if (name === "record_user_mcp_tool_call")
+                    return Promise.resolve({ data: null, error: dbError });
+                return base.rpc(name, args);
             },
         } as unknown as Db;
 

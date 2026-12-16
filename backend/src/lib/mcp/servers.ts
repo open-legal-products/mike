@@ -5,7 +5,6 @@ import type { OpenAIToolSchema } from "../llm";
 import { type ConnectorOwner, requiresWriteApproval, workspaceFilter } from "../connectorOwner";
 import { AppError } from "../appError";
 import { reportError } from "../observability/sentry";
-import { createServerSupabase } from "../supabase";
 import { recordStoredCredentialUse } from "../storedCredentials";
 import {
     authConfigPatch,
@@ -36,6 +35,7 @@ import {
     mcpToolResultErrorMessage,
     sanitizeMcpToolErrorResult,
 } from "./errors";
+import { loadOAuthTokens, recordToolCall, syncConnectorTools } from "./credentialStore";
 import {
     CLIENT_INFO,
     MAX_MCP_RESULT_CHARS,
@@ -58,7 +58,7 @@ export { startUserMcpConnectorOAuth };
 async function withMcpClient<T>(
     connector: ConnectorRow,
     callback: (client: Client) => Promise<T>,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<T> {
     await validateRemoteMcpUrl(connector.server_url);
     const authConfig = decryptAuthConfig(connector);
@@ -114,7 +114,7 @@ async function withMcpClient<T>(
 
 export async function listUserMcpConnectors(
     owner: ConnectorOwner,
-    db: Db = createServerSupabase(),
+    db: Db,
     options: { includeTools?: boolean } = {},
 ): Promise<McpConnectorSummary[]> {
     const { data: connectors, error } = await db
@@ -142,13 +142,9 @@ export async function listUserMcpConnectors(
                 (toolCounts.get(tool.connector_id) ?? 0) + 1,
             );
         }
-        const { data: oauthRows, error: oauthError } = await db
-            .from("user_mcp_oauth_tokens")
-            .select("*")
-            .in("connector_id", connectorIds);
-        if (oauthError) throw oauthError;
+        const oauthRows = await loadOAuthTokens(connectorIds, db);
         const oauthByConnector = new Map<string, OAuthTokenRow>();
-        for (const token of (oauthRows ?? []) as OAuthTokenRow[]) {
+        for (const token of oauthRows) {
             oauthByConnector.set(token.connector_id, token);
         }
         return rows.map((row) =>
@@ -177,16 +173,12 @@ export async function listUserMcpConnectors(
         list.push(tool);
         toolsByConnector.set(tool.connector_id, list);
     }
-    const { data: oauthRows, error: oauthError } = await db
-        .from("user_mcp_oauth_tokens")
-        .select("*")
-        .in(
-            "connector_id",
-            rows.map((row) => row.id),
-        );
-    if (oauthError) throw oauthError;
+    const oauthRows = await loadOAuthTokens(
+        rows.map((row) => row.id),
+        db,
+    );
     const oauthByConnector = new Map<string, OAuthTokenRow>();
-    for (const token of (oauthRows ?? []) as OAuthTokenRow[]) {
+    for (const token of oauthRows) {
         oauthByConnector.set(token.connector_id, token);
     }
 
@@ -202,7 +194,7 @@ export async function listUserMcpConnectors(
 export async function getUserMcpConnector(
     userId: string,
     connectorId: string,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<McpConnectorSummary> {
     const connector = await loadConnector(userId, connectorId, db);
     const { data: tools, error: toolsError } = await db
@@ -227,7 +219,7 @@ export async function createUserMcpConnector(
         bearerToken?: string | null;
         headers?: Record<string, unknown>;
     },
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<McpConnectorSummary> {
     const name = input.name.trim().slice(0, 80);
     if (!name) throw new Error("Connector name is required.");
@@ -270,7 +262,7 @@ export async function updateUserMcpConnector(
         bearerToken?: string | null;
         headers?: Record<string, unknown>;
     },
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<McpConnectorSummary> {
     const update: Record<string, unknown> = {
         updated_at: new Date().toISOString(),
@@ -329,7 +321,7 @@ export async function completeUserMcpConnectorOAuth(
     completingUserId: string,
     state: string,
     code: string,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<{
     userId: string;
     connectorId: string;
@@ -352,7 +344,7 @@ export async function completeUserMcpConnectorOAuth(
 export async function deleteUserMcpConnector(
     userId: string,
     connectorId: string,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<void> {
     const { error } = await db
         .from("user_mcp_connectors")
@@ -365,7 +357,7 @@ export async function deleteUserMcpConnector(
 export async function refreshUserMcpConnectorTools(
     userId: string,
     connectorId: string,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<McpConnectorSummary> {
     const connector = await loadConnector(userId, connectorId, db);
     const now = new Date().toISOString();
@@ -381,44 +373,20 @@ export async function refreshUserMcpConnectorTools(
                 ? (tool.annotations as Record<string, unknown>)
                 : {};
         return {
-            connector_id: connector.id,
             tool_name: tool.name,
             openai_tool_name: openaiToolName(connector, tool.name),
-            title: tool.title ?? annotations.title ?? null,
+            title: (tool.title ?? annotations.title ?? null) as string | null,
             description: tool.description ?? null,
             input_schema: normalizeJsonSchema(tool.inputSchema),
-            output_schema: tool.outputSchema ?? null,
+            output_schema: (tool.outputSchema ?? null) as Record<string, unknown> | null,
             annotations,
             requires_confirmation: isMcpWriteTool(annotations),
             last_seen_at: now,
         };
     });
 
-    if (rows.length) {
-        const { error } = await db
-            .from("user_mcp_connector_tools")
-            .upsert(rows, {
-                onConflict: "connector_id,tool_name",
-            });
-        if (error) throw error;
-    }
-
-    const staleNames = new Set(rows.map((row) => row.tool_name));
-    const { data: existing, error: existingError } = await db
-        .from("user_mcp_connector_tools")
-        .select("id, tool_name")
-        .eq("connector_id", connector.id);
-    if (existingError) throw existingError;
-    const staleIds = (existing ?? [])
-        .filter((row) => !staleNames.has(String(row.tool_name)))
-        .map((row) => String(row.id));
-    if (staleIds.length) {
-        const { error } = await db
-            .from("user_mcp_connector_tools")
-            .delete()
-            .in("id", staleIds);
-        if (error) throw error;
-    }
+    // One statement: upsert the server's tools by name, drop the rest.
+    await syncConnectorTools(db, userId, connector.id, rows);
 
     return getUserMcpConnector(userId, connector.id, db).catch(() =>
         toConnectorSummary(connector),
@@ -430,7 +398,7 @@ export async function setUserMcpToolEnabled(
     connectorId: string,
     toolId: string,
     enabled: boolean,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<McpConnectorSummary> {
     await loadConnector(userId, connectorId, db);
     const { error } = await db
@@ -444,7 +412,7 @@ export async function setUserMcpToolEnabled(
 
 export async function buildUserMcpTools(
     owner: ConnectorOwner,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<OpenAIToolSchema[]> {
     const { data, error } = await db
         .from("user_mcp_connector_tools")
@@ -574,7 +542,7 @@ export async function planMcpToolCall(
     owner: ConnectorOwner,
     openaiToolName: string,
     args: Record<string, unknown>,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<ConnectorCallPlan> {
     const resolved = await resolveCallableTool(owner, openaiToolName, db);
     if (!resolved) return { type: "result", ...unavailableTool(openaiToolName) };
@@ -624,7 +592,7 @@ export async function executeMcpToolCall(
     owner: ConnectorOwner,
     openaiToolName: string,
     args: Record<string, unknown>,
-    db: Db = createServerSupabase(),
+    db: Db,
     options: McpCallOptions = {},
 ): Promise<McpToolCallResult> {
     const resolved = await resolveCallableTool(owner, openaiToolName, db);
@@ -648,7 +616,7 @@ export async function executeMcpToolCall(
 export async function executeApprovedMcpToolCall(
     owner: ConnectorOwner,
     item: ConnectorApprovalItem,
-    db: Db = createServerSupabase(),
+    db: Db,
     options: McpCallOptions = {},
 ): Promise<McpToolCallResult> {
     const resolved =
@@ -690,7 +658,7 @@ export async function executeApprovedMcpToolCall(
 export async function executeMcpToolOnServer(
     owner: ConnectorOwner,
     request: McpServerToolRequest,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<McpToolCallResult | null> {
     const { data, error } = await db
         .from("user_mcp_connector_tools")
@@ -965,19 +933,9 @@ async function callResolvedTool(
 
 async function insertMcpAuditLog(
     db: Db,
-    row: {
-        user_id: string;
-        connector_id: string;
-        tool_id: string;
-        tool_name: string;
-        openai_tool_name: string;
-        status: "ok" | "error";
-        error_message?: string;
-        duration_ms: number;
-        result_size_chars: number;
-    },
+    row: Parameters<typeof recordToolCall>[1],
 ) {
-    const { error } = await db.from("user_mcp_tool_audit_logs").insert(row);
+    const { error } = await recordToolCall(db, row);
     if (error) {
         // The call already ran; a lost audit row is a warning, not a failure
         // of the turn, but one somebody must see.
