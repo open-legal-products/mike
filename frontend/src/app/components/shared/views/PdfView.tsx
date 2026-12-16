@@ -208,6 +208,17 @@ function normalizedPageText(items: CollectedTextItem[]) {
         .flat().map(index => nonEmpty[index].str).join(""));
 }
 
+function toQuoteList(
+    quotes: CitationQuote[] | undefined,
+    quote: string | undefined,
+    fallbackPage: number | undefined,
+): QuoteEntry[] {
+    if (quotes?.length)
+        return quotes.map((q) => ({ page: q.page, quote: q.quote }));
+    if (quote) return [{ page: fallbackPage, quote }];
+    return [];
+}
+
 export function PdfView({
     doc,
     displayUrl,
@@ -218,6 +229,55 @@ export function PdfView({
     fallbackPage,
     rounded = true,
 }: Props) {
+    const fetched = useFetchSingleDoc(
+        doc?.document_id ?? null,
+        doc?.version_id ?? null,
+        displayUrl,
+        refetchKey,
+    );
+    const quoteList = useMemo(
+        () => toQuoteList(quotes, quote, fallbackPage),
+        [quotes, quote, fallbackPage],
+    );
+
+    // The server answered with a deck, not a PDF: a .pptx the caller could
+    // not tell from its title or wire type. It opens in the PPTX viewer.
+    if (fetched.result?.type === "presentation" && doc) {
+        return (
+            <PptxView
+                documentId={doc.document_id}
+                versionId={doc.version_id}
+                displayUrl={displayUrl}
+                refetchKey={refetchKey}
+                quotes={quoteList}
+                quoteFocusKey={quoteFocusKey}
+                rounded={rounded}
+            />
+        );
+    }
+    // A component of its own, so its viewport listeners mount again with
+    // the viewport when a PDF follows a deck in the same tab.
+    return (
+        <PdfDocument
+            fetched={fetched}
+            quoteList={quoteList}
+            quoteFocusKey={quoteFocusKey}
+            rounded={rounded}
+        />
+    );
+}
+
+function PdfDocument({
+    fetched,
+    quoteList,
+    quoteFocusKey,
+    rounded,
+}: {
+    fetched: ReturnType<typeof useFetchSingleDoc>;
+    quoteList: QuoteEntry[];
+    quoteFocusKey?: string | number;
+    rounded: ViewRounding;
+}) {
     const containerRef = useRef<HTMLDivElement>(null);
     const scrollContainerRef = useRef<HTMLDivElement>(null);
     const pdfDocRef = useRef<import("pdfjs-dist").PDFDocumentProxy | null>(
@@ -243,13 +303,6 @@ export function PdfView({
     // appends into the same container/ref.
     const renderTaskRef = useRef<import("pdfjs-dist").RenderTask | null>(null);
 
-    const quoteList: QuoteEntry[] = useMemo(() => {
-        if (quotes?.length)
-            return quotes.map((q) => ({ page: q.page, quote: q.quote }));
-        if (quote) return [{ page: fallbackPage, quote }];
-        return [];
-    }, [quotes, quote, fallbackPage]);
-
     // Stable string key so effects can depend on quote-list identity
     const quoteKey = quoteList
         .map((q) => `${q.page ?? ""}:${q.quote}`)
@@ -264,12 +317,7 @@ export function PdfView({
         message: string;
     } | null>(null);
 
-    const { result, loading, error } = useFetchSingleDoc(
-        doc?.document_id ?? null,
-        doc?.version_id ?? null,
-        displayUrl,
-        refetchKey,
-    );
+    const { result, loading, error } = fetched;
     const documentError =
         error ?? (pdfLoadError?.result === result ? pdfLoadError?.message : null);
 
@@ -842,22 +890,6 @@ export function PdfView({
                 currentPageRef.current,
             );
         }
-    }
-
-    // The server answered with a deck, not a PDF: a .pptx the caller could
-    // not tell from its title or wire type. It opens in the PPTX viewer.
-    if (result?.type === "presentation" && doc) {
-        return (
-            <PptxView
-                documentId={doc.document_id}
-                versionId={doc.version_id}
-                displayUrl={displayUrl}
-                refetchKey={refetchKey}
-                quotes={quoteList}
-                quoteFocusKey={quoteFocusKey}
-                rounded={rounded}
-            />
-        );
     }
 
     return (

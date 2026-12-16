@@ -332,10 +332,12 @@ export function PlaybookRuns({
             />
           ) : /\.pptx$/i.test(selected.documentName ?? "") ? (
             // A deck is rendered from its own bytes; it has no PDF rendition.
+            // Read afresh, like the PDF view, so a replaced deck shows.
             <PptxView
               key={selected.documentId}
               documentId={selected.documentId!}
               refetchKey={documentRevision}
+              cacheBytes={false}
               filename={selected.documentName ?? undefined}
               rounded={false}
             />

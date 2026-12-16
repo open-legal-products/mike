@@ -33,8 +33,12 @@ vi.mock("@/app/components/shared/views/DocxView", () => ({
   },
 }));
 vi.mock("@/app/components/shared/views/PptxView", () => ({
-  PptxView: (props: { documentId: string }) => (
-    <div role="document" aria-label={`Deck ${props.documentId}`} />
+  PptxView: (props: { documentId: string; cacheBytes?: boolean }) => (
+    <div
+      role="document"
+      aria-label={`Deck ${props.documentId}`}
+      data-cache-bytes={String(props.cacheBytes ?? true)}
+    />
   ),
 }));
 vi.mock("@/app/components/shared/views/PdfView", () => ({
@@ -394,6 +398,24 @@ describe("playbook runs", () => {
       within(pane).getByRole("document", { name: viewerName }),
     ).toBeInTheDocument();
     expect(viewer.docx).not.toHaveBeenCalled();
+  });
+
+  it("reads a deck afresh, so a replaced deck is the one shown", async () => {
+    api.listPlaybookRuns.mockResolvedValue([
+      run({ documentName: "Board deck.pptx", documentId: "doc-1" }),
+    ]);
+    render(
+      <PlaybookRuns playbookId="pb" latestRun={null} {...resultsProps()} />,
+    );
+
+    const results = await screen.findByRole("region", { name: "Run results" });
+    await userEvent.click(
+      await within(results).findByRole("button", { name: "View document" }),
+    );
+    const pane = screen.getByRole("region", { name: "Reviewed document" });
+    expect(
+      within(pane).getByRole("document", { name: "Deck doc-1" }),
+    ).toHaveAttribute("data-cache-bytes", "false");
   });
 
   it("lists past runs with their outcome and shows the selected run's findings", async () => {

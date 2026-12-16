@@ -157,6 +157,9 @@ export function TRSidePanel({
         doc?.current_version_id ?? null,
         doc?.content_sha256 ?? doc?.updated_at ?? null,
     ]);
+    // These previews are read-only, so they open afresh for new bytes instead
+    // of showing the previous file until the new one arrives.
+    const previewKey = `${doc?.id ?? ""}:${documentBytesKey}`;
     const [documentPaneOpen, setDocumentPaneOpen] = useState(
         displayDocument && !!doc,
     );
@@ -391,6 +394,7 @@ export function TRSidePanel({
                     >
                         {documentViewType === "docx" ? (
                             <DocxView
+                                key={previewKey}
                                 rounded="top-right"
                                 documentId={doc.id}
                                 refetchKey={documentBytesKey}
@@ -409,6 +413,7 @@ export function TRSidePanel({
                             />
                         ) : documentViewType === "presentation" ? (
                             <PptxView
+                                key={previewKey}
                                 rounded="top-right"
                                 documentId={doc.id}
                                 refetchKey={documentBytesKey}

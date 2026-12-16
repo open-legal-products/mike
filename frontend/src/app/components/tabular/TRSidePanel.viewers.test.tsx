@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
+import { useEffect } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type {
     ColumnConfig,
@@ -17,15 +18,18 @@ vi.mock("../shared/views/PdfView", () => ({
     ),
 }));
 type ViewerProps = { documentId: string; quotes?: Quotes; refetchKey?: string | number };
+const mounts = vi.hoisted(() => [] as string[]);
+function MockViewer({ testId, documentId, quotes, refetchKey }: ViewerProps & { testId: string }) {
+    useEffect(() => {
+        mounts.push(testId);
+    }, [testId]);
+    return <div data-testid={testId} data-quotes={quoteText(quotes)} data-refetch={refetchKey}>{documentId}</div>;
+}
 vi.mock("../shared/views/DocxView", () => ({
-    DocxView: ({ documentId, quotes, refetchKey }: ViewerProps) => (
-        <div data-testid="docx-view" data-quotes={quoteText(quotes)} data-refetch={refetchKey}>{documentId}</div>
-    ),
+    DocxView: (props: ViewerProps) => <MockViewer testId="docx-view" {...props} />,
 }));
 vi.mock("../shared/views/PptxView", () => ({
-    PptxView: ({ documentId, quotes, refetchKey }: ViewerProps) => (
-        <div data-testid="pptx-view" data-quotes={quoteText(quotes)} data-refetch={refetchKey}>{documentId}</div>
-    ),
+    PptxView: (props: ViewerProps) => <MockViewer testId="pptx-view" {...props} />,
 }));
 vi.mock("../shared/views/SpreadsheetView", () => ({
     SpreadsheetView: () => <div data-testid="spreadsheet-view" />,
@@ -34,6 +38,10 @@ vi.mock("../shared/views/SpreadsheetView", () => ({
 const column = { index: 0, name: "Clause", prompt: "Extract the clause" } as ColumnConfig;
 
 function renderSource(document: Partial<Document>, citationQuote?: string) {
+    return render(sourcePanel(document, citationQuote));
+}
+
+function sourcePanel(document: Partial<Document>, citationQuote?: string) {
     const doc = { id: "doc-1", active_version_number: 1, ...document } as Document;
     const row = {
         id: "row-1",
@@ -49,7 +57,7 @@ function renderSource(document: Partial<Document>, citationQuote?: string) {
         status: "done",
         content: { summary: "Answer", flag: "grey", reasoning: "" },
     } as TabularCell;
-    return render(
+    return (
         <TRSidePanel
             cell={cell}
             row={row}
@@ -63,7 +71,7 @@ function renderSource(document: Partial<Document>, citationQuote?: string) {
             citationQuote={citationQuote}
             onClose={vi.fn()}
             onNavigate={vi.fn()}
-        />,
+        />
     );
 }
 
@@ -116,5 +124,20 @@ describe("TRSidePanel source viewers", () => {
         const versioned = screen.getByTestId(viewer).getAttribute("data-refetch");
 
         expect(new Set([first, edited, versioned]).size).toBe(3);
+    });
+
+    it.each([
+        ["Agreement.docx", "docx", "docx-view"],
+        ["Board deck.pptx", "pptx", "pptx-view"],
+    ])("opens a fresh %s preview rather than the previous file's", (filename, fileType, viewer) => {
+        const source = { filename, file_type: fileType, current_version_id: "v1", content_sha256: "a" };
+        mounts.length = 0;
+        const { rerender } = render(sourcePanel(source));
+        rerender(sourcePanel(source));
+        expect(mounts).toEqual([viewer]);
+
+        rerender(sourcePanel({ ...source, content_sha256: "b" }));
+        rerender(sourcePanel({ ...source, content_sha256: "b", current_version_id: "v2" }));
+        expect(mounts).toEqual([viewer, viewer, viewer]);
     });
 });
