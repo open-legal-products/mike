@@ -152,7 +152,9 @@ deployments should check that:
 The startup log names each of these problems if it finds one. To go back to
 the previous behaviour without rebuilding, run the backend container as root
 (`user: "0"` in Compose, `--user 0` with `docker run`): conversions use the
-old root path and a warning is logged.
+old root path and a warning is logged. That path still needs `chroot`: on a
+host that does not grant `CAP_SYS_CHROOT`, Office conversion is unavailable
+as root too, because LibreOffice is never run outside its jail.
 
 ### Before upgrading: secrets copied from the template
 
