@@ -15,6 +15,7 @@
 // refuse to serve if it is not. The check is a single cheap RPC.
 
 import { createServerSupabase, type Db } from "../supabase";
+import { apiRunsWithoutWorkers, dbAccessMode } from "../dbAccessMode";
 
 export type LifecycleProbe = {
   data: unknown;
@@ -129,12 +130,31 @@ type LifecycleGuardOptions = {
 const wait = (delayMs: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, delayMs));
 
+function splitApiWithoutSecretKey(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (
+    dbAccessMode(env) === "user" &&
+    apiRunsWithoutWorkers(env) &&
+    !env.SUPABASE_SECRET_KEY?.trim()
+  );
+}
+
 export async function enforceDocumentLifecycleMigration(
-  db: Db = createServerSupabase(),
+  db?: Db,
   exit: (code: number) => never = process.exit as (code: number) => never,
   options: LifecycleGuardOptions = {},
 ): Promise<LifecycleVerdict> {
   if (process.env.DOCUMENT_LIFECYCLE_GUARD === "off") return { status: "ok" };
+  if (!db && splitApiWithoutSecretKey()) {
+    // The split deployment's API holds no key that can call the probe
+    // outside a signed-in request. The worker process, which holds the
+    // secret key and runs every job that depends on the contract, makes the
+    // same check before it starts.
+    console.log(
+      "[startup] The document-lifecycle check is left to the worker process (DB_ACCESS_MODE=user, WORKERS_MODE=none).",
+    );
+    return { status: "ok" };
+  }
+  const probeDb = db ?? createServerSupabase();
   const attempts = Math.max(
     1,
     Math.floor(options.attempts ?? DEFAULT_PROBE_ATTEMPTS),
@@ -146,7 +166,7 @@ export async function enforceDocumentLifecycleMigration(
   };
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    verdict = await probeDocumentLifecycle(db);
+    verdict = await probeDocumentLifecycle(probeDb);
     if (verdict.status === "ok") return verdict;
     if (verdict.status === "missing") break;
     if (attempt < attempts) {
