@@ -1,6 +1,12 @@
 import { Request, Response, NextFunction } from "express";
 import type { ParamsFlatDictionary } from "express-serve-static-core";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServerSupabase, type Db } from "../lib/supabase";
+import {
+  createTokenVerifier,
+  createUserSupabase,
+  dbAccessMode,
+} from "../lib/userDb";
 import { syncProfileEmail } from "../lib/userLookup";
 import { sendInternalError, sendUpstreamUnavailable } from "../lib/httpError";
 import { authErrorShape, isAuthUpstreamFailure } from "../lib/authUpstream";
@@ -83,12 +89,13 @@ function reportLoginMfaColumnMissing(error: { code?: string }) {
 async function enforceLoginMfaIfEnabled(
   req: Request,
   res: Response,
-  admin: Db,
+  db: Db,
+  verifier: SupabaseClient,
   token: string,
 ) {
   if (isLoginMfaBootstrapRoute(req)) return true;
 
-  const { data, error } = await admin
+  const { data, error } = await db
     .from("user_profiles")
     .select("mfa_on_login")
     .eq("user_id", res.locals.userId)
@@ -119,7 +126,7 @@ async function enforceLoginMfaIfEnabled(
   if (profile?.mfa_on_login !== true) return true;
 
   const { data: assurance, error: assuranceError } =
-    await admin.auth.mfa.getAuthenticatorAssuranceLevel(token);
+    await verifier.auth.mfa.getAuthenticatorAssuranceLevel(token);
 
   if (assuranceError) {
     devLog("[auth/mfa] login assurance lookup failed", {
@@ -155,9 +162,16 @@ async function enforceLoginMfaIfEnabled(
   return true;
 }
 
-function getAdminClient(res: Response) {
+/**
+ * The client that verifies the request's token. With DB_ACCESS_MODE=user it
+ * is built from the publishable key, so authenticating a request needs no
+ * secret key; otherwise it is the secret-key client, as before.
+ */
+function getAdminClient(res: Response): SupabaseClient | null {
   try {
-    return createServerSupabase();
+    return dbAccessMode() === "user"
+      ? createTokenVerifier()
+      : createServerSupabase();
   } catch (error) {
     // No admin client means no request can authenticate: report the
     // configuration failure once, with the route it refused.
@@ -283,7 +297,29 @@ export async function requireAuth(
     return;
   }
 
-  const { data: deletionProfile, error: deletionError } = await admin
+  // The handle every query for this request goes through. In user mode it is
+  // the user's own client (row-level security applies) and is published for
+  // the handlers; in service mode it is the secret-key client and handlers
+  // keep obtaining their own.
+  let db: Db;
+  if (dbAccessMode() === "user") {
+    try {
+      db = createUserSupabase(token);
+    } catch (error) {
+      sendInternalError(
+        res,
+        new AppError("auth.supabase_unavailable", "User database access is not configured", {
+          cause: error,
+        }),
+      );
+      return;
+    }
+    res.locals.db = db;
+  } else {
+    db = admin;
+  }
+
+  const { data: deletionProfile, error: deletionError } = await db
     .from("user_profiles")
     .select("account_deletion_requested_at")
     .eq("user_id", user.id)
@@ -315,11 +351,12 @@ export async function requireAuth(
   res.locals.token = token;
   // Id only — enough for "how many users are affected", never the email.
   setCurrentUser(user.id);
-  const syncError = await syncProfileEmail(
-    admin,
-    user.id,
-    user.email,
-  );
+  const syncError =
+    dbAccessMode() === "user"
+      ? // The address is an authorization input, so a user may not write it.
+        // The function copies it from auth.users for the caller's own row.
+        (await db.rpc("sync_own_profile_email")).error
+      : await syncProfileEmail(db, user.id, user.email);
   if (syncError) {
     devLog("[auth/profile-email] sync failed", {
       method: req.method,
@@ -328,7 +365,7 @@ export async function requireAuth(
       error: syncError.message,
     });
   }
-  if (!(await enforceLoginMfaIfEnabled(req, res, admin, token))) {
+  if (!(await enforceLoginMfaIfEnabled(req, res, db, admin, token))) {
     return;
   }
   next();
