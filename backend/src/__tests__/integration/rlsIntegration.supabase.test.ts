@@ -1,0 +1,386 @@
+import { rmSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+// The application's own functions, driven in DB_ACCESS_MODE=user with a real
+// signed-in user's client (`user.db`), across the seams between domains:
+// tabular review and chat sharing through lib/contentAccess and lib/access,
+// a chat-generated document, an organization's API keys through
+// lib/providerCredentials, and an invitation through lib/orgs. Each outcome
+// is read back over a direct database session, which no policy filters.
+const env = vi.hoisted(() => {
+    const saved = { ...process.env };
+    process.env.DB_ACCESS_MODE = "user";
+    process.env.STORAGE_DRIVER = "fs";
+    // Read when lib/storage loads; the directory is made on first write.
+    process.env.STORAGE_FS_ROOT = `${process.env.TMPDIR ?? "/tmp"}/rls-integration-${Date.now()}`;
+    process.env.USER_API_KEYS_ENCRYPTION_SECRET = "test only ".repeat(4);
+    process.env.DOWNLOAD_SIGNING_SECRET = "rls-integration-download-secret-0123456789";
+    return { saved };
+});
+
+import type { Db } from "../../lib/supabase";
+import {
+    deleteContentGrant,
+    getContentGrantRole,
+    hasDirectContentGrants,
+    listContentGrants,
+    upsertContentGrant,
+} from "../../lib/contentAccess";
+import {
+    createSharedRowAccessChecker,
+    ensureChatAccess,
+    ensureReviewAccess,
+} from "../../lib/access";
+import { listContentPeople } from "../../lib/resourcePeople";
+import {
+    getApiKeyStatusFor,
+    getEffectiveApiKeys,
+    orgKeyOwner,
+    saveApiKeyFor,
+} from "../../lib/providerCredentials/store";
+import { setApiKeyEnabledFor } from "../../lib/providerCredentials/enabled";
+import { acceptInvitation, listMyInvitations } from "../../lib/orgs";
+import { deleteOrgData } from "../../application/organizations/purgeContent";
+import {
+    createRlsStack,
+    rlsStackAvailable,
+    sql,
+    type RlsStack,
+    type RlsUser,
+} from "../helpers/rlsStack";
+
+const maybeDescribe = rlsStackAvailable ? describe : describe.skip;
+
+const one = (statement: string) => sql(statement).split("\n").pop() ?? "";
+const count = (statement: string) => Number(one(statement));
+const q = (value: string) => `'${value.replace(/'/g, "''")}'`;
+const as = (user: RlsUser) => user.db as unknown as Db;
+
+maybeDescribe("cross-domain application paths as the signed-in user", () => {
+    let stack: RlsStack;
+    let alice: RlsUser; // owns the review, the chat and the generated document
+    let bob: RlsUser; // grantee
+    let eve: RlsUser; // stranger
+    let orgOwner: RlsUser;
+    let orgAdmin: RlsUser;
+    let orgMember: RlsUser;
+    let invitee: RlsUser;
+    let review: string;
+    let chat: string;
+    let org: string;
+    const tag = Math.random().toString(36).slice(2, 8);
+
+    const reviewRow = () => ({ id: review, user_id: alice.id, project_id: null, org_id: null });
+    const chatRow = () => ({ id: chat, user_id: alice.id, project_id: null, org_id: null });
+
+    beforeAll(async () => {
+        stack = createRlsStack();
+        [alice, bob, eve, orgOwner, orgAdmin, orgMember, invitee] = await Promise.all([
+            stack.createUser("int-alice"),
+            stack.createUser("int-bob"),
+            stack.createUser("int-eve"),
+            stack.createUser("int-org-owner"),
+            stack.createUser("int-org-admin"),
+            stack.createUser("int-org-member"),
+            stack.createUser("int-invitee"),
+        ]);
+        review = one(`insert into public.tabular_reviews (user_id, title)
+            values (${q(alice.id)}, 'Shared review ${tag}') returning id`);
+        chat = one(`insert into public.chats (user_id, title)
+            values (${q(alice.id)}, 'Shared chat ${tag}') returning id`);
+        org = one(`insert into public.organizations (name, created_by)
+            values ('Integration ${tag}', ${q(orgOwner.id)}) returning id`);
+        sql(`insert into public.org_members (org_id, user_id, role) values
+             (${q(org)}, ${q(orgOwner.id)}, 'owner'),
+             (${q(org)}, ${q(orgAdmin.id)}, 'admin'),
+             (${q(org)}, ${q(orgMember.id)}, 'member')`);
+    }, 120_000);
+
+    afterAll(async () => {
+        if (org) {
+            sql(`delete from public.org_api_keys where org_id = ${q(org)}`);
+            sql(`delete from public.audit_events where org_id = ${q(org)}`);
+            sql(`delete from public.organizations where id = ${q(org)}`);
+        }
+        await stack?.cleanup();
+        rmSync(process.env.STORAGE_FS_ROOT!, { recursive: true, force: true });
+        for (const key of Object.keys(process.env))
+            if (!(key in env.saved)) delete process.env[key];
+        Object.assign(process.env, env.saved);
+    }, 120_000);
+
+    const grantsOn = (column: string, id: string, email: string) =>
+        sql(`select role from public.${column === "chat_id" ? "chat_access_grants" : "tabular_review_access_grants"}
+             where ${column} = ${q(id)} and email = ${q(email)}`);
+
+    // -----------------------------------------------------------------------
+    // Tabular review sharing (the grants table is closed to users)
+    // -----------------------------------------------------------------------
+
+    describe("a standalone tabular review", () => {
+        it("is the owner's alone before it is shared", async () => {
+            expect(await ensureReviewAccess(reviewRow(), bob.id, bob.email, as(bob))).toEqual({ ok: false });
+            const seen = await bob.db.from("tabular_reviews").select("id").eq("id", review);
+            expect(seen.data ?? []).toHaveLength(0);
+            expect(await ensureReviewAccess(reviewRow(), alice.id, alice.email, as(alice)))
+                .toMatchObject({ ok: true, projectRole: "owner", isCreator: true });
+        });
+
+        it("refuses a share from anyone but its owner", async () => {
+            const byStranger = await upsertContentGrant(as(eve), {
+                kind: "tabular_review",
+                resourceId: review,
+                email: eve.email,
+                role: "owner",
+                createdBy: eve.id,
+            });
+            expect(byStranger.ok).toBe(false);
+            // Naming the owner as the actor is refused too.
+            const forged = await upsertContentGrant(as(eve), {
+                kind: "tabular_review",
+                resourceId: review,
+                email: eve.email,
+                role: "owner",
+                createdBy: alice.id,
+            });
+            expect(forged.ok).toBe(false);
+            expect(grantsOn("tabular_review_id", review, eve.email)).toBe("");
+        });
+
+        it("lets the owner share it, and the grantee then reaches it", async () => {
+            const granted = await upsertContentGrant(as(alice), {
+                kind: "tabular_review",
+                resourceId: review,
+                email: bob.email,
+                role: "viewer",
+                createdBy: alice.id,
+            });
+            expect(granted).toMatchObject({ ok: true, grant: { email: bob.email, role: "viewer" } });
+            expect(grantsOn("tabular_review_id", review, bob.email)).toBe("viewer");
+
+            const seen = await bob.db.from("tabular_reviews").select("id, user_id, project_id, org_id").eq("id", review);
+            expect(seen.error).toBeNull();
+            expect(seen.data).toHaveLength(1);
+            expect(await ensureReviewAccess(seen.data![0], bob.id, bob.email, as(bob)))
+                .toMatchObject({ ok: true, projectRole: "viewer", isCreator: false });
+            const check = createSharedRowAccessChecker("tabular_review", bob.id, bob.email, as(bob));
+            expect(await check(reviewRow())).toMatchObject({ ok: true, projectRole: "viewer" });
+            expect(await getContentGrantRole(as(bob), "tabular_review", review, bob.email, bob.id)).toBe("viewer");
+            expect(await hasDirectContentGrants(as(bob), "tabular_review", review, bob.id)).toBe(true);
+        });
+
+        it("shows its roster to the owner and the grantee", async () => {
+            const listed = await listContentGrants(as(alice), "tabular_review", review, alice.id);
+            expect(listed.ok && listed.grants.map((g) => [g.email, g.role])).toEqual([[bob.email, "viewer"]]);
+            const people = await listContentPeople(as(bob), "tabular_review", reviewRow(), bob.id);
+            expect(people).toMatchObject({
+                ok: true,
+                scope: "direct",
+                owner: { user_id: alice.id, email: alice.email, role: "owner" },
+                members: [{ user_id: bob.id, email: bob.email, role: "viewer" }],
+            });
+        });
+
+        it("tells a stranger nothing", async () => {
+            expect(await ensureReviewAccess(reviewRow(), eve.id, eve.email, as(eve))).toEqual({ ok: false });
+            const seen = await eve.db.from("tabular_reviews").select("id").eq("id", review);
+            expect(seen.data ?? []).toHaveLength(0);
+            expect((await listContentGrants(as(eve), "tabular_review", review, eve.id)).ok).toBe(false);
+            await expect(hasDirectContentGrants(as(eve), "tabular_review", review, eve.id)).rejects.toThrow();
+            expect(await getContentGrantRole(as(eve), "tabular_review", review, eve.email, eve.id)).toBeNull();
+            // Asking as the grantee's id is refused outright.
+            await expect(getContentGrantRole(as(eve), "tabular_review", review, bob.email, bob.id)).rejects.toThrow();
+        });
+
+        it("does not let a viewer re-share or revoke", async () => {
+            const reshare = await upsertContentGrant(as(bob), {
+                kind: "tabular_review",
+                resourceId: review,
+                email: eve.email,
+                role: "viewer",
+                createdBy: bob.id,
+            });
+            expect(reshare.ok).toBe(false);
+            expect(grantsOn("tabular_review_id", review, eve.email)).toBe("");
+            const revoke = await deleteContentGrant(as(bob), {
+                kind: "tabular_review",
+                resourceId: review,
+                email: bob.email,
+                actorId: bob.id,
+            });
+            expect(revoke.ok).toBe(false);
+            expect(grantsOn("tabular_review_id", review, bob.email)).toBe("viewer");
+        });
+
+        it("lets the owner revoke, and the grantee loses access at once", async () => {
+            expect(await deleteContentGrant(as(alice), {
+                kind: "tabular_review",
+                resourceId: review,
+                email: bob.email,
+                actorId: alice.id,
+            })).toEqual({ ok: true, removed: true });
+            expect(grantsOn("tabular_review_id", review, bob.email)).toBe("");
+            expect(await ensureReviewAccess(reviewRow(), bob.id, bob.email, as(bob))).toEqual({ ok: false });
+            const seen = await bob.db.from("tabular_reviews").select("id").eq("id", review);
+            expect(seen.data ?? []).toHaveLength(0);
+        });
+    });
+
+    // -----------------------------------------------------------------------
+    // Chat sharing (grants readable to the chat's members)
+    // -----------------------------------------------------------------------
+
+    describe("a standalone chat", () => {
+        it("is shared, reached and revoked through the same functions", async () => {
+            expect(await ensureChatAccess(chatRow(), bob.id, bob.email, as(bob))).toEqual({ ok: false });
+            const granted = await upsertContentGrant(as(alice), {
+                kind: "chat",
+                resourceId: chat,
+                email: bob.email,
+                role: "editor",
+                createdBy: alice.id,
+            });
+            expect(granted).toMatchObject({ ok: true, grant: { email: bob.email, role: "editor" } });
+            expect(grantsOn("chat_id", chat, bob.email)).toBe("editor");
+            expect(await ensureChatAccess(chatRow(), bob.id, bob.email, as(bob)))
+                .toMatchObject({ ok: true, projectRole: "editor" });
+            expect(await ensureChatAccess(chatRow(), eve.id, eve.email, as(eve))).toEqual({ ok: false });
+
+            expect(await deleteContentGrant(as(alice), {
+                kind: "chat",
+                resourceId: chat,
+                email: bob.email,
+                actorId: alice.id,
+            })).toEqual({ ok: true, removed: true });
+            expect(grantsOn("chat_id", chat, bob.email)).toBe("");
+            expect(await ensureChatAccess(chatRow(), bob.id, bob.email, as(bob))).toEqual({ ok: false });
+        });
+    });
+
+    // -----------------------------------------------------------------------
+    // A chat-generated document
+    // -----------------------------------------------------------------------
+
+    it("stores a generated document under the id the guarded version function accepts", async () => {
+        const { generateDocx } = await import("../../modules/chat/engine/tools/documentOps");
+        const out = (await generateDocx(
+            "Memo",
+            [{ heading: "One", content: "Body" }],
+            alice.id,
+            as(alice),
+        )) as { error?: string; document_id?: string; storage_path?: string; download_url?: string };
+        expect(out.error).toBeUndefined();
+        const documentId = out.document_id!;
+        expect(out.storage_path).toBe(`generated/${alice.id}/${documentId.replace(/-/g, "")}/generated.docx`);
+        expect(out.download_url).toMatch(/^\/download\//);
+        expect(one(`select user_id from public.documents where id = ${q(documentId)}`)).toBe(alice.id);
+        expect(one(`select d.current_version_id = v.id
+            from public.documents d join public.document_versions v on v.document_id = d.id
+            where d.id = ${q(documentId)} and v.storage_path = ${q(out.storage_path!)}`)).toBe("t");
+    });
+
+    // -----------------------------------------------------------------------
+    // An organization's API keys
+    // -----------------------------------------------------------------------
+
+    describe("an organization's API key", () => {
+        const keyRow = () =>
+            sql(`select enabled || '|' || coalesce(updated_by::text, '') from public.org_api_keys
+                 where org_id = ${q(org)} and provider = 'claude'`);
+
+        it("is saved by an admin and read back by members", async () => {
+            await saveApiKeyFor(orgKeyOwner(org), "claude", "sk-org-integration", as(orgAdmin), {}, orgAdmin.id);
+            expect(keyRow()).toBe(`true|${orgAdmin.id}`);
+            // The stored value is ciphertext, never the key.
+            expect(count(`select count(*) from public.org_api_keys
+                where org_id = ${q(org)} and encrypted_key like '%sk-org-integration%'`)).toBe(0);
+
+            const keys = await getEffectiveApiKeys(orgMember.id, org, as(orgMember), { recordUse: false });
+            expect(keys.claude).toBe("sk-org-integration");
+            expect(keys.keySources?.claude).toBe("org");
+            const status = await getApiKeyStatusFor(orgKeyOwner(org), as(orgAdmin));
+            expect(JSON.stringify(status)).toContain("claude");
+            expect(JSON.stringify(status)).not.toContain("sk-org-integration");
+        });
+
+        it("cannot be saved, disabled or deleted by a plain member or an outsider", async () => {
+            await expect(
+                saveApiKeyFor(orgKeyOwner(org), "claude", "sk-member", as(orgMember), {}, orgMember.id),
+            ).rejects.toMatchObject({ code: "42501" });
+            await expect(
+                saveApiKeyFor(orgKeyOwner(org), "claude", null, as(orgMember)),
+            ).rejects.toMatchObject({ code: "42501" });
+            await expect(
+                saveApiKeyFor(orgKeyOwner(org), "claude", "sk-eve", as(eve), {}, orgAdmin.id),
+            ).rejects.toMatchObject({ code: "42501" });
+            expect((await setApiKeyEnabledFor(as(orgMember), orgKeyOwner(org), "claude", false)).ok).toBe(false);
+            expect(keyRow()).toBe(`true|${orgAdmin.id}`);
+            // An outsider sees none of its keys.
+            const keys = await getEffectiveApiKeys(eve.id, org, as(eve), { recordUse: false });
+            expect(keys.claude ?? null).not.toBe("sk-org-integration");
+        });
+
+        it("is disabled and deleted by an admin", async () => {
+            const disabled = await setApiKeyEnabledFor(as(orgAdmin), orgKeyOwner(org), "claude", false);
+            expect(disabled.ok).toBe(true);
+            expect(keyRow()).toBe(`false|${orgAdmin.id}`);
+            const keys = await getEffectiveApiKeys(orgMember.id, org, as(orgMember), { recordUse: false });
+            expect(keys.claude ?? null).toBeNull();
+            expect(keys.disabledProviders).toContain("claude");
+
+            await saveApiKeyFor(orgKeyOwner(org), "claude", null, as(orgAdmin));
+            expect(keyRow()).toBe("");
+        });
+    });
+
+    // -----------------------------------------------------------------------
+    // An organization owner's purge
+    // -----------------------------------------------------------------------
+
+    it("purges every member's playbooks, private ones included, for the owner only", async () => {
+        const playbook = one(`insert into public.playbooks (user_id, org_id, visibility, name, description, content_json)
+            values (${q(orgMember.id)}, ${q(org)}, 'private', 'Private ${tag}', '', '{"name":"Rules","rules":[],"topics":[]}')
+            returning id`);
+        const remaining = () => count(`select count(*) from public.playbooks where org_id = ${q(org)}`);
+        expect(remaining()).toBe(1);
+        expect(await deleteOrgData(as(orgAdmin), { userId: orgAdmin.id, orgId: org, kind: "playbooks" }))
+            .toMatchObject({ ok: false, kind: "owner_required" });
+        expect(remaining()).toBe(1);
+        // The owner cannot see the member's private playbook, yet the purge reaches it.
+        expect((await orgOwner.db.from("playbooks").select("id").eq("id", playbook)).data ?? []).toHaveLength(0);
+        expect(await deleteOrgData(as(orgOwner), { userId: orgOwner.id, orgId: org, kind: "playbooks" }))
+            .toEqual({ ok: true });
+        expect(remaining()).toBe(0);
+        // Kinds without a complete purge function are refused, not half done.
+        expect(await deleteOrgData(as(orgOwner), { userId: orgOwner.id, orgId: org, kind: "chats" }))
+            .toMatchObject({ ok: false, kind: "conflict" });
+    });
+
+    // -----------------------------------------------------------------------
+    // An invitation
+    // -----------------------------------------------------------------------
+
+    it("lets an invitee list and accept their invitation", async () => {
+        const invitation = one(`insert into public.org_invitations (org_id, email, role, invited_by)
+            values (${q(org)}, ${q(invitee.email)}, 'member', ${q(orgOwner.id)}) returning id`);
+        const listed = await listMyInvitations(as(invitee), { userEmail: invitee.email });
+        expect(listed.ok).toBe(true);
+        expect(listed.ok && (listed.invitations as { id: string }[]).map((i) => i.id)).toContain(invitation);
+        // Someone else's address lists nothing for them.
+        const forged = await listMyInvitations(as(eve), { userEmail: invitee.email });
+        expect(forged.ok && (forged.invitations as unknown[]).length).toBeFalsy();
+        expect((await acceptInvitation(as(eve), { userId: eve.id, userEmail: eve.email, invitationId: invitation })).ok)
+            .toBe(false);
+
+        const accepted = await acceptInvitation(as(invitee), {
+            userId: invitee.id,
+            userEmail: invitee.email,
+            invitationId: invitation,
+        });
+        expect(accepted).toEqual({ ok: true, org_id: org, role: "member" });
+        expect(one(`select role from public.org_members where org_id = ${q(org)} and user_id = ${q(invitee.id)}`))
+            .toBe("member");
+        expect(count(`select count(*) from public.org_members where org_id = ${q(org)} and user_id = ${q(eve.id)}`))
+            .toBe(0);
+    });
+});
