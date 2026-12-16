@@ -1,7 +1,7 @@
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     bufferedUsageForTests,
     recordModelUsage,
@@ -20,6 +20,7 @@ import {
     parseCliStructuredOutput,
     quoteWinArg,
     reasoningToCliEffort,
+    resolveCliDeadlines,
     runCliAccount,
     sanitizedCliEnv,
 } from "./cliBridge";
@@ -32,10 +33,17 @@ import { streamWithProvider, completeWithProvider } from "../llm/providers";
 const IS_WINDOWS = process.platform === "win32";
 
 /** Creates a mock executable (.cmd on Windows, sh script on POSIX) running a Node script. */
-async function createMockCli(jsSource: string): Promise<{ dir: string; command: string }> {
+async function createMockCli(
+    jsSource: string,
+    options?: { handleAuthStatus?: boolean },
+): Promise<{ dir: string; command: string }> {
     const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "mike-mock-cli-"));
     const scriptPath = path.join(dir, "mock.cjs");
-    await fsp.writeFile(scriptPath, jsSource, "utf8");
+    const authPrefix =
+        options?.handleAuthStatus === false
+            ? ""
+            : `if (process.argv[2] === "auth" && process.argv[3] === "status") { console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" })); process.exit(0); }\n`;
+    await fsp.writeFile(scriptPath, authPrefix + jsSource, "utf8");
     if (IS_WINDOWS) {
         const cmdPath = path.join(dir, "mock-cli.cmd");
         await fsp.writeFile(
@@ -76,22 +84,31 @@ describe("cliAccountsAllowed", () => {
         process.env = { ...saved };
     });
 
-    it("is off on a production server unless the operator opts in", () => {
-        process.env.NODE_ENV = "production";
+    it("requires ALLOW_LOCAL_CLI_ACCOUNTS=true on non-desktop backends regardless of NODE_ENV", () => {
         delete process.env.MIKE_DESKTOP_BACKEND;
         delete process.env.ALLOW_LOCAL_CLI_ACCOUNTS;
+
+        process.env.NODE_ENV = "production";
         expect(cliAccountsAllowed()).toBe(false);
+
+        process.env.NODE_ENV = "development";
+        expect(cliAccountsAllowed()).toBe(false);
+
+        delete process.env.NODE_ENV;
+        expect(cliAccountsAllowed()).toBe(false);
+
         process.env.ALLOW_LOCAL_CLI_ACCOUNTS = "true";
         expect(cliAccountsAllowed()).toBe(true);
     });
 
-    it("is on in development and on the desktop", () => {
+    it("is on by default on the desktop and respects explicit false", () => {
         delete process.env.ALLOW_LOCAL_CLI_ACCOUNTS;
-        process.env.NODE_ENV = "development";
-        expect(cliAccountsAllowed()).toBe(true);
         process.env.NODE_ENV = "production";
         process.env.MIKE_DESKTOP_BACKEND = "1";
         expect(cliAccountsAllowed()).toBe(true);
+
+        process.env.ALLOW_LOCAL_CLI_ACCOUNTS = "false";
+        expect(cliAccountsAllowed()).toBe(false);
     });
 });
 
@@ -210,13 +227,15 @@ describe("Claude CLI hardening flags, Windows quoting & env sanitization", () =>
 
 describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
     const savedEnv = { ...process.env };
+    beforeEach(() => {
+        process.env.ALLOW_LOCAL_CLI_ACCOUNTS = "true";
+    });
     afterEach(() => {
         process.env = { ...savedEnv };
         setUsageWriterForTests(null);
     });
 
     it("executes multi-step Mike tools, verifies Windows --json-schema & empty args, strips API keys, and reports usage", async () => {
-        process.env.NODE_ENV = "development";
         process.env.ANTHROPIC_API_KEY = "sk-ant-should-not-leak";
 
         const mock = await createMockCli(`
@@ -322,7 +341,6 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
     });
 
     it("fails explicitly when requireTools=true and CLI returns malformed non-JSON output", async () => {
-        process.env.NODE_ENV = "development";
         const mock = await createMockCli(`console.log("not valid json");`);
         try {
             await expect(
@@ -353,7 +371,6 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
     });
 
     it("terminates mock CLI on AbortSignal cancellation and timeout", async () => {
-        process.env.NODE_ENV = "development";
         const mock = await createMockCli(`setInterval(() => {}, 1000);`);
         const controller = new AbortController();
         setTimeout(() => controller.abort(), 150);
@@ -430,7 +447,6 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
     });
 
     it("keeps the completed answer when follow-up fails, but still propagates explicit abort", async () => {
-        process.env.NODE_ENV = "development";
         const mock = await createMockCli(`
             const fs = require("fs");
             const stdin = fs.readFileSync(0, "utf8");
@@ -508,7 +524,6 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
     });
 
     it("unwinds promptly on AbortSignal while runTools is pending", async () => {
-        process.env.NODE_ENV = "development";
         const mock = await createMockCli(`
             console.log(JSON.stringify({
                 type: "result",
@@ -555,7 +570,6 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
     });
 
     it("fails instead of substituting (no output) when runTools omits a tool result", async () => {
-        process.env.NODE_ENV = "development";
         const mock = await createMockCli(`
             console.log(JSON.stringify({
                 type: "result",
@@ -597,14 +611,13 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
     });
 
     it("forwards real stream-json progress events to onActivity and enforces idle timeout on silent hangs", async () => {
-        process.env.NODE_ENV = "development";
-        // Active CLI: emits stream_event every 120ms for 480ms (> idleTimeoutMs: 280ms), then completes.
+        // Active CLI: emits stream_event every 150ms for 750ms (> idleTimeoutMs: 450ms), then completes.
         const activeMock = await createMockCli(`
             let count = 0;
             const timer = setInterval(() => {
                 count += 1;
                 console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", index: count } }));
-                if (count >= 4) {
+                if (count >= 5) {
                     clearInterval(timer);
                     console.log(JSON.stringify({
                         type: "result",
@@ -612,7 +625,7 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
                         usage: { input_tokens: 30, output_tokens: 15 },
                     }));
                 }
-            }, 120);
+            }, 150);
         `);
         // Silent CLI: never prints anything.
         const silentMock = await createMockCli(`setInterval(() => {}, 1000);`);
@@ -640,7 +653,8 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
                 {
                     commandOverride: activeMock.command,
                     timeoutMs: 10_000,
-                    idleTimeoutMs: 280,
+                    firstOutputTimeoutMs: 1_500,
+                    idleTimeoutMs: 450,
                 },
             );
             expect(res.fullText).toBe("Long response finished.");
@@ -672,8 +686,6 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
     });
 
     it("streams thinking_delta, reasoningBlockEnd, and live StructuredOutput answer deltas without duplication", async () => {
-        process.env.NODE_ENV = "development";
-
         const streamer = new StructuredAnswerStreamer();
         const chunks: string[] = [];
         streamer.push('{"action": "final", ', (c) => chunks.push(c));
@@ -755,7 +767,6 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
     });
 
     it("surfaces is_error as UserFacingError, handles max_tokens stopNotice, and respects disabledProviders / server policy", async () => {
-        process.env.NODE_ENV = "development";
         expect(new CliAccountError("boom")).toBeInstanceOf(UserFacingError);
         expect(reasoningToCliEffort("none")).toBeUndefined();
         expect(reasoningToCliEffort("xhigh")).toBe("xhigh");
@@ -836,6 +847,249 @@ describe("Claude CLI structured Mike tool loop (mock CLI)", () => {
         } finally {
             await fsp.rm(errorMock.dir, { recursive: true, force: true });
             await fsp.rm(maxTokensMock.dir, { recursive: true, force: true });
+        }
+    });
+
+    it("StructuredAnswerStreamer ignores nested action/answer keys in tool_calls inputs and waits for root action=final", () => {
+        const nestedToolCalls = new StructuredAnswerStreamer();
+        const nestedChunks: string[] = [];
+        const payload = JSON.stringify({
+            tool_calls: [
+                {
+                    name: "draft_clause",
+                    input: { action: "final", answer: "MUST NOT LEAK" },
+                },
+            ],
+            action: "tool_calls",
+        });
+        // Feed in small pieces to exercise incremental scanning across boundaries.
+        for (let i = 0; i < payload.length; i += 7) {
+            nestedToolCalls.push(payload.slice(i, i + 7), (c) => nestedChunks.push(c));
+        }
+        expect(nestedChunks).toEqual([]);
+        expect(nestedToolCalls.streamedText).toBe("");
+
+        // Root "answer" placed before root "action":"final" must wait until action is confirmed.
+        const answerFirst = new StructuredAnswerStreamer();
+        const answerFirstChunks: string[] = [];
+        answerFirst.push('{"answer":"Delayed ', (c) => answerFirstChunks.push(c));
+        expect(answerFirstChunks).toEqual([]);
+        answerFirst.push('final","action":"final"}', (c) => answerFirstChunks.push(c));
+        expect(answerFirstChunks.join("")).toBe("Delayed final");
+
+        // Root "answer" placed before root "action":"tool_calls" must emit nothing.
+        const answerBeforeTools = new StructuredAnswerStreamer();
+        const suppressedChunks: string[] = [];
+        answerBeforeTools.push('{"answer":"Suppressed","action":"tool_calls"}', (c) =>
+            suppressedChunks.push(c),
+        );
+        expect(suppressedChunks).toEqual([]);
+    });
+
+    it("refuses to run when saved CLI connection has switched to API-key auth", async () => {
+        const apiKeyMock = await createMockCli(
+            `
+            if (process.argv[2] === "auth" && process.argv[3] === "status") {
+                console.log(JSON.stringify({ loggedIn: true, authMethod: "apiKey" }));
+                process.exit(0);
+            }
+            console.log(JSON.stringify({
+                type: "result",
+                result: "SHOULD_NOT_RUN",
+            }));
+            `,
+            { handleAuthStatus: false },
+        );
+        try {
+            await expect(
+                runCliAccount({
+                    provider: "claude",
+                    model: "claude-sonnet-5-5",
+                    prompt: "Hi",
+                    commandOverride: apiKeyMock.command,
+                }),
+            ).rejects.toThrow(/API key/i);
+        } finally {
+            await fsp.rm(apiKeyMock.dir, { recursive: true, force: true });
+        }
+    });
+
+    it("uses first-output timeout before first progress and switches to chunk idle timeout afterwards", async () => {
+        const defaults = resolveCliDeadlines();
+        expect(defaults.firstOutputTimeoutMs).toBe(120_000);
+        expect(defaults.idleTimeoutMs).toBe(60_000);
+        expect(defaults.firstOutputTimeoutMs).toBeGreaterThan(75_000);
+
+        // First progress arrives at 400ms (> idleTimeoutMs 250ms, < firstOutputTimeoutMs 1500ms),
+        // then finishes quickly within 80ms -> must succeed.
+        const slowFirstMock = await createMockCli(`
+            setTimeout(() => {
+                console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", index: 0 } }));
+                setTimeout(() => {
+                    console.log(JSON.stringify({
+                        type: "result",
+                        result: "Slow first chunk OK",
+                        usage: { input_tokens: 5, output_tokens: 5 },
+                    }));
+                }, 80);
+            }, 400);
+        `);
+        // Emits first progress promptly, then hangs longer than idleTimeoutMs (250ms) -> must time out.
+        const stallAfterFirstMock = await createMockCli(`
+            console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", index: 0 } }));
+            setInterval(() => {}, 1000);
+        `);
+        try {
+            const ok = await runCliAccount({
+                provider: "claude",
+                model: "claude-sonnet-5-5",
+                prompt: "Hi",
+                timeoutMs: 10_000,
+                firstOutputTimeoutMs: 1_500,
+                idleTimeoutMs: 250,
+                commandOverride: slowFirstMock.command,
+            });
+            expect(ok.text).toBe("Slow first chunk OK");
+
+            await expect(
+                runCliAccount({
+                    provider: "claude",
+                    model: "claude-sonnet-5-5",
+                    prompt: "Hi",
+                    timeoutMs: 10_000,
+                    firstOutputTimeoutMs: 1_500,
+                    idleTimeoutMs: 250,
+                    commandOverride: stallAfterFirstMock.command,
+                }),
+            ).rejects.toThrow(/took too long/i);
+        } finally {
+            await fsp.rm(slowFirstMock.dir, { recursive: true, force: true });
+            await fsp.rm(stallAfterFirstMock.dir, { recursive: true, force: true });
+        }
+    });
+
+    it("preserves final stream-json result past OUTPUT_LIMIT_BYTES and errors when stream-json ends without result", async () => {
+        expect(() =>
+            parseCliStructuredOutput(
+                [
+                    JSON.stringify({ type: "system", subtype: "init" }),
+                    JSON.stringify({ type: "stream_event", event: { type: "content_block_delta" } }),
+                ].join("\n"),
+            ),
+        ).toThrow(CliAccountError);
+
+        const noResultMock = await createMockCli(`
+            console.log(JSON.stringify({ type: "system", subtype: "init" }));
+            console.log(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "partial" } } }));
+        `);
+        // Emit >4MB of stream_event lines before the final result event.
+        const hugeOutputMock = await createMockCli(`
+            const pad = "x".repeat(64 * 1024);
+            for (let i = 0; i < 72; i++) {
+                console.log(JSON.stringify({ type: "stream_event", event: { type: "ping", pad } }));
+            }
+            console.log(JSON.stringify({
+                type: "result",
+                structured_output: { action: "final", answer: "Survived 4MB cap" },
+                usage: { input_tokens: 123, output_tokens: 45 },
+            }));
+        `);
+        try {
+            await expect(
+                runCliAccount({
+                    provider: "claude",
+                    model: "claude-sonnet-5-5",
+                    prompt: "Hi",
+                    commandOverride: noResultMock.command,
+                }),
+            ).rejects.toThrow(/final result/i);
+
+            const big = await runCliAccount({
+                provider: "claude",
+                model: "claude-sonnet-5-5",
+                prompt: "Hi",
+                commandOverride: hugeOutputMock.command,
+            });
+            expect(big.structuredOutput).toEqual({ action: "final", answer: "Survived 4MB cap" });
+            expect(big.usage).toEqual({ inputTokens: 123, outputTokens: 45 });
+        } finally {
+            await fsp.rm(noResultMock.dir, { recursive: true, force: true });
+            await fsp.rm(hugeOutputMock.dir, { recursive: true, force: true });
+        }
+    });
+
+    it("rejects tool_calls on forced-final step and reports interrupted usage on parseToolTurn or forced-final errors", async () => {
+        const forcedFinalToolsMock = await createMockCli(`
+            console.log(JSON.stringify({
+                type: "result",
+                structured_output: {
+                    action: "tool_calls",
+                    tool_calls: [{ name: "noop", input: {} }],
+                },
+                usage: { input_tokens: 33, output_tokens: 11 },
+            }));
+        `);
+        const badStructuredMock = await createMockCli(`
+            console.log(JSON.stringify({
+                type: "result",
+                result: "plain text instead of structured tool turn",
+                usage: { input_tokens: 44, output_tokens: 22 },
+            }));
+        `);
+        const dummyTool: OpenAIToolSchema = {
+            type: "function",
+            function: {
+                name: "noop",
+                description: "No-op",
+                parameters: { type: "object", properties: {} },
+            },
+        };
+        try {
+            const forcedUsages: Array<{ usage: TokenUsage; reason: string }> = [];
+            await expect(
+                runClaudeCliToolLoop(
+                    {
+                        model: "claude-sonnet-5-5",
+                        systemPrompt: "Answer",
+                        messages: [{ role: "user", content: "Finish now" }],
+                        tools: [dummyTool],
+                        maxIterations: 1,
+                        finishWithoutToolsOnLastStep: true,
+                        runTools: async () => [],
+                        callbacks: {
+                            onUsage: (usage, reason) => forcedUsages.push({ usage, reason }),
+                        },
+                    },
+                    { commandOverride: forcedFinalToolsMock.command },
+                ),
+            ).rejects.toThrow(CliAccountError);
+            expect(forcedUsages).toEqual([
+                { usage: { inputTokens: 33, outputTokens: 11 }, reason: "interrupted" },
+            ]);
+
+            const parseErrUsages: Array<{ usage: TokenUsage; reason: string }> = [];
+            await expect(
+                runClaudeCliToolLoop(
+                    {
+                        model: "claude-sonnet-5-5",
+                        systemPrompt: "Answer",
+                        messages: [{ role: "user", content: "Require structured" }],
+                        tools: [dummyTool],
+                        requireTools: true,
+                        runTools: async () => [],
+                        callbacks: {
+                            onUsage: (usage, reason) => parseErrUsages.push({ usage, reason }),
+                        },
+                    },
+                    { commandOverride: badStructuredMock.command },
+                ),
+            ).rejects.toThrow(CliAccountError);
+            expect(parseErrUsages).toEqual([
+                { usage: { inputTokens: 44, outputTokens: 22 }, reason: "interrupted" },
+            ]);
+        } finally {
+            await fsp.rm(forcedFinalToolsMock.dir, { recursive: true, force: true });
+            await fsp.rm(badStructuredMock.dir, { recursive: true, force: true });
         }
     });
 });

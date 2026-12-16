@@ -649,6 +649,12 @@ userRouter.post(
             return void res.status(400).json({
                 detail: `${status.product} is not signed in. Sign in first.`,
             });
+        if (status.authType === "api_key")
+            return void res.status(400).json({
+                detail:
+                    status.detail ??
+                    `${status.product} is authenticated with an API key, not a Claude subscription.`,
+            });
         const result = await saveApiKey(createServerSupabase(), {
             userId: res.locals.userId as string,
             provider,

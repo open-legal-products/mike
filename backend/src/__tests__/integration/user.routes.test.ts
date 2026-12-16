@@ -43,6 +43,8 @@ const {
     adminSignOut,
     adminDeleteUser,
     dbJobsEnabled,
+    getCliAccountStatus,
+    cliAccountsAllowed,
 } = vi.hoisted(() => ({
     requireMfaIfEnrolled: vi.fn(),
     getUserApiKeyStatus: vi.fn(),
@@ -63,6 +65,8 @@ const {
     adminSignOut: vi.fn(),
     adminDeleteUser: vi.fn(),
     dbJobsEnabled: vi.fn(() => true),
+    getCliAccountStatus: vi.fn(),
+    cliAccountsAllowed: vi.fn(() => true),
 }));
 
 // ---------------------------------------------------------------------------
@@ -217,6 +221,15 @@ vi.mock("../../lib/supabase", () => ({
 vi.mock("../../lib/dbq/runner", async (importOriginal) => {
     const actual = await importOriginal<Record<string, unknown>>();
     return { ...actual, dbJobsEnabled: () => dbJobsEnabled() };
+});
+
+vi.mock("../../lib/providerAuth/cliBridge", async (importOriginal) => {
+    const actual = await importOriginal<Record<string, unknown>>();
+    return {
+        ...actual,
+        cliAccountsAllowed: () => cliAccountsAllowed(),
+        getCliAccountStatus: (...args: unknown[]) => getCliAccountStatus(...args),
+    };
 });
 
 // requireAuth always authenticates u1. requireMfaIfEnrolled is a reconfigurable
@@ -2251,6 +2264,35 @@ describe("user.routes", () => {
 
             expect(res.status).toBe(403);
             expect(res.body.code).toBe("mfa_verification_required");
+        });
+    });
+
+    describe("POST /user/cli-accounts/:provider/connect", () => {
+        it("rejects connecting when CLI is logged in with an API key and does not save the marker", async () => {
+            cliAccountsAllowed.mockReturnValue(true);
+            getCliAccountStatus.mockResolvedValue({
+                provider: "claude",
+                command: "claude",
+                product: "Claude Code (Claude Pro / Max)",
+                install: "npm install -g @anthropic-ai/claude-code",
+                loginHint: "claude auth login",
+                canStartLogin: true,
+                inheritedApiKeyEnv: null,
+                capabilities: { chat: true, tools: true, webSearch: true, memoryCuration: true },
+                installed: true,
+                loggedIn: true,
+                authType: "api_key",
+                account: "apiKey",
+                detail: "Claude CLI is authenticated with an API key, not a Claude subscription.",
+            });
+
+            const res = await request(app)
+                .post("/user/cli-accounts/claude/connect")
+                .set(...AUTH);
+
+            expect(res.status).toBe(400);
+            expect(res.body.detail).toMatch(/API key/i);
+            expect(saveUserApiKey).not.toHaveBeenCalled();
         });
     });
 });

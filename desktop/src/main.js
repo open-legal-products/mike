@@ -979,7 +979,7 @@ function buildMenu(url = "") {
           click: (item) => {
             saveSettings({ lowResourceMode: item.checked });
             app.relaunch();
-            app.exit(0);
+            app.quit();
           },
         },
       ],

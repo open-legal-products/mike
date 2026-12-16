@@ -19,15 +19,15 @@ import {
  * The CLI bridge runs `claude` on the machine the backend runs on, as the user
  * running the backend. That is right for the desktop app and for someone
  * running Mike for themselves, and wrong for a shared server: there it would
- * let every user spend the operator's subscription. So it is on for the
- * desktop and for development, and off in production unless the operator
- * opts in with ALLOW_LOCAL_CLI_ACCOUNTS=true.
+ * let every user spend the operator's subscription. So it is on by default
+ * only on the desktop backend, and off on non-desktop backends (regardless of
+ * NODE_ENV) unless the operator opts in with ALLOW_LOCAL_CLI_ACCOUNTS=true.
  */
 export function cliAccountsAllowed(): boolean {
     const flag = process.env.ALLOW_LOCAL_CLI_ACCOUNTS?.trim().toLowerCase();
     if (flag === "false") return false;
     if (flag === "true") return true;
-    return isDesktopBackend() || process.env.NODE_ENV !== "production";
+    return isDesktopBackend();
 }
 
 const IS_WINDOWS = process.platform === "win32";
@@ -35,6 +35,9 @@ const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 const STATUS_TIMEOUT_MS = 15_000;
 const RUN_TIMEOUT_MS = 10 * 60_000;
 const OUTPUT_LIMIT_BYTES = 4 * 1024 * 1024;
+const GROUP_KILL_GRACE_MS = 1_500;
+const GROUP_KILL_POLL_MS = 250;
+const GROUP_KILL_DEADLINE_MS = 5_000;
 
 /**
  * API-key environment variables stripped from Claude CLI child processes so an
@@ -96,27 +99,35 @@ type Captured = {
     missing: boolean;
 };
 
-function resolveCliDeadlines(timeoutMsOverride?: number): {
+export function resolveCliDeadlines(timeoutMsOverride?: number): {
+    firstOutputTimeoutMs: number;
     idleTimeoutMs: number;
     wallTimeoutMs: number;
 } {
     if (timeoutMsOverride !== undefined) {
         return {
+            firstOutputTimeoutMs: timeoutMsOverride,
             idleTimeoutMs: timeoutMsOverride,
             wallTimeoutMs: timeoutMsOverride,
         };
     }
-    const chunkMs = streamChunkTimeouts().chunkMs;
+    const { firstChunkMs, chunkMs } = streamChunkTimeouts();
     const runIdleMs = streamRunDeadlines().idleMs;
+    const maxBelowRunIdle = Math.max(10_000, runIdleMs - 15_000);
     // Stay strictly below streamRuns' idle deadline so a truly silent CLI is
     // terminated cleanly by this bridge, while real progress events re-arm both.
-    const idleTimeoutMs = Math.max(
+    const firstOutputTimeoutMs = Math.max(
         10_000,
-        Math.min(chunkMs, Math.max(10_000, runIdleMs - 15_000)),
+        Math.min(firstChunkMs, maxBelowRunIdle),
+    );
+    const idleTimeoutMs = Math.max(
+        5_000,
+        Math.min(chunkMs, maxBelowRunIdle),
     );
     return {
+        firstOutputTimeoutMs,
         idleTimeoutMs,
-        wallTimeoutMs: Math.max(idleTimeoutMs, RUN_TIMEOUT_MS),
+        wallTimeoutMs: Math.max(firstOutputTimeoutMs, idleTimeoutMs, RUN_TIMEOUT_MS),
     };
 }
 
@@ -134,10 +145,10 @@ export function reasoningToCliEffort(
 }
 
 /**
- * Incrementally extracts and streams the decoded `"answer"` string from a
- * Claude CLI `StructuredOutput` `input_json_delta` stream when
- * `"action":"final"` is present, so tool-enabled CLI chats stream live token
- * by token just like the direct Anthropic API.
+ * Incrementally extracts and streams the decoded root-level `"answer"` string
+ * from a Claude CLI `StructuredOutput` `input_json_delta` stream only after
+ * root-level `"action":"final"` is confirmed, so tool-enabled CLI chats stream
+ * live token by token without leaking nested keys from `tool_calls` inputs.
  */
 export class StructuredAnswerStreamer {
     private raw = "";
@@ -147,26 +158,222 @@ export class StructuredAnswerStreamer {
     private emitted = "";
     private isFinalConfirmed = false;
 
+    // Incremental root-object scanner state.
+    private scanPos = 0;
+    private depth = 0;
+    private rootPhase: "before_root" | "key" | "colon" | "value" | "comma" = "before_root";
+    private currentRootKey: string | null = null;
+    private inNestedString = false;
+    private nestedEscape = false;
+
+    private skipWhitespace(): void {
+        while (this.scanPos < this.raw.length) {
+            const ch = this.raw[this.scanPos];
+            if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+                this.scanPos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    /**
+     * Finds the end index (inclusive of closing `"`) of the JSON string
+     * starting at `start`, or returns -1 if the string is not yet complete.
+     */
+    private findStringEnd(start: number): number {
+        let i = start + 1;
+        while (i < this.raw.length) {
+            const ch = this.raw[i];
+            if (ch === "\\") {
+                i += 2;
+                continue;
+            }
+            if (ch === '"') return i;
+            i += 1;
+        }
+        return -1;
+    }
+
+    private scanRootStructure(): void {
+        while (!this.done && this.scanPos < this.raw.length) {
+            if (this.isFinalConfirmed && this.answerValueStart !== null) {
+                return;
+            }
+
+            if (this.depth >= 2) {
+                const ch = this.raw[this.scanPos];
+                this.scanPos += 1;
+                if (this.inNestedString) {
+                    if (this.nestedEscape) {
+                        this.nestedEscape = false;
+                    } else if (ch === "\\") {
+                        this.nestedEscape = true;
+                    } else if (ch === '"') {
+                        this.inNestedString = false;
+                    }
+                    continue;
+                }
+                if (ch === '"') {
+                    this.inNestedString = true;
+                } else if (ch === "{" || ch === "[") {
+                    this.depth += 1;
+                } else if (ch === "}" || ch === "]") {
+                    this.depth -= 1;
+                    if (this.depth === 1) {
+                        this.rootPhase = "comma";
+                    }
+                }
+                continue;
+            }
+
+            this.skipWhitespace();
+            if (this.scanPos >= this.raw.length) return;
+            const ch = this.raw[this.scanPos];
+
+            if (this.rootPhase === "before_root") {
+                if (ch === "{") {
+                    this.depth = 1;
+                    this.scanPos += 1;
+                    this.rootPhase = "key";
+                } else {
+                    this.done = true;
+                    return;
+                }
+                continue;
+            }
+
+            if (this.rootPhase === "key") {
+                if (ch === "}") {
+                    this.depth = 0;
+                    this.scanPos += 1;
+                    this.done = true;
+                    return;
+                }
+                if (ch !== '"') {
+                    this.done = true;
+                    return;
+                }
+                const end = this.findStringEnd(this.scanPos);
+                if (end === -1) return; // wait for complete key
+                try {
+                    this.currentRootKey = JSON.parse(this.raw.slice(this.scanPos, end + 1)) as string;
+                } catch {
+                    this.done = true;
+                    return;
+                }
+                this.scanPos = end + 1;
+                this.rootPhase = "colon";
+                continue;
+            }
+
+            if (this.rootPhase === "colon") {
+                if (ch !== ":") {
+                    this.done = true;
+                    return;
+                }
+                this.scanPos += 1;
+                this.rootPhase = "value";
+                continue;
+            }
+
+            if (this.rootPhase === "value") {
+                if (this.currentRootKey === "answer" && ch === '"') {
+                    if (this.answerValueStart === null) {
+                        this.answerValueStart = this.scanPos + 1;
+                        this.cursor = this.answerValueStart;
+                    }
+                    if (this.isFinalConfirmed) {
+                        return;
+                    }
+                    // Root "answer" appeared before root "action"; skip past it
+                    // so we can still scan for root "action" before emitting.
+                    const end = this.findStringEnd(this.scanPos);
+                    if (end === -1) return;
+                    this.scanPos = end + 1;
+                    this.rootPhase = "comma";
+                    continue;
+                }
+
+                if (this.currentRootKey === "action" && ch === '"') {
+                    const end = this.findStringEnd(this.scanPos);
+                    if (end === -1) return;
+                    let actionValue: unknown;
+                    try {
+                        actionValue = JSON.parse(this.raw.slice(this.scanPos, end + 1));
+                    } catch {
+                        this.done = true;
+                        return;
+                    }
+                    this.scanPos = end + 1;
+                    if (actionValue === "final") {
+                        this.isFinalConfirmed = true;
+                        this.rootPhase = "comma";
+                        if (this.answerValueStart !== null) return;
+                    } else {
+                        this.done = true;
+                        return;
+                    }
+                    continue;
+                }
+
+                if (ch === '"') {
+                    const end = this.findStringEnd(this.scanPos);
+                    if (end === -1) return;
+                    this.scanPos = end + 1;
+                    this.rootPhase = "comma";
+                    continue;
+                }
+
+                if (ch === "{" || ch === "[") {
+                    this.depth = 2;
+                    this.scanPos += 1;
+                    continue;
+                }
+
+                // Primitive value (number, boolean, null): scan until delimiter.
+                let i = this.scanPos;
+                while (i < this.raw.length) {
+                    const c = this.raw[i];
+                    if (c === "," || c === "}" || c === " " || c === "\t" || c === "\r" || c === "\n") {
+                        break;
+                    }
+                    i += 1;
+                }
+                if (i >= this.raw.length) return; // wait for delimiter
+                this.scanPos = i;
+                this.rootPhase = "comma";
+                continue;
+            }
+
+            if (this.rootPhase === "comma") {
+                if (ch === ",") {
+                    this.scanPos += 1;
+                    this.currentRootKey = null;
+                    this.rootPhase = "key";
+                    continue;
+                }
+                if (ch === "}") {
+                    this.scanPos += 1;
+                    this.depth = 0;
+                    this.done = true;
+                    return;
+                }
+                this.done = true;
+                return;
+            }
+        }
+    }
+
     push(partialJson: string, onDelta: (chunk: string) => void): void {
         if (this.done || !partialJson) return;
         this.raw += partialJson;
 
-        if (!this.isFinalConfirmed) {
-            if (/"action"\s*:\s*"final"/.test(this.raw)) {
-                this.isFinalConfirmed = true;
-            } else if (/"action"\s*:\s*"tool_calls"/.test(this.raw)) {
-                this.done = true;
-                return;
-            } else {
-                return;
-            }
+        if (!this.isFinalConfirmed || this.answerValueStart === null) {
+            this.scanRootStructure();
         }
-
-        if (this.answerValueStart === null) {
-            const match = /"answer"\s*:\s*"/.exec(this.raw);
-            if (!match) return;
-            this.answerValueStart = match.index + match[0].length;
-            this.cursor = this.answerValueStart;
+        if (this.done || !this.isFinalConfirmed || this.answerValueStart === null) {
+            return;
         }
 
         let out = "";
@@ -232,6 +439,8 @@ type StreamEventState = {
     streamedText: string;
     structuredStreamer: StructuredAnswerStreamer;
     stopReason?: string;
+    lastResultEvent?: Record<string, unknown>;
+    sawStreamJsonEvent: boolean;
 };
 
 function handleStreamJsonLine(
@@ -248,6 +457,15 @@ function handleStreamJsonLine(
         return false;
     }
     const type = parsed.type;
+    if (
+        type === "stream_event" ||
+        type === "assistant" ||
+        type === "result" ||
+        type === "system" ||
+        type === "content_block_delta"
+    ) {
+        state.sawStreamJsonEvent = true;
+    }
     const isProgress =
         type === "stream_event" ||
         type === "assistant" ||
@@ -302,11 +520,23 @@ function handleStreamJsonLine(
                 state.stopReason = delta.stop_reason;
             }
         }
-    } else if (type === "result" && typeof parsed.stop_reason === "string") {
-        state.stopReason = parsed.stop_reason;
+    } else if (type === "result") {
+        state.lastResultEvent = parsed;
+        if (typeof parsed.stop_reason === "string") {
+            state.stopReason = parsed.stop_reason;
+        }
     }
 
     return isProgress;
+}
+
+function isProcessGroupAlive(pgid: number): boolean {
+    try {
+        process.kill(-pgid, 0);
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -322,6 +552,7 @@ function spawnCli(
         cwd?: string;
         signal?: AbortSignal;
         timeoutMs: number;
+        firstOutputTimeoutMs?: number;
         idleTimeoutMs?: number;
         stdin?: string;
         extraEnv?: Record<string, string>;
@@ -331,7 +562,14 @@ function spawnCli(
         onReasoningBlockEnd?: () => void;
         structuredMode?: boolean;
     },
-): Promise<Captured & { streamedText: string; streamStopReason?: string }> {
+): Promise<
+    Captured & {
+        streamedText: string;
+        streamStopReason?: string;
+        lastResultEvent?: Record<string, unknown>;
+        sawStreamJsonEvent: boolean;
+    }
+> {
     return new Promise((resolve) => {
         if (options.signal?.aborted) {
             resolve({
@@ -342,6 +580,7 @@ function spawnCli(
                 aborted: true,
                 missing: false,
                 streamedText: "",
+                sawStreamJsonEvent: false,
             });
             return;
         }
@@ -351,6 +590,7 @@ function spawnCli(
             hasOpenThinking: false,
             streamedText: "",
             structuredStreamer: new StructuredAnswerStreamer(),
+            sawStreamJsonEvent: false,
         };
         const streamCallbacks: StreamCallbacksInternal = {
             onActivity: options.onActivity,
@@ -385,6 +625,7 @@ function spawnCli(
                 aborted: false,
                 missing: true,
                 streamedText: "",
+                sawStreamJsonEvent: false,
             });
             return;
         }
@@ -395,6 +636,7 @@ function spawnCli(
         let aborted = false;
         let missing = false;
         let settled = false;
+        let killStarted = false;
         let killTimer: ReturnType<typeof setTimeout> | null = null;
         let idleTimer: ReturnType<typeof setTimeout> | null = null;
         const finish = (code: number | null) => {
@@ -402,7 +644,15 @@ function spawnCli(
             settled = true;
             clearTimeout(wallTimer);
             if (idleTimer) clearTimeout(idleTimer);
-            if (killTimer) clearTimeout(killTimer);
+            if (killTimer) {
+                if (
+                    (!aborted && !timedOut) ||
+                    (!IS_WINDOWS && child.pid !== undefined && !isProcessGroupAlive(child.pid))
+                ) {
+                    clearTimeout(killTimer);
+                    killTimer = null;
+                }
+            }
             options.signal?.removeEventListener("abort", onAbort);
             if (streamState.hasOpenThinking) {
                 streamState.hasOpenThinking = false;
@@ -417,31 +667,46 @@ function spawnCli(
                 missing,
                 streamedText: streamState.streamedText,
                 streamStopReason: streamState.stopReason,
+                lastResultEvent: streamState.lastResultEvent,
+                sawStreamJsonEvent: streamState.sawStreamJsonEvent,
             });
         };
         const kill = () => {
-            if (child.pid === undefined) return;
+            if (killStarted || child.pid === undefined) return;
+            killStarted = true;
+            const pid = child.pid;
             try {
                 if (IS_WINDOWS) {
                     const killer = spawn(
                         "taskkill",
-                        ["/pid", String(child.pid), "/t", "/f"],
+                        ["/pid", String(pid), "/t", "/f"],
                         { windowsHide: true, stdio: "ignore" },
                     );
                     killer.unref();
                 } else {
                     try {
-                        process.kill(-child.pid, "SIGTERM");
+                        process.kill(-pid, "SIGTERM");
                     } catch {
-                        child.kill("SIGTERM");
-                    }
-                    killTimer = setTimeout(() => {
                         try {
-                            process.kill(-child.pid!, "SIGKILL");
+                            child.kill("SIGTERM");
                         } catch {
-                            child.kill("SIGKILL");
+                            // Already gone.
                         }
-                    }, 1_500);
+                    }
+                    const cleanupDeadline = Date.now() + GROUP_KILL_DEADLINE_MS;
+                    const reapGroup = () => {
+                        killTimer = null;
+                        if (!isProcessGroupAlive(pid)) return;
+                        try {
+                            process.kill(-pid, "SIGKILL");
+                        } catch {
+                            return;
+                        }
+                        if (Date.now() >= cleanupDeadline) return;
+                        killTimer = setTimeout(reapGroup, GROUP_KILL_POLL_MS);
+                        killTimer.unref?.();
+                    };
+                    killTimer = setTimeout(reapGroup, GROUP_KILL_GRACE_MS);
                     killTimer.unref?.();
                 }
             } catch {
@@ -458,16 +723,18 @@ function spawnCli(
         }, options.timeoutMs);
         wallTimer.unref?.();
 
+        const firstOutputMs =
+            options.firstOutputTimeoutMs ?? options.idleTimeoutMs ?? options.timeoutMs;
         const idleMs = options.idleTimeoutMs ?? options.timeoutMs;
-        const armIdleTimer = () => {
+        const armIdleTimer = (delayMs: number) => {
             if (idleTimer) clearTimeout(idleTimer);
             idleTimer = setTimeout(() => {
                 timedOut = true;
                 kill();
-            }, idleMs);
+            }, delayMs);
             idleTimer.unref?.();
         };
-        armIdleTimer();
+        armIdleTimer(firstOutputMs);
 
         options.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -480,7 +747,7 @@ function spawnCli(
             lineBuffer = lines.pop() ?? "";
             for (const line of lines) {
                 if (handleStreamJsonLine(line, streamState, streamCallbacks)) {
-                    armIdleTimer();
+                    armIdleTimer(idleMs);
                     options.onActivity?.();
                 }
             }
@@ -563,16 +830,66 @@ export function classifyClaudeAuthStatus(rawStdout: string): {
     }
 }
 
-async function claudeStatus(command: string): Promise<
-    Pick<CliAccountStatus, "installed" | "loggedIn" | "authType" | "account" | "detail">
+async function claudeStatus(
+    command: string,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+): Promise<
+    Pick<CliAccountStatus, "installed" | "loggedIn" | "authType" | "account" | "detail"> & {
+        aborted?: boolean;
+    }
 > {
     const result = await spawnCli(command, ["auth", "status"], {
-        timeoutMs: STATUS_TIMEOUT_MS,
+        timeoutMs: options?.timeoutMs ?? STATUS_TIMEOUT_MS,
+        signal: options?.signal,
     });
+    if (result.aborted) {
+        return {
+            installed: true,
+            loggedIn: false,
+            authType: "unknown",
+            account: null,
+            detail: null,
+            aborted: true,
+        };
+    }
     if (result.missing) {
         return { installed: false, loggedIn: false, authType: "unknown", account: null, detail: null };
     }
     return { installed: true, ...classifyClaudeAuthStatus(result.stdout || result.stderr) };
+}
+
+export async function assertCliSubscriptionAuth(
+    provider: CliAccountProvider,
+    options?: { commandOverride?: string; signal?: AbortSignal; timeoutMs?: number },
+): Promise<void> {
+    if (!cliAccountsAllowed()) {
+        throw new CliAccountError(
+            "CLI accounts are turned off on this server. Add an API key in Settings → API Keys instead.",
+        );
+    }
+    const info = CLI_ACCOUNT_INFO[provider];
+    const command = options?.commandOverride ?? info.command;
+    const status = await claudeStatus(command, {
+        signal: options?.signal,
+        timeoutMs:
+            options?.timeoutMs !== undefined
+                ? Math.min(STATUS_TIMEOUT_MS, options.timeoutMs)
+                : STATUS_TIMEOUT_MS,
+    });
+    if (status.aborted || options?.signal?.aborted) {
+        throw new CliAccountError("The request was stopped.");
+    }
+    if (!status.installed) {
+        throw new CliAccountError(
+            `${info.command} is not installed. Install it with: ${info.install}`,
+        );
+    }
+    if (status.loggedIn && status.authType === "api_key") {
+        throw new CliAccountError(
+            status.detail ??
+                `${info.product} is authenticated with an API key, not a Claude subscription.`,
+        );
+    }
 }
 
 export async function getCliAccountStatus(
@@ -663,10 +980,14 @@ export type CliRunParams = {
     onActivity?: () => void;
     /** Optional per-call timeout override (primarily for tests). */
     timeoutMs?: number;
+    /** Optional first-output timeout override (primarily for tests). */
+    firstOutputTimeoutMs?: number;
     /** Optional idle-timeout override (primarily for tests). */
     idleTimeoutMs?: number;
     /** Optional executable override (primarily for mock CLI tests). */
     commandOverride?: string;
+    /** Set by cliToolLoop after verifying subscription auth once for the turn. */
+    skipAuthCheck?: boolean;
 };
 
 export type CliRunResult = {
@@ -795,11 +1116,21 @@ export function parseCliStructuredOutput(stdout: string): CliRunResult {
     const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     let lastResultEvent: Record<string, unknown> | null = null;
     let lastStopReason: string | undefined;
+    let sawStreamJsonEvent = false;
     for (const line of lines) {
         if (!line.startsWith("{")) continue;
         try {
             const obj = JSON.parse(line) as Record<string, unknown>;
+            if (
+                obj.type === "stream_event" ||
+                obj.type === "assistant" ||
+                obj.type === "system" ||
+                obj.type === "content_block_delta"
+            ) {
+                sawStreamJsonEvent = true;
+            }
             if (obj.type === "result") {
+                sawStreamJsonEvent = true;
                 lastResultEvent = obj;
             } else if (
                 obj.type === "stream_event" &&
@@ -823,6 +1154,11 @@ export function parseCliStructuredOutput(stdout: string): CliRunResult {
     if (lastResultEvent) {
         return extractResultObject(lastResultEvent, lastStopReason);
     }
+    if (sawStreamJsonEvent) {
+        throw new CliAccountError(
+            `${CLI_ACCOUNT_INFO.claude.product} ended before returning a final result.`,
+        );
+    }
     try {
         const parsed = JSON.parse(trimmed) as Record<string, unknown>;
         return extractResultObject(parsed, lastStopReason);
@@ -841,6 +1177,13 @@ export async function runCliAccount(params: CliRunParams): Promise<CliRunResult>
         throw new CliAccountError(
             "CLI accounts are turned off on this server. Add an API key in Settings → API Keys instead.",
         );
+    }
+    if (!params.skipAuthCheck) {
+        await assertCliSubscriptionAuth(params.provider, {
+            commandOverride: params.commandOverride,
+            signal: params.signal,
+            timeoutMs: params.timeoutMs,
+        });
     }
     const info = CLI_ACCOUNT_INFO[params.provider];
     const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), "mike-cli-"));
@@ -873,6 +1216,10 @@ export async function runCliAccount(params: CliRunParams): Promise<CliRunResult>
                 cwd: workDir,
                 signal: params.signal,
                 timeoutMs: deadlines.wallTimeoutMs,
+                firstOutputTimeoutMs:
+                    params.firstOutputTimeoutMs ??
+                    params.idleTimeoutMs ??
+                    deadlines.firstOutputTimeoutMs,
                 idleTimeoutMs: params.idleTimeoutMs ?? deadlines.idleTimeoutMs,
                 stdin: params.prompt,
                 onActivity: params.onActivity,
@@ -901,7 +1248,16 @@ export async function runCliAccount(params: CliRunParams): Promise<CliRunResult>
             );
         }
 
-        const parsed = parseCliStructuredOutput(result.stdout);
+        let parsed: CliRunResult;
+        if (result.lastResultEvent) {
+            parsed = extractResultObject(result.lastResultEvent, result.streamStopReason);
+        } else if (result.sawStreamJsonEvent) {
+            throw new CliAccountError(
+                `${info.product} ended before returning a final result.`,
+            );
+        } else {
+            parsed = parseCliStructuredOutput(result.stdout);
+        }
         if (parsed.isError) {
             const detail = plain(parsed.text).slice(0, 300);
             throw new CliAccountError(

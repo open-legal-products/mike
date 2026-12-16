@@ -21,7 +21,12 @@ import type {
     StreamChatParams,
     StreamChatResult,
 } from "../llm/types";
-import { CliAccountError, cliPrompt, runCliAccount } from "./cliBridge";
+import {
+    CliAccountError,
+    assertCliSubscriptionAuth,
+    cliPrompt,
+    runCliAccount,
+} from "./cliBridge";
 
 /**
  * JSON Schema enforced on each Claude CLI turn when Mike tools are active.
@@ -179,7 +184,12 @@ function buildToolStepPrompt(args: {
  */
 export async function runClaudeCliToolLoop(
     params: StreamChatParams,
-    options?: { commandOverride?: string; timeoutMs?: number; idleTimeoutMs?: number },
+    options?: {
+        commandOverride?: string;
+        timeoutMs?: number;
+        firstOutputTimeoutMs?: number;
+        idleTimeoutMs?: number;
+    },
 ): Promise<StreamChatResult> {
     const tools = params.tools ?? [];
     const runTools = params.runTools;
@@ -214,6 +224,7 @@ export async function runClaudeCliToolLoop(
                 }),
                 signal: params.abortSignal,
                 timeoutMs: options?.timeoutMs,
+                firstOutputTimeoutMs: options?.firstOutputTimeoutMs,
                 idleTimeoutMs: options?.idleTimeoutMs,
                 commandOverride: options?.commandOverride,
                 onActivity,
@@ -246,6 +257,16 @@ export async function runClaudeCliToolLoop(
     }
 
     const maxIterations = Math.max(1, params.maxIterations ?? DEFAULT_MAX_ITERATIONS);
+    try {
+        await assertCliSubscriptionAuth("claude", {
+            commandOverride: options?.commandOverride,
+            signal: params.abortSignal,
+            timeoutMs: options?.timeoutMs,
+        });
+    } catch (error) {
+        if (params.abortSignal?.aborted) throw streamAbortedError();
+        throw error;
+    }
     const checker = await loadToolInputChecker();
     const declaredNames = new Set(tools.map((t) => t.function.name));
     const validators = new Map(
@@ -365,8 +386,10 @@ export async function runClaudeCliToolLoop(
                 jsonSchema: MIKE_TOOL_TURN_SCHEMA,
                 signal: params.abortSignal,
                 timeoutMs: options?.timeoutMs,
+                firstOutputTimeoutMs: options?.firstOutputTimeoutMs,
                 idleTimeoutMs: options?.idleTimeoutMs,
                 commandOverride: options?.commandOverride,
+                skipAuthCheck: true,
                 onActivity,
                 onText: (chunk) => {
                     onActivity();
@@ -386,11 +409,19 @@ export async function runClaudeCliToolLoop(
         }
         onActivity();
 
-        const turn = parseToolTurn(
-            res.structuredOutput,
-            res.text,
-            params.requireTools === true,
-        );
+        let turn: ParsedToolTurn;
+        try {
+            turn = parseToolTurn(
+                res.structuredOutput,
+                res.text,
+                params.requireTools === true,
+            );
+        } catch (error) {
+            if (res.usage) {
+                params.callbacks?.onUsage?.(res.usage, INTERRUPTED_FINISH_REASON);
+            }
+            throw error;
+        }
 
         if (turn.action === "tool_calls" && !mustFinishWithoutTools) {
             if (turn.text) {
@@ -412,8 +443,16 @@ export async function runClaudeCliToolLoop(
             continue;
         }
 
-        const answer =
-            turn.action === "final" ? turn.answer : res.text;
+        if (turn.action !== "final") {
+            if (res.usage) {
+                params.callbacks?.onUsage?.(res.usage, INTERRUPTED_FINISH_REASON);
+            }
+            throw new CliAccountError(
+                "Claude CLI requested tool calls on a final step where tools are not allowed.",
+            );
+        }
+
+        const answer = turn.answer;
         const finishReason = finishReasonFromStop(res.stopReason);
         if (res.usage) {
             params.callbacks?.onUsage?.(res.usage, finishReason);
@@ -477,8 +516,10 @@ export async function runClaudeCliToolLoop(
                         jsonSchema: MIKE_TOOL_TURN_SCHEMA,
                         signal: params.abortSignal,
                         timeoutMs: options?.timeoutMs,
+                        firstOutputTimeoutMs: options?.firstOutputTimeoutMs,
                         idleTimeoutMs: options?.idleTimeoutMs,
                         commandOverride: options?.commandOverride,
+                        skipAuthCheck: true,
                         onActivity,
                     });
                     onActivity();
