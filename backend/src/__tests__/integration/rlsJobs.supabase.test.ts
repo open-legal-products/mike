@@ -970,12 +970,23 @@ maybeDescribe("db_jobs: closed queue, enqueue_job and job reads", () => {
                      join pg_namespace n on n.oid = p.pronamespace
                      where n.nspname = 'public' and p.prosrc ilike '%db_jobs%'
                        and has_function_privilege('authenticated', p.oid, 'execute')`);
+        // The other domains' entries each bind their actor to the caller and
+        // build the job from rows the caller is authorised for: memory turns
+        // (rlsChats), account deletion (rlsAccounts), a playbook's running
+        // replacement (rlsPlaybooks) and a document's orphaned keys
+        // (rlsDocuments). A new name here needs the same proof.
         expect(open.split(";").sort()).toEqual([
+            "begin_memory_conversation_turn(text,uuid,uuid,uuid,integer,integer)",
             "cancel_extraction_jobs(uuid,text[])",
             "enqueue_job(text,jsonb,text,integer,timestamp with time zone)",
             "get_export_job(uuid,uuid)",
             "live_db_job_keys(text[])",
             "pending_document_cleanup_job_ids(integer)",
+            "playbook_running_replacements(uuid,uuid,text)",
+            "queue_document_orphan_cleanup(uuid,text[])",
+            "release_memory_conversation_turn(text,uuid,uuid,integer)",
+            "request_account_deletion(uuid,text)",
+            "schedule_memory_consolidation(text,uuid,uuid,uuid,uuid,uuid,integer)",
         ]);
     });
 });
