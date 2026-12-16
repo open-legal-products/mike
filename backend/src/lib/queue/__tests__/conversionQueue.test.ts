@@ -62,8 +62,6 @@ vi.mock("../../observability/sentry", async (importOriginal) => {
     return { ...actual, reportError };
 });
 
-import { diagnosticErrorTags } from "../../observability/sentryPrivacy";
-
 import {
     conversionJobId,
     enqueueConversion,
@@ -109,117 +107,66 @@ describe("conversionJobId", () => {
 });
 
 describe("enqueueConversion", () => {
-    it("dedupes on the (version, storage key) identity", () => {
-        enqueueConversion(DATA);
+    // Redis carries a db_jobs id and nothing else: the whole job is a row
+    // queued through enqueue_job, which authorises it for a signed-in caller.
+    it.each(["redis", "postgres"])(
+        "queues a conversion.convert row and pushes no job data to Redis (%s driver)",
+        async (driver) => {
+            process.env.QUEUE_DRIVER = driver;
+            try {
+                enqueueDbJob.mockClear();
+                await expect(enqueueConversion(DATA)).resolves.toEqual({
+                    id: "dbjob-1",
+                    deduped: false,
+                });
+                expect(add).not.toHaveBeenCalled();
+                expect(enqueueDbJob).toHaveBeenCalledTimes(1);
+                const [, input] = enqueueDbJob.mock.calls[0];
+                expect(input).toEqual({
+                    kind: "conversion.convert",
+                    payload: DATA,
+                    dedupeKey: conversionJobId(DATA.versionId, DATA.storagePath),
+                    maxAttempts: 3,
+                });
+            } finally {
+                process.env.QUEUE_DRIVER = "redis";
+            }
+        },
+    );
 
-        expect(add).toHaveBeenCalledTimes(1);
-        const [name, data, opts] = add.mock.calls[0];
-        expect(name).toBe("convert");
-        expect(data).toEqual(DATA);
-        expect(opts.jobId).toBe(
-            conversionJobId(DATA.versionId, DATA.storagePath),
-        );
+    it("queues with the caller's database handle", async () => {
+        enqueueDbJob.mockClear();
+        const userDb = { rpc: vi.fn() } as unknown as Db;
+        await enqueueConversion(DATA, userDb);
+        expect(enqueueDbJob.mock.calls[0][0]).toBe(userDb);
     });
 
     it("does not dedupe a second replace of the same version", async () => {
+        enqueueDbJob.mockClear();
         await enqueueConversion(DATA);
         await enqueueConversion({
             ...DATA,
             storagePath: "uploads/user-1/doc-1-replaced.docx",
         });
-
-        expect(add).toHaveBeenCalledTimes(2);
-        expect(add.mock.calls[0][2].jobId).not.toBe(add.mock.calls[1][2].jobId);
+        expect(enqueueDbJob.mock.calls[0][1].dedupeKey).not.toBe(
+            enqueueDbJob.mock.calls[1][1].dedupeKey,
+        );
     });
 
-    it("retries with backoff and removes terminal jobs so re-conversions can re-enqueue", () => {
-        enqueueConversion(DATA);
-
-        const opts = add.mock.calls[0][2];
-        expect(opts.attempts).toBe(3);
-        expect(opts.backoff).toEqual({ type: "exponential", delay: 2000 });
-        // Immediate removal (not keep-N) is deliberate: replace-file reuses
-        // the versionId, and a lingering completed job record would silently
-        // dedupe the re-conversion into the old job.
-        expect(opts.removeOnComplete).toBe(true);
-        expect(opts.removeOnFail).toBe(true);
-    });
-
-    it("carries the version-flow fields (pdfKey, finalizeDocumentStatus) through", () => {
-        enqueueConversion({
+    it("carries the version-flow fields (pdfKey, finalizeDocumentStatus) through", async () => {
+        enqueueDbJob.mockClear();
+        await enqueueConversion({
             ...DATA,
             pdfKey: "converted-pdfs/user-1/doc-1/slug.pdf",
             finalizeDocumentStatus: false,
         });
-
-        const data = add.mock.calls[0][1];
-        expect(data.pdfKey).toBe("converted-pdfs/user-1/doc-1/slug.pdf");
-        expect(data.finalizeDocumentStatus).toBe(false);
+        const payload = enqueueDbJob.mock.calls[0][1].payload;
+        expect(payload.pdfKey).toBe("converted-pdfs/user-1/doc-1/slug.pdf");
+        expect(payload.finalizeDocumentStatus).toBe(false);
     });
-});
 
-describe("enqueueConversion when Redis refuses the job", () => {
-    // The fallback used to log a message string, which the console bridge
-    // turned into a stackless, codeless Sentry event. The ioredis error is
-    // now the cause of a named warning, and the console line carries the
-    // same object so nothing is filed twice.
-    it("falls back to the DB queue and reports one named warning", async () => {
-        const redisError = Object.assign(new Error("connect ECONNREFUSED"), {
-            code: "ECONNREFUSED",
-        });
-        add.mockRejectedValueOnce(redisError);
-        enqueueDbJob.mockClear();
-        const log = vi.spyOn(console, "error").mockImplementation(() => {});
-
-        await expect(enqueueConversion(DATA)).resolves.toEqual({
-            id: "dbjob-1",
-            deduped: false,
-        });
-
-        expect(enqueueDbJob).toHaveBeenCalledTimes(1);
-        expect(enqueueDbJob.mock.calls[0][1].kind).toBe("conversion.convert");
-        expect(reportError).toHaveBeenCalledOnce();
-        const [reported, context] = reportError.mock.calls[0]!;
-        expect(diagnosticErrorTags(reported)).toEqual({
-            error_kind: "queue.enqueue_failed",
-            failure_code: "ECONNREFUSED",
-        });
-        expect(context).toMatchObject({
-            level: "warning",
-            tags: { job_kind: "conversion.convert" },
-            extra: { document_id: "doc-1", version_id: "ver-1" },
-        });
-        expect((reported as Error).cause).toBe(redisError);
-        expect(log).toHaveBeenCalledWith(expect.any(String), reported);
-        // The storage key never reaches the report.
-        expect(JSON.stringify(context)).not.toContain("uploads/user-1");
-        log.mockRestore();
-    });
-});
-
-describe("enqueueConversion (postgres driver)", () => {
-    it("routes to the DB queue with the same dedupe identity and retry budget", async () => {
-        process.env.QUEUE_DRIVER = "postgres";
-        try {
-            enqueueDbJob.mockClear();
-            await enqueueConversion({
-                documentId: "doc-1",
-                versionId: "ver-1",
-                userId: "user-1",
-                storagePath: "documents/user-1/doc-1/source.docx",
-                fileType: "docx",
-            });
-            expect(enqueueDbJob).toHaveBeenCalledTimes(1);
-            const [, input] = enqueueDbJob.mock.calls[0];
-            expect(input.kind).toBe("conversion.convert");
-            // The BullMQ jobId doubles as the DB dedupe key, so double
-            // submits collapse identically on either transport.
-            expect(input.dedupeKey).toBe(
-                conversionJobId("ver-1", "documents/user-1/doc-1/source.docx"),
-            );
-            expect(input.maxAttempts).toBe(3);
-        } finally {
-            process.env.QUEUE_DRIVER = "redis";
-        }
+    it("surfaces an enqueue failure to the caller", async () => {
+        enqueueDbJob.mockRejectedValueOnce(new Error("job not allowed"));
+        await expect(enqueueConversion(DATA)).rejects.toThrow("job not allowed");
     });
 });

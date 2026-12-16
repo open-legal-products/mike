@@ -31,9 +31,7 @@ vi.mock("../../modules/tabular/tabular.extract", () => ({
 import {
     runExtractionJob,
     markExtractionFailed,
-    isPermanentFailure,
 } from "../extractionWorker";
-import { UnrecoverableError, type Job } from "bullmq";
 import { ExtractionLimitError } from "../../lib/extraction/limits";
 import type { ExtractionJobData } from "../../lib/queue/extractionQueue";
 import { toProviderStreamError } from "../../lib/llm/providerErrors";
@@ -893,20 +891,4 @@ describe("generation lease", () => {
     });
 });
 
-describe("isPermanentFailure", () => {
-    const job = (attemptsMade: number, attempts?: number) =>
-        ({ attemptsMade, opts: { attempts } }) as unknown as Job<ExtractionJobData>;
 
-    it("treats unrecoverable errors as terminal on the first attempt", () => {
-        expect(isPermanentFailure(job(1, 3), new UnrecoverableError("document_too_large"))).toBe(true);
-    });
-
-    it("is false while retries remain", () => {
-        expect(isPermanentFailure(job(1, 3))).toBe(false);
-        expect(isPermanentFailure(job(2, 3))).toBe(false);
-    });
-
-    it("is true once retries are exhausted", () => {
-        expect(isPermanentFailure(job(3, 3))).toBe(true);
-    });
-});

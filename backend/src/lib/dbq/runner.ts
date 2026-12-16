@@ -304,9 +304,8 @@ async function runClaimedJob(
                 await enqueueAppJobDelivery(job.id, {
                     kind: job.kind,
                     delayMs,
-                    // A deferral keeps the attempt, and a second delivery of
-                    // one attempt is dropped while the first still runs.
-                    attempt: deferred ? Date.now() + delayMs : job.attempts,
+                    attempt: job.attempts,
+                    kind: job.kind,
                 });
             } catch (redeliverErr) {
                 console.error(

@@ -5,8 +5,6 @@ import type {
     EnqueueDbJobResult,
 } from "../../dbq/enqueue";
 
-// These suites pin the REDIS driver's BullMQ semantics; the Postgres-driver
-// routing (same identities, DB queue transport) is pinned separately below.
 process.env.QUEUE_DRIVER = "redis";
 afterAll(() => {
     delete process.env.QUEUE_DRIVER;
@@ -37,39 +35,17 @@ vi.mock("../../supabase", () => ({
     }),
 }));
 
-// One stable object per mock: the real getter returns the SAME instance
-// until a wedge replaces it, and the queue getters rebuild on identity
-// change — a fresh {} per call would look like a replacement every time.
-// `pipeline()` answers EXISTS for the job keys; `liveKeys` null = every key exists.
-const redis = vi.hoisted(() => ({ liveKeys: null as Set<string> | null, execs: 0, exists: [] as string[] }));
-const fakeProducerConnection = {
-    pipeline: () => {
-        const keys: string[] = [];
-        const pipe = {
-            exists: (key: string) => (keys.push(key), pipe),
-            exec: async () => {
-                redis.execs++;
-                redis.exists.push(...keys);
-                return keys.map((key) => [null, !redis.liveKeys || redis.liveKeys.has(key) ? 1 : 0]);
-            },
-        };
-        return pipe;
-    },
-};
 vi.mock("../connection", () => ({
     getRedisConnection: () => ({}),
-    getRedisProducerConnection: () => fakeProducerConnection,
+    getRedisProducerConnection: () => ({}),
     withRedisTimeout: <T,>(_label: string, run: () => Promise<T>) => run(),
     watchQueueErrors: () => {},
 }));
 
 const add = vi.fn();
-const getJob = vi.fn();
 vi.mock("bullmq", () => ({
     Queue: class {
         add = add;
-        getJob = getJob;
-        toKey = (id: string) => `bull:extraction:${id}`;
     },
 }));
 
@@ -88,10 +64,8 @@ const DATA: ExtractionJobData = {
 
 beforeEach(() => {
     add.mockReset();
-    getJob.mockReset();
-    redis.liveKeys = null;
-    redis.execs = 0;
-    redis.exists = [];
+    rpc.mockClear();
+    enqueueDbJob.mockClear();
 });
 
 describe("extractionJobId", () => {
@@ -107,182 +81,105 @@ describe("extractionJobId", () => {
             "extract_rev-1_row-1_0",
         );
     });
-});
 
-describe("enqueueExtraction (single-cell)", () => {
-    it("uses the column-suffixed jobId and carries columnIndex", () => {
-        enqueueExtraction({ ...DATA, columnIndex: 1 });
-
-        const [, data, opts] = add.mock.calls[0];
-        expect(data.columnIndex).toBe(1);
-        expect(opts.jobId).toBe("extract_rev-1_row-1_1");
+    it("keys a full-row job on its generation", () => {
+        expect(extractionJobId("rev-1", "row-1", undefined, "gen-1")).toBe(
+            "extract_rev-1_row-1_gen-1",
+        );
     });
 });
 
 describe("enqueueExtraction", () => {
-    it("keeps a job with a lost acknowledgement from swallowing a new generation", async () => {
-        await enqueueExtraction({ ...DATA, generationId: "old-generation" });
-        await enqueueExtraction({ ...DATA, generationId: "new-generation" });
-        expect(add.mock.calls.map(([, , options]) => options.jobId)).toEqual([
-            "extract_rev-1_row-1_old-generation",
-            "extract_rev-1_row-1_new-generation",
-        ]);
+    // Redis carries a db_jobs id and nothing else: the job is a row queued
+    // through enqueue_job, which authorises it for a signed-in caller.
+    it.each(["redis", "postgres"])(
+        "queues an extraction.extract row and pushes no job data to Redis (%s driver)",
+        async (driver) => {
+            process.env.QUEUE_DRIVER = driver;
+            try {
+                await enqueueExtraction({ ...DATA, generationId: "gen-1" });
+                expect(add).not.toHaveBeenCalled();
+                expect(enqueueDbJob).toHaveBeenCalledTimes(1);
+                expect(enqueueDbJob.mock.calls[0][1]).toEqual({
+                    kind: "extraction.extract",
+                    payload: { ...DATA, generationId: "gen-1" },
+                    dedupeKey: "extract_rev-1_row-1_gen-1",
+                    maxAttempts: 3,
+                });
+            } finally {
+                process.env.QUEUE_DRIVER = "redis";
+            }
+        },
+    );
+
+    it("uses the column-suffixed key for a single-cell job", async () => {
+        await enqueueExtraction({ ...DATA, columnIndex: 3, generationId: "gen-1" });
+        const input = enqueueDbJob.mock.calls[0][1];
+        expect(input.dedupeKey).toBe("extract_rev-1_row-1_3");
+        expect(input.payload.columnIndex).toBe(3);
     });
 
-    it("dedupes with a deterministic jobId of extract_<reviewId>_<rowId>", () => {
-        enqueueExtraction(DATA);
-
-        expect(add).toHaveBeenCalledTimes(1);
-        const [name, data, opts] = add.mock.calls[0];
-        expect(name).toBe("extract");
-        expect(data).toEqual(DATA);
-        expect(opts.jobId).toBe("extract_rev-1_row-1");
-    });
-
-    it("retries with backoff and removes terminal jobs so re-runs can re-enqueue", () => {
-        enqueueExtraction(DATA);
-
-        const opts = add.mock.calls[0][2];
-        expect(opts.attempts).toBe(3);
-        expect(opts.backoff).toEqual({ type: "exponential", delay: 2000 });
-        // removeOnComplete/Fail === true (not a keep-N count) is deliberate:
-        // durable state lives in tabular_cells, and immediate removal lets a
-        // later regenerate enqueue the same deterministic jobId again.
-        expect(opts.removeOnComplete).toBe(true);
-        expect(opts.removeOnFail).toBe(true);
+    it("queues with the caller's database handle", async () => {
+        const userDb = { rpc: vi.fn() } as unknown as Db;
+        await enqueueExtraction(DATA, userDb);
+        expect(enqueueDbJob.mock.calls[0][0]).toBe(userDb);
     });
 });
 
 describe("removeQueuedExtractionJobs", () => {
-    const fakeJob = (state: string) => ({
-        data: { reviewId: "rev-1", userId: "user-1", rowId: "row-1" },
-        getState: vi.fn(async () => state),
-        remove: vi.fn(async () => {}),
-        updateData: vi.fn(async () => {}),
+    it("cancels the full-row, generation and single-cell jobs of each row through one call", async () => {
+        rpc.mockResolvedValueOnce({ data: 4, error: null });
+        const out = await removeQueuedExtractionJobs(
+            "rev-1",
+            ["row-1", "row-2"],
+            [0, 1],
+            "gen-1",
+        );
+        expect(out).toEqual({ removed: 4, canceled: 0 });
+        expect(rpc).toHaveBeenCalledTimes(1);
+        expect(rpc).toHaveBeenCalledWith("cancel_extraction_jobs", {
+            p_review_id: "rev-1",
+            p_dedupe_keys: [
+                "extract_rev-1_row-1",
+                "extract_rev-1_row-1_gen-1",
+                "extract_rev-1_row-1_0",
+                "extract_rev-1_row-1_1",
+                "extract_rev-1_row-2",
+                "extract_rev-1_row-2_gen-1",
+                "extract_rev-1_row-2_0",
+                "extract_rev-1_row-2_1",
+            ],
+        });
+        expect(add).not.toHaveBeenCalled();
     });
 
-    it("addresses the full-row job and every single-cell job for each row", async () => {
-        getJob.mockResolvedValue(null);
-
-        await removeQueuedExtractionJobs("rev-1", ["row-1", "row-2"], [0, 2]);
-
-        expect(redis.exists).toEqual([
-            "extract_rev-1_row-1",
-            "extract_rev-1_row-1_0",
-            "extract_rev-1_row-1_2",
-            "extract_rev-1_row-2",
-            "extract_rev-1_row-2_0",
-            "extract_rev-1_row-2_2",
-        ].map((id) => `bull:extraction:${id}`));
+    it("uses the caller's database handle", async () => {
+        const userRpc = vi.fn(async () => ({ data: 1, error: null }));
+        await removeQueuedExtractionJobs(
+            "rev-1",
+            ["row-1"],
+            [],
+            null,
+            { rpc: userRpc } as unknown as Db,
+        );
+        expect(userRpc).toHaveBeenCalledWith("cancel_extraction_jobs", {
+            p_review_id: "rev-1",
+            p_dedupe_keys: ["extract_rev-1_row-1"],
+        });
+        expect(rpc).not.toHaveBeenCalled();
     });
 
-    it("checks every candidate job in one pipelined round trip and fetches only live ones", async () => {
-        const rows = Array.from({ length: 500 }, (_, i) => `row-${i}`);
-        redis.liveKeys = new Set(["bull:extraction:extract_rev-1_row-7"]);
-        getJob.mockResolvedValue(fakeJob("waiting"));
-
-        const out = await removeQueuedExtractionJobs("rev-1", rows, Array.from({ length: 10 }, (_, i) => i));
-
-        expect(redis.execs).toBe(1);
-        expect(getJob.mock.calls.map((c) => c[0])).toEqual(["extract_rev-1_row-7"]);
-        expect(out).toEqual({ removed: 1, canceled: 0 });
-    });
-
-    it("removes waiting jobs; active jobs get a PERSISTED canceled marker", async () => {
-        const waiting = fakeJob("waiting");
-        const active = fakeJob("active");
-        getJob
-            .mockResolvedValueOnce(waiting)
-            .mockResolvedValueOnce(active)
-            .mockResolvedValue(null);
-
-        const out = await removeQueuedExtractionJobs("rev-1", ["row-1"], [0]);
-
-        expect(waiting.remove).toHaveBeenCalledTimes(1);
-        expect(waiting.updateData).not.toHaveBeenCalled();
-        // NOT Job#discard(): that flag lives only in the worker's own Job
-        // instance, so from this process it would be a silent no-op. The
-        // marker must go through updateData(), which persists into Redis for
-        // the retry attempt to see.
-        expect(active.updateData).toHaveBeenCalledWith({
-            ...active.data,
-            canceled: true,
-        });
-        expect(active.remove).not.toHaveBeenCalled();
-        expect(out).toEqual({ removed: 1, canceled: 1 });
-    });
-
-    it("falls back to the canceled marker when remove() loses the race to the worker", async () => {
-        const raced = fakeJob("waiting");
-        raced.remove = vi.fn(async () => {
-            throw new Error("job is locked");
-        });
-        getJob.mockResolvedValueOnce(raced).mockResolvedValue(null);
-
-        const out = await removeQueuedExtractionJobs("rev-1", ["row-1"], [0, 1]);
-
-        expect(raced.updateData).toHaveBeenCalledWith({
-            ...raced.data,
-            canceled: true,
-        });
-        expect(out).toEqual({ removed: 0, canceled: 1 });
-        // Later jobIds are still processed after a failure.
-        expect(getJob).toHaveBeenCalledTimes(3);
-    });
-
-    it("swallows per-job failures — cancellation is best-effort on top of the write guards", async () => {
-        const dead = fakeJob("waiting");
-        dead.remove = vi.fn(async () => {
-            throw new Error("job is locked");
-        });
-        dead.updateData = vi.fn(async () => {
-            throw new Error("Missing key for job");
-        });
-        getJob.mockResolvedValueOnce(dead).mockResolvedValue(null);
-
+    it("makes no call when there is nothing to cancel", async () => {
         await expect(
-            removeQueuedExtractionJobs("rev-1", ["row-1"], [0, 1]),
+            removeQueuedExtractionJobs("rev-1", [], [0]),
         ).resolves.toEqual({ removed: 0, canceled: 0 });
-        expect(getJob).toHaveBeenCalledTimes(3);
-    });
-});
-
-describe("postgres driver routing", () => {
-    it("enqueues to the DB queue with the jobId as dedupe key", async () => {
-        process.env.QUEUE_DRIVER = "postgres";
-        try {
-            enqueueDbJob.mockClear();
-            await enqueueExtraction({ ...DATA, columnIndex: 2 });
-            const [, input] = enqueueDbJob.mock.calls[0];
-            expect(input.kind).toBe("extraction.extract");
-            expect(input.dedupeKey).toBe("extract_rev-1_row-1_2");
-        } finally {
-            process.env.QUEUE_DRIVER = "redis";
-        }
+        expect(rpc).not.toHaveBeenCalled();
     });
 
-    it("clear-cells cancellation goes through the cancel_db_jobs RPC", async () => {
-        process.env.QUEUE_DRIVER = "postgres";
-        try {
-            rpc.mockClear();
-            rpc.mockResolvedValueOnce({ data: 3, error: null });
-            const out = await removeQueuedExtractionJobs(
-                "rev-1",
-                ["row-1"],
-                [0, 1],
-            );
-            expect(rpc).toHaveBeenCalledWith("cancel_db_jobs", {
-                p_dedupe_keys: [
-                    "extract_rev-1_row-1",
-                    "extract_rev-1_row-1_0",
-                    "extract_rev-1_row-1_1",
-                ],
-            });
-            expect(out).toEqual({ removed: 3, canceled: 0 });
-            // BullMQ must never be touched in this mode.
-            expect(getJob).not.toHaveBeenCalled();
-        } finally {
-            process.env.QUEUE_DRIVER = "redis";
-        }
+    it("throws when the cancellation is refused", async () => {
+        rpc.mockResolvedValueOnce({ data: null, error: { message: "not allowed" } });
+        await expect(
+            removeQueuedExtractionJobs("rev-1", ["row-1"], []),
+        ).rejects.toThrow("not allowed");
     });
 });
