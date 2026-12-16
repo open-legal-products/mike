@@ -732,7 +732,7 @@ What the API holds instead:
 To turn it on:
 
 1. Apply the migrations dated `20261216` (a fresh `schema.sql` includes
-   them). They are inert while the backend runs in the default mode.
+   them). They do not change how the backend behaves in the default mode.
 2. Generate a gate secret (`openssl rand -hex 32`) and register it with the
    database. Only its SHA-256 is stored:
 
@@ -748,10 +748,13 @@ To turn it on:
    touches rows and files no user may write, so it has to run in a worker;
    the API refuses to start in this mode with the queue off.
 
-Registering the gate secret is what closes direct access. From the moment a
-secret is registered, the Data API answers only the backend and the secret
-key, in either mode: a browser or script holding the publishable key and a
-user's token is refused.
+Applying the migrations is what closes direct access, in either mode. From
+then on the Data API answers only the secret key and requests that carry a
+registered gate secret: a browser or script holding the publishable key and
+a user's token is refused, and so is the API in `user` mode until its gate
+secret is registered. Mike's own web app, Word add-in and desktop app reach
+the database only through the backend; anything of your own that reads the
+Data API directly with a user's token stops working.
 
 #### Taking the secret key out of the API process
 
