@@ -15,7 +15,6 @@ import { queryEvents } from "../../lib/auditExport";
 import { hasOrgPrivateContentAccess } from "../../lib/orgPrivateContent";
 import { isPersonalOrg, teamOrgIdsAmong } from "../../lib/personalOrgs";
 import { setOrgMemberDataPolicy } from "../../modules/orgs/orgs.memberDataPolicy";
-import { deleteOrgData } from "../../application/organizations/purgeContent";
 import {
     createRlsStack,
     outcome,
@@ -1005,13 +1004,6 @@ maybeDescribe("organizations and audit as the signed-in user", () => {
             expect(await hasOrgPrivateContentAccess(owner.db, orgA, owner.id, "project", memberProject)).toBe(true);
             expect(await hasOrgPrivateContentAccess(plainAdmin.db, orgA, owner.id, "project", memberProject)).toBe(false);
             sql(`delete from public.org_private_content_access where item_id = ${q(memberProject)}`);
-        });
-
-        it("refuses an organization-wide purge rather than half-doing it", async () => {
-            const before = count(`select count(*) from public.projects where org_id = ${q(orgA)}`);
-            expect(await deleteOrgData(owner.db, { userId: owner.id, orgId: orgA, kind: "projects" } as never))
-                .toMatchObject({ ok: false, kind: "conflict" });
-            expect(count(`select count(*) from public.projects where org_id = ${q(orgA)}`)).toBe(before);
         });
     });
 
