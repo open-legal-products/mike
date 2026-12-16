@@ -4,7 +4,7 @@
 
 import { enqueueDbJob } from "./dbq/enqueue";
 import type { Db } from "./supabase";
-import { requestsActAsUser } from "./requestDbMode";
+import { requestsActAsUser } from "./requestAccessMode";
 import { AppError } from "./appError";
 import { reportError } from "./observability/sentry";
 import type { StreamStopReason } from "./streamRuns";

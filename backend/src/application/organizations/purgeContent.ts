@@ -3,7 +3,7 @@ import { getOrgRole, isOrgAdmin, isOrgOwner } from "../../lib/access";
 import { recordAudit } from "../../lib/audit";
 import type { OrgResult } from "../../lib/orgs";
 import type { Db } from "../../lib/supabase";
-import { requestsActAsUser } from "../../lib/requestDbMode";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import {
     deleteOrgSkills,
     deleteOrgDocuments,

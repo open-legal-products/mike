@@ -10,7 +10,7 @@ import { chunkArray } from "./arrays";
 import { mapWithConcurrency } from "./concurrency";
 import { normalizeDisplayName, normalizeEmail } from "./userLookup";
 import type { Db } from "./supabase";
-import { requestsActAsUser } from "./requestDbMode";
+import { requestsActAsUser } from "./requestAccessMode";
 import { PERSONAL_WORKSPACE } from "./workspace";
 
 /** One CSV export is a single flat page; this caps the artifact size. */

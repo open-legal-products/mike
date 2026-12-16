@@ -1,6 +1,6 @@
 import type { OrgPrivateContentKind } from "@mike/contracts";
 import type { Db } from "./supabase";
-import { requestsActAsUser } from "./requestDbMode";
+import { requestsActAsUser } from "./requestAccessMode";
 
 /** Permission alone never opens content: the member must explicitly open it. */
 export async function hasOrgPrivateContentAccess(

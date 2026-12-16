@@ -13,7 +13,7 @@
 // failure.
 
 import type { Db } from "./supabase";
-import { requestsActAsUser } from "./requestDbMode";
+import { requestsActAsUser } from "./requestAccessMode";
 
 export const PERSONAL_ORG_KIND = "personal";
 
