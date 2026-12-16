@@ -630,16 +630,20 @@ describe("per-workspace memory SQL", () => {
   });
 
   it("keeps creating one out of reach of signed-in and anonymous callers", () => {
-    for (const sql of [schemaSql, workspaceMigration]) {
-      for (const signature of [
-        "memory_source_org_id(text, uuid)",
-        "ensure_user_memory_file(uuid, uuid)",
-      ]) {
-        expect(sql).toContain(
-          `revoke all on function public.${signature}\n  from public, anon, authenticated;`,
-        );
-      }
-    }
+    const revoked = (sql: string, signature: string) =>
+      expect(sql).toContain(
+        `revoke all on function public.${signature}\n  from public, anon, authenticated;`,
+      );
+    revoked(workspaceMigration, "memory_source_org_id(text, uuid)");
+    revoked(workspaceMigration, "ensure_user_memory_file(uuid, uuid)");
+    // Since 20261216_14 a signed-in user may call ensure_user_memory_file,
+    // which checks it is called for the caller and then delegates; the part
+    // that creates the file is the one kept out of reach.
+    revoked(schemaSql, "memory_source_org_id(text, uuid)");
+    revoked(schemaSql, "ensure_user_memory_file_unchecked(uuid, uuid)");
+    expect(schemaSql).not.toMatch(
+      /grant execute on function[^;]*public\.(memory_source_org_id|ensure_user_memory_file_unchecked)\([^;]*\bauthenticated\b/,
+    );
   });
 
   // `migrate.sh baseline` records earlier files without running them. Named
