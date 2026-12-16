@@ -54,8 +54,10 @@ export async function updateChatSettings(
     if (hasTitle) updates.title = args.title;
 
     if (hasModel) {
+        // Checks and saves the choice; no provider is called.
         const settings = await getUserModelSettings(args.userId, db, {
             orgId: args.orgId,
+            recordUse: false,
         });
         const resolution = await resolveEffectiveChatModel({
             requested: args.requestedModel,

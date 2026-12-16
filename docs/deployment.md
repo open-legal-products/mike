@@ -700,6 +700,49 @@ A worker or skill sync that is missing a secret it needs stops at startup and
 names the variable, as the API already did. A secret meant for another role
 is ignored, set or not.
 
+### Deleting stored credentials nobody uses
+
+Mike stores credentials people connect: saved model provider, search and
+CourtListener keys, remote MCP connectors with a token or headers, and Google
+Drive, Gmail and Calendar connections. Each records when it was last used (at
+most once an hour). Set `STORED_CREDENTIAL_MAX_IDLE_DAYS` to a whole number of
+days to delete the ones unused for longer; the person connects again to carry
+on. The background sweep (every
+`STALE_SWEEP_INTERVAL_MS`) does the deleting and logs how many it removed from
+each table.
+
+It is off by default: unset, blank or not a whole number of days deletes
+nothing. A credential's idle time counts from its last use or its last change,
+whichever is later, and never from before tracking began: nothing is deleted
+until the period has passed since 2026-12-15 and since this deployment
+applied `20261215_07_stored_credential_last_used.sql`.
+
+What counts as use differs by kind:
+
+- **Connectors and Google connections** are used when Mike calls the service
+  with them: a remote MCP server is contacted, or a Drive, Gmail or Calendar
+  request is made.
+- **Saved keys** (model provider, search, CourtListener) are used when they
+  are loaded to run work, such as a chat turn or a review. All of a person's
+  or organization's enabled keys are loaded together, so each of them counts
+  as used whether or not that piece of work calls its provider. A saved key
+  for a provider nobody calls therefore expires only once its owner stops
+  running work altogether, not while they keep working with other providers.
+
+Showing a list of configured models does not count as use, and neither does
+the background refresh of a connector's OAuth token. Saving a key again,
+reconnecting, or changing a connection's settings counts as a change and
+restarts the period.
+
+A saved key whose provider its owner turned off is never loaded, so it is
+never used. When it goes idle its secret is erased, but the provider stays off
+for that person or organization, the deployment's own key included, until
+they turn it back on or save a new key.
+
+A deleted remote MCP connector goes with its tool list and tool-call audit
+log, as when its owner removes it. Google grants are removed from Mike only;
+they are not revoked at Google.
+
 ### Object-storage CORS for direct uploads
 
 Mike's upload-session API gives an authenticated browser a short-lived signed

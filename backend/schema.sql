@@ -658,16 +658,24 @@ create table if not exists public.user_api_keys (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   provider text not null check (provider in ('claude', 'gemini', 'openai', 'mistral', 'openrouter', 'vercel', 'opencode-go', 'bedrock', 'azure', 'azure-foundry', 'vertex', 'xai', 'custom', 'courtlistener', 'brave', 'tavily', 'deepseek')),
-  encrypted_key text not null,
-  iv text not null,
-  auth_tag text not null,
+  -- Null only on a disabled key whose secret the idle cleanup erased: the
+  -- row stays as its owner's "off" switch for the provider
+  -- (20261215_07_stored_credential_last_used.sql).
+  encrypted_key text,
+  iv text,
+  auth_tag text,
   enabled boolean not null default true,
+  constraint user_api_keys_enabled_has_key
+    check (not enabled or (encrypted_key is not null and iv is not null and auth_tag is not null)),
   -- Non-secret companion to the key: {"region": ...} for Bedrock,
   -- {"endpoint": ...} for Azure OpenAI and Azure AI Foundry,
   -- {"location": ...} for Vertex AI, {"baseUrl": ...} for a custom
   -- OpenAI-compatible endpoint. Null for single-value keys.
   settings jsonb constraint user_api_keys_settings_check
     check (settings is null or jsonb_typeof(settings) = 'object'),
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique(user_id, provider)
@@ -694,15 +702,23 @@ create table if not exists public.org_api_keys (
   provider text not null
     constraint org_api_keys_provider_check
     check (provider in ('claude', 'gemini', 'openai', 'mistral', 'openrouter', 'vercel', 'opencode-go', 'bedrock', 'azure', 'azure-foundry', 'vertex', 'xai', 'custom', 'courtlistener', 'brave', 'tavily', 'deepseek')),
-  encrypted_key text not null,
-  iv text not null,
-  auth_tag text not null,
+  -- Null only on a disabled key whose secret the idle cleanup erased: the
+  -- row stays as its owner's "off" switch for the provider
+  -- (20261215_07_stored_credential_last_used.sql).
+  encrypted_key text,
+  iv text,
+  auth_tag text,
   enabled boolean not null default true,
+  constraint org_api_keys_enabled_has_key
+    check (not enabled or (encrypted_key is not null and iv is not null and auth_tag is not null)),
   settings jsonb constraint org_api_keys_settings_check
     check (settings is null or jsonb_typeof(settings) = 'object'),
   -- Who saved the key last. Provenance for the organization's admins; the
   -- key outlives the account.
   updated_by uuid references auth.users(id) on delete set null,
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique(org_id, provider)
@@ -925,6 +941,9 @@ create table if not exists public.user_mcp_connectors (
   encrypted_auth_config text,
   auth_config_iv text,
   auth_config_tag text,
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint user_mcp_connectors_workspace_member_fkey
@@ -7771,6 +7790,9 @@ CREATE TABLE IF NOT EXISTS public.user_google_drive_tokens (
   disabled_tools text[] NOT NULL DEFAULT '{}',
   -- The Google account this connection signed in as; display only.
   account_email text,
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT user_google_drive_tokens_pkey PRIMARY KEY (id),
@@ -7876,6 +7898,12 @@ create table if not exists public.user_google_workspace_tokens (
   require_write_approval boolean not null default true,
   read_only boolean not null default false,
   disabled_tools text[] not null default '{}',
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
+  -- When the grant was last connected again or its settings changed, so
+  -- the idle cleanup never deletes one somebody has just touched.
+  updated_at timestamptz not null default now(),
   constraint user_google_workspace_tokens_pkey primary key (id),
   constraint user_google_workspace_tokens_workspace_key
     unique nulls not distinct (user_id, org_id, provider),
@@ -7921,7 +7949,8 @@ begin
     grant_id = gen_random_uuid(), account_email = excluded.account_email, account_id = excluded.account_id, encrypted_access_token = excluded.encrypted_access_token,
     access_token_iv = excluded.access_token_iv, access_token_tag = excluded.access_token_tag,
     encrypted_refresh_token = excluded.encrypted_refresh_token, refresh_token_iv = excluded.refresh_token_iv, refresh_token_tag = excluded.refresh_token_tag,
-    scope = excluded.scope, expires_at = excluded.expires_at, write_enabled = excluded.write_enabled;
+    scope = excluded.scope, expires_at = excluded.expires_at, write_enabled = excluded.write_enabled,
+    updated_at = now();
   return true;
 end;
 $$;
@@ -7958,6 +7987,9 @@ create table if not exists public.user_courtlistener_connections (
   encrypted_key text,
   iv text,
   auth_tag text,
+  -- When the credential was last used to call the third party, written at
+  -- most hourly (20261215_07_stored_credential_last_used.sql).
+  last_used_at timestamptz default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint user_courtlistener_connections_key_check check (
@@ -12852,5 +12884,6 @@ insert into public.schema_migrations (filename) values
   ('20261214_04_skill_creator_authorship.sql'),
   ('20261215_01_clear_unconfirmed_signup_passwords.sql'),
   ('20261215_02_upload_claim_skips_capped_users.sql'),
-  ('20261215_03_enable_rls_backend_only_tables.sql')
+  ('20261215_03_enable_rls_backend_only_tables.sql'),
+  ('20261215_07_stored_credential_last_used.sql')
 on conflict (filename) do nothing;

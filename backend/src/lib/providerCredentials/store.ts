@@ -12,6 +12,7 @@ import type { Db } from "../supabase";
 import { logError } from "../log";
 import { AppError } from "../appError";
 import { reportError } from "../observability/sentry";
+import { recordStoredCredentialUse } from "../storedCredentials";
 import type { ProviderSettings, UserApiKeys } from "../llm";
 import {
     envAzureCredentials,
@@ -48,10 +49,13 @@ export const orgKeyOwner = (orgId: string): ApiKeyOwner => ({
 });
 
 type EncryptedKeyRow = {
+    id?: string;
     provider: ApiKeyProvider;
-    encrypted_key: string;
-    iv: string;
-    auth_tag: string;
+    // Null on a disabled key whose secret the idle cleanup erased
+    // (lib/storedCredentials.ts): the row still turns the provider off.
+    encrypted_key: string | null;
+    iv: string | null;
+    auth_tag: string | null;
     settings?: unknown;
     enabled?: boolean;
 };
@@ -215,6 +219,7 @@ function encrypt(value: string): Omit<EncryptedKeyRow, "provider"> {
 }
 
 function decrypt(row: EncryptedKeyRow): string | null {
+    if (!row.encrypted_key || !row.iv || !row.auth_tag) return null;
     try {
         const decipher = crypto.createDecipheriv(
             "aes-256-gcm",
@@ -450,7 +455,7 @@ async function loadKeyRows(
     const { table, column } = OWNER_TABLE[owner.kind];
     const { data, error } = await db
         .from(table)
-        .select("provider, encrypted_key, iv, auth_tag, settings, enabled")
+        .select("id, provider, encrypted_key, iv, auth_tag, settings, enabled")
         .eq(column, owner.id);
     if (error) {
         if (owner.kind === "org" && isMissingOrgKeySchema(error)) return [];
@@ -503,7 +508,9 @@ const without = <T,>(
 };
 
 /**
- * Lay one owner's saved keys over `apiKeys`, in place. Each row REPLACES
+ * Lay one owner's saved keys over `apiKeys`, in place. With `recordUseIn`,
+ * each one handed on is recorded as used there (lib/storedCredentials.ts);
+ * null is a read that hands no key to any work. Each row REPLACES
  * whatever was there for its provider, key and setting together, so a saved
  * key never runs against somebody else's region or resource:
  *
@@ -519,6 +526,7 @@ function overlayKeyRows(
     apiKeys: UserApiKeys,
     rows: EncryptedKeyRow[],
     kind: ApiKeyOwner["kind"],
+    recordUseIn: Db | null,
 ): void {
     const providerSettings: ProviderSettings = (apiKeys.providerSettings ??=
         {});
@@ -566,18 +574,37 @@ function overlayKeyRows(
         }
         apiKeys[provider] = savedKey;
         keySources[provider] = kind;
+        if (recordUseIn)
+            recordStoredCredentialUse(recordUseIn, OWNER_TABLE[kind].table, row.id);
     }
 }
+
+/**
+ * `recordUse: false` is for a caller that only looks at which keys exist (a
+ * model list built without calling any provider) and hands none to work:
+ * such a read must not keep an unused credential from going idle. Loading
+ * keys to run work records every saved key in the set, whichever provider
+ * the work then calls.
+ */
+export type ApiKeyLoadOptions = { recordUse?: boolean };
 
 export async function getUserApiKeys(
     userId: string,
     db: Db = createServerSupabase(),
+    options: ApiKeyLoadOptions = {},
 ): Promise<UserApiKeys> {
+    const recordUseIn = options.recordUse === false ? null : db;
     const apiKeys = envApiKeys();
-    overlayKeyRows(apiKeys, await loadKeyRows(userKeyOwner(userId), db), "user");
+    overlayKeyRows(
+        apiKeys,
+        await loadKeyRows(userKeyOwner(userId), db),
+        "user",
+        recordUseIn,
+    );
     overlayCourtListenerKey(
         apiKeys,
         await readCourtListenerConnection(personalConnectorOwner(userId), db),
+        recordUseIn,
     );
     return apiKeys;
 }
@@ -602,20 +629,28 @@ export async function getEffectiveApiKeys(
     userId: string,
     orgId: string | null | undefined,
     db: Db = createServerSupabase(),
+    options: ApiKeyLoadOptions = {},
 ): Promise<UserApiKeys> {
-    if (!orgId) return getUserApiKeys(userId, db);
+    if (!orgId) return getUserApiKeys(userId, db, options);
 
     if (!(await isOrgMember(userId, orgId, db)))
-        return getUserApiKeys(userId, db);
+        return getUserApiKeys(userId, db, options);
 
+    const recordUseIn = options.recordUse === false ? null : db;
     const apiKeys = envApiKeys();
     // The member's own CourtListener token for this organization, never
     // their Personal one.
     overlayCourtListenerKey(
         apiKeys,
         await readCourtListenerConnection({ userId, orgId }, db),
+        recordUseIn,
     );
-    overlayKeyRows(apiKeys, await loadKeyRows(orgKeyOwner(orgId), db), "org");
+    overlayKeyRows(
+        apiKeys,
+        await loadKeyRows(orgKeyOwner(orgId), db),
+        "org",
+        recordUseIn,
+    );
     return apiKeys;
 }
 
@@ -739,6 +774,7 @@ const WITHOUT_COURTLISTENER: CourtListenerConnection = {
 };
 
 type CourtListenerRow = {
+    id?: string;
     enabled: boolean | null;
     encrypted_key: string | null;
     iv: string | null;
@@ -752,10 +788,10 @@ type CourtListenerRow = {
 async function readCourtListenerConnection(
     owner: ConnectorOwner,
     db: Db,
-): Promise<CourtListenerConnection | "unmigrated"> {
+): Promise<(CourtListenerConnection & { id?: string }) | "unmigrated"> {
     const { data, error } = await db
         .from("user_courtlistener_connections")
-        .select("enabled, encrypted_key, iv, auth_tag")
+        .select("id, enabled, encrypted_key, iv, auth_tag")
         .eq("user_id", owner.userId)
         .filter(...workspaceFilter(owner))
         .maybeSingle();
@@ -766,6 +802,7 @@ async function readCourtListenerConnection(
     const row = data as CourtListenerRow | null;
     if (!row) return WITHOUT_COURTLISTENER;
     return {
+        id: row.id,
         enabled: row.enabled !== false,
         token:
             row.encrypted_key && row.iv && row.auth_tag
@@ -784,7 +821,9 @@ export async function loadCourtListenerConnection(
     db: Db = createServerSupabase(),
 ): Promise<CourtListenerConnection> {
     const connection = await readCourtListenerConnection(owner, db);
-    return connection === "unmigrated" ? WITHOUT_COURTLISTENER : connection;
+    return connection === "unmigrated"
+        ? WITHOUT_COURTLISTENER
+        : { enabled: connection.enabled, token: connection.token };
 }
 
 /**
@@ -819,13 +858,21 @@ export async function saveCourtListenerConnection(
 
 function overlayCourtListenerKey(
     apiKeys: UserApiKeys,
-    connection: CourtListenerConnection | "unmigrated",
+    connection: (CourtListenerConnection & { id?: string }) | "unmigrated",
+    recordUseIn: Db | null,
 ): void {
     if (connection === "unmigrated") return;
     apiKeys.courtlistener = connection.token;
     const keySources = (apiKeys.keySources ??= {});
-    if (connection.token) keySources.courtlistener = "user";
-    else delete keySources.courtlistener;
+    if (connection.token) {
+        keySources.courtlistener = "user";
+        if (recordUseIn)
+            recordStoredCredentialUse(
+                recordUseIn,
+                "user_courtlistener_connections",
+                connection.id,
+            );
+    } else delete keySources.courtlistener;
 }
 
 function overlayCourtListenerStatus(

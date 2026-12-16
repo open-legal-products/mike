@@ -407,6 +407,30 @@ describe("cloud-platform keys", () => {
         });
     });
 
+    it("keeps a provider off, the deployment's key included, after the idle cleanup erased its disabled key", async () => {
+        process.env.OPENAI_API_KEY = "env-openai";
+        const { db, rows } = memoryDb();
+        await saveUserApiKey("user-1", "openai", "personal-key", db);
+        // What deleteIdleStoredCredentials leaves of an idle disabled key.
+        rows.set("openai", {
+            ...rows.get("openai"),
+            enabled: false,
+            encrypted_key: null,
+            iv: null,
+            auth_tag: null,
+        });
+
+        await expect(getUserApiKeyStatus("user-1", db)).resolves.toMatchObject({
+            openai: false,
+            sources: { openai: "user" },
+            enabled: { openai: false },
+        });
+        await expect(getUserApiKeys("user-1", db)).resolves.toMatchObject({
+            openai: null,
+            disabledProviders: ["openai"],
+        });
+    });
+
     it("re-enables a turned-off provider when the user saves a new key for it", async () => {
         const { db, rows } = memoryDb();
         await saveUserApiKey("user-1", "bedrock", "old-key", db, {

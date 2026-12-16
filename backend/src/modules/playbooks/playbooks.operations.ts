@@ -489,9 +489,10 @@ async function availablePlaybookModels(
   db: Db,
   orgId?: string | null,
 ) {
+  // Which models could run, for a picker: no key is handed to any work.
   const apiKeys = orgId
-    ? await getEffectiveApiKeys(userId, orgId, db)
-    : await getUserApiKeys(userId, db);
+    ? await getEffectiveApiKeys(userId, orgId, db, { recordUse: false })
+    : await getUserApiKeys(userId, db, { recordUse: false });
   const [{ data: profile }, workspacePreferences, routerModels] =
     await Promise.all([
       db

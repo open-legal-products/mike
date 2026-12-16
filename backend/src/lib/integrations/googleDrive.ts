@@ -23,6 +23,7 @@ import { z } from "zod";
 import { createReadStream } from "node:fs";
 import { googleDriveLimits } from "./googleDriveLimits";
 import { createServerSupabase } from "../supabase";
+import { recordStoredCredentialUse } from "../storedCredentials";
 import {
     base64Url,
     decryptString,
@@ -453,6 +454,7 @@ function tokenPatch(token: Record<string, unknown>, existing?: TokenRow) {
 }
 
 type TokenRow = {
+    id?: string;
     user_id: string;
     account_email?: string | null;
     encrypted_access_token: string | null;
@@ -648,6 +650,7 @@ async function getFreshAccessToken(
         throw new GoogleDriveUserError(
             "The Google Drive connection changed. Review the action again.",
         );
+    recordStoredCredentialUse(db, "user_google_drive_tokens", row.id);
 
     const expiresAt = row.expires_at ? Date.parse(row.expires_at) : 0;
     const fresh = expiresAt - Date.now() > TOKEN_REFRESH_LEEWAY_MS;

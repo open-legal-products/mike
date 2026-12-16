@@ -411,6 +411,11 @@ async function storeOAuthToken(
         .from("user_mcp_oauth_tokens")
         .upsert(row, { onConflict: "connector_id" });
     if (error) throw error;
+    // No updated_at: this runs only on a token refresh, which the background
+    // job does with nobody using the connector, and the idle cleanup
+    // (lib/storedCredentials.ts) reads the connector's updated_at as its
+    // owner's last change. A refresh every hour would keep an abandoned
+    // connector for ever.
     const { error: connectorError } = await db
         .from("user_mcp_connectors")
         .update({
@@ -418,7 +423,6 @@ async function storeOAuthToken(
             encrypted_auth_config: null,
             auth_config_iv: null,
             auth_config_tag: null,
-            updated_at: new Date().toISOString(),
         })
         .eq("id", connectorId);
     if (connectorError) throw connectorError;
