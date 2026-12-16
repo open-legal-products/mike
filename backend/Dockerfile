@@ -34,7 +34,8 @@ FROM node-base AS base
 #
 # LibreOffice needs /dev/null and /dev/urandom in the jail. A builder without
 # CAP_MKNOD (Vercel's, any rootless one) cannot make device nodes, so a
-# failure here is not fatal: sofficeJail makes the missing ones at run time.
+# failure here is not fatal: the helper (backend/office/as-parser.c), or
+# sofficeJail for a backend run as root, makes the missing ones at run time.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends libreoffice libseccomp2 util-linux postgresql-client ca-certificates \
   && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libreoffice-core)" ge '4:25.2.3-2+deb13u7' \

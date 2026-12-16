@@ -294,8 +294,9 @@ let _sofficeJail: Promise<string | null> | null = null;
 /**
  * The directory LibreOffice is confined to, or null when it runs in the
  * backend's own filesystem. Through the backend image's helper it is always
- * the helper's jail: the helper enters it, and a host that does not permit
- * chroot makes the converter unavailable. Otherwise it is SOFFICE_JAIL_DIR,
+ * the helper's jail: the helper enters it and makes its device nodes if the
+ * image has none, and a host that does not permit chroot (or, then, mknod)
+ * makes the converter unavailable. Otherwise it is SOFFICE_JAIL_DIR,
  * for a backend that is root and has a parser user (chroot needs root, and
  * root inside a jail can leave it) on a host that permits chroot and, where
  * the image was built without the jail's device nodes, mknod. Decided once

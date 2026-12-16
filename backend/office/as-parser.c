@@ -8,9 +8,10 @@
 // sets no_new_privs, and only then acts on its request: run the parser, or
 // LibreOffice inside the image's jail through the jail's copy of the Office
 // launcher (backend/office/launcher.c, which adds Landlock and seccomp; fixed
-// paths), or kill or clean up after them. The only things it does as root are entering the jail with
-// chroot and opening the jail's /tmp, both fixed paths that only root can
-// change. The environment is cut to a fixed list of names. Any failure exits
+// paths), or kill or clean up after them. The only things it does as root
+// are entering the jail with chroot, making the jail's /dev/null and
+// /dev/urandom when the image has none, and opening the jail's /tmp: fixed
+// paths that only root can change. The environment is cut to a fixed list of names. Any failure exits
 // 125 before anything runs, and the backend reports the parser or converter
 // unavailable.
 #define _GNU_SOURCE
@@ -26,6 +27,7 @@
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -74,6 +76,36 @@ static void require_root(void) {
     }
 }
 
+// The device nodes LibreOffice needs in the jail. A builder without CAP_MKNOD
+// (Vercel's, any rootless one) cannot make them, so the image may lack them:
+// make what is missing, as root, in the jail's own /dev (fixed names, modes
+// and numbers), and refuse anything else in their place. Runs inside the jail.
+static const struct { const char *name; mode_t mode; unsigned minor; } DEVICES[] = {
+    {"null", 0666, 3}, {"urandom", 0444, 9},
+};
+
+static int is_device(int dev, const char *name, unsigned minor) {
+    struct stat status;
+    return !fstatat(dev, name, &status, AT_SYMLINK_NOFOLLOW) && S_ISCHR(status.st_mode) &&
+           major(status.st_rdev) == 1 && minor(status.st_rdev) == minor;
+}
+
+static void jail_devices(void) {
+    int dev = open("/dev", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat status;
+    if (dev < 0 || fstat(dev, &status)) fail("the jail's /dev", errno);
+    if (status.st_uid != 0 || (status.st_mode & 022)) fail("the jail's /dev is not a directory that only root can write", 0);
+    for (size_t i = 0; i < sizeof DEVICES / sizeof *DEVICES; i++) {
+        if (is_device(dev, DEVICES[i].name, DEVICES[i].minor)) continue;
+        // Another conversion may make the same node at the same time.
+        if (mknodat(dev, DEVICES[i].name, S_IFCHR | DEVICES[i].mode, makedev(1, DEVICES[i].minor)) && errno != EEXIST)
+            fail("cannot make a device node in the jail (CAP_MKNOD removed?)", errno);
+        if (!is_device(dev, DEVICES[i].name, DEVICES[i].minor) || fchmodat(dev, DEVICES[i].name, DEVICES[i].mode, 0))
+            fail("the jail has something other than the expected device node in /dev", 0);
+    }
+    close(dev);
+}
+
 // Confines what runs next to the jail. Root owns the jail and everything on
 // the way to it, so no other user can swap it for something else.
 static void enter_jail(void) {
@@ -83,6 +115,7 @@ static void enter_jail(void) {
         fail("the jail is not a directory that only root can write", 0);
     if (chroot(JAIL)) fail("cannot confine LibreOffice to its jail (CAP_SYS_CHROOT removed?)", errno);
     if (chdir("/")) fail("chdir into the jail", errno);
+    jail_devices();
 }
 
 static void become_parser(void) {
