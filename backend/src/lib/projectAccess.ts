@@ -21,8 +21,7 @@
 import type { Db } from "./supabase";
 import { normalizeEmail } from "./access";
 import { isProjectRole, type ProjectRole } from "./permissions";
-import { listOrgAccessPeople } from "./orgAccessOverrides";
-import { findProfileUserByEmail } from "./userLookup";
+import { listOrgAccessPeople, type OrgAssignableRole } from "./orgAccessOverrides";
 
 export type ProjectGrant = {
     id: string;
@@ -155,11 +154,21 @@ export async function listProjectPeople(
     };
 }
 
+/** A grant as the roster shows it: who, at which role. */
+export type ProjectGrantSummary = Pick<
+    ProjectGrant,
+    "id" | "project_id" | "email" | "role" | "created_at"
+>;
+
 export type GrantListResult =
-    | { ok: true; grants: ProjectGrant[] }
+    | { ok: true; grants: ProjectGrantSummary[] }
     | { ok: false; detail: string };
 
 /**
+ * The roster of a personal project's grants, for anyone who can open it.
+ * Who granted each one, and when it last changed, is the management view
+ * (listProjectGrantsForManager), so it is not read here.
+ *
  * Result-shaped on purpose: a failed read and an empty grant table are
  * different answers. Callers use this result for access-management UI and
  * administrator contacts, so every caller must distinguish "none" from
@@ -171,12 +180,36 @@ export async function listProjectGrants(
 ): Promise<GrantListResult> {
     const { data, error } = await db
         .from("project_access_grants")
-        .select("*")
+        .select("id, project_id, email, role, created_at")
         .eq("project_id", projectId)
         .order("created_at", { ascending: true });
     if (error)
         return {
             ok: false,
+            detail: error.message ?? "Failed to load access grants",
+        };
+    return { ok: true, grants: (data ?? []) as ProjectGrantSummary[] };
+}
+
+/**
+ * Full grant rows for the project's owners (GET /projects/:id/access). The
+ * database refuses anyone else (list_project_access_grants).
+ */
+export async function listProjectGrantsForManager(
+    db: Db,
+    params: { projectId: string; actorId: string },
+): Promise<
+    | { ok: true; grants: ProjectGrant[] }
+    | { ok: false; kind: "forbidden" | "db_error"; detail: string }
+> {
+    const { data, error } = await db.rpc("list_project_access_grants", {
+        p_project_id: params.projectId,
+        p_actor_id: params.actorId,
+    });
+    if (error)
+        return {
+            ok: false,
+            kind: error.code === "42501" ? "forbidden" : "db_error",
             detail: error.message ?? "Failed to load access grants",
         };
     return { ok: true, grants: (data ?? []) as ProjectGrant[] };
@@ -185,13 +218,30 @@ export async function listProjectGrants(
 export type GrantWriteResult =
     | { ok: true; grant: ProjectGrant }
     | { ok: false; kind: "validation"; detail: string }
+    | { ok: false; kind: "forbidden"; detail: string }
     | { ok: false; kind: "db_error"; detail: string };
+
+/** How the sharing functions refuse: 22023 is a validation message for the
+ * client, 42501 a caller who may not manage access. */
+function sharingFailure(error: { code?: string; message?: string }) {
+    if (error.code === "22023")
+        return { ok: false as const, kind: "validation" as const, detail: error.message ?? "Invalid access grant" };
+    if (error.code === "42501")
+        return { ok: false as const, kind: "forbidden" as const, detail: error.message ?? "Forbidden" };
+    return { ok: false as const, kind: "db_error" as const, detail: error.message ?? "Failed to save access grant" };
+}
 
 /**
  * Create or re-role one recipient. Upsert rather than insert-or-409: sharing
  * again with a different role is the natural way a user changes someone's
  * access, and making that a conflict would force the UI to guess which verb
  * to send.
+ *
+ * The write goes through upsert_project_access_grant, which checks that the
+ * actor may manage the project's access and repeats this validation; grants
+ * are permission rows, so nothing writes the table directly. The recipient
+ * must already be a Mike user: the function checks that, since a caller
+ * cannot look up other people's profiles itself.
  */
 export async function upsertProjectGrant(
     db: Db,
@@ -226,62 +276,88 @@ export async function upsertProjectGrant(
             detail: "The project creator already has owner access",
         };
 
-    try {
-        const recipient = await findProfileUserByEmail(db, email);
-        if (!recipient)
-            return {
-                ok: false,
-                kind: "validation",
-                detail: `${email} does not belong to a Mike user.`,
-            };
-    } catch (error) {
+    const { data, error } = await db.rpc("upsert_project_access_grant", {
+        p_project_id: params.projectId,
+        p_email: email,
+        p_role: params.role,
+        p_actor_id: params.createdBy,
+    });
+    if (error) return sharingFailure(error);
+    const grant = (Array.isArray(data) ? data[0] : data) as ProjectGrant | null;
+    if (!grant)
         return {
             ok: false,
             kind: "db_error",
-            detail:
-                error && typeof error === "object" && "message" in error
-                    ? String(error.message)
-                    : "Failed to verify access grant recipient",
+            detail: "Failed to save access grant",
         };
-    }
-
-    const { data, error } = await db
-        .from("project_access_grants")
-        .upsert(
-            {
-                project_id: params.projectId,
-                email,
-                role: params.role,
-                created_by: params.createdBy,
-                updated_at: new Date().toISOString(),
-            },
-            { onConflict: "project_id,email" },
-        )
-        .select("*")
-        .single();
-    if (error || !data)
-        return {
-            ok: false,
-            kind: "db_error",
-            detail: error?.message ?? "Failed to save access grant",
-        };
-    return { ok: true, grant: data as ProjectGrant };
+    return { ok: true, grant };
 }
 
+/** Revoke one recipient, as an actor who may manage the project's access. */
 export async function deleteProjectGrant(
     db: Db,
-    params: { projectId: string; email: string },
-): Promise<{ ok: true; removed: boolean } | { ok: false; detail: string }> {
+    params: { projectId: string; email: string; actorId: string },
+): Promise<
+    | { ok: true; removed: boolean }
+    | { ok: false; kind: "forbidden" | "db_error"; detail: string }
+> {
     const email = normalizeEmail(params.email);
     if (!email) return { ok: true, removed: false };
-    const { data, error } = await db
-        .from("project_access_grants")
-        .delete()
-        .eq("project_id", params.projectId)
-        .eq("email", email)
-        .select("id");
-    if (error) return { ok: false, detail: error.message };
-    return { ok: true, removed: ((data ?? []) as unknown[]).length > 0 };
+    const { data, error } = await db.rpc("delete_project_access_grant", {
+        p_project_id: params.projectId,
+        p_email: email,
+        p_actor_id: params.actorId,
+    });
+    if (error) {
+        const failure = sharingFailure(error);
+        return {
+            ok: false,
+            kind: failure.kind === "forbidden" ? "forbidden" : "db_error",
+            detail: failure.detail,
+        };
+    }
+    return { ok: true, removed: data === true };
+}
+
+/**
+ * Give organization members a role on an organization's project, or deny
+ * them, in one statement (set_project_org_access_overrides checks the actor
+ * and repeats findAssignableOrgMembers' rules).
+ */
+export async function setProjectOrgOverrides(
+    db: Db,
+    params: {
+        projectId: string;
+        userIds: string[];
+        role: OrgAssignableRole;
+        actorId: string;
+    },
+): Promise<{ ok: true } | { ok: false; kind: "validation" | "forbidden" | "db_error"; detail: string }> {
+    const { error } = await db.rpc("set_project_org_access_overrides", {
+        p_project_id: params.projectId,
+        p_user_ids: params.userIds,
+        p_role: params.role,
+        p_actor_id: params.actorId,
+    });
+    if (error) return sharingFailure(error);
+    return { ok: true };
+}
+
+/** Remove one member's override on an organization's project. */
+export async function deleteProjectOrgOverride(
+    db: Db,
+    params: { projectId: string; userId: string; actorId: string },
+): Promise<
+    | { ok: true; removed: boolean }
+    | { ok: false; kind: "validation" | "forbidden" | "db_error"; detail: string }
+> {
+    const { data, error } = await db.rpc("delete_project_org_access_override", {
+        p_project_id: params.projectId,
+        p_user_id: params.userId,
+        p_actor_id: params.actorId,
+    });
+    if (error) return sharingFailure(error);
+    return { ok: true, removed: data === true };
 }
 
 export type ProjectContact = {

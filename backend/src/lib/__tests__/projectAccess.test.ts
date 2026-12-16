@@ -154,7 +154,47 @@ function makeDb(
         return builder;
     }
 
-    return { from: (t: string) => query(t), _tables: tables } as any;
+    // The sharing functions (upsert_project_access_grant,
+    // delete_project_access_grant) as far as these tests reach them: the
+    // recipient must have a profile, and a second share re-roles the grant.
+    async function rpc(fn: string, args: Record<string, unknown>) {
+        const grants = (tables.project_access_grants ??= []);
+        if (fn === "upsert_project_access_grant") {
+            const email = args.p_email as string;
+            if (!(tables.user_profiles ?? []).some((p) => p.email === email))
+                return {
+                    data: null,
+                    error: { code: "22023", message: `${email} does not belong to a Mike user.` },
+                };
+            const existing = grants.find(
+                (g) => g.project_id === args.p_project_id && g.email === email,
+            );
+            if (existing) {
+                Object.assign(existing, { role: args.p_role, created_by: args.p_actor_id });
+                return { data: existing, error: null };
+            }
+            const created = {
+                id: `grant-${idCounter++}`,
+                created_at: `t${idCounter}`,
+                project_id: args.p_project_id,
+                email,
+                role: args.p_role,
+                created_by: args.p_actor_id,
+            };
+            grants.push(created);
+            return { data: created, error: null };
+        }
+        if (fn === "delete_project_access_grant") {
+            const before = grants.length;
+            tables.project_access_grants = grants.filter(
+                (g) => !(g.project_id === args.p_project_id && g.email === args.p_email),
+            );
+            return { data: tables.project_access_grants.length < before, error: null };
+        }
+        return { data: null, error: { code: "42883", message: `no function ${fn}` } };
+    }
+
+    return { from: (t: string) => query(t), rpc, _tables: tables } as any;
 }
 
 const seed = () =>
@@ -266,7 +306,7 @@ describe("project access grants", () => {
     it("reports whether a revoke actually removed anything", async () => {
         const db = seed();
         await expect(
-            deleteProjectGrant(db, { projectId: "p1", email: "ghost@x.example" }),
+            deleteProjectGrant(db, { projectId: "p1", email: "ghost@x.example", actorId: "creator" }),
         ).resolves.toMatchObject({ ok: true, removed: false });
     });
 
