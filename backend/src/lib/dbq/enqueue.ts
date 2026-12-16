@@ -1,7 +1,11 @@
 import { AppError } from "../appError";
 import { reportError } from "../observability/sentry";
 import { deleteFile } from "../storage";
-import { enqueueAppJobDelivery } from "../queue/appJobsQueue";
+import {
+    APP_JOBS_QUEUE,
+    deliveryQueueName,
+    enqueueAppJobDelivery,
+} from "../queue/appJobsQueue";
 import { redisEnabled } from "./driver";
 import type { Db } from "./types";
 
@@ -24,8 +28,8 @@ export type EnqueueDbJobResult =
     | { id: string; deduped: false }
     | { id: string | null; deduped: true };
 
-/** Postgres unique_violation — the dedupe index rejected a second live job. */
-const UNIQUE_VIOLATION = "23505";
+/** One row of public.enqueue_job's result. */
+type EnqueueJobRow = { job_id: string | null; deduped: boolean };
 
 /**
  * A Redis delivery that failed after the durable row was written. The poll
@@ -55,47 +59,43 @@ function reportDeliveryFailure(
  * Enqueue one durable background job. Throws on real failures (callers that
  * must not fail their request on enqueue errors wrap this themselves and
  * fall back to doing the work inline).
+ *
+ * Always through public.enqueue_job: db_jobs is closed to signed-in users,
+ * whose requests may queue only the kinds request paths queue, with payloads
+ * the function validates and authorises for them. With the secret key it
+ * queues any kind, as a direct insert did.
  */
 export async function enqueueDbJob(
     db: Db,
     input: EnqueueDbJobInput,
 ): Promise<EnqueueDbJobResult> {
-    const { data, error } = await db
-        .from("db_jobs")
-        .insert({
-            kind: input.kind,
-            payload: input.payload,
-            dedupe_key: input.dedupeKey ?? null,
-            ...(input.maxAttempts != null
-                ? { max_attempts: input.maxAttempts }
-                : {}),
-            ...(input.runAt ? { run_at: input.runAt } : {}),
-        })
-        .select("id")
-        .single();
+    const { data, error } = await db.rpc("enqueue_job", {
+        p_kind: input.kind,
+        p_payload: input.payload,
+        p_dedupe_key: input.dedupeKey ?? null,
+        p_max_attempts: input.maxAttempts ?? null,
+        p_run_at: input.runAt ?? null,
+    });
 
-    if (error) {
-        if (error.code === UNIQUE_VIOLATION && input.dedupeKey) {
-            // Someone else already queued this work. Surface the live job's
-            // id when we can find it (pollers want it); dedupe stays a
-            // success either way.
-            const { data: existing } = await db
-                .from("db_jobs")
-                .select("id")
-                .eq("dedupe_key", input.dedupeKey)
-                .in("status", ["pending", "running"])
-                .limit(1)
-                .maybeSingle();
-            return { id: (existing?.id as string) ?? null, deduped: true };
-        }
+    const row = (Array.isArray(data) ? data[0] : data) as
+        | EnqueueJobRow
+        | null
+        | undefined;
+    if (error || !row) {
         // The PostgREST error is the cause: its code (SQLSTATE / PGRST*)
         // reaches failure_code, and the kind names the failure.
         throw new AppError(
             "dbq.enqueue_failed",
-            `[dbq] enqueue ${input.kind} failed: ${error.message}`,
-            { cause: error },
+            `[dbq] enqueue ${input.kind} failed: ${error?.message ?? "no result"}`,
+            { cause: error ?? new Error("enqueue_job returned no row") },
         );
     }
+    if (row.deduped) {
+        // Someone else already queued this work: the live job's id when it
+        // is still live (pollers want it). Dedupe is a success either way.
+        return { id: row.job_id ?? null, deduped: true };
+    }
+    const id = row.job_id as string;
 
     // Outbox delivery: the row above is the durable record; when Redis is
     // configured, also hand its id to BullMQ so a worker picks it up in
@@ -106,32 +106,30 @@ export async function enqueueDbJob(
             const delayMs = input.runAt
                 ? new Date(input.runAt).getTime() - Date.now()
                 : 0;
-            await enqueueAppJobDelivery(data.id as string, { delayMs });
+            const routed = deliveryQueueName(input.kind) !== APP_JOBS_QUEUE;
+            await enqueueAppJobDelivery(id, {
+                delayMs,
+                kind: input.kind,
+                ...(routed && input.dedupeKey ? { jobId: input.dedupeKey } : {}),
+            });
         } catch (err) {
             reportDeliveryFailure("redis delivery failed", input.kind, err);
         }
     }
-    return { id: data.id as string, deduped: false };
+    return { id, deduped: false };
 }
 
 /**
  * Liveness probe by dedupe key: does a pending/running job exist? The
- * stale-work reaper uses this in Postgres-driver mode exactly like it uses
- * Queue#getJob in Redis mode — job existence is the ownership signal for a
- * transient domain status.
+ * stale-work reaper uses this exactly like it uses Queue#getJob in Redis
+ * mode — job existence is the ownership signal for a transient domain status.
+ * A signed-in caller learns only about jobs they asked for.
  */
 export async function liveDbJobExists(
     db: Db,
     dedupeKey: string,
 ): Promise<boolean> {
-    const { data } = await db
-        .from("db_jobs")
-        .select("id")
-        .eq("dedupe_key", dedupeKey)
-        .in("status", ["pending", "running"])
-        .limit(1)
-        .maybeSingle();
-    return !!data;
+    return (await liveDbJobDedupeKeys(db, [dedupeKey])).has(dedupeKey);
 }
 
 /**
@@ -144,15 +142,13 @@ export async function liveDbJobDedupeKeys(
     dedupeKeys: readonly string[],
 ): Promise<Set<string>> {
     if (dedupeKeys.length === 0) return new Set();
-    const { data, error } = await db
-        .from("db_jobs")
-        .select("dedupe_key")
-        .in("dedupe_key", [...dedupeKeys])
-        .in("status", ["pending", "running"]);
+    const { data, error } = await db.rpc("live_db_job_keys", {
+        p_dedupe_keys: [...dedupeKeys],
+    });
     if (error) throw error;
     return new Set(
-        ((data ?? []) as { dedupe_key: string | null }[]).flatMap((row) =>
-            row.dedupe_key ? [row.dedupe_key] : [],
+        ((data ?? []) as (string | null)[]).flatMap((key) =>
+            typeof key === "string" ? [key] : [],
         ),
     );
 }
@@ -180,14 +176,14 @@ export async function requestDocumentCleanupDelivery(
     if (!redisEnabled()) return 0;
     let ids: string[];
     try {
-        const { data, error } = await db
-            .from("db_jobs")
-            .select("id")
-            .eq("kind", "document.cleanup")
-            .eq("status", "pending")
-            .limit(limit);
+        // A signed-in caller is handed only the rows its own request's
+        // deletes queued (requested_by); the secret key any pending ones.
+        const { data, error } = await db.rpc(
+            "pending_document_cleanup_job_ids",
+            { p_limit: limit },
+        );
         if (error) throw error;
-        ids = (data ?? []).map((row) => row.id as string);
+        ids = ((data ?? []) as string[]).filter((id) => typeof id === "string");
     } catch (err) {
         // The backlog query, not Redis: a database failure with its SQLSTATE.
         const failure = new AppError(

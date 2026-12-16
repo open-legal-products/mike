@@ -11,7 +11,12 @@ afterAll(() => {
 
 // Typed with the real enqueueAppJobDelivery's argument list so the recorded
 // calls are a proper tuple rather than an untyped rest array.
-type DeliveryOpts = { delayMs?: number; attempt?: number };
+type DeliveryOpts = {
+    delayMs?: number;
+    attempt?: number;
+    kind?: string | null;
+    jobId?: string;
+};
 const enqueueAppJobDelivery = vi.fn<
     (dbJobId: string, opts?: DeliveryOpts) => Promise<unknown>
 >(async () => ({}));
@@ -33,13 +38,15 @@ vi.mock("../../lib/observability/sentry", async (importOriginal) => {
 });
 vi.mock("../../lib/storage", () => ({ deleteFile: vi.fn() }));
 
-import { runAppJobDelivery } from "../appJobsWorker";
+import { deliveredJobId, runAppJobDelivery } from "../appJobsWorker";
+import type { AppJobDelivery } from "../../lib/queue/appJobsQueue";
 import { enqueueDbJob } from "../../lib/dbq/enqueue";
 import { processClaimedJob } from "../../lib/dbq/runner";
 import type { DbJob } from "../../lib/dbq/types";
 
+const ROW = "11111111-1111-4111-8111-111111111111";
 const CLAIMED: DbJob = {
-    id: "row-1",
+    id: ROW,
     kind: "test.kind",
     payload: {},
     status: "running",
@@ -66,6 +73,11 @@ function makeDb(opts: {
         rpcCalls,
         rpc(fn: string, args: Record<string, unknown>) {
             rpcCalls.push([fn, args]);
+            if (fn === "enqueue_job")
+                return Promise.resolve({
+                    data: [{ job_id: opts.insertId ?? ROW, deduped: false }],
+                    error: null,
+                });
             return Promise.resolve(
                 opts.claimError
                     ? { data: null, error: { message: opts.claimError } }
@@ -74,18 +86,11 @@ function makeDb(opts: {
         },
         from() {
             const b: Record<string, unknown> = {
-                insert: () => b,
                 update(payload: Record<string, unknown>) {
                     updates.push(payload);
                     return b;
                 },
-                select: () => b,
                 eq: () => b,
-                single: () =>
-                    Promise.resolve({
-                        data: { id: opts.insertId ?? "row-1" },
-                        error: null,
-                    }),
                 then: (onF: (v: unknown) => unknown) =>
                     Promise.resolve({ data: null, error: null }).then(onF),
             };
@@ -102,7 +107,33 @@ describe("outbox delivery on enqueue", () => {
         await enqueueDbJob(db as never, { kind: "x", payload: {} });
         expect(enqueueAppJobDelivery).toHaveBeenCalledWith("row-9", {
             delayMs: 0,
+            kind: "x",
         });
+    });
+
+    it("delivers conversion and extraction ids on their own queues, keyed by dedupe key", async () => {
+        const db = makeDb({ insertId: "row-7" });
+        await enqueueDbJob(db as never, {
+            kind: "extraction.extract",
+            payload: {},
+            dedupeKey: "extract_r_w",
+        });
+        expect(enqueueAppJobDelivery).toHaveBeenCalledWith("row-7", {
+            delayMs: 0,
+            kind: "extraction.extract",
+            jobId: "extract_r_w",
+        });
+    });
+
+    it("delivers nothing for a deduplicated enqueue", async () => {
+        const db = {
+            rpc: () =>
+                Promise.resolve({ data: [{ job_id: "live", deduped: true }], error: null }),
+        };
+        await expect(
+            enqueueDbJob(db as never, { kind: "x", payload: {}, dedupeKey: "k" }),
+        ).resolves.toEqual({ id: "live", deduped: true });
+        expect(enqueueAppJobDelivery).not.toHaveBeenCalled();
     });
 
     it("a failed delivery does not fail the enqueue — the poll backstop covers it", async () => {
@@ -121,9 +152,9 @@ describe("runAppJobDelivery", () => {
         // uses the real DB_JOB_HANDLERS; instead verify via the claim + the
         // done-update the state machine writes for an unknown kind (failed).
         const db = makeDb({ claimRows: [CLAIMED] });
-        await runAppJobDelivery({ dbJobId: "row-1" }, db as never);
+        await runAppJobDelivery({ dbJobId: ROW }, db as never);
         expect(db.rpcCalls[0][0]).toBe("claim_db_job");
-        expect(db.rpcCalls[0][1]).toMatchObject({ p_id: "row-1" });
+        expect(db.rpcCalls[0][1]).toMatchObject({ p_id: ROW });
         // test.kind is not registered → the state machine marks it failed,
         // proving the claimed row went through processClaimedJob.
         expect(db.updates[0]).toMatchObject({ status: "failed" });
@@ -132,13 +163,13 @@ describe("runAppJobDelivery", () => {
 
     it("no-ops when the claim matches nothing (duplicate delivery)", async () => {
         const db = makeDb({ claimRows: [] });
-        await runAppJobDelivery({ dbJobId: "row-1" }, db as never);
+        await runAppJobDelivery({ dbJobId: ROW }, db as never);
         expect(db.updates).toHaveLength(0);
     });
 
     it("leaves the row untouched on claim errors (poll backstop will claim it)", async () => {
         const db = makeDb({ claimError: "connection refused" });
-        await runAppJobDelivery({ dbJobId: "row-1" }, db as never);
+        await runAppJobDelivery({ dbJobId: ROW }, db as never);
         expect(db.updates).toHaveLength(0);
     });
 
@@ -153,7 +184,7 @@ describe("runAppJobDelivery", () => {
         reportError.mockClear();
         try {
             const db = makeDb({ claimError: "connection refused" });
-            await runAppJobDelivery({ dbJobId: "row-1" }, db as never);
+            await runAppJobDelivery({ dbJobId: ROW }, db as never);
             expect(reportError).toHaveBeenCalledTimes(1);
             const [reported, context] = reportError.mock.calls[0]!;
             expect(reported).toBeInstanceOf(Error);
@@ -170,6 +201,45 @@ describe("runAppJobDelivery", () => {
     });
 });
 
+describe("a delivery is trusted for a row id and nothing else", () => {
+    it("ignores every other field and runs the row the claim returns", async () => {
+        const db = makeDb({ claimRows: [CLAIMED] });
+        const forged = {
+            dbJobId: ROW,
+            kind: "account.delete",
+            payload: { userId: "victim" },
+        } as unknown as AppJobDelivery;
+        await runAppJobDelivery(forged, db as never);
+        expect(db.rpcCalls).toEqual([
+            ["claim_db_job", { p_id: ROW, p_stale_seconds: 600 }],
+        ]);
+        // The row's own kind (unregistered here) decided what ran, not the
+        // delivery's: the state machine failed it as an unknown kind.
+        expect(db.updates[0]).toMatchObject({
+            status: "failed",
+            last_error: "unknown job kind: test.kind",
+        });
+    });
+
+    it.each([
+        ["no id", {}],
+        ["a non-uuid id", { dbJobId: "../../etc" }],
+        ["a number", { dbJobId: 42 }],
+        ["a legacy payload", { documentId: "d", versionId: "v", userId: "u", storagePath: "k" }],
+    ])("drops a delivery with %s without touching the database", async (_name, data) => {
+        const db = makeDb({ claimRows: [CLAIMED] });
+        await runAppJobDelivery(data as unknown as AppJobDelivery, db as never);
+        expect(db.rpcCalls).toEqual([]);
+        expect(db.updates).toEqual([]);
+    });
+
+    it("accepts only a uuid as the delivered id", () => {
+        expect(deliveredJobId({ dbJobId: ROW })).toBe(ROW);
+        expect(deliveredJobId({ dbJobId: "x" })).toBeNull();
+        expect(deliveredJobId(null)).toBeNull();
+    });
+});
+
 describe("retry redelivery", () => {
     it("redelivers a failed job at its backoff time instead of waiting for the poll", async () => {
         const db = makeDb({});
@@ -182,9 +252,10 @@ describe("retry redelivery", () => {
             },
             { ...CLAIMED, attempts: 1, max_attempts: 3 },
         );
-        expect(enqueueAppJobDelivery).toHaveBeenCalledWith("row-1", {
+        expect(enqueueAppJobDelivery).toHaveBeenCalledWith(ROW, {
             delayMs: 30_000,
             attempt: 1,
+            kind: "test.kind",
         });
     });
 });

@@ -32,14 +32,11 @@ describe("producer-side Redis delivery is deadline-bounded", () => {
     }, 10_000);
 
     it("enqueueDbJob still resolves — the durable row is what matters", async () => {
-        // Minimal chainable Supabase double: the insert succeeds, so the only
-        // thing that can stall enqueueDbJob is the Redis delivery below it.
-        const q: Record<string, unknown> = {};
-        for (const m of ["select", "eq", "in", "limit"]) q[m] = () => q;
-        q.insert = () => q;
-        q.single = async () => ({ data: { id: "row-1" }, error: null });
-        q.maybeSingle = async () => ({ data: null, error: null });
-        const db = { from: () => q } as never;
+        // Minimal Supabase double: the enqueue succeeds, so the only thing
+        // that can stall enqueueDbJob is the Redis delivery below it.
+        const db = {
+            rpc: async () => ({ data: [{ job_id: "row-1", deduped: false }], error: null }),
+        } as never;
 
         const errors: unknown[] = [];
         const spy = vi

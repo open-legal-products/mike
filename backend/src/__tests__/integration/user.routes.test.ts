@@ -1765,7 +1765,11 @@ describe("user.routes", () => {
 
         it("POST /user/exports reports a failed enqueue as export.failed and answers an opaque 500", async () => {
             const cause = { code: "08006", message: "connection lost" };
-            supabaseState.tables.db_jobs = { data: null, error: cause };
+            supabaseRpc.mockImplementation(async (fn: unknown) =>
+                fn === "enqueue_job"
+                    ? { data: null, error: cause }
+                    : { data: null, error: null },
+            );
 
             const res = await request(app)
                 .post("/user/exports")

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { dbJobsRpc } from "../../../__tests__/helpers/enqueueJobRpc";
 import * as storage from "../../../lib/storage";
 import { copyDocumentsToSkillAssets } from "../skills.assets";
 import { createSkill, updateSkill } from "../skills.crud";
@@ -255,7 +256,10 @@ describe("updateSkill visibility", () => {
                     storage_path: "source/report.docx", pdf_storage_path: "source/report.pdf",
                 }],
             });
-            Object.assign(fake.db, { rpc: vi.fn().mockResolvedValue({ error: null }) });
+            const jobs = dbJobsRpc(fake.tables);
+            Object.assign(fake.db, {
+                rpc: vi.fn(async (name: string, args: unknown) => jobs(name, args) ?? { error: null }),
+            });
             return fake;
         }
 
@@ -277,7 +281,8 @@ describe("updateSkill visibility", () => {
                 .resolves.toEqual({ ok: false, kind: "not_editable" });
             expect(copy).toHaveBeenCalledTimes(2);
             expect(tables.documents).toHaveLength(1);
-            expect(db.rpc).not.toHaveBeenCalled();
+            // Only the cleanup job is queued: nothing is published.
+            expect(vi.mocked(db.rpc).mock.calls.map(([name]) => name)).toEqual(["enqueue_job"]);
             expect(tables.db_jobs).toMatchObject([{
                 kind: "storage.cleanup",
                 payload: { keys: copy.mock.calls.map(([, target]) => target) },

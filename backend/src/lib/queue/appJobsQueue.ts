@@ -3,67 +3,101 @@ import type IORedis from "ioredis";
 import { getRedisProducerConnection, withRedisTimeout, watchQueueErrors } from "./connection";
 
 /**
- * BullMQ *delivery* queue for the DB-backed registry jobs (audit, deletion,
- * storage cleanup, exports, …) — the fast half of the transactional-outbox
- * pattern.
+ * BullMQ *delivery* queues for the DB-backed registry jobs (audit, deletion,
+ * storage cleanup, exports, conversion, extraction, …) — the fast half of the
+ * transactional-outbox pattern.
  *
  * The db_jobs row is the durable record and the ONLY authority on execution:
- * this queue merely carries the row's id to a worker immediately instead of
- * waiting for the poller. The worker claims the row through Postgres
- * (claim_db_job), so a lost delivery is recovered by the poll backstop and a
- * duplicated delivery claims zero rows. Consequently these jobs need no
- * BullMQ retries (attempts: 1) and no history (removed on completion either
- * way).
+ * a delivery carries nothing but the row's id, so a worker picks it up
+ * immediately instead of waiting for the poller. The worker claims the row
+ * through Postgres (claim_db_job) and reads everything else from it, so a
+ * lost delivery is recovered by the poll backstop, a duplicated delivery
+ * claims zero rows, and a delivery forged by anything that can reach Redis
+ * can only make a worker claim a row that was already queued through
+ * enqueue_job. Consequently these jobs need no BullMQ retries (attempts: 1)
+ * and no history (removed on completion either way).
+ *
+ * Conversion and extraction keep their own queues, and so their own worker
+ * concurrency: a long tabular run must not hold every slot that the audit
+ * trail, exports and account erasure share.
  */
 export const APP_JOBS_QUEUE = "app-jobs";
+/** Legacy Office → PDF conversion deliveries (conversion.convert rows). */
+export const CONVERSION_QUEUE = "document-conversion";
+/** Tabular cell extraction deliveries (extraction.extract rows). */
+export const EXTRACTION_QUEUE = "tabular-extraction";
 
 export interface AppJobDelivery {
-    /** db_jobs.id to claim and run. */
+    /** db_jobs.id to claim and run. Nothing else is read from a delivery. */
     dbJobId: string;
 }
 
-let queue: Queue<AppJobDelivery> | null = null;
-let queueConnection: IORedis | null = null;
+const QUEUE_BY_KIND: Readonly<Record<string, string>> = {
+    "conversion.convert": CONVERSION_QUEUE,
+    "extraction.extract": EXTRACTION_QUEUE,
+};
 
-export function getAppJobsQueue(): Queue<AppJobDelivery> {
+/** The delivery queue a job kind's ids travel on. */
+export function deliveryQueueName(kind?: string | null): string {
+    return (kind && QUEUE_BY_KIND[kind]) || APP_JOBS_QUEUE;
+}
+
+const queues = new Map<
+    string,
+    { queue: Queue<AppJobDelivery>; connection: IORedis }
+>();
+
+export function getDeliveryQueue(name: string): Queue<AppJobDelivery> {
     // The producer connection is replaced when it wedges (see connection.ts);
     // a Queue still holding the dead client can never deliver again, so
     // compare identity on every call and rebuild on a fresh connection.
     const connection = getRedisProducerConnection();
-    if (queue && queueConnection !== connection) {
-        const stale = queue;
-        queue = null;
+    const held = queues.get(name);
+    if (held && held.connection !== connection) {
+        queues.delete(name);
         void Promise.resolve()
-            .then(() => stale.close())
+            .then(() => held.queue.close())
             .catch(() => {});
     }
-    if (!queue) {
-        queue = new Queue<AppJobDelivery>(APP_JOBS_QUEUE, { connection });
-        watchQueueErrors(queue, "producer", APP_JOBS_QUEUE);
-        queueConnection = connection;
-    }
+    const current = queues.get(name);
+    if (current) return current.queue;
+    const queue = new Queue<AppJobDelivery>(name, { connection });
+    watchQueueErrors(queue, "producer", name);
+    queues.set(name, { queue, connection });
     return queue;
+}
+
+export function getAppJobsQueue(): Queue<AppJobDelivery> {
+    return getDeliveryQueue(APP_JOBS_QUEUE);
 }
 
 /**
  * Deliver one db_jobs row id, optionally delayed (used to redeliver a retry
  * at its backoff time). The jobId carries the attempt so a retry's delivery
- * never dedupes against a still-draining earlier delivery of the same row.
+ * never dedupes against a still-draining earlier delivery of the same row;
+ * `jobId` overrides it (conversion and extraction use the row's dedupe key,
+ * which is also what their stale-work sweeps look a job up by).
  */
 export function enqueueAppJobDelivery(
     dbJobId: string,
-    opts?: { delayMs?: number; attempt?: number },
+    opts?: {
+        delayMs?: number;
+        attempt?: number;
+        /** The row's kind, which picks its delivery queue. */
+        kind?: string | null;
+        jobId?: string;
+    },
 ) {
     // Deadline-bounded: this runs on request threads (chat audit fan-out,
     // account deletion, export scheduling). The db_jobs row is already
     // committed, so a timeout here costs latency on the job, never the job.
     return withRedisTimeout("app-jobs delivery", () =>
-        getAppJobsQueue().add(
+        getDeliveryQueue(deliveryQueueName(opts?.kind)).add(
             "deliver",
             { dbJobId },
             {
-                // Underscores, not ':' — see conversionJobId's note on BullMQ ids.
-                jobId: `dbjob_${dbJobId}_${opts?.attempt ?? 0}`,
+                // Underscores, not ':' — BullMQ reserves ':' in custom ids.
+                jobId: opts?.jobId ?? `dbjob_${dbJobId}_${opts?.attempt ?? 0}`,
                 attempts: 1,
                 ...(opts?.delayMs && opts.delayMs > 0
                     ? { delay: opts.delayMs }
@@ -75,9 +109,21 @@ export function enqueueAppJobDelivery(
     );
 }
 
-export async function closeAppJobsQueue(): Promise<void> {
-    if (queue) {
-        await queue.close();
-        queue = null;
-    }
+async function closeDeliveryQueue(name: string): Promise<void> {
+    const held = queues.get(name);
+    if (!held) return;
+    queues.delete(name);
+    await held.queue.close();
+}
+
+export function closeAppJobsQueue(): Promise<void> {
+    return closeDeliveryQueue(APP_JOBS_QUEUE);
+}
+
+export function closeConversionDeliveryQueue(): Promise<void> {
+    return closeDeliveryQueue(CONVERSION_QUEUE);
+}
+
+export function closeExtractionDeliveryQueue(): Promise<void> {
+    return closeDeliveryQueue(EXTRACTION_QUEUE);
 }

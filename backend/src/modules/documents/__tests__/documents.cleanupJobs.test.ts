@@ -278,18 +278,14 @@ describe("document cleanup job", () => {
   it("asks redis to deliver the trigger's cleanup rows after a delete", async () => {
     vi.stubEnv("REDIS_URL", "redis://localhost:6379");
     const fake = coalescingDb([
-      { table: "db_jobs", data: [{ id: "trigger-row" }, { id: "trigger-row-2" }] },
+      { rpc: "pending_document_cleanup_job_ids", data: ["trigger-row", "trigger-row-2"] },
     ]);
     await completeInlineDocumentCleanup(fake.db, []);
     expect(appJobs.enqueueAppJobDelivery.mock.calls.flat()).toEqual([
       "trigger-row",
       "trigger-row-2",
     ]);
-    expect(fake.calls[0].filters).toEqual([
-      ["eq", "kind", "document.cleanup"],
-      ["eq", "status", "pending"],
-      ["limit", 5],
-    ]);
+    expect(fake.calls[0].args).toEqual({ p_limit: 5 });
     fake.done();
   });
 

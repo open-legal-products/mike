@@ -15,47 +15,32 @@ vi.mock("../../observability/sentry", async (importOriginal) => {
 });
 
 import { diagnosticErrorTags } from "../../observability/sentryPrivacy";
-import { enqueueDbJob, enqueueStorageCleanup } from "../enqueue";
+import {
+    enqueueDbJob,
+    enqueueStorageCleanup,
+    liveDbJobDedupeKeys,
+    liveDbJobExists,
+} from "../enqueue";
 
-// db double: insert(...).select(...).single() resolves `insertResult`;
-// the dedupe lookup select(...).eq/in/limit/maybeSingle resolves `existing`.
+// db double: rpc("enqueue_job", args) resolves `rpcResult`; every call's
+// function and arguments are recorded.
 function makeDb(opts: {
-    insertResult: { data: unknown; error: { code?: string; message: string } | null };
-    existing?: { id: string } | null;
+    rpcResult: { data: unknown; error: { code?: string; message: string } | null };
 }) {
-    const inserts: Record<string, unknown>[] = [];
-    function from() {
-        const b: Record<string, unknown> = {
-            insert(payload: Record<string, unknown>) {
-                inserts.push(payload);
-                return b;
-            },
-            select() {
-                return b;
-            },
-            eq() {
-                return b;
-            },
-            in() {
-                return b;
-            },
-            limit() {
-                return b;
-            },
-            single() {
-                return Promise.resolve(opts.insertResult);
-            },
-            maybeSingle() {
-                return Promise.resolve({
-                    data: opts.existing ?? null,
-                    error: null,
-                });
-            },
-        };
-        return b;
-    }
-    return { inserts, from };
+    const calls: { fn: string; args: Record<string, unknown> }[] = [];
+    return {
+        calls,
+        rpc(fn: string, args: Record<string, unknown>) {
+            calls.push({ fn, args });
+            return Promise.resolve(opts.rpcResult);
+        },
+    };
 }
+
+const queued = (id: string, deduped = false) => ({
+    data: [{ job_id: id, deduped }],
+    error: null,
+});
 
 beforeEach(() => {
     deleteFile.mockClear();
@@ -63,10 +48,8 @@ beforeEach(() => {
 });
 
 describe("enqueueDbJob", () => {
-    it("inserts the job and returns its id", async () => {
-        const db = makeDb({
-            insertResult: { data: { id: "j1" }, error: null },
-        });
+    it("queues through enqueue_job and returns the new job's id", async () => {
+        const db = makeDb({ rpcResult: queued("j1") });
         const out = await enqueueDbJob(db as never, {
             kind: "export.build",
             payload: { userId: "u" },
@@ -74,21 +57,42 @@ describe("enqueueDbJob", () => {
             maxAttempts: 3,
         });
         expect(out).toEqual({ id: "j1", deduped: false });
-        expect(db.inserts[0]).toMatchObject({
-            kind: "export.build",
-            dedupe_key: "export:u:account",
-            max_attempts: 3,
+        // Never the table: db_jobs is closed to signed-in users.
+        expect(db.calls).toEqual([
+            {
+                fn: "enqueue_job",
+                args: {
+                    p_kind: "export.build",
+                    p_payload: { userId: "u" },
+                    p_dedupe_key: "export:u:account",
+                    p_max_attempts: 3,
+                    p_run_at: null,
+                },
+            },
+        ]);
+    });
+
+    it("passes the optional fields as nulls when the caller leaves them out", async () => {
+        const db = makeDb({ rpcResult: queued("j2") });
+        await enqueueDbJob(db as never, { kind: "audit.chat_turn", payload: {} });
+        expect(db.calls[0].args).toEqual({
+            p_kind: "audit.chat_turn",
+            p_payload: {},
+            p_dedupe_key: null,
+            p_max_attempts: null,
+            p_run_at: null,
         });
     });
 
-    it("treats a unique violation on the dedupe key as success (already queued)", async () => {
-        const db = makeDb({
-            insertResult: {
-                data: null,
-                error: { code: "23505", message: "duplicate key value" },
-            },
-            existing: { id: "live-1" },
-        });
+    it("forwards a delayed start", async () => {
+        const db = makeDb({ rpcResult: queued("j3") });
+        const runAt = new Date(Date.now() + 60_000).toISOString();
+        await enqueueDbJob(db as never, { kind: "x", payload: {}, runAt });
+        expect(db.calls[0].args.p_run_at).toBe(runAt);
+    });
+
+    it("reports a deduplicated enqueue as success with the live job's id", async () => {
+        const db = makeDb({ rpcResult: queued("live-1", true) });
         const out = await enqueueDbJob(db as never, {
             kind: "export.build",
             payload: {},
@@ -97,12 +101,22 @@ describe("enqueueDbJob", () => {
         expect(out).toEqual({ id: "live-1", deduped: true });
     });
 
+    it("reports a dedupe whose live job finished meanwhile with a null id", async () => {
+        const db = makeDb({ rpcResult: { data: [{ job_id: null, deduped: true }], error: null } });
+        const out = await enqueueDbJob(db as never, {
+            kind: "export.build",
+            payload: {},
+            dedupeKey: "export:u:account",
+        });
+        expect(out).toEqual({ id: null, deduped: true });
+    });
+
     // The thrown error names the kind and keeps PostgREST's answer as the
     // cause, so the caller that reports it gets the SQLSTATE as failure_code
     // instead of a bare "[dbq] enqueue ... failed" string.
     it("throws a dbq.enqueue_failed error carrying the PostgREST cause", async () => {
-        const pgError = { code: "42P01", message: "relation db_jobs does not exist" };
-        const db = makeDb({ insertResult: { data: null, error: pgError } });
+        const pgError = { code: "42501", message: "job not allowed: documentId" };
+        const db = makeDb({ rpcResult: { data: null, error: pgError } });
         const thrown = await enqueueDbJob(db as never, {
             kind: "export.build",
             payload: {},
@@ -113,13 +127,13 @@ describe("enqueueDbJob", () => {
         });
         expect(diagnosticErrorTags(thrown)).toEqual({
             error_kind: "dbq.enqueue_failed",
-            failure_code: "42P01",
+            failure_code: "42501",
         });
     });
 
-    it("throws on real insert failures so callers can fall back", async () => {
+    it("throws on real failures so callers can fall back", async () => {
         const db = makeDb({
-            insertResult: {
+            rpcResult: {
                 data: null,
                 error: { code: "XX000", message: "connection refused" },
             },
@@ -128,18 +142,54 @@ describe("enqueueDbJob", () => {
             enqueueDbJob(db as never, { kind: "x", payload: {} }),
         ).rejects.toThrow(/connection refused/);
     });
+
+    it("throws when the function answers with no row", async () => {
+        const db = makeDb({ rpcResult: { data: [], error: null } });
+        await expect(
+            enqueueDbJob(db as never, { kind: "x", payload: {} }),
+        ).rejects.toThrow(/enqueue x failed/);
+    });
+});
+
+describe("job liveness", () => {
+    it("asks live_db_job_keys once for the whole batch", async () => {
+        const db = makeDb({ rpcResult: { data: ["a", "c"], error: null } });
+        const live = await liveDbJobDedupeKeys(db as never, ["a", "b", "c"]);
+        expect([...live].sort()).toEqual(["a", "c"]);
+        expect(db.calls).toEqual([
+            { fn: "live_db_job_keys", args: { p_dedupe_keys: ["a", "b", "c"] } },
+        ]);
+    });
+
+    it("makes no call for an empty batch", async () => {
+        const db = makeDb({ rpcResult: { data: [], error: null } });
+        expect(await liveDbJobDedupeKeys(db as never, [])).toEqual(new Set());
+        expect(db.calls).toHaveLength(0);
+    });
+
+    it("answers one key through the same function", async () => {
+        const db = makeDb({ rpcResult: { data: ["k"], error: null } });
+        expect(await liveDbJobExists(db as never, "k")).toBe(true);
+        const none = makeDb({ rpcResult: { data: [], error: null } });
+        expect(await liveDbJobExists(none as never, "k")).toBe(false);
+    });
+
+    it("throws when liveness cannot be answered", async () => {
+        const db = makeDb({ rpcResult: { data: null, error: { code: "42501", message: "not allowed" } } });
+        await expect(liveDbJobDedupeKeys(db as never, ["a"])).rejects.toMatchObject({ code: "42501" });
+    });
 });
 
 describe("enqueueStorageCleanup", () => {
     it("is a no-op with nothing to clean", async () => {
-        const db = makeDb({ insertResult: { data: { id: "j" }, error: null } });
+        const db = makeDb({ rpcResult: queued("j") });
         await enqueueStorageCleanup(db as never, []);
-        expect(db.inserts).toHaveLength(0);
+        expect(db.calls).toHaveLength(0);
     });
 
     it("falls back to inline best-effort deletes when the enqueue fails", async () => {
         const db = makeDb({
-            insertResult: {
+            rpcResult: {
                 data: null,
                 error: { code: "XX000", message: "db down" },
             },
@@ -169,7 +219,7 @@ describe("enqueueStorageCleanup", () => {
     it("never throws even when the inline fallback also fails", async () => {
         deleteFile.mockRejectedValueOnce(new Error("storage down"));
         const db = makeDb({
-            insertResult: {
+            rpcResult: {
                 data: null,
                 error: { code: "XX000", message: "db down" },
             },

@@ -38,9 +38,9 @@ import { diagnosticErrorTags } from "../../lib/observability/sentryPrivacy";
 import {
     runConversionJob,
     setDocumentTerminalStatus,
-    isPermanentFailure,
 } from "../conversionWorker";
-import type { Job } from "bullmq";
+import { markConversionFailed } from "../../modules/documents/documents.conversionJobs";
+import type { DbJob } from "../../lib/dbq/types";
 import type { ConversionJobData } from "../../lib/queue/conversionQueue";
 
 type Call = {
@@ -346,25 +346,26 @@ describe("setDocumentTerminalStatus", () => {
     });
 });
 
-describe("isPermanentFailure", () => {
-    const job = (attemptsMade: number, attempts?: number) =>
-        ({
-            attemptsMade,
-            opts: { attempts },
-        }) as unknown as Job<ConversionJobData>;
+// Retries exhausted: the runner's permanent-failure hook does what the BullMQ
+// worker's "failed" handler used to, from the db_jobs row rather than from a
+// payload that travelled through Redis.
+describe("markConversionFailed", () => {
+    const job = (payload: Partial<ConversionJobData>) =>
+        ({ id: "j", kind: "conversion.convert", payload }) as unknown as DbJob;
 
-    it("is false while retries remain", () => {
-        expect(isPermanentFailure(job(1, 3))).toBe(false);
-        expect(isPermanentFailure(job(2, 3))).toBe(false);
+    it("marks an initial-upload document error", async () => {
+        const db = makeDb();
+        await markConversionFailed(db as never, job({ documentId: "doc-1", versionId: "v" }));
+        expect(db.calls).toHaveLength(1);
+        expect(db.calls[0]).toMatchObject({ table: "documents", update: { status: "error" } });
     });
 
-    it("is true once retries are exhausted", () => {
-        expect(isPermanentFailure(job(3, 3))).toBe(true);
-        expect(isPermanentFailure(job(4, 3))).toBe(true);
-    });
-
-    it("defaults to a single attempt when opts.attempts is unset", () => {
-        expect(isPermanentFailure(job(1))).toBe(true);
-        expect(isPermanentFailure(job(0))).toBe(false);
+    it("leaves a version flow's healthy document untouched", async () => {
+        const db = makeDb();
+        await markConversionFailed(
+            db as never,
+            job({ documentId: "doc-1", versionId: "v", finalizeDocumentStatus: false }),
+        );
+        expect(db.calls).toHaveLength(0);
     });
 });

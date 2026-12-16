@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { enqueuedJobResult, enqueuedJobRow } from "../helpers/enqueueJobRpc";
 import request from "supertest";
 import { isReported } from "../../lib/observability/sentry";
 import { streamAiSdk } from "../../lib/llm/aiSdk";
@@ -328,6 +329,10 @@ function mockSupabase() {
     from: vi.fn((table: string) => makeQuery(table)),
     rpc: vi.fn(async (name: string, args: unknown) => {
       dbRpcCalls.push({ name, args });
+      if (name === "enqueue_job") {
+        dbInserts.push({ table: "db_jobs", value: enqueuedJobRow(args) });
+        return enqueuedJobResult();
+      }
       if (name === "append_chat_assistant_events" && dbControl.appendEventsGate) {
         await dbControl.appendEventsGate;
       }

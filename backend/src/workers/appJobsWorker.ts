@@ -9,7 +9,23 @@ import {
 import { processClaimedJob } from "../lib/dbq/runner";
 import { DB_JOB_HANDLERS, DB_JOB_FAILURE_HOOKS } from "../jobs/registry";
 import { createServerSupabase } from "../lib/supabase";
+import { log } from "../lib/log";
 import type { Db, DbJob } from "../lib/dbq/types";
+
+const UUID_RE =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The db_jobs id a delivery names, or null. A delivery is trusted for that id
+ * and nothing else: every other field is ignored, and the job itself is read
+ * from the row the claim returns. Anything that can write to Redis can
+ * therefore only ask a worker to claim a row that enqueue_job (or the secret
+ * key) already wrote, and only once it is due.
+ */
+export function deliveredJobId(data: unknown): string | null {
+    const id = (data as { dbJobId?: unknown } | null | undefined)?.dbJobId;
+    return typeof id === "string" && UUID_RE.test(id) ? id : null;
+}
 
 /**
  * The fast half of the DB queue when Redis is configured: BullMQ delivers a
@@ -19,17 +35,26 @@ import type { Db, DbJob } from "../lib/dbq/types";
  * Claiming through Postgres — not trusting the delivery — is what makes the
  * outbox safe: a duplicate delivery (BullMQ replay, poll backstop racing the
  * delivery, an operator re-enqueue) matches zero rows on the conditional
- * claim and becomes a no-op. A delivery for a row that is not yet due (clock
- * skew on a delayed retry) also claims nothing; the poll backstop runs it
- * when it is due. Delivery jobs themselves never retry (attempts: 1) — the
- * durable record and the poller are the retry mechanism.
+ * claim and becomes a no-op, as does an id that names no row. A delivery for
+ * a row that is not yet due (clock skew on a delayed retry) also claims
+ * nothing; the poll backstop runs it when it is due. Delivery jobs themselves
+ * never retry (attempts: 1) — the durable record and the poller are the retry
+ * mechanism.
  */
 export async function runAppJobDelivery(
     data: AppJobDelivery,
     db: Db = createServerSupabase(),
 ): Promise<void> {
+    const dbJobId = deliveredJobId(data);
+    if (!dbJobId) {
+        // Not a delivery this code ever sends (a malformed id, or a job left
+        // in a queue by an older release that carried its whole payload
+        // through Redis). Dropped: the payload is never acted on.
+        log.warn("app-jobs", "delivery without a db_jobs id dropped", {});
+        return;
+    }
     const { data: rows, error } = await db.rpc("claim_db_job", {
-        p_id: data.dbJobId,
+        p_id: dbJobId,
         p_stale_seconds: 600,
     });
     if (error) {
@@ -41,32 +66,38 @@ export async function runAppJobDelivery(
         const failure = asReportableError(error, runAppJobDelivery);
         reportError(failure, {
             tags: { component: "app-jobs", stage: "claim" },
-            extra: { db_job_id: data.dbJobId },
+            extra: { db_job_id: dbJobId },
             fingerprint: ["app-jobs-claim-failed"],
         });
         console.error("[app-jobs] claim failed", {
-            dbJobId: data.dbJobId,
+            dbJobId,
             error: failure,
         });
         return;
     }
     const job = ((rows ?? []) as DbJob[])[0];
-    if (!job) return; // already claimed/finished elsewhere, or not yet due
+    if (!job) return; // already claimed/finished elsewhere, unknown, or not yet due
     await processClaimedJob(db, DB_JOB_HANDLERS, job, DB_JOB_FAILURE_HOOKS);
 }
 
-let worker: Worker<AppJobDelivery> | null = null;
-
-export function createAppJobsWorker(): Worker<AppJobDelivery> {
-    if (worker) return worker;
-    worker = new Worker<AppJobDelivery>(
-        APP_JOBS_QUEUE,
+/**
+ * A worker on one delivery queue. App-jobs, conversion and extraction differ
+ * only in their queue and concurrency: each delivery is a db_jobs id run by
+ * runAppJobDelivery.
+ */
+export function createDeliveryWorker(
+    queueName: string,
+    concurrency: number,
+    component: string,
+): Worker<AppJobDelivery> {
+    const worker = new Worker<AppJobDelivery>(
+        queueName,
         async (job: Job<AppJobDelivery>) => {
             await runAppJobDelivery(job.data);
         },
         {
             connection: getRedisConnection(),
-            concurrency: 5,
+            concurrency,
             stalledInterval: 30_000,
             maxStalledCount: 2,
         },
@@ -76,14 +107,22 @@ export function createAppJobsWorker(): Worker<AppJobDelivery> {
         // Only infrastructure errors land here (processClaimedJob contains
         // handler errors itself); the db_jobs row stays claimable.
         reportError(err, {
-            tags: { component: "app-jobs", stage: "delivery" },
+            tags: { component, stage: "delivery" },
             extra: { job_id: job?.id },
         });
-        console.error("[app-jobs] delivery processing failed", {
+        console.error(`[${component}] delivery processing failed`, {
             jobId: job?.id,
             err,
         });
     });
+    return worker;
+}
+
+let worker: Worker<AppJobDelivery> | null = null;
+
+export function createAppJobsWorker(): Worker<AppJobDelivery> {
+    if (worker) return worker;
+    worker = createDeliveryWorker(APP_JOBS_QUEUE, 5, "app-jobs");
     return worker;
 }
 

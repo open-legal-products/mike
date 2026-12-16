@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { enqueuedJobResult, enqueuedJobRow } from "../helpers/enqueueJobRpc";
 import request from "supertest";
 
 // Settings > Privacy & Data exports cover one workspace, named by
@@ -45,7 +46,11 @@ function makeQuery(table: string) {
 vi.mock("../../lib/supabase", () => ({
     createServerSupabase: vi.fn(() => ({
         from: vi.fn((table: string) => makeQuery(table)),
-        rpc: vi.fn(async () => ({ data: null, error: null })),
+        rpc: vi.fn(async (fn: string, args: unknown) => {
+            if (fn !== "enqueue_job") return { data: null, error: null };
+            state.insertedJobs.push(enqueuedJobRow(args));
+            return enqueuedJobResult();
+        }),
     })),
 }));
 

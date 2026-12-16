@@ -304,6 +304,7 @@ async function runClaimedJob(
                 await enqueueAppJobDelivery(job.id, {
                     delayMs,
                     attempt: job.attempts,
+                    kind: job.kind,
                 });
             } catch (redeliverErr) {
                 console.error(
