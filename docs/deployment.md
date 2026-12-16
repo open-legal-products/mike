@@ -778,10 +778,17 @@ request that has no signed-in user, or to write a table users may not:
 - first-run account setup (`/auth/setup`) and the sign-in options it reads
   when first-run setup is enabled: create the first account with the setup
   step before switching;
-- redeeming the Word add-in's sign-in handoff (`POST /auth/handoff`);
-- usage totals for stored provider keys (they are not recorded);
-- an organization-wide purge of chats, tabular reviews or projects (memories
-  and playbooks are purged through owner-only functions).
+- redeeming the Word add-in's sign-in handoff (`POST /auth/handoff`), so the
+  add-in's Google sign-in does not complete;
+- usage totals for model calls made by the API (chat, tabular and memory
+  turns): they are not recorded, for the deployment's own key or a stored
+  one, and the usage page under-reports. Calls the worker makes are recorded.
+
+The two sign-in routes answer 501 `not_available_on_this_deployment`.
+
+In `user` mode, in one process or split, an organization-wide purge of
+chats, tabular reviews or projects is refused (409); memories and playbooks
+are purged through owner-only functions.
 
 A chat or tabular run that outlasts the user's session token (one hour by
 default) loses database access part-way. Set the Supabase JWT expiry with
@@ -800,7 +807,10 @@ bash scripts/run-role.sh storage-broker node dist/storageBroker.js
 
 - Broker: the storage settings (`R2_*` or `STORAGE_DRIVER=fs`),
   `DOWNLOAD_SIGNING_SECRET`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
-  `SUPABASE_GATE_SECRET`. It listens on
+  `SUPABASE_GATE_SECRET`. With `STORAGE_DRIVER=fs` also `BACKEND_PUBLIC_URL`,
+  the API's public address: upload and download links are signed against it,
+  and default to `http://localhost:3001` (the worker needs it too when it
+  does not share the API's port). It listens on
   `STORAGE_BROKER_HOST:STORAGE_BROKER_PORT` (default `127.0.0.1:3002`).
 - API: `STORAGE_BROKER_URL` pointing at it, and none of the bucket keys or
   the signing secret; the API refuses to start if it has them.

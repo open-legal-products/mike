@@ -33,6 +33,7 @@ import { requestOriginIsWordAddin } from "../../lib/origins";
 import { createServerSupabase } from "../../lib/supabase";
 import { createUserSupabase } from "../../lib/userDb";
 import { requestsActAsUser } from "../../lib/requestAccessMode";
+import { apiRunsWithoutWorkers } from "../../lib/dbAccessMode";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
 import { requireTrustedOrigin } from "../../middleware/trustedOrigin";
@@ -269,8 +270,30 @@ authRouter.get("/options", asyncRoute(async (_req, res) => {
 }));
 
 // First-run setup: create the instance's first account and sign it in.
+/**
+ * A route that has no signed-in user to act as needs the secret key, which
+ * the API of a split deployment is never given (docs/deployment.md, "Taking
+ * the secret key out of the API process"). Says so, instead of failing as an
+ * internal error.
+ */
+function refuseWithoutSecretKey(res: Response): boolean {
+  if (
+    !requestsActAsUser() ||
+    !apiRunsWithoutWorkers(process.env) ||
+    process.env.SUPABASE_SECRET_KEY
+  ) {
+    return false;
+  }
+  res.status(501).json({
+    code: "not_available_on_this_deployment",
+    detail: "This sign-in step is not available on this deployment.",
+  });
+  return true;
+}
+
 authRouter.post("/setup", asyncRoute(async (req, res) => {
   setOperation("auth.setup");
+  if (refuseWithoutSecretKey(res)) return;
   const parsed = signupSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res, parsed.error.issues);
 
@@ -437,6 +460,7 @@ authRouter.post("/handoff", asyncRoute(async (req, res) => {
     });
     return;
   }
+  if (refuseWithoutSecretKey(res)) return;
 
   try {
     const handoff = await consumeWordHandoff({
