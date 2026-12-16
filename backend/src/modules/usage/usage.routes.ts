@@ -8,7 +8,7 @@
 import { Router } from "express";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
-import { createServerSupabase } from "../../lib/supabase";
+import { requestDb } from "../../lib/userDb";
 import { sendServiceFailure } from "../../lib/serviceResult";
 import { getApiKeyUsage } from "./usage.service";
 
@@ -16,7 +16,7 @@ export const usageRouter = Router();
 usageRouter.use(requireAuth);
 
 usageRouter.get("/", asyncRoute(async (req, res) => {
-  const result = await getApiKeyUsage(createServerSupabase(), {
+  const result = await getApiKeyUsage(requestDb(res), {
     userId: res.locals.userId as string,
     query: req.query as Record<string, unknown>,
   });

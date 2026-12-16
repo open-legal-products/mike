@@ -13,6 +13,7 @@ import { withKind, type ErrorKind } from "../../lib/appError";
 import { reportError } from "../../lib/observability/sentry";
 import type { AdminAuth, RequestAuth } from "../../lib/auth/types";
 import type { Db } from "../../lib/supabase";
+import { createTokenVerifier, dbAccessMode } from "../../lib/userDb";
 
 /**
  * The failure as the route's sendInternalError should report it: its kind
@@ -96,18 +97,13 @@ export async function deleteUserAccount(
                 error: deletionFailure("account.delete_failed", "request_account_deletion failed", requestError),
             };
         }
-        if (!dbJobsEnabled()) {
-            // Shares go by the address on record with the request, as in the
-            // worker: the one this HTTP request came with may have been replaced
-            // before the deletion was recorded. Since then it cannot be.
-            let address: string | null | undefined = userEmail;
-            if (accounts.deletionRequests) {
-                const request = await accounts.deletionRequests.verify({ userId, jobId: jobId as string });
-                if (!request) throw new Error("The deletion just recorded is not on record");
-                address = request.email;
-            }
-            await deleteUserAccountData(db, userId, address);
-            const { error } = await accounts.deleteUser(userId);
+        // In DB_ACCESS_MODE=user this process holds no secret key: the
+        // queued job is always left to the worker, which deletes the data
+        // and the Auth user with its own key.
+        const userMode = dbAccessMode() === "user";
+        if (!dbJobsEnabled() && !userMode) {
+            await deleteUserAccountData(db, userId, userEmail);
+            const { error } = await db.auth.admin.deleteUser(userId);
             if (error)
                 return {
                     ok: false,
@@ -127,7 +123,11 @@ export async function deleteUserAccount(
         // denies this account using its durable deletion flag.
         if (token) {
             try {
-                await sessions.endSessions(token);
+                // Revoking the caller's own sessions needs only their token
+                // and the publishable key; the user client cannot reach
+                // GoTrue, so user mode uses the token verifier for it.
+                const auth = userMode ? createTokenVerifier() : db;
+                await auth.auth.admin.signOut(token, "global");
             } catch (signOutErr) {
                 // The request succeeded; the revoke that did not is a
                 // warning with its own kind, logged once it is reported.

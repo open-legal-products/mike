@@ -29,6 +29,8 @@ import {
 } from "../../lib/disposableEmail";
 import { reportError, setOperation } from "../../lib/observability/sentry";
 import { requestOriginIsWordAddin } from "../../lib/origins";
+import { createServerSupabase } from "../../lib/supabase";
+import { createUserSupabase, dbAccessMode } from "../../lib/userDb";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
 import { requireTrustedOrigin } from "../../middleware/trustedOrigin";
@@ -361,7 +363,7 @@ authRouter.post("/signup/confirm", requires("emailLinks"), asyncRoute(async (req
 authRouter.get("/options", asyncRoute(async (_req, res) => {
   setOperation("auth.options");
   try {
-    res.json(await signInOptions(createAdminAuth()));
+    res.json(await signInOptions(createServerSupabase));
   } catch (error) {
     sendInternalError(
       res,
@@ -518,6 +520,12 @@ authRouter.post("/exchange", asyncRoute(async (req, res) => {
         requestId: parsed.data.handoffRequestId,
         origin: requestOrigin(req),
         session: data.session,
+        // No requireAuth here: the session was just made, so the ticket is
+        // stored as its own user rather than with the secret key.
+        db:
+          dbAccessMode() === "user"
+            ? createUserSupabase(data.session.access_token)
+            : undefined,
       });
       res.json({ handoffTicket });
       return;

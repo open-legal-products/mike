@@ -3,6 +3,43 @@ import { selectInBatches } from "./batchedQuery";
 import type { Db } from "./supabase";
 import { safeError } from "./safeError";
 import { log } from "./log";
+import { requestsActAsUser } from "./requestAccessMode";
+
+/**
+ * In DB_ACCESS_MODE=user a request can read only its own user_profiles row.
+ * Other people are looked up through lookup_profiles_by_ids and
+ * lookup_profiles_by_emails (20261216_10_rls_accounts.sql), which take exact
+ * inputs and return an address and photo only for people the caller shares
+ * something with. With the secret key the table is read as before.
+ */
+const viaLookupFunctions = () => requestsActAsUser();
+
+type ProfileLookupRow = {
+    user_id: string;
+    email: string | null;
+    display_name: string | null;
+    profile_photo?: string | null;
+};
+
+async function lookupByIds(db: Db, ids: string[]): Promise<ProfileLookupRow[]> {
+    const rows: ProfileLookupRow[] = [];
+    for (const batch of chunkArray([...new Set(ids.filter(Boolean))], 50)) {
+        const { data, error } = await db.rpc("lookup_profiles_by_ids", { p_user_ids: batch });
+        if (error) throw error;
+        rows.push(...((data ?? []) as ProfileLookupRow[]));
+    }
+    return rows;
+}
+
+async function lookupByEmails(db: Db, emails: string[]): Promise<ProfileLookupRow[]> {
+    const rows: ProfileLookupRow[] = [];
+    for (const batch of chunkArray([...new Set(emails.filter(Boolean))], 50)) {
+        const { data, error } = await db.rpc("lookup_profiles_by_emails", { p_emails: batch });
+        if (error) throw error;
+        rows.push(...((data ?? []) as ProfileLookupRow[]));
+    }
+    return rows;
+}
 
 export type ProfileUserInfo = {
     id: string;
@@ -38,16 +75,21 @@ export async function loadProfileUsersByEmail(
     db: Db,
     people: { userIds: string[]; emails: string[] },
 ) {
-    const data: { user_id: string; email: string | null; display_name: string | null; profile_photo?: string | null }[] = [];
-    for (const [column, values] of [
-        ["user_id", people.userIds],
-        ["email", people.emails.map(normalizeEmail).filter(Boolean)],
-    ] as const) {
-        for (const batch of chunkArray([...new Set(values)], 50)) {
-            const result = await db.from("user_profiles")
-                .select("user_id, email, display_name, profile_photo").in(column, batch);
-            if (result.error) throw result.error;
-            data.push(...(result.data ?? []));
+    const data: ProfileLookupRow[] = [];
+    if (viaLookupFunctions()) {
+        data.push(...(await lookupByIds(db, people.userIds)));
+        data.push(...(await lookupByEmails(db, people.emails.map(normalizeEmail).filter(Boolean))));
+    } else {
+        for (const [column, values] of [
+            ["user_id", people.userIds],
+            ["email", people.emails.map(normalizeEmail).filter(Boolean)],
+        ] as const) {
+            for (const batch of chunkArray([...new Set(values)], 50)) {
+                const result = await db.from("user_profiles")
+                    .select("user_id, email, display_name, profile_photo").in(column, batch);
+                if (result.error) throw result.error;
+                data.push(...(result.data ?? []));
+            }
         }
     }
 
@@ -69,6 +111,21 @@ export async function loadProfileUsersByEmail(
     return { userByEmail, userById };
 }
 
+/**
+ * Name and address of exact user ids, for a list the caller is already
+ * allowed to see. In user mode an address comes back only for people the
+ * caller shares something with (lookup_profiles_by_ids). Throws on failure.
+ */
+export async function loadProfileIdentitiesByIds(
+    db: Db,
+    userIds: string[],
+): Promise<ProfileLookupRow[]> {
+    if (viaLookupFunctions()) return lookupByIds(db, userIds);
+    return selectInBatches<ProfileLookupRow>("profile identity lookup", userIds, (batch) =>
+        db.from("user_profiles").select("user_id, email, display_name").in("user_id", batch),
+    );
+}
+
 export type CreatorProfile = {
     display_name: string | null;
     /** Only lists that already expose creator emails may pass this on. */
@@ -88,15 +145,20 @@ export async function loadCreatorProfiles(
     const byUserId = new Map<string, CreatorProfile>();
     let data: { user_id: unknown; display_name: unknown; email: unknown; profile_photo?: string | null }[];
     try {
-        data = await selectInBatches(
-            "creator profile lookup",
-            rows.map((row) => row.user_id),
-            (batch) =>
-                db
-                    .from("user_profiles")
-                    .select("user_id, display_name, email, profile_photo")
-                    .in("user_id", batch),
-        );
+        data = viaLookupFunctions()
+            ? await lookupByIds(
+                  db,
+                  rows.map((row) => row.user_id).filter((id): id is string => !!id),
+              )
+            : await selectInBatches(
+                  "creator profile lookup",
+                  rows.map((row) => row.user_id),
+                  (batch) =>
+                      db
+                          .from("user_profiles")
+                          .select("user_id, display_name, email, profile_photo")
+                          .in("user_id", batch),
+              );
     } catch (error) {
         log.warn("userLookup", "failed to load creator profiles", safeError(error));
         return byUserId;
@@ -116,6 +178,17 @@ export async function findProfileUserByEmail(db: Db, email: string) {
     const normalized = normalizeEmail(email);
     if (!normalized) return null;
 
+    if (viaLookupFunctions()) {
+        const [found] = await lookupByEmails(db, [normalized]);
+        return found
+            ? {
+                  id: found.user_id,
+                  email: normalized,
+                  display_name: normalizeDisplayName(found.display_name),
+              }
+            : null;
+    }
+
     const { data, error } = await db
         .from("user_profiles")
         .select("user_id, email, display_name")
@@ -134,6 +207,15 @@ export async function findProfileUserByEmail(db: Db, email: string) {
 export async function findMissingUserEmails(db: Db, emails: string[]) {
     const normalizedEmails = [...new Set(emails.map(normalizeEmail).filter(Boolean))];
     if (normalizedEmails.length === 0) return [];
+
+    if (viaLookupFunctions()) {
+        const found = new Set(
+            (await lookupByEmails(db, normalizedEmails))
+                .map((row) => normalizeEmail(row.email))
+                .filter(Boolean),
+        );
+        return normalizedEmails.filter((email) => !found.has(email));
+    }
 
     const { data, error } = await db
         .from("user_profiles")

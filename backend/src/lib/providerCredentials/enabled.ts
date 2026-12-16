@@ -1,6 +1,7 @@
 import type { Db } from "../supabase";
 import { failure, internalFailure, ok, type ServiceResult } from "../serviceResult";
 import { getApiKeyStatusFor, type ApiKeyOwner, type ApiKeyProvider, type ApiKeyStatus, } from "./store";
+import { requestsActAsUser } from "../requestAccessMode";
 const OWNER_TABLE = {
     user: { table: "user_api_keys", column: "user_id" },
     org: { table: "org_api_keys", column: "org_id" },
@@ -14,6 +15,21 @@ export async function setApiKeyEnabledFor(
 ): Promise<ServiceResult<ApiKeyStatus>> {
     const { table, column } = OWNER_TABLE[owner.kind];
     try {
+        if (owner.kind === "user" && requestsActAsUser()) {
+            // The same steps, in one function over the caller's own row.
+            const { data, error } = await db.rpc("set_user_api_key_enabled", {
+                p_user_id: owner.id,
+                p_provider: provider,
+                p_enabled: enabled,
+            });
+            if (error) return internalFailure(error);
+            if (data === "not_found")
+                return failure(
+                    "not_found",
+                    "Save a personal key before changing this provider's status.",
+                );
+            return ok(await getApiKeyStatusFor(owner, db));
+        }
         let update = db
             .from(table)
             .update({ enabled, updated_at: new Date().toISOString() })
