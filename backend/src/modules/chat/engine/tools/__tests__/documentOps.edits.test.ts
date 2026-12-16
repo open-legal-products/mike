@@ -28,13 +28,11 @@ vi.mock("../../../../../lib/storage", () => ({
   downloadFile: mocks.downloadFile,
   uploadFile: mocks.uploadFile,
   deleteFileBestEffort: mocks.deleteFileBestEffort,
+  createDownloadUrl: async (path: string, filename: string) =>
+    `download:${filename}:${path}`,
 }));
 vi.mock("../../../../../lib/docxEditEngine", () => ({
   applyDocxEdits: mocks.apply,
-}));
-vi.mock("../../../../../lib/downloadTokens", () => ({
-  buildDownloadUrl: (path: string, filename: string) =>
-    `download:${filename}:${path}`,
 }));
 import { runEditDocument } from "../documentOps";
 import { applyTrackedEditsToDocument } from "../../../../documents/documents.service";

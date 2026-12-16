@@ -48,7 +48,6 @@ import { selectAllByKey, selectInBatches } from "../../lib/batchedQuery";
 import type { EditAnnotation } from "@mike/contracts";
 import { extractDocxBodyText, type EditInput } from "../../lib/docxTrackedChanges";
 import { loadActiveVersion } from "../../lib/documentVersions";
-import { buildDownloadUrl } from "../../lib/downloadTokens";
 import {
   prepareDocumentReviewEdits,
   discardUnpublishedReviewUpload,
@@ -81,7 +80,7 @@ import {
 import type { Provider } from "../../lib/llm/types";
 import { hasApiKeyForModel } from "../../lib/modelSelection";
 import { getUserApiKeys, getEffectiveApiKeys } from "../../lib/providerCredentials/index";
-import { uploadFile } from "../../lib/storage";
+import { createDownloadUrl, uploadFile } from "../../lib/storage";
 import { getFileStreamSource } from "../documents/documents.service";
 import { liveDbJobDedupeKeys } from "../../lib/dbq/enqueue";
 import {
@@ -2500,7 +2499,7 @@ export async function runPlaybookReview(
         if (version) {
           editedVersionNumber = version.version_number;
           if (version.storage_path)
-            editedDownloadUrl = buildDownloadUrl(version.storage_path, version.filename?.trim() || "Untitled document.docx");
+            editedDownloadUrl = await createDownloadUrl(version.storage_path, version.filename?.trim() || "Untitled document.docx");
         }
       } catch (error) {
         reportPlaybookFailure(error, { stage: "review.save", jobKind: "playbook.review",
