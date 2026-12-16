@@ -80,7 +80,7 @@ import {
 import type { Provider } from "../../lib/llm/types";
 import { hasApiKeyForModel } from "../../lib/modelSelection";
 import { getUserApiKeys, getEffectiveApiKeys } from "../../lib/providerCredentials/index";
-import { createDownloadUrl, uploadFile } from "../../lib/storage";
+import { createDownloadUrl, storageBroker, uploadFile } from "../../lib/storage";
 import { getFileStreamSource } from "../documents/documents.service";
 import { liveDbJobDedupeKeys } from "../../lib/dbq/enqueue";
 import {
@@ -2935,6 +2935,9 @@ export async function deletePlaybook(
   });
   // Clear bytes promptly; the database also queues durable cleanup for failed
   // deletes and for cascades that do not pass through this request handler.
+  // Through the storage broker the API may not delete objects: the queued
+  // cleanup alone removes them.
+  if (storageBroker()) return;
   await removePlaybookObjects(
     [
       data.source_storage_key ? String(data.source_storage_key) : null,
