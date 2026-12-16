@@ -103,6 +103,20 @@ jobs:
           test -n "$SUPABASE_TEST_DB_URL"
           psql "$SUPABASE_TEST_DB_URL" -X --set ON_ERROR_STOP=1 --file backend/schema.sql
 
+      # The suites that act as signed-in users pass the database's request
+      # gate with a secret whose hash is registered here, as test-stack.sh
+      # does locally. Generated per run; only the hash reaches the database.
+      - name: Register a gate key
+        run: |
+          SUPABASE_TEST_GATE_SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::$SUPABASE_TEST_GATE_SECRET"
+          echo "SUPABASE_TEST_GATE_SECRET=$SUPABASE_TEST_GATE_SECRET" >> "$GITHUB_ENV"
+          export SUPABASE_TEST_GATE_SECRET
+          psql "$SUPABASE_TEST_DB_URL" -X -q --set ON_ERROR_STOP=1 <<'SQL'
+          \set gate `printenv SUPABASE_TEST_GATE_SECRET`
+          select authz.register_gate_key(:'gate', 'stack-tests');
+          SQL
+
       - name: Install backend dependencies
         working-directory: backend
         run: npm ci
