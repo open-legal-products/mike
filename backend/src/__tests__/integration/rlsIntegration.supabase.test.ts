@@ -355,9 +355,53 @@ maybeDescribe("cross-domain application paths as the signed-in user", () => {
         expect(await deleteOrgData(as(orgOwner), { userId: orgOwner.id, orgId: org, kind: "playbooks" }))
             .toEqual({ ok: true });
         expect(remaining()).toBe(0);
-        // Kinds without a complete purge function are refused, not half done.
-        expect(await deleteOrgData(as(orgOwner), { userId: orgOwner.id, orgId: org, kind: "chats" }))
-            .toMatchObject({ ok: false, kind: "conflict" });
+    });
+
+    it("purges every member's chats, tabular reviews and projects for the owner only", async () => {
+        // A member's private work the owner cannot see: an organization chat,
+        // a review with its own chat, and a project holding a chat.
+        const chat = one(`insert into public.chats (user_id, org_id, title) values (${q(orgMember.id)}, ${q(org)}, 'Private ${tag}') returning id`);
+        const review = one(`insert into public.tabular_reviews (user_id, org_id, title) values (${q(orgMember.id)}, ${q(org)}, 'Review ${tag}') returning id`);
+        one(`insert into public.tabular_review_chats (review_id, user_id, title) values (${q(review)}, ${q(orgMember.id)}, 'Review chat') returning id`);
+        const project = one(`insert into public.projects (name, user_id, org_id, visibility) values ('Purge ${tag}', ${q(orgMember.id)}, ${q(org)}, 'private') returning id`);
+        one(`insert into public.chats (user_id, project_id, title) values (${q(orgMember.id)}, ${q(project)}, 'In project') returning id`);
+        expect((await orgOwner.db.from("chats").select("id").eq("id", chat)).data ?? []).toHaveLength(0);
+        expect((await orgOwner.db.from("tabular_reviews").select("id").eq("id", review)).data ?? []).toHaveLength(0);
+
+        const left = {
+            chats: () => count(`select count(*) from public.chats c where c.org_id = ${q(org)}
+                or c.project_id in (select id from public.projects where org_id = ${q(org)})`),
+            reviewChats: () => count(`select count(*) from public.tabular_review_chats where review_id = ${q(review)}`),
+            reviews: () => count(`select count(*) from public.tabular_reviews where org_id = ${q(org)}`),
+            projects: () => count(`select count(*) from public.projects where org_id = ${q(org)}`),
+        };
+        for (const kind of ["chats", "tabular-reviews", "projects"] as const) {
+            expect(await deleteOrgData(as(orgAdmin), { userId: orgAdmin.id, orgId: org, kind }))
+                .toMatchObject({ ok: false, kind: "owner_required" });
+            expect(await deleteOrgData(as(orgMember), { userId: orgMember.id, orgId: org, kind }))
+                .toMatchObject({ ok: false });
+        }
+        // The functions themselves refuse a non-owner and a forged actor.
+        for (const fn of ["purge_org_chats", "purge_org_tabular_reviews", "purge_org_projects"]) {
+            expect((await orgAdmin.db.rpc(fn, { p_org_id: org, p_actor_id: orgAdmin.id })).error?.code).toBe("42501");
+            expect((await eve.db.rpc(fn, { p_org_id: org, p_actor_id: orgOwner.id })).error?.code).toBe("42501");
+        }
+        expect(left.chats()).toBeGreaterThanOrEqual(2);
+        expect(left.reviewChats()).toBe(1);
+
+        expect(await deleteOrgData(as(orgOwner), { userId: orgOwner.id, orgId: org, kind: "chats" })).toEqual({ ok: true });
+        expect(left.chats()).toBe(0);
+        expect(left.reviewChats()).toBe(0);
+        // The reviews and projects themselves stay until their own purge.
+        expect(left.reviews()).toBeGreaterThanOrEqual(1);
+        expect(count(`select count(*) from public.projects where id = ${q(project)}`)).toBe(1);
+
+        expect(await deleteOrgData(as(orgOwner), { userId: orgOwner.id, orgId: org, kind: "tabular-reviews" })).toEqual({ ok: true });
+        expect(left.reviews()).toBe(0);
+        expect(await deleteOrgData(as(orgOwner), { userId: orgOwner.id, orgId: org, kind: "projects" })).toEqual({ ok: true });
+        expect(left.projects()).toBe(0);
+        // Another organization's and personal content is untouched.
+        expect(count(`select count(*) from public.projects`)).toBeGreaterThan(0);
     });
 
     // -----------------------------------------------------------------------

@@ -42,20 +42,30 @@ const PURGE: Record<OrgDataKind, (db: Db, orgId: string) => Promise<unknown>> = 
     skills: deleteOrgSkills,
     memories: deleteOrgMemories,
 };
+/** Calls of one purge function before giving up on an organization. */
+const MAX_PURGE_ROUNDS = 10_000;
 /**
  * The owner-only database functions that purge a kind across the
  * organization for a signed-in owner, who cannot see the private work of the
- * other members. A kind without one cannot be purged in user mode yet:
- *   chats            purge_org_chats leaves tabular review chats behind
- *   tabular-reviews  no function
- *   projects         no function
+ * other members. Each call removes a bounded batch and returns its size
+ * (20261216_22); memories and playbooks finish in one call.
  */
-const USER_MODE_PURGE: Partial<Record<OrgDataKind, (db: Db, orgId: string, userId: string) => PromiseLike<{ error: unknown }>>> = {
-    memories: (db, orgId, userId) =>
-        db.rpc("wipe_org_memories", { p_org_id: orgId, p_actor_id: userId }),
-    playbooks: (db, orgId, userId) =>
-        db.rpc("purge_org_playbooks", { p_org_id: orgId, p_user_id: userId }),
+const USER_MODE_PURGE: Record<OrgDataKind, { fn: string; actor: "p_actor_id" | "p_user_id"; batched: boolean }> = {
+    chats: { fn: "purge_org_chats", actor: "p_actor_id", batched: true },
+    "tabular-reviews": { fn: "purge_org_tabular_reviews", actor: "p_actor_id", batched: true },
+    projects: { fn: "purge_org_projects", actor: "p_actor_id", batched: true },
+    memories: { fn: "wipe_org_memories", actor: "p_actor_id", batched: false },
+    playbooks: { fn: "purge_org_playbooks", actor: "p_user_id", batched: false },
 };
+async function purgeAsOwner(db: Db, kind: OrgDataKind, orgId: string, userId: string): Promise<void> {
+    const purge = USER_MODE_PURGE[kind];
+    for (let round = 0; round < MAX_PURGE_ROUNDS; round += 1) {
+        const { data, error } = await db.rpc(purge.fn, { p_org_id: orgId, [purge.actor]: userId });
+        if (error) throw error;
+        if (!purge.batched || !(typeof data === "number" && data > 0)) return;
+    }
+    throw new Error(`Failed to finish deleting organization ${kind}`);
+}
 /**
  * Permanently delete one kind of content across the organization. Owner
  * only: it reaches every member's work, which is the same reach as deleting
@@ -72,20 +82,10 @@ export async function deleteOrgData(
     // The purge reaches every member's work, including what is private to
     // them and so invisible to the owner's own database session: as the
     // signed-in user a table delete would remove only what the owner can see
-    // and report success. Kinds with an owner-only purge function use it;
-    // the rest are refused.
-    const userModePurge = requestsActAsUser() ? USER_MODE_PURGE[params.kind] : undefined;
-    if (requestsActAsUser() && !userModePurge)
-        return {
-            ok: false,
-            kind: "conflict",
-            detail: "Deleting an organization's content is not available on this deployment yet.",
-        };
-
+    // and report success, so it goes through the owner-only functions.
     try {
-        if (userModePurge) {
-            const { error } = await userModePurge(db, params.orgId, params.userId);
-            if (error) throw error;
+        if (requestsActAsUser()) {
+            await purgeAsOwner(db, params.kind, params.orgId, params.userId);
         } else {
             await PURGE[params.kind](db, params.orgId);
         }

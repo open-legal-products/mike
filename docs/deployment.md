@@ -786,10 +786,6 @@ request that has no signed-in user, or to write a table users may not:
 
 The two sign-in routes answer 501 `not_available_on_this_deployment`.
 
-In `user` mode, in one process or split, an organization-wide purge of
-chats, tabular reviews or projects is refused (409); memories and playbooks
-are purged through owner-only functions.
-
 A chat or tabular run that outlasts the user's session token (one hour by
 default) loses database access part-way. Set the Supabase JWT expiry with
 that in mind.
