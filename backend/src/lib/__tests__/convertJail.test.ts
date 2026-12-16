@@ -11,12 +11,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const launches: { command: string; args: string[]; options: Record<string, unknown> }[] = [];
 let exitCodes: number[] = [];
 let chrootPermitted = true;
+let mknodPermitted = true;
+const mknods: string[][] = [];
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return {
     ...actual,
-    execFile: vi.fn((_command: string, _args: string[], _options: object, done: (error: Error | null) => void) => {
+    execFile: vi.fn((command: string, args: string[], _options: object, done: (error: Error | null) => void) => {
+      if (command === "mknod") {
+        mknods.push(args);
+        done(mknodPermitted ? null : new Error("mknod: Operation not permitted"));
+        return;
+      }
       done(chrootPermitted ? null : new Error("chroot: cannot change root directory"));
     }),
     spawn: vi.fn((command: string, args: string[], options: Record<string, unknown>) => {
@@ -43,6 +50,8 @@ beforeEach(async () => {
   launches.length = 0;
   exitCodes = [];
   chrootPermitted = true;
+  mknodPermitted = true;
+  mknods.length = 0;
   jail = await mkdtemp(join(tmpdir(), "mike-jail-"));
   await mkdir(join(jail, "usr/lib/libreoffice/program"), { recursive: true });
   await mkdir(join(jail, "tmp"));
@@ -149,6 +158,66 @@ describe.skipIf(process.platform === "win32")("LibreOffice in its jail", () => {
     expect(launches[0].command).toBe(join(jail, "soffice"));
     expect(launches[0].options).toMatchObject({ uid: 10001, gid: 10001 });
     expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/does not let the backend use chroot/));
+  });
+
+  it("makes the device nodes an image built without mknod left out", async () => {
+    const { docxToPdf, sofficeJail } = await import("../convert.js");
+    expect(await sofficeJail()).toBe(jail);
+    expect(mknods).toEqual([
+      ["-m", "666", join(jail, "dev/null"), "c", "1", "3"],
+      ["-m", "444", join(jail, "dev/urandom"), "c", "1", "9"],
+    ]);
+    await docxToPdf(RTF);
+    expect(launches[0].command).toBe("chroot");
+    // Once per process, not once per conversion.
+    expect(mknods).toHaveLength(2);
+  });
+
+  it("leaves alone the device nodes the image already has", async () => {
+    const stat = fs.promises.stat.bind(fs.promises);
+    vi.spyOn(fs.promises, "stat").mockImplementation(async (target, ...rest) =>
+      String(target).startsWith(join(jail, "dev") + "/")
+        ? ({ isCharacterDevice: () => true } as fs.Stats)
+        : stat(target, ...(rest as [])),
+    );
+    const { sofficeJail } = await import("../convert.js");
+    expect(await sofficeJail()).toBe(jail);
+    expect(mknods).toEqual([]);
+  });
+
+  it("uses the jail when another thread made the device node first", async () => {
+    // Both saw it missing; this one's mknod then fails on the other's node.
+    mknodPermitted = false;
+    const stat = fs.promises.stat.bind(fs.promises);
+    vi.spyOn(fs.promises, "stat").mockImplementation(async (target, ...rest) =>
+      mknods.some((args) => args[2] === String(target))
+        ? ({ isCharacterDevice: () => true } as fs.Stats)
+        : stat(target, ...(rest as [])),
+    );
+    const { sofficeJail } = await import("../convert.js");
+    expect(await sofficeJail()).toBe(jail);
+    expect(mknods).toHaveLength(2);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it("runs outside the jail, and says so, where the device nodes cannot be made", async () => {
+    mknodPermitted = false;
+    const { docxToPdf, sofficeJail } = await import("../convert.js");
+    expect(await sofficeJail()).toBeNull();
+    expect((await docxToPdf(RTF)).toString()).toBe("converted");
+    expect(launches[0].command).toBe(join(jail, "soffice"));
+    expect(launches[0].options).toMatchObject({ uid: 10001, gid: 10001 });
+    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/dev\/null is missing and this host does not let the backend make it \(CAP_MKNOD/));
+  });
+
+  it("says what is in the way when a device node's place holds something else", async () => {
+    await mkdir(join(jail, "dev"));
+    await writeFile(join(jail, "dev/null"), "");
+    mknodPermitted = false; // mknod fails on a path that exists
+    const { sofficeJail } = await import("../convert.js");
+    expect(await sofficeJail()).toBeNull();
+    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/dev\/null exists but is not a character device/));
+    expect(console.warn).not.toHaveBeenCalledWith(expect.stringMatching(/CAP_MKNOD/));
   });
 
   it("is not used by a backend that is not root", async () => {

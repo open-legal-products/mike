@@ -208,13 +208,55 @@ export type ConversionLimits = {
   memoryMb?: number;
 };
 
+// The device nodes LibreOffice needs inside the jail. The image's build makes
+// them where its builder may; one without CAP_MKNOD (Vercel's, any rootless
+// one) cannot, and leaves them to the first conversion.
+const JAIL_DEVICES = [
+  { name: "null", mode: "666", major: "1", minor: "3" },
+  { name: "urandom", mode: "444", major: "1", minor: "9" },
+] as const;
+
+function isCharacterDevice(target: string): Promise<boolean> {
+  return fs.promises.stat(target).then(
+    (stats) => stats.isCharacterDevice(),
+    () => false,
+  );
+}
+
+/**
+ * Makes the device nodes the jail does not have. Returns null when all are
+ * there, otherwise why one is not.
+ */
+async function ensureJailDevices(directory: string): Promise<string | null> {
+  for (const device of JAIL_DEVICES) {
+    const target = path.join(directory, "dev", device.name);
+    if (await isCharacterDevice(target)) continue;
+    const made = await new Promise<boolean>((resolve) => {
+      execFile("mknod", ["-m", device.mode, target, "c", device.major, device.minor], { env: { PATH: process.env.PATH } }, (error) => resolve(!error));
+    });
+    // The API and each worker thread decide this separately and share the
+    // jail: when two start together, the second mknod fails on a node the
+    // first has just made.
+    if (made || (await isCharacterDevice(target))) continue;
+    const occupied = await fs.promises.lstat(target).then(
+      () => true,
+      () => false,
+    );
+    return occupied
+      ? `${target} exists but is not a character device (remove it, or rebuild the jail)`
+      : `${target} is missing and this host does not let the backend make it (CAP_MKNOD, or a read-only ${path.join(directory, "dev")})`;
+  }
+  return null;
+}
+
 let _sofficeJail: Promise<string | null> | null = null;
 
 /**
  * The directory LibreOffice is confined to, or null when it runs in the
  * backend's own filesystem: no SOFFICE_JAIL_DIR, a backend that is not root
  * or has no parser user (chroot needs root, and root inside a jail can leave
- * it), or a host that does not permit chroot. Decided once per process.
+ * it), or a host that does not permit chroot or, where the image was built
+ * without the jail's device nodes, mknod. Decided once per process.
  */
 export function sofficeJail(): Promise<string | null> {
   return (_sofficeJail ??= (async () => {
@@ -237,6 +279,11 @@ export function sofficeJail(): Promise<string | null> {
     });
     if (!permitted) {
       console.warn("[convert] This host does not let the backend use chroot (CAP_SYS_CHROOT), so LibreOffice runs outside the jail in SOFFICE_JAIL_DIR and can read any file its user can.");
+      return null;
+    }
+    const deviceProblem = await ensureJailDevices(directory);
+    if (deviceProblem) {
+      console.warn(`[convert] ${deviceProblem}, so LibreOffice runs outside the jail in SOFFICE_JAIL_DIR and can read any file its user can.`);
       return null;
     }
     return directory;
