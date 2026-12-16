@@ -129,6 +129,10 @@ describe("recordStoredCredentialUse", () => {
 });
 
 describe("storedCredentialMaxIdleDays", () => {
+    // An undefined argument reads the environment: keep the shell's out.
+    beforeEach(() => void vi.stubEnv("STORED_CREDENTIAL_MAX_IDLE_DAYS", ""));
+    afterEach(() => void vi.unstubAllEnvs());
+
     it.each([undefined, "", "  ", "0", "-5", "1.5", "90d", "abc", "1e3", "99999999"])(
         "is off for %j",
         (raw) => expect(storedCredentialMaxIdleDays(raw)).toBeNull(),
@@ -141,7 +145,6 @@ describe("storedCredentialMaxIdleDays", () => {
     it("reads STORED_CREDENTIAL_MAX_IDLE_DAYS by default", () => {
         vi.stubEnv("STORED_CREDENTIAL_MAX_IDLE_DAYS", "30");
         expect(storedCredentialMaxIdleDays()).toBe(30);
-        vi.unstubAllEnvs();
     });
 });
 
@@ -201,8 +204,9 @@ describe("deleteIdleStoredCredentials", () => {
         const counts = await deleteIdleStoredCredentials(db, { now, maxIdleDays: 90 });
 
         expect(calls).toEqual([
-            { table: "user_api_keys", op: "delete", filters: [`updated_at=lt.${cutoff}`, idle] },
-            { table: "org_api_keys", op: "delete", filters: [`updated_at=lt.${cutoff}`, idle] },
+            // Never a switched-off key: its row is what turns the provider off.
+            { table: "user_api_keys", op: "delete", filters: ["enabled=eq.true", `updated_at=lt.${cutoff}`, idle] },
+            { table: "org_api_keys", op: "delete", filters: ["enabled=eq.true", `updated_at=lt.${cutoff}`, idle] },
             {
                 table: "user_courtlistener_connections",
                 op: "update",

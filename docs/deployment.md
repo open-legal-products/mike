@@ -734,6 +734,10 @@ the background refresh of a connector's OAuth token. Saving a key again,
 reconnecting, or changing a connection's settings counts as a change and
 restarts the period.
 
+A saved key whose provider is switched off is kept, key included: its row is
+what stops the deployment's own key from running for that provider. It goes
+when its owner removes it.
+
 A deleted remote MCP connector goes with its tool list and tool-call audit
 log, as when its owner removes it. Google grants are removed from Mike only;
 they are not revoked at Google.

@@ -146,7 +146,11 @@ export type IdleStoredCredentialCounts = Record<StoredCredentialTable, number>;
  * Each removal is what the person's own disconnect does, as one conditional
  * statement, so a credential used between the check and the delete is kept:
  *
- *   - provider keys (user_api_keys, org_api_keys): the row is deleted
+ *   - provider keys (user_api_keys, org_api_keys): the row is deleted,
+ *     unless the provider is switched off. That row is what keeps the
+ *     deployment's key from running for the provider (UserApiKeys
+ *     .disabledProviders), so it stays, key included, until its owner
+ *     removes it
  *   - CourtListener: the token is cleared; the on/off switch stays
  *   - remote MCP connectors that hold a credential (bearer, OAuth, or
  *     encrypted headers): the connector is deleted, and its OAuth tokens,
@@ -182,7 +186,15 @@ export async function deleteIdleStoredCredentials(
 
     const deleteKeys = (table: "user_api_keys" | "org_api_keys") =>
         countOf(
-            db.from(table).delete().lt("updated_at", before).or(idleUse).select("id"),
+            db
+                .from(table)
+                .delete()
+                // A switched-off row is the owner's "never use this
+                // provider": without it the deployment's key would run.
+                .eq("enabled", true)
+                .lt("updated_at", before)
+                .or(idleUse)
+                .select("id"),
         );
 
     const counts: IdleStoredCredentialCounts = {

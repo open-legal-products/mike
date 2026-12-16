@@ -358,8 +358,10 @@ export async function updateTabularReviewChat(
 
     let selectedModel: string | undefined;
     if (hasModel) {
+        // Checks and saves the choice; no provider is called.
         const settings = await getUserModelSettings(userId, db, {
             orgId: gate.orgId,
+            recordUse: false,
         });
         const resolution = await resolveEffectiveChatModel({
             requested: parsedModel.ok ? parsedModel.value : undefined,
