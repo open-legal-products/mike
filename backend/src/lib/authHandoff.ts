@@ -6,6 +6,7 @@ import type { Db } from "./supabase";
 import { AppError } from "./appError";
 import { reportError } from "./observability/sentry";
 import { log } from "./log";
+import { requestsActAsUser } from "./requestAccessMode";
 
 const HANDOFF_TABLE = "auth_handoff_tickets";
 const DEFAULT_TTL_SECONDS = 120;
@@ -137,6 +138,24 @@ export async function issueAuthHandoff(input: {
   };
   const expiresAt = new Date(Date.now() + ttlSeconds() * 1000).toISOString();
   const encrypted = encryptSession(input.session, context);
+
+  // DB_ACCESS_MODE=user: the table is closed; the function stores a ticket
+  // for the signed-in caller's own session (`db` acts as that user) and
+  // clears expired ones.
+  if (requestsActAsUser()) {
+    const { error } = await db.rpc("issue_auth_handoff", {
+      p_user_id: input.userId,
+      p_ticket_hash: hash,
+      p_request_id: input.requestId,
+      p_origin: input.origin,
+      p_encrypted_session: encrypted.encrypted_session,
+      p_session_iv: encrypted.session_iv,
+      p_session_tag: encrypted.session_tag,
+      p_ttl_seconds: ttlSeconds(),
+    });
+    if (error) throw error;
+    return ticket;
+  }
 
   // Keep cleanup opportunistic so issuing tickets has no scheduler dependency.
   const cleanup = await db

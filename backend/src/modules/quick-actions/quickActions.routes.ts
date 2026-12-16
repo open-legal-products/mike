@@ -11,7 +11,7 @@ import { resolveWorkspaceFilter, sendWorkspaceFailure } from "../../lib/workspac
 import { Router } from "express";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
-import { createServerSupabase } from "../../lib/supabase";
+import { requestDb } from "../../lib/userDb";
 import { sendServiceFailure } from "../../lib/serviceResult";
 import {
   createQuickAction,
@@ -26,7 +26,7 @@ quickActionsRouter.get(
   "/",
   requireAuth,
   asyncRoute(async (req, res) => {
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const workspace = await resolveWorkspaceFilter(db, res.locals.userId as string, req.query.workspace);
     if (!workspace.ok) return void sendWorkspaceFailure(res, workspace);
     const result = await listQuickActions(db, {
@@ -44,7 +44,7 @@ quickActionsRouter.post(
   "/",
   requireAuth,
   asyncRoute(async (req, res) => {
-    const result = await createQuickAction(createServerSupabase(), {
+    const result = await createQuickAction(requestDb(res), {
       userId: res.locals.userId as string,
       userEmail: res.locals.userEmail as string | undefined,
       body: req.body,
@@ -68,7 +68,7 @@ quickActionsRouter.patch(
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.quickActionId))
       return void res.status(404).json({ detail: "Quick action not found" });
-    const result = await updateQuickAction(createServerSupabase(), {
+    const result = await updateQuickAction(requestDb(res), {
       userId: res.locals.userId as string,
       userEmail: res.locals.userEmail as string | undefined,
       quickActionId: req.params.quickActionId,
@@ -85,7 +85,7 @@ quickActionsRouter.delete(
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.quickActionId))
       return void res.status(404).json({ detail: "Quick action not found" });
-    const result = await deleteQuickAction(createServerSupabase(), {
+    const result = await deleteQuickAction(requestDb(res), {
       userId: res.locals.userId as string,
       quickActionId: req.params.quickActionId,
     });

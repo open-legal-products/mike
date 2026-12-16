@@ -1,6 +1,7 @@
 import type { Db } from "./supabase";
 import { log } from "./log";
 import { safeError } from "./safeError";
+import { requestsActAsUser } from "./requestAccessMode";
 
 /**
  * The tables that hold a third-party credential for a person or an
@@ -16,6 +17,12 @@ export type StoredCredentialTable =
     | "user_mcp_connectors"
     | "user_google_drive_tokens"
     | "user_google_workspace_tokens";
+
+/** The accounts domain's credential tables, recorded through record_own_credential_use. */
+const OWN_CREDENTIAL_TABLES: ReadonlySet<StoredCredentialTable> = new Set([
+    "user_api_keys",
+    "user_courtlistener_connections",
+]);
 
 /** How often one credential's last_used_at is written, at most. */
 export const LAST_USED_WRITE_INTERVAL_MS = 60 * 60 * 1000;
@@ -79,11 +86,16 @@ export function recordStoredCredentialUse(
     const stale = new Date(now - LAST_USED_WRITE_INTERVAL_MS).toISOString();
     void Promise.resolve()
         .then(() =>
-            db
-                .from(table)
-                .update({ last_used_at: new Date(now).toISOString() })
-                .eq("id", id)
-                .or(`last_used_at.is.null,last_used_at.lt.${stale}`),
+            // A person's own key and CourtListener token are closed tables
+            // for a signed-in request: the function writes the caller's row,
+            // at the database's clock, under the same hourly rule.
+            requestsActAsUser() && OWN_CREDENTIAL_TABLES.has(table)
+                ? db.rpc("record_own_credential_use", { p_table: table, p_id: id })
+                : db
+                      .from(table)
+                      .update({ last_used_at: new Date(now).toISOString() })
+                      .eq("id", id)
+                      .or(`last_used_at.is.null,last_used_at.lt.${stale}`),
         )
         .then(({ error }) => {
             if (error) failed(error);

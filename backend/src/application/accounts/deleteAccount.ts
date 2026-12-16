@@ -11,6 +11,7 @@ import {
 import { withKind, type ErrorKind } from "../../lib/appError";
 import { reportError } from "../../lib/observability/sentry";
 import type { Db } from "../../lib/supabase";
+import { createTokenVerifier, dbAccessMode } from "../../lib/userDb";
 
 /**
  * The failure as the route's sendInternalError should report it: its kind
@@ -90,7 +91,11 @@ export async function deleteUserAccount(
                 error: deletionFailure("account.delete_failed", "request_account_deletion failed", requestError),
             };
         }
-        if (!dbJobsEnabled()) {
+        // In DB_ACCESS_MODE=user this process holds no secret key: the
+        // queued job is always left to the worker, which deletes the data
+        // and the Auth user with its own key.
+        const userMode = dbAccessMode() === "user";
+        if (!dbJobsEnabled() && !userMode) {
             await deleteUserAccountData(db, userId, userEmail);
             const { error } = await db.auth.admin.deleteUser(userId);
             if (error)
@@ -112,7 +117,11 @@ export async function deleteUserAccount(
         // denies this account using its durable deletion flag.
         if (token) {
             try {
-                await db.auth.admin.signOut(token, "global");
+                // Revoking the caller's own sessions needs only their token
+                // and the publishable key; the user client cannot reach
+                // GoTrue, so user mode uses the token verifier for it.
+                const auth = userMode ? createTokenVerifier() : db;
+                await auth.auth.admin.signOut(token, "global");
             } catch (signOutErr) {
                 // The request succeeded; the revoke that did not is a
                 // warning with its own kind, logged once it is reported.

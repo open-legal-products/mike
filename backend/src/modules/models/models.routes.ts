@@ -9,7 +9,8 @@
 import { Router, type Request, type Response } from "express";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
-import { createServerSupabase, type Db } from "../../lib/supabase";
+import { type Db } from "../../lib/supabase";
+import { requestDb } from "../../lib/userDb";
 import { sendInternalError } from "../../lib/httpError";
 import {
     PERSONAL_WORKSPACE,
@@ -72,7 +73,7 @@ async function sendCatalog(
 ): Promise<void> {
     const userId = res.locals.userId as string;
     try {
-        const db = createServerSupabase();
+        const db = requestDb(res);
         const workspace = await resolveWorkspaceFilter(
             db,
             userId,
@@ -99,7 +100,7 @@ modelsRouter.get("/ollama", requireAuth, asyncRoute(async (_req, res) => {
 // GET /models/configured
 modelsRouter.get("/configured", requireAuth, asyncRoute(async (_req, res) => {
     const userId = res.locals.userId as string;
-    const models = await listConfiguredModels(createServerSupabase(), userId);
+    const models = await listConfiguredModels(requestDb(res), userId);
     res.json({ models });
 }));
 
