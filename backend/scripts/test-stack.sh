@@ -74,4 +74,6 @@ SQL
 
 echo "Running stack integration tests against $SUPABASE_TEST_URL"
 cd "$BACKEND_DIR"
-exec npx vitest run src/__tests__/integration/*.supabase.test.ts "$@"
+# One file at a time: the suites share one database, and several assert on
+# shared state (the job queue, function definitions).
+exec npx vitest run --no-file-parallelism src/__tests__/integration/*.supabase.test.ts "$@"
