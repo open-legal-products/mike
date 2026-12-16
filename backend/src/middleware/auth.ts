@@ -1,10 +1,12 @@
 import { Request, Response, NextFunction } from "express";
 import type { ParamsFlatDictionary } from "express-serve-static-core";
-import { confirmedEmail } from "../lib/auth/confirmedEmail";
-import { authDriver } from "../lib/auth/driver";
-import { createRequestAuth } from "../lib/auth/request";
-import type { AuthUser, RequestAuth } from "../lib/auth/types";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServerSupabase, type Db } from "../lib/supabase";
+import {
+  createTokenVerifier,
+  createUserSupabase,
+  dbAccessMode,
+} from "../lib/userDb";
 import { syncProfileEmail } from "../lib/userLookup";
 import { sendInternalError, sendUpstreamUnavailable } from "../lib/httpError";
 import { authErrorShape, isAuthUpstreamFailure } from "../lib/authUpstream";
@@ -92,7 +94,7 @@ async function enforceLoginMfaIfEnabled(
   req: Request,
   res: Response,
   db: Db,
-  requestAuth: RequestAuth,
+  verifier: SupabaseClient,
   token: string,
 ) {
   if (isLoginMfaBootstrapRoute(req)) return true;
@@ -128,7 +130,7 @@ async function enforceLoginMfaIfEnabled(
   if (profile?.mfa_on_login !== true) return true;
 
   const { data: assurance, error: assuranceError } =
-    await requestAuth.assuranceLevel(token);
+    await verifier.auth.mfa.getAuthenticatorAssuranceLevel(token);
 
   if (assuranceError) {
     devLog("[auth/mfa] login assurance lookup failed", {
@@ -164,10 +166,16 @@ async function enforceLoginMfaIfEnabled(
   return true;
 }
 
-/** `create()`, or null once the response has answered that it is not configured. */
-function configured<T>(res: Response, create: () => T): T | null {
+/**
+ * The client that verifies the request's token. With DB_ACCESS_MODE=user it
+ * is built from the publishable key, so authenticating a request needs no
+ * secret key; otherwise it is the secret-key client, as before.
+ */
+function getAdminClient(res: Response): SupabaseClient | null {
   try {
-    return create();
+    return dbAccessMode() === "user"
+      ? createTokenVerifier()
+      : createServerSupabase();
   } catch (error) {
     // Without the auth provider or the database no request can authenticate:
     // report the configuration failure once, with the route it refused.
@@ -288,6 +296,28 @@ export async function requireAuth(
     return;
   }
 
+  // The handle every query for this request goes through. In user mode it is
+  // the user's own client (row-level security applies) and is published for
+  // the handlers; in service mode it is the secret-key client and handlers
+  // keep obtaining their own.
+  let db: Db;
+  if (dbAccessMode() === "user") {
+    try {
+      db = createUserSupabase(token);
+    } catch (error) {
+      sendInternalError(
+        res,
+        new AppError("auth.supabase_unavailable", "User database access is not configured", {
+          cause: error,
+        }),
+      );
+      return;
+    }
+    res.locals.db = db;
+  } else {
+    db = admin;
+  }
+
   const { data: deletionProfile, error: deletionError } = await db
     .from("user_profiles")
     .select("account_deletion_requested_at")
@@ -319,11 +349,12 @@ export async function requireAuth(
   res.locals.token = token;
   // Id only — enough for "how many users are affected", never the email.
   setCurrentUser(user.id);
-  const syncError = await syncProfileEmail(
-    db,
-    user.id,
-    user.email,
-  );
+  const syncError =
+    dbAccessMode() === "user"
+      ? // The address is an authorization input, so a user may not write it.
+        // The function copies it from auth.users for the caller's own row.
+        (await db.rpc("sync_own_profile_email")).error
+      : await syncProfileEmail(db, user.id, user.email);
   if (syncError) {
     devLog("[auth/profile-email] sync failed", {
       method: req.method,
@@ -332,7 +363,7 @@ export async function requireAuth(
       error: syncError.message,
     });
   }
-  if (!(await enforceLoginMfaIfEnabled(req, res, db, requestAuth, token))) {
+  if (!(await enforceLoginMfaIfEnabled(req, res, db, admin, token))) {
     return;
   }
   next();
