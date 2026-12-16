@@ -119,6 +119,7 @@ jobs:
           reset_public() {
             psql "$SUPABASE_TEST_DB_URL" -X --set ON_ERROR_STOP=1 \
               -c 'drop schema public cascade;' \
+              -c 'drop schema if exists authz cascade;' \
               -c 'create schema public;' \
               -c 'grant usage on schema public to anon, authenticated, service_role;'
           }
