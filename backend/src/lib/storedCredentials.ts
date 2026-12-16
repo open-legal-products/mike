@@ -156,11 +156,12 @@ export type IdleStoredCredentialCounts = Record<StoredCredentialTable, number>;
  * Each removal is what the person's own disconnect does, as one conditional
  * statement, so a credential used between the check and the delete is kept:
  *
- *   - provider keys (user_api_keys, org_api_keys): the row is deleted,
- *     unless the provider is switched off. That row is what keeps the
- *     deployment's key from running for the provider (UserApiKeys
- *     .disabledProviders), so it stays, key included, until its owner
- *     removes it
+ *   - provider keys (user_api_keys, org_api_keys): the row is deleted. A
+ *     disabled key is the exception: its row is what keeps the provider off
+ *     for its owner, the deployment's own key included, and nothing records
+ *     a use for it. Its secret is erased and the row stays, so the provider
+ *     stays off (lib/providerCredentials/enabled.ts removes the row when the
+ *     owner turns the provider back on)
  *   - CourtListener: the token is cleared; the on/off switch stays
  *   - remote MCP connectors that hold a credential (bearer, OAuth, or
  *     encrypted headers): the connector is deleted, and its OAuth tokens,
@@ -194,18 +195,26 @@ export async function deleteIdleStoredCredentials(
         return Array.isArray(data) ? data.length : 0;
     };
 
-    const deleteKeys = (table: "user_api_keys" | "org_api_keys") =>
-        countOf(
+    const deleteKeys = async (table: "user_api_keys" | "org_api_keys") =>
+        (await countOf(
             db
                 .from(table)
                 .delete()
-                // A switched-off row is the owner's "never use this
-                // provider": without it the deployment's key would run.
                 .eq("enabled", true)
                 .lt("updated_at", before)
                 .or(idleUse)
                 .select("id"),
-        );
+        )) +
+        (await countOf(
+            db
+                .from(table)
+                .update({ encrypted_key: null, iv: null, auth_tag: null })
+                .eq("enabled", false)
+                .not("encrypted_key", "is", null)
+                .lt("updated_at", before)
+                .or(idleUse)
+                .select("id"),
+        ));
 
     const counts: IdleStoredCredentialCounts = {
         user_api_keys: await deleteKeys("user_api_keys"),

@@ -51,9 +51,11 @@ export const orgKeyOwner = (orgId: string): ApiKeyOwner => ({
 type EncryptedKeyRow = {
     id?: string;
     provider: ApiKeyProvider;
-    encrypted_key: string;
-    iv: string;
-    auth_tag: string;
+    // Null on a disabled key whose secret the idle cleanup erased
+    // (lib/storedCredentials.ts): the row still turns the provider off.
+    encrypted_key: string | null;
+    iv: string | null;
+    auth_tag: string | null;
     settings?: unknown;
     enabled?: boolean;
 };
@@ -217,6 +219,7 @@ function encrypt(value: string): Omit<EncryptedKeyRow, "provider"> {
 }
 
 function decrypt(row: EncryptedKeyRow): string | null {
+    if (!row.encrypted_key || !row.iv || !row.auth_tag) return null;
     try {
         const decipher = crypto.createDecipheriv(
             "aes-256-gcm",

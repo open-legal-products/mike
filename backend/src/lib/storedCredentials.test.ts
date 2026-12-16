@@ -227,9 +227,17 @@ describe("deleteIdleStoredCredentials", () => {
         const counts = await deleteIdleStoredCredentials(db, { now, maxIdleDays: 90 });
 
         expect(calls).toEqual([
-            // Never a switched-off key: its row is what turns the provider off.
-            { table: "user_api_keys", op: "delete", filters: ["enabled=eq.true", `updated_at=lt.${cutoff}`, idle] },
-            { table: "org_api_keys", op: "delete", filters: ["enabled=eq.true", `updated_at=lt.${cutoff}`, idle] },
+            // A disabled key keeps its row, which is what holds the provider
+            // off: only its secret goes.
+            ...["user_api_keys", "org_api_keys"].flatMap((table) => [
+                { table, op: "delete", filters: ["enabled=eq.true", `updated_at=lt.${cutoff}`, idle] },
+                {
+                    table,
+                    op: "update",
+                    payload: { encrypted_key: null, iv: null, auth_tag: null },
+                    filters: ["enabled=eq.false", "encrypted_key=not.is.null", `updated_at=lt.${cutoff}`, idle],
+                },
+            ]),
             {
                 table: "user_courtlistener_connections",
                 op: "update",
@@ -250,8 +258,8 @@ describe("deleteIdleStoredCredentials", () => {
             { table: "user_google_workspace_tokens", op: "delete", filters: [`updated_at=lt.${cutoff}`, idle] },
         ]);
         expect(counts).toEqual({
-            user_api_keys: 2,
-            org_api_keys: 2,
+            user_api_keys: 4,
+            org_api_keys: 4,
             user_courtlistener_connections: 2,
             user_mcp_connectors: 2,
             user_google_drive_tokens: 2,

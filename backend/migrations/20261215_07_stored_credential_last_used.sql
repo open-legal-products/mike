@@ -21,8 +21,15 @@
 -- grant on the existing row and would otherwise leave an old last_used_at on
 -- a connection made a minute ago.
 --
--- Safe to re-run: `add column if not exists` is a no-op the second time and
--- the function is replaced with the same definition.
+-- A disabled provider key (enabled = false) is its owner's "off" switch for
+-- the provider: while the row exists the deployment's own key is not used for
+-- them either. Deleting an idle one would turn the provider back on, so the
+-- cleanup erases its secret and keeps the row, which the key columns must
+-- allow. An enabled row always has a key.
+--
+-- Safe to re-run: `add column if not exists` and `drop not null` are no-ops
+-- the second time, the check constraints are dropped before they are added,
+-- and the function is replaced with the same definition.
 
 alter table public.user_api_keys
   add column if not exists last_used_at timestamptz default now();
@@ -36,6 +43,21 @@ alter table public.user_google_drive_tokens
   add column if not exists last_used_at timestamptz default now();
 alter table public.user_google_workspace_tokens
   add column if not exists last_used_at timestamptz default now();
+
+alter table public.user_api_keys
+  alter column encrypted_key drop not null,
+  alter column iv drop not null,
+  alter column auth_tag drop not null;
+alter table public.org_api_keys
+  alter column encrypted_key drop not null,
+  alter column iv drop not null,
+  alter column auth_tag drop not null;
+alter table public.user_api_keys drop constraint if exists user_api_keys_enabled_has_key;
+alter table public.user_api_keys add constraint user_api_keys_enabled_has_key
+  check (not enabled or (encrypted_key is not null and iv is not null and auth_tag is not null));
+alter table public.org_api_keys drop constraint if exists org_api_keys_enabled_has_key;
+alter table public.org_api_keys add constraint org_api_keys_enabled_has_key
+  check (not enabled or (encrypted_key is not null and iv is not null and auth_tag is not null));
 
 alter table public.user_google_workspace_tokens
   add column if not exists updated_at timestamptz not null default now();

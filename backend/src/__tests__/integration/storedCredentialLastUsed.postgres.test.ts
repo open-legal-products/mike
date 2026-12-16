@@ -58,6 +58,9 @@ describe.skipIf(!container)("recording when each stored credential was last used
         // the column, already holding credentials.
         for (const table of TABLES) sql(`alter table public.${table} drop column last_used_at`);
         sql("alter table public.user_google_workspace_tokens drop column updated_at");
+        for (const table of ["user_api_keys", "org_api_keys"])
+            sql(`alter table public.${table} drop constraint ${table}_enabled_has_key,
+              alter column encrypted_key set not null, alter column iv set not null, alter column auth_tag set not null`);
         sql(`insert into public.user_api_keys(user_id,provider,encrypted_key,iv,auth_tag) values ('${USER}','tavily','c','i','t');
           insert into public.org_api_keys(org_id,provider,encrypted_key,iv,auth_tag) values ('${ORG}','brave','c','i','t');
           insert into public.user_courtlistener_connections(user_id,encrypted_key,iv,auth_tag) values ('${USER}','c','i','t');
@@ -93,6 +96,16 @@ describe.skipIf(!container)("recording when each stored credential was last used
     it("starts a new credential's clock when it is stored", () => {
         sql(`delete from public.user_api_keys; insert into public.user_api_keys(user_id,provider,encrypted_key,iv,auth_tag) values ('${USER}','brave','c','i','t');`);
         expect(sql("select (now() - last_used_at) < interval '1 minute' from public.user_api_keys")).toBe("t");
+    });
+
+    it("lets only a disabled key lose its secret, so the row can keep the provider off", () => {
+        for (const [table, owner, id] of [["user_api_keys", "user_id", USER], ["org_api_keys", "org_id", ORG]]) {
+            sql(`delete from public.${table};
+              insert into public.${table}(${owner},provider,encrypted_key,iv,auth_tag,enabled) values ('${id}','openai','c','i','t',false),('${id}','gemini','c','i','t',true);
+              update public.${table} set encrypted_key = null, iv = null, auth_tag = null where provider = 'openai';`);
+            expect(() => sql(`update public.${table} set encrypted_key = null where provider = 'gemini'`)).toThrow(/enabled_has_key/);
+            expect(() => sql(`update public.${table} set enabled = true where provider = 'openai'`)).toThrow(/enabled_has_key/);
+        }
     });
 
     it("changes nothing when it runs again", () => {

@@ -314,9 +314,17 @@ async function loadApiKeyStatus(db: Db, userId: string) {
         columns: "id, provider, settings, enabled, created_at, updated_at",
         order: ["provider"],
     });
+    // A disabled key the idle cleanup erased leaves its row behind as the
+    // provider's "off" switch (lib/storedCredentials.ts).
+    const erased = await selectAll(db, "user_api_keys", {
+        filter: (query) => query.eq("user_id", userId).is("encrypted_key", null),
+        columns: "id",
+        order: ["id"],
+    });
+    const erasedIds = new Set(erased.map((row) => row.id));
     return rows.map((row) => ({
         provider: row.provider,
-        has_key: true,
+        has_key: !erasedIds.has(row.id),
         // A disabled provider keeps its key; enabled defaults to true.
         enabled: row.enabled !== false,
         // The non-secret region/endpoint/location/base URL saved with it.

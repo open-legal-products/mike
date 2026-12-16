@@ -658,10 +658,15 @@ create table if not exists public.user_api_keys (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   provider text not null check (provider in ('claude', 'gemini', 'openai', 'mistral', 'openrouter', 'vercel', 'opencode-go', 'bedrock', 'azure', 'azure-foundry', 'vertex', 'xai', 'custom', 'courtlistener', 'brave', 'tavily', 'deepseek')),
-  encrypted_key text not null,
-  iv text not null,
-  auth_tag text not null,
+  -- Null only on a disabled key whose secret the idle cleanup erased: the
+  -- row stays as its owner's "off" switch for the provider
+  -- (20261215_07_stored_credential_last_used.sql).
+  encrypted_key text,
+  iv text,
+  auth_tag text,
   enabled boolean not null default true,
+  constraint user_api_keys_enabled_has_key
+    check (not enabled or (encrypted_key is not null and iv is not null and auth_tag is not null)),
   -- Non-secret companion to the key: {"region": ...} for Bedrock,
   -- {"endpoint": ...} for Azure OpenAI and Azure AI Foundry,
   -- {"location": ...} for Vertex AI, {"baseUrl": ...} for a custom
@@ -697,10 +702,15 @@ create table if not exists public.org_api_keys (
   provider text not null
     constraint org_api_keys_provider_check
     check (provider in ('claude', 'gemini', 'openai', 'mistral', 'openrouter', 'vercel', 'opencode-go', 'bedrock', 'azure', 'azure-foundry', 'vertex', 'xai', 'custom', 'courtlistener', 'brave', 'tavily', 'deepseek')),
-  encrypted_key text not null,
-  iv text not null,
-  auth_tag text not null,
+  -- Null only on a disabled key whose secret the idle cleanup erased: the
+  -- row stays as its owner's "off" switch for the provider
+  -- (20261215_07_stored_credential_last_used.sql).
+  encrypted_key text,
+  iv text,
+  auth_tag text,
   enabled boolean not null default true,
+  constraint org_api_keys_enabled_has_key
+    check (not enabled or (encrypted_key is not null and iv is not null and auth_tag is not null)),
   settings jsonb constraint org_api_keys_settings_check
     check (settings is null or jsonb_typeof(settings) = 'object'),
   -- Who saved the key last. Provenance for the organization's admins; the
