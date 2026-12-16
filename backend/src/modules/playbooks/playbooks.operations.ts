@@ -58,8 +58,8 @@ import {
 } from "../documents/documents.service";
 import { loadCreatorProfiles, type CreatorProfile } from "../../lib/userLookup";
 import { createServerSupabase } from "../../lib/supabase";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { playbookImportJobKey, playbookReviewJobKey } from "./playbooks.jobKeys";
-import { actsAsUser } from "./playbooks.dbMode";
 import { loadWorkspacePreferences } from "../../lib/orgPreferences";
 import {
   getEffectiveRouterModels,
@@ -1188,7 +1188,7 @@ async function assertPlaybookNotBeingReplaced(
   userId: string,
   email: string | null | undefined,
 ): Promise<void> {
-  if (actsAsUser()) {
+  if (requestsActAsUser()) {
     // Another user's import rows, and the job queue, are not readable as the
     // caller: the database answers for the playbook the caller can open.
     const { data, error } = await db.rpc("playbook_running_replacements", {

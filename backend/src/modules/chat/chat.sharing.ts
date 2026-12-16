@@ -19,7 +19,7 @@ import { getAccessibleChat, type AccessibleChat } from "./chat.access";
 import { normalizeEmail } from "../../lib/access";
 import { failure, internalFailure, ok, type ServiceResult } from "../../lib/serviceResult";
 import { teamOrgIdOf } from "../../lib/personalOrgs";
-import { isUserAccessMode } from "../../lib/dbAccessModeFlag";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 
 // GET /chat/:chatId/people
 export async function listChatPeople(
@@ -57,7 +57,7 @@ export async function grantChatAccess(
     // As the signed-in user the creator and organization checks run inside
     // set_chat_access_grant (another member's profile is not the caller's to
     // read); upsertContentGrant routes there.
-    if (isUserAccessMode())
+    if (requestsActAsUser())
         return upsertContentGrant(db, {
             kind: "chat",
             resourceId: args.chatId,
@@ -174,7 +174,7 @@ export async function leaveChat(
     // in the delete itself so a concurrent promotion cannot remove an owner.
     // A signed-in user cannot write grants: leave_chat removes only the
     // caller's own editor or viewer grant.
-    if (isUserAccessMode()) {
+    if (requestsActAsUser()) {
         const { data: left, error: leaveError } = await db.rpc("leave_chat", {
             p_chat_id: args.chatId,
             p_user_id: args.userId,

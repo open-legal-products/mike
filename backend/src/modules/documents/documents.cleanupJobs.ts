@@ -2,6 +2,7 @@ import { type Db, type DbJob, DbJobDeferredError } from "../../lib/dbq/types";
 import { jobErrorMessage } from "../../lib/dbq/jobError";
 import { retryDelayMs, STALE_SECONDS } from "../../lib/dbq/runner";
 import { requestDocumentCleanupDelivery } from "../../lib/dbq/enqueue";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { mapWithConcurrency } from "../../lib/concurrency";
 import { selectAllByKey, selectInBatches } from "../../lib/batchedQuery";
 import { logError } from "../../lib/log";
@@ -335,9 +336,8 @@ export async function completeInlineDocumentCleanup(
     }
   }
   // The delivery nudge reads the job queue, which a signed-in user's client
-  // cannot; in user mode the poll backstop delivers the job instead. (Read
-  // directly: lib/userDb is request-side and stays out of the worker graph.)
-  if ((process.env.DB_ACCESS_MODE ?? "").trim().toLowerCase() !== "user")
+  // cannot; in user mode the poll backstop delivers the job instead.
+  if (!requestsActAsUser())
     await requestDocumentCleanupDelivery(db);
 }
 

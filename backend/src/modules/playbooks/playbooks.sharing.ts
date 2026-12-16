@@ -4,7 +4,7 @@
 // Reading the roster needs view access; changing it needs Owner.
 
 import { createServerSupabase, type Db } from "../../lib/supabase";
-import { actsAsUser } from "./playbooks.dbMode";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import {
   deleteOrgAccessOverride,
   findAssignableOrgMembers,
@@ -48,7 +48,7 @@ async function orgRoster(
   playbook: Playbook,
   caller: { userId: string; email: string | undefined },
 ): Promise<{ ok: true; people: OrgAccessPerson[] } | { ok: false; detail: string }> {
-  if (actsAsUser()) {
+  if (requestsActAsUser()) {
     // Members' profiles and the deny list are not readable as the caller;
     // the database computes the same roster, showing deny to owners only.
     const { data, error } = await db.rpc("playbook_member_roster", {
@@ -209,7 +209,7 @@ export async function sharePlaybook(
   const playbook = await editablePlaybook(userId, playbookId, db, userEmail, "owner");
   const role = input.role;
 
-  if (actsAsUser()) {
+  if (requestsActAsUser()) {
     // Permission rows are written only by the database function, which
     // checks the caller owns the playbook and every target as below.
     const { error } = await db.rpc("share_playbook", {
@@ -278,7 +278,7 @@ export async function revokePlaybookShare(
   db: Db = createServerSupabase(),
 ): Promise<void> {
   const playbook = await editablePlaybook(userId, playbookId, db, userEmail, "owner");
-  if (actsAsUser()) {
+  if (requestsActAsUser()) {
     const { data, error } = await db.rpc("revoke_playbook_access", {
       p_playbook_id: playbook.id,
       p_user_id: userId,

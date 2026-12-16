@@ -4,7 +4,7 @@ import { findMissingUserEmails, loadProfileUsersByEmail } from "../../lib/userLo
 import { type ProjectRole } from "../../lib/permissions";
 import { deleteOrgAccessOverride, findAssignableOrgMembers, isOrgAssignableRole, listOrgAccessPeople, setOrgAccessOverrides } from "../../lib/orgAccessOverrides";
 import { resolveSkillAccess, resolveCreatorScopedSkill } from "./skills.access";
-import { dbAccessMode } from "../../lib/userDb";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -174,7 +174,7 @@ export async function deleteSkillShare(
 
   // As the signed-in user, grant rows are closed to direct writes: the
   // database's unshare_skill applies the Owner check and removes the row.
-  if (dbAccessMode() === "user") {
+  if (requestsActAsUser()) {
     if (!UUID_RE.test(skillId)) return { ok: false, kind: "not_found" };
     if (!UUID_RE.test(shareId))
       return {
@@ -293,7 +293,7 @@ export async function shareSkill(
   // As the signed-in user, grant rows are closed to direct writes: the
   // database's share_skill runs every check below, in the same order and
   // with the same messages, and writes the batch in one statement.
-  if (dbAccessMode() === "user") {
+  if (requestsActAsUser()) {
     if (!UUID_RE.test(skillId)) return { ok: false, kind: "not_found" };
     const { error } = await db.rpc("share_skill", {
       p_skill_id: skillId,

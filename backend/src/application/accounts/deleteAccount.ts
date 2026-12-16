@@ -11,7 +11,8 @@ import {
 import { withKind, type ErrorKind } from "../../lib/appError";
 import { reportError } from "../../lib/observability/sentry";
 import type { Db } from "../../lib/supabase";
-import { createTokenVerifier, dbAccessMode } from "../../lib/userDb";
+import { createTokenVerifier } from "../../lib/userDb";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 
 /**
  * The failure as the route's sendInternalError should report it: its kind
@@ -94,7 +95,7 @@ export async function deleteUserAccount(
         // In DB_ACCESS_MODE=user this process holds no secret key: the
         // queued job is always left to the worker, which deletes the data
         // and the Auth user with its own key.
-        const userMode = dbAccessMode() === "user";
+        const userMode = requestsActAsUser();
         if (!dbJobsEnabled() && !userMode) {
             await deleteUserAccountData(db, userId, userEmail);
             const { error } = await db.auth.admin.deleteUser(userId);

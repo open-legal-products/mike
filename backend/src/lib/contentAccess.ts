@@ -6,7 +6,7 @@
 import type { Db } from "./supabase";
 import { isProjectRole, type ProjectRole } from "./permissions";
 import { findProfileUserByEmail } from "./userLookup";
-import { isUserAccessMode } from "./dbAccessModeFlag";
+import { requestsActAsUser } from "./requestAccessMode";
 
 const normalizeEmail = (email: string | null | undefined) => {
     const normalized = (email ?? "").trim().toLowerCase();
@@ -61,7 +61,7 @@ const GRANT_CONFIG: Record<
 
 /** The functions to write this kind's grants with, in user mode only. */
 function grantWriteFunctions(kind: ContentGrantKind): GrantWriteFunctions {
-    return isUserAccessMode() ? GRANT_CONFIG[kind].writeFunctions : null;
+    return requestsActAsUser() ? GRANT_CONFIG[kind].writeFunctions : null;
 }
 
 export type ContentAccessGrant = {

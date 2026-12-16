@@ -1,6 +1,6 @@
 // skills submissions — implementation behind the module facade.
 import { type Db } from "../../lib/supabase";
-import { dbAccessMode } from "../../lib/userDb";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { OpenSourceSubmissionRow, OpenSourceSubmissionSummary, SkillRecord, SkillContributor, DEFAULT_SKILL_CONTRIBUTOR } from "./skills.types";
 
 import { metadataFromSkillRecord, normalizeContributors, contributorFromName } from "./skills.serialization";
@@ -137,7 +137,7 @@ export async function submitOpenSourceSkill(
   // As the signed-in user the submissions table is closed to writes:
   // submit_skill_open_source re-reads the skill, takes the snapshot's
   // content from it, and creates or refreshes the pending submission.
-  if (dbAccessMode() === "user") {
+  if (requestsActAsUser()) {
     const { data, error } = await db.rpc("submit_skill_open_source", {
       p_skill_id: skillId,
       p_user_id: userId,

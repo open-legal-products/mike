@@ -5,7 +5,7 @@
 
 import crypto from "node:crypto";
 import { createServerSupabase, type Db } from "../../lib/supabase";
-import { actsAsUser } from "./playbooks.dbMode";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { downloadFile, headFile, uploadFile } from "../../lib/storage";
 import { removePlaybookObjects } from "./playbooks.reporting";
 import { ExtractionBusyError, ExtractionLimitError, ExtractionParseError, withExtractionRequest } from "../../lib/extraction/isolated";
@@ -150,7 +150,7 @@ async function insertSourceRow(
     createdAt: string;
   },
 ): Promise<{ message?: string; code?: string } | null> {
-  if (actsAsUser()) {
+  if (requestsActAsUser()) {
     const { data, error } = await db.rpc("add_playbook_source", {
       p_playbook_id: row.playbookId,
       p_user_id: caller.userId,

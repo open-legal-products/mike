@@ -1,7 +1,7 @@
 import { AppError } from "../../../lib/appError";
 import { reportError } from "../../../lib/observability/sentry";
 import type { Db } from "../../../lib/supabase";
-import { isUserAccessMode } from "../../../lib/dbAccessModeFlag";
+import { requestsActAsUser } from "../../../lib/requestAccessMode";
 
 type AssistantMessageTable = "chat_messages" | "word_chat_messages";
 
@@ -24,7 +24,7 @@ export async function reserveAssistantMessage(args: {
   inputMessageId: string | null;
   authorUserId: string;
 }): Promise<unknown | null> {
-  if (isUserAccessMode()) {
+  if (requestsActAsUser()) {
     const { error } = await args.db.rpc("open_assistant_turn", {
       p_surface: surfaceOf(args.table),
       p_chat_id: args.chatId,
@@ -58,7 +58,7 @@ export function createReservedAssistantMessageUpdater(args: {
     let lastError: unknown | null = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const result =
-        isUserAccessMode()
+        requestsActAsUser()
           ? await args.db.rpc("save_assistant_turn", {
               p_surface: surfaceOf(args.table),
               p_chat_id: args.chatId,
@@ -83,7 +83,7 @@ export function createReservedAssistantMessageUpdater(args: {
  * has no runs to close). Best effort: an unclosed run expires on its own.
  */
 export async function closeAssistantTurn(db: Db, messageId: string | null | undefined): Promise<void> {
-  if (!messageId || !isUserAccessMode()) return;
+  if (!messageId || !requestsActAsUser()) return;
   const { error } = await db.rpc("close_assistant_turn", { p_message_id: messageId });
   if (error) {
     reportError(

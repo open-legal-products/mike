@@ -1,10 +1,12 @@
+import { dbAccessMode } from "./dbAccessMode";
+
 /**
  * Whether user requests reach the database as the signed-in user
- * (DB_ACCESS_MODE=user). The same reading as dbAccessMode() in userDb.ts,
- * which validates the value at startup, without that module's client
- * imports: shared code the worker also loads asks here, so the worker's
- * environment need not hold the publishable key.
+ * (DB_ACCESS_MODE=user). Reads the setting through the dependency-free
+ * dbAccessMode(), not lib/userDb: shared code the worker also loads asks
+ * here, and the worker's environment holds neither the publishable key nor
+ * the gate secret that userDb reads.
  */
 export function requestsActAsUser(env: NodeJS.ProcessEnv = process.env): boolean {
-    return (env.DB_ACCESS_MODE ?? "").trim().toLowerCase() === "user";
+    return dbAccessMode(env) === "user";
 }
