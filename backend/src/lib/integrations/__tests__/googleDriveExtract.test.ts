@@ -152,10 +152,12 @@ describe("isolated Google Drive document parsing", () => {
     it.skipIf(process.platform === "win32")(
         "starts the parser as EXTRACTION_USER_ID, without the backend's environment",
         async () => {
-            // Taking another user needs root: the real switch, and that this
-            // user cannot read the backend's environment, are checked in the
-            // backend image (scripts/test-drive-extraction-user.cjs).
+            // Taking another user needs root (or the image's helper): the
+            // real switch, and that this user cannot read the backend's
+            // environment, are checked in the backend image
+            // (scripts/test-drive-extraction-user.cjs).
             vi.stubEnv("EXTRACTION_USER_ID", "10001");
+            const root = vi.spyOn(process, "getuid").mockReturnValue(0);
             vi.stubEnv("GOOGLE_DRIVE_OAUTH_CLIENT_SECRET", "never-send-to-parser");
             vi.stubEnv("SUPABASE_SECRET_KEY", "never-send-to-parser");
             vi.mocked(chown).mockResolvedValueOnce();
@@ -171,12 +173,16 @@ describe("isolated Google Drive document parsing", () => {
                     ...options
                 }: object & { uid?: number; gid?: number },
             ) => actual.spawn(command, args, options)) as unknown as typeof spawn);
-            await expect(
-                extractGoogleDriveBinary(
-                    await fixture(onePagePdf()),
-                    "application/pdf",
-                ),
-            ).resolves.toContain("payment 17 days");
+            try {
+                await expect(
+                    extractGoogleDriveBinary(
+                        await fixture(onePagePdf()),
+                        "application/pdf",
+                    ),
+                ).resolves.toContain("payment 17 days");
+            } finally {
+                root.mockRestore();
+            }
             const call = vi.mocked(spawn).mock.calls.at(-1);
             expect(call?.[2]).toMatchObject({ uid: 10001, gid: 10001 });
             expect(JSON.stringify(call)).not.toContain("never-send-to-parser");

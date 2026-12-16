@@ -1,5 +1,7 @@
-// Run on stdin in a fresh backend image, as root, with MIKE_TEST_SECRET set.
-// See .github/workflows/docker-images.yml.
+// Run on stdin in a fresh backend image with MIKE_TEST_SECRET set: as the
+// image's user, which starts the parser through the setuid helper, and as
+// root (user "0"), which starts it itself. See
+// .github/workflows/docker-images.yml.
 //
 // A Google Drive PDF or DOCX is parsed by the parser user, which cannot read
 // the backend's environment (its secrets) from /proc.
@@ -69,15 +71,24 @@ const readBackendEnvironAs = (user) => readEnvironAs(user, process.pid);
 process.exitCode = 1;
 const alive = setInterval(() => {}, 1000);
 
+// Only root can start a process as another user to look from its side.
+const root = process.getuid() === 0;
+
 (async () => {
-  assert.equal(process.getuid(), 0, "run as root, as the image does");
+  if (!root) {
+    assert.notEqual(process.getuid(), PARSER, "the backend runs as the parser user");
+    assert.ok(process.getgroups().includes(PARSER), "the backend is not in the parser user's group");
+    assert.ok(process.env.MIKE_PARSER_HELPER, "no helper to start the parser with");
+  }
   assert.equal(process.env.EXTRACTION_USER_ID, String(PARSER));
   assert.ok(SECRET && SECRET.length >= 16, "pass -e MIKE_TEST_SECRET");
   // The secret is there to be read: by this process and by any other root one.
   assert.ok(readFileSync(`/proc/${process.pid}/environ`, "utf8").includes(SECRET));
-  const asRoot = readBackendEnvironAs(0);
-  assert.equal(asRoot.status, 0, asRoot.stderr);
-  assert.ok(asRoot.stdout.includes(SECRET));
+  if (root) {
+    const asRoot = readBackendEnvironAs(0);
+    assert.equal(asRoot.status, 0, asRoot.stderr);
+    assert.ok(asRoot.stdout.includes(SECRET));
+  }
 
   // Only root can read the downloaded file, as in production: the bytes reach
   // the parser over its channel, not by path.
@@ -100,21 +111,28 @@ const alive = setInterval(() => {}, 1000);
     assert.deepEqual(parser.uids, [PARSER, PARSER, PARSER, PARSER]);
     assert.deepEqual(parser.gids, [PARSER, PARSER, PARSER, PARSER]);
     assert.deepEqual(parser.groups.filter((group) => group !== PARSER), []);
-    // Its own environment, read as its own user (root lacks CAP_SYS_PTRACE here).
-    const environ = readEnvironAs(PARSER, parser.pid);
-    assert.equal(environ.status, 0, environ.stderr);
-    assert.ok(environ.stdout.includes("TMPDIR="), environ.stdout);
-    assert.ok(!environ.stdout.includes(SECRET), "the parser was started with the secret");
+    if (root) {
+      // Its own environment, read as its own user (root lacks CAP_SYS_PTRACE here).
+      const environ = readEnvironAs(PARSER, parser.pid);
+      assert.equal(environ.status, 0, environ.stderr);
+      assert.ok(environ.stdout.includes("TMPDIR="), environ.stdout);
+      assert.ok(!environ.stdout.includes(SECRET), "the parser was started with the secret");
+    } else {
+      // Another user's: the backend cannot read it either.
+      assert.throws(() => readFileSync(`/proc/${parser.pid}/environ`), { code: "EACCES" });
+    }
   }
 
-  // What a file that took over the parser could do: nothing, as that user.
-  const asParser = readBackendEnvironAs(PARSER);
-  assert.notEqual(asParser.status, 0);
-  assert.match(asParser.stderr, /EACCES/);
-  assert.ok(!asParser.stdout.includes(SECRET));
+  if (root) {
+    // What a file that took over the parser could do: nothing, as that user.
+    const asParser = readBackendEnvironAs(PARSER);
+    assert.notEqual(asParser.status, 0);
+    assert.match(asParser.stderr, /EACCES/);
+    assert.ok(!asParser.stdout.includes(SECRET));
+  }
 
   await stopExtractionProcess();
   assert.equal(children().length, 0);
-  console.log("drive extraction: parser user", PARSER, "cannot read the backend environment");
+  console.log("drive extraction as uid", process.getuid(), "- parser user", PARSER, root ? "cannot read the backend environment" : "is another user, out of the backend's reach");
   process.exitCode = 0;
 })().catch((error) => console.error(error)).finally(() => clearInterval(alive));

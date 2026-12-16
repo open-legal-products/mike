@@ -94,12 +94,15 @@ jobs:
           docker exec "$container" node --input-type=module -e 'await import("@sentry/server-runtime-injection/hook")'
 
       # A Google Drive PDF or DOCX is parsed as the parser user, which cannot
-      # read the backend's environment from /proc.
+      # read the backend's environment from /proc: through the helper as the
+      # image's user, and directly by a backend run as root.
       - name: Parse a Google Drive file as the parser user in the built backend image
         if: matrix.image == 'backend'
         run: |
-          docker run --rm -i --network none --entrypoint node \
-            -e MIKE_TEST_SECRET=synthetic-secret-not-for-the-parser mike-backend:ci - < scripts/test-drive-extraction-user.cjs
+          for user in 10002 0; do
+            docker run --rm -i --network none --user "$user" --entrypoint node \
+              -e MIKE_TEST_SECRET=synthetic-secret-not-for-the-parser mike-backend:ci - < scripts/test-drive-extraction-user.cjs
+          done
 
       # The image's backend converts through the setuid helper, a backend
       # run as root (the documented rollback) through chroot, and the parser
