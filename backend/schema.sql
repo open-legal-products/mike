@@ -6925,6 +6925,30 @@ create trigger tabular_reviews_cleanup_direct_grants after insert or update of p
 create trigger skills_cleanup_direct_grants after insert or update of org_id
   on public.skills for each row execute procedure public.cleanup_inherited_direct_grants();
 
+-- Backend-only tables without an `enable row level security` beside their
+-- definition get it here. No policies exist, so anon and authenticated stay
+-- denied even if a table privilege is granted to them by mistake; service_role
+-- and the table owner bypass RLS.
+alter table public.chat_messages enable row level security;
+alter table public.chats enable row level security;
+alter table public.document_edits enable row level security;
+alter table public.document_versions enable row level security;
+alter table public.documents enable row level security;
+alter table public.hidden_skills enable row level security;
+alter table public.library_folders enable row level security;
+alter table public.mike_skill_assets enable row level security;
+alter table public.mike_skills enable row level security;
+alter table public.project_subfolders enable row level security;
+alter table public.projects enable row level security;
+alter table public.skill_addons enable row level security;
+alter table public.skill_shares enable row level security;
+alter table public.skills enable row level security;
+alter table public.tabular_cells enable row level security;
+alter table public.tabular_review_chat_messages enable row level security;
+alter table public.tabular_review_chats enable row level security;
+alter table public.tabular_reviews enable row level security;
+alter table public.user_profiles enable row level security;
+
 revoke all on public.user_profiles from anon, authenticated;
 revoke all on public.organizations from anon, authenticated;
 revoke all on public.org_members from anon, authenticated;
@@ -12806,5 +12830,6 @@ insert into public.schema_migrations (filename) values
   ('20261209_01_api_key_usage.sql'),
   ('20261210_01_api_key_usage_batches.sql'),
   ('20261210_02_rename_workflows_to_skills.sql'),
-  ('20261214_04_skill_creator_authorship.sql')
+  ('20261214_04_skill_creator_authorship.sql'),
+  ('20261215_03_enable_rls_backend_only_tables.sql')
 on conflict (filename) do nothing;
