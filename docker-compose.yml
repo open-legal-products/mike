@@ -191,7 +191,11 @@ services:
   storage:
     image: rustfs/rustfs:latest
     ports:
-      # Loopback only: creds below are the default admin pair.
+      # Loopback only. The root credentials are STORAGE_ACCESS_KEY and
+      # STORAGE_SECRET_KEY from the compose-root .env (npm run setup:secrets).
+      # Unset, they fall back to RustFS's published default pair, which
+      # storage-guard below allows only while browsers reach storage on
+      # loopback.
       - "127.0.0.1:${STORAGE_PORT:-9000}:9000"
       - "127.0.0.1:${STORAGE_CONSOLE_PORT:-9001}:9001"
     environment:
@@ -199,11 +203,30 @@ services:
       RUSTFS_ADDRESS: 0.0.0.0:9000
       RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
       RUSTFS_CONSOLE_ENABLE: "true"
-      RUSTFS_ACCESS_KEY: rustfsadmin
-      RUSTFS_SECRET_KEY: rustfsadmin
+      RUSTFS_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${STORAGE_SECRET_KEY:-rustfsadmin}
     volumes:
       - storage_data:/data
+    depends_on:
+      storage-guard:
+        condition: service_completed_successfully
     restart: unless-stopped
+
+  # Stops storage from starting with RustFS's published default secret when
+  # R2_PUBLIC_ENDPOINT_URL is not loopback: browsers can then reach the S3
+  # API, through a reverse proxy or otherwise, and anyone who can reach it
+  # could sign requests with that key. It gets no env_file and no network.
+  storage-guard:
+    build: *backend-build
+    image: *backend-image
+    environment:
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-rustfsadmin}
+      R2_PUBLIC_ENDPOINT_URL: ${R2_PUBLIC_ENDPOINT_URL:-http://localhost:${STORAGE_PORT:-9000}}
+    volumes:
+      - ./docker/storage-guard.mjs:/storage-guard.mjs:ro
+    entrypoint: ["node", "/storage-guard.mjs"]
+    network_mode: none
+    restart: "no"
 
   # Writes the bucket CORS policy createbucket installs: browsers PUT uploads
   # straight to storage, so the bucket must allow every origin the backend
@@ -244,8 +267,8 @@ services:
       storage-cors:
         condition: service_completed_successfully
     environment:
-      AWS_ACCESS_KEY_ID: rustfsadmin
-      AWS_SECRET_ACCESS_KEY: rustfsadmin
+      AWS_ACCESS_KEY_ID: ${STORAGE_ACCESS_KEY:-rustfsadmin}
+      AWS_SECRET_ACCESS_KEY: ${STORAGE_SECRET_KEY:-rustfsadmin}
       AWS_DEFAULT_REGION: us-east-1
     volumes:
       - storage_cors:/cors:ro
@@ -291,8 +314,8 @@ services:
       - SUPABASE_URL=http://gateway:8000
       - SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU}
       - R2_ENDPOINT_URL=http://storage:9000
-      - R2_ACCESS_KEY_ID=rustfsadmin
-      - R2_SECRET_ACCESS_KEY=rustfsadmin
+      - R2_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
+      - R2_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
       - R2_BUCKET_NAME=mike
     # Started with the skill-sync role's secrets only (database, storage and
     # the GitHub token): no model provider key, no signing or encryption key.
@@ -341,8 +364,8 @@ services:
       # other host set it to a public (https under an https front end) URL
       # that reaches the storage service. See docs/deployment.md.
       - R2_PUBLIC_ENDPOINT_URL=${R2_PUBLIC_ENDPOINT_URL:-http://localhost:${STORAGE_PORT:-9000}}
-      - R2_ACCESS_KEY_ID=rustfsadmin
-      - R2_SECRET_ACCESS_KEY=rustfsadmin
+      - R2_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
+      - R2_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
       - R2_BUCKET_NAME=mike
       # Local Ollama running on the host. Override OLLAMA_MODEL to change the tag.
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
@@ -392,8 +415,8 @@ services:
   #     - SUPABASE_URL=http://gateway:8000
   #     - SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU}
   #     - R2_ENDPOINT_URL=http://storage:9000
-  #     - R2_ACCESS_KEY_ID=rustfsadmin
-  #     - R2_SECRET_ACCESS_KEY=rustfsadmin
+  #     - R2_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
+  #     - R2_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
   #     - R2_BUCKET_NAME=mike
   #     - REDIS_URL=${REDIS_URL:-redis://redis:6379}
   #     - ASYNC_DOCUMENT_CONVERSION=${ASYNC_DOCUMENT_CONVERSION:-true}

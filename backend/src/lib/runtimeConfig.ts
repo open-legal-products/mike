@@ -262,6 +262,31 @@ export function storagePublicEndpointWarnings(
   return [];
 }
 
+// RustFS's published root secret, which docker-compose.yml falls back to when
+// STORAGE_SECRET_KEY is unset.
+const RUSTFS_DEFAULT_SECRET = "rustfsadmin";
+
+/**
+ * Why the object store must not be served with these credentials, or null.
+ * Browsers reach `R2_PUBLIC_ENDPOINT_URL` (falling back to `R2_ENDPOINT_URL`)
+ * directly, so anywhere but loopback that S3 API is reachable by others, and
+ * RustFS's default secret would let anyone sign requests as its root user.
+ */
+function defaultStorageCredentialError(
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (env.R2_SECRET_ACCESS_KEY?.trim() !== RUSTFS_DEFAULT_SECRET) return null;
+  const endpointRaw =
+    env.R2_PUBLIC_ENDPOINT_URL?.trim() || env.R2_ENDPOINT_URL?.trim();
+  if (!endpointRaw) return null;
+  try {
+    if (LOOPBACK_HOST.test(new URL(endpointRaw).hostname)) return null;
+  } catch {
+    // An unparsable endpoint is not known to be loopback.
+  }
+  return "R2_SECRET_ACCESS_KEY is RustFS's published default while the storage endpoint browsers use is not loopback, so anyone who can reach it could read and replace every stored file. Set STORAGE_ACCESS_KEY and STORAGE_SECRET_KEY in the compose-root .env (npm run setup:secrets), or your object store's own keys (docs/deployment.md).";
+}
+
 /**
  * Why the isolated document parser cannot be launched, or [] when it can. On
  * Linux it runs through prlimit; an image without util-linux otherwise boots
@@ -442,6 +467,9 @@ export function validateRuntimeConfiguration(
       'LLM_PROVIDER_DATA_RETENTION must be "deny" (the default) or "allow"',
     );
   }
+
+  const storageCredentialError = defaultStorageCredentialError(env);
+  if (storageCredentialError) errors.push(storageCredentialError);
 
   const errorsBeforeProductionChecks = errors.length;
   if (env.NODE_ENV === "production") {

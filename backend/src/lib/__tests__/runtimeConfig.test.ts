@@ -204,6 +204,53 @@ describe("runtime authentication configuration", () => {
     ).not.toThrow();
   });
 
+  // The compose stack's object store falls back to RustFS's published default
+  // secret. Once browsers reach it anywhere but loopback (a public
+  // R2_PUBLIC_ENDPOINT_URL), anyone could sign S3 requests as its root user.
+  describe("RustFS default storage secret", () => {
+    const compose = (overrides: NodeJS.ProcessEnv) => ({
+      NODE_ENV: "development",
+      SUPABASE_URL: "http://gateway:8000",
+      SUPABASE_PUBLISHABLE_KEY: SUPABASE_DEMO_ANON_KEY,
+      SUPABASE_SECRET_KEY: SUPABASE_DEMO_SERVICE_ROLE_KEY,
+      R2_ENDPOINT_URL: "http://storage:9000",
+      R2_ACCESS_KEY_ID: "rustfsadmin",
+      R2_SECRET_ACCESS_KEY: "rustfsadmin",
+      ...overrides,
+    });
+
+    it.each([
+      "https://storage.firm.example",
+      "http://192.168.1.20:9000",
+      "not a url",
+    ])("refuses it with public storage %s", (endpoint) => {
+      expect(() =>
+        validateRuntimeConfiguration(
+          compose({ R2_PUBLIC_ENDPOINT_URL: endpoint }),
+        ),
+      ).toThrow(/R2_SECRET_ACCESS_KEY is RustFS's published default/);
+    });
+
+    it("refuses it without a public endpoint when the internal one is not loopback", () => {
+      expect(() => validateRuntimeConfiguration(compose({}))).toThrow(
+        /R2_SECRET_ACCESS_KEY/,
+      );
+    });
+
+    it.each([
+      ["http://localhost:9000", "rustfsadmin"],
+      ["http://127.0.0.1:9000", "rustfsadmin"],
+      ["http://[::1]:9000", "rustfsadmin"],
+      ["https://storage.firm.example", "a-generated-per-install-secret"],
+    ])("boots with public storage %s and secret %s", (endpoint, secret) => {
+      expect(() =>
+        validateRuntimeConfiguration(
+          compose({ R2_PUBLIC_ENDPOINT_URL: endpoint, R2_SECRET_ACCESS_KEY: secret }),
+        ),
+      ).not.toThrow();
+    });
+  });
+
   it("accepts the legacy anon key name for the user-session client", () => {
     expect(() =>
       validateRuntimeConfiguration({

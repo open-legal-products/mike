@@ -26,7 +26,9 @@ Edit `backend/.env`:
 
 - Run `npm run setup:secrets` to fill in `DOWNLOAD_SIGNING_SECRET` and
   `USER_API_KEYS_ENCRYPTION_SECRET` (or set each to its own
-  `openssl rand -hex 32`). The backend refuses to start without them.
+  `openssl rand -hex 32`). The backend refuses to start without them. It also
+  writes the object store's own `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY`
+  to `.env`.
 - Add an Anthropic, Gemini, or OpenAI API key, unless you plan to use Ollama
   exclusively.
 
@@ -111,7 +113,7 @@ stack; Studio is then at `http://localhost:54323`.
 | Mike | `http://localhost:3000` | Main application |
 | Supabase API | `http://localhost:54321` | Auth and data API gateway |
 | Postgres | `localhost:54322` | Host access for database tools |
-| RustFS console | `http://localhost:9001` | `rustfsadmin` / `rustfsadmin` |
+| RustFS console | `http://localhost:9001` | `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` from `.env` (`rustfsadmin` / `rustfsadmin` when unset) |
 | Mailpit | `http://localhost:8025` | Captured local auth email |
 
 The Supabase JWT secret and anon/`service_role` keys in `docker-compose.yml`

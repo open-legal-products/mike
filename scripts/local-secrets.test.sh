@@ -236,4 +236,19 @@ done
 )
 [ -z "$(find "$WORK" -name '.env.update.*')" ] || fail "a staged copy was left behind"
 
+# 10. The compose-root .env gets its own object-store credentials in place of
+#     the RustFS default (empty in the template, or set to it), and a second
+#     run keeps them: storage and every client must keep one pair.
+cp "$ROOT/.env.example" "$WORK/.env"
+printf 'STORAGE_SECRET_KEY=rustfsadmin\n' >>"$WORK/.env"
+out=$(generate_storage_credentials "$WORK/.env")
+access=$(value_of STORAGE_ACCESS_KEY)
+secret=$(value_of STORAGE_SECRET_KEY)
+[[ "$access" =~ ^[0-9a-f]{20}$ ]] || fail "STORAGE_ACCESS_KEY was not generated"
+[[ "$secret" =~ ^[0-9a-f]{40}$ ]] || fail "the default STORAGE_SECRET_KEY was not replaced"
+case "$out" in *"$access"*|*"$secret"*) fail "a generated storage credential was printed" ;; esac
+generate_storage_credentials "$WORK/.env" >/dev/null
+[ "$(value_of STORAGE_ACCESS_KEY)" = "$access" ] && [ "$(value_of STORAGE_SECRET_KEY)" = "$secret" ] \
+    || fail "storage credentials were regenerated"
+
 echo "local-secrets: all checks passed"

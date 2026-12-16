@@ -191,6 +191,15 @@ the local demo keys are accepted. A production deployment is affected when:
      validating, so users may have to sign in again; stored data is
      unaffected.
 
+A Compose install whose `R2_PUBLIC_ENDPOINT_URL` is not loopback must also
+replace the object store's default credentials before upgrading: storage and
+the backend now refuse RustFS's published default secret there. Run
+`npm run setup:secrets` (or set `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY`
+in the compose-root `.env`) and run `docker compose up -d`; see
+"Object-storage CORS for direct uploads". Stored files are unaffected.
+`R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` in an env file do not change
+them under Compose.
+
 Plan for these effects when replacing existing secrets; changing the
 environment does not re-encrypt stored credentials:
 
@@ -658,8 +667,17 @@ browser uploads work from anywhere other than the machine running the stack:
   (`https://mike.example/storage`): the URL is signed path-style, so the
   prefix is part of the signature, and a proxy that strips it breaks the
   signature (403) while one that keeps it makes storage look for a bucket
-  named `storage` (404). The storage port itself is bound to `127.0.0.1` because it carries the
-  default admin credentials; do not publish it directly.
+  named `storage` (404). Forwarding a public host to `storage:9000` publishes
+  the whole S3 API, so its root credentials are what protect every stored
+  file. Before setting a non-loopback `R2_PUBLIC_ENDPOINT_URL`, give storage
+  its own credentials: `npm run setup:secrets` writes a random
+  `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` to the compose-root `.env`
+  (or set your own), and the next `docker compose up` applies them to
+  storage, `createbucket`, `skill-sync` and the backend together; stored files
+  are kept. Left unset they are RustFS's published default pair, and then
+  the `storage-guard` job stops storage from starting and the backend refuses
+  to boot while `R2_PUBLIC_ENDPOINT_URL` is not loopback. Do not publish the
+  storage port itself (it is bound to `127.0.0.1`).
 
 On boot the backend logs a `[storage]` warning when `FRONTEND_URL` is not a
 loopback address but the public storage endpoint is loopback, a bare service

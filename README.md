@@ -42,9 +42,11 @@ and local email capture without requiring managed infrastructure.
    npm run setup:secrets
    ```
 
-   It fills in only values that are missing, empty or still the template
-   placeholder, and never changes a secret that is already set. To do it by
-   hand, set each to its own `openssl rand -hex 32`.
+   It also gives the bundled object store its own credentials
+   (`STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` in `.env`). It fills in only
+   values that are missing, empty or still the template placeholder, and
+   never changes a secret that is already set. To do it by hand, set each to
+   its own `openssl rand -hex 32`.
 
 3. Add an Anthropic, Gemini, or OpenAI API key to `backend/.env`, unless you
    plan to use Ollama exclusively.

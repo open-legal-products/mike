@@ -198,6 +198,26 @@ fill_placeholder_secrets() {
     done
 }
 
+# The bundled object store's root credentials, which docker-compose.yml reads
+# from the compose-root .env. Unset or empty, Compose falls back to RustFS's
+# published default pair, which is replaced here too. RustFS takes its root
+# keys from the environment on every start, so new ones also work against an
+# existing storage volume.
+generate_storage_credentials() {
+    local file=$1
+    local pair key value
+    for pair in STORAGE_ACCESS_KEY=10 STORAGE_SECRET_KEY=20; do
+        key=${pair%%=*}
+        if secret_unset "$file" "$key" rustfsadmin; then
+            value=$(openssl rand -hex "${pair#*=}") || return 1
+            set_kv "$file" "$key" "$value"
+            echo "$key: generated"
+        else
+            echo "$key: already set, left alone"
+        fi
+    done
+}
+
 generate_secrets() {
     local file=$1
     local pair key value
