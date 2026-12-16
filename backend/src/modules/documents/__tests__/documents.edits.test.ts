@@ -84,19 +84,25 @@ describe("resolving a tracked edit", () => {
     const fake = scriptedDb([
       { table: "document_edits", data: PENDING_EDIT },
       { table: "documents", data: DOC },
-      { table: "document_versions", op: "update", data: { id: "v1" } },
+      { rpc: "update_document_version_file", data: { id: "v1" } },
       { table: "document_edits", op: "update" },
       { table: "document_edits", data: [] },
     ]);
     storage.uploadFile.mockImplementation(async (key) => {
       expect(key).not.toBe("docs/v1.docx");
-      expect(fake.calls.filter(call => call.table === "document_versions")).toHaveLength(0);
+      expect(fake.calls.filter(call => call.table === "update_document_version_file")).toHaveLength(0);
     });
     expect((await run(fake.db)).ok).toBe(true);
-    const writes = fake.calls.filter(call => call.table === "document_versions");
+    const writes = fake.calls.filter(call => call.table === "update_document_version_file");
     expect(writes).toHaveLength(1);
-    expect(writes[0].payload).toEqual({ storage_path: storage.uploadFile.mock.calls[0][0], content_sha256: expect.stringMatching(/^[a-f0-9]{64}$/), pdf_storage_path: null, size_bytes: 3 });
-    expect(writes[0].filters).toEqual([["eq", "id", "v1"], ["eq", "document_id", "doc-1"], ["is", "deleted_at", null], ["eq", "storage_path", "docs/v1.docx"]]);
+    expect(writes[0].args).toEqual({
+      p_document_id: "doc-1",
+      p_version_id: "v1",
+      p_patch: { storage_path: storage.uploadFile.mock.calls[0][0], content_sha256: expect.stringMatching(/^[a-f0-9]{64}$/), pdf_storage_path: null, size_bytes: 3 },
+      p_expected_storage_path: "docs/v1.docx",
+      p_check_content_sha256: false,
+      p_expected_content_sha256: null,
+    });
     fake.done();
   });
 
@@ -111,19 +117,19 @@ describe("resolving a tracked edit", () => {
       { table: "document_edits", data: PENDING_EDIT },
       { table: "documents", data: DOC },
       // Accepting another card on the same document swapped the path first.
-      { table: "document_versions", op: "update", data: null },
+      { rpc: "update_document_version_file", data: null },
       { table: "document_edits", data: PENDING_EDIT },
       { table: "documents", data: DOC },
-      { table: "document_versions", op: "update", data: { id: "v1" } },
+      { rpc: "update_document_version_file", data: { id: "v1" } },
       { table: "document_edits", op: "update" },
       { table: "document_edits", data: [] },
     ]);
     expect((await run(fake.db)).ok).toBe(true);
     expect(storage.downloadFile.mock.calls.map(([key]) => key)).toEqual(["docs/v1.docx", "docs/v1-other.docx"]);
     expect([...docx.resolveTrackedChange.mock.calls[1][0]]).toEqual([7, 7]);
-    const writes = fake.calls.filter(call => call.table === "document_versions");
-    expect(writes[1].filters).toContainEqual(["eq", "storage_path", "docs/v1-other.docx"]);
-    expect(writes[1].payload).toMatchObject({ storage_path: storage.uploadFile.mock.calls[1][0] });
+    const writes = fake.calls.filter(call => call.table === "update_document_version_file");
+    expect(writes[1].args).toMatchObject({ p_expected_storage_path: "docs/v1-other.docx" });
+    expect((writes[1].args as { p_patch: unknown }).p_patch).toMatchObject({ storage_path: storage.uploadFile.mock.calls[1][0] });
     expect(storage.deleteFileBestEffort.mock.calls).toEqual([[storage.uploadFile.mock.calls[0][0], "edit-resolution-conflict"]]);
     fake.done();
   });
@@ -139,7 +145,7 @@ describe("resolving a tracked edit", () => {
     const fake = scriptedDb([
       { table: "document_edits", data: PENDING_EDIT },
       { table: "documents", data: DOC },
-      { table: "document_versions", op: "update", data: null },
+      { rpc: "update_document_version_file", data: null },
       // The winner's byte swap is visible before its separate status write.
       { table: "document_edits", data: PENDING_EDIT },
       { table: "documents", data: DOC },
@@ -158,7 +164,7 @@ describe("resolving a tracked edit", () => {
     const fake = scriptedDb([
       { table: "document_edits", data: PENDING_EDIT },
       { table: "documents", data: DOC },
-      { table: "document_versions", op: "update", data: null },
+      { rpc: "update_document_version_file", data: null },
       { table: "document_edits", data: { ...PENDING_EDIT, status: "rejected" } },
       { table: "documents", data: DOC },
     ]);
@@ -174,7 +180,7 @@ describe("resolving a tracked edit", () => {
     const lostAttempt = [
       { table: "document_edits", data: PENDING_EDIT },
       { table: "documents", data: DOC },
-      { table: "document_versions", op: "update", data: null },
+      { rpc: "update_document_version_file", data: null },
     ] as const;
     const fake = scriptedDb(Array.from({ length: 5 }, () => lostAttempt).flat());
     expect(await run(fake.db)).toEqual({ ok: false, status: 409, detail: "This document changed. Reopen the latest version and try again." });
@@ -189,7 +195,7 @@ describe("resolving a tracked edit", () => {
     const fake = scriptedDb([
       { table: "document_edits", data: PENDING_EDIT },
       { table: "documents", data: DOC },
-      { table: "document_versions", op: "update", error: { message: "write failed" } },
+      { rpc: "update_document_version_file", error: { message: "write failed" } },
     ]);
     expect(await run(fake.db)).toMatchObject({ ok: false, error: { message: "write failed" } });
     expect(storage.uploadFile.mock.calls[0][0]).not.toBe("docs/v1.docx");
@@ -203,7 +209,7 @@ describe("resolving a tracked edit", () => {
       { table: "document_edits", data: PENDING_EDIT },
       { table: "documents", data: DOC },
       { table: "document_versions", data: { storage_path: "docs/v1.docx", pdf_storage_path: "renditions/v1.pdf", content_sha256: "old" } },
-      { table: "document_versions", op: "update", data: { id: "v1" } },
+      { rpc: "update_document_version_file", data: { id: "v1" } },
       { rpc: "document_cache_writer_active", data: false },
       { rpc: "document_cleanup_referenced_keys", data: [] },
       { table: "db_jobs", data: [] },

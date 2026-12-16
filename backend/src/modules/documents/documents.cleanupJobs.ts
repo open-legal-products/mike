@@ -334,7 +334,11 @@ export async function completeInlineDocumentCleanup(
       });
     }
   }
-  await requestDocumentCleanupDelivery(db);
+  // The delivery nudge reads the job queue, which a signed-in user's client
+  // cannot; in user mode the poll backstop delivers the job instead. (Read
+  // directly: lib/userDb is request-side and stays out of the worker graph.)
+  if ((process.env.DB_ACCESS_MODE ?? "").trim().toLowerCase() !== "user")
+    await requestDocumentCleanupDelivery(db);
 }
 
 /** Mirror the trigger's retired-key selection only when workers are disabled.
