@@ -501,6 +501,24 @@ maybeDescribe("organizations and audit as the signed-in user", () => {
             expect((await invitee.db.from("organizations").select("id").eq("id", orgA)).data).toEqual([{ id: orgA }]);
         });
 
+        it("promotes an existing member who accepts a stronger invitation, as the user and with the secret key", async () => {
+            // invitee joined orgA as a member above.
+            const promote = one(`insert into public.org_invitations (org_id, email, role, invited_by)
+                values (${q(orgA)}, ${q(invitee.email)}, 'admin', ${q(stranger.id)}) returning id`);
+            const accepted = await invitee.db.rpc("answer_org_invitation", { p_invitation_id: promote, p_user_id: invitee.id, p_user_email: invitee.email, p_accept: true });
+            expect(accepted.error).toBeNull();
+            expect(accepted.data).toEqual([expect.objectContaining({ outcome: "accepted", org_id: orgA, role: "admin" })]);
+            expect(roleIn(orgA, invitee)).toBe("admin");
+            sql(`update public.org_members set role = 'member' where org_id = ${q(orgA)} and user_id = ${q(invitee.id)}`);
+
+            const again = one(`insert into public.org_invitations (org_id, email, role, invited_by)
+                values (${q(orgA)}, ${q(invitee.email)}, 'admin', ${q(stranger.id)}) returning id`);
+            const byService = await stack.admin.rpc("answer_org_invitation", { p_invitation_id: again, p_user_id: invitee.id, p_user_email: invitee.email, p_accept: true });
+            expect(byService.error).toBeNull();
+            expect(roleIn(orgA, invitee)).toBe("admin");
+            sql(`update public.org_members set role = 'member' where org_id = ${q(orgA)} and user_id = ${q(invitee.id)}`);
+        });
+
         it("declines, and refuses an expired invitation", async () => {
             const declineMe = one(`insert into public.org_invitations (org_id, email, role, invited_by)
                 values (${q(orgB)}, ${q(invitee.email)}, 'member', ${q(stranger.id)}) returning id`);
