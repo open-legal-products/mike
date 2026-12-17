@@ -6,6 +6,10 @@ import {
   type DbAccessMode,
 } from "./dbAccessMode";
 import { PRIVILEGED_DATABASE_SECRETS } from "./roleSecrets";
+import {
+  DOWNLOAD_SIGNING_SECRET_PLACEHOLDER,
+  signingSecretProblem,
+} from "./signingSecret";
 import path from "node:path";
 import { extractionIsolated, extractionLauncher, extractionUserId } from "./extraction/limits";
 import { parserHelperProblem } from "./extraction/parserUser";
@@ -467,7 +471,7 @@ export function validateRuntimeConfiguration(
   // rest. Reject the exact placeholders and anything too short to be a real
   // secret. Production also requires a value before serving requests.
   const secretChecks: Array<[string, string]> = [
-    ["DOWNLOAD_SIGNING_SECRET", "replace-with-a-random-32-byte-hex-string"],
+    ["DOWNLOAD_SIGNING_SECRET", DOWNLOAD_SIGNING_SECRET_PLACEHOLDER],
     ["USER_API_KEYS_ENCRYPTION_SECRET", "your-long-random-secret"],
   ];
   for (const [name, placeholder] of secretChecks) {
@@ -484,16 +488,8 @@ export function validateRuntimeConfiguration(
       }
       continue;
     }
-    // Consumers use the raw value, so whitespace-only values are configured
-    // secrets, not the absent/empty values they reject on first use.
-    const value = rawValue.trim();
-    if (value === placeholder) {
-      errors.push(
-        `${name} is still set to the .env.example placeholder; generate a unique value (openssl rand -hex 32)`,
-      );
-    } else if (value.length < 32) {
-      errors.push(`${name} must contain at least 32 characters`);
-    }
+    const problem = signingSecretProblem(name, rawValue, placeholder);
+    if (problem) errors.push(problem);
   }
 
   if (env.AUTH_HANDOFF_ENCRYPTION_SECRET?.trim()) {
