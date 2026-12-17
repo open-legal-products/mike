@@ -251,7 +251,7 @@ export async function getOrg(
 
 export async function updateOrg(
     db: Db,
-    params: { userId: string; orgId: string; name: unknown },
+    params: { userId: string; userEmail?: string | null; orgId: string; name: unknown },
 ): Promise<OrgResult<{ org: Record<string, unknown> }>> {
     const role = await getOrgRole(params.userId, params.orgId, db);
     if (!role) return { ok: false, kind: "not_found" };
@@ -261,6 +261,12 @@ export async function updateOrg(
     if (!name)
         return { ok: false, kind: "validation", detail: "name is required" };
 
+    const { data: previous } = await db
+        .from("organizations")
+        .select("name")
+        .eq("id", params.orgId)
+        .maybeSingle();
+    const previousName = (previous as { name?: string } | null)?.name ?? null;
     const { data: org, error } = await db
         .from("organizations")
         .update({ name, updated_at: new Date().toISOString() })
@@ -273,6 +279,12 @@ export async function updateOrg(
             kind: "db_error",
             detail: error?.message ?? "Failed to update organization",
         };
+    if (previousName !== name)
+        await recordAudit(db, {
+            userId: params.userId, userEmail: params.userEmail,
+            orgId: params.orgId, action: "org.renamed", title: name, surface: "organization",
+            detail: { previous_name: previousName, name },
+        });
     return getOrg(db, params);
 }
 

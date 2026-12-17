@@ -492,6 +492,34 @@ describe("POST /orgs", () => {
     });
 });
 
+describe("PATCH /orgs/:orgId", () => {
+    it("records a rename with the old and new names", async () => {
+        const res = await request(app)
+            .patch("/orgs/org-1")
+            .set(...AUTH)
+            .send({ name: "  Acme Partners  " });
+        expect(res.status).toBe(200);
+        expect(tables.audit_events.at(-1)).toMatchObject({
+            action: "org.renamed",
+            org_id: "org-1",
+            user_id: "owner-1",
+            user_email: "owner@firm.example",
+            title: "Acme Partners",
+            surface: "organization",
+            detail: { previous_name: "Acme LLP", name: "Acme Partners" },
+        });
+    });
+
+    it("records nothing when the name is unchanged", async () => {
+        const res = await request(app)
+            .patch("/orgs/org-1")
+            .set(...AUTH)
+            .send({ name: "Acme LLP" });
+        expect(res.status).toBe(200);
+        expect(tables.audit_events).toEqual([]);
+    });
+});
+
 describe("org membership", () => {
     it("404s an org the caller does not belong to", async () => {
         as("stranger", "stranger@example.com");

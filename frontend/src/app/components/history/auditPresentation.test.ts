@@ -67,6 +67,23 @@ describe("audit event presentation", () => {
     );
     expect(auditSummary(event, true)).toMatch(/^You changed/);
   });
+  it("presents an organization rename with its previous name", () => {
+    const renamed = {
+      ...event,
+      action: "org.renamed",
+      title: "Acme Partners",
+      detail: { previous_name: "Acme LLP", name: "Acme Partners" },
+    };
+    expect(auditAction(renamed)).toBe("Organization renamed");
+    expect(auditSubject(renamed)).toEqual({ type: "Organization", name: "Acme Partners", context: "Organization" });
+    expect(auditDetailFields(renamed)).toEqual([{ label: "Previous name", value: "Acme LLP" }]);
+  });
+  it("presents a created project and links to it", () => {
+    const created = { ...event, action: "project.created", title: "Matter 12", surface: "project", project_id: "p-1", detail: null };
+    expect(auditAction(created)).toBe("Project created");
+    expect(auditSubject(created)).toEqual({ type: "Project", name: "Matter 12", context: "Project" });
+    expect(auditDestination(created)).toEqual({ href: "/projects/p-1", label: "Open project" });
+  });
   it("does not invent previous values or expose identifiers as names", () => {
     expect(auditDetailFields({ ...event, detail: { role: "admin" } })).toEqual([
       { label: "Role", value: "Admin" },

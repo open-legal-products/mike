@@ -1124,6 +1124,16 @@ describe("projects.routes", () => {
                 p_org_id: null,
                 p_memory_enabled: true,
             });
+            expect(supabaseState.inserts).toContainEqual({
+                table: "audit_events",
+                payload: expect.objectContaining({
+                    action: "project.created",
+                    title: "Gamma",
+                    surface: "project",
+                    project_id: "p9",
+                    org_id: null,
+                }),
+            });
         });
 
         it("applies the creator's saved project-memory default", async () => {
@@ -1188,7 +1198,9 @@ describe("projects.routes", () => {
                 "create_project_with_memory",
                 expect.objectContaining({ p_memory_enabled: false }),
             );
-            expect(supabaseState.inserts).toEqual([]);
+            expect(
+                supabaseState.inserts.filter((insert) => insert.table !== "audit_events"),
+            ).toEqual([]);
         });
 
         it("returns 500 when the insert errors", async () => {

@@ -53,6 +53,7 @@ export const ACTION_LABELS: Record<string, string> = {
   "org.member_deletes.blocked": "Member data deletion turned off",
   "org.preferences.updated": "Workspace preferences updated",
   "org.created": "Organization created",
+  "org.renamed": "Organization renamed",
   "org.deleted": "Organization deleted",
   "org.restored": "Organization restored",
   "org.purged": "Organization permanently deleted",
@@ -75,6 +76,7 @@ export const ACTION_LABELS: Record<string, string> = {
   "org.member.left": "Member left",
   "org.data.deleted": "Organization data deleted",
   "chat.message": "Chat message sent",
+  "project.created": "Project created",
   "document.uploaded": "Document uploaded",
   "document.generated": "Document generated",
   "document.edited": "Document edited",
@@ -172,6 +174,7 @@ export function auditSubject(event: AuditEvent) {
   else if (action.startsWith("org.departure.item."))
     type = auditLabel(detailText(event, "kind") ?? "item");
   else if (action.startsWith("org.")) type = "Organization";
+  else if (action.startsWith("project.")) type = "Project";
   else if (action.startsWith("document.")) type = "Document";
   else if (action.startsWith("chat.")) type = "Chat";
   else if (action.startsWith("skill.")) type = "Skill";
@@ -264,6 +267,7 @@ export function auditDetailFields(event: AuditEvent): AuditDetailField[] {
   }
   if (event.action === "org.router_models.updated")
     add("Models available", detail.model_count);
+  if (event.action === "org.renamed") add("Previous name", detail.previous_name);
   if (
     event.action.startsWith("org.api_key.") ||
     event.action === "org.private_content.permission_changed"

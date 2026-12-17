@@ -1,6 +1,7 @@
 // Project CRUD service functions: overview, create, detail, people, update,
 // delete, and the tamper-evident export manifest.
 
+import { recordAudit } from "../../lib/audit";
 import { chunkArray } from "../../lib/arrays";
 import { queryFailureCause, selectAllByKey, selectInBatches } from "../../lib/batchedQuery";
 import {
@@ -395,6 +396,7 @@ export async function createProject(
   db: Db,
   args: {
     userId: string;
+    userEmail?: string;
     name: unknown;
     cm_number?: string;
     practice?: string;
@@ -468,6 +470,15 @@ export async function createProject(
     if (visibilityError)
       return { ok: false, kind: "db_error", error: visibilityError };
   }
+  await recordAudit(db, {
+    userId,
+    userEmail: args.userEmail,
+    orgId: resolvedOrgId,
+    action: "project.created",
+    title: name.trim(),
+    surface: "project",
+    projectId: (data as { id: string }).id,
+  });
   return {
     ok: true,
     project: {
