@@ -500,6 +500,25 @@ maybeDescribe("chats, Word chats and memory under row-level security", () => {
             expect(stored.content).toEqual([{ type: "text", text: "answer" }, { type: "text", text: "more" }]);
         });
 
+        it("writes nothing more into a running turn once the caller's write access is revoked", async () => {
+            const answer = randomUUID();
+            expect((await open(bob, personalChat, answer, null)).error).toBeNull();
+            expect((await save(bob, personalChat, answer, [{ type: "text", text: "partial" }])).data).toBe("saved");
+            await must(admin().from("chat_access_grants").update({ role: "viewer" }).eq("chat_id", personalChat).eq("email", bob.email));
+            try {
+                expect((await save(bob, personalChat, answer, [{ type: "text", text: "after" }])).data).toBe("stale");
+                const events = { p_chat_id: personalChat, p_message_id: answer, p_author_user_id: bob.id, p_events: [{ type: "text", text: "more" }], p_citations: [] };
+                expect((await bob.db.rpc("append_chat_assistant_events", events)).data).toBe("forbidden");
+                const subagent = { chat_id: personalChat, message_id: answer, delegation_id: "revoked", user_id: bob.id, status: "completed", transcript: [] };
+                expect((await outcome(bob.db.from("chat_subagent_runs").insert(subagent))).errorCode).toBe(PERMISSION_DENIED);
+                const stored = (await must(admin().from("chat_messages").select("content").eq("id", answer).single())) as { content: unknown[] };
+                expect(stored.content).toEqual([{ type: "text", text: "partial" }]);
+            } finally {
+                await must(admin().from("chat_access_grants").update({ role: "editor" }).eq("chat_id", personalChat).eq("email", bob.email));
+                await bob.db.rpc("close_assistant_turn", { p_message_id: answer });
+            }
+        });
+
         it("reopens a paused turn only for the caller's own ask_inputs answer", async () => {
             const answer = randomUUID();
             await must(admin().from("chat_messages").insert({
