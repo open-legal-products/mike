@@ -1,5 +1,6 @@
 import type { Response } from "express";
 import { streamRunDeadlines } from "./runtimeConfig";
+import { currentRequestContext } from "./requestContext";
 
 /**
  * Server-owned streaming runs.
@@ -337,6 +338,8 @@ export function startStreamRun<Meta = Record<string, unknown>>(args: {
     armIdle();
     runs.set(run.id, run as StoredRun);
     runsByKey.set(run.key, run as StoredRun);
+    // In user mode the run acts with its user's token, which it may outlive.
+    currentRequestContext()?.keepTokenFresh?.(() => run.finished);
     return run;
 }
 

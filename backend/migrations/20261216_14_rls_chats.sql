@@ -636,8 +636,8 @@ create policy chat_messages_insert_editor on public.chat_messages
 -- whose turn has ended, and never as a direct table write.
 --
 -- NOTE: every call still has to pass PostgREST with a JWT that has not
--- expired. A run does not extend a token. See the report for what happens
--- when the token expires mid-turn.
+-- expired. A run does not extend a token by itself: the backend exchanges
+-- it while the run is open (public.run_token_renewable).
 
 create table if not exists public.assistant_turn_runs (
   message_id uuid primary key,
