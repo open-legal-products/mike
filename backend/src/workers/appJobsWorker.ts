@@ -11,6 +11,7 @@ import { DB_JOB_HANDLERS, DB_JOB_FAILURE_HOOKS } from "../jobs/registry";
 import { createServerSupabase } from "../lib/supabase";
 import { log } from "../lib/log";
 import type { Db, DbJob } from "../lib/dbq/types";
+import { requeueLegacyDelivery } from "./legacyDelivery";
 
 const UUID_RE =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -44,12 +45,16 @@ export function deliveredJobId(data: unknown): string | null {
 export async function runAppJobDelivery(
     data: AppJobDelivery,
     db: Db = createServerSupabase(),
+    queueName: string = APP_JOBS_QUEUE,
 ): Promise<void> {
-    const dbJobId = deliveredJobId(data);
+    // A conversion or extraction an older release left in Redis carries its
+    // whole payload and no row: it is written to db_jobs first (legacyDelivery.ts).
+    const dbJobId =
+        deliveredJobId(data) ?? (await requeueLegacyDelivery(queueName, data, db));
     if (!dbJobId) {
-        // Not a delivery this code ever sends (a malformed id, or a job left
-        // in a queue by an older release that carried its whole payload
-        // through Redis). Dropped: the payload is never acted on.
+        // Not a delivery this code or the previous release sends (a malformed
+        // id, or a payload naming work that no longer exists). Dropped: the
+        // payload is never acted on.
         log.warn("app-jobs", "delivery without a db_jobs id dropped", {});
         return;
     }
@@ -93,7 +98,7 @@ export function createDeliveryWorker(
     const worker = new Worker<AppJobDelivery>(
         queueName,
         async (job: Job<AppJobDelivery>) => {
-            await runAppJobDelivery(job.data);
+            await runAppJobDelivery(job.data, undefined, queueName);
         },
         {
             connection: getRedisConnection(),
