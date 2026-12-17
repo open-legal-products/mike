@@ -152,6 +152,15 @@ describe("supabase/gateway.conf", () => {
     // The backend's own sign-up and password reset use the internal listener.
     expect(internalServer).not.toMatch(/return 404/);
   });
+
+  it("refuses a direct second-factor check publicly; wrong codes are counted per user in the backend", () => {
+    const refused = publicServer.match(/if \(\$mike_auth_path ~ (\S+)\) \{\s*return 404;/g) ?? [];
+    expect(refused.map((rule) => rule.match(/~ (\S+)\)/)![1])).toContain("^/auth/v1/factors/[^/]+/verify/*$");
+    const pattern = /^\/auth\/v1\/factors\/[^/]+\/verify\/*$/;
+    expect(pattern.test("/auth/v1/factors/11111111-1111-4111-8111-111111111111/verify")).toBe(true);
+    expect(pattern.test("/auth/v1/factors/11111111-1111-4111-8111-111111111111/challenge")).toBe(false);
+    expect(pattern.test("/auth/v1/verify")).toBe(false);
+  });
 });
 
 describe("Compose wiring", () => {

@@ -383,6 +383,7 @@ jobs:
             echo "RATE_LIMIT_AUTH_EMAIL_MAX=100000"
             echo "RATE_LIMIT_AUTH_FLOW_MAX=100000"
             echo "RATE_LIMIT_AUTH_MFA_MAX=100000"
+            echo "RATE_LIMIT_AUTH_MFA_USER_MAX=100000"
             # Point the S3-compatible storage adapter at the RustFS container above.
             echo "R2_ENDPOINT_URL=http://localhost:9000"
             echo "R2_ACCESS_KEY_ID=rustfsadmin"
