@@ -151,6 +151,7 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: 22
+          check-latest: true
 
       - name: Check existing releases and saved builds
         env:
@@ -204,6 +205,7 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: 22
+          check-latest: true
 
       # Re-read here too: a failed-job-only retry does not rerun identity.
       - name: Reuse an existing build on any retry
@@ -282,6 +284,7 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: 22
+          check-latest: true
 
       - name: Complete publication from the saved digests
         env:

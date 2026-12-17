@@ -68,6 +68,7 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: 22
+          check-latest: true
           cache: npm
           cache-dependency-path: word-addin/package-lock.json
       - run: npm ci
@@ -102,6 +103,7 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: 22
+          check-latest: true
           cache: npm
           cache-dependency-path: word-addin/package-lock.json
 
