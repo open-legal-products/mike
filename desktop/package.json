@@ -34,12 +34,12 @@
     "icon": "electron scripts/render-icon.js && bash scripts/make-icns.sh"
   },
   "devDependencies": {
-    "electron": "^45.6.2",
-    "electron-builder": "^26.0.12",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "0.28.2",
-    "playwright-core": "^1.61.1"
+    "playwright-core": "^1.66.0"
   },
   "dependencies": {
-    "pg": "^8.23.0"
+    "pg": "^8.23.1"
   }
 }
