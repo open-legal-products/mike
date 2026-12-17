@@ -310,6 +310,24 @@ maybeDescribe("tabular reviews under row-level security", () => {
             expect(await one("tabular_reviews", reviewRO)).toMatchObject({ org_id: orgO });
         });
 
+        it("keeps a review whose creator left the organization where it is, for its editors", async () => {
+            // Departure clears user_id on a retained review: the creator test
+            // is then null, which must still refuse the move.
+            const retained = randomUUID();
+            const projectQ = randomUUID();
+            await must(admin().from("projects").insert({ id: projectQ, user_id: oscar.id, org_id: orgO, name: "Q", visibility: "organization" }));
+            await must(admin().from("tabular_reviews").insert({ id: retained, user_id: null, org_id: orgO, title: "retained" }));
+            await must(admin().from("tabular_review_access_grants").insert({ tabular_review_id: retained, email: max.email, role: "editor" }));
+            try {
+                const move = await max.db.from("tabular_reviews").update({ project_id: projectQ }).eq("id", retained);
+                expect(move.error).toMatchObject({ code: "42501", message: "Only the review's creator can move a review" });
+                expect(await one("tabular_reviews", retained)).toMatchObject({ project_id: null, org_id: orgO });
+            } finally {
+                await admin().from("tabular_reviews").delete().eq("id", retained);
+                await admin().from("projects").delete().eq("id", projectQ);
+            }
+        });
+
         it("refuses adding a document the editor cannot read, and removing one they cannot see", async () => {
             // Pam cannot read docX: she cannot add it to a review she edits...
             const add = await pam.db.from("tabular_reviews").update({ document_ids: [docP1, docP2, docX, docE] }).eq("id", reviewRP);

@@ -419,12 +419,12 @@ begin
   if current_user not in ('authenticated', 'anon') then return new; end if;
   if new.project_id is distinct from old.project_id
      or new.skill_id is distinct from old.skill_id then
-    if not (
+    if (
       old.project_id is null and old.skill_id is null
       and new.skill_id is null and new.project_id is not null
       and old.user_id = authz.uid()
       and old.library_kind = 'file'
-    ) then
+    ) is not true then
       raise exception 'document_container_locked' using errcode = '42501';
     end if;
   end if;

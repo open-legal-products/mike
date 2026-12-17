@@ -453,10 +453,12 @@ begin
 
     if new.project_id is distinct from old.project_id
        or new.org_id is distinct from old.org_id then
-      if not (
+      -- IS NOT TRUE: with no creator (user_id cleared on departure) and no
+      -- role the test is null, and a null IF condition would let it through.
+      if (
         old.user_id = authz.uid()
         or (old.user_id is null and authz.review_role(old.id) = 'owner')
-      ) then
+      ) is not true then
         raise exception 'Only the review''s creator can move a review'
           using errcode = '42501';
       end if;
