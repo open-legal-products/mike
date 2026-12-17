@@ -15,11 +15,7 @@ import { nodeVersionProblem, parseFloor } from "../../scripts/check-node-version
 //
 // Dev dependencies are held to it too: the 3R events came from `npm run dev`
 // (tsx), and next/typescript/tailwind run inside the frontend image's
-// `next build`. Two exceptions:
-//   - DEV_ONLY_ABOVE_FLOOR: frontend unit-test tooling (jsdom and its CSS and
-//     DOM helpers) that wants 22.22.2. It runs only under Vitest, never in a
-//     deployment or a build, so it may need more than the floor. Anything
-//     added here must be test-only, by name.
+// `next build`. One exception:
 //   - platform binaries (entries with `os` / `cpu`): npm skips them on every
 //     other platform, and their engines are often stale copies of the parent
 //     package's (sharp-win32-ia32 still says ^20.9.0).
@@ -27,15 +23,6 @@ const repoRoot = path.resolve(__dirname, "../../..");
 // desktop/ runs the backend on Electron's bundled Node (its supervisor checks
 // that Node against backend/package.json before spawning it).
 const PACKAGES = [".", "backend", "frontend", "word-addin", "desktop"];
-const DEV_ONLY_ABOVE_FLOOR = new Set([
-  "jsdom",
-  "w3c-xmlserializer",
-  "@asamuzakjp/css-color",
-  "@asamuzakjp/dom-selector",
-]);
-
-/** "node_modules/a/node_modules/@s/b" -> "@s/b" */
-const packageName = (lockPath: string) => lockPath.split("node_modules/").pop() ?? lockPath;
 
 type LockEntry = {
   dev?: boolean;
@@ -69,7 +56,6 @@ describe("Node engines floor", () => {
       const tooOld = Object.entries(lock.packages).flatMap(([name, entry]) => {
         const needs = Array.isArray(entry.engines) ? undefined : entry.engines?.node;
         if (!name || !needs || entry.os || entry.cpu) return [];
-        if (entry.dev && DEV_ONLY_ABOVE_FLOOR.has(packageName(name))) return [];
         if (!semver.validRange(needs)) return [];
         return semver.satisfies(floor!, needs) ? [] : [`${name} needs node ${needs}`];
       });
@@ -106,14 +92,15 @@ describe("backend refuses an unsupported Node", () => {
   it.each([
     ["22.14.0", false],
     ["22.18.9", false],
-    ["22.19.0", true],
-    ["22.22.2", true],
+    ["22.23.5", false],
+    ["22.24.0", true],
+    ["22.22.2", false],
     ["24.0.0", true],
   ])("Node %s can run it: %s", (version, ok) => {
     const problem = nodeVersionProblem(version, backend.engines.node);
     if (ok) expect(problem).toBeNull();
     else {
-      expect(problem).toContain("needs Node >=22.19.0");
+      expect(problem).toContain("needs Node >=22.24.0");
       expect(problem).toContain(`this is Node ${version}.`);
     }
   });
@@ -133,12 +120,12 @@ describe("backend refuses an unsupported Node", () => {
   it("the predev/prestart script exits 1 on Node 22.14 and names the cause", () => {
     const result = runCheck("22.14.0");
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("needs Node >=22.19.0");
+    expect(result.stderr).toContain("needs Node >=22.24.0");
     expect(result.stderr).toContain("this is Node 22.14.0.");
   });
 
   it("the predev/prestart script exits 0 on the floor", () => {
-    const result = runCheck("22.19.0");
+    const result = runCheck("22.24.0");
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
   });

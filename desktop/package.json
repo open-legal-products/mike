@@ -6,7 +6,7 @@
   "description": "Mike desktop app for macOS and Windows",
   "main": "src/main.js",
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.24.0"
   },
   "scripts": {
     "start": "electron .",

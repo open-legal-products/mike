@@ -21,7 +21,7 @@ organization is moved back to Personal the next time a list is refused.
 
 ## Prerequisites
 
-- Node.js 22.19 or newer
+- Node.js 22.24 or newer
 - Microsoft Word desktop or Word on the web
 - A running Mike backend and Supabase environment configured according to the
   [local development guide](../docs/local-development.md)
