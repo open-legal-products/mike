@@ -138,6 +138,10 @@ jobs:
           path: desktop/local-stack/bin/pg
           key: local-stack-pg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/scripts/fetch-local-stack.sh') }}
 
+      # Needs no network: substituted inputs must be refused before install.
+      - name: Fetch script refuses inputs that do not match their pins
+        run: bash scripts/fetch-local-stack.test.sh
+
       - name: Fetch bundled Postgres
         run: MIKE_LOCAL_FETCH_ONLY=postgres npm run local:fetch
 
