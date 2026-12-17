@@ -176,6 +176,16 @@ async function enforceLoginMfaIfEnabled(
  * key, so authenticating a request needs no secret key; otherwise it is the
  * secret-key client, as before.
  */
+// The request gate's answer to a secret it does not know. Every signed-in
+// request in user mode then fails while /health still answers, so it gets an
+// error code of its own that names the fix.
+function isGateRefusal(error: { code?: string; message: string }) {
+  return (
+    error.code === "42501" &&
+    error.message === "direct access to the database API is not allowed"
+  );
+}
+
 // A run that could not renew its token loses database access when the token
 // expires: its writes then fail and the turn ends with an error.
 function reportRunTokenFailure(error: unknown) {
@@ -383,6 +393,20 @@ export async function requireAuth(
       .maybeSingle());
   }
   if (deletionError) {
+    if (actsAsUser && isGateRefusal(deletionError)) {
+      // An install problem, not this request's: one issue for every route.
+      sendInternalError(
+        res,
+        new AppError(
+          "auth.gate_secret_rejected",
+          "the database refused SUPABASE_GATE_SECRET: register it with `scripts/migrate.sh gate` (docs/deployment.md)",
+          { cause: deletionError },
+        ),
+        503,
+        { operation: "auth.gate", fingerprint: ["auth.gate_secret_rejected"] },
+      );
+      return;
+    }
     sendInternalError(
       res,
       new AppError("db.query_failed", "account deletion state lookup failed", {

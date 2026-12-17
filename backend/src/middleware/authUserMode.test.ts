@@ -145,6 +145,17 @@ describe("requireAuth with DB_ACCESS_MODE=user", () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it("names a gate secret the database does not know, so it pages as one install problem", async () => {
+    mocks.rpc.mockResolvedValue({
+      data: null,
+      error: { code: "42501", message: "direct access to the database API is not allowed" },
+    });
+    const { res, next, run } = call();
+    await run();
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it("checks account deletion through the user's client and still refuses a deleted account", async () => {
     mocks.rpc.mockResolvedValue({
       data: [{ account_deletion_requested_at: "2026-10-13", mfa_on_login: false }],
