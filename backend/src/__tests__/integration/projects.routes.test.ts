@@ -1680,6 +1680,26 @@ describe("projects.routes", () => {
             expect(res.body).toEqual([{ id: "d1" }, { id: "d2" }]);
             expect(checkProjectAccess).toHaveBeenCalledTimes(1);
         });
+
+        it("names each document's uploader, as GET /projects/:projectId does", async () => {
+            supabaseState.tables.documents = {
+                data: [{ id: "d1", user_id: "u-alice" }],
+                error: null,
+            };
+            supabaseState.tables.user_profiles = {
+                data: [{ user_id: "u-alice", display_name: "Alice Example", email: "alice@example.com" }],
+                error: null,
+            };
+
+            const res = await request(app)
+                .get("/projects/p1/documents")
+                .set(...AUTH);
+
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual([
+                { id: "d1", user_id: "u-alice", owner_display_name: "Alice Example", owner_email: null },
+            ]);
+        });
     });
 
     // ── PATCH /projects/:projectId ───────────────────────────────────────

@@ -25,6 +25,7 @@ import { pathToFileURL } from "node:url";
 import { resolveContentOrgId } from "../../lib/access";
 import { AppError } from "../../lib/appError";
 import { recordAudit } from "../../lib/audit";
+import { loadCreatorProfiles } from "../../lib/userLookup";
 import { enqueueDbJob, enqueueStorageCleanup } from "../../lib/dbq/enqueue";
 import { runIsolated } from "../../lib/dbq/jobScope";
 import { convertedPdfKey, officeFileToPdf } from "../../lib/convert";
@@ -676,9 +677,14 @@ async function processCreatedDocument(
     documentId,
   });
 
+  // The same uploader label document listings carry, so the new row names
+  // its uploader before the list is next reloaded.
+  const uploader = (await loadCreatorProfiles(db, [document])).get(session.user_id);
   return {
     ...document,
     ...metadata,
+    owner_email: null,
+    owner_display_name: uploader?.display_name ?? null,
     filename: file.filename,
     folder_id:
       scope === "library"
