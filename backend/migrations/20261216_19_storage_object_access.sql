@@ -201,15 +201,17 @@ begin
     end if;
   end loop;
 
-  -- 2e. Playbook sources, under the creator's id.
-  if s[1] = 'playbooks' and n >= 3 and s[2] ~ ('^' || c_uuid || '$') then
+  -- 2e. Playbook sources: playbooks/<creator then>/<playbook>/..., found by
+  -- the playbook id and the exact stored key. The creator segment is not
+  -- compared: a playbook handed over to a successor keeps its first
+  -- creator's keys.
+  if s[1] = 'playbooks' and n >= 4 and s[3] ~ ('^' || c_uuid || '$') then
     for r in
       select p.id from public.playbooks p
-      where p.user_id = s[2]::uuid and p.source_storage_key = p_key
+      where p.id = s[3]::uuid and p.source_storage_key = p_key
       union
       select ps.playbook_id from public.playbook_sources ps
-      join public.playbooks p on p.id = ps.playbook_id
-      where p.user_id = s[2]::uuid and ps.storage_key = p_key
+      where ps.playbook_id = s[3]::uuid and ps.storage_key = p_key
     loop
       v_owned := true;
       if authz.storage_playbook_role(r.id) is not null then
