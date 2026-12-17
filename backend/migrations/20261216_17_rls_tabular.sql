@@ -472,6 +472,29 @@ begin
       end if;
     end if;
 
+    -- Regrouping deletes the review's rows and rebuilds them from
+    -- document_ids as the caller. Rows over a document the caller cannot read
+    -- would survive in the old grouping, and that document would get no row
+    -- in the new one, so only an editor who can read them all may regroup.
+    if new.document_grouping is distinct from old.document_grouping and (
+      exists (
+        select 1 from public.documents d
+        where d.id in (
+            select x::uuid from unnest(v_new_ids) x
+            where x ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          )
+          and authz.document_role(d.id) is null
+      )
+      or exists (
+        select 1 from public.tabular_review_rows rr
+        where rr.review_id = old.id
+          and rr.id in (select authz.hidden_review_row_ids())
+      )
+    ) then
+      raise exception 'Only an editor who can read every document in the review can change its grouping'
+        using errcode = '42501';
+    end if;
+
     select coalesce(array_agg(x), '{}') into v_added
     from unnest(v_new_ids) x where not (x = any (v_old_ids));
     select coalesce(array_agg(x), '{}') into v_removed

@@ -328,6 +328,18 @@ maybeDescribe("tabular reviews under row-level security", () => {
             }
         });
 
+        it("lets only an editor who can read every source regroup a review", async () => {
+            // Regrouping rebuilds every row; pam cannot read docX, so rows over
+            // it would survive in the old grouping.
+            const pamRegroup = await pam.db.from("tabular_reviews").update({ document_grouping: "folder" }).eq("id", reviewRP);
+            expect(pamRegroup.error?.code).toBe("42501");
+            expect(await one("tabular_reviews", reviewRP)).toMatchObject({ document_grouping: "document" });
+            // alice reads them all.
+            const aliceRegroup = await alice.db.from("tabular_reviews").update({ document_grouping: "folder" }).eq("id", reviewRP);
+            expect(aliceRegroup.error).toBeNull();
+            await must(admin().from("tabular_reviews").update({ document_grouping: "document" }).eq("id", reviewRP));
+        });
+
         it("refuses adding a document the editor cannot read, and removing one they cannot see", async () => {
             // Pam cannot read docX: she cannot add it to a review she edits...
             const add = await pam.db.from("tabular_reviews").update({ document_ids: [docP1, docP2, docX, docE] }).eq("id", reviewRP);
