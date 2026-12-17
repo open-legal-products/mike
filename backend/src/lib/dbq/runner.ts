@@ -78,6 +78,17 @@ const CLAIM_BATCH = 5;
  * does, or the two disagree about who owns a row.
  */
 export const STALE_SECONDS = 600;
+/**
+ * A running job renews its claim this often, so a handler that runs longer
+ * than STALE_SECONDS (a long extraction row, a large export) is not reclaimed
+ * and run a second time while its worker is alive.
+ */
+const CLAIM_RENEW_MS = (STALE_SECONDS * 1000) / 4;
+/**
+ * Past this much running time the claim is no longer renewed: a wedged
+ * handler then ages out and is reclaimed, as before renewal existed.
+ */
+const MAX_CLAIM_RENEWAL_MS = 60 * 60 * 1000;
 /** Retention: how long finished rows are kept for inspection. */
 const DONE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const FAILED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -177,6 +188,8 @@ async function dispatchClaimedJob(
      * name one specific claim of one specific row; with `status = 'running'`
      * they let exactly one claimant finalize.
      */
+    // claimed_at moves forward when the claim is renewed (renewClaim).
+    const claim = { claimedAt: job.claimed_at };
     const fence = <T extends { eq(column: string, value: unknown): T }>(
         query: T,
     ): T =>
@@ -184,7 +197,7 @@ async function dispatchClaimedJob(
             .eq("id", job.id)
             .eq("status", "running")
             .eq("attempts", job.attempts)
-            .eq("claimed_at", job.claimed_at);
+            .eq("claimed_at", claim.claimedAt);
 
     const retryUntilSuccess = RETRY_UNTIL_SUCCESS_KINDS.has(job.kind);
     const handler = handlers[job.kind];
@@ -212,7 +225,52 @@ async function dispatchClaimedJob(
         return;
     }
 
-    await runClaimedJob(db, handler, job, fence, retryUntilSuccess, failureHooks);
+    await runClaimedJob(db, handler, job, fence, retryUntilSuccess, failureHooks, claim);
+}
+
+/**
+ * Keep this claim from going stale while the handler runs: every
+ * CLAIM_RENEW_MS, move claimed_at forward through the fence and fence later
+ * writes with the new value. A renewal that matches nothing means another
+ * worker reclaimed the job; this one's final write then matches nothing too.
+ * Returns a stop function that waits for a renewal in flight, so a final
+ * write never races one.
+ */
+function renewClaimWhileRunning(
+    db: Db,
+    job: DbJob,
+    fence: <T extends { eq(column: string, value: unknown): T }>(query: T) => T,
+    claim: { claimedAt: string | null },
+): () => Promise<void> {
+    const startedAt = Date.now();
+    let inFlight: Promise<void> = Promise.resolve();
+    const timer = setInterval(() => {
+        if (Date.now() - startedAt >= MAX_CLAIM_RENEWAL_MS) {
+            clearInterval(timer);
+            return;
+        }
+        inFlight = inFlight.then(async () => {
+            const { data, error } = await fence(
+                db.from("db_jobs").update({ claimed_at: new Date().toISOString() }),
+            ).select("claimed_at");
+            if (error) throw error;
+            const renewed = (data as { claimed_at?: string | null }[] | null)?.[0]?.claimed_at;
+            if (renewed) claim.claimedAt = renewed;
+        }).catch((error) => {
+            // The claim may go stale; the job then runs again elsewhere, as
+            // it would have without renewal.
+            reportError(asReportableError(error, renewClaimWhileRunning), {
+                level: "warning",
+                tags: { component: "dbq", job_kind: job.kind, stage: "claim-renewal" },
+                extra: { job_id: job.id },
+            });
+        });
+    }, CLAIM_RENEW_MS);
+    timer.unref?.();
+    return async () => {
+        clearInterval(timer);
+        await inFlight;
+    };
 }
 
 async function runClaimedJob(
@@ -222,10 +280,17 @@ async function runClaimedJob(
     fence: <T extends { eq(column: string, value: unknown): T }>(query: T) => T,
     retryUntilSuccess: boolean,
     failureHooks: Readonly<Record<string, DbJobFailureHook>>,
+    claim: { claimedAt: string | null },
 ): Promise<void> {
     try {
         if (!handler) throw new AppError("dbq.unknown_job_kind", `unknown job kind: ${job.kind}`);
-        const result = await handler(db, job);
+        const stopRenewing = renewClaimWhileRunning(db, job, fence, claim);
+        let result: Awaited<ReturnType<typeof handler>>;
+        try {
+            result = await handler(db, job);
+        } finally {
+            await stopRenewing();
+        }
         await fence(
             db.from("db_jobs").update({
                 status: "done",
