@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import JSZip from "jszip";
 import { publicationRpc } from "./playbookTestDb";
 import type { Db } from "../../../lib/supabase";
+import { ExtractionLimitError, stopExtractionProcess } from "../../../lib/extraction/isolated";
 
 const {
   completeText,
@@ -224,6 +226,69 @@ describe("adding supplementary documents", () => {
       expect.any(ArrayBuffer),
       "application/pdf",
     );
+  });
+
+  it("tells the editor a file the parser rejects is not a valid document", async () => {
+    extractPdfTextForModel.mockRejectedValueOnce(new Error("Can't find end of central directory"));
+    const { db, tables } = database({ playbooks: [book()] });
+    await expect(addPlaybookSourceFromUpload("owner", "owner@example.com", "book",
+      { storageKey: staged("owner"), filename: "policy.pdf" }, db),
+    ).rejects.toMatchObject({ status: 400, message: expect.stringContaining("valid .docx or .pdf") });
+    expect(tables.playbook_sources).toHaveLength(0);
+  });
+
+  it("refuses a PDF the parser could read no text from", async () => {
+    // pdfForModel answers an unreadable PDF with empty text, not an error.
+    extractPdfTextForModel.mockResolvedValueOnce("");
+    const { db, tables } = database({ playbooks: [book()] });
+    await expect(addPlaybookSourceFromUpload("owner", "owner@example.com", "book",
+      { storageKey: staged("owner"), filename: "policy.pdf" }, db),
+    ).rejects.toMatchObject({ status: 400, message: expect.stringContaining("valid .docx or .pdf") });
+    expect(uploadFile).not.toHaveBeenCalled();
+    expect(tables.playbook_sources).toHaveLength(0);
+  });
+
+  it("does not blame the file when the parser itself fails", async () => {
+    const outage = Object.assign(new Error("spawn prlimit ENOENT"), { code: "ENOENT" });
+    extractPdfTextForModel.mockRejectedValueOnce(outage);
+    const { db, tables } = database({ playbooks: [book()] });
+    const added = addPlaybookSourceFromUpload("owner", "owner@example.com", "book",
+      { storageKey: staged("owner"), filename: "policy.pdf" }, db);
+    await expect(added).rejects.toBe(outage);
+    expect(uploadFile).not.toHaveBeenCalled();
+    expect(tables.playbook_sources).toHaveLength(0);
+  });
+
+  describe("parsing an untrusted file", () => {
+    afterEach(async () => { await stopExtractionProcess(); vi.unstubAllEnvs(); });
+
+    /** About 45 KB staged, about 16 MB of XML once inflated: a few hundred MB to parse. */
+    async function inflatingDocx(): Promise<ArrayBuffer> {
+      const zip = new JSZip();
+      zip.file("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>');
+      zip.file("word/document.xml", '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+        + "<w:p><w:r><w:t>clause text</w:t></w:r></w:p>".repeat(350_000) + "</w:body></w:document>");
+      const bytes = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE", compressionOptions: { level: 9 } });
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    }
+
+    it("parses it in the bounded parser process and surfaces the parser's budget refusal", async () => {
+      vi.stubEnv("EXTRACTION_ISOLATION", "on");
+      vi.stubEnv("EXTRACTION_MAX_MEMORY_MB", "128");
+      const real = await vi.importActual<typeof import("../../../lib/docxTrackedChanges")>("../../../lib/docxTrackedChanges");
+      extractDocxBodyText.mockImplementation(real.extractDocxBodyText);
+      const bytes = await inflatingDocx();
+      headFile.mockResolvedValueOnce({ size: bytes.byteLength, etag: null, contentType: null });
+      downloadFile.mockResolvedValueOnce(bytes);
+      const { db, tables } = database({ playbooks: [book()] });
+      const added = addPlaybookSourceFromUpload("owner", "owner@example.com", "book",
+        { storageKey: staged("owner"), filename: "policy.docx" }, db);
+      await expect(added).rejects.toMatchObject({ status: 400, message: "The document is too large to read." });
+      await expect(added).rejects.toHaveProperty("cause", expect.any(ExtractionLimitError));
+      expect(extractDocxBodyText).not.toHaveBeenCalled();
+      expect(uploadFile).not.toHaveBeenCalled();
+      expect(tables.playbook_sources).toHaveLength(0);
+    }, 60_000);
   });
 
   it("refuses an upload staged under another account", async () => {

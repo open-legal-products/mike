@@ -2,7 +2,7 @@ import { AppError } from "../appError";
 import { isBlockedDestinationError } from "../blockedDestination";
 import { reportError } from "../observability/sentry";
 import { guardedFetch, validateRemoteMcpUrl } from "../mcp/client";
-import { extractPdfTextForModel } from "../pdfText";
+import { ExtractionBusyError, ExtractionLimitError, ExtractionParseError, withExtractionRequest, withExtractionSlot } from "../extraction/isolated";
 import { withTimeout } from "./http";
 import { SEARCH_SERVICES } from "./services";
 import type { WebPage, WebSearchAccount } from "./types";
@@ -137,13 +137,46 @@ async function fetchPage(url: string, signal: AbortSignal | undefined) {
     }
 }
 
+/** The PDF's text layer, parsed in the bounded parser process. */
+async function pdfText(body: ArrayBuffer, signal: AbortSignal | undefined): Promise<string> {
+    try {
+        // A turn stopped while this waited for admission or for the parser
+        // itself parses nothing.
+        return await withExtractionRequest(() => {
+            signal?.throwIfAborted();
+            return withExtractionSlot({ interactive: true }, (extract) => {
+                signal?.throwIfAborted();
+                return extract("pdfForModel", body);
+            });
+        });
+    } catch (error) {
+        const aboutTheFile =
+            error instanceof ExtractionParseError ||
+            error instanceof ExtractionLimitError ||
+            error instanceof ExtractionBusyError;
+        // The caller tells the model the page could not be read either way;
+        // a parser that cannot run has to be seen by an operator too.
+        if (!signal?.aborted && !aboutTheFile) {
+            reportError(error, {
+                level: "error",
+                tags: { component: "chat-stream", operation: "chat.web_search" },
+            });
+        }
+        throw error;
+    }
+}
+
 async function readDirectly(
     url: string,
     signal: AbortSignal | undefined,
 ): Promise<WebPage> {
     const { finalUrl, contentType, charset, body } = await fetchPage(url, signal);
     if (isPdf(contentType, body)) {
-        return { url: finalUrl, title: null, text: await extractPdfTextForModel(body) };
+        return {
+            url: finalUrl,
+            title: null,
+            text: await pdfText(body, signal),
+        };
     }
     if (contentType === "text/html" || contentType === "application/xhtml+xml") {
         return {

@@ -7,8 +7,7 @@ import crypto from "node:crypto";
 import { createServerSupabase, type Db } from "../../lib/supabase";
 import { downloadFile, headFile, uploadFile } from "../../lib/storage";
 import { removePlaybookObjects } from "./playbooks.reporting";
-import { extractDocxBodyText } from "../../lib/docxTrackedChanges";
-import { extractPdfTextForModel } from "../../lib/pdfText";
+import { ExtractionBusyError, ExtractionLimitError, ExtractionParseError, withExtractionRequest } from "../../lib/extraction/isolated";
 import { getFileStreamSource } from "../documents/documents.service";
 import { editablePlaybook, getPlaybook, PlaybookRequestError } from "./playbooks.operations";
 import { type Playbook } from "./playbooks.types";
@@ -95,32 +94,47 @@ export async function getPlaybookSourceFile(
   };
 }
 
-async function extractSourceText(
+/**
+ * Load and parse one source. Admission comes first, so a request the parser
+ * has no room for is refused before its file is in memory; the parse itself
+ * runs in the bounded parser process.
+ */
+async function readSource(
   fileType: PlaybookSourceFileType,
-  bytes: ArrayBuffer,
-): Promise<string> {
-  let text: string;
+  load: () => Promise<ArrayBuffer>,
+): Promise<{ bytes: ArrayBuffer; text: string }> {
   try {
-    text =
-      fileType === "pdf"
-        ? await extractPdfTextForModel(bytes)
-        : await extractDocxBodyText(Buffer.from(bytes));
+    return await withExtractionRequest(async (extract) => {
+      const bytes = await load();
+      const text = (await extract(fileType === "pdf" ? "pdfForModel" : "docxText", bytes))
+        // Postgres text cannot hold NUL, which some PDFs carry.
+        .replace(/\u0000/g, "")
+        .slice(0, MAX_STORED_TEXT_CHARS);
+      // The parser answers an unreadable PDF with no text rather than an error.
+      if (!text.trim()) throw new ExtractionParseError("extraction.parse_failed", "no text could be read from the document");
+      return { bytes, text };
+    });
   } catch (cause) {
-    throw new PlaybookRequestError(
-      "The document could not be read. Check that it is a valid .docx or .pdf file.",
-      400,
-      { cause },
-    );
+    if (cause instanceof ExtractionLimitError)
+      throw new PlaybookRequestError("The document is too large to read.", 400, { cause });
+    if (cause instanceof ExtractionBusyError)
+      throw new PlaybookRequestError("Document processing is busy. Try again shortly.", 409, { cause });
+    if (cause instanceof ExtractionParseError)
+      throw new PlaybookRequestError(
+        "The document could not be read. Check that it is a valid .docx or .pdf file.",
+        400,
+        { cause },
+      );
+    // Anything else is the parser or storage failing, not the file.
+    throw cause;
   }
-  // Postgres text cannot hold NUL, which some PDFs carry.
-  return text.replace(/\u0000/g, "").slice(0, MAX_STORED_TEXT_CHARS);
 }
 
 async function storeSource(
   db: Db,
   playbook: Playbook,
   userId: string,
-  file: { filename: string; fileType: PlaybookSourceFileType; bytes: ArrayBuffer },
+  file: { filename: string; fileType: PlaybookSourceFileType; load: () => Promise<ArrayBuffer> },
 ): Promise<PublicPlaybookSource> {
   const existing = await listPlaybookSourceRows(db, playbook.id);
   if (existing.length >= MAX_PLAYBOOK_SOURCES)
@@ -128,12 +142,12 @@ async function storeSource(
       `A playbook can keep up to ${MAX_PLAYBOOK_SOURCES} supplementary documents.`,
       409,
     );
-  const text = await extractSourceText(file.fileType, file.bytes);
+  const { bytes, text } = await readSource(file.fileType, file.load);
   const id = crypto.randomUUID();
   const storageKey = `playbooks/${playbook.userId}/${playbook.id}/sources/${id}.${file.fileType}`;
   await uploadFile(
     storageKey,
-    file.bytes,
+    bytes,
     PLAYBOOK_SOURCE_CONTENT_TYPES[file.fileType],
   );
   const createdAt = new Date().toISOString();
@@ -144,7 +158,7 @@ async function storeSource(
     filename,
     file_type: file.fileType,
     storage_key: storageKey,
-    size_bytes: file.bytes.byteLength,
+    size_bytes: bytes.byteLength,
     extracted_text: text,
     text_length: text.length,
     created_by: userId,
@@ -160,7 +174,7 @@ async function storeSource(
     id,
     filename,
     fileType: file.fileType,
-    sizeBytes: file.bytes.byteLength,
+    sizeBytes: bytes.byteLength,
     createdAt,
   };
 }
@@ -186,13 +200,15 @@ export async function addPlaybookSourceFromUpload(
   if (!stat)
     throw new PlaybookRequestError("The uploaded document is no longer available.");
   if (stat.size > MAX_PLAYBOOK_SOURCE_FILE_BYTES) throw sizeError();
-  const bytes = await downloadFile(upload.storageKey);
-  if (!bytes)
-    throw new PlaybookRequestError("The uploaded document could not be read.");
   return storeSource(db, playbook, userId, {
     filename: upload.filename,
     fileType,
-    bytes,
+    load: async () => {
+      const bytes = await downloadFile(upload.storageKey);
+      if (!bytes)
+        throw new PlaybookRequestError("The uploaded document could not be read.");
+      return bytes;
+    },
   });
 }
 
@@ -218,12 +234,14 @@ export async function addPlaybookSourceFromDocument(
     playbookSourceFileType(source.filename);
   if (!fileType) throw new PlaybookRequestError("Add a .docx or .pdf file.");
   if (source.size > MAX_PLAYBOOK_SOURCE_FILE_BYTES) throw sizeError();
-  const bytes = await downloadFile(source.storagePath);
-  if (!bytes) throw new PlaybookRequestError("The document could not be read.");
   return storeSource(db, playbook, userId, {
     filename: source.filename,
     fileType,
-    bytes,
+    load: async () => {
+      const bytes = await downloadFile(source.storagePath);
+      if (!bytes) throw new PlaybookRequestError("The document could not be read.");
+      return bytes;
+    },
   });
 }
 
