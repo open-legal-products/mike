@@ -891,6 +891,12 @@ export async function getTabularReviewDetail(
         return internalFailure(error);
     }
     const docIds = allDocIds.filter((id) => readableDocumentIds.has(id));
+    // Only how many: the reader learns that the review holds documents they
+    // cannot open, never which. Counted from row sources, which a deleted
+    // document leaves, rather than document_ids, which keeps it.
+    const hiddenDocumentCount = new Set(
+        allRowDocIds.filter((id) => !readableDocumentIds.has(id)),
+    ).size;
     const docs: {
         id: string;
         current_version_id?: string | null;
@@ -917,6 +923,7 @@ export async function getTabularReviewDetail(
                 is_owner: access.isCreator,
                 access_role: access.projectRole,
                 is_running: isReviewGenerationRunning(review),
+                hidden_document_count: hiddenDocumentCount,
             },
             ...snapshot,
             cells: snapshot.cells

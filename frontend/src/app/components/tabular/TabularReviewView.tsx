@@ -2067,6 +2067,7 @@ export function TRView({ reviewId, projectId }: Props) {
                                     savingColumnsConfig={savingColumnsConfig}
                                     selectedRowIds={selectedRowIds}
                                     uploadingFilenames={uploadingDroppedFilenames}
+                                    hiddenDocumentCount={review?.hidden_document_count ?? 0}
                                     dragOverFiles={dragOverReviewFiles}
                                     onSelectionChange={setSelectedRowIds}
                                     rightClickDropdown={(row, close) => renderReviewRowActions(rowActionSelectionIds(row.id, selectedRowIds), close)}

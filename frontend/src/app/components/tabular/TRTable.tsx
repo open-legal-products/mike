@@ -66,6 +66,8 @@ interface Props {
     savingColumnsConfig: boolean;
     selectedRowIds: string[];
     uploadingFilenames?: string[];
+    /** Documents in the review the reader cannot open; their rows are withheld. */
+    hiddenDocumentCount?: number;
     dragOverFiles?: boolean;
     highlightedCell?: { colIdx: number; rowIdx: number } | null;
     onSelectionChange: (ids: string[]) => void;
@@ -99,6 +101,7 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
         savingColumnsConfig,
         selectedRowIds,
         uploadingFilenames = [],
+        hiddenDocumentCount = 0,
         dragOverFiles = false,
         highlightedCell,
         onSelectionChange,
@@ -242,7 +245,8 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
     if (
         columns.length === 0 &&
         rows.length === 0 &&
-        uploadingFilenames.length === 0
+        uploadingFilenames.length === 0 &&
+        hiddenDocumentCount === 0
     ) {
         return (
             <TableScrollArea
@@ -443,6 +447,13 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
                         </TableRow>
                     );
                     })}
+                    {hiddenDocumentCount > 0 && (
+                        <p className="sticky left-0 px-3 py-2 text-xs text-gray-500">
+                            {hiddenDocumentCount === 1
+                                ? "1 document in this review is not shared with you."
+                                : `${hiddenDocumentCount} documents in this review are not shared with you.`}
+                        </p>
+                    )}
                 </div>
         </TableScrollArea>
     );
