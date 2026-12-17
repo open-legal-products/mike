@@ -129,6 +129,45 @@ describe("SidebarChatItem role gates", () => {
         expect(deleteChat).toHaveBeenCalledWith("chat-1");
     });
 
+    it.each([
+        ["/assistant/chat/chat-1", "push", "/assistant"],
+        ["/projects/project-1/assistant/chat/chat-1", "push", "/projects/project-1/assistant"],
+        ["/assistant/chat/chat-2?side=chat-1", "replace", "/assistant/chat/chat-2"],
+    ] as const)("leaves %s once the chat on screen is deleted", async (path, method, target) => {
+        window.history.replaceState(null, "", path);
+        render(<SidebarChatItem chat={chat({ is_owner: true })} isActive onSelect={vi.fn()} />);
+        openMenu();
+        fireEvent.click(await screen.findByText("Delete"));
+
+        await waitFor(() => expect({ push, replace }[method]).toHaveBeenCalledWith(target));
+        window.history.replaceState(null, "", "/");
+    });
+
+    it("stays put when a chat that is not on screen is deleted", async () => {
+        window.history.replaceState(null, "", "/assistant/chat/chat-2");
+        render(<SidebarChatItem chat={chat({ is_owner: true })} isActive onSelect={vi.fn()} />);
+        openMenu();
+        fireEvent.click(await screen.findByText("Delete"));
+
+        await waitFor(() => expect(deleteChat).toHaveBeenCalledWith("chat-1"));
+        await Promise.resolve();
+        expect(push).not.toHaveBeenCalled();
+        expect(replace).not.toHaveBeenCalled();
+        window.history.replaceState(null, "", "/");
+    });
+
+    it("keeps the chat on screen when its delete fails", async () => {
+        deleteChat.mockRejectedValue(new Error("refused"));
+        window.history.replaceState(null, "", "/assistant/chat/chat-1");
+        render(<SidebarChatItem chat={chat({ is_owner: true })} isActive onSelect={vi.fn()} />);
+        openMenu();
+        fireEvent.click(await screen.findByText("Delete"));
+
+        expect(await screen.findByText("Chat not deleted")).toBeVisible();
+        expect(push).not.toHaveBeenCalled();
+        window.history.replaceState(null, "", "/");
+    });
+
     it("lets a project admin delete a colleague's chat", async () => {
         // The exact shape the overview RPC serves an org/project admin for a
         // thread they did not start: is_owner false, access_role "owner".
