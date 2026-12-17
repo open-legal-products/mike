@@ -46,6 +46,17 @@ describe("createServerSupabase inside a signed-in request", () => {
         ).not.toThrow();
     });
 
+    it("follows the request's own mode where the deployment runs both", () => {
+        delete process.env.DB_ACCESS_MODE;
+        const as = (actsAsUser: boolean) =>
+            runWithRequestContext(
+                { accessToken: "user-token", actsAsUser },
+                () => createServerSupabase(),
+            );
+        expect(() => as(true)).toThrow(/inside a signed-in request/);
+        expect(() => as(false)).not.toThrow();
+    });
+
     it("is unchanged in the default mode", () => {
         delete process.env.DB_ACCESS_MODE;
         expect(() => inRequest(createServerSupabase)).not.toThrow();

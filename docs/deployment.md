@@ -756,6 +756,20 @@ secret is registered. Mike's own web app, Word add-in and desktop app reach
 the database only through the backend; anything of your own that reads the
 Data API directly with a user's token stops working.
 
+#### Moving accounts over a few at a time
+
+A deployment can serve both modes from one process. Leave `DB_ACCESS_MODE`
+at `service`, set `SUPABASE_GATE_SECRET` and register it as above, and have
+your own startup code call `setRequestAccessModeResolver`
+(`backend/src/lib/requestAccessMode.ts`) with a function that answers `user`
+or `service` for a user id. The backend asks it once for each signed-in
+request, and everything that request does follows the answer. Requests it
+leaves on `service` behave exactly as before, and switching an account back
+takes effect on its next request.
+
+The resolver is not consulted when `DB_ACCESS_MODE=user`: every request then
+acts as its user.
+
 #### Taking the secret key out of the API process
 
 In one process (`WORKERS_MODE=thread` or `inline`) the worker's secret key is

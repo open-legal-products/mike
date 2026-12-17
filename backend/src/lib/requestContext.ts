@@ -12,6 +12,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export type RequestContext = {
   /** The signed-in user's access token for this request. */
   readonly accessToken: string;
+  /**
+   * Whether this request reaches the database as its user. requireAuth
+   * decides it once per request (lib/requestAccessMode.ts); left out, the
+   * process's own DB_ACCESS_MODE applies.
+   */
+  readonly actsAsUser?: boolean;
 };
 
 const storage = new AsyncLocalStorage<RequestContext>();

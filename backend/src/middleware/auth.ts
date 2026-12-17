@@ -5,7 +5,6 @@ import { createServerSupabase, type Db } from "../lib/supabase";
 import {
   createTokenVerifier,
   createUserSupabase,
-  dbAccessMode,
 } from "../lib/userDb";
 import { syncProfileEmail } from "../lib/userLookup";
 import { sendInternalError, sendUpstreamUnavailable } from "../lib/httpError";
@@ -17,6 +16,7 @@ import { requestOriginIsTrusted } from "../lib/origins";
 import { devLog, isDev } from "../lib/log";
 import { AppError } from "../lib/appError";
 import { runWithRequestContext } from "../lib/requestContext";
+import { requestsActAsUser, resolveRequestAccessMode } from "../lib/requestAccessMode";
 import {
   reportError,
   requestRoutePattern,
@@ -169,13 +169,14 @@ async function enforceLoginMfaIfEnabled(
 }
 
 /**
- * The client that verifies the request's token. With DB_ACCESS_MODE=user it
- * is built from the publishable key, so authenticating a request needs no
- * secret key; otherwise it is the secret-key client, as before.
+ * The client that verifies the request's token. With DB_ACCESS_MODE=user, or
+ * inside a request that acts as its user, it is built from the publishable
+ * key, so authenticating a request needs no secret key; otherwise it is the
+ * secret-key client, as before.
  */
 function getAdminClient(res: Response): SupabaseClient | null {
   try {
-    return dbAccessMode() === "user"
+    return requestsActAsUser()
       ? createTokenVerifier()
       : createServerSupabase();
   } catch (error) {
@@ -303,12 +304,26 @@ export async function requireAuth(
     return;
   }
 
+  // Decided once, here, and carried in the request context: everything the
+  // request runs asks requestsActAsUser() and gets this answer.
+  let actsAsUser: boolean;
+  try {
+    actsAsUser = (await resolveRequestAccessMode(user.id)) === "user";
+  } catch (error) {
+    sendInternalError(
+      res,
+      new AppError("auth.access_mode_failed", "the request's database access mode could not be decided", {
+        cause: error,
+      }),
+    );
+    return;
+  }
   // The handle every query for this request goes through. In user mode it is
   // the user's own client (row-level security applies) and is published for
   // the handlers; in service mode it is the secret-key client and handlers
   // keep obtaining their own.
   let db: Db;
-  if (dbAccessMode() === "user") {
+  if (actsAsUser) {
     try {
       db = createUserSupabase(token);
     } catch (error) {
@@ -332,7 +347,7 @@ export async function requireAuth(
   let deletionProfile: { account_deletion_requested_at?: string | null } | null;
   let deletionError: { message: string; code?: string } | null;
   let loginMfaPreference: boolean | undefined;
-  if (dbAccessMode() === "user") {
+  if (actsAsUser) {
     const state = await db.rpc("auth_session_state");
     const row = (Array.isArray(state.data) ? state.data[0] : state.data) as {
       account_deletion_requested_at?: string | null;
@@ -378,7 +393,7 @@ export async function requireAuth(
   // The address is an authorization input, so a user may not write it: in
   // user mode auth_session_state above already copied it from auth.users.
   const syncError =
-    dbAccessMode() === "user"
+    actsAsUser
       ? null
       : await syncProfileEmail(db, user.id, user.email);
   if (syncError) {
@@ -396,7 +411,7 @@ export async function requireAuth(
   }
   // The rest of the request runs with the user's token in context, so that
   // storage calls reach the storage broker as this user (lib/requestContext).
-  runWithRequestContext({ accessToken: token }, () => next());
+  runWithRequestContext({ accessToken: token, actsAsUser }, () => next());
 }
 
 export async function requireMfaIfEnrolled(
