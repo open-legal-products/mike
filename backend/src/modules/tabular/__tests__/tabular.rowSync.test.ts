@@ -263,7 +263,7 @@ describe("changing a review's grouping", () => {
     const from = fake.db.from.bind(fake.db);
     Object.assign(fake.db as object, {
       from: (table: string) => {
-        const builder = from(table) as Record<string, unknown>;
+        const builder = from(table) as unknown as Record<string, unknown>;
         if (table !== "tabular_reviews") return builder;
         return {
           ...builder,
