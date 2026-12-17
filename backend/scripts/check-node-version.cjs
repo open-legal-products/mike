@@ -1,7 +1,9 @@
 // Refuse to start the backend on a Node older than package.json's engines
 // floor, with a message that names the cause.
 //
-// undici 8 (the backend's HTTP client) needs Node 22.19+. On 22.14 the API
+// The floor is 22.24.0, the Node release with the security fixes of
+// 9 December 2026. Before that it was 22.19.0, because undici 8 (the backend's
+// HTTP client) needs Node 22.19+. On 22.14 the API
 // crashed at boot inside undici/lib/interceptor/decompress.js, because
 // zlib.createZstdDecompress does not exist there, and nothing in the stack
 // said "your Node is too old" (MIKE-BACKEND-3R, MIK-129). npm's own engines
@@ -59,7 +61,7 @@ function nodeVersionProblem(version, range) {
   if (satisfiesFloor(version, range)) return null;
   return (
     `Mike's backend needs Node ${range} (package.json "engines"), but this is Node ${version}. ` +
-    "Older 22.x releases crash at boot inside undici. Install a newer Node 22 " +
+    "Older 22.x releases lack Node's security fixes. Install a newer Node 22 " +
     "(for example `nvm install 22`) and run the command again."
   );
 }

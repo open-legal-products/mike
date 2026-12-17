@@ -22,7 +22,7 @@ it was interrupted and lets you continue.
 
 ### Build and test
 
-With Node 22.19 or newer, Go, and the macOS command line build tools installed,
+With Node 22.24 or newer, Go, and the macOS command line build tools installed,
 run from the repository root:
 
 ```sh

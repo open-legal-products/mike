@@ -8,8 +8,8 @@ To run everything on Vercel with a Marketplace Supabase project instead, see
 
 ## Prerequisites
 
-- Node.js 22.19 or newer. The backend's HTTP client (undici 8) needs it;
-  an older 22.x crashes at boot inside `undici/lib/interceptor/decompress.js`.
+- Node.js 22.24 or newer, the release with Node's security fixes of
+  9 December 2026. The backend refuses to start on an older Node.
 - npm and Git
 - A Supabase project
 - A Cloudflare R2, MinIO, or other S3-compatible bucket
@@ -1385,7 +1385,7 @@ and a published version is never rebuilt (a fix is a new patch version).
 for anyone who patches the code; those images report as `mike@<version>`
 from the checked-out `VERSION`, with no commit unless you pass `GIT_SHA`. A local build reuses whatever
 Node image Docker has cached, and an old cached base can be older than
-the Node 22.19 the images need; run `docker compose build --pull` before `up` to
+the Node 22.24 the images need; run `docker compose build --pull` before `up` to
 refresh it. The backend image
 refuses a too-old base at `npm ci` (`EBADENGINE` / `notsup`) rather than
 building an image that crashes at boot. The Word add-in image is not published:

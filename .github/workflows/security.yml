@@ -41,6 +41,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          check-latest: true
       - name: Audit gate self-tests
         run: node --test scripts/audit-gate.test.mjs
 
@@ -96,5 +97,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          check-latest: true
       - name: Dependency security audit
         run: node "$GITHUB_WORKSPACE/scripts/audit-gate.mjs"
