@@ -29,6 +29,7 @@ import { toApiKeyUsage, type ApiKeyUsage } from "@/app/lib/apiKeyUsage";
 import { isPanelDocument } from "@/app/components/shared/types";
 import { authenticatedFetch } from "@/app/lib/authEvents";
 import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
+import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import type { RouterProfileLists } from "@mike/client";
 import { reportedUpstreamMessage, workspaceOrgId } from "@mike/client";
 import {
@@ -582,7 +583,7 @@ export async function createProject(
     memory_enabled?: boolean,
     visibility?: ContentVisibility,
 ): Promise<Project> {
-    return apiRequest<Project>("projects.manage", "/projects", {
+    const project = await apiRequest<Project>("projects.manage", "/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -594,6 +595,8 @@ export async function createProject(
             visibility,
         }),
     });
+    notifyProjectsChanged();
+    return project;
 }
 
 export async function deleteAccount(): Promise<void> {
@@ -610,9 +613,10 @@ export async function deleteAllChats(workspace?: string): Promise<void> {
 }
 
 export async function deleteAllProjects(workspace?: string): Promise<void> {
-    return apiRequest<void>("projects.manage", workspacePath("/user/projects", workspace), {
+    await apiRequest<void>("projects.manage", workspacePath("/user/projects", workspace), {
         method: "DELETE",
     });
+    notifyProjectsChanged();
 }
 
 export async function deleteAllTabularReviews(
@@ -1689,15 +1693,18 @@ export async function updateProject(
         visibility?: ContentVisibility;
     },
 ): Promise<Project> {
-    return apiRequest<Project>("projects.manage", `/projects/${projectId}`, {
+    const project = await apiRequest<Project>("projects.manage", `/projects/${projectId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
     });
+    notifyProjectsChanged();
+    return project;
 }
 
 export async function deleteProject(projectId: string): Promise<void> {
     await apiRequest("projects.manage", `/projects/${projectId}`, { method: "DELETE" });
+    notifyProjectsChanged();
 }
 
 /**

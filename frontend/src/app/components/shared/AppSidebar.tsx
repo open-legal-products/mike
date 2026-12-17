@@ -54,6 +54,7 @@ import {
 } from "@/app/components/shared/AppSidebarSkeuoIcons";
 import { listProjectsPage } from "@/app/lib/mikeApi";
 import { notifyError } from "@/app/lib/userFacingError";
+import { subscribeProjectChanges } from "@/app/lib/projectChanges";
 import { useAssignLatest } from "@/app/hooks/useLatestRef";
 import type { Project } from "@/app/components/shared/types";
 import { cn } from "@/app/lib/utils";
@@ -339,6 +340,19 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
             projectsRequestRef.current = request + 1;
         };
     }, [recentProjectsAttempt, userId, projectsCacheKey, workspaceParam]);
+
+    // A project created, renamed or deleted anywhere changes the list: reload
+    // this workspace's, keeping it on screen meanwhile, and forget the others.
+    useEffect(
+        () =>
+            subscribeProjectChanges(() => {
+                for (const key of recentProjectsCache.keys()) {
+                    if (key !== projectsCacheKey) recentProjectsCache.delete(key);
+                }
+                setRecentProjectsAttempt((attempt) => attempt + 1);
+            }),
+        [projectsCacheKey],
+    );
 
     const retryLoadMoreRecentProjectsRef = useRef<(() => void) | null>(null);
     const loadMoreRecentProjects = useCallback(async () => {
