@@ -206,13 +206,19 @@ export async function requireAuth(
     }
 
     try {
+      // Read the client-written session once and verify that exact token:
+      // a second read may refresh into another account's session.
       const authClient = createRequestSupabase(req, res);
-      const result = await authClient.auth.getUser();
-      user = result.data.user;
-      lookupError = result.error;
+      const sessionResult = await authClient.auth.getSession();
+      const sessionToken = sessionResult.data.session?.access_token ?? "";
+      lookupError = sessionResult.error;
+      if (sessionToken) {
+        const result = await authClient.auth.getUser(sessionToken);
+        user = result.data.user;
+        lookupError = result.error;
+      }
       if (user) {
-        const sessionResult = await authClient.auth.getSession();
-        token = sessionResult.data.session?.access_token ?? "";
+        token = sessionToken;
         res.locals.authClient = authClient;
         res.locals.authSource = "cookie";
       }

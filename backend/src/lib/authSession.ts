@@ -8,7 +8,7 @@ import {
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { requestOriginIsWordAddin } from "./origins";
 import { supabaseSessionConfiguration } from "./runtimeConfig";
-import { singleFlightRefreshFetch } from "./authRefresh";
+import { refreshKey, singleFlightRefreshFetch } from "./authRefresh";
 import { AppError } from "./appError";
 import { requestRoutePattern } from "./observability/sentry";
 import { log } from "./log";
@@ -89,6 +89,35 @@ export function clearRequestAuthCookies(req: Request, res: Response): void {
 }
 
 /**
+ * Once requireAuth has verified this request's user (res.locals.userId), a
+ * refresh the handler's own calls trigger may only rotate that user's
+ * session. The cookie is client-written and can carry another account's
+ * refresh token; GoTrue's answer names whose session it issued, and any
+ * other account's is refused before auth-js can act with it, as is one that
+ * names no user. The cookie that carried it is cleared, and nothing this
+ * request does afterwards may write it back. An answer that cannot be read at
+ * all is left to auth-js, which treats it as a failed refresh.
+ */
+function refreshFetchForVerifiedUser(res: Response, onRejected: () => void): typeof fetch {
+  return async (input, init) => {
+    if (!refreshKey(input, init)) return refreshFetch(input, init);
+    const response = await refreshFetch(input, init);
+    const verifiedUserId: unknown = res.locals.userId;
+    if (typeof verifiedUserId !== "string" || !response.ok) return response;
+    const issued: unknown = await response.clone().json().catch(() => undefined);
+    // Unreadable: auth-js treats it as a failed refresh and retries.
+    if (issued === undefined) return response;
+    const issuedUserId = (issued as { user?: { id?: unknown } } | null)?.user?.id;
+    if (issuedUserId === verifiedUserId) return response;
+    onRejected();
+    return new Response(
+      JSON.stringify({ code: 401, error_code: "session_not_found", msg: "Refreshed session belongs to a different user" }),
+      { status: 401, headers: { "content-type": "application/json" } },
+    );
+  };
+}
+
+/**
  * Creates an isolated Supabase client for one HTTP request. Session and PKCE
  * state are stored only in server-set HttpOnly cookies; no browser Supabase
  * client is involved.
@@ -99,6 +128,11 @@ export function createRequestSupabase(
 ): SupabaseClient {
   const { url, key } = authConfiguration();
   const cookieOptions = requestCookieOptions(req);
+  let sessionRejected = false;
+  const rejectSession = () => {
+    sessionRejected = true;
+    if (!res.headersSent) clearRequestAuthCookies(req, res);
+  };
   return createServerClient(url, key, {
     cookieOptions: {
       name: authCookieName(),
@@ -126,6 +160,7 @@ export function createRequestSupabase(
           );
           return;
         }
+        if (sessionRejected) return;
         for (const { name, value, options } of cookiesToSet) {
           appendCookie(res, name, value, {
             ...options,
@@ -138,7 +173,7 @@ export function createRequestSupabase(
       },
     },
     // Parallel requests holding one expired session share a single refresh.
-    global: { fetch: refreshFetch },
+    global: { fetch: refreshFetchForVerifiedUser(res, rejectSession) },
     auth: {
       persistSession: true,
       autoRefreshToken: false,
