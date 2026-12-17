@@ -48,7 +48,7 @@ as $$
     from public.org_members m
     join public.organizations o on o.id = m.org_id
     where m.org_id = p_org_id
-      and m.user_id = auth.uid()
+      and m.user_id = authz.uid()
       and o.deleted_at is null
       and o.kind <> 'personal'
   );
@@ -67,7 +67,7 @@ set search_path = ''
 as $$
   select case
     when w.visibility = 'organization'
-      and w.user_id is distinct from auth.uid()
+      and w.user_id is distinct from authz.uid()
       and not authz.is_org_admin(w.org_id)
       and authz.skill_role(w.id) is not null
     then 'viewer'
@@ -110,7 +110,7 @@ set search_path = ''
 as $$
   select o.skill_id
   from public.skill_org_access_overrides o
-  where o.user_id = auth.uid()
+  where o.user_id = authz.uid()
     and o.role in ('owner', 'editor', 'viewer');
 $$;
 
@@ -124,7 +124,7 @@ set search_path = ''
 as $$
   select o.skill_id
   from public.skill_org_access_overrides o
-  where o.user_id = auth.uid()
+  where o.user_id = authz.uid()
     and o.role = 'deny';
 $$;
 
@@ -139,7 +139,7 @@ as $$
   select m.org_id
   from public.org_members m
   join public.organizations o on o.id = m.org_id
-  where m.user_id = auth.uid()
+  where m.user_id = authz.uid()
     and m.role = 'owner'
     and o.deleted_at is null;
 $$;
@@ -160,7 +160,7 @@ as $$
    and w.org_id = a.org_id
    and w.archived_at is null
    and w.visibility = 'private'
-  where a.user_id = auth.uid()
+  where a.user_id = authz.uid()
     and a.kind = 'skill'
     and public.can_access_org_private_content(a.org_id, a.user_id);
 $$;
@@ -335,7 +335,7 @@ begin
     raise exception 'Authorship cannot be re-established' using errcode = '42501';
   end if;
 
-  v_creator := old.user_id is not null and old.user_id = auth.uid();
+  v_creator := old.user_id is not null and old.user_id = authz.uid();
   v_publisher := v_creator
     or (old.org_id is not null and authz.is_org_admin(old.org_id));
 
@@ -452,14 +452,14 @@ create policy skills_select_accessible on public.skills
       (
         org_id is null
         and (
-          user_id = (select auth.uid())
+          user_id = (select authz.uid())
           or id in (select authz.skill_shared_ids())
         )
       )
       or (
         org_id in (select authz.org_ids())
         and (
-          user_id = (select auth.uid())
+          user_id = (select authz.uid())
           or id in (select authz.skill_override_ids())
           or (
             visibility = 'organization'
@@ -483,7 +483,7 @@ drop policy if exists skills_insert_own on public.skills;
 create policy skills_insert_own on public.skills
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and archived_at is null
     and type in ('assistant', 'tabular')
     and btrim(title) <> ''
@@ -533,7 +533,7 @@ drop policy if exists skill_org_access_overrides_select_visible on public.skill_
 create policy skill_org_access_overrides_select_visible on public.skill_org_access_overrides
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     or exists (select 1 from public.skills w where w.id = skill_id)
   );
 
@@ -544,7 +544,7 @@ grant select on public.default_skill_installations to authenticated;
 drop policy if exists default_skill_installations_select_own on public.default_skill_installations;
 create policy default_skill_installations_select_own on public.default_skill_installations
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 -- skill_open_source_submissions ----------------------------------------------
 --
@@ -560,7 +560,7 @@ grant select (
 drop policy if exists skill_open_source_submissions_select_own on public.skill_open_source_submissions;
 create policy skill_open_source_submissions_select_own on public.skill_open_source_submissions
   for select to authenticated
-  using (submitted_by_user_id = (select auth.uid()));
+  using (submitted_by_user_id = (select authz.uid()));
 
 -- mike_skills ----------------------------------------------------------------
 --

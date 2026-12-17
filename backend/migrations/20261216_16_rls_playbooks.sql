@@ -104,7 +104,7 @@ stable
 security definer
 set search_path = ''
 as $$
-  select public.playbook_access_role(p_playbook_id, auth.uid(), authz.email());
+  select public.playbook_access_role(p_playbook_id, authz.uid(), authz.email());
 $$;
 
 -- Every playbook the caller can open, for set-based policies:
@@ -121,13 +121,13 @@ as $$
     select m.org_id, m.role
     from public.org_members m
     join public.organizations o on o.id = m.org_id
-    where m.user_id = auth.uid()
+    where m.user_id = authz.uid()
       and o.deleted_at is null
   )
   -- Created: personal, or in an organization the caller still belongs to.
   select b.id
   from public.playbooks b
-  where b.user_id = auth.uid()
+  where b.user_id = authz.uid()
     and (b.org_id is null or b.org_id in (select orgs.org_id from orgs))
   union
   -- Public in the caller's organizations, unless the caller is denied (an
@@ -143,7 +143,7 @@ as $$
         from public.playbook_org_access_overrides o
         where o.playbook_id = b.id
           and o.org_id = b.org_id
-          and o.user_id = auth.uid()
+          and o.user_id = authz.uid()
           and o.role = 'deny'
       )
     )
@@ -153,7 +153,7 @@ as $$
   from public.playbook_org_access_overrides o
   join public.playbooks b on b.id = o.playbook_id and b.org_id = o.org_id
   join orgs on orgs.org_id = b.org_id
-  where o.user_id = auth.uid()
+  where o.user_id = authz.uid()
     and o.role <> 'deny'
   union
   -- Shared with the caller's confirmed address (personal playbooks only).
@@ -215,7 +215,7 @@ drop policy if exists playbooks_insert_creator on public.playbooks;
 create policy playbooks_insert_creator on public.playbooks
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or authz.org_role(org_id) is not null)
   );
 
@@ -283,7 +283,7 @@ drop policy if exists playbook_runs_select_runner on public.playbook_runs;
 create policy playbook_runs_select_runner on public.playbook_runs
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and playbook_id in (select authz.playbook_ids())
   );
 
@@ -293,7 +293,7 @@ drop policy if exists playbook_runs_insert_runner on public.playbook_runs;
 create policy playbook_runs_insert_runner on public.playbook_runs
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and status = 'running'
     and (findings_json is null or findings_json = '[]'::jsonb)
     and authz.playbook_role(playbook_id) is not null
@@ -304,16 +304,16 @@ create policy playbook_runs_insert_runner on public.playbook_runs
 drop policy if exists playbook_runs_update_runner on public.playbook_runs;
 create policy playbook_runs_update_runner on public.playbook_runs
   for update to authenticated
-  using (user_id = (select auth.uid()) and status = 'running')
+  using (user_id = (select authz.uid()) and status = 'running')
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and status in ('running', 'failed')
   );
 
 drop policy if exists playbook_runs_delete_runner on public.playbook_runs;
 create policy playbook_runs_delete_runner on public.playbook_runs
   for delete to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 -- ---------------------------------------------------------------------------
 -- playbook_imports
@@ -338,7 +338,7 @@ grant update (stage, org_id, target_updated_at, status, error, completed_at, upd
 drop policy if exists playbook_imports_select_importer on public.playbook_imports;
 create policy playbook_imports_select_importer on public.playbook_imports
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 -- playbook_id names the playbook a replacement asked for, before the request
 -- has checked it may edit it (a refused target is recorded as a failed
@@ -348,7 +348,7 @@ drop policy if exists playbook_imports_insert_importer on public.playbook_import
 create policy playbook_imports_insert_importer on public.playbook_imports
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and status = 'running'
     and (org_id is null or authz.org_role(org_id) is not null)
   );
@@ -356,9 +356,9 @@ create policy playbook_imports_insert_importer on public.playbook_imports
 drop policy if exists playbook_imports_update_importer on public.playbook_imports;
 create policy playbook_imports_update_importer on public.playbook_imports
   for update to authenticated
-  using (user_id = (select auth.uid()) and status = 'running')
+  using (user_id = (select authz.uid()) and status = 'running')
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and status in ('running', 'failed')
     and (org_id is null or authz.org_role(org_id) is not null)
     and (
@@ -494,7 +494,7 @@ drop policy if exists playbook_org_access_overrides_select_viewer on public.play
 create policy playbook_org_access_overrides_select_viewer on public.playbook_org_access_overrides
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     or (
       playbook_id in (select authz.playbook_ids())
       -- Per row only for a deny on a playbook the caller can open; an owner

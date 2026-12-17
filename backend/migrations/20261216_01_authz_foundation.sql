@@ -63,13 +63,20 @@ as $$
 $$;
 
 -- The signed-in user's id, or null.
+-- Read from the request's verified token claims, as Supabase's auth.uid()
+-- does, without touching the auth schema: the API roles are not granted that
+-- schema on every stack (the desktop app's local database, for one), and
+-- this runs for the secret key as well.
 create or replace function authz.uid()
 returns uuid
 language sql
 stable
 set search_path = ''
 as $$
-  select auth.uid();
+  select coalesce(
+    nullif(current_setting('request.jwt.claim.sub', true), ''),
+    nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
+  )::uuid;
 $$;
 
 -- The signed-in user's confirmed email address, lowercased, or '' when the
@@ -87,7 +94,7 @@ as $$
     (
       select lower(u.email)
       from auth.users u
-      where u.id = auth.uid()
+      where u.id = authz.uid()
         and u.email is not null
         and u.email_confirmed_at is not null
     ),
@@ -111,7 +118,7 @@ stable
 set search_path = ''
 as $$
   select authz.is_trusted_caller()
-    or (p_user_id is not null and p_user_id = auth.uid());
+    or (p_user_id is not null and p_user_id = authz.uid());
 $$;
 
 create or replace function authz.actor_is(p_user_id text)
@@ -121,7 +128,7 @@ stable
 set search_path = ''
 as $$
   select authz.is_trusted_caller()
-    or (p_user_id is not null and p_user_id = auth.uid()::text);
+    or (p_user_id is not null and p_user_id = authz.uid()::text);
 $$;
 
 -- An empty address is accepted: it matches no grant, which is how the backend

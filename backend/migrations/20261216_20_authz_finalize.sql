@@ -56,7 +56,7 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_uid uuid := auth.uid();
+  v_uid uuid := authz.uid();
 begin
   if v_uid is null then
     raise exception 'auth_session_state needs a signed-in caller'
@@ -112,7 +112,7 @@ begin
       return;
     end if;
 
-    v_uid := auth.uid();
+    v_uid := authz.uid();
     select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
       into v_deletion, v_mfa
     from public.user_profiles p

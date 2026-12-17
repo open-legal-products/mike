@@ -30,7 +30,7 @@ as $$
   from public.org_members m
   join public.organizations o on o.id = m.org_id
   where m.org_id = p_org_id
-    and m.user_id = auth.uid()
+    and m.user_id = authz.uid()
     and o.deleted_at is null;
 $$;
 
@@ -45,7 +45,7 @@ as $$
   select m.org_id
   from public.org_members m
   join public.organizations o on o.id = m.org_id
-  where m.user_id = auth.uid()
+  where m.user_id = authz.uid()
     and o.deleted_at is null;
 $$;
 
@@ -83,7 +83,7 @@ security definer
 set search_path = ''
 as $$
   select public.project_access_role(
-    p.id, p.user_id, p.org_id, auth.uid()::text, authz.email()
+    p.id, p.user_id, p.org_id, authz.uid()::text, authz.email()
   )
   from public.projects p
   where p.id = p_project_id;
@@ -99,7 +99,7 @@ security definer
 set search_path = ''
 as $$
   select a.project_id
-  from public.project_list_access(auth.uid()::text, authz.email(), null) a;
+  from public.project_list_access(authz.uid()::text, authz.email(), null) a;
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -114,7 +114,7 @@ security definer
 set search_path = ''
 as $$
   select public.skill_access_role(
-    w.id, w.user_id, w.org_id, auth.uid()::text, authz.email()
+    w.id, w.user_id, w.org_id, authz.uid()::text, authz.email()
   )
   from public.skills w
   where w.id = p_skill_id;
@@ -128,7 +128,7 @@ security definer
 set search_path = ''
 as $$
   select a.skill_id
-  from public.skill_list_access(auth.uid()::text, authz.email(), null) a;
+  from public.skill_list_access(authz.uid()::text, authz.email(), null) a;
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -143,7 +143,7 @@ security definer
 set search_path = ''
 as $$
   select public.chat_access_role(
-    c.id, c.user_id, c.project_id, c.org_id, auth.uid()::text, authz.email()
+    c.id, c.user_id, c.project_id, c.org_id, authz.uid()::text, authz.email()
   )
   from public.chats c
   where c.id = p_chat_id;
@@ -157,7 +157,7 @@ security definer
 set search_path = ''
 as $$
   select public.review_access_role(
-    r.id, r.user_id, r.project_id, r.org_id, auth.uid()::text, authz.email()
+    r.id, r.user_id, r.project_id, r.org_id, authz.uid()::text, authz.email()
   )
   from public.tabular_reviews r
   where r.id = p_review_id;
@@ -171,7 +171,7 @@ security definer
 set search_path = ''
 as $$
   select a.review_id
-  from public.review_list_access(auth.uid()::text, authz.email(), null, null) a;
+  from public.review_list_access(authz.uid()::text, authz.email(), null, null) a;
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -193,7 +193,7 @@ as $$
     when not public.org_is_active(d.org_id) then null
     when d.project_id is not null then (
       select public.project_access_role(
-        p.id, p.user_id, p.org_id, auth.uid()::text, authz.email()
+        p.id, p.user_id, p.org_id, authz.uid()::text, authz.email()
       )
       from public.projects p
       where p.id = d.project_id
@@ -203,24 +203,24 @@ as $$
         -- A published skill runs in other members' assistants: only its
         -- creator and the organization's admins may change its files.
         when w.visibility = 'organization'
-          and w.user_id is distinct from auth.uid()
+          and w.user_id is distinct from authz.uid()
           and not authz.is_org_admin(w.org_id)
           and public.skill_access_role(
-            w.id, w.user_id, w.org_id, auth.uid()::text, authz.email()
+            w.id, w.user_id, w.org_id, authz.uid()::text, authz.email()
           ) is not null
         then 'viewer'
         else public.skill_access_role(
-          w.id, w.user_id, w.org_id, auth.uid()::text, authz.email()
+          w.id, w.user_id, w.org_id, authz.uid()::text, authz.email()
         )
       end
       from public.skills w
       where w.id = d.skill_id
     )
-    when d.user_id = auth.uid() and (
+    when d.user_id = authz.uid() and (
       not public.org_is_team(d.org_id)
       or authz.org_role(d.org_id) is not null
     ) then 'owner'
-    when public.org_private_document_access(d.org_id, d.id, auth.uid()::text)
+    when public.org_private_document_access(d.org_id, d.id, authz.uid()::text)
     then 'viewer'
     else null
   end

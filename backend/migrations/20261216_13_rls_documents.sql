@@ -54,7 +54,7 @@ as $$
     when p_skill_id is not null then (
       select case
         when w.visibility = 'organization'
-          and w.user_id is distinct from auth.uid()
+          and w.user_id is distinct from authz.uid()
           and not authz.is_org_admin(w.org_id)
           and authz.skill_role(w.id) is not null
         then 'viewer'
@@ -63,12 +63,12 @@ as $$
       from public.skills w
       where w.id = p_skill_id
     )
-    when p_user_id = auth.uid() and (
+    when p_user_id = authz.uid() and (
       not public.org_is_team(p_org_id)
       or authz.org_role(p_org_id) is not null
     ) then 'owner'
     when p_document_id is not null
-      and public.org_private_document_access(p_org_id, p_document_id, auth.uid()::text)
+      and public.org_private_document_access(p_org_id, p_document_id, authz.uid()::text)
     then 'viewer'
     else null
   end;
@@ -100,7 +100,7 @@ as $$
    and d.archived_at is null
    and d.project_id is null
    and d.skill_id is null
-  where a.user_id = auth.uid()
+  where a.user_id = authz.uid()
     and public.can_access_org_private_content(a.org_id, a.user_id)
     and exists (
       select 1 from public.org_private_content_item(a.org_id, a.kind, a.item_id)
@@ -122,7 +122,7 @@ as $$
     select authz.role_at_least(r.role, 'editor')
       and (
         d.skill_id is not null
-        or d.user_id = auth.uid()
+        or d.user_id = authz.uid()
         or (d.user_id is null and r.role = 'owner')
       )
     from public.documents d
@@ -205,7 +205,7 @@ as $$
         and exists (
           select 1 from public.library_folders lf
           where lf.id = p_library_folder_id
-            and lf.user_id = auth.uid()
+            and lf.user_id = authz.uid()
             and lf.user_id = p_user_id
             and lf.library_kind = p_library_kind
             and lf.org_id is not distinct from p_org_id
@@ -242,7 +242,7 @@ as $$
   select exists (
     select 1 from public.library_folders f
     where f.id = p_folder_id
-      and f.user_id = auth.uid()
+      and f.user_id = authz.uid()
       and f.library_kind = p_library_kind
       and f.org_id is not distinct from p_org_id
   );
@@ -285,12 +285,12 @@ as $$
         || '|converted-pdfs/' || x.u || '/' || x.d || '(/(' || x.slug || '))?\.pdf)$'
     )
     from (
-      select auth.uid()::text as u,
+      select authz.uid()::text as u,
         p_document_id::text as d,
         replace(p_document_id::text, '-', '') as dn,
         '[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'::text as slug
     ) x
-    where p_key is not null and auth.uid() is not null and p_document_id is not null
+    where p_key is not null and authz.uid() is not null and p_document_id is not null
   ), false);
 $$;
 
@@ -422,7 +422,7 @@ begin
     if not (
       old.project_id is null and old.skill_id is null
       and new.skill_id is null and new.project_id is not null
-      and old.user_id = auth.uid()
+      and old.user_id = authz.uid()
       and old.library_kind = 'file'
     ) then
       raise exception 'document_container_locked' using errcode = '42501';
@@ -503,7 +503,7 @@ create policy documents_select_member on public.documents
     )
     or (
       project_id is null and skill_id is null
-      and user_id = (select auth.uid())
+      and user_id = (select authz.uid())
       and (org_id is null or org_id in (select authz.org_ids()))
     )
     or (
@@ -516,7 +516,7 @@ drop policy if exists documents_insert_editor on public.documents;
 create policy documents_insert_editor on public.documents
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and authz.document_row_writable(
       id, user_id, project_id, skill_id, org_id, folder_id,
       library_folder_id, library_kind
@@ -629,7 +629,7 @@ drop policy if exists library_folders_select_owner on public.library_folders;
 create policy library_folders_select_owner on public.library_folders
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
@@ -637,7 +637,7 @@ drop policy if exists library_folders_insert_owner on public.library_folders;
 create policy library_folders_insert_owner on public.library_folders
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
     and (
       parent_folder_id is null
@@ -649,11 +649,11 @@ drop policy if exists library_folders_update_owner on public.library_folders;
 create policy library_folders_update_owner on public.library_folders
   for update to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   )
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
     and (
       parent_folder_id is null
@@ -668,7 +668,7 @@ drop policy if exists library_folders_delete_owner on public.library_folders;
 create policy library_folders_delete_owner on public.library_folders
   for delete to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
@@ -704,7 +704,7 @@ declare
   v_lease constant interval := interval '5 minutes';
 begin
   if current_user not in ('authenticated', 'anon') then return new; end if;
-  if old.user_id is distinct from auth.uid() then
+  if old.user_id is distinct from authz.uid() then
     raise exception 'upload_session_not_owned' using errcode = '42501';
   end if;
   if (new.id, new.user_id, new.purpose, new.destination, new.expected_file_count,
@@ -767,7 +767,7 @@ declare
 begin
   if current_user not in ('authenticated', 'anon') then return new; end if;
   select * into v_session from public.upload_sessions where id = old.session_id;
-  if v_session.user_id is distinct from auth.uid() then
+  if v_session.user_id is distinct from authz.uid() then
     raise exception 'upload_session_not_owned' using errcode = '42501';
   end if;
   if v_session.status not in ('pending_upload', 'verifying', 'uploaded', 'processing') then
@@ -860,20 +860,20 @@ grant update (status, error_code, observed_size_bytes, etag, updated_at)
 drop policy if exists upload_sessions_select_owner on public.upload_sessions;
 create policy upload_sessions_select_owner on public.upload_sessions
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 drop policy if exists upload_sessions_update_owner on public.upload_sessions;
 create policy upload_sessions_update_owner on public.upload_sessions
   for update to authenticated
-  using (user_id = (select auth.uid()))
-  with check (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()))
+  with check (user_id = (select authz.uid()));
 
 drop policy if exists upload_session_files_select_owner on public.upload_session_files;
 create policy upload_session_files_select_owner on public.upload_session_files
   for select to authenticated
   using (
     session_id in (
-      select s.id from public.upload_sessions s where s.user_id = (select auth.uid())
+      select s.id from public.upload_sessions s where s.user_id = (select authz.uid())
     )
   );
 
@@ -882,12 +882,12 @@ create policy upload_session_files_update_owner on public.upload_session_files
   for update to authenticated
   using (
     session_id in (
-      select s.id from public.upload_sessions s where s.user_id = (select auth.uid())
+      select s.id from public.upload_sessions s where s.user_id = (select authz.uid())
     )
   )
   with check (
     session_id in (
-      select s.id from public.upload_sessions s where s.user_id = (select auth.uid())
+      select s.id from public.upload_sessions s where s.user_id = (select authz.uid())
     )
   );
 
@@ -1296,7 +1296,7 @@ begin
     target_max_session_age_seconds := least(target_max_session_age_seconds, 14400);
     if not exists (
       select 1 from public.upload_sessions s
-      where s.id = target_session_id and s.user_id = auth.uid()
+      where s.id = target_session_id and s.user_id = authz.uid()
     ) then
       raise exception using errcode = '42501', message = 'upload_session_not_owned';
     end if;
@@ -1340,7 +1340,7 @@ begin
 
   -- A user refreshes only their own session; another user's reads as missing.
   if session_row.id is null
-     or (not authz.is_trusted_caller() and session_row.user_id is distinct from auth.uid()) then
+     or (not authz.is_trusted_caller() and session_row.user_id is distinct from authz.uid()) then
     raise exception using errcode = 'P0002', message = 'upload_session_not_found';
   end if;
   if session_row.status in ('cancelled', 'expired') then
@@ -1776,7 +1776,7 @@ begin
   insert into public.db_jobs(kind, payload, max_attempts)
   values ('document.cleanup', jsonb_build_object(
     'documentId', p_document_id, 'keys', to_jsonb(v_keys),
-    'requestedBy', auth.uid()), 8);
+    'requestedBy', authz.uid()), 8);
   return cardinality(v_keys);
 end;
 $$;

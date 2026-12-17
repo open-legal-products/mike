@@ -58,7 +58,7 @@ set search_path = ''
 as $$
   select c.id
   from public.user_mcp_connectors c
-  where c.user_id = auth.uid()
+  where c.user_id = authz.uid()
     and (c.org_id is null or c.org_id in (select authz.org_ids()));
 $$;
 
@@ -97,7 +97,7 @@ drop policy if exists user_mcp_connectors_select_owner on public.user_mcp_connec
 create policy user_mcp_connectors_select_owner on public.user_mcp_connectors
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
@@ -105,7 +105,7 @@ drop policy if exists user_mcp_connectors_insert_owner on public.user_mcp_connec
 create policy user_mcp_connectors_insert_owner on public.user_mcp_connectors
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
@@ -115,11 +115,11 @@ drop policy if exists user_mcp_connectors_update_owner on public.user_mcp_connec
 create policy user_mcp_connectors_update_owner on public.user_mcp_connectors
   for update to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   )
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
     and updated_at <= now() + interval '5 minutes'
     and (last_used_at is null or last_used_at <= now() + interval '5 minutes')
@@ -129,7 +129,7 @@ drop policy if exists user_mcp_connectors_delete_owner on public.user_mcp_connec
 create policy user_mcp_connectors_delete_owner on public.user_mcp_connectors
   for delete to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
@@ -175,7 +175,7 @@ grant select on public.user_mcp_tool_audit_logs to authenticated;
 drop policy if exists user_mcp_tool_audit_logs_select_owner on public.user_mcp_tool_audit_logs;
 create policy user_mcp_tool_audit_logs_select_owner on public.user_mcp_tool_audit_logs
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 -- ---------------------------------------------------------------------------
 -- Closed tables
@@ -908,7 +908,7 @@ begin
   where s.state_hash = p_state_hash and s.provider = 'google-drive';
   if not found then return false; end if;
   if not authz.is_trusted_caller() and (
-    v_user_id is distinct from auth.uid()
+    v_user_id is distinct from authz.uid()
     or not authz.connector_workspace_ok(v_org_id)
   ) then
     return false;
@@ -953,7 +953,7 @@ begin
   select * into v_state from public.google_workspace_oauth_states where state_hash = p_state_hash and provider = p_provider;
   if not found then return false; end if;
   if not authz.is_trusted_caller() and (
-    v_state.user_id is distinct from auth.uid()
+    v_state.user_id is distinct from authz.uid()
     or not authz.connector_workspace_ok(v_state.org_id)
   ) then
     return false;
