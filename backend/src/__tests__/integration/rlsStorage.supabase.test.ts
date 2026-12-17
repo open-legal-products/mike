@@ -325,6 +325,37 @@ maybeDescribe("storage object access", () => {
         }
     });
 
+    it("keeps a handed-over playbook's files, still filed under its first creator, readable by its members", async () => {
+        // Account deletion hands an organization playbook to a successor
+        // (handOverOrgPlaybooks); its stored keys keep the first creator's id.
+        const org = randomUUID();
+        const book = randomUUID();
+        const source = randomUUID();
+        const sourceKey = `playbooks/${stranger.id}/${book}/source-attempt1.docx`;
+        const fileKey = `playbooks/${stranger.id}/${book}/sources/${source}.pdf`;
+        sql(`
+            insert into public.organizations (id, name, kind, created_by) values (${q(org)}, 'Handover', 'team', ${q(owner.id)});
+            insert into public.org_members (org_id, user_id, role) values (${q(org)}, ${q(owner.id)}, 'owner'), (${q(org)}, ${q(viewer.id)}, 'member');
+            insert into public.playbooks (id, user_id, org_id, visibility, name, content_json, source_storage_key) values
+              (${q(book)}, ${q(owner.id)}, ${q(org)}, 'organization', 'Handed over', '{}'::jsonb, ${q(sourceKey)});
+            insert into public.playbook_sources (id, playbook_id, filename, file_type, storage_key, size_bytes) values
+              (${q(source)}, ${q(book)}, 's.pdf', 'pdf', ${q(fileKey)}, 10);
+        `);
+        try {
+            for (const key of [sourceKey, fileKey]) {
+                expect(await access(owner, key), key).toBe("read");
+                expect(await access(viewer, key), key).toBe("read");
+                expect(await access(stranger, key), key).toBeNull();
+                expect(await deletable(owner, key), key).toBe(false);
+            }
+        } finally {
+            sql(`
+                delete from public.playbooks where id = ${q(book)};
+                delete from public.organizations where id = ${q(org)};
+            `);
+        }
+    });
+
     it("serves active catalog add-on assets to every signed-in user, read only", async () => {
         expect(await access(stranger, keys.asset)).toBe("read");
         expect(await access(unconfirmed, keys.asset)).toBe("read");
