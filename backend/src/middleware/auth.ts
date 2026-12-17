@@ -17,6 +17,8 @@ import { devLog, isDev } from "../lib/log";
 import { AppError } from "../lib/appError";
 import { runWithRequestContext } from "../lib/requestContext";
 import { requestsActAsUser, resolveRequestAccessMode } from "../lib/requestAccessMode";
+import { runTokenRenewer } from "../lib/runTokens";
+import { SessionToken } from "../lib/sessionToken";
 import {
   reportError,
   requestRoutePattern,
@@ -174,6 +176,17 @@ async function enforceLoginMfaIfEnabled(
  * key, so authenticating a request needs no secret key; otherwise it is the
  * secret-key client, as before.
  */
+// A run that could not renew its token loses database access when the token
+// expires: its writes then fail and the turn ends with an error.
+function reportRunTokenFailure(error: unknown) {
+  reportError(
+    new AppError("auth.run_token_renewal_failed", "a run's access token could not be renewed", {
+      cause: error,
+    }),
+    { tags: { component: "http", operation: "auth.run_token" } },
+  );
+}
+
 function getAdminClient(res: Response): SupabaseClient | null {
   try {
     return requestsActAsUser()
@@ -323,9 +336,15 @@ export async function requireAuth(
   // the handlers; in service mode it is the secret-key client and handlers
   // keep obtaining their own.
   let db: Db;
+  let session: SessionToken | null = null;
   if (actsAsUser) {
     try {
-      db = createUserSupabase(token);
+      session = new SessionToken(
+        token,
+        runTokenRenewer(createUserSupabase),
+        reportRunTokenFailure,
+      );
+      db = createUserSupabase(session);
     } catch (error) {
       sendInternalError(
         res,
@@ -411,7 +430,18 @@ export async function requireAuth(
   }
   // The rest of the request runs with the user's token in context, so that
   // storage calls reach the storage broker as this user (lib/requestContext).
-  runWithRequestContext({ accessToken: token, actsAsUser }, () => next());
+  runWithRequestContext(
+    session
+      ? {
+          get accessToken() {
+            return session.current();
+          },
+          actsAsUser,
+          keepTokenFresh: (done) => session.keepFresh(done),
+        }
+      : { accessToken: token, actsAsUser },
+    () => next(),
+  );
 }
 
 export async function requireMfaIfEnrolled(

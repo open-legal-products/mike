@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createServerSupabase, type Db } from "./supabase";
 import { supabaseSessionConfiguration } from "./runtimeConfig";
 import { GATE_SECRET_MIN_LENGTH, dbAccessMode } from "./dbAccessMode";
+import type { SessionToken } from "./sessionToken";
 
 export { dbAccessMode, type DbAccessMode } from "./dbAccessMode";
 
@@ -40,12 +41,16 @@ function userConfiguration() {
  * Built from the publishable key and the user's access token, so everything
  * it does is subject to row-level security. It cannot reach `auth.*`: the
  * `accessToken` option disables the client's own session handling.
+ *
+ * Given a SessionToken, every call presents the token that is current then,
+ * so a run that keeps its token fresh keeps its access.
  */
-export function createUserSupabase(token: string): Db {
-  if (!token) throw new Error("createUserSupabase requires an access token");
+export function createUserSupabase(token: string | SessionToken): Db {
+  const read = typeof token === "string" ? () => token : () => token.current();
+  if (!read()) throw new Error("createUserSupabase requires an access token");
   const { url, key } = userConfiguration();
   return createClient(url, key, {
-    accessToken: async () => token,
+    accessToken: async () => read(),
     global: { headers: { [GATE_HEADER]: gateSecret() } },
   });
 }

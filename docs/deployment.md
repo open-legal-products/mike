@@ -756,6 +756,24 @@ secret is registered. Mike's own web app, Word add-in and desktop app reach
 the database only through the backend; anything of your own that reads the
 Data API directly with a user's token stops working.
 
+#### Keeping a long run's access
+
+An answer or a tabular generation keeps running on the server after the
+request that started it, for up to `STREAM_MAX_LIFETIME_MS` (four hours by
+default), while the user's access token lasts an hour. Set
+`SUPABASE_RUN_TOKEN_SECRET` to the project's JWT secret and the API keeps
+such a run's access: shortly before the token expires it asks the database,
+as that user, whether the session still exists and a run is open, and only
+then signs a token with the same claims that lasts 15 minutes. Signing out,
+requesting account deletion or the run ending stops it at the next exchange.
+
+Whoever holds this secret can sign a token for any user, so give it only to
+an API process that also holds `SUPABASE_SECRET_KEY`. Without it nothing is
+renewed, and a run loses database access when its token expires. The tokens
+are signed with HS256: the project must still accept its legacy JWT secret,
+which a project that has moved to asymmetric signing keys does until that
+secret is revoked.
+
 #### Moving accounts over a few at a time
 
 A deployment can serve both modes from one process. Leave `DB_ACCESS_MODE`
@@ -801,8 +819,9 @@ request that has no signed-in user, or to write a table users may not:
 The two sign-in routes answer 501 `not_available_on_this_deployment`.
 
 A chat or tabular run that outlasts the user's session token (one hour by
-default) loses database access part-way. Set the Supabase JWT expiry with
-that in mind.
+default) loses database access part-way in this arrangement: renewing a
+run's token needs a signing secret (below), which this API must not hold.
+Set the Supabase JWT expiry with that in mind.
 
 #### Object storage through the storage broker
 

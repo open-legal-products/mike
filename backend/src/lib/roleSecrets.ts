@@ -89,6 +89,10 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   // with the user's token to ask what the user may do with an object, and
   // scripts/migrate.sh registers its hash.
   SUPABASE_GATE_SECRET: [...API, BROKER, "bootstrap"],
+  // Signs the short-lived tokens that keep a long run's database access in
+  // user mode (lib/runTokens.ts). It can sign a token for anyone, so the API
+  // refuses it in the split deployment (PRIVILEGED_DATABASE_SECRETS).
+  SUPABASE_RUN_TOKEN_SECRET: API,
 
   // Signing and at-rest encryption.
   DOWNLOAD_SIGNING_SECRET: [...DATA, BROKER],
@@ -411,6 +415,7 @@ export const PRIVILEGED_DATABASE_SECRETS: readonly string[] = [
   "SUPABASE_SECRET_KEY",
   "SUPABASE_SERVICE_ROLE_KEY",
   "SUPABASE_JWT_SECRET",
+  "SUPABASE_RUN_TOKEN_SECRET",
   "DATABASE_URL",
   "POSTGRES_URL",
   "POSTGRES_URL_NON_POOLING",
