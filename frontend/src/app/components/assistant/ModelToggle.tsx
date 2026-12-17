@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import {
   ModelToggleUI,
   nearestReasoningLevelForModel,
+  orderedModelGroups,
   reasoningLevelsForModel,
   type ReasoningLevel,
 } from "@mike/ui";
@@ -37,6 +38,48 @@ export function mergeConfiguredModelOptions(
     ...other.filter((model) => !configuredIds.has(model.id)),
     ...configured,
   ];
+}
+
+/**
+ * The models the picker offers, in the order it lists them, plus every model
+ * it knows (for a label while keys load).
+ */
+export function useOfferedModels({
+  apiKeys,
+  apiKeysLoading = false,
+  routerSelections = {},
+}: {
+  apiKeys?: ApiKeyState;
+  apiKeysLoading?: boolean;
+  routerSelections?: Partial<RouterSelections>;
+}): { models: ModelOption[]; availableModels: ModelOption[] } {
+  const ollamaModels = useOllamaModels();
+  const configuredModels = useConfiguredModels();
+  const models = mergeConfiguredModelOptions(configuredModels, [
+    ...MODELS,
+    ...allRouterModelOptions(routerSelections),
+    ...ollamaModels.map((model) => ({
+      ...model,
+      label: modelDisplayName(model.id),
+      source: "Local",
+    })),
+  ]);
+  const availableModels = models.filter((model) => {
+    if (model.source === "Configured") return true;
+    if (model.group === "Local") return true;
+    if (apiKeysLoading) return false; // nothing offered until known
+    if (!apiKeys) return true; // unknown after a failed load → fail open
+    return isModelAvailable(model.id, apiKeys);
+  });
+  return { models, availableModels };
+}
+
+/** The model the picker lists first: the first of its first group. */
+export function firstOfferedModelId(
+  models: readonly ModelOption[],
+): string | null {
+  const group = orderedModelGroups(models)[0];
+  return models.find((model) => model.group === group)?.id ?? null;
 }
 
 interface Props {
@@ -80,23 +123,10 @@ export function ModelToggle({
   reasoningLevel,
   onReasoningChange,
 }: Props) {
-  const ollamaModels = useOllamaModels();
-  const configuredModels = useConfiguredModels();
-  const models = mergeConfiguredModelOptions(configuredModels, [
-    ...MODELS,
-    ...allRouterModelOptions(routerSelections),
-    ...ollamaModels.map((model) => ({
-      ...model,
-      label: modelDisplayName(model.id),
-      source: "Local",
-    })),
-  ]);
-  const availableModels = models.filter((model) => {
-    if (model.source === "Configured") return true;
-    if (model.group === "Local") return true;
-    if (apiKeysLoading) return false; // nothing offered until known
-    if (!apiKeys) return true; // unknown after a failed load → fail open
-    return isModelAvailable(model.id, apiKeys);
+  const { models, availableModels } = useOfferedModels({
+    apiKeys,
+    apiKeysLoading,
+    routerSelections,
   });
   const selected = availableModels.find((model) => model.id === value);
   const supportedReasoningLevels = reasoningLevelsForModel(value);

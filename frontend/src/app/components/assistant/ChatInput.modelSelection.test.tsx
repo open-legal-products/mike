@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
+import { isModelAvailable } from "@/app/lib/modelAvailability";
 import { ChatInput } from "./ChatInput";
 
 vi.mock("@/app/lib/mikeApi", () => ({
@@ -14,6 +15,9 @@ vi.mock("@/app/contexts/UserProfileContext", () => ({
 }));
 vi.mock("@/app/hooks/useConfiguredModels", () => ({
     useConfiguredModels: () => [],
+}));
+vi.mock("@/app/hooks/useOllamaModels", () => ({
+    useOllamaModels: () => [],
 }));
 
 vi.mock("@/app/lib/modelAvailability", () => ({
@@ -77,13 +81,13 @@ function emptyApiKeys() {
     };
 }
 
-function mockProfile(apiKeysDegraded: boolean) {
+function mockProfile(apiKeysDegraded: boolean, lastSelectedChatModel: string | null = "gpt-6-luna") {
     vi.mocked(useUserProfile).mockReturnValue({
         profile: {
             openRouterModels: [],
             vercelModels: [],
             openCodeGoModels: [],
-            lastSelectedChatModel: "gpt-6-luna",
+            lastSelectedChatModel,
             lastSelectedReasoningLevel: "high",
             apiKeys: emptyApiKeys(),
         },
@@ -97,6 +101,7 @@ function mockProfile(apiKeysDegraded: boolean) {
 describe("ChatInput model selection vs. a degraded profile", () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.mocked(isModelAvailable).mockReturnValue(true);
         vi.stubGlobal("ResizeObserver", ResizeObserverMock);
     });
 
@@ -277,5 +282,52 @@ describe("ChatInput model selection vs. a degraded profile", () => {
                 expect.objectContaining({ model: "gpt-6-luna" }),
             ),
         );
+    });
+
+    it("sends a new user's first message with the first model the picker offers", async () => {
+        mockProfile(false, null);
+        const onSubmit = vi.fn();
+        render(<ChatInput onSubmit={onSubmit} onCancel={vi.fn()} isLoading={false} />);
+
+        fireEvent.change(screen.getByRole("combobox"), { target: { value: "hello" } });
+        fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+        await waitFor(() =>
+            expect(onSubmit).toHaveBeenCalledWith(
+                expect.objectContaining({ model: "claude-fable-5-1" }),
+            ),
+        );
+        // A default is not a choice: nothing is saved until the user picks.
+        expect(persistChatModelSelection).not.toHaveBeenCalled();
+    });
+
+    it("lets the user's choice replace the offered default", async () => {
+        mockProfile(false, null);
+        const onSubmit = vi.fn();
+        render(<ChatInput onSubmit={onSubmit} onCancel={vi.fn()} isLoading={false} />);
+
+        fireEvent.click(screen.getByRole("button", { name: "Select test model" }));
+        fireEvent.change(screen.getByRole("combobox"), { target: { value: "hello" } });
+        fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+        await waitFor(() =>
+            expect(onSubmit).toHaveBeenCalledWith(
+                expect.objectContaining({ model: "gpt-6-astra" }),
+            ),
+        );
+        expect(persistChatModelSelection).toHaveBeenCalledWith("gpt-6-astra", undefined);
+    });
+
+    it("still asks for a model when the deployment offers none", async () => {
+        mockProfile(false, null);
+        vi.mocked(isModelAvailable).mockReturnValue(false);
+        const onSubmit = vi.fn();
+        render(<ChatInput onSubmit={onSubmit} onCancel={vi.fn()} isLoading={false} />);
+
+        fireEvent.change(screen.getByRole("combobox"), { target: { value: "hello" } });
+        fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+        expect(await screen.findByText("Select a model")).toBeInTheDocument();
+        expect(onSubmit).not.toHaveBeenCalled();
     });
 });
