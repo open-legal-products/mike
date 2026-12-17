@@ -15976,8 +15976,9 @@ begin
     values (v_row.org_id, p_user_id, v_effective)
     on conflict on constraint org_members_org_id_user_id_key do nothing;
   elsif v_effective <> v_existing then
-    update public.org_members set role = v_effective, updated_at = now()
-      where org_id = v_row.org_id and user_id = p_user_id;
+    -- Qualified: org_id and role are also this function's output columns.
+    update public.org_members m set role = v_effective, updated_at = now()
+      where m.org_id = v_row.org_id and m.user_id = p_user_id;
   end if;
   update public.org_invitations set status = 'accepted', accepted_at = now() where id = v_row.id;
   return query select 'accepted'::text, v_row.org_id, v_effective, v_row.role, v_row.email;
