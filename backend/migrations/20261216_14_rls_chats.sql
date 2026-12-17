@@ -657,7 +657,9 @@ revoke all on public.assistant_turn_runs from public, anon, authenticated;
 grant select, insert, update, delete on public.assistant_turn_runs to service_role;
 
 -- A run outlives the longest turn the backend allows
--- (STREAM_MAX_LIFETIME_MS is capped at 24 hours) by one hour.
+-- (STREAM_MAX_LIFETIME_MS is capped at 24 hours) by one hour. It binds a
+-- turn's writes to the caller's current write access too: a turn still
+-- running when that access is revoked writes nothing more.
 create or replace function authz.owns_open_turn(p_message_id uuid)
 returns boolean
 language sql
@@ -671,6 +673,7 @@ as $$
       and r.user_id = authz.uid()
       and r.closed_at is null
       and r.expires_at > now()
+      and authz.can_write_conversation(r.surface, r.chat_id)
   );
 $$;
 
@@ -691,6 +694,7 @@ as $$
       and r.user_id = authz.uid()
       and r.closed_at is null
       and r.expires_at > now()
+      and authz.can_write_conversation('chat', p_chat_id)
   );
 $$;
 
@@ -768,7 +772,8 @@ end;
 $$;
 
 -- Write the answer of an open turn. Returns 'saved', or 'stale' when the row
--- no longer exists (the chat was deleted meanwhile).
+-- no longer exists (the chat was deleted meanwhile) or the caller can no
+-- longer write to the chat.
 create or replace function public.save_assistant_turn(
   p_surface text,
   p_chat_id uuid,
@@ -804,6 +809,10 @@ begin
     for update;
     if not found then
       raise exception 'assistant turn is not open' using errcode = '42501';
+    end if;
+    -- Write access revoked while the turn ran: like a chat deleted meanwhile.
+    if not authz.can_write_conversation(p_surface, p_chat_id) then
+      return 'stale';
     end if;
   end if;
 
