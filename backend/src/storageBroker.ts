@@ -12,6 +12,7 @@
 import "dotenv/config";
 import "./scopeRoleSecrets";
 import { assertRoleSecrets } from "./lib/roleSecrets";
+import { downloadSigningSecretProblem } from "./lib/signingSecret";
 import { createFilesystemStorageAdapter } from "./lib/storage/filesystem";
 import { createS3StorageAdapter } from "./lib/storage/s3";
 import type { StorageAdapter } from "./lib/storage/adapter";
@@ -45,6 +46,8 @@ function positiveInteger(value: string | undefined, fallback: number): number {
 
 function main(): void {
   assertRoleSecrets("storage-broker");
+  const secretProblem = downloadSigningSecretProblem();
+  if (secretProblem) throw new Error(secretProblem);
   const database = brokerDatabaseConfiguration();
   const adapter = configuredAdapter();
   if (!adapter.enabled) throw new Error(adapter.configurationHint);

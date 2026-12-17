@@ -6,6 +6,10 @@ import {
   type DbAccessMode,
 } from "./dbAccessMode";
 import { PRIVILEGED_DATABASE_SECRETS } from "./roleSecrets";
+import {
+  DOWNLOAD_SIGNING_SECRET_PLACEHOLDER,
+  signingSecretProblem,
+} from "./signingSecret";
 import path from "node:path";
 import { authConfigurationErrors, needsSupabaseProject } from "./auth/driver";
 import { connectionUrl, databaseConfigurationErrors } from "./db/driver";
@@ -605,7 +609,7 @@ export function validateRuntimeConfiguration(
   // built-in sign-in requires its own always: AUTH_SESSION_SECRET hashes
   // sessions, and authenticator secrets are encrypted like the API keys.
   const secretChecks: Array<[string, string]> = [
-    ["DOWNLOAD_SIGNING_SECRET", "replace-with-a-random-32-byte-hex-string"],
+    ["DOWNLOAD_SIGNING_SECRET", DOWNLOAD_SIGNING_SECRET_PLACEHOLDER],
     ["USER_API_KEYS_ENCRYPTION_SECRET", "your-long-random-secret"],
     ...(builtinAuth
       ? [["AUTH_SESSION_SECRET", "replace-with-a-random-32-byte-hex-string"] as [string, string]]
@@ -625,22 +629,8 @@ export function validateRuntimeConfiguration(
       }
       continue;
     }
-    // Consumers use the raw value, so whitespace-only values are configured
-    // secrets, not the absent/empty values they reject on first use.
-    const value = rawValue.trim();
-    if (value === placeholder) {
-      errors.push(
-        `${name} is still set to the .env.example placeholder; generate a unique value (openssl rand -hex 32)`,
-      );
-    } else if (value.length < 32) {
-      errors.push(`${name} must contain at least 32 characters`);
-    } else if (name === "AUTH_SESSION_SECRET" && new Set(value).size < 8) {
-      // Whoever guesses this one can sign in as anyone.
-      errors.push(`${name} must be random; generate a unique value (openssl rand -hex 32)`);
-    } else if (name === "AUTH_SESSION_SECRET" && secretChecks.some(([other]) => other !== name && env[other]?.trim() === value)) {
-      // The worker holds the others, and has no business signing sessions.
-      errors.push(`${name} must be a value of its own; generate one (openssl rand -hex 32)`);
-    }
+    const problem = signingSecretProblem(name, rawValue, placeholder);
+    if (problem) errors.push(problem);
   }
 
   // Guessing passwords is limited by network here, and by Supabase otherwise.
