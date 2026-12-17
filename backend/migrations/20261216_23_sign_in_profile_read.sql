@@ -34,12 +34,12 @@ as $$
   select 'key'::text, k.provider, k.settings, k.enabled,
          k.encrypted_key is not null
   from public.user_api_keys k
-  where k.user_id = (select auth.uid())
+  where k.user_id = (select authz.uid())
   union all
   select 'courtlistener'::text, 'courtlistener'::text, null::jsonb, c.enabled,
          c.encrypted_key is not null and c.iv is not null and c.auth_tag is not null
   from public.user_courtlistener_connections c
-  where c.user_id = (select auth.uid())
+  where c.user_id = (select authz.uid())
     and c.org_id is null;
 $$;
 
@@ -104,7 +104,7 @@ begin
       return;
     end if;
 
-    v_uid := auth.uid();
+    v_uid := authz.uid();
     select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
       into v_deletion, v_mfa
     from public.user_profiles p

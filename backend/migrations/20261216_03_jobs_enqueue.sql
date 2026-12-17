@@ -36,7 +36,7 @@
 
 alter table public.db_jobs add column if not exists requested_by uuid;
 -- Set apart from the add so existing rows keep null without a rewrite.
-alter table public.db_jobs alter column requested_by set default auth.uid();
+alter table public.db_jobs alter column requested_by set default authz.uid();
 
 alter table public.db_jobs enable row level security;
 revoke all on table public.db_jobs from public, anon, authenticated;
@@ -238,7 +238,7 @@ as $$
 declare
   v uuid := authz.job_uuid(p_obj, p_key, true);
 begin
-  if v is distinct from auth.uid() then
+  if v is distinct from authz.uid() then
     perform authz.job_denied(p_key || ' is not the caller');
   end if;
   return v;
@@ -270,7 +270,7 @@ $$;
 --
 -- Each returns the payload to store, the dedupe key the request path must
 -- have computed, and the attempt budget the request path uses. They run
--- inside enqueue_job (definer), as the table owner, with auth.uid() still the
+-- inside enqueue_job (definer), as the table owner, with authz.uid() still the
 -- caller.
 
 -- audit.chat_turn: lib/audit.ts enqueueChatTurnAudit, after a chat turn.
@@ -337,7 +337,7 @@ begin
   end if;
 
   v_base := v_base
-    || jsonb_build_object('userId', auth.uid()::text, 'userEmail', authz.job_caller_email());
+    || jsonb_build_object('userId', authz.uid()::text, 'userEmail', authz.job_caller_email());
   if v_org is not null then v_base := v_base || jsonb_build_object('orgId', v_org::text); end if;
   if v_chat is not null then v_base := v_base || jsonb_build_object('chatId', v_chat::text); end if;
   if v_project is not null then v_base := v_base || jsonb_build_object('projectId', v_project::text); end if;
@@ -387,7 +387,7 @@ begin
   perform authz.job_assert_caller(p_payload, 'userId');
   perform authz.job_text(p_payload, 'userEmail', false, 320);
   o_payload := p_payload
-    || jsonb_build_object('userId', auth.uid()::text, 'userEmail', authz.job_caller_email());
+    || jsonb_build_object('userId', authz.uid()::text, 'userEmail', authz.job_caller_email());
 
   if v_type = 'audit-csv' then
     v_query := p_payload -> 'query';
@@ -463,7 +463,7 @@ begin
       end if;
       o_payload := o_payload || jsonb_build_object('orgId', v_org::text);
     end if;
-    o_dedupe := 'export:' || auth.uid()::text || ':' || v_type || ':'
+    o_dedupe := 'export:' || authz.uid()::text || ':' || v_type || ':'
       || coalesce(v_org::text, 'personal');
   end if;
   o_max_attempts := 3;
@@ -521,14 +521,14 @@ begin
   if v_path is distinct from v_stored_path then
     perform authz.job_denied('storagePath is not the version''s file');
   end if;
-  if v_pdf_key is not null and v_pdf_key <> 'converted-pdfs/' || auth.uid()::text || '/' || v_doc::text || '.pdf'
-    and v_pdf_key !~ ('^converted-pdfs/' || auth.uid()::text || '/' || v_doc::text || '/[A-Za-z0-9_-]{1,64}\.pdf$')
+  if v_pdf_key is not null and v_pdf_key <> 'converted-pdfs/' || authz.uid()::text || '/' || v_doc::text || '.pdf'
+    and v_pdf_key !~ ('^converted-pdfs/' || authz.uid()::text || '/' || v_doc::text || '/[A-Za-z0-9_-]{1,64}\.pdf$')
   then
     perform authz.job_denied('pdfKey');
   end if;
 
   o_payload := p_payload || jsonb_build_object(
-    'userId', auth.uid()::text,
+    'userId', authz.uid()::text,
     'documentId', v_doc::text,
     'versionId', v_version::text,
     'storagePath', v_stored_path
@@ -587,7 +587,7 @@ begin
   end if;
 
   o_payload := p_payload || jsonb_build_object(
-    'userId', auth.uid()::text,
+    'userId', authz.uid()::text,
     'reviewId', v_review::text,
     'rowId', v_row::text
   );
@@ -684,7 +684,7 @@ begin
 
   select r.id, r.user_id, r.status, r.playbook_id, r.document_id into v_run_row
     from public.playbook_runs r where r.id = v_run;
-  if v_run_row.id is null or v_run_row.user_id is distinct from auth.uid()
+  if v_run_row.id is null or v_run_row.user_id is distinct from authz.uid()
     or v_run_row.status <> 'running' then
     perform authz.job_denied('runId');
   end if;
@@ -696,7 +696,7 @@ begin
   end if;
 
   o_payload := p_payload || jsonb_build_object(
-    'userId', auth.uid()::text,
+    'userId', authz.uid()::text,
     'runId', v_run::text,
     'userEmail', authz.job_caller_email()
   );
@@ -770,7 +770,7 @@ begin
   end if;
 
   select i.* into v_row from public.playbook_imports i where i.id = v_attempt;
-  if v_row.id is null or v_row.user_id is distinct from auth.uid() or v_row.status <> 'running' then
+  if v_row.id is null or v_row.user_id is distinct from authz.uid() or v_row.status <> 'running' then
     perform authz.job_denied('attemptId');
   end if;
   begin
@@ -802,14 +802,14 @@ begin
     perform authz.job_denied('documentId');
   end if;
   if v_key is not null and v_key !~ (
-    '^playbooks/' || auth.uid()::text
+    '^playbooks/' || authz.uid()::text
     || '/imports/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(docx|pdf)$'
   ) then
     perform authz.job_denied('storageKey is not the caller''s staged upload');
   end if;
 
   o_payload := p_payload || jsonb_build_object(
-    'userId', auth.uid()::text,
+    'userId', authz.uid()::text,
     'attemptId', v_attempt::text,
     'newPlaybookId', v_new::text,
     'userEmail', authz.job_caller_email()
@@ -876,7 +876,7 @@ begin
   end if;
 
   if not authz.is_trusted_caller() then
-    if authz.request_role() <> 'authenticated' or auth.uid() is null then
+    if authz.request_role() <> 'authenticated' or authz.uid() is null then
       raise exception 'job not allowed' using errcode = '42501';
     end if;
     if octet_length(p_payload::text) > 64 * 1024 * 1024 then
@@ -918,7 +918,7 @@ begin
     v_payload := v_check.o_payload;
     v_dedupe := v_check.o_dedupe;
     v_max := v_check.o_max_attempts;
-    v_requester := auth.uid();
+    v_requester := authz.uid();
   elsif p_max_attempts is not null and p_max_attempts < 1 then
     raise exception 'max_attempts must be at least 1' using errcode = '22023';
   end if;
@@ -958,9 +958,9 @@ language sql
 stable
 set search_path = ''
 as $$
-  select auth.uid() is not null and (
-    p_requested_by = auth.uid()
-    or (p_requested_by is null and p_payload ->> 'userId' = auth.uid()::text)
+  select authz.uid() is not null and (
+    p_requested_by = authz.uid()
+    or (p_requested_by is null and p_payload ->> 'userId' = authz.uid()::text)
   );
 $$;
 
@@ -979,7 +979,7 @@ as $$
 declare
   v_trusted boolean := authz.is_trusted_caller();
 begin
-  if not v_trusted and (authz.request_role() <> 'authenticated' or auth.uid() is null) then
+  if not v_trusted and (authz.request_role() <> 'authenticated' or authz.uid() is null) then
     raise exception 'not allowed' using errcode = '42501';
   end if;
   if not v_trusted and cardinality(p_dedupe_keys) > 1000 then
@@ -1010,7 +1010,7 @@ as $$
 declare
   v_trusted boolean := authz.is_trusted_caller();
 begin
-  if not v_trusted and (authz.request_role() <> 'authenticated' or auth.uid() is null) then
+  if not v_trusted and (authz.request_role() <> 'authenticated' or authz.uid() is null) then
     raise exception 'not allowed' using errcode = '42501';
   end if;
   return query
@@ -1018,7 +1018,7 @@ begin
       from public.db_jobs j
      where j.kind = 'document.cleanup'
        and j.status = 'pending'
-       and (v_trusted or j.requested_by = auth.uid())
+       and (v_trusted or j.requested_by = authz.uid())
      order by j.run_at
      limit least(greatest(coalesce(p_limit, 5), 1), 50);
 end;
@@ -1051,7 +1051,7 @@ begin
      where j.id = p_job_id
        and j.kind = 'export.build'
        and j.payload ->> 'userId' = p_user_id::text
-       and (v_trusted or j.requested_by is null or j.requested_by = auth.uid())
+       and (v_trusted or j.requested_by is null or j.requested_by = authz.uid())
        and (
          v_trusted
          or (j.payload #>> '{query,orgId}') is null

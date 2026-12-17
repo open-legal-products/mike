@@ -54,7 +54,7 @@ begin
   end if;
   if exists (
     select 1 from auth.mfa_factors f
-    where f.user_id = auth.uid() and f.status = 'verified'
+    where f.user_id = authz.uid() and f.status = 'verified'
   ) and coalesce(auth.jwt() ->> 'aal', '') <> 'aal2' then
     raise exception 'mfa_verification_required' using errcode = '42501';
   end if;
@@ -87,7 +87,7 @@ as $$
   select m.org_id
   from public.org_members m
   join public.organizations o on o.id = m.org_id
-  where m.user_id = auth.uid()
+  where m.user_id = authz.uid()
     and m.role in ('owner', 'admin')
     and o.deleted_at is null;
 $$;
@@ -106,7 +106,7 @@ security definer
 set search_path = ''
 as $$
   with me as (
-    select auth.uid() as uid, authz.email() as email
+    select authz.uid() as uid, authz.email() as email
   ),
   targets as (
     select p.user_id, lower(nullif(btrim(p.email), '')) as email
@@ -241,18 +241,18 @@ grant update (
 drop policy if exists user_profiles_select_own on public.user_profiles;
 create policy user_profiles_select_own on public.user_profiles
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 drop policy if exists user_profiles_insert_own on public.user_profiles;
 create policy user_profiles_insert_own on public.user_profiles
   for insert to authenticated
-  with check (user_id = (select auth.uid()));
+  with check (user_id = (select authz.uid()));
 
 drop policy if exists user_profiles_update_own on public.user_profiles;
 create policy user_profiles_update_own on public.user_profiles
   for update to authenticated
-  using (user_id = (select auth.uid()))
-  with check (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()))
+  with check (user_id = (select authz.uid()));
 
 -- Copy the caller's address from auth.users into their own profile row,
 -- creating the row if it is missing (syncProfileEmail in lib/userLookup.ts,
@@ -264,7 +264,7 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_uid uuid := auth.uid();
+  v_uid uuid := authz.uid();
   v_email text;
 begin
   if v_uid is null then
@@ -312,7 +312,7 @@ begin
       where p.user_id = any (p_user_ids);
     return;
   end if;
-  if auth.uid() is null then
+  if authz.uid() is null then
     raise exception 'lookup needs a signed-in caller' using errcode = '42501';
   end if;
   return query
@@ -362,7 +362,7 @@ begin
         and p.email is not null and btrim(p.email) <> '';
     return;
   end if;
-  if auth.uid() is null then
+  if authz.uid() is null then
     raise exception 'lookup needs a signed-in caller' using errcode = '42501';
   end if;
   return query
@@ -569,7 +569,7 @@ grant select on public.user_router_models to authenticated;
 drop policy if exists user_router_models_select_own on public.user_router_models;
 create policy user_router_models_select_own on public.user_router_models
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 create or replace function public.replace_user_router_models(
   target_user_id uuid,
@@ -637,29 +637,29 @@ grant update (
 drop policy if exists quick_actions_select_own on public.quick_actions;
 create policy quick_actions_select_own on public.quick_actions
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 drop policy if exists quick_actions_insert_own on public.quick_actions;
 create policy quick_actions_insert_own on public.quick_actions
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and authz.quick_action_skill_usable(skill_id)
   );
 
 drop policy if exists quick_actions_update_own on public.quick_actions;
 create policy quick_actions_update_own on public.quick_actions
   for update to authenticated
-  using (user_id = (select auth.uid()))
+  using (user_id = (select authz.uid()))
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and authz.quick_action_skill_usable(skill_id)
   );
 
 drop policy if exists quick_actions_delete_own on public.quick_actions;
 create policy quick_actions_delete_own on public.quick_actions
   for delete to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 -- ---------------------------------------------------------------------------
 -- api_key_usage_daily: read only; written by record_api_key_usage
@@ -680,7 +680,7 @@ create policy api_key_usage_daily_select_visible on public.api_key_usage_daily
   for select to authenticated
   using (
     (
-      user_id = (select auth.uid())
+      user_id = (select authz.uid())
       and (org_id is null or org_id in (select authz.org_ids()))
     )
     or org_id in (select authz.admin_org_ids())
@@ -960,7 +960,7 @@ set search_path = ''
 as $$
 declare
   v_trusted boolean := authz.is_trusted_caller();
-  v_uid uuid := auth.uid();
+  v_uid uuid := authz.uid();
 begin
   if not v_trusted and v_uid is null then
     raise exception 'needs a signed-in caller' using errcode = '42501';

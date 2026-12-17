@@ -57,7 +57,7 @@ set search_path = ''
 as $$
   select public.chat_access_role(
     p_chat_id, p_chat_user_id, p_project_id, p_org_id,
-    auth.uid()::text, authz.email()
+    authz.uid()::text, authz.email()
   );
 $$;
 
@@ -101,7 +101,7 @@ set search_path = ''
 as $$
   select c.id
   from public.word_chats c
-  where c.user_id = auth.uid()
+  where c.user_id = authz.uid()
     and authz.workspace_reachable(c.org_id);
 $$;
 
@@ -123,7 +123,7 @@ as $$
     when 'word' then exists (
       select 1 from public.word_chats c
       where c.id = p_conversation_id
-        and c.user_id = auth.uid()
+        and c.user_id = authz.uid()
         and authz.workspace_reachable(c.org_id)
     )
     when 'tabular' then coalesce((
@@ -146,7 +146,7 @@ set search_path = ''
 as $$
   select case
     when f.scope = 'user' then
-      case when f.user_id = auth.uid() and authz.workspace_reachable(f.org_id)
+      case when f.user_id = authz.uid() and authz.workspace_reachable(f.org_id)
         then 'owner' end
     when f.scope = 'project' then authz.project_role(f.project_id)
   end
@@ -345,8 +345,8 @@ security definer
 set search_path = ''
 as $$
   select o.id
-  from public.chats_overview_rows(auth.uid()::text, authz.email()) o
-  where auth.uid() is not null;
+  from public.chats_overview_rows(authz.uid()::text, authz.email()) o
+  where authz.uid() is not null;
 $$;
 
 grant execute on function authz.chat_ids() to authenticated, service_role;
@@ -554,7 +554,7 @@ create policy chats_select_member on public.chats
   for select to authenticated
   using (
     id in (select authz.chat_ids())
-    or (user_id = (select auth.uid())
+    or (user_id = (select authz.uid())
       and archived_at is null
       and authz.chat_row_role(id, user_id, project_id, org_id) is not null)
   );
@@ -566,7 +566,7 @@ drop policy if exists chats_insert_author on public.chats;
 create policy chats_insert_author on public.chats
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and case
       when project_id is not null then
         authz.role_at_least(authz.project_role(project_id), 'editor')
@@ -588,7 +588,7 @@ create policy chats_delete_owner_or_author on public.chats
   for delete to authenticated
   using (
     authz.chat_role(id) = 'owner'
-    or (user_id = (select auth.uid())
+    or (user_id = (select authz.uid())
       and authz.role_at_least(authz.chat_role(id), 'editor'))
   );
 
@@ -620,7 +620,7 @@ create policy chat_messages_insert_editor on public.chat_messages
   for insert to authenticated
   with check (
     role = 'user'
-    and author_user_id = (select auth.uid())
+    and author_user_id = (select authz.uid())
     and authz.role_at_least(authz.chat_role(chat_id), 'editor')
   );
 
@@ -668,7 +668,7 @@ as $$
   select exists (
     select 1 from public.assistant_turn_runs r
     where r.message_id = p_message_id
-      and r.user_id = auth.uid()
+      and r.user_id = authz.uid()
       and r.closed_at is null
       and r.expires_at > now()
   );
@@ -688,7 +688,7 @@ as $$
     where r.message_id = p_message_id
       and r.surface = 'chat'
       and r.chat_id = p_chat_id
-      and r.user_id = auth.uid()
+      and r.user_id = authz.uid()
       and r.closed_at is null
       and r.expires_at > now()
   );
@@ -782,7 +782,7 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_user uuid := auth.uid();
+  v_user uuid := authz.uid();
 begin
   if p_surface is null or p_surface not in ('chat', 'word') then
     raise exception 'invalid assistant turn' using errcode = '22023';
@@ -835,7 +835,7 @@ begin
   set closed_at = now()
   where message_id = p_message_id
     and closed_at is null
-    and (authz.is_trusted_caller() or user_id = auth.uid());
+    and (authz.is_trusted_caller() or user_id = authz.uid());
   return found;
 end;
 $$;
@@ -1036,7 +1036,7 @@ drop policy if exists chat_subagent_runs_select_own on public.chat_subagent_runs
 create policy chat_subagent_runs_select_own on public.chat_subagent_runs
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and chat_id in (select authz.chat_ids())
   );
 
@@ -1044,7 +1044,7 @@ drop policy if exists chat_subagent_runs_insert_own_turn on public.chat_subagent
 create policy chat_subagent_runs_insert_own_turn on public.chat_subagent_runs
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and authz.owns_open_chat_turn(message_id, chat_id)
   );
 
@@ -1213,18 +1213,18 @@ grant update (user_id, client_document_id, updated_at) on public.word_documents 
 drop policy if exists word_documents_select_own on public.word_documents;
 create policy word_documents_select_own on public.word_documents
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 drop policy if exists word_documents_insert_own on public.word_documents;
 create policy word_documents_insert_own on public.word_documents
   for insert to authenticated
-  with check (user_id = (select auth.uid()));
+  with check (user_id = (select authz.uid()));
 
 drop policy if exists word_documents_update_own on public.word_documents;
 create policy word_documents_update_own on public.word_documents
   for update to authenticated
-  using (user_id = (select auth.uid()))
-  with check (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()))
+  with check (user_id = (select authz.uid()));
 
 -- word_chats: never shared. Its author, while they can reach its workspace.
 grant select on public.word_chats to authenticated;
@@ -1236,30 +1236,30 @@ grant delete on public.word_chats to authenticated;
 drop policy if exists word_chats_select_own on public.word_chats;
 create policy word_chats_select_own on public.word_chats
   for select to authenticated
-  using (user_id = (select auth.uid()) and authz.workspace_reachable(org_id));
+  using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
 
 drop policy if exists word_chats_insert_own on public.word_chats;
 create policy word_chats_insert_own on public.word_chats
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and authz.can_file_in_workspace(org_id)
     and exists (
       select 1 from public.word_documents d
-      where d.id = word_document_id and d.user_id = (select auth.uid())
+      where d.id = word_document_id and d.user_id = (select authz.uid())
     )
   );
 
 drop policy if exists word_chats_update_own on public.word_chats;
 create policy word_chats_update_own on public.word_chats
   for update to authenticated
-  using (user_id = (select auth.uid()) and authz.workspace_reachable(org_id))
-  with check (user_id = (select auth.uid()) and authz.workspace_reachable(org_id));
+  using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id))
+  with check (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
 
 drop policy if exists word_chats_delete_own on public.word_chats;
 create policy word_chats_delete_own on public.word_chats
   for delete to authenticated
-  using (user_id = (select auth.uid()) and authz.workspace_reachable(org_id));
+  using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
 
 -- word_chat_messages: as chat_messages, inside the caller's own Word chats.
 grant select on public.word_chat_messages to authenticated;
@@ -1276,7 +1276,7 @@ create policy word_chat_messages_insert_own on public.word_chat_messages
   for insert to authenticated
   with check (
     role = 'user'
-    and author_user_id = (select auth.uid())
+    and author_user_id = (select authz.uid())
     and chat_id in (select authz.word_chat_ids())
   );
 
@@ -1357,7 +1357,7 @@ create policy memory_files_select_owner on public.memory_files
   for select to authenticated
   using (
     (scope = 'user'
-      and user_id = (select auth.uid())
+      and user_id = (select authz.uid())
       and authz.workspace_reachable(org_id))
     or (scope = 'project'
       and project_id in (select authz.project_ids()))
@@ -2029,7 +2029,7 @@ begin
     where lease.surface = p_surface
       and lease.conversation_id = p_conversation_id
       and lease.activity_id = p_activity_id
-      and lease.actor_user_id = auth.uid()
+      and lease.actor_user_id = authz.uid()
   ) then
     return false;
   end if;

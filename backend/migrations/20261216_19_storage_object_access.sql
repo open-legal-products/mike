@@ -105,7 +105,7 @@ set search_path = ''
 as $$
 declare
   c_uuid constant text := '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-  v_uid uuid := auth.uid();
+  v_uid uuid := authz.uid();
   v_me text;
   s text[];
   n integer;

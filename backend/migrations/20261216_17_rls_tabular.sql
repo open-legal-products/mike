@@ -40,7 +40,7 @@ security definer
 set search_path = ''
 as $$
   select a.review_id
-  from public.review_list_access(auth.uid()::text, authz.email(), null, null) a
+  from public.review_list_access(authz.uid()::text, authz.email(), null, null) a
   where a.role in ('owner', 'editor');
 $$;
 
@@ -65,7 +65,7 @@ as $$
     when p_archived_at is not null then null
     else public.review_access_role(
       p_review_id, p_user_id, p_project_id, p_org_id,
-      auth.uid()::text, authz.email()
+      authz.uid()::text, authz.email()
     )
   end;
 $$;
@@ -114,7 +114,7 @@ as $$
           case when d.project_id in (select mp.project_id from member_projects mp)
             then 'readable' else 'hidden' end
         when d.skill_id is null
-          and d.user_id = auth.uid()
+          and d.user_id = authz.uid()
           and (
             d.org_id is null
             or o.kind <> 'team'
@@ -225,7 +225,7 @@ set search_path = ''
 as $$
   select c.id
   from public.tabular_review_chats c
-  where c.user_id = auth.uid()
+  where c.user_id = authz.uid()
     and c.review_id in (select authz.editable_review_ids());
 $$;
 
@@ -454,7 +454,7 @@ begin
     if new.project_id is distinct from old.project_id
        or new.org_id is distinct from old.org_id then
       if not (
-        old.user_id = auth.uid()
+        old.user_id = authz.uid()
         or (old.user_id is null and authz.review_role(old.id) = 'owner')
       ) then
         raise exception 'Only the review''s creator can move a review'
@@ -587,7 +587,7 @@ create policy tabular_reviews_select_member on public.tabular_reviews
   using (
     id in (select authz.review_ids())
     or (
-      user_id = (select auth.uid())
+      user_id = (select authz.uid())
       and authz.review_row_role(id, user_id, project_id, org_id, archived_at) is not null
     )
   );
@@ -598,7 +598,7 @@ drop policy if exists tabular_reviews_insert_creator on public.tabular_reviews;
 create policy tabular_reviews_insert_creator on public.tabular_reviews
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and archived_at is null
     and active_generation_id is null
     and generation_lease_expires_at is null
@@ -632,7 +632,7 @@ create policy tabular_reviews_delete_owner on public.tabular_reviews
   using (
     authz.review_role(id) = 'owner'
     or (
-      user_id = (select auth.uid())
+      user_id = (select authz.uid())
       and authz.role_at_least(authz.review_role(id), 'editor')
     )
   );
@@ -811,7 +811,7 @@ drop policy if exists tabular_review_chats_insert_editor on public.tabular_revie
 create policy tabular_review_chats_insert_editor on public.tabular_review_chats
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and review_id in (select authz.editable_review_ids())
   );
 
@@ -821,14 +821,14 @@ create policy tabular_review_chats_update_creator on public.tabular_review_chats
   using (
     review_id in (select authz.review_ids())
     and (
-      user_id = (select auth.uid())
+      user_id = (select authz.uid())
       or (user_id is null and authz.review_role(review_id) = 'owner')
     )
   )
   with check (
     review_id in (select authz.review_ids())
     and (
-      user_id = (select auth.uid())
+      user_id = (select authz.uid())
       or (user_id is null and authz.review_role(review_id) = 'owner')
     )
   );
@@ -839,7 +839,7 @@ create policy tabular_review_chats_delete_creator on public.tabular_review_chats
   using (
     review_id in (select authz.review_ids())
     and (
-      user_id = (select auth.uid())
+      user_id = (select authz.uid())
       or (user_id is null and authz.review_role(review_id) = 'owner')
     )
   );
@@ -870,7 +870,7 @@ drop policy if exists tabular_review_chat_messages_insert_author on public.tabul
 create policy tabular_review_chat_messages_insert_author on public.tabular_review_chat_messages
   for insert to authenticated
   with check (
-    author_user_id = (select auth.uid())
+    author_user_id = (select authz.uid())
     and role in ('user', 'assistant')
     and chat_id in (select authz.own_editable_review_chat_ids())
     and (
@@ -885,12 +885,12 @@ create policy tabular_review_chat_messages_update_author on public.tabular_revie
   for update to authenticated
   using (
     role = 'assistant'
-    and author_user_id = (select auth.uid())
+    and author_user_id = (select authz.uid())
     and chat_id in (select authz.own_editable_review_chat_ids())
   )
   with check (
     role = 'assistant'
-    and author_user_id = (select auth.uid())
+    and author_user_id = (select authz.uid())
     and chat_id in (select authz.own_editable_review_chat_ids())
   );
 

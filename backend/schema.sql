@@ -4213,7 +4213,7 @@ begin
     target_max_session_age_seconds := least(target_max_session_age_seconds, 14400);
     if not exists (
       select 1 from public.upload_sessions s
-      where s.id = target_session_id and s.user_id = auth.uid()
+      where s.id = target_session_id and s.user_id = authz.uid()
     ) then
       raise exception using errcode = '42501', message = 'upload_session_not_owned';
     end if;
@@ -4257,7 +4257,7 @@ begin
 
   -- A user refreshes only their own session; another user's reads as missing.
   if session_row.id is null
-     or (not authz.is_trusted_caller() and session_row.user_id is distinct from auth.uid()) then
+     or (not authz.is_trusted_caller() and session_row.user_id is distinct from authz.uid()) then
     raise exception using errcode = 'P0002', message = 'upload_session_not_found';
   end if;
   if session_row.status in ('cancelled', 'expired') then
@@ -5260,7 +5260,7 @@ begin
     where lease.surface = p_surface
       and lease.conversation_id = p_conversation_id
       and lease.activity_id = p_activity_id
-      and lease.actor_user_id = auth.uid()
+      and lease.actor_user_id = authz.uid()
   ) then
     return false;
   end if;
@@ -7960,7 +7960,7 @@ begin
   where s.state_hash = p_state_hash and s.provider = 'google-drive';
   if not found then return false; end if;
   if not authz.is_trusted_caller() and (
-    v_user_id is distinct from auth.uid()
+    v_user_id is distinct from authz.uid()
     or not authz.connector_workspace_ok(v_org_id)
   ) then
     return false;
@@ -8085,7 +8085,7 @@ begin
   select * into v_state from public.google_workspace_oauth_states where state_hash = p_state_hash and provider = p_provider;
   if not found then return false; end if;
   if not authz.is_trusted_caller() and (
-    v_state.user_id is distinct from auth.uid()
+    v_state.user_id is distinct from authz.uid()
     or not authz.connector_workspace_ok(v_state.org_id)
   ) then
     return false;
@@ -12574,13 +12574,20 @@ as $$
 $$;
 
 -- The signed-in user's id, or null.
+-- Read from the request's verified token claims, as Supabase's auth.uid()
+-- does, without touching the auth schema: the API roles are not granted that
+-- schema on every stack (the desktop app's local database, for one), and
+-- this runs for the secret key as well.
 create or replace function authz.uid()
 returns uuid
 language sql
 stable
 set search_path = ''
 as $$
-  select auth.uid();
+  select coalesce(
+    nullif(current_setting('request.jwt.claim.sub', true), ''),
+    nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
+  )::uuid;
 $$;
 
 -- The signed-in user's confirmed email address, lowercased, or '' when the
@@ -12598,7 +12605,7 @@ as $$
     (
       select lower(u.email)
       from auth.users u
-      where u.id = auth.uid()
+      where u.id = authz.uid()
         and u.email is not null
         and u.email_confirmed_at is not null
     ),
@@ -12622,7 +12629,7 @@ stable
 set search_path = ''
 as $$
   select authz.is_trusted_caller()
-    or (p_user_id is not null and p_user_id = auth.uid());
+    or (p_user_id is not null and p_user_id = authz.uid());
 $$;
 
 create or replace function authz.actor_is(p_user_id text)
@@ -12632,7 +12639,7 @@ stable
 set search_path = ''
 as $$
   select authz.is_trusted_caller()
-    or (p_user_id is not null and p_user_id = auth.uid()::text);
+    or (p_user_id is not null and p_user_id = authz.uid()::text);
 $$;
 
 -- An empty address is accepted: it matches no grant, which is how the backend
@@ -12864,7 +12871,7 @@ begin
       return;
     end if;
 
-    v_uid := auth.uid();
+    v_uid := authz.uid();
     select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
       into v_deletion, v_mfa
     from public.user_profiles p
@@ -12958,7 +12965,7 @@ as $$
   from public.org_members m
   join public.organizations o on o.id = m.org_id
   where m.org_id = p_org_id
-    and m.user_id = auth.uid()
+    and m.user_id = authz.uid()
     and o.deleted_at is null;
 $$;
 
@@ -12973,7 +12980,7 @@ as $$
   select m.org_id
   from public.org_members m
   join public.organizations o on o.id = m.org_id
-  where m.user_id = auth.uid()
+  where m.user_id = authz.uid()
     and o.deleted_at is null;
 $$;
 
@@ -13011,7 +13018,7 @@ security definer
 set search_path = ''
 as $$
   select public.project_access_role(
-    p.id, p.user_id, p.org_id, auth.uid()::text, authz.email()
+    p.id, p.user_id, p.org_id, authz.uid()::text, authz.email()
   )
   from public.projects p
   where p.id = p_project_id;
@@ -13027,7 +13034,7 @@ security definer
 set search_path = ''
 as $$
   select a.project_id
-  from public.project_list_access(auth.uid()::text, authz.email(), null) a;
+  from public.project_list_access(authz.uid()::text, authz.email(), null) a;
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -13042,7 +13049,7 @@ security definer
 set search_path = ''
 as $$
   select public.skill_access_role(
-    w.id, w.user_id, w.org_id, auth.uid()::text, authz.email()
+    w.id, w.user_id, w.org_id, authz.uid()::text, authz.email()
   )
   from public.skills w
   where w.id = p_skill_id;
@@ -13056,7 +13063,7 @@ security definer
 set search_path = ''
 as $$
   select a.skill_id
-  from public.skill_list_access(auth.uid()::text, authz.email(), null) a;
+  from public.skill_list_access(authz.uid()::text, authz.email(), null) a;
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -13071,7 +13078,7 @@ security definer
 set search_path = ''
 as $$
   select public.chat_access_role(
-    c.id, c.user_id, c.project_id, c.org_id, auth.uid()::text, authz.email()
+    c.id, c.user_id, c.project_id, c.org_id, authz.uid()::text, authz.email()
   )
   from public.chats c
   where c.id = p_chat_id;
@@ -13085,7 +13092,7 @@ security definer
 set search_path = ''
 as $$
   select public.review_access_role(
-    r.id, r.user_id, r.project_id, r.org_id, auth.uid()::text, authz.email()
+    r.id, r.user_id, r.project_id, r.org_id, authz.uid()::text, authz.email()
   )
   from public.tabular_reviews r
   where r.id = p_review_id;
@@ -13099,7 +13106,7 @@ security definer
 set search_path = ''
 as $$
   select a.review_id
-  from public.review_list_access(auth.uid()::text, authz.email(), null, null) a;
+  from public.review_list_access(authz.uid()::text, authz.email(), null, null) a;
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -13121,7 +13128,7 @@ as $$
     when not public.org_is_active(d.org_id) then null
     when d.project_id is not null then (
       select public.project_access_role(
-        p.id, p.user_id, p.org_id, auth.uid()::text, authz.email()
+        p.id, p.user_id, p.org_id, authz.uid()::text, authz.email()
       )
       from public.projects p
       where p.id = d.project_id
@@ -13131,24 +13138,24 @@ as $$
         -- A published skill runs in other members' assistants: only its
         -- creator and the organization's admins may change its files.
         when w.visibility = 'organization'
-          and w.user_id is distinct from auth.uid()
+          and w.user_id is distinct from authz.uid()
           and not authz.is_org_admin(w.org_id)
           and public.skill_access_role(
-            w.id, w.user_id, w.org_id, auth.uid()::text, authz.email()
+            w.id, w.user_id, w.org_id, authz.uid()::text, authz.email()
           ) is not null
         then 'viewer'
         else public.skill_access_role(
-          w.id, w.user_id, w.org_id, auth.uid()::text, authz.email()
+          w.id, w.user_id, w.org_id, authz.uid()::text, authz.email()
         )
       end
       from public.skills w
       where w.id = d.skill_id
     )
-    when d.user_id = auth.uid() and (
+    when d.user_id = authz.uid() and (
       not public.org_is_team(d.org_id)
       or authz.org_role(d.org_id) is not null
     ) then 'owner'
-    when public.org_private_document_access(d.org_id, d.id, auth.uid()::text)
+    when public.org_private_document_access(d.org_id, d.id, authz.uid()::text)
     then 'viewer'
     else null
   end
@@ -13209,7 +13216,7 @@ to authenticated, service_role;
 
 alter table public.db_jobs add column if not exists requested_by uuid;
 -- Set apart from the add so existing rows keep null without a rewrite.
-alter table public.db_jobs alter column requested_by set default auth.uid();
+alter table public.db_jobs alter column requested_by set default authz.uid();
 
 alter table public.db_jobs enable row level security;
 revoke all on table public.db_jobs from public, anon, authenticated;
@@ -13411,7 +13418,7 @@ as $$
 declare
   v uuid := authz.job_uuid(p_obj, p_key, true);
 begin
-  if v is distinct from auth.uid() then
+  if v is distinct from authz.uid() then
     perform authz.job_denied(p_key || ' is not the caller');
   end if;
   return v;
@@ -13443,7 +13450,7 @@ $$;
 --
 -- Each returns the payload to store, the dedupe key the request path must
 -- have computed, and the attempt budget the request path uses. They run
--- inside enqueue_job (definer), as the table owner, with auth.uid() still the
+-- inside enqueue_job (definer), as the table owner, with authz.uid() still the
 -- caller.
 
 -- audit.chat_turn: lib/audit.ts enqueueChatTurnAudit, after a chat turn.
@@ -13534,7 +13541,7 @@ begin
   end if;
 
   v_base := v_base
-    || jsonb_build_object('userId', auth.uid()::text, 'userEmail', authz.job_caller_email());
+    || jsonb_build_object('userId', authz.uid()::text, 'userEmail', authz.job_caller_email());
   if v_org is not null then v_base := v_base || jsonb_build_object('orgId', v_org::text); end if;
   if v_chat is not null then v_base := v_base || jsonb_build_object('chatId', v_chat::text); end if;
   if v_project is not null then v_base := v_base || jsonb_build_object('projectId', v_project::text); end if;
@@ -13581,7 +13588,7 @@ begin
   perform authz.job_assert_caller(p_payload, 'userId');
   perform authz.job_text(p_payload, 'userEmail', false, 320);
   o_payload := p_payload
-    || jsonb_build_object('userId', auth.uid()::text, 'userEmail', authz.job_caller_email());
+    || jsonb_build_object('userId', authz.uid()::text, 'userEmail', authz.job_caller_email());
 
   if v_type = 'audit-csv' then
     v_query := p_payload -> 'query';
@@ -13657,7 +13664,7 @@ begin
       end if;
       o_payload := o_payload || jsonb_build_object('orgId', v_org::text);
     end if;
-    o_dedupe := 'export:' || auth.uid()::text || ':' || v_type || ':'
+    o_dedupe := 'export:' || authz.uid()::text || ':' || v_type || ':'
       || coalesce(v_org::text, 'personal');
   end if;
   o_max_attempts := 3;
@@ -13715,14 +13722,14 @@ begin
   if v_path is distinct from v_stored_path then
     perform authz.job_denied('storagePath is not the version''s file');
   end if;
-  if v_pdf_key is not null and v_pdf_key <> 'converted-pdfs/' || auth.uid()::text || '/' || v_doc::text || '.pdf'
-    and v_pdf_key !~ ('^converted-pdfs/' || auth.uid()::text || '/' || v_doc::text || '/[A-Za-z0-9_-]{1,64}\.pdf$')
+  if v_pdf_key is not null and v_pdf_key <> 'converted-pdfs/' || authz.uid()::text || '/' || v_doc::text || '.pdf'
+    and v_pdf_key !~ ('^converted-pdfs/' || authz.uid()::text || '/' || v_doc::text || '/[A-Za-z0-9_-]{1,64}\.pdf$')
   then
     perform authz.job_denied('pdfKey');
   end if;
 
   o_payload := p_payload || jsonb_build_object(
-    'userId', auth.uid()::text,
+    'userId', authz.uid()::text,
     'documentId', v_doc::text,
     'versionId', v_version::text,
     'storagePath', v_stored_path
@@ -13780,7 +13787,7 @@ begin
   end if;
 
   o_payload := p_payload || jsonb_build_object(
-    'userId', auth.uid()::text,
+    'userId', authz.uid()::text,
     'reviewId', v_review::text,
     'rowId', v_row::text
   );
@@ -13873,7 +13880,7 @@ begin
 
   select r.id, r.user_id, r.status, r.playbook_id, r.document_id into v_run_row
     from public.playbook_runs r where r.id = v_run;
-  if v_run_row.id is null or v_run_row.user_id is distinct from auth.uid()
+  if v_run_row.id is null or v_run_row.user_id is distinct from authz.uid()
     or v_run_row.status <> 'running' then
     perform authz.job_denied('runId');
   end if;
@@ -13885,7 +13892,7 @@ begin
   end if;
 
   o_payload := p_payload || jsonb_build_object(
-    'userId', auth.uid()::text,
+    'userId', authz.uid()::text,
     'runId', v_run::text,
     'userEmail', authz.job_caller_email()
   );
@@ -13963,7 +13970,7 @@ begin
   end if;
 
   select i.* into v_row from public.playbook_imports i where i.id = v_attempt;
-  if v_row.id is null or v_row.user_id is distinct from auth.uid() or v_row.status <> 'running' then
+  if v_row.id is null or v_row.user_id is distinct from authz.uid() or v_row.status <> 'running' then
     perform authz.job_denied('attemptId');
   end if;
   begin
@@ -13995,14 +14002,14 @@ begin
     perform authz.job_denied('documentId');
   end if;
   if v_key is not null and v_key !~ (
-    '^playbooks/' || auth.uid()::text
+    '^playbooks/' || authz.uid()::text
     || '/imports/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(docx|pdf)$'
   ) then
     perform authz.job_denied('storageKey is not the caller''s staged upload');
   end if;
 
   o_payload := p_payload || jsonb_build_object(
-    'userId', auth.uid()::text,
+    'userId', authz.uid()::text,
     'attemptId', v_attempt::text,
     'newPlaybookId', v_new::text,
     'userEmail', authz.job_caller_email()
@@ -14069,7 +14076,7 @@ begin
   end if;
 
   if not authz.is_trusted_caller() then
-    if authz.request_role() <> 'authenticated' or auth.uid() is null then
+    if authz.request_role() <> 'authenticated' or authz.uid() is null then
       raise exception 'job not allowed' using errcode = '42501';
     end if;
     if octet_length(p_payload::text) > 64 * 1024 * 1024 then
@@ -14111,7 +14118,7 @@ begin
     v_payload := v_check.o_payload;
     v_dedupe := v_check.o_dedupe;
     v_max := v_check.o_max_attempts;
-    v_requester := auth.uid();
+    v_requester := authz.uid();
   elsif p_max_attempts is not null and p_max_attempts < 1 then
     raise exception 'max_attempts must be at least 1' using errcode = '22023';
   end if;
@@ -14151,9 +14158,9 @@ language sql
 stable
 set search_path = ''
 as $$
-  select auth.uid() is not null and (
-    p_requested_by = auth.uid()
-    or (p_requested_by is null and p_payload ->> 'userId' = auth.uid()::text)
+  select authz.uid() is not null and (
+    p_requested_by = authz.uid()
+    or (p_requested_by is null and p_payload ->> 'userId' = authz.uid()::text)
   );
 $$;
 
@@ -14172,7 +14179,7 @@ as $$
 declare
   v_trusted boolean := authz.is_trusted_caller();
 begin
-  if not v_trusted and (authz.request_role() <> 'authenticated' or auth.uid() is null) then
+  if not v_trusted and (authz.request_role() <> 'authenticated' or authz.uid() is null) then
     raise exception 'not allowed' using errcode = '42501';
   end if;
   if not v_trusted and cardinality(p_dedupe_keys) > 1000 then
@@ -14203,7 +14210,7 @@ as $$
 declare
   v_trusted boolean := authz.is_trusted_caller();
 begin
-  if not v_trusted and (authz.request_role() <> 'authenticated' or auth.uid() is null) then
+  if not v_trusted and (authz.request_role() <> 'authenticated' or authz.uid() is null) then
     raise exception 'not allowed' using errcode = '42501';
   end if;
   return query
@@ -14211,7 +14218,7 @@ begin
       from public.db_jobs j
      where j.kind = 'document.cleanup'
        and j.status = 'pending'
-       and (v_trusted or j.requested_by = auth.uid())
+       and (v_trusted or j.requested_by = authz.uid())
      order by j.run_at
      limit least(greatest(coalesce(p_limit, 5), 1), 50);
 end;
@@ -14244,7 +14251,7 @@ begin
      where j.id = p_job_id
        and j.kind = 'export.build'
        and j.payload ->> 'userId' = p_user_id::text
-       and (v_trusted or j.requested_by is null or j.requested_by = auth.uid())
+       and (v_trusted or j.requested_by is null or j.requested_by = authz.uid())
        and (
          v_trusted
          or (j.payload #>> '{query,orgId}') is null
@@ -14353,7 +14360,7 @@ begin
   end if;
   if exists (
     select 1 from auth.mfa_factors f
-    where f.user_id = auth.uid() and f.status = 'verified'
+    where f.user_id = authz.uid() and f.status = 'verified'
   ) and coalesce(auth.jwt() ->> 'aal', '') <> 'aal2' then
     raise exception 'mfa_verification_required' using errcode = '42501';
   end if;
@@ -14386,7 +14393,7 @@ as $$
   select m.org_id
   from public.org_members m
   join public.organizations o on o.id = m.org_id
-  where m.user_id = auth.uid()
+  where m.user_id = authz.uid()
     and m.role in ('owner', 'admin')
     and o.deleted_at is null;
 $$;
@@ -14405,7 +14412,7 @@ security definer
 set search_path = ''
 as $$
   with me as (
-    select auth.uid() as uid, authz.email() as email
+    select authz.uid() as uid, authz.email() as email
   ),
   targets as (
     select p.user_id, lower(nullif(btrim(p.email), '')) as email
@@ -14540,18 +14547,18 @@ grant update (
 drop policy if exists user_profiles_select_own on public.user_profiles;
 create policy user_profiles_select_own on public.user_profiles
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 drop policy if exists user_profiles_insert_own on public.user_profiles;
 create policy user_profiles_insert_own on public.user_profiles
   for insert to authenticated
-  with check (user_id = (select auth.uid()));
+  with check (user_id = (select authz.uid()));
 
 drop policy if exists user_profiles_update_own on public.user_profiles;
 create policy user_profiles_update_own on public.user_profiles
   for update to authenticated
-  using (user_id = (select auth.uid()))
-  with check (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()))
+  with check (user_id = (select authz.uid()));
 
 -- Copy the caller's address from auth.users into their own profile row,
 -- creating the row if it is missing (syncProfileEmail in lib/userLookup.ts,
@@ -14563,7 +14570,7 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_uid uuid := auth.uid();
+  v_uid uuid := authz.uid();
   v_email text;
 begin
   if v_uid is null then
@@ -14611,7 +14618,7 @@ begin
       where p.user_id = any (p_user_ids);
     return;
   end if;
-  if auth.uid() is null then
+  if authz.uid() is null then
     raise exception 'lookup needs a signed-in caller' using errcode = '42501';
   end if;
   return query
@@ -14661,7 +14668,7 @@ begin
         and p.email is not null and btrim(p.email) <> '';
     return;
   end if;
-  if auth.uid() is null then
+  if authz.uid() is null then
     raise exception 'lookup needs a signed-in caller' using errcode = '42501';
   end if;
   return query
@@ -14780,7 +14787,7 @@ grant select on public.user_router_models to authenticated;
 drop policy if exists user_router_models_select_own on public.user_router_models;
 create policy user_router_models_select_own on public.user_router_models
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 revoke all on function public.replace_user_router_models(uuid, text, text[]) from public, anon;
 grant execute on function public.replace_user_router_models(uuid, text, text[]) to authenticated, service_role;
@@ -14803,29 +14810,29 @@ grant update (
 drop policy if exists quick_actions_select_own on public.quick_actions;
 create policy quick_actions_select_own on public.quick_actions
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 drop policy if exists quick_actions_insert_own on public.quick_actions;
 create policy quick_actions_insert_own on public.quick_actions
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and authz.quick_action_skill_usable(skill_id)
   );
 
 drop policy if exists quick_actions_update_own on public.quick_actions;
 create policy quick_actions_update_own on public.quick_actions
   for update to authenticated
-  using (user_id = (select auth.uid()))
+  using (user_id = (select authz.uid()))
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and authz.quick_action_skill_usable(skill_id)
   );
 
 drop policy if exists quick_actions_delete_own on public.quick_actions;
 create policy quick_actions_delete_own on public.quick_actions
   for delete to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 -- ---------------------------------------------------------------------------
 -- api_key_usage_daily: read only; written by record_api_key_usage
@@ -14846,7 +14853,7 @@ create policy api_key_usage_daily_select_visible on public.api_key_usage_daily
   for select to authenticated
   using (
     (
-      user_id = (select auth.uid())
+      user_id = (select authz.uid())
       and (org_id is null or org_id in (select authz.org_ids()))
     )
     or org_id in (select authz.admin_org_ids())
@@ -15126,7 +15133,7 @@ set search_path = ''
 as $$
 declare
   v_trusted boolean := authz.is_trusted_caller();
-  v_uid uuid := auth.uid();
+  v_uid uuid := authz.uid();
 begin
   if not v_trusted and v_uid is null then
     raise exception 'needs a signed-in caller' using errcode = '42501';
@@ -15281,7 +15288,7 @@ as $$
     from public.org_members m
     join public.organizations o on o.id = m.org_id
     where m.org_id = p_org_id
-      and m.user_id = auth.uid()
+      and m.user_id = authz.uid()
       and m.role in ('owner', 'admin')
       and o.kind = 'team'
       and o.deleted_at is null
@@ -15300,7 +15307,7 @@ as $$
   select m.org_id
   from public.org_members m
   join public.organizations o on o.id = m.org_id
-  where m.user_id = auth.uid()
+  where m.user_id = authz.uid()
     and m.role = 'owner'
     and o.deleted_at is not null;
 $$;
@@ -15450,7 +15457,7 @@ drop policy if exists org_members_select_member on public.org_members;
 create policy org_members_select_member on public.org_members
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     or org_id = any (array(select authz.org_ids()))
   );
 
@@ -15478,7 +15485,7 @@ create policy org_logos_insert_admin on public.org_logos
   for insert to authenticated
   with check (
     authz.is_team_org_admin(org_id)
-    and updated_by = (select auth.uid())
+    and updated_by = (select authz.uid())
   );
 
 drop policy if exists org_logos_update_admin on public.org_logos;
@@ -15487,7 +15494,7 @@ create policy org_logos_update_admin on public.org_logos
   using (authz.is_team_org_admin(org_id))
   with check (
     authz.is_team_org_admin(org_id)
-    and updated_by = (select auth.uid())
+    and updated_by = (select authz.uid())
   );
 
 drop policy if exists org_logos_delete_admin on public.org_logos;
@@ -15535,7 +15542,7 @@ grant select on public.audit_events to authenticated;
 drop policy if exists audit_events_select_own on public.audit_events;
 create policy audit_events_select_own on public.audit_events
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 -- org_invitations, org_api_keys, org_departure_events and
 -- org_private_content_access stay closed: no grant to authenticated and no
@@ -16120,7 +16127,7 @@ begin
   insert into public.org_api_keys (org_id, provider, encrypted_key, iv, auth_tag, settings, enabled, updated_by, updated_at)
   values (
     p_org_id, p_provider, p_encrypted_key, p_iv, p_auth_tag, p_settings, true,
-    case when authz.is_trusted_caller() then p_saved_by else auth.uid() end,
+    case when authz.is_trusted_caller() then p_saved_by else authz.uid() end,
     now()
   )
   on conflict (org_id, provider) do update set
@@ -16441,7 +16448,7 @@ begin
        and not (
          p_action = 'org.member.left' and exists (
            select 1 from public.org_departure_events e
-           where e.org_id = v_org and e.actor_id = auth.uid()
+           where e.org_id = v_org and e.actor_id = authz.uid()
              and e.action = 'member.departed'
              and e.created_at > now() - interval '10 minutes'
          )
@@ -16482,7 +16489,7 @@ begin
     user_id, org_id, user_email, action, status, title, surface,
     project_id, chat_id, document_id, review_id, model, detail
   ) values (
-    case when v_trusted then p_user_id else auth.uid() end,
+    case when v_trusted then p_user_id else authz.uid() end,
     p_org_id,
     p_user_email,
     p_action,
@@ -16632,7 +16639,7 @@ security definer
 set search_path = ''
 as $$
   with me as materialized (
-    select auth.uid() as id, authz.email() as email
+    select authz.uid() as id, authz.email() as email
   ),
   ladder as (
     -- Personal projects the caller created.
@@ -16769,7 +16776,7 @@ as $$
         select 1
         from public.documents d
         join tree t on d.folder_id = t.id
-        where d.user_id is distinct from auth.uid()
+        where d.user_id is distinct from authz.uid()
       )
       else false
     end
@@ -16924,7 +16931,7 @@ drop policy if exists project_subfolders_insert_editor on public.project_subfold
 create policy project_subfolders_insert_editor on public.project_subfolders
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and authz.role_at_least(authz.project_role(project_id), 'editor')
     and authz.project_folder_parent_ok(project_id, parent_folder_id, id)
   );
@@ -16982,7 +16989,7 @@ drop policy if exists project_org_access_overrides_select_member on public.proje
 create policy project_org_access_overrides_select_member on public.project_org_access_overrides
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     or project_id in (select authz.accessible_project_ids())
   );
 
@@ -17405,7 +17412,7 @@ as $$
     when p_skill_id is not null then (
       select case
         when w.visibility = 'organization'
-          and w.user_id is distinct from auth.uid()
+          and w.user_id is distinct from authz.uid()
           and not authz.is_org_admin(w.org_id)
           and authz.skill_role(w.id) is not null
         then 'viewer'
@@ -17414,12 +17421,12 @@ as $$
       from public.skills w
       where w.id = p_skill_id
     )
-    when p_user_id = auth.uid() and (
+    when p_user_id = authz.uid() and (
       not public.org_is_team(p_org_id)
       or authz.org_role(p_org_id) is not null
     ) then 'owner'
     when p_document_id is not null
-      and public.org_private_document_access(p_org_id, p_document_id, auth.uid()::text)
+      and public.org_private_document_access(p_org_id, p_document_id, authz.uid()::text)
     then 'viewer'
     else null
   end;
@@ -17451,7 +17458,7 @@ as $$
    and d.archived_at is null
    and d.project_id is null
    and d.skill_id is null
-  where a.user_id = auth.uid()
+  where a.user_id = authz.uid()
     and public.can_access_org_private_content(a.org_id, a.user_id)
     and exists (
       select 1 from public.org_private_content_item(a.org_id, a.kind, a.item_id)
@@ -17473,7 +17480,7 @@ as $$
     select authz.role_at_least(r.role, 'editor')
       and (
         d.skill_id is not null
-        or d.user_id = auth.uid()
+        or d.user_id = authz.uid()
         or (d.user_id is null and r.role = 'owner')
       )
     from public.documents d
@@ -17556,7 +17563,7 @@ as $$
         and exists (
           select 1 from public.library_folders lf
           where lf.id = p_library_folder_id
-            and lf.user_id = auth.uid()
+            and lf.user_id = authz.uid()
             and lf.user_id = p_user_id
             and lf.library_kind = p_library_kind
             and lf.org_id is not distinct from p_org_id
@@ -17593,7 +17600,7 @@ as $$
   select exists (
     select 1 from public.library_folders f
     where f.id = p_folder_id
-      and f.user_id = auth.uid()
+      and f.user_id = authz.uid()
       and f.library_kind = p_library_kind
       and f.org_id is not distinct from p_org_id
   );
@@ -17636,12 +17643,12 @@ as $$
         || '|converted-pdfs/' || x.u || '/' || x.d || '(/(' || x.slug || '))?\.pdf)$'
     )
     from (
-      select auth.uid()::text as u,
+      select authz.uid()::text as u,
         p_document_id::text as d,
         replace(p_document_id::text, '-', '') as dn,
         '[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'::text as slug
     ) x
-    where p_key is not null and auth.uid() is not null and p_document_id is not null
+    where p_key is not null and authz.uid() is not null and p_document_id is not null
   ), false);
 $$;
 
@@ -17773,7 +17780,7 @@ begin
     if not (
       old.project_id is null and old.skill_id is null
       and new.skill_id is null and new.project_id is not null
-      and old.user_id = auth.uid()
+      and old.user_id = authz.uid()
       and old.library_kind = 'file'
     ) then
       raise exception 'document_container_locked' using errcode = '42501';
@@ -17854,7 +17861,7 @@ create policy documents_select_member on public.documents
     )
     or (
       project_id is null and skill_id is null
-      and user_id = (select auth.uid())
+      and user_id = (select authz.uid())
       and (org_id is null or org_id in (select authz.org_ids()))
     )
     or (
@@ -17867,7 +17874,7 @@ drop policy if exists documents_insert_editor on public.documents;
 create policy documents_insert_editor on public.documents
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and authz.document_row_writable(
       id, user_id, project_id, skill_id, org_id, folder_id,
       library_folder_id, library_kind
@@ -17980,7 +17987,7 @@ drop policy if exists library_folders_select_owner on public.library_folders;
 create policy library_folders_select_owner on public.library_folders
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
@@ -17988,7 +17995,7 @@ drop policy if exists library_folders_insert_owner on public.library_folders;
 create policy library_folders_insert_owner on public.library_folders
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
     and (
       parent_folder_id is null
@@ -18000,11 +18007,11 @@ drop policy if exists library_folders_update_owner on public.library_folders;
 create policy library_folders_update_owner on public.library_folders
   for update to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   )
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
     and (
       parent_folder_id is null
@@ -18019,7 +18026,7 @@ drop policy if exists library_folders_delete_owner on public.library_folders;
 create policy library_folders_delete_owner on public.library_folders
   for delete to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
@@ -18055,7 +18062,7 @@ declare
   v_lease constant interval := interval '5 minutes';
 begin
   if current_user not in ('authenticated', 'anon') then return new; end if;
-  if old.user_id is distinct from auth.uid() then
+  if old.user_id is distinct from authz.uid() then
     raise exception 'upload_session_not_owned' using errcode = '42501';
   end if;
   if (new.id, new.user_id, new.purpose, new.destination, new.expected_file_count,
@@ -18118,7 +18125,7 @@ declare
 begin
   if current_user not in ('authenticated', 'anon') then return new; end if;
   select * into v_session from public.upload_sessions where id = old.session_id;
-  if v_session.user_id is distinct from auth.uid() then
+  if v_session.user_id is distinct from authz.uid() then
     raise exception 'upload_session_not_owned' using errcode = '42501';
   end if;
   if v_session.status not in ('pending_upload', 'verifying', 'uploaded', 'processing') then
@@ -18211,20 +18218,20 @@ grant update (status, error_code, observed_size_bytes, etag, updated_at)
 drop policy if exists upload_sessions_select_owner on public.upload_sessions;
 create policy upload_sessions_select_owner on public.upload_sessions
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 drop policy if exists upload_sessions_update_owner on public.upload_sessions;
 create policy upload_sessions_update_owner on public.upload_sessions
   for update to authenticated
-  using (user_id = (select auth.uid()))
-  with check (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()))
+  with check (user_id = (select authz.uid()));
 
 drop policy if exists upload_session_files_select_owner on public.upload_session_files;
 create policy upload_session_files_select_owner on public.upload_session_files
   for select to authenticated
   using (
     session_id in (
-      select s.id from public.upload_sessions s where s.user_id = (select auth.uid())
+      select s.id from public.upload_sessions s where s.user_id = (select authz.uid())
     )
   );
 
@@ -18233,12 +18240,12 @@ create policy upload_session_files_update_owner on public.upload_session_files
   for update to authenticated
   using (
     session_id in (
-      select s.id from public.upload_sessions s where s.user_id = (select auth.uid())
+      select s.id from public.upload_sessions s where s.user_id = (select authz.uid())
     )
   )
   with check (
     session_id in (
-      select s.id from public.upload_sessions s where s.user_id = (select auth.uid())
+      select s.id from public.upload_sessions s where s.user_id = (select authz.uid())
     )
   );
 
@@ -18530,7 +18537,7 @@ begin
   insert into public.db_jobs(kind, payload, max_attempts)
   values ('document.cleanup', jsonb_build_object(
     'documentId', p_document_id, 'keys', to_jsonb(v_keys),
-    'requestedBy', auth.uid()), 8);
+    'requestedBy', authz.uid()), 8);
   return cardinality(v_keys);
 end;
 $$;
@@ -18692,7 +18699,7 @@ set search_path = ''
 as $$
   select public.chat_access_role(
     p_chat_id, p_chat_user_id, p_project_id, p_org_id,
-    auth.uid()::text, authz.email()
+    authz.uid()::text, authz.email()
   );
 $$;
 
@@ -18736,7 +18743,7 @@ set search_path = ''
 as $$
   select c.id
   from public.word_chats c
-  where c.user_id = auth.uid()
+  where c.user_id = authz.uid()
     and authz.workspace_reachable(c.org_id);
 $$;
 
@@ -18758,7 +18765,7 @@ as $$
     when 'word' then exists (
       select 1 from public.word_chats c
       where c.id = p_conversation_id
-        and c.user_id = auth.uid()
+        and c.user_id = authz.uid()
         and authz.workspace_reachable(c.org_id)
     )
     when 'tabular' then coalesce((
@@ -18781,7 +18788,7 @@ set search_path = ''
 as $$
   select case
     when f.scope = 'user' then
-      case when f.user_id = auth.uid() and authz.workspace_reachable(f.org_id)
+      case when f.user_id = authz.uid() and authz.workspace_reachable(f.org_id)
         then 'owner' end
     when f.scope = 'project' then authz.project_role(f.project_id)
   end
@@ -18951,8 +18958,8 @@ security definer
 set search_path = ''
 as $$
   select o.id
-  from public.chats_overview_rows(auth.uid()::text, authz.email()) o
-  where auth.uid() is not null;
+  from public.chats_overview_rows(authz.uid()::text, authz.email()) o
+  where authz.uid() is not null;
 $$;
 
 grant execute on function authz.chat_ids() to authenticated, service_role;
@@ -19160,7 +19167,7 @@ create policy chats_select_member on public.chats
   for select to authenticated
   using (
     id in (select authz.chat_ids())
-    or (user_id = (select auth.uid())
+    or (user_id = (select authz.uid())
       and archived_at is null
       and authz.chat_row_role(id, user_id, project_id, org_id) is not null)
   );
@@ -19172,7 +19179,7 @@ drop policy if exists chats_insert_author on public.chats;
 create policy chats_insert_author on public.chats
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and case
       when project_id is not null then
         authz.role_at_least(authz.project_role(project_id), 'editor')
@@ -19194,7 +19201,7 @@ create policy chats_delete_owner_or_author on public.chats
   for delete to authenticated
   using (
     authz.chat_role(id) = 'owner'
-    or (user_id = (select auth.uid())
+    or (user_id = (select authz.uid())
       and authz.role_at_least(authz.chat_role(id), 'editor'))
   );
 
@@ -19226,7 +19233,7 @@ create policy chat_messages_insert_editor on public.chat_messages
   for insert to authenticated
   with check (
     role = 'user'
-    and author_user_id = (select auth.uid())
+    and author_user_id = (select authz.uid())
     and authz.role_at_least(authz.chat_role(chat_id), 'editor')
   );
 
@@ -19274,7 +19281,7 @@ as $$
   select exists (
     select 1 from public.assistant_turn_runs r
     where r.message_id = p_message_id
-      and r.user_id = auth.uid()
+      and r.user_id = authz.uid()
       and r.closed_at is null
       and r.expires_at > now()
   );
@@ -19294,7 +19301,7 @@ as $$
     where r.message_id = p_message_id
       and r.surface = 'chat'
       and r.chat_id = p_chat_id
-      and r.user_id = auth.uid()
+      and r.user_id = authz.uid()
       and r.closed_at is null
       and r.expires_at > now()
   );
@@ -19388,7 +19395,7 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_user uuid := auth.uid();
+  v_user uuid := authz.uid();
 begin
   if p_surface is null or p_surface not in ('chat', 'word') then
     raise exception 'invalid assistant turn' using errcode = '22023';
@@ -19441,7 +19448,7 @@ begin
   set closed_at = now()
   where message_id = p_message_id
     and closed_at is null
-    and (authz.is_trusted_caller() or user_id = auth.uid());
+    and (authz.is_trusted_caller() or user_id = authz.uid());
   return found;
 end;
 $$;
@@ -19513,7 +19520,7 @@ drop policy if exists chat_subagent_runs_select_own on public.chat_subagent_runs
 create policy chat_subagent_runs_select_own on public.chat_subagent_runs
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and chat_id in (select authz.chat_ids())
   );
 
@@ -19521,7 +19528,7 @@ drop policy if exists chat_subagent_runs_insert_own_turn on public.chat_subagent
 create policy chat_subagent_runs_insert_own_turn on public.chat_subagent_runs
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and authz.owns_open_chat_turn(message_id, chat_id)
   );
 
@@ -19690,18 +19697,18 @@ grant update (user_id, client_document_id, updated_at) on public.word_documents 
 drop policy if exists word_documents_select_own on public.word_documents;
 create policy word_documents_select_own on public.word_documents
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 drop policy if exists word_documents_insert_own on public.word_documents;
 create policy word_documents_insert_own on public.word_documents
   for insert to authenticated
-  with check (user_id = (select auth.uid()));
+  with check (user_id = (select authz.uid()));
 
 drop policy if exists word_documents_update_own on public.word_documents;
 create policy word_documents_update_own on public.word_documents
   for update to authenticated
-  using (user_id = (select auth.uid()))
-  with check (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()))
+  with check (user_id = (select authz.uid()));
 
 -- word_chats: never shared. Its author, while they can reach its workspace.
 grant select on public.word_chats to authenticated;
@@ -19713,30 +19720,30 @@ grant delete on public.word_chats to authenticated;
 drop policy if exists word_chats_select_own on public.word_chats;
 create policy word_chats_select_own on public.word_chats
   for select to authenticated
-  using (user_id = (select auth.uid()) and authz.workspace_reachable(org_id));
+  using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
 
 drop policy if exists word_chats_insert_own on public.word_chats;
 create policy word_chats_insert_own on public.word_chats
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and authz.can_file_in_workspace(org_id)
     and exists (
       select 1 from public.word_documents d
-      where d.id = word_document_id and d.user_id = (select auth.uid())
+      where d.id = word_document_id and d.user_id = (select authz.uid())
     )
   );
 
 drop policy if exists word_chats_update_own on public.word_chats;
 create policy word_chats_update_own on public.word_chats
   for update to authenticated
-  using (user_id = (select auth.uid()) and authz.workspace_reachable(org_id))
-  with check (user_id = (select auth.uid()) and authz.workspace_reachable(org_id));
+  using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id))
+  with check (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
 
 drop policy if exists word_chats_delete_own on public.word_chats;
 create policy word_chats_delete_own on public.word_chats
   for delete to authenticated
-  using (user_id = (select auth.uid()) and authz.workspace_reachable(org_id));
+  using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
 
 -- word_chat_messages: as chat_messages, inside the caller's own Word chats.
 grant select on public.word_chat_messages to authenticated;
@@ -19753,7 +19760,7 @@ create policy word_chat_messages_insert_own on public.word_chat_messages
   for insert to authenticated
   with check (
     role = 'user'
-    and author_user_id = (select auth.uid())
+    and author_user_id = (select authz.uid())
     and chat_id in (select authz.word_chat_ids())
   );
 
@@ -19834,7 +19841,7 @@ create policy memory_files_select_owner on public.memory_files
   for select to authenticated
   using (
     (scope = 'user'
-      and user_id = (select auth.uid())
+      and user_id = (select authz.uid())
       and authz.workspace_reachable(org_id))
     or (scope = 'project'
       and project_id in (select authz.project_ids()))
@@ -20164,7 +20171,7 @@ as $$
     from public.org_members m
     join public.organizations o on o.id = m.org_id
     where m.org_id = p_org_id
-      and m.user_id = auth.uid()
+      and m.user_id = authz.uid()
       and o.deleted_at is null
       and o.kind <> 'personal'
   );
@@ -20183,7 +20190,7 @@ set search_path = ''
 as $$
   select case
     when w.visibility = 'organization'
-      and w.user_id is distinct from auth.uid()
+      and w.user_id is distinct from authz.uid()
       and not authz.is_org_admin(w.org_id)
       and authz.skill_role(w.id) is not null
     then 'viewer'
@@ -20226,7 +20233,7 @@ set search_path = ''
 as $$
   select o.skill_id
   from public.skill_org_access_overrides o
-  where o.user_id = auth.uid()
+  where o.user_id = authz.uid()
     and o.role in ('owner', 'editor', 'viewer');
 $$;
 
@@ -20240,7 +20247,7 @@ set search_path = ''
 as $$
   select o.skill_id
   from public.skill_org_access_overrides o
-  where o.user_id = auth.uid()
+  where o.user_id = authz.uid()
     and o.role = 'deny';
 $$;
 
@@ -20255,7 +20262,7 @@ as $$
   select m.org_id
   from public.org_members m
   join public.organizations o on o.id = m.org_id
-  where m.user_id = auth.uid()
+  where m.user_id = authz.uid()
     and m.role = 'owner'
     and o.deleted_at is null;
 $$;
@@ -20276,7 +20283,7 @@ as $$
    and w.org_id = a.org_id
    and w.archived_at is null
    and w.visibility = 'private'
-  where a.user_id = auth.uid()
+  where a.user_id = authz.uid()
     and a.kind = 'skill'
     and public.can_access_org_private_content(a.org_id, a.user_id);
 $$;
@@ -20451,7 +20458,7 @@ begin
     raise exception 'Authorship cannot be re-established' using errcode = '42501';
   end if;
 
-  v_creator := old.user_id is not null and old.user_id = auth.uid();
+  v_creator := old.user_id is not null and old.user_id = authz.uid();
   v_publisher := v_creator
     or (old.org_id is not null and authz.is_org_admin(old.org_id));
 
@@ -20568,14 +20575,14 @@ create policy skills_select_accessible on public.skills
       (
         org_id is null
         and (
-          user_id = (select auth.uid())
+          user_id = (select authz.uid())
           or id in (select authz.skill_shared_ids())
         )
       )
       or (
         org_id in (select authz.org_ids())
         and (
-          user_id = (select auth.uid())
+          user_id = (select authz.uid())
           or id in (select authz.skill_override_ids())
           or (
             visibility = 'organization'
@@ -20599,7 +20606,7 @@ drop policy if exists skills_insert_own on public.skills;
 create policy skills_insert_own on public.skills
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and archived_at is null
     and type in ('assistant', 'tabular')
     and btrim(title) <> ''
@@ -20649,7 +20656,7 @@ drop policy if exists skill_org_access_overrides_select_visible on public.skill_
 create policy skill_org_access_overrides_select_visible on public.skill_org_access_overrides
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     or exists (select 1 from public.skills w where w.id = skill_id)
   );
 
@@ -20660,7 +20667,7 @@ grant select on public.default_skill_installations to authenticated;
 drop policy if exists default_skill_installations_select_own on public.default_skill_installations;
 create policy default_skill_installations_select_own on public.default_skill_installations
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 -- skill_open_source_submissions ----------------------------------------------
 --
@@ -20676,7 +20683,7 @@ grant select (
 drop policy if exists skill_open_source_submissions_select_own on public.skill_open_source_submissions;
 create policy skill_open_source_submissions_select_own on public.skill_open_source_submissions
   for select to authenticated
-  using (submitted_by_user_id = (select auth.uid()));
+  using (submitted_by_user_id = (select authz.uid()));
 
 -- mike_skills ----------------------------------------------------------------
 --
@@ -21217,7 +21224,7 @@ stable
 security definer
 set search_path = ''
 as $$
-  select public.playbook_access_role(p_playbook_id, auth.uid(), authz.email());
+  select public.playbook_access_role(p_playbook_id, authz.uid(), authz.email());
 $$;
 
 -- Every playbook the caller can open, for set-based policies:
@@ -21234,13 +21241,13 @@ as $$
     select m.org_id, m.role
     from public.org_members m
     join public.organizations o on o.id = m.org_id
-    where m.user_id = auth.uid()
+    where m.user_id = authz.uid()
       and o.deleted_at is null
   )
   -- Created: personal, or in an organization the caller still belongs to.
   select b.id
   from public.playbooks b
-  where b.user_id = auth.uid()
+  where b.user_id = authz.uid()
     and (b.org_id is null or b.org_id in (select orgs.org_id from orgs))
   union
   -- Public in the caller's organizations, unless the caller is denied (an
@@ -21256,7 +21263,7 @@ as $$
         from public.playbook_org_access_overrides o
         where o.playbook_id = b.id
           and o.org_id = b.org_id
-          and o.user_id = auth.uid()
+          and o.user_id = authz.uid()
           and o.role = 'deny'
       )
     )
@@ -21266,7 +21273,7 @@ as $$
   from public.playbook_org_access_overrides o
   join public.playbooks b on b.id = o.playbook_id and b.org_id = o.org_id
   join orgs on orgs.org_id = b.org_id
-  where o.user_id = auth.uid()
+  where o.user_id = authz.uid()
     and o.role <> 'deny'
   union
   -- Shared with the caller's confirmed address (personal playbooks only).
@@ -21328,7 +21335,7 @@ drop policy if exists playbooks_insert_creator on public.playbooks;
 create policy playbooks_insert_creator on public.playbooks
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or authz.org_role(org_id) is not null)
   );
 
@@ -21396,7 +21403,7 @@ drop policy if exists playbook_runs_select_runner on public.playbook_runs;
 create policy playbook_runs_select_runner on public.playbook_runs
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and playbook_id in (select authz.playbook_ids())
   );
 
@@ -21406,7 +21413,7 @@ drop policy if exists playbook_runs_insert_runner on public.playbook_runs;
 create policy playbook_runs_insert_runner on public.playbook_runs
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and status = 'running'
     and (findings_json is null or findings_json = '[]'::jsonb)
     and authz.playbook_role(playbook_id) is not null
@@ -21417,16 +21424,16 @@ create policy playbook_runs_insert_runner on public.playbook_runs
 drop policy if exists playbook_runs_update_runner on public.playbook_runs;
 create policy playbook_runs_update_runner on public.playbook_runs
   for update to authenticated
-  using (user_id = (select auth.uid()) and status = 'running')
+  using (user_id = (select authz.uid()) and status = 'running')
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and status in ('running', 'failed')
   );
 
 drop policy if exists playbook_runs_delete_runner on public.playbook_runs;
 create policy playbook_runs_delete_runner on public.playbook_runs
   for delete to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 -- ---------------------------------------------------------------------------
 -- playbook_imports
@@ -21451,7 +21458,7 @@ grant update (stage, org_id, target_updated_at, status, error, completed_at, upd
 drop policy if exists playbook_imports_select_importer on public.playbook_imports;
 create policy playbook_imports_select_importer on public.playbook_imports
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 -- playbook_id names the playbook a replacement asked for, before the request
 -- has checked it may edit it (a refused target is recorded as a failed
@@ -21461,7 +21468,7 @@ drop policy if exists playbook_imports_insert_importer on public.playbook_import
 create policy playbook_imports_insert_importer on public.playbook_imports
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and status = 'running'
     and (org_id is null or authz.org_role(org_id) is not null)
   );
@@ -21469,9 +21476,9 @@ create policy playbook_imports_insert_importer on public.playbook_imports
 drop policy if exists playbook_imports_update_importer on public.playbook_imports;
 create policy playbook_imports_update_importer on public.playbook_imports
   for update to authenticated
-  using (user_id = (select auth.uid()) and status = 'running')
+  using (user_id = (select authz.uid()) and status = 'running')
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and status in ('running', 'failed')
     and (org_id is null or authz.org_role(org_id) is not null)
     and (
@@ -21607,7 +21614,7 @@ drop policy if exists playbook_org_access_overrides_select_viewer on public.play
 create policy playbook_org_access_overrides_select_viewer on public.playbook_org_access_overrides
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     or (
       playbook_id in (select authz.playbook_ids())
       -- Per row only for a deny on a playbook the caller can open; an owner
@@ -21997,7 +22004,7 @@ security definer
 set search_path = ''
 as $$
   select a.review_id
-  from public.review_list_access(auth.uid()::text, authz.email(), null, null) a
+  from public.review_list_access(authz.uid()::text, authz.email(), null, null) a
   where a.role in ('owner', 'editor');
 $$;
 
@@ -22022,7 +22029,7 @@ as $$
     when p_archived_at is not null then null
     else public.review_access_role(
       p_review_id, p_user_id, p_project_id, p_org_id,
-      auth.uid()::text, authz.email()
+      authz.uid()::text, authz.email()
     )
   end;
 $$;
@@ -22071,7 +22078,7 @@ as $$
           case when d.project_id in (select mp.project_id from member_projects mp)
             then 'readable' else 'hidden' end
         when d.skill_id is null
-          and d.user_id = auth.uid()
+          and d.user_id = authz.uid()
           and (
             d.org_id is null
             or o.kind <> 'team'
@@ -22182,7 +22189,7 @@ set search_path = ''
 as $$
   select c.id
   from public.tabular_review_chats c
-  where c.user_id = auth.uid()
+  where c.user_id = authz.uid()
     and c.review_id in (select authz.editable_review_ids());
 $$;
 
@@ -22411,7 +22418,7 @@ begin
     if new.project_id is distinct from old.project_id
        or new.org_id is distinct from old.org_id then
       if not (
-        old.user_id = auth.uid()
+        old.user_id = authz.uid()
         or (old.user_id is null and authz.review_role(old.id) = 'owner')
       ) then
         raise exception 'Only the review''s creator can move a review'
@@ -22544,7 +22551,7 @@ create policy tabular_reviews_select_member on public.tabular_reviews
   using (
     id in (select authz.review_ids())
     or (
-      user_id = (select auth.uid())
+      user_id = (select authz.uid())
       and authz.review_row_role(id, user_id, project_id, org_id, archived_at) is not null
     )
   );
@@ -22555,7 +22562,7 @@ drop policy if exists tabular_reviews_insert_creator on public.tabular_reviews;
 create policy tabular_reviews_insert_creator on public.tabular_reviews
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and archived_at is null
     and active_generation_id is null
     and generation_lease_expires_at is null
@@ -22589,7 +22596,7 @@ create policy tabular_reviews_delete_owner on public.tabular_reviews
   using (
     authz.review_role(id) = 'owner'
     or (
-      user_id = (select auth.uid())
+      user_id = (select authz.uid())
       and authz.role_at_least(authz.review_role(id), 'editor')
     )
   );
@@ -22768,7 +22775,7 @@ drop policy if exists tabular_review_chats_insert_editor on public.tabular_revie
 create policy tabular_review_chats_insert_editor on public.tabular_review_chats
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and review_id in (select authz.editable_review_ids())
   );
 
@@ -22778,14 +22785,14 @@ create policy tabular_review_chats_update_creator on public.tabular_review_chats
   using (
     review_id in (select authz.review_ids())
     and (
-      user_id = (select auth.uid())
+      user_id = (select authz.uid())
       or (user_id is null and authz.review_role(review_id) = 'owner')
     )
   )
   with check (
     review_id in (select authz.review_ids())
     and (
-      user_id = (select auth.uid())
+      user_id = (select authz.uid())
       or (user_id is null and authz.review_role(review_id) = 'owner')
     )
   );
@@ -22796,7 +22803,7 @@ create policy tabular_review_chats_delete_creator on public.tabular_review_chats
   using (
     review_id in (select authz.review_ids())
     and (
-      user_id = (select auth.uid())
+      user_id = (select authz.uid())
       or (user_id is null and authz.review_role(review_id) = 'owner')
     )
   );
@@ -22827,7 +22834,7 @@ drop policy if exists tabular_review_chat_messages_insert_author on public.tabul
 create policy tabular_review_chat_messages_insert_author on public.tabular_review_chat_messages
   for insert to authenticated
   with check (
-    author_user_id = (select auth.uid())
+    author_user_id = (select authz.uid())
     and role in ('user', 'assistant')
     and chat_id in (select authz.own_editable_review_chat_ids())
     and (
@@ -22842,12 +22849,12 @@ create policy tabular_review_chat_messages_update_author on public.tabular_revie
   for update to authenticated
   using (
     role = 'assistant'
-    and author_user_id = (select auth.uid())
+    and author_user_id = (select authz.uid())
     and chat_id in (select authz.own_editable_review_chat_ids())
   )
   with check (
     role = 'assistant'
-    and author_user_id = (select auth.uid())
+    and author_user_id = (select authz.uid())
     and chat_id in (select authz.own_editable_review_chat_ids())
   );
 
@@ -23361,7 +23368,7 @@ set search_path = ''
 as $$
   select c.id
   from public.user_mcp_connectors c
-  where c.user_id = auth.uid()
+  where c.user_id = authz.uid()
     and (c.org_id is null or c.org_id in (select authz.org_ids()));
 $$;
 
@@ -23400,7 +23407,7 @@ drop policy if exists user_mcp_connectors_select_owner on public.user_mcp_connec
 create policy user_mcp_connectors_select_owner on public.user_mcp_connectors
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
@@ -23408,7 +23415,7 @@ drop policy if exists user_mcp_connectors_insert_owner on public.user_mcp_connec
 create policy user_mcp_connectors_insert_owner on public.user_mcp_connectors
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
@@ -23418,11 +23425,11 @@ drop policy if exists user_mcp_connectors_update_owner on public.user_mcp_connec
 create policy user_mcp_connectors_update_owner on public.user_mcp_connectors
   for update to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   )
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
     and updated_at <= now() + interval '5 minutes'
     and (last_used_at is null or last_used_at <= now() + interval '5 minutes')
@@ -23432,7 +23439,7 @@ drop policy if exists user_mcp_connectors_delete_owner on public.user_mcp_connec
 create policy user_mcp_connectors_delete_owner on public.user_mcp_connectors
   for delete to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
@@ -23478,7 +23485,7 @@ grant select on public.user_mcp_tool_audit_logs to authenticated;
 drop policy if exists user_mcp_tool_audit_logs_select_owner on public.user_mcp_tool_audit_logs;
 create policy user_mcp_tool_audit_logs_select_owner on public.user_mcp_tool_audit_logs
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 -- ---------------------------------------------------------------------------
 -- Closed tables
@@ -24360,7 +24367,7 @@ set search_path = ''
 as $$
 declare
   c_uuid constant text := '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-  v_uid uuid := auth.uid();
+  v_uid uuid := authz.uid();
   v_me text;
   s text[];
   n integer;
@@ -24681,7 +24688,7 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_uid uuid := auth.uid();
+  v_uid uuid := authz.uid();
 begin
   if v_uid is null then
     raise exception 'auth_session_state needs a signed-in caller'
@@ -24869,12 +24876,12 @@ as $$
   select 'key'::text, k.provider, k.settings, k.enabled,
          k.encrypted_key is not null
   from public.user_api_keys k
-  where k.user_id = (select auth.uid())
+  where k.user_id = (select authz.uid())
   union all
   select 'courtlistener'::text, 'courtlistener'::text, null::jsonb, c.enabled,
          c.encrypted_key is not null and c.iv is not null and c.auth_tag is not null
   from public.user_courtlistener_connections c
-  where c.user_id = (select auth.uid())
+  where c.user_id = (select authz.uid())
     and c.org_id is null;
 $$;
 

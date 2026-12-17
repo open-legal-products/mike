@@ -66,7 +66,7 @@ as $$
     from public.org_members m
     join public.organizations o on o.id = m.org_id
     where m.org_id = p_org_id
-      and m.user_id = auth.uid()
+      and m.user_id = authz.uid()
       and m.role in ('owner', 'admin')
       and o.kind = 'team'
       and o.deleted_at is null
@@ -85,7 +85,7 @@ as $$
   select m.org_id
   from public.org_members m
   join public.organizations o on o.id = m.org_id
-  where m.user_id = auth.uid()
+  where m.user_id = authz.uid()
     and m.role = 'owner'
     and o.deleted_at is not null;
 $$;
@@ -234,7 +234,7 @@ drop policy if exists org_members_select_member on public.org_members;
 create policy org_members_select_member on public.org_members
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     or org_id = any (array(select authz.org_ids()))
   );
 
@@ -262,7 +262,7 @@ create policy org_logos_insert_admin on public.org_logos
   for insert to authenticated
   with check (
     authz.is_team_org_admin(org_id)
-    and updated_by = (select auth.uid())
+    and updated_by = (select authz.uid())
   );
 
 drop policy if exists org_logos_update_admin on public.org_logos;
@@ -271,7 +271,7 @@ create policy org_logos_update_admin on public.org_logos
   using (authz.is_team_org_admin(org_id))
   with check (
     authz.is_team_org_admin(org_id)
-    and updated_by = (select auth.uid())
+    and updated_by = (select authz.uid())
   );
 
 drop policy if exists org_logos_delete_admin on public.org_logos;
@@ -319,7 +319,7 @@ grant select on public.audit_events to authenticated;
 drop policy if exists audit_events_select_own on public.audit_events;
 create policy audit_events_select_own on public.audit_events
   for select to authenticated
-  using (user_id = (select auth.uid()));
+  using (user_id = (select authz.uid()));
 
 -- org_invitations, org_api_keys, org_departure_events and
 -- org_private_content_access stay closed: no grant to authenticated and no
@@ -978,7 +978,7 @@ begin
   insert into public.org_api_keys (org_id, provider, encrypted_key, iv, auth_tag, settings, enabled, updated_by, updated_at)
   values (
     p_org_id, p_provider, p_encrypted_key, p_iv, p_auth_tag, p_settings, true,
-    case when authz.is_trusted_caller() then p_saved_by else auth.uid() end,
+    case when authz.is_trusted_caller() then p_saved_by else authz.uid() end,
     now()
   )
   on conflict (org_id, provider) do update set
@@ -1703,7 +1703,7 @@ begin
        and not (
          p_action = 'org.member.left' and exists (
            select 1 from public.org_departure_events e
-           where e.org_id = v_org and e.actor_id = auth.uid()
+           where e.org_id = v_org and e.actor_id = authz.uid()
              and e.action = 'member.departed'
              and e.created_at > now() - interval '10 minutes'
          )
@@ -1744,7 +1744,7 @@ begin
     user_id, org_id, user_email, action, status, title, surface,
     project_id, chat_id, document_id, review_id, model, detail
   ) values (
-    case when v_trusted then p_user_id else auth.uid() end,
+    case when v_trusted then p_user_id else authz.uid() end,
     p_org_id,
     p_user_email,
     p_action,

@@ -67,7 +67,7 @@ begin
   end if;
 
   o_payload := p_payload || jsonb_build_object(
-    'userId', auth.uid()::text,
+    'userId', authz.uid()::text,
     'reviewId', v_review::text,
     'rowId', v_row::text
   );
@@ -109,7 +109,7 @@ begin
 
   select r.id, r.user_id, r.status, r.playbook_id, r.document_id into v_run_row
     from public.playbook_runs r where r.id = v_run;
-  if v_run_row.id is null or v_run_row.user_id is distinct from auth.uid()
+  if v_run_row.id is null or v_run_row.user_id is distinct from authz.uid()
     or v_run_row.status <> 'running' then
     perform authz.job_denied('runId');
   end if;
@@ -121,7 +121,7 @@ begin
   end if;
 
   o_payload := p_payload || jsonb_build_object(
-    'userId', auth.uid()::text,
+    'userId', authz.uid()::text,
     'runId', v_run::text,
     'userEmail', authz.job_caller_email()
   );
@@ -235,7 +235,7 @@ begin
   end if;
 
   v_base := v_base
-    || jsonb_build_object('userId', auth.uid()::text, 'userEmail', authz.job_caller_email());
+    || jsonb_build_object('userId', authz.uid()::text, 'userEmail', authz.job_caller_email());
   if v_org is not null then v_base := v_base || jsonb_build_object('orgId', v_org::text); end if;
   if v_chat is not null then v_base := v_base || jsonb_build_object('chatId', v_chat::text); end if;
   if v_project is not null then v_base := v_base || jsonb_build_object('projectId', v_project::text); end if;
@@ -279,7 +279,7 @@ begin
   perform authz.job_assert_caller(p_payload, 'userId');
   perform authz.job_text(p_payload, 'userEmail', false, 320);
   o_payload := p_payload
-    || jsonb_build_object('userId', auth.uid()::text, 'userEmail', authz.job_caller_email());
+    || jsonb_build_object('userId', authz.uid()::text, 'userEmail', authz.job_caller_email());
 
   if v_type = 'audit-csv' then
     v_query := p_payload -> 'query';
@@ -355,7 +355,7 @@ begin
       end if;
       o_payload := o_payload || jsonb_build_object('orgId', v_org::text);
     end if;
-    o_dedupe := 'export:' || auth.uid()::text || ':' || v_type || ':'
+    o_dedupe := 'export:' || authz.uid()::text || ':' || v_type || ':'
       || coalesce(v_org::text, 'personal');
   end if;
   o_max_attempts := 3;
@@ -736,7 +736,7 @@ begin
        and not (
          p_action = 'org.member.left' and exists (
            select 1 from public.org_departure_events e
-           where e.org_id = v_org and e.actor_id = auth.uid()
+           where e.org_id = v_org and e.actor_id = authz.uid()
              and e.action = 'member.departed'
              and e.created_at > now() - interval '10 minutes'
          )
@@ -777,7 +777,7 @@ begin
     user_id, org_id, user_email, action, status, title, surface,
     project_id, chat_id, document_id, review_id, model, detail
   ) values (
-    case when v_trusted then p_user_id else auth.uid() end,
+    case when v_trusted then p_user_id else authz.uid() end,
     p_org_id,
     p_user_email,
     p_action,

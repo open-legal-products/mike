@@ -44,7 +44,7 @@ security definer
 set search_path = ''
 as $$
   with me as materialized (
-    select auth.uid() as id, authz.email() as email
+    select authz.uid() as id, authz.email() as email
   ),
   ladder as (
     -- Personal projects the caller created.
@@ -181,7 +181,7 @@ as $$
         select 1
         from public.documents d
         join tree t on d.folder_id = t.id
-        where d.user_id is distinct from auth.uid()
+        where d.user_id is distinct from authz.uid()
       )
       else false
     end
@@ -553,7 +553,7 @@ drop policy if exists project_subfolders_insert_editor on public.project_subfold
 create policy project_subfolders_insert_editor on public.project_subfolders
   for insert to authenticated
   with check (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     and authz.role_at_least(authz.project_role(project_id), 'editor')
     and authz.project_folder_parent_ok(project_id, parent_folder_id, id)
   );
@@ -611,7 +611,7 @@ drop policy if exists project_org_access_overrides_select_member on public.proje
 create policy project_org_access_overrides_select_member on public.project_org_access_overrides
   for select to authenticated
   using (
-    user_id = (select auth.uid())
+    user_id = (select authz.uid())
     or project_id in (select authz.accessible_project_ids())
   );
 
