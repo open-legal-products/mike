@@ -248,3 +248,39 @@ describe("changing a review's document set", () => {
     expect(fake.tables.tabular_cells).toHaveLength(1);
   });
 });
+
+describe("changing a review's grouping", () => {
+  it("answers 403 and rebuilds nothing when the database refuses the regroup", async () => {
+    const fake = tableDb({
+      tabular_reviews: [{
+        id: "rev", user_id: "u", project_id: null, org_id: null, document_grouping: "document",
+        document_ids: ["d00"], columns_config: [{ index: 0, name: "A", prompt: "a" }],
+      }],
+      tabular_review_rows: [{ id: "row-d00", review_id: "rev", label: "d00.pdf", row_type: "document", document_id: "d00", sort_index: 0 }],
+    });
+    // As the signed-in user, tabular_reviews_user_write_guard refuses a
+    // regroup by an editor who cannot read every source.
+    const from = fake.db.from.bind(fake.db);
+    Object.assign(fake.db as object, {
+      from: (table: string) => {
+        const builder = from(table) as Record<string, unknown>;
+        if (table !== "tabular_reviews") return builder;
+        return {
+          ...builder,
+          update: () => ({
+            eq: () => ({
+              select: () => ({
+                single: async () => ({ data: null, error: { code: "42501", message: "refused" } }),
+              }),
+            }),
+          }),
+        };
+      },
+    });
+    const result = await updateTabularReview(fake.db, {
+      reviewId: "rev", userId: "u", userEmail: "u@example.com", body: { document_grouping: "folder" },
+    });
+    expect(result).toMatchObject({ ok: false, kind: "forbidden" });
+    expect(fake.tables.tabular_review_rows.map((row) => row.id)).toEqual(["row-d00"]);
+  });
+});

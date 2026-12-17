@@ -1388,6 +1388,17 @@ export async function updateTabularReview(
         .eq("id", reviewId)
         .select("*")
         .single();
+    // As the signed-in user, the write guard refuses a change the checks
+    // above cannot see, such as regrouping a review with documents the
+    // editor cannot read (tabular_reviews_user_write_guard).
+    if (updateError?.code === "42501")
+        return failure(
+            "forbidden",
+            body.document_grouping != null &&
+                body.document_grouping !== existingReview.document_grouping
+                ? "Only an editor who can read every document in the review can change its grouping"
+                : "You do not have permission to make this change",
+        );
     if (updateError || !updatedReview)
         return internalFailure(
             updateError ?? new Error("Review update returned no data"),
