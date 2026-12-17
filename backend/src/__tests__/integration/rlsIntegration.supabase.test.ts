@@ -366,6 +366,7 @@ maybeDescribe("cross-domain application paths as the signed-in user", () => {
         one(`insert into public.tabular_review_chats (review_id, user_id, title) values (${q(review)}, ${q(orgMember.id)}, 'Review chat') returning id`);
         const project = one(`insert into public.projects (name, user_id, org_id, visibility) values ('Purge ${tag}', ${q(orgMember.id)}, ${q(org)}, 'private') returning id`);
         one(`insert into public.chats (user_id, project_id, title) values (${q(orgMember.id)}, ${q(project)}, 'In project') returning id`);
+        const personal = one(`insert into public.projects (name, user_id, visibility) values ('Personal ${tag}', ${q(orgMember.id)}, 'private') returning id`);
         expect((await orgOwner.db.from("chats").select("id").eq("id", chat)).data ?? []).toHaveLength(0);
         expect((await orgOwner.db.from("tabular_reviews").select("id").eq("id", review)).data ?? []).toHaveLength(0);
 
@@ -401,8 +402,8 @@ maybeDescribe("cross-domain application paths as the signed-in user", () => {
         expect(left.reviews()).toBe(0);
         expect(await deleteOrgData(as(orgOwner), { userId: orgOwner.id, orgId: org, kind: "projects" })).toEqual({ ok: true });
         expect(left.projects()).toBe(0);
-        // Another organization's and personal content is untouched.
-        expect(count(`select count(*) from public.projects`)).toBeGreaterThan(0);
+        // The member's personal project is not the organization's to purge.
+        expect(count(`select count(*) from public.projects where id = ${q(personal)}`)).toBe(1);
     });
 
     // -----------------------------------------------------------------------
