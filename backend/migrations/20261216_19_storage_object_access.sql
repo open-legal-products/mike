@@ -140,9 +140,12 @@ begin
     end if;
   end loop;
 
-  -- 2b. Soft-deleted versions of the document the key's path names.
+  -- 2b. Soft-deleted versions of the document the key's path names
+  -- (generated/<user>/<document id without dashes>/... for generated files).
   if s[1] in ('documents', 'generated', 'converted-pdfs') and n >= 3 then
     if s[3] ~ ('^' || c_uuid || '$') then
+      v_doc := s[3]::uuid;
+    elsif s[1] = 'generated' and s[3] ~ '^[0-9a-f]{32}$' then
       v_doc := s[3]::uuid;
     elsif s[1] = 'converted-pdfs' and n = 3 and s[3] ~ ('^' || c_uuid || '\.pdf$') then
       v_doc := left(s[3], 36)::uuid;

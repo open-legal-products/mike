@@ -188,6 +188,22 @@ maybeDescribe("storage object access", () => {
         expect(await access(owner, `extracted-text/${randomUUID()}.txt`)).toBeNull();
     });
 
+    it("keeps a soft-deleted generated file owned, though its key names the document without dashes", async () => {
+        const generatedDoc = randomUUID();
+        const key = `generated/${owner.id}/${generatedDoc.replace(/-/g, "")}/generated.docx`;
+        sql(`
+            insert into public.documents (id, user_id, status) values (${q(generatedDoc)}, ${q(owner.id)}, 'ready');
+            insert into public.document_versions (document_id, storage_path, version_number, filename, file_type, deleted_at) values
+              (${q(generatedDoc)}, ${q(key)}, 1, 'g.docx', 'docx', now());
+        `);
+        try {
+            expect(await access(owner, key)).toBeNull();
+            expect(await deletable(owner, key)).toBe(false);
+        } finally {
+            sql(`delete from public.documents where id = ${q(generatedDoc)}`);
+        }
+    });
+
     it("allows a new document object only in the caller's namespace and only for a document the caller may edit", async () => {
         const fresh = randomUUID();
         const writable = [
