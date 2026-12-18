@@ -41,7 +41,12 @@ import {
     skillSlashCommand,
 } from "./skillSlashCommands";
 import { ApiKeyMissingPopup } from "../popups/ApiKeyMissingPopup";
-import { ModelToggle, type ReasoningLevel } from "./ModelToggle";
+import {
+    ModelToggle,
+    firstOfferedModelId,
+    useOfferedModels,
+    type ReasoningLevel,
+} from "./ModelToggle";
 import { NoModelsWarningPopup } from "../popups/NoModelsWarningPopup";
 import { WarningPopup } from "../popups/WarningPopup";
 import {
@@ -224,6 +229,12 @@ function ChatInputForChatImpl(
     // the stored selection alone for.
     // In an organization workspace these are the lists that govern its keys.
     const savedRouterSelections = useModelRouterSelections();
+    const profileKnown = !(profileLoading && !profile);
+    const { availableModels: offeredModels } = useOfferedModels({
+        apiKeys,
+        apiKeysLoading: !profileKnown,
+        routerSelections: savedRouterSelections,
+    });
     const [model, setModel] = useSelectedModel({
         selectionKey: chatKey,
         chatModel,
@@ -234,6 +245,7 @@ function ChatInputForChatImpl(
                 : null,
         apiKeys,
         configuredModelIds,
+        fallbackModel: profileKnown ? firstOfferedModelId(offeredModels) : null,
     });
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const controlsRef = useRef<HTMLDivElement>(null);

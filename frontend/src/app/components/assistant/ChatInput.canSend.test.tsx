@@ -26,6 +26,9 @@ vi.mock("@/app/contexts/UserProfileContext", () => ({
 vi.mock("@/app/hooks/useConfiguredModels", () => ({
     useConfiguredModels: () => [],
 }));
+vi.mock("@/app/hooks/useOllamaModels", () => ({
+    useOllamaModels: () => [],
+}));
 
 vi.mock("@/app/lib/modelAvailability", () => ({
     getModelProvider: vi.fn(),

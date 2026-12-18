@@ -37,6 +37,17 @@ describe("useSelectedModel", () => {
         expect(result.current[0]).toBe("");
     });
 
+    it("uses the offered fallback only when no saved source is usable", () => {
+        const { result, rerender } = renderHook(
+            ({ last }: { last: string | null }) =>
+                useSelectedModel({ lastSelectedModel: last, apiKeys: keys, fallbackModel: "claude-sonnet-5-5" }),
+            { initialProps: { last: null } as { last: string | null } },
+        );
+        expect(result.current[0]).toBe("claude-sonnet-5-5");
+        rerender({ last: "gpt-6-luna" });
+        expect(result.current[0]).toBe("gpt-6-luna");
+    });
+
     it("uses the saved chat model before the shared last-selected model", () => {
         const { result } = renderHook(() =>
             useSelectedModel({

@@ -41,7 +41,11 @@ vi.mock("./AssistantSkillModal", () => ({
 vi.mock("../popups/ApiKeyMissingPopup", () => ({
     ApiKeyMissingPopup: () => null,
 }));
-vi.mock("./ModelToggle", () => ({ ModelToggle: () => null }));
+vi.mock("./ModelToggle", () => ({
+    ModelToggle: () => null,
+    useOfferedModels: () => ({ models: [], availableModels: [] }),
+    firstOfferedModelId: () => null,
+}));
 
 class ResizeObserverMock {
     observe() {}
