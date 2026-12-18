@@ -1607,6 +1607,7 @@ export async function buildProjectDocContext(
   db: Db,
   messages: ChatMessage[] = [],
   userEmail?: string | null,
+  chatId?: string | null,
 ): Promise<{
   docIndex: DocIndex;
   docStore: DocStore;
@@ -1672,9 +1673,9 @@ export async function buildProjectDocContext(
     if (path) folderPaths.set(docLabel, path);
   }
 
-  // Direct attachments keep their existing project membership. Reuse the
-  // standalone context's ownership checks and version resolution, and keep
-  // project labels stable when adding attachment labels.
+  // Direct attachments and documents picked in earlier ask_inputs answers
+  // keep their existing project membership. Reuse the standalone context's
+  // history sweep, access checks and version resolution; retain project labels.
   const projectDocumentIds = new Set(
     Object.values(docIndex).map((document) => document.document_id),
   );
@@ -1684,9 +1685,10 @@ export async function buildProjectDocContext(
       (file) => file.document_id && !projectDocumentIds.has(file.document_id),
     ),
   }));
-  if (attachmentMessages.some((message) => message.files?.length)) {
-    const attachments = await buildDocContext(attachmentMessages, userId, db, undefined, "chat_messages", userEmail);
+  if (chatId || attachmentMessages.some((message) => message.files?.length)) {
+    const attachments = await buildDocContext(attachmentMessages, userId, db, chatId, "chat_messages", userEmail);
     for (const [label, document] of Object.entries(attachments.docIndex)) {
+      if (projectDocumentIds.has(document.document_id)) continue;
       const attachmentLabel = `attachment-${label}`;
       docIndex[attachmentLabel] = document;
       docStore.set(attachmentLabel, attachments.docStore.get(label)!);

@@ -708,7 +708,7 @@ describe("POST /projects/:projectId/chat", () => {
         expect(res.text).toContain('"type":"chat_title"');
         expect(runLLMStream).toHaveBeenCalledTimes(1);
         expect(buildProjectDocContext).toHaveBeenCalledWith(
-            "p1", "u1", expect.anything(), VALID_BODY.messages, "u1@test.local",
+            "p1", "u1", expect.anything(), VALID_BODY.messages, "u1@test.local", "chat-1",
         );
     expect(runLLMStream).toHaveBeenCalledWith(
       expect.objectContaining({

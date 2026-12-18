@@ -182,3 +182,115 @@ describe("project chat document context at scale", () => {
     expect(context.docIndex["doc-0"].document_id).toBe("doc-0000");
   });
 });
+
+describe("project chat documents picked in answer to ask_inputs", () => {
+  function pickedDocumentHistory() {
+    const { tables } = contextDatabase();
+    tables.chat_messages = [{
+      id: "answer-1", chat_id: "chat-1", role: "assistant",
+      content: [{
+        type: "ask_inputs_response", document_ids: ["attachment"],
+        responses: [{ id: "document", kind: "documents", filenames: ["attachment.pdf"] }],
+      }],
+    }];
+    return tableDb(tables);
+  }
+
+  it("keeps a picked document readable on a later turn with no attachments", async () => {
+    const { tables, db, calls } = pickedDocumentHistory();
+    const before = structuredClone(tables);
+    const context = await buildProjectDocContext("p1", "u1", db, [
+      { role: "user", content: "Compare the liability clauses" },
+    ], null, "chat-1");
+
+    expect(Object.values(context.docIndex).map((doc) => doc.document_id))
+      .toEqual(["project-doc", "attachment"]);
+    expect(context.docIndex["attachment-doc-0"]).toMatchObject({
+      document_id: "attachment", version_id: "v2", version_number: 2,
+    });
+    expect(context.docStore.get("attachment-doc-0")).toMatchObject({
+      storage_path: "files/attachment.pdf", filename: "attachment.pdf", file_type: "pdf",
+    });
+    expect(context.folderPaths.get("doc-0")).toBe("Drafts");
+    expect([...context.docStore.keys()]).toEqual(Object.keys(context.docIndex));
+    expect(calls.every((call) => call.op === "select")).toBe(true);
+    expect(tables).toEqual(before);
+  });
+
+  it("lists project, direct and history documents once without relabelling project files", async () => {
+    const { tables, db } = pickedDocumentHistory();
+    tables.projects = [{ id: "p1", user_id: "u1", org_id: null, archived_at: null }];
+    tables.chat_messages[0].content = [{
+      type: "ask_inputs_response", document_ids: ["project-doc", "attachment", "attachment"],
+    }];
+    const context = await buildProjectDocContext("p1", "u1", db, [{
+      role: "user", content: "Compare these", files: [
+        { document_id: "project-doc", filename: "project.pdf" },
+        { document_id: "attachment", filename: "attachment.pdf" },
+      ],
+    }], null, "chat-1");
+
+    expect(Object.values(context.docIndex).map((doc) => doc.document_id))
+      .toEqual(["project-doc", "attachment"]);
+    expect(context.docIndex["doc-0"].document_id).toBe("project-doc");
+    expect(context.folderPaths.get("doc-0")).toBe("Drafts");
+    expect([...context.docStore.keys()]).toEqual(Object.keys(context.docIndex));
+    for (const [label, doc] of Object.entries(context.docIndex)) {
+      expect(context.docStore.get(label)?.filename).toBe(doc.filename);
+    }
+  });
+
+  it.each(["another-chat", undefined])("does not import another chat's selected files (%s)", async (chatId) => {
+    const { db } = pickedDocumentHistory();
+    const context = await buildProjectDocContext("p1", "u1", db, [], null, chatId);
+    expect(Object.values(context.docIndex).map((doc) => doc.document_id)).toEqual(["project-doc"]);
+    expect([...context.docStore.keys()]).toEqual(["doc-0"]);
+  });
+
+  it("adds nothing for a skipped document prompt", async () => {
+    const { tables, db } = pickedDocumentHistory();
+    tables.chat_messages[0].content = [{
+      type: "ask_inputs_response",
+      responses: [{ id: "document", kind: "documents", filenames: [], skipped: true }],
+    }];
+    const context = await buildProjectDocContext("p1", "u1", db, [], null, "chat-1");
+    expect(Object.values(context.docIndex).map((doc) => doc.document_id)).toEqual(["project-doc"]);
+    expect([...context.docStore.keys()]).toEqual(["doc-0"]);
+  });
+
+  it("does not give another actor access to the selector's personal file", async () => {
+    const { db } = pickedDocumentHistory();
+    const context = await buildProjectDocContext("p1", "another-user", db, [], null, "chat-1");
+    expect(Object.values(context.docIndex).map((doc) => doc.document_id)).toEqual(["project-doc"]);
+    expect([...context.docStore.keys()]).toEqual(["doc-0"]);
+  });
+
+  it("rechecks an email-shared selection after access is revoked", async () => {
+    const { tables, db } = pickedDocumentHistory();
+    Object.assign(tables.documents[1], { user_id: "other", skill_id: "shared-skill" });
+    tables.skills = [{ id: "shared-skill", user_id: "other", org_id: null }];
+    tables.skill_shares = [{ skill_id: "shared-skill", shared_with_email: "reader@example.com", role: "viewer" }];
+    const before = await buildProjectDocContext("p1", "u1", db, [], "reader@example.com", "chat-1");
+    expect(Object.values(before.docIndex).map((doc) => doc.document_id)).toContain("attachment");
+    expect(before.docStore.get("attachment-doc-0")?.storage_path).toBe("files/attachment.pdf");
+
+    tables.skill_shares.length = 0;
+    const after = await buildProjectDocContext("p1", "u1", db, [], "reader@example.com", "chat-1");
+    expect(Object.values(after.docIndex).map((doc) => doc.document_id)).toEqual(["project-doc"]);
+    expect([...after.docStore.keys()]).toEqual(["doc-0"]);
+  });
+
+  it.each(["processing", "no-active-version", "missing-version", "deleted-version", "missing-file"])(
+    "excludes a selection that is no longer readable (%s)", async (state) => {
+      const { tables, db } = pickedDocumentHistory();
+      if (state === "processing") tables.documents[1].status = "processing";
+      if (state === "no-active-version") tables.documents[1].current_version_id = null;
+      if (state === "missing-version") tables.document_versions.splice(1, 1);
+      if (state === "deleted-version") tables.document_versions[1].deleted_at = "2026-12-01T00:00:00Z";
+      if (state === "missing-file") tables.document_versions[1].storage_path = null;
+      const context = await buildProjectDocContext("p1", "u1", db, [], null, "chat-1");
+      expect(Object.values(context.docIndex).map((doc) => doc.document_id)).toEqual(["project-doc"]);
+      expect([...context.docStore.keys()]).toEqual(["doc-0"]);
+    },
+  );
+});
