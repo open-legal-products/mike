@@ -217,7 +217,7 @@ describe("exports enforce current read access", () => {
         expect(ids(result.word_addin_chats.messages)).toEqual(["word-message"]);
         // Nothing of the Personal Word chat reaches an organization's export.
         const firm = await buildUserChatsExport(db, userId, undefined, "current-org");
-        expect(firm.word_addin_chats).toEqual({ documents: [], chats: [], messages: [] });
+        expect(firm.word_addin_chats).toEqual({ documents: [], chats: [], messages: [], document_edits: [] });
     });
 
     it("exports each Word chat with its own workspace", async () => {

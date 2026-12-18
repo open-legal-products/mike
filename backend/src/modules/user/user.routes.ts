@@ -94,8 +94,12 @@ import {
 import {
     deletePrivateMemories,
     deleteUserChats,
+    deleteUserLibrary,
+    deleteUserPlaybooks,
     deleteUserProjectsData,
+    deleteUserSkills,
     deleteUserTabularReviews,
+    deleteUserWorkspaceData,
 } from "../../application/accounts/clearAccountData";
 import { deleteUserAccount, describeAccountDeletionBlockers } from "../../application/accounts/deleteAccount";
 import {
@@ -1649,6 +1653,78 @@ userRouter.delete(
         const workspace = await dataActionWorkspace(db, userId, req.query.workspace, "delete", res);
         if (!workspace) return;
         const result = await deleteUserTabularReviews(db, userId, workspace.orgId);
+        if (!result.ok) return void sendInternalError(res, result.error);
+        res.status(204).send();
+    }),
+);
+
+// DELETE /user/library?workspace=
+// Every library file and template the user keeps in the workspace, and its
+// folders. Project documents and skill assets are not the library's.
+userRouter.delete(
+    "/library",
+    requireAuth,
+    requireMfaIfEnrolled,
+    asyncRoute(async (req, res) => {
+        const userId = res.locals.userId as string;
+        const db = createServerSupabase();
+        const workspace = await dataActionWorkspace(db, userId, req.query.workspace, "delete", res);
+        if (!workspace) return;
+        const result = await deleteUserLibrary(db, userId, workspace.orgId);
+        if (!result.ok) return void sendInternalError(res, result.error);
+        res.status(204).send();
+    }),
+);
+
+// DELETE /user/playbooks?workspace=
+// The playbooks the user created in the workspace, the reviews they ran
+// there and their finished imports.
+userRouter.delete(
+    "/playbooks",
+    requireAuth,
+    requireMfaIfEnrolled,
+    asyncRoute(async (req, res) => {
+        const userId = res.locals.userId as string;
+        const db = createServerSupabase();
+        const workspace = await dataActionWorkspace(db, userId, req.query.workspace, "delete", res);
+        if (!workspace) return;
+        const result = await deleteUserPlaybooks(db, userId, workspace.orgId);
+        if (!result.ok) return void sendInternalError(res, result.error);
+        res.status(204).send();
+    }),
+);
+
+// DELETE /user/skills?workspace=
+// The skills the user created in the workspace, with their assets.
+userRouter.delete(
+    "/skills",
+    requireAuth,
+    requireMfaIfEnrolled,
+    asyncRoute(async (req, res) => {
+        const userId = res.locals.userId as string;
+        const db = createServerSupabase();
+        const workspace = await dataActionWorkspace(db, userId, req.query.workspace, "delete", res);
+        if (!workspace) return;
+        const result = await deleteUserSkills(db, userId, workspace.orgId);
+        if (!result.ok) return void sendInternalError(res, result.error);
+        res.status(204).send();
+    }),
+);
+
+// DELETE /user/data?workspace=
+// Everything each DELETE route here reaches, in one request: the user's
+// projects, chats, tabular reviews, library, playbooks, skills and memory
+// in the workspace. The account itself stays.
+userRouter.delete(
+    "/data",
+    requireAuth,
+    requireMfaIfEnrolled,
+    asyncRoute(async (req, res) => {
+        const userId = res.locals.userId as string;
+        const db = createServerSupabase();
+        const workspace = await dataActionWorkspace(db, userId, req.query.workspace, "delete", res);
+        if (!workspace) return;
+        const result = await deleteUserWorkspaceData(db, userId, workspace.orgId);
         if (!result.ok) return void sendInternalError(res, result.error);
         res.status(204).send();
     }),

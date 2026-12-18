@@ -20,6 +20,9 @@ vi.mock("../../../lib/storage", () => {
 import { deleteFile, listFiles } from "../../../lib/storage";
 import {
     deleteAllUserChats,
+    deleteAllUserLibrary,
+    deleteAllUserPlaybooks,
+    deleteAllUserSkills,
     deleteAllUserTabularReviews,
     deleteUserProjects,
     deleteUserAccountData,
@@ -139,6 +142,20 @@ function makeDb(
                     removedIds.includes(String(row.playbook_id)),
                 );
             }
+        } else if (table === "skills") {
+            // Skill assets are documents with a skill_id (ON DELETE CASCADE).
+            cascadeDelete(
+                "documents",
+                removeRows("documents", (row) =>
+                    removedIds.includes(String(row.skill_id)),
+                ),
+            );
+            removeRows("quick_actions", (row) =>
+                removedIds.includes(String(row.skill_id)),
+            );
+        } else if (table === "library_folders") {
+            cascadeDelete("library_folders", removeRows("library_folders", (row) =>
+                removedIds.includes(String(row.parent_folder_id))));
         } else if (table === "word_documents") {
             cascadeDelete(
                 "word_chats",
@@ -252,6 +269,10 @@ function makeDb(
                 },
                 is: (column: string, value: unknown) => {
                     narrow((row) => value === null ? row[column] == null : row[column] === value);
+                    return query;
+                },
+                neq: (column: string, value: unknown) => {
+                    narrow((row) => row[column] !== value);
                     return query;
                 },
                 // Keyset pages: rows strictly after the cursor, in key order.
@@ -499,6 +520,163 @@ describe("deleteAllUserTabularReviews", () => {
         await expect(deleteAllUserTabularReviews(db, "u3", null)).resolves.toBe(0);
         expect(tables.tabular_reviews).toHaveLength(4);
         expect(tables.tabular_cells).toHaveLength(2);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// deleteAllUserLibrary / deleteAllUserSkills / deleteAllUserPlaybooks
+// ---------------------------------------------------------------------------
+
+describe("deleteAllUserLibrary", () => {
+    const doc = (id: string, fields: Row = {}): Row => ({
+        id,
+        user_id: "u1",
+        project_id: null,
+        org_id: null,
+        skill_id: null,
+        library_kind: "file",
+        ...fields,
+    });
+    const fixture = () =>
+        makeDb({
+            documents: [
+                doc("file", { library_folder_id: "folder" }),
+                doc("template", { library_kind: "template" }),
+                doc("firm-file", { org_id: "o1" }),
+                doc("project-doc", { project_id: "p1" }),
+                doc("skill-asset", { skill_id: "s1", library_kind: "skill_asset" }),
+                doc("colleague-file", { user_id: "u2" }),
+            ],
+            document_versions: [
+                { id: "v-file", document_id: "file", storage_path: "documents/u1/file/v1.docx" },
+                { id: "v-firm", document_id: "firm-file", storage_path: "documents/u1/firm-file/v1.docx" },
+            ],
+            library_folders: [
+                { id: "folder", user_id: "u1", org_id: null, parent_folder_id: null },
+                { id: "subfolder", user_id: "u1", org_id: null, parent_folder_id: "folder" },
+                { id: "firm-folder", user_id: "u1", org_id: "o1", parent_folder_id: null },
+                { id: "colleague-folder", user_id: "u2", org_id: null, parent_folder_id: null },
+            ],
+        });
+
+    it("deletes the user's Personal files, templates, folders and their stored versions", async () => {
+        const { db, tables } = fixture();
+        await expect(deleteAllUserLibrary(db, "u1", null)).resolves.toBe(2);
+        expect(ids(tables.documents)).toEqual([
+            "firm-file",
+            "project-doc",
+            "skill-asset",
+            "colleague-file",
+        ]);
+        expect(ids(tables.library_folders)).toEqual(["firm-folder", "colleague-folder"]);
+        expect(ids(tables.document_versions)).toEqual(["v-firm"]);
+        expect(deleteFileMock).toHaveBeenCalledWith("documents/u1/file/v1.docx");
+        expect(deleteFileMock).not.toHaveBeenCalledWith("documents/u1/firm-file/v1.docx");
+    });
+
+    it("deletes only the user's library in the organization named", async () => {
+        const { db, tables } = fixture();
+        await expect(deleteAllUserLibrary(db, "u1", "o1")).resolves.toBe(1);
+        expect(ids(tables.documents)).not.toContain("firm-file");
+        expect(ids(tables.documents)).toContain("file");
+        expect(ids(tables.library_folders)).toEqual(["folder", "subfolder", "colleague-folder"]);
+    });
+
+    it("surfaces delete failures with context", async () => {
+        const { db } = makeDb(
+            { documents: [doc("file")] },
+            { deleteErrors: { documents: "boom" } },
+        );
+        await expect(deleteAllUserLibrary(db, "u1", null)).rejects.toThrow(
+            /Failed to delete library documents/,
+        );
+    });
+});
+
+describe("deleteAllUserSkills", () => {
+    const fixture = () =>
+        makeDb({
+            skills: [
+                { id: "s1", user_id: "u1", org_id: null },
+                { id: "s-firm", user_id: "u1", org_id: "o1", visibility: "organization" },
+                { id: "s-other", user_id: "u2", org_id: null },
+            ],
+            documents: [
+                { id: "asset", user_id: "u1", skill_id: "s1", project_id: null, library_kind: "skill_asset" },
+                { id: "firm-asset", user_id: "u1", skill_id: "s-firm", project_id: null, library_kind: "skill_asset" },
+            ],
+            document_versions: [
+                { id: "v-asset", document_id: "asset", storage_path: "documents/u1/asset/v1.md" },
+            ],
+            quick_actions: [
+                { id: "qa", user_id: "u1", skill_id: "s1" },
+                { id: "qa-other", user_id: "u1", skill_id: "s-other" },
+            ],
+        });
+
+    it("deletes the user's Personal skills with their assets", async () => {
+        const { db, tables } = fixture();
+        await expect(deleteAllUserSkills(db, "u1", null)).resolves.toBe(1);
+        expect(ids(tables.skills)).toEqual(["s-firm", "s-other"]);
+        expect(ids(tables.documents)).toEqual(["firm-asset"]);
+        expect(ids(tables.quick_actions)).toEqual(["qa-other"]);
+        expect(deleteFileMock).toHaveBeenCalledWith("documents/u1/asset/v1.md");
+    });
+
+    it("deletes only the skills the user created in the organization named", async () => {
+        const { db, tables } = fixture();
+        await expect(deleteAllUserSkills(db, "u1", "o1")).resolves.toBe(1);
+        expect(ids(tables.skills)).toEqual(["s1", "s-other"]);
+        expect(ids(tables.documents)).toEqual(["asset"]);
+    });
+});
+
+describe("deleteAllUserPlaybooks", () => {
+    const fixture = () =>
+        makeDb({
+            playbooks: [
+                { id: "pb", user_id: "u1", org_id: null, source_storage_key: "playbooks/u1/pb/source.docx" },
+                { id: "pb-firm", user_id: "u1", org_id: "o1", visibility: "organization" },
+                { id: "pb-colleague", user_id: "u2", org_id: "o1", visibility: "organization" },
+                { id: "pb-other", user_id: "u2", org_id: null },
+            ],
+            playbook_sources: [
+                { id: "src", playbook_id: "pb", storage_key: "playbooks/u1/pb/sources/a.pdf" },
+            ],
+            playbook_shares: [{ id: "share", playbook_id: "pb", shared_with_email: "x@example.test" }],
+            playbook_runs: [
+                { id: "run-own", playbook_id: "pb", user_id: "u1" },
+                { id: "run-on-colleague", playbook_id: "pb-colleague", user_id: "u1" },
+                { id: "run-colleague", playbook_id: "pb-colleague", user_id: "u2" },
+                { id: "run-on-other", playbook_id: "pb-other", user_id: "u1" },
+            ],
+            playbook_imports: [
+                { id: "import-done", user_id: "u1", org_id: null, status: "completed" },
+                { id: "import-running", user_id: "u1", org_id: null, status: "running" },
+                { id: "import-firm", user_id: "u1", org_id: "o1", status: "failed" },
+            ],
+        });
+
+    it("deletes the user's Personal playbooks, their files, runs and finished imports", async () => {
+        const { db, tables } = fixture();
+        await expect(deleteAllUserPlaybooks(db, "u1", null)).resolves.toBe(1);
+        expect(ids(tables.playbooks)).toEqual(["pb-firm", "pb-colleague", "pb-other"]);
+        expect(tables.playbook_sources).toEqual([]);
+        expect(tables.playbook_shares).toEqual([]);
+        // Their review of someone else's Personal playbook is Personal too.
+        expect(ids(tables.playbook_runs)).toEqual(["run-on-colleague", "run-colleague"]);
+        expect(ids(tables.playbook_imports)).toEqual(["import-running", "import-firm"]);
+        expect(deleteFileMock).toHaveBeenCalledWith("playbooks/u1/pb/source.docx");
+        expect(deleteFileMock).toHaveBeenCalledWith("playbooks/u1/pb/sources/a.pdf");
+    });
+
+    it("deletes the playbooks the user created in the organization named and their reviews there", async () => {
+        const { db, tables } = fixture();
+        await expect(deleteAllUserPlaybooks(db, "u1", "o1")).resolves.toBe(1);
+        expect(ids(tables.playbooks)).toEqual(["pb", "pb-colleague", "pb-other"]);
+        // A colleague's playbook and their own runs stay; this user's review with it goes.
+        expect(ids(tables.playbook_runs)).toEqual(["run-own", "run-colleague", "run-on-other"]);
+        expect(ids(tables.playbook_imports)).toEqual(["import-done", "import-running"]);
     });
 });
 

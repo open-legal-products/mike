@@ -7,6 +7,7 @@ import {
     deleteOrgSkills,
     deleteOrgDocuments,
     deleteOrgChats,
+    deleteOrgLibrary,
     deleteOrgMemories,
     deleteOrgPlaybooks,
     deleteOrgProjects,
@@ -22,8 +23,10 @@ export const ORG_DATA_KINDS = [
     "chats",
     "tabular-reviews",
     "projects",
-    "memories",
+    "library",
     "playbooks",
+    "skills",
+    "memories",
 ] as const;
 export type OrgDataKind = (typeof ORG_DATA_KINDS)[number];
 export function isOrgDataKind(value: unknown): value is OrgDataKind {
@@ -33,8 +36,10 @@ const PURGE: Record<OrgDataKind, (db: Db, orgId: string) => Promise<unknown>> = 
     chats: deleteOrgChats,
     "tabular-reviews": deleteOrgTabularReviews,
     projects: deleteOrgProjects,
-    memories: deleteOrgMemories,
+    library: deleteOrgLibrary,
     playbooks: deleteOrgPlaybooks,
+    skills: deleteOrgSkills,
+    memories: deleteOrgMemories,
 };
 /**
  * Permanently delete one kind of content across the organization. Owner

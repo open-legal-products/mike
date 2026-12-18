@@ -1,7 +1,7 @@
 export type Row = Record<string, unknown>;
 
 // Read-only fake supporting the query subset the exports use
-// (select/eq/neq/is/not/in/filter/order/limit/gt + thenable). Like a real
+// (select/eq/neq/is/not/in/filter/order/limit/range/gt + thenable). Like a real
 // table, every row has an id (the paging key); like a real gateway, a
 // response is silently capped at `maxRows`.
 export function makeExportDb(
@@ -17,6 +17,7 @@ export function makeExportDb(
         );
         const orders: Array<[string, boolean]> = [];
         let limit = Infinity;
+        let offset = 0;
         const error = errors[table] ?? null;
         const compare = (left: unknown, right: unknown) =>
             left === right ? 0 : String(left ?? "") < String(right ?? "") ? -1 : 1;
@@ -28,6 +29,11 @@ export function makeExportDb(
             },
             limit: (count: number) => {
                 limit = count;
+                return builder;
+            },
+            range: (from: number, to: number) => {
+                offset = from;
+                limit = to - from + 1;
                 return builder;
             },
             eq: (col: string, val: unknown) => {
@@ -81,7 +87,7 @@ export function makeExportDb(
                     }
                     return 0;
                 });
-                const data = sorted.slice(0, Math.min(limit, maxRows));
+                const data = sorted.slice(offset, offset + Math.min(limit, maxRows));
                 return Promise.resolve({ data: error ? null : data, error }).then(resolve, reject);
             },
         };

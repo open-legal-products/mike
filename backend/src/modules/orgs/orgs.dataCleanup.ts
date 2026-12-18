@@ -116,6 +116,47 @@ export async function deleteOrgDocuments(db: Db, orgId: string): Promise<number>
     });
 }
 
+/**
+ * The organization's library: every member's files and templates outside
+ * any project, and the folders they are filed in. Project documents and
+ * skill assets stay with their project or skill.
+ */
+export async function deleteOrgLibrary(db: Db, orgId: string): Promise<number> {
+    let deleted = 0;
+    for (let round = 0; round < MAX_ROUNDS; round += 1) {
+        // library_kind is never null; "skill_asset" rows are a skill's.
+        const { data, error } = await db
+            .from("documents")
+            .select("id")
+            .eq("org_id", orgId)
+            .is("project_id", null)
+            .is("skill_id", null)
+            .in("library_kind", ["file", "template"])
+            .limit(BATCH_SIZE);
+        if (error) fail("Failed to load organization library documents");
+        const ids = ((data ?? []) as { id?: unknown }[])
+            .map((row) => row.id)
+            .filter((id): id is string => typeof id === "string" && id.length > 0);
+        if (ids.length === 0) {
+            // A folder delete cascades to the folders inside it.
+            const folders = await db.from("library_folders").delete().eq("org_id", orgId);
+            if (folders.error) fail("Failed to delete organization library folders");
+            return deleted;
+        }
+        const keys = await captureInlineDocumentCleanup(db, { documentIds: ids });
+        const deletion = await db
+            .from("documents")
+            .delete()
+            .eq("org_id", orgId)
+            .is("project_id", null)
+            .in("id", ids);
+        if (deletion.error) fail("Failed to delete organization library documents");
+        await completeInlineDocumentCleanup(db, keys);
+        deleted += ids.length;
+    }
+    return fail("Failed to finish deleting organization library documents");
+}
+
 /** Every tabular review the organization owns, with its cells and chats. */
 export async function deleteOrgTabularReviews(
     db: Db,
