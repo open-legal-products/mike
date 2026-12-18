@@ -27,6 +27,7 @@ function renderTable(
     documentGrouping: "document" | "folder" = "folder",
     tableRows: TabularReviewRow[] = [row],
     onDocumentOpen = vi.fn(),
+    hiddenDocumentCount = 0,
 ) {
     const renderResult = render(
         <TRTable
@@ -39,6 +40,7 @@ function renderTable(
             savingColumn={false}
             savingColumnsConfig={false}
             selectedRowIds={[]}
+            hiddenDocumentCount={hiddenDocumentCount}
             onSelectionChange={vi.fn()}
             onDocumentOpen={onDocumentOpen}
             onExpand={vi.fn()}
@@ -53,6 +55,28 @@ function renderTable(
 }
 
 describe("TRTable", () => {
+    it("says a review's documents are not shared instead of offering to start one", () => {
+        renderTable("document", [], vi.fn(), 1);
+        expect(
+            screen.getByText("1 document in this review is not shared with you."),
+        ).toBeInTheDocument();
+        expect(screen.queryByText("Add columns and documents to get started.")).toBeNull();
+    });
+
+    it("counts several withheld documents beside the rows the reader can see", () => {
+        renderTable("folder", [row], vi.fn(), 2);
+        expect(screen.getByText("Contracts")).toBeInTheDocument();
+        expect(
+            screen.getByText("2 documents in this review are not shared with you."),
+        ).toBeInTheDocument();
+    });
+
+    it("offers to start an empty review when nothing is withheld", () => {
+        renderTable("document", []);
+        expect(screen.getByText("Add columns and documents to get started.")).toBeInTheDocument();
+        expect(screen.queryByText(/not shared with you/)).toBeNull();
+    });
+
     // The grid here is div-based (no table/columnheader/rowheader roles), so
     // this asserts on rendered content rather than ARIA table semantics.
     it("renders one table row for a grouped folder", () => {
