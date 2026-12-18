@@ -125,7 +125,10 @@ async function withInstantTempSweep(body: () => Promise<void>): Promise<void> {
   }
 }
 
-function fakeDb(singleResults: Record<string, QueryResult[]> = {}) {
+function fakeDb(
+  singleResults: Record<string, QueryResult[]> = {},
+  rows: Record<string, unknown[]> = {},
+) {
   const calls: Array<{ table: string; operation: string; payload?: unknown }> = [];
   class Query {
     constructor(private readonly table: string) {}
@@ -180,7 +183,7 @@ function fakeDb(singleResults: Record<string, QueryResult[]> = {}) {
       return this.single();
     }
     then(resolve: (result: QueryResult) => unknown) {
-      return Promise.resolve({ data: null, error: null }).then(resolve);
+      return Promise.resolve({ data: rows[this.table] ?? null, error: null }).then(resolve);
     }
   }
 
@@ -438,6 +441,18 @@ describe("upload processing", () => {
       filename: "contract.pdf",
       active_version_number: 1,
     });
+  });
+
+  it("names the uploader on the created document, as document listings do", async () => {
+    const document = { id: baseFile.resource_id, user_id: baseSession.user_id };
+    const db = fakeDb(
+      { documents: [{ data: document, error: null }] },
+      { user_profiles: [{ user_id: baseSession.user_id, display_name: "Alice Example", email: "alice@example.com" }] },
+    );
+
+    const result = await processUploadFile(db as never, baseSession, baseFile);
+
+    expect(result).toMatchObject({ owner_display_name: "Alice Example", owner_email: null });
   });
 
   it.each([

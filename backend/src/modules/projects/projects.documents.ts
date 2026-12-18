@@ -25,6 +25,7 @@ import {
   type Db,
   type RoleForbidden,
   attachDirectoryCreatorLabels,
+  attachDocumentOwnerLabels,
 } from "./projects.shared";
 
 export async function listProjectDocuments(
@@ -43,9 +44,11 @@ export async function listProjectDocuments(
     .order("created_at", { ascending: true });
   const docsTyped = (docs ?? []) as unknown as {
     id: string;
+    user_id?: string | null;
     current_version_id?: string | null;
   }[];
   await attachActiveVersionPaths(db, docsTyped);
+  await attachDocumentOwnerLabels(db, docsTyped);
   return { ok: true, docs: docsTyped };
 }
 
