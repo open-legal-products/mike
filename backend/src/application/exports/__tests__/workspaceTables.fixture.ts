@@ -143,4 +143,3 @@ export function workspaceTables(): Record<string, Row[]> {
         ],
     };
 }
-
