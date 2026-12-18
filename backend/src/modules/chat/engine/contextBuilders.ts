@@ -9,7 +9,7 @@ import { listWorkspaceSkills } from "../../../lib/skillWorkspace";
 import { teamOrgIdOf } from "../../../lib/personalOrgs";
 import { ensureDocAccess, sharedDocAccessKey } from "../../../lib/access";
 import { attachActiveVersionPaths } from "../../../lib/documentVersions";
-import { selectAllByKey, selectInBatches } from "../../../lib/batchedQuery";
+import { selectAllByKey, selectInBatches, sortRows } from "../../../lib/batchedQuery";
 import {
   type DocStore,
   type DocIndex,
@@ -267,12 +267,16 @@ export const MAX_REPLAYED_REASONING_TOTAL_CHARS = 36_000;
 
 const MAX_REPLAYED_BRIEF_CHARS = 4_000;
 
-/** One lazy history read shared by the context builders for a single turn. */
+/** One lazy, complete history read shared by the context builders for a single turn. */
 export function createAssistantHistoryLoader(db: Db, chatId: string | null | undefined, messageTable = "chat_messages") {
   let pending: Promise<{ data: { content?: unknown }[] | null; error: unknown }> | undefined;
-  return () => pending ??= chatId ? Promise.resolve(db.from(messageTable)
-    .select("content").eq("chat_id", chatId).eq("role", "assistant")
-    .not("content", "is", null).order("created_at", { ascending: true }))
+  return () => pending ??= chatId
+    ? selectAllByKey<{ id: string; created_at?: string | null; content?: unknown }>(
+        "chat assistant history", () => db.from(messageTable)
+          .select("id, created_at, content").eq("chat_id", chatId).eq("role", "assistant")
+          .not("content", "is", null),
+      ).then((rows) => ({ data: sortRows(rows, "created_at"), error: null }))
+        .catch((error: unknown) => ({ data: null, error: queryFailureCause(error) }))
     : Promise.resolve({ data: [], error: null });
 }
 type AssistantHistoryLoader = ReturnType<typeof createAssistantHistoryLoader>;
@@ -1460,12 +1464,15 @@ export async function buildDocContext(
   // picked in answer to ask_inputs are kept on its `ask_inputs_response`
   // the same way: the continuation request that sent them is not stored.
   if (chatId) {
-    const { data: rows } = await (history ? history() : db
-      .from(messageTable)
-      .select("content")
-      .eq("chat_id", chatId)
-      .eq("role", "assistant"));
-    for (const row of rows ?? []) {
+    const { data: rows, error } = await (history ?? createAssistantHistoryLoader(db, chatId, messageTable))();
+    if (error) {
+      reportError(new AppError("chat.context_failed", "Document history lookup failed", {
+        cause: queryFailureCause(error),
+      }), { level: "warning", tags: { component: "chat-stream" } });
+    }
+    // A failed page is not a complete history. Keep direct attachments, but
+    // do not use a partial sweep as though all retained selections were read.
+    for (const row of error ? [] : rows ?? []) {
       const content = (row as { content?: unknown }).content;
       if (!Array.isArray(content)) continue;
       for (const ev of withDelegationEvents(content as Record<string, unknown>[])) {
