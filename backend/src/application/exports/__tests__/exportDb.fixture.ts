@@ -10,6 +10,8 @@ export function makeExportDb(
     { maxRows = 1000 }: { maxRows?: number } = {},
 ) {
     const reads: string[] = [];
+    /** Every table a query was started on. */
+    const touched = new Set<string>();
     function query(table: string) {
         // Read at query time: a test may edit `tables` between exports.
         let rows = (tables[table] ?? []).map((row, index) =>
@@ -93,5 +95,14 @@ export function makeExportDb(
         };
         return builder;
     }
-    return { db: { from: (t: string) => query(t) } as any, reads };
+    return {
+        db: {
+            from: (t: string) => {
+                touched.add(t);
+                return query(t);
+            },
+        } as any,
+        reads,
+        touched,
+    };
 }
