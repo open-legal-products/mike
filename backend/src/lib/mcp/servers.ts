@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { ConnectorApprovalItem } from "@mike/contracts";
@@ -130,13 +131,15 @@ export async function listUserMcpConnectors(
         const connectorIds = rows.map((row) => row.id);
         const { data: toolRows, error: toolCountError } = await db
             .from("user_mcp_connector_tools")
-            .select("connector_id")
+            .select("connector_id, available")
             .in("connector_id", connectorIds);
         if (toolCountError) throw toolCountError;
         const toolCounts = new Map<string, number>();
         for (const tool of (toolRows ?? []) as Array<{
             connector_id: string;
+            available?: boolean;
         }>) {
+            if (tool.available === false) continue;
             toolCounts.set(
                 tool.connector_id,
                 (toolCounts.get(tool.connector_id) ?? 0) + 1,
@@ -375,15 +378,32 @@ export async function refreshUserMcpConnectorTools(
         db,
     );
 
+    const { data: existing, error: existingError } = await db
+        .from("user_mcp_connector_tools")
+        .select("id, tool_name, openai_tool_name, available, approval_epoch")
+        .eq("connector_id", connector.id);
+    if (existingError) throw existingError;
+    // Model calls can outlive a refresh. An exported alias must remain owned
+    // by its original raw tool, including legacy aliases and disabled rows.
+    const names = new Map((existing ?? []).map((row) => [String(row.tool_name), String(row.openai_tool_name)]));
+    const reserved = new Set(names.values());
     const rows = result.tools.map((tool) => {
+        let name = names.get(tool.name);
+        if (!name) {
+            name = openaiToolName(connector, tool.name);
+            if (reserved.has(name)) name = openaiToolName(connector, tool.name, true);
+            if (reserved.has(name)) throw new Error("MCP tool name collision.");
+            reserved.add(name);
+        }
         const annotations =
             tool.annotations && typeof tool.annotations === "object"
                 ? (tool.annotations as Record<string, unknown>)
                 : {};
         return {
             connector_id: connector.id,
+            available: true,
             tool_name: tool.name,
-            openai_tool_name: openaiToolName(connector, tool.name),
+            openai_tool_name: name,
             title: tool.title ?? annotations.title ?? null,
             description: tool.description ?? null,
             input_schema: normalizeJsonSchema(tool.inputSchema),
@@ -404,18 +424,15 @@ export async function refreshUserMcpConnectorTools(
     }
 
     const staleNames = new Set(rows.map((row) => row.tool_name));
-    const { data: existing, error: existingError } = await db
-        .from("user_mcp_connector_tools")
-        .select("id, tool_name")
-        .eq("connector_id", connector.id);
-    if (existingError) throw existingError;
     const staleIds = (existing ?? [])
         .filter((row) => !staleNames.has(String(row.tool_name)))
         .map((row) => String(row.id));
     if (staleIds.length) {
+        // Reserve the alias independently of user preference. Revoke approvals
+        // permanently across disappearance/reappearance of this raw tool.
         const { error } = await db
             .from("user_mcp_connector_tools")
-            .delete()
+            .update({ enabled: false, available: false, approval_epoch: randomUUID() })
             .in("id", staleIds);
         if (error) throw error;
     }
@@ -449,7 +466,7 @@ export async function buildUserMcpTools(
     const { data, error } = await db
         .from("user_mcp_connector_tools")
         .select(
-            "openai_tool_name, tool_name, title, description, input_schema, annotations, requires_confirmation, enabled, user_mcp_connectors!inner(id, user_id, org_id, name, enabled, read_only)",
+            "available, openai_tool_name, tool_name, title, description, input_schema, annotations, requires_confirmation, enabled, user_mcp_connectors!inner(id, user_id, org_id, name, enabled, read_only)",
         )
         .eq("enabled", true)
         .eq("user_mcp_connectors.user_id", owner.userId)
@@ -476,7 +493,7 @@ export async function buildUserMcpTools(
     return (data ?? []).filter((row) => {
         const joined = row.user_mcp_connectors as { read_only?: boolean } | { read_only?: boolean }[];
         const connector = Array.isArray(joined) ? joined[0] : joined;
-        return !(connector?.read_only && mcpToolRequiresWriteAccess(row));
+        return row.available !== false && !(connector?.read_only && mcpToolRequiresWriteAccess(row));
     }).map((row) => {
         const raw = row as Record<string, unknown>;
         const connector = raw.user_mcp_connectors as
@@ -528,7 +545,7 @@ async function resolveCallableTool(
     const connector = Array.isArray(row.user_mcp_connectors)
         ? row.user_mcp_connectors[0]
         : row.user_mcp_connectors;
-    if (connector.read_only && mcpToolRequiresWriteAccess(row)) return null;
+    if (row.available === false || (connector.read_only && mcpToolRequiresWriteAccess(row))) return null;
     return { connector, tool: row };
 }
 
@@ -593,7 +610,7 @@ export async function planMcpToolCall(
             ),
         };
     }
-    const fingerprint = await connectionFingerprint(connector, db);
+    const fingerprint = await connectionFingerprint(connector, db, tool);
     if (!fingerprint)
         return {
             type: "result",
@@ -662,7 +679,7 @@ export async function executeApprovedMcpToolCall(
         resolved.tool.id === item.binding.tool_id &&
         !!item.binding.connection_fingerprint &&
         item.binding.connection_fingerprint ===
-            (await connectionFingerprint(resolved.connector, db))
+            (await connectionFingerprint(resolved.connector, db, resolved.tool))
             ? await callResolvedTool(
                     owner,
                     resolved.connector,
@@ -714,6 +731,7 @@ export async function executeMcpToolOnServer(
         .filter(
             ({ connector, tool }) =>
                 !!connector &&
+                tool.available !== false &&
                 sameMcpServerUrl(connector.server_url, request.serverUrl) &&
                 !mcpToolRequiresWriteAccess(tool),
         )
@@ -736,13 +754,17 @@ export async function executeMcpToolOnServer(
 async function connectionFingerprint(
     connector: ConnectorRow,
     db: Db,
+    tool: ToolCacheRow,
 ): Promise<string | null> {
     const token =
         connector.auth_type === "oauth"
             ? await loadOAuthToken(connector.id, db)
             : null;
     if (connector.auth_type === "oauth" && !token?.grant_id) return null;
-    return mcpConnectionFingerprint(connector, token?.grant_id ?? null);
+    const fingerprint = await mcpConnectionFingerprint(connector, token?.grant_id ?? null);
+    return tool.approval_epoch
+        ? createHash("sha256").update(JSON.stringify([fingerprint, tool.approval_epoch])).digest("hex")
+        : fingerprint;
 }
 
 async function callResolvedTool(
@@ -757,7 +779,7 @@ async function callResolvedTool(
     const started = Date.now();
     try {
         const fingerprint =
-            approvedFingerprint ?? (await connectionFingerprint(connector, db));
+            approvedFingerprint ?? (await connectionFingerprint(connector, db, tool));
         if (!fingerprint)
             throw new Error("Reconnect this connector before using its tools.");
         const result = await withMcpClient(
@@ -772,7 +794,7 @@ async function callResolvedTool(
                     !current ||
                     current.connector.id !== connector.id ||
                     current.tool.id !== tool.id ||
-                    (await connectionFingerprint(current.connector, db)) !== fingerprint
+                    (await connectionFingerprint(current.connector, db, current.tool)) !== fingerprint
                 )
                     throw new Error(
                         "This connector tool was changed, turned off, or set to read-only.",

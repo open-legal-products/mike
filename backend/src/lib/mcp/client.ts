@@ -186,9 +186,9 @@ function sanitizeToolPart(value: string, fallback: string) {
     return sanitized || fallback;
 }
 
-function toolSlug(toolName: string) {
+function toolSlug(toolName: string, forceHash = false) {
     const sanitized = sanitizeToolPart(toolName, "tool");
-    if (sanitized === toolName && sanitized.length <= TOOL_SLUG_MAX_LENGTH) return sanitized;
+    if (!forceHash && sanitized === toolName && sanitized.length <= TOOL_SLUG_MAX_LENGTH) return sanitized;
 
     const prefixLength =
         TOOL_SLUG_MAX_LENGTH -
@@ -202,13 +202,13 @@ function toolSlug(toolName: string) {
     return `${sanitized.slice(0, prefixLength)}${TOOL_SLUG_HASH_SEPARATOR}${hash}`;
 }
 
-export function openaiToolName(connector: ConnectorRow, toolName: string) {
+export function openaiToolName(connector: ConnectorRow, toolName: string, forceHash = false) {
     const connectorSlug = sanitizeToolPart(connector.name, "connector").slice(
         0,
         CONNECTOR_SLUG_MAX_LENGTH,
     );
     const idSlug = connector.id.replace(/-/g, "").slice(0, 8);
-    return `mcp_${connectorSlug}_${toolSlug(toolName)}_${idSlug}`;
+    return `mcp_${connectorSlug}_${toolSlug(toolName, forceHash)}_${idSlug}`;
 }
 
 export function normalizeJsonSchema(schema: unknown): Record<string, unknown> {
@@ -307,7 +307,7 @@ export function toConnectorSummary(
     connector: ConnectorRow,
     tools: ToolCacheRow[] = [],
     oauthToken?: OAuthTokenRow | null,
-    toolCount = tools.length,
+    toolCount = tools.filter((tool) => tool.available !== false).length,
 ): McpConnectorSummary {
     const authConfig = decryptAuthConfig(connector);
     return {
@@ -323,7 +323,7 @@ export function toConnectorSummary(
         customHeaderKeys: Object.keys(authConfig.headers ?? {}),
         oauthConnected: !!oauthToken?.encrypted_access_token,
         toolPolicy: connector.tool_policy ?? {},
-        tools: tools.map((tool) => ({
+        tools: tools.filter((tool) => tool.available !== false).map((tool) => ({
             ...toToolSummary(tool),
             enabled: tool.enabled && !(connector.read_only && mcpToolRequiresWriteAccess(tool)),
         })),

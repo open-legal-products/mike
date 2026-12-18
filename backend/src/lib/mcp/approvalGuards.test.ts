@@ -140,10 +140,10 @@ it.each([true, false])("refreshes a noncanonical name without replacing row iden
   expect(upsert.mock.calls[0][0][0]).not.toHaveProperty("id");
   expect(upsert.mock.calls[0][0][0]).not.toHaveProperty("enabled");
   expect(tool).toMatchObject({ id: "t1", tool_name: "send-message", enabled });
-  expect(tool.openai_tool_name).not.toBe(oldName);
+  expect(tool.openai_tool_name).toBe(oldName);
   expect(summary.tools).toEqual([expect.objectContaining({ id: "t1", toolName: "send-message", enabled })]);
 });
-it("refuses a pending approval after refresh changes the model-facing name", async () => {
+it("retains a pending approval when refresh preserves the legacy tool identity", async () => {
   const { connector, tool, db } = fixture();
   connector.require_write_approval = true;
   tool.tool_name = "send-message";
@@ -157,9 +157,13 @@ it("refuses a pending approval after refresh changes the model-facing name", asy
   const result = await executeApprovedMcpToolCall(owner, { ...plan.item, id: "a1" }, db);
 
   expect(tool.id).toBe(plan.item.binding.type === "mcp" && plan.item.binding.tool_id);
-  expect(tool.openai_tool_name).toBe(openaiToolName(connector as ConnectorRow, tool.tool_name));
-  expect(result.event).toMatchObject({ status: "error", approval_id: "a1" });
-  expect(mocks.callTool).not.toHaveBeenCalled();
+  expect(tool.openai_tool_name).toBe(plan.item.tool_name);
+  expect(result.event).toMatchObject({ status: "ok", approval_id: "a1" });
+  expect(mocks.callTool).toHaveBeenCalledExactlyOnceWith(
+    { name: "send-message", arguments: { text: "reviewed" } },
+    undefined,
+    expect.any(Object),
+  );
 });
 it("refuses a call whose model-facing name changes while the connection opens", async () => {
   const { connector, tool, db } = fixture();

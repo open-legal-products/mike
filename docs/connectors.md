@@ -10,15 +10,20 @@ card never appears in one list and then moves or disappears.
 
 ## Tool names and refresh
 
-Mike hashes tool names that change during sanitization, so short names such as
-`get-status` and `get_status` remain distinct. On the first tool refresh after
-this update, noncanonical short tools receive new model-facing names; canonical
-short names and existing long-name mappings stay unchanged. Refresh upserts by
-the original server tool name, preserving tool row IDs and enabled choices.
-Pending approvals for renamed tools are refused rather than rebound; request a
-new approval. Calls recheck the model-facing name and tool identity before
-remote dispatch, so a refresh before that check can refuse an in-flight call.
-Calls already dispatched to the server are not cancelled by this naming change.
+New tool names that change during sanitization use the existing prefix and hash
+logic. Refresh preserves stored model-facing aliases, tool row IDs and enabled
+choices for tools that remain listed. An existing alias is never reassigned to
+a different raw server tool, including when a legacy alias blocks a new name.
+The refresh hashes a new conflicting name or refuses an unresolved collision.
+
+Tools removed by a successful refresh remain as unavailable alias reservations
+and are hidden from connector tool lists and counts. They cannot be exported or
+called while unavailable, even if their enabled preference is switched on.
+Removal invalidates pending approvals; rediscovery does not revive those old
+approvals. Calls recheck availability, identity and approval lifecycle after
+opening a connection. Calls already dispatched are not cancelled.
+
+Apply `20261218_01_mcp_tool_availability.sql` before deploying the backend update.
 The existing six-hex-character hash is not a guarantee against hash collisions.
 
 ## Workspace availability

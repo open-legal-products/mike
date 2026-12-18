@@ -1014,6 +1014,8 @@ create table if not exists public.user_mcp_connector_tools (
   annotations jsonb not null default '{}'::jsonb,
   enabled boolean not null default true,
   requires_confirmation boolean not null default false,
+  available boolean not null default true,
+  approval_epoch uuid,
   last_seen_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -12885,5 +12887,6 @@ insert into public.schema_migrations (filename) values
   ('20261215_01_clear_unconfirmed_signup_passwords.sql'),
   ('20261215_02_upload_claim_skips_capped_users.sql'),
   ('20261215_03_enable_rls_backend_only_tables.sql'),
-  ('20261215_07_stored_credential_last_used.sql')
+  ('20261215_07_stored_credential_last_used.sql'),
+  ('20261218_01_mcp_tool_availability.sql')
 on conflict (filename) do nothing;
