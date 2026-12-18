@@ -570,6 +570,11 @@ describe("handleExportBuild", () => {
         expect(memberDataActionAllowed).toHaveBeenCalledWith(db, "u1", "org-1", "export");
         expect(buildMemoryArchive).toHaveBeenCalledWith(db, "u1", "u@x.test", "org-1");
         expect(out.filename).toBe("mike-memory-export-org-1.zip");
+        // Activity history files the export under the organization exported.
+        expect(recordAudit).toHaveBeenCalledWith(
+            db,
+            expect.objectContaining({ action: "export.memory", orgId: "org-1" }),
+        );
     });
 
     it("fails an organization's export, without retrying, once its owners turn exports off", async () => {

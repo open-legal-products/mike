@@ -1111,6 +1111,7 @@ export async function buildUserAccountExport(
         projectDocuments,
         chatGrants,
         reviewStructure,
+        skillAssets,
     ] = await Promise.all([
         personalOnly(orgId, () => selectByIds(db, "organizations", "id", orgIds), []),
         normalizedEmail
@@ -1131,12 +1132,18 @@ export async function buildUserAccountExport(
         selectByIds(db, "documents", "project_id", projectIds),
         selectByIds(db, "chat_access_grants", "chat_id", idsFrom(assistantChats.chats)),
         loadReviewStructure(db, tabularReviews, userId, userEmail),
+        // A co-editor's asset on the user's skill is the skill's, as the
+        // skills export has it, though its user_id is the co-editor's.
+        selectByIds(db, "documents", "skill_id", idsFrom(skills)),
     ]);
 
-    // Library files and templates, skill assets and project documents alike.
+    // Library files and templates, skill assets and project documents alike,
+    // each once.
+    const candidates = new Map<string, Row>();
+    for (const row of [...standaloneDocuments, ...projectDocuments, ...skillAssets])
+        candidates.set(row.id as string, row);
     const documents = await loadDocumentRecords(db, userId, userEmail, [
-        ...standaloneDocuments,
-        ...projectDocuments,
+        ...candidates.values(),
     ]);
 
     return {

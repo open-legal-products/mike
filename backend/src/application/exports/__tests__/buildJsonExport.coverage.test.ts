@@ -135,7 +135,18 @@ describe("per-feature exports", () => {
 
 describe("account export", () => {
     it("carries everything the per-feature exports carry", async () => {
-        const { db } = makeExportDb(workspaceTables());
+        const tables = workspaceTables();
+        // A co-editor added this asset to the user's skill: the skills
+        // export has it, so the account export does too.
+        tables.documents.push({
+            id: "skill-asset-by-colleague",
+            user_id: "colleague",
+            org_id: null,
+            project_id: null,
+            library_kind: "skill_asset",
+            skill_id: "skill-personal",
+        });
+        const { db } = makeExportDb(tables);
         const account = await buildUserAccountExport(db, userId, email, null);
 
         expect(ids(account.projects)).toEqual(["project-personal"]);
@@ -146,6 +157,7 @@ describe("account export", () => {
             "library-file",
             "skill-asset",
             "project-document",
+            "skill-asset-by-colleague",
         ]);
         expect(ids(account.skills)).toEqual(["skill-personal"]);
         expect(ids(account.chats.subagent_runs)).toEqual(["subagent-personal"]);

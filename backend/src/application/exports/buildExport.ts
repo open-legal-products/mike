@@ -239,6 +239,8 @@ export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Reco
         await recordAudit(db, {
             userId,
             userEmail,
+            // The workspace exported, so activity history files it there.
+            orgId,
             action: "export.everything",
             surface: "account",
         });
@@ -270,6 +272,8 @@ export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Reco
         await recordAudit(db, {
             userId,
             userEmail,
+            // The workspace exported, so activity history files it there.
+            orgId,
             action: "export.memory",
             surface: "account",
         });
@@ -278,6 +282,8 @@ export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Reco
         await recordAudit(db, {
             userId,
             userEmail,
+            // The workspace exported, so activity history files it there.
+            orgId,
             action: JSON_EXPORT_AUDIT_ACTIONS[type],
             surface: "account",
         });
