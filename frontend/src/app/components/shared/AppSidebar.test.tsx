@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listProjectsPage } from "@/app/lib/mikeApi";
 import { ToastViewportUI, clearToasts } from "@mike/ui";
+import { act } from "react";
+import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import { AppSidebar } from "./AppSidebar";
 
 const { signOut } = vi.hoisted(() => ({ signOut: vi.fn() }));
@@ -116,5 +118,19 @@ describe("AppSidebar failures", () => {
         expect(
             screen.getByRole("button", { name: "Retry" }),
         ).toBeInTheDocument();
+    });
+
+    it("shows a project created after the list loaded", async () => {
+        vi.mocked(listProjectsPage).mockResolvedValue([]);
+        renderSidebar();
+        expect(await screen.findByText("No projects yet")).toBeInTheDocument();
+
+        vi.mocked(listProjectsPage).mockResolvedValue([
+            { id: "p-new", name: "Fresh matter" } as Awaited<ReturnType<typeof listProjectsPage>>[number],
+        ]);
+        act(() => notifyProjectsChanged());
+
+        expect(await screen.findByText("Fresh matter")).toBeInTheDocument();
+        expect(screen.queryByText("No projects yet")).toBeNull();
     });
 });
