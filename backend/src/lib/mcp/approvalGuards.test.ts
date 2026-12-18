@@ -70,6 +70,7 @@ function fixture(
   };
   let table = "";
   let requestedName: string | undefined;
+  let afterId: string | undefined;
   const upsert = vi.fn(async (rows: Record<string, unknown>[], options: { onConflict: string }) => {
     expect(options.onConflict).toBe("connector_id,tool_name");
     for (const row of rows) {
@@ -86,10 +87,20 @@ function fixture(
       return chain;
     },
     filter: () => chain,
+    or: (condition: string) => {
+      expect(condition).toBe("available.is.null,available.eq.true");
+      return chain; // This fixture has one live tool and no unavailable rows.
+    },
     order: () => chain,
+    limit: () => chain,
+    gt: (key: string, value: string) => {
+      expect(key).toBe("id");
+      afterId = value;
+      return chain;
+    },
     upsert,
     then: (resolve: (value: unknown) => unknown) =>
-      Promise.resolve({ data: [{ ...tool }], error: null }).then(resolve),
+      Promise.resolve({ data: afterId === undefined || tool.id > afterId ? [{ ...tool }] : [], error: null }).then(resolve),
     maybeSingle: async () => ({
       data: table === "user_mcp_oauth_tokens" ? { ...token } : null,
       error: null,
@@ -108,6 +119,7 @@ function fixture(
     from: (name: string) => {
       table = name;
       requestedName = undefined;
+      afterId = undefined;
       return chain;
     },
   } as unknown as Db;

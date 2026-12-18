@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { mutateInBatches, selectAllByKey } from "../batchedQuery";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { ConnectorApprovalItem } from "@mike/contracts";
@@ -132,6 +133,7 @@ export async function listUserMcpConnectors(
         const { data: toolRows, error: toolCountError } = await db
             .from("user_mcp_connector_tools")
             .select("connector_id, available")
+            .or("available.is.null,available.eq.true")
             .in("connector_id", connectorIds);
         if (toolCountError) throw toolCountError;
         const toolCounts = new Map<string, number>();
@@ -167,6 +169,7 @@ export async function listUserMcpConnectors(
     const { data: tools, error: toolsError } = await db
         .from("user_mcp_connector_tools")
         .select("*")
+        .or("available.is.null,available.eq.true")
         .in(
             "connector_id",
             rows.map((row) => row.id),
@@ -211,6 +214,7 @@ export async function getUserMcpConnector(
     const { data: tools, error: toolsError } = await db
         .from("user_mcp_connector_tools")
         .select("*")
+        .or("available.is.null,available.eq.true")
         .eq("connector_id", connector.id)
         .order("tool_name", { ascending: true });
     if (toolsError) throw toolsError;
@@ -378,11 +382,12 @@ export async function refreshUserMcpConnectorTools(
         db,
     );
 
-    const { data: existing, error: existingError } = await db
+    const existing = await selectAllByKey<Pick<ToolCacheRow,
+        "id" | "tool_name" | "openai_tool_name" | "available" | "approval_epoch"
+    >>("MCP tool reservations", () => db
         .from("user_mcp_connector_tools")
         .select("id, tool_name, openai_tool_name, available, approval_epoch")
-        .eq("connector_id", connector.id);
-    if (existingError) throw existingError;
+        .eq("connector_id", connector.id));
     // Model calls can outlive a refresh. An exported alias must remain owned
     // by its original raw tool, including legacy aliases and disabled rows.
     const names = new Map((existing ?? []).map((row) => [String(row.tool_name), String(row.openai_tool_name)]));
@@ -425,16 +430,16 @@ export async function refreshUserMcpConnectorTools(
 
     const staleNames = new Set(rows.map((row) => row.tool_name));
     const staleIds = (existing ?? [])
-        .filter((row) => !staleNames.has(String(row.tool_name)))
+        .filter((row) => row.available !== false && !staleNames.has(String(row.tool_name)))
         .map((row) => String(row.id));
     if (staleIds.length) {
         // Reserve the alias independently of user preference. Revoke approvals
         // permanently across disappearance/reappearance of this raw tool.
-        const { error } = await db
-            .from("user_mcp_connector_tools")
-            .update({ enabled: false, available: false, approval_epoch: randomUUID() })
-            .in("id", staleIds);
-        if (error) throw error;
+        await mutateInBatches("MCP stale tool update", staleIds, (ids) =>
+            db.from("user_mcp_connector_tools")
+                .update({ enabled: false, available: false, approval_epoch: randomUUID() })
+                .in("id", ids),
+        );
     }
 
     return getUserMcpConnector(userId, connector.id, db).catch(() =>
