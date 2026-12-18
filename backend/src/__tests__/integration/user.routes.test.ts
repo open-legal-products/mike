@@ -409,14 +409,14 @@ describe("user.routes", () => {
                 ? v
                 : null,
         );
-        deleteAllUserChats.mockResolvedValue(undefined);
-        deleteAllUserTabularReviews.mockResolvedValue(undefined);
-        deleteAllUserLibrary.mockResolvedValue(undefined);
-        deleteAllUserPlaybooks.mockResolvedValue(undefined);
-        deleteAllUserSkills.mockResolvedValue(undefined);
+        deleteAllUserChats.mockResolvedValue({ deleted: 12, kept: 3 });
+        deleteAllUserTabularReviews.mockResolvedValue({ deleted: 4, kept: 1 });
+        deleteAllUserLibrary.mockResolvedValue({ deleted: 6, kept: 0 });
+        deleteAllUserPlaybooks.mockResolvedValue({ deleted: 2, kept: 1 });
+        deleteAllUserSkills.mockResolvedValue({ deleted: 3, kept: 2 });
         deleteUserPrivateMemories.mockResolvedValue(undefined);
         deleteUserAccountData.mockResolvedValue(undefined);
-        deleteUserProjects.mockResolvedValue(undefined);
+        deleteUserProjects.mockResolvedValue(2);
         listOrgsBlockingAccountDeletion.mockResolvedValue([]);
         buildUserAccountExport.mockResolvedValue({ account: "data" });
         buildUserChatsExport.mockResolvedValue({ chats: "data" });
@@ -1817,26 +1817,31 @@ describe("user.routes", () => {
 
     // ── Data deletion endpoints (MFA-guarded, cleanup helpers) ────────────
     describe("data deletion endpoints", () => {
-        it("DELETE /user/chats invokes deleteAllUserChats and returns 204", async () => {
+        it("DELETE /user/chats answers how many chats it deleted and kept", async () => {
             const res = await request(app)
                 .delete("/user/chats")
                 .set(...AUTH);
 
-            expect(res.status).toBe(204);
-            // No workspace named is Personal, never every workspace.
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual({ deleted: 12, kept: 3 });
+            // No workspace named is Personal, never every workspace. The
+            // email resolves the caller's project grants, as the single
+            // delete does.
             expect(deleteAllUserChats).toHaveBeenCalledWith(
                 expect.anything(),
                 "u1",
                 null,
+                "u1@test.local",
             );
         });
 
-        it("DELETE /user/projects invokes deleteUserProjects and returns 204", async () => {
+        it("DELETE /user/projects answers how many projects it deleted", async () => {
             const res = await request(app)
                 .delete("/user/projects?workspace=personal")
                 .set(...AUTH);
 
-            expect(res.status).toBe(204);
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual({ deleted: 2, kept: 0 });
             expect(deleteUserProjects).toHaveBeenCalledWith(
                 expect.anything(),
                 "u1",
@@ -1844,16 +1849,18 @@ describe("user.routes", () => {
             );
         });
 
-        it("DELETE /user/tabular-reviews invokes the cleanup helper and returns 204", async () => {
+        it("DELETE /user/tabular-reviews answers how many reviews it deleted and kept", async () => {
             const res = await request(app)
                 .delete("/user/tabular-reviews")
                 .set(...AUTH);
 
-            expect(res.status).toBe(204);
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual({ deleted: 4, kept: 1 });
             expect(deleteAllUserTabularReviews).toHaveBeenCalledWith(
                 expect.anything(),
                 "u1",
                 null,
+                "u1@test.local",
             );
         });
 
@@ -1864,13 +1871,45 @@ describe("user.routes", () => {
         ] as const)("DELETE %s deletes in Personal when no workspace is named", async (path, helper) => {
             const res = await request(app).delete(path).set(...AUTH);
 
-            expect(res.status).toBe(204);
-            expect(helper()).toHaveBeenCalledWith(expect.anything(), "u1", null);
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual(await helper().mock.results[0]?.value);
+            expect(helper()).toHaveBeenCalledWith(
+                expect.anything(),
+                "u1",
+                null,
+                ...(path === "/user/library" ? [] : ["u1@test.local"]),
+            );
+        });
+
+        it("DELETE /user/data answers what each kind deleted and kept", async () => {
+            const res = await request(app).delete("/user/data").set(...AUTH);
+
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual({
+                projects: { deleted: 2, kept: 0 },
+                chats: { deleted: 12, kept: 3 },
+                tabular_reviews: { deleted: 4, kept: 1 },
+                library: { deleted: 6, kept: 0 },
+                playbooks: { deleted: 2, kept: 1 },
+                skills: { deleted: 3, kept: 2 },
+                exports: { deleted: 0, kept: 0 },
+            });
+            // Each kind under the rule its single delete applies.
+            for (const helper of [
+                deleteAllUserChats,
+                deleteAllUserTabularReviews,
+                deleteAllUserPlaybooks,
+                deleteAllUserSkills,
+            ])
+                expect(helper).toHaveBeenCalledWith(expect.anything(), "u1", null, "u1@test.local");
         });
 
         it("DELETE /user/data deletes every kind of content in the workspace, in order", async () => {
             const order: string[] = [];
-            const track = (name: string) => async () => void order.push(name);
+            const track = (name: string) => async () => {
+                order.push(name);
+                return { deleted: 0, kept: 0 };
+            };
             deleteUserProjects.mockImplementation(track("projects"));
             deleteAllUserChats.mockImplementation(track("chats"));
             deleteAllUserTabularReviews.mockImplementation(track("tabular-reviews"));
@@ -1881,7 +1920,7 @@ describe("user.routes", () => {
 
             const res = await request(app).delete("/user/data").set(...AUTH);
 
-            expect(res.status).toBe(204);
+            expect(res.status).toBe(200);
             // Projects first: their chats, reviews and documents go with them.
             expect(order).toEqual([
                 "projects",
@@ -1892,7 +1931,7 @@ describe("user.routes", () => {
                 "skills",
                 "memory",
             ]);
-            for (const helper of [deleteUserProjects, deleteAllUserSkills, deleteUserPrivateMemories])
+            for (const helper of [deleteUserProjects, deleteUserPrivateMemories])
                 expect(helper).toHaveBeenCalledWith(expect.anything(), "u1", null);
         });
 
@@ -1905,6 +1944,20 @@ describe("user.routes", () => {
             expect(res.status).toBe(500);
             expect(res.text).not.toContain("secret detail");
             expect(deleteAllUserPlaybooks).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["/user/chats", () => deleteAllUserChats],
+            ["/user/tabular-reviews", () => deleteAllUserTabularReviews],
+        ] as const)("DELETE %s reports a failed cleanup as a 500, not a count", async (path, helper) => {
+            helper().mockRejectedValueOnce(new Error("connection lost"));
+
+            const res = await request(app)
+                .delete(path)
+                .set(...AUTH);
+
+            expect(res.status).toBe(500);
+            expect(res.body).not.toHaveProperty("deleted");
         });
 
         it("DELETE /user/memories wipes app and private-project memory", async () => {
@@ -1944,8 +1997,20 @@ describe("user.routes", () => {
                 .delete(`${path}?workspace=${ORG_ID}`)
                 .set(...AUTH);
 
-            expect(res.status).toBe(204);
-            expect(helper()).toHaveBeenCalledWith(expect.anything(), "u1", ORG_ID);
+            expect(res.status).toBe(path === "/user/memories" ? 204 : 200);
+            expect(helper()).toHaveBeenCalledWith(
+                expect.anything(),
+                "u1",
+                ORG_ID,
+                ...([
+                    "/user/chats",
+                    "/user/tabular-reviews",
+                    "/user/playbooks",
+                    "/user/skills",
+                ].includes(path)
+                    ? ["u1@test.local"]
+                    : []),
+            );
         });
 
         it.each([
@@ -1990,8 +2055,13 @@ describe("user.routes", () => {
                 .delete(`/user/chats?workspace=${ORG_ID}`)
                 .set(...AUTH);
 
-            expect(res.status).toBe(204);
-            expect(deleteAllUserChats).toHaveBeenCalledWith(expect.anything(), "u1", ORG_ID);
+            expect(res.status).toBe(200);
+            expect(deleteAllUserChats).toHaveBeenCalledWith(
+                expect.anything(),
+                "u1",
+                ORG_ID,
+                "u1@test.local",
+            );
         });
 
         it.each([

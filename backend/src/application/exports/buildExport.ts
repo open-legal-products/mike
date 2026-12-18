@@ -15,7 +15,15 @@ import { createDocumentAccessChecker } from "../../lib/access";
 import { selectInBatches } from "../../lib/batchedQuery";
 import { mapWithConcurrency } from "../../lib/concurrency";
 import { attachActiveVersionPaths, downloadFilenameForVersion } from "../../lib/documentVersions";
-import { downloadFile, uploadFile } from "../../lib/storage";
+import {
+    createFileReadStream,
+    deleteFile,
+    downloadFile,
+    headFile,
+    uploadFile,
+    uploadFileFromPath,
+} from "../../lib/storage";
+import { buildEverythingArchive } from "./buildEverythingArchive";
 import type { Db } from "../../lib/supabase";
 import type { ExportBuildRequest } from "./exportContracts";
 import { buildMemoryArchive } from "../../lib/memory/archive";
@@ -216,6 +224,32 @@ export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Reco
         isWorkspaceExportType(type) &&
         !(await memberDataActionAllowed(db, userId, orgId, "export"))) {
         throw new NonRetryableJobError(`[export.build] exports are not allowed for this member in ${orgId}`);
+    }
+    if (type === "everything-zip") {
+        const parts = await buildEverythingArchive(
+            db,
+            { jobId: job.id, userId, userEmail, orgId },
+            {
+                head: headFile,
+                open: createFileReadStream,
+                upload: (key, filePath, contentType) => uploadFileFromPath(key, filePath, contentType),
+                remove: deleteFile,
+            },
+        );
+        await recordAudit(db, {
+            userId,
+            userEmail,
+            action: "export.everything",
+            surface: "account",
+        });
+        // The first part is the artifact older readers know; `parts` lists
+        // them all, and the download route serves each by number.
+        return {
+            storage_path: parts[0].storage_path,
+            filename: parts[0].filename,
+            content_type: "application/zip",
+            parts,
+        };
     }
     const artifact = type === "audit-csv"
         ? await buildAuditCsvExport(db, job, userId, userEmail)

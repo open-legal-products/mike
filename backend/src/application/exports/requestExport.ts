@@ -6,7 +6,7 @@ import { AUDIT_EXPORT_LIMIT, canReadOrgAudit, parseQuery, type AuditQuery } from
 import { enqueueDbJob } from "../../lib/dbq/enqueue";
 import { EXPORT_TYPES, MAX_ZIP_EXPORT_DOCUMENTS, type ExportType, } from "./exportContracts";
 import type { DbJob } from "../../lib/dbq/types";
-import { downloadFile } from "../../lib/storage";
+import { describeStoredObject, type ObjectDownload } from "../../lib/objectDownload";
 import { AppError } from "../../lib/appError";
 import type { Db } from "../../lib/supabase";
 import { errorMessage } from "../../modules/user/user.service";
@@ -144,8 +144,31 @@ async function loadOwnExportJob(
     if (orgId && !(await canReadOrgAudit(db, userId, orgId))) return null;
     return job as Pick<DbJob, "id" | "status" | "result">;
 }
+/** One downloadable part of a finished export, as the poll reports it. */
+export type ExportPartSummary = { part: number; filename: string; size_bytes: number | null };
+
+/** The parts a finished export's result lists; one part for a single file. */
+function exportParts(result: Record<string, unknown>): Array<{ storage_path: string; filename: string; size_bytes: number | null }> {
+    if (Array.isArray(result.parts) && result.parts.length > 0) {
+        return (result.parts as Array<Record<string, unknown>>)
+            .filter((part) => typeof part?.storage_path === "string")
+            .map((part) => ({
+                storage_path: part.storage_path as string,
+                filename: typeof part.filename === "string" ? part.filename : "export.zip",
+                size_bytes: typeof part.size_bytes === "number" ? part.size_bytes : null,
+            }));
+    }
+    return typeof result.storage_path === "string"
+        ? [{
+              storage_path: result.storage_path,
+              filename: typeof result.filename === "string" ? result.filename : "export.json",
+              size_bytes: null,
+          }]
+        : [];
+}
+
 export type UserExportStatus =
-    | { ok: true; body: { status: "done"; filename: unknown } }
+    | { ok: true; body: { status: "done"; filename: unknown; parts?: ExportPartSummary[] } }
     | { ok: true; body: { status: "failed" } }
     | { ok: true; body: { status: "pending" } }
     | { ok: false; kind: "not_found" };
@@ -158,16 +181,30 @@ export async function getUserExportStatus(
     const row = await loadOwnExportJob(db, exportId, userId);
     if (!row) return { ok: false, kind: "not_found" };
     if (row.status === "done" && row.result) {
+        // An archive split into parts lists them; the client downloads each.
+        const parts = Array.isArray(row.result.parts) ? exportParts(row.result) : [];
         return {
             ok: true,
-            body: { status: "done", filename: row.result.filename ?? null },
+            body: {
+                status: "done",
+                filename: row.result.filename ?? null,
+                ...(parts.length > 0
+                    ? {
+                          parts: parts.map((part, index) => ({
+                              part: index + 1,
+                              filename: part.filename,
+                              size_bytes: part.size_bytes,
+                          })),
+                      }
+                    : {}),
+            },
         };
     }
     if (row.status === "failed") return { ok: true, body: { status: "failed" } };
     return { ok: true, body: { status: "pending" } };
 }
 export type UserExportArtifact =
-    | { ok: true; contentType: string; filename: string; body: Buffer }
+    | { ok: true; download: ObjectDownload }
     | { ok: false; kind: "not_found" }
     | { ok: false; kind: "expired" };
 /**
@@ -180,24 +217,24 @@ export async function loadUserExportArtifact(
     db: Db,
     exportId: string,
     userId: string,
+    /** Which part of an archive split into parts, from 1. */
+    part = 1,
 ): Promise<UserExportArtifact> {
     const row = await loadOwnExportJob(db, exportId, userId);
     if (!row || row.status !== "done" || !row.result)
         return { ok: false, kind: "not_found" };
-    const storagePath = row.result.storage_path as string | undefined;
-    const filename =
-        (row.result.filename as string | undefined) ?? "export.json";
-    if (!storagePath) return { ok: false, kind: "not_found" };
-    const raw = await downloadFile(storagePath);
-    if (!raw) return { ok: false, kind: "expired" };
-    // Artifacts are no longer all JSON (CSV, zip). The builder records the
-    // type it produced; the default covers jobs finished before it did.
-    return {
-        ok: true,
+    const chosen = exportParts(row.result)[part - 1];
+    if (!chosen) return { ok: false, kind: "not_found" };
+    const storagePath = chosen.storage_path;
+    const filename = chosen.filename;
+    const download = await describeStoredObject(storagePath, {
+        filename,
+        // Artifacts are no longer all JSON (CSV, zip). The builder records the
+        // type it produced; the default covers jobs finished before it did.
         contentType:
             (row.result.content_type as string | undefined) ??
             "application/json",
-        filename,
-        body: Buffer.from(raw),
-    };
+    });
+    if (!download) return { ok: false, kind: "expired" };
+    return { ok: true, download };
 }

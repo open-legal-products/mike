@@ -12,7 +12,7 @@ type ProjectLabel = {
   org_id: string | null;
 };
 
-function archiveSegment(value: string): string {
+export function archiveSegment(value: string): string {
   const normalized = value
     .normalize("NFKC")
     .replace(/[\\/]/g, "-")
@@ -57,27 +57,29 @@ async function organizationName(db: Db, orgId: string): Promise<string | null> {
   return (data as { name?: string | null } | null)?.name ?? null;
 }
 
+/** One Markdown file of a workspace's memory, at its path in an archive. */
+export type MemoryArchiveEntry = { path: string; content: string };
+
 /**
- * Build a ZIP of one workspace's memory: the caller's own memory there, and
+ * The files of one workspace's memory: the caller's own memory there, and
  * every project memory in it they can still view when the background export
  * actually runs. `orgId` names the organization; null is Personal.
  */
-export async function buildMemoryArchive(
+export async function collectMemoryEntries(
   db: Db,
   userId: string,
   userEmail: string | null,
   orgId: string | null = null,
-): Promise<Buffer> {
-  const JSZip = (await import("jszip")).default;
-  const zip = new JSZip();
+): Promise<MemoryArchiveEntry[]> {
+  const entries: MemoryArchiveEntry[] = [];
   const ownMemory = await getMemoryCurrent(db, "user", userId, orgId);
   if (orgId) {
     const safeId = orgId.replace(/[^a-zA-Z0-9-]/g, "") || "organization";
     const name = await organizationName(db, orgId);
     const directory = `${archiveSegment(name ?? "organization")}--${safeId}`;
-    zip.file(`organizations/${directory}/memory.md`, ownMemory.current.content);
+    entries.push({ path: `organizations/${directory}/memory.md`, content: ownMemory.current.content });
   } else {
-    zip.file("app/memory.md", ownMemory.current.content);
+    entries.push({ path: "app/memory.md", content: ownMemory.current.content });
   }
 
   const projectIds = await listAccessibleProjectIds(userId, userEmail, db);
@@ -108,9 +110,25 @@ export async function buildMemoryArchive(
   for (const project of projects) {
     const safeId = project.id.replace(/[^a-zA-Z0-9-]/g, "") || "project";
     const directory = `${archiveSegment(project.name ?? "project")}--${safeId}`;
-    zip.file(`projects/${directory}/memory.md`, memoryByProject.get(project.id) ?? "");
+    entries.push({
+      path: `projects/${directory}/memory.md`,
+      content: memoryByProject.get(project.id) ?? "",
+    });
   }
+  return entries;
+}
 
+/** A ZIP of one workspace's memory ({@link collectMemoryEntries}). */
+export async function buildMemoryArchive(
+  db: Db,
+  userId: string,
+  userEmail: string | null,
+  orgId: string | null = null,
+): Promise<Buffer> {
+  const JSZip = (await import("jszip")).default;
+  const zip = new JSZip();
+  for (const entry of await collectMemoryEntries(db, userId, userEmail, orgId))
+    zip.file(entry.path, entry.content);
   return zip.generateAsync({
     type: "nodebuffer",
     compression: "DEFLATE",
