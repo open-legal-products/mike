@@ -423,6 +423,13 @@ maybeDescribe("connectors and integrations: row-level security", () => {
             expect(sync2.error).toBeNull();
             // "post" is gone, "read" kept its switch.
             expect(read(`select string_agg(tool_name || ':' || enabled, ',') from public.user_mcp_connector_tools where connector_id = '${aTeam}'`)).toBe("read:false");
+            // A server that renames a tool to the model-facing name of one it
+            // dropped: the stale row must go before the new one is saved.
+            const renamed = { ...tool(aTeam, "Read", false), openai_tool_name: toolName(aTeam, "read") };
+            expect((await sync(alice, alice.id, aTeam, [renamed])).error).toBeNull();
+            expect(read(`select string_agg(tool_name, ',') from public.user_mcp_connector_tools where connector_id = '${aTeam}'`)).toBe("Read");
+            expect((await sync(alice, alice.id, aTeam, [tool(aTeam, "read", false)])).error).toBeNull();
+            read(`update public.user_mcp_connector_tools set enabled = false where connector_id = '${aTeam}' and tool_name = 'read'`);
 
             const before = read(`select string_agg(id::text || tool_name || requires_confirmation, ',' order by id) from public.user_mcp_connector_tools`);
             // Another user's connector, as oneself or naming its owner.

@@ -23534,6 +23534,16 @@ begin
     raise exception 'tool names must belong to their connector' using errcode = '22023';
   end if;
 
+  -- Stale tools go first: a renamed tool may take over the model-facing name
+  -- of one the server dropped, and that name is unique.
+  delete from public.user_mcp_connector_tools t
+  where t.connector_id = p_connector_id
+    and t.tool_name not in (
+      select e->>'tool_name'
+      from jsonb_array_elements(coalesce(p_tools, '[]'::jsonb)) e
+      where e->>'tool_name' is not null
+    );
+
   insert into public.user_mcp_connector_tools (
     connector_id, tool_name, openai_tool_name, title, description,
     input_schema, output_schema, annotations, requires_confirmation, last_seen_at
@@ -23559,14 +23569,6 @@ begin
     annotations = excluded.annotations,
     requires_confirmation = excluded.requires_confirmation,
     last_seen_at = excluded.last_seen_at;
-
-  delete from public.user_mcp_connector_tools t
-  where t.connector_id = p_connector_id
-    and t.tool_name not in (
-      select e->>'tool_name'
-      from jsonb_array_elements(coalesce(p_tools, '[]'::jsonb)) e
-      where e->>'tool_name' is not null
-    );
 end;
 $$;
 
