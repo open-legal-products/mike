@@ -283,7 +283,11 @@ async function writeZip(
     for (const entry of entries) {
         // JSZip reads a stream input only when generation reaches it, so
         // one stored file is open at a time.
-        zip.file(entry.path, entry.source(), {
+        // JSZip reads a string under `binary` as one byte per character, which
+        // would cut every character past U+00FF down to a control byte. Text
+        // goes in as its UTF-8 bytes; streams are already bytes.
+        const source = entry.source();
+        zip.file(entry.path, typeof source === "string" ? Buffer.from(source, "utf8") : source, {
             binary: true,
             compression: entry.store ? "STORE" : "DEFLATE",
         });

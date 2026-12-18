@@ -14,9 +14,10 @@ vi.mock("../../../modules/tabular/tabular.service", () => ({
     }),
 }));
 // Memory has its own suite; here it is one file.
+const memory = vi.hoisted(() => ({ content: "Prefers short answers." }));
 vi.mock("../../../lib/memory/archive", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../../lib/memory/archive")>()),
-    collectMemoryEntries: async () => [{ path: "app/memory.md", content: "Prefers short answers." }],
+    collectMemoryEntries: async () => [{ path: "app/memory.md", content: memory.content }],
 }));
 import { buildEverythingArchive, planParts, type ArchiveDeps } from "../buildEverythingArchive";
 import { makeExportDb, type Row } from "./exportDb.fixture";
@@ -186,6 +187,37 @@ describe("buildEverythingArchive", () => {
         expect(manifest.not_included).toEqual([
             expect.objectContaining({ key: "documents/u1/legacy/v1.docx", reason: "missing" }),
         ]);
+    });
+
+    it("keeps text past Latin-1 intact in the manifest and the memory", async () => {
+        const tables = tablesWithFiles();
+        tables.projects = tables.projects.map((project) => ({ ...project, name: "Demo – Q4 “client” work 日本" }));
+        tables.document_versions = tables.document_versions.map((version) =>
+            version.id === "project-document-v1" ? { ...version, filename: "Brief — draft ✓.pdf" } : version,
+        );
+        memory.content = "Prefers short answers — and “plain” English. 日本語のメモ 🙂";
+        try {
+            const { db } = makeExportDb(tables);
+            const storage = fakeStorage();
+
+            const parts = await buildEverythingArchive(db, { jobId: "job-1", userId, userEmail: email, orgId: null }, storage.deps);
+            const zip = await unzip(storage.uploads.get(parts[0].storage_path)!);
+
+            // A strict UTF-8 decode, so a byte cut down to a control
+            // character fails here rather than passing as replacement text.
+            const utf8 = new TextDecoder("utf-8", { fatal: true });
+            const read = async (name: string) => utf8.decode(await zip.file(name)!.async("uint8array"));
+            expect(await read("memory/app/memory.md")).toBe(memory.content);
+            const manifestText = await read("manifest.json");
+            expect(manifestText).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
+            const manifest = JSON.parse(manifestText);
+            const projectFile = "files/projects/Demo – Q4 “client” work 日本--project-/Brief — draft ✓.pdf";
+            expect(zip.file(projectFile)).not.toBeNull();
+            expect(manifest.files).toContainEqual(expect.objectContaining({ path: projectFile }));
+            expect(manifest.memory).toEqual(["memory/app/memory.md"]);
+        } finally {
+            memory.content = "Prefers short answers.";
+        }
     });
 
     it("reads one stored file at a time, only as the ZIP is written", async () => {
