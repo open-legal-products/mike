@@ -1,5 +1,5 @@
 import React, { useEffect, useState, type ReactNode } from "react";
-import { useReasoningDisclosure, DocFindBlockUI, DocReadBlockUI } from "@mike/ui";
+import { useReasoningDisclosure, DocReadBlockUI } from "@mike/ui";
 import { ChevronDown } from "lucide-react";
 import { Markdown } from "../../../../shared/chat/Markdown";
 
@@ -161,33 +161,6 @@ export function DocReadBlock({
       filename={filename}
       isStreaming={isStreaming}
       showConnector={showConnector}
-    />
-  );
-}
-
-export function DocFindBlock({
-  filename,
-  query,
-  totalMatches,
-  isStreaming,
-  showConnector,
-  onClick,
-}: {
-  filename: string;
-  query: string;
-  totalMatches: number;
-  isStreaming?: boolean;
-  showConnector?: boolean;
-  onClick?: () => void;
-}): React.ReactElement {
-  return (
-    <DocFindBlockUI
-      filename={filename}
-      query={query}
-      totalMatches={totalMatches}
-      isStreaming={isStreaming}
-      showConnector={showConnector}
-      onClick={onClick}
     />
   );
 }

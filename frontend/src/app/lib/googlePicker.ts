@@ -69,7 +69,7 @@ function loadGoogleApiScript(): Promise<void> {
 }
 
 /** Loads gapi and its picker module once; a failed load can be retried. */
-export function loadGooglePicker(): Promise<GooglePickerApi> {
+function loadGooglePicker(): Promise<GooglePickerApi> {
     pickerApi ??= (async () => {
         if (!window.gapi) await loadGoogleApiScript();
         await new Promise<void>((resolve, reject) =>

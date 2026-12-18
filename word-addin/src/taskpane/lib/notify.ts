@@ -48,8 +48,6 @@ import {
 export {
   UserVisibleError,
   describeError,
-  type UserErrorKind,
-  type UserFacingError,
 } from "@mike/client";
 export { notifyInfo, notifySuccess } from "@mike/client";
 
