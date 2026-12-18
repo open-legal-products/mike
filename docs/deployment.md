@@ -763,9 +763,11 @@ request that started it, for up to `STREAM_MAX_LIFETIME_MS` (four hours by
 default), while the user's access token lasts an hour. Set
 `SUPABASE_RUN_TOKEN_SECRET` to the project's JWT secret and the API keeps
 such a run's access: shortly before the token expires it asks the database,
-as that user, whether the session still exists and a run is open, and only
-then signs a token with the same claims that lasts 15 minutes. Signing out,
-requesting account deletion or the run ending stops it at the next exchange.
+as that user, whether the session still exists, and only then signs a token
+with the same claims that lasts 15 minutes. Signing out or requesting
+account deletion stops it at the next exchange, so a run can keep its access
+for up to 15 minutes after either. It stops when the run ends, and what the
+run may write is checked on every write, as for any request.
 
 Whoever holds this secret can sign a token for any user, so give it only to
 an API process that also holds `SUPABASE_SECRET_KEY`. Without it nothing is

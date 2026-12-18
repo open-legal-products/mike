@@ -24906,14 +24906,16 @@ grant execute on function authz.check_request() to authenticated, service_role;
 -- ---------------------------------------------------------------------------
 -- Keeping a long run's access (20261217_01_run_token_renewal.sql)
 -- ---------------------------------------------------------------------------
--- A server-owned run (an assistant turn, a tabular generation) can outlive
--- the access token of the request that started it. In user mode the backend
--- keeps such a run's access by exchanging its token, while still valid, for
--- a short-lived one with the same claims (lib/runTokens.ts). This function
--- is the database's say in that exchange, asked as the user: the session
--- must still exist (signing out ends the run's access) and the user must
--- have a run open. The request gate has already refused an account pending
--- deletion and a session that owes its second factor.
+-- A server-owned run (an assistant turn, a tabular generation or review
+-- chat) can outlive the access token of the request that started it. In
+-- user mode the backend keeps such a run's access by exchanging its token,
+-- while still valid, for a short-lived one with the same claims
+-- (lib/runTokens.ts). This function is the database's say in that exchange,
+-- asked as the user: the session the token belongs to must still exist, so
+-- signing out ends the run's access. The request gate has already refused an
+-- account pending deletion and a session that owes its second factor. What
+-- the run may still touch is decided on each write, as for any request; the
+-- backend stops asking when the run ends.
 
 create or replace function public.run_token_renewable()
 returns boolean
@@ -24929,32 +24931,11 @@ as $$
       where s.id = nullif(auth.jwt() ->> 'session_id', '')::uuid
         and s.user_id = authz.uid()
         and (s.not_after is null or s.not_after > now())
-    )
-    and (
-      exists (
-        select 1
-        from public.assistant_turn_runs r
-        where r.user_id = authz.uid()
-          and r.closed_at is null
-          and r.expires_at > now()
-      )
-      or exists (
-        select 1
-        from public.tabular_reviews t
-        where t.active_generation_id is not null
-          and t.generation_lease_expires_at > now()
-          and authz.role_at_least(authz.review_role(t.id), 'editor')
-      )
     );
 $$;
 
 revoke all on function public.run_token_renewable() from public, anon;
 grant execute on function public.run_token_renewable() to authenticated, service_role;
-
--- 20261217_02_tabular_active_generation_index.sql
-create index if not exists tabular_reviews_active_generation_idx
-  on public.tabular_reviews (id)
-  where active_generation_id is not null;
 
 notify pgrst, 'reload schema';
 
@@ -25196,6 +25177,5 @@ insert into public.schema_migrations (filename) values
   ('20261216_21_authz_review_fixes.sql'),
   ('20261216_22_org_purge_functions.sql'),
   ('20261216_23_sign_in_profile_read.sql'),
-  ('20261217_01_run_token_renewal.sql'),
-  ('20261217_02_tabular_active_generation_index.sql')
+  ('20261217_01_run_token_renewal.sql')
 on conflict (filename) do nothing;

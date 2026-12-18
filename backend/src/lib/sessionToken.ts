@@ -89,7 +89,8 @@ export class SessionToken {
                 this.#schedule(done);
                 return;
             }
-            // Refused: the session ended or no run is open. Not retried.
+            // Refused: the session ended or the account may no longer act.
+            // Final, so not retried.
             this.#keeping = false;
             return;
         } catch (error) {
