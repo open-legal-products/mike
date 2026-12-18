@@ -606,23 +606,34 @@ export async function deleteAccount(): Promise<void> {
 // Settings' "Delete all" actions clear one workspace: `workspace` is
 // "personal" or an organization id; omitted, the server deletes in Personal.
 
-export async function deleteAllChats(workspace?: string): Promise<void> {
-    return apiRequest<void>("chat.turn", workspacePath("/user/chats", workspace), {
+/**
+ * What a "Delete all" did. It deletes only what the person could delete one
+ * at a time; `kept` counts the rest, such as their chats in a project where
+ * they are now a Viewer.
+ */
+export interface BulkDeleteOutcome {
+    deleted: number;
+    kept: number;
+}
+
+export async function deleteAllChats(workspace?: string): Promise<BulkDeleteOutcome> {
+    return apiRequest<BulkDeleteOutcome>("chat.turn", workspacePath("/user/chats", workspace), {
         method: "DELETE",
     });
 }
 
-export async function deleteAllProjects(workspace?: string): Promise<void> {
-    await apiRequest<void>("projects.manage", workspacePath("/user/projects", workspace), {
+export async function deleteAllProjects(workspace?: string): Promise<BulkDeleteOutcome> {
+    const outcome = await apiRequest<BulkDeleteOutcome>("projects.manage", workspacePath("/user/projects", workspace), {
         method: "DELETE",
     });
     notifyProjectsChanged();
+    return outcome;
 }
 
 export async function deleteAllTabularReviews(
     workspace?: string,
-): Promise<void> {
-    return apiRequest<void>("tabular.run", workspacePath("/user/tabular-reviews", workspace), {
+): Promise<BulkDeleteOutcome> {
+    return apiRequest<BulkDeleteOutcome>("tabular.run", workspacePath("/user/tabular-reviews", workspace), {
         method: "DELETE",
     });
 }
@@ -633,33 +644,49 @@ export async function deleteAllMemories(workspace?: string): Promise<void> {
     });
 }
 
-export async function deleteAllLibrary(workspace?: string): Promise<void> {
-    return apiRequest<void>("documents.directory", workspacePath("/user/library", workspace), {
+export async function deleteAllLibrary(workspace?: string): Promise<BulkDeleteOutcome> {
+    return apiRequest<BulkDeleteOutcome>("documents.directory", workspacePath("/user/library", workspace), {
         method: "DELETE",
     });
 }
 
-export async function deleteAllPlaybooks(workspace?: string): Promise<void> {
-    return apiRequest<void>("playbooks.save", workspacePath("/user/playbooks", workspace), {
+export async function deleteAllPlaybooks(workspace?: string): Promise<BulkDeleteOutcome> {
+    return apiRequest<BulkDeleteOutcome>("playbooks.save", workspacePath("/user/playbooks", workspace), {
         method: "DELETE",
     });
 }
 
-export async function deleteAllSkills(workspace?: string): Promise<void> {
-    return apiRequest<void>("skills.run", workspacePath("/user/skills", workspace), {
+export async function deleteAllSkills(workspace?: string): Promise<BulkDeleteOutcome> {
+    return apiRequest<BulkDeleteOutcome>("skills.run", workspacePath("/user/skills", workspace), {
         method: "DELETE",
     });
+}
+
+/** What "Delete all data" deleted and kept, kind by kind. */
+export interface WorkspaceDataOutcome {
+    projects: BulkDeleteOutcome;
+    chats: BulkDeleteOutcome;
+    tabular_reviews: BulkDeleteOutcome;
+    library: BulkDeleteOutcome;
+    playbooks: BulkDeleteOutcome;
+    skills: BulkDeleteOutcome;
+    /**
+     * The person's export files of the workspace; one still being built is
+     * canceled and its files removed. Absent from a backend that predates it.
+     */
+    exports?: BulkDeleteOutcome;
 }
 
 /**
  * Everything each "Delete all" above reaches, in one request. The account,
  * its settings and memberships stay.
  */
-export async function deleteAllData(workspace?: string): Promise<void> {
-    await apiRequest<void>("account.clear", workspacePath("/user/data", workspace), {
+export async function deleteAllData(workspace?: string): Promise<WorkspaceDataOutcome> {
+    const outcome = await apiRequest<WorkspaceDataOutcome>("account.clear", workspacePath("/user/data", workspace), {
         method: "DELETE",
     });
     notifyProjectsChanged();
+    return outcome;
 }
 
 export type MemoryStatus = "idle" | "scheduled" | "processing" | "failed";
@@ -788,12 +815,20 @@ export type UserExportType =
     | "skills"
     | "audit-csv"
     | "documents-zip"
-    | "memory-zip";
+    | "memory-zip"
+    | "everything-zip";
+
+/** One file of a finished export that the backend split into parts. */
+export type UserExportPart = {
+    part: number;
+    filename: string;
+    size_bytes: number | null;
+};
 
 export type UserExportStatus =
     | { status: "pending" }
     | { status: "failed" }
-    | { status: "done"; filename: string | null };
+    | { status: "done"; filename: string | null; parts?: UserExportPart[] };
 
 /**
  * `params` carries the inputs of the filtered exports — the History CSV's
@@ -820,12 +855,14 @@ export async function getUserExportStatus(
     );
 }
 
-export async function downloadUserExport(exportId: string): Promise<{
+/** `part` picks one part of an export split into parts, from 1. */
+export async function downloadUserExport(exportId: string, part?: number): Promise<{
     blob: Blob;
     filename: string | null;
 }> {
+    const path = `/user/exports/${encodeURIComponent(exportId)}/download`;
     return apiBlobRequest(
-        "export.build", `/user/exports/${encodeURIComponent(exportId)}/download`,
+        "export.build", part === undefined ? path : `${path}?part=${part}`,
     );
 }
 
@@ -1995,6 +2032,8 @@ export async function deleteOrgData(
     kind: OrgDataKind,
 ): Promise<void> {
     await apiRequest("organizations.manage", `/orgs/${orgId}/data/${kind}`, { method: "DELETE" });
+    // Purging the organization's projects empties members' project lists.
+    if (kind === "projects") notifyProjectsChanged();
 }
 
 /**
@@ -4766,7 +4805,7 @@ export async function listAllPlaybookRuns(
     return apiRequest("playbooks.review", `/playbooks/runs${query}`);
 }
 
-/** Deletes one of the caller's runs; one still running is refused. */
+/** Deletes one of the caller's runs; one still running is stopped first. */
 export async function deletePlaybookRun(runId: string): Promise<void> {
     return apiRequest("playbooks.review", `/playbooks/runs/${encodeURIComponent(runId)}`, {
         method: "DELETE",

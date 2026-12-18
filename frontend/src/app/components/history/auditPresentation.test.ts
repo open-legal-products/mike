@@ -154,6 +154,7 @@ describe("audit event presentation", () => {
     ["export.library", "Library exported", "Library export", "Library"],
     ["export.playbooks", "Playbooks exported", "Playbooks export", "Playbooks"],
     ["export.skills", "Skills exported", "Skills export", "Skills"],
+    ["export.everything", "Everything exported", "Export of everything", "Everything"],
   ])("labels a %s job, whether it finished or not", (action, done, operation, type) => {
     const exported = { ...event, action, title: null, surface: "account", detail: { format: "json" } };
     expect(auditAction(exported)).toBe(done);

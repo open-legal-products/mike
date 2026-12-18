@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+    bulkDeleteLibraryDocuments,
     deleteAllChats,
     deleteAllData,
     deleteAllLibrary,
@@ -10,11 +11,14 @@ import {
     deleteAllProjects,
     deleteAllSkills,
     deleteAllTabularReviews,
+    listLibraryDocumentIds,
     downloadUserExport,
     getUserExportStatus,
     startUserExport,
 } from "@/app/lib/mikeApi";
 import PrivacyDataPage from "./page";
+import { subscribeProjectChanges } from "@/app/lib/projectChanges";
+import { subscribeTabularReviewChanges } from "@/app/lib/tabularReviewChanges";
 import { ToastViewportUI, clearToasts } from "@mike/ui";
 
 // The export buttons drive the async job flow: schedule → poll → download.
@@ -30,10 +34,13 @@ vi.mock("@/app/lib/mikeApi", () => ({
     deleteAllProjects: vi.fn(),
     deleteAllSkills: vi.fn(),
     deleteAllTabularReviews: vi.fn(),
+    listLibraryDocumentIds: vi.fn(),
+    bulkDeleteLibraryDocuments: vi.fn(),
     startUserExport: vi.fn(),
     getUserExportStatus: vi.fn(),
     downloadUserExport: vi.fn(),
     isMfaRequiredError: () => false,
+    reportedUpstreamMessage: () => null,
 }));
 
 const chatHistory = vi.hoisted(() => ({
@@ -71,6 +78,16 @@ vi.mock("@/app/components/popups/MfaVerificationPopup", () => ({
     needsMfaVerification: async () => false,
 }));
 
+const NONE = { deleted: 0, kept: 0 };
+const NOTHING_KEPT = {
+    projects: NONE,
+    chats: NONE,
+    tabular_reviews: NONE,
+    library: NONE,
+    playbooks: NONE,
+    skills: NONE,
+};
+
 const mockedStart = vi.mocked(startUserExport);
 const mockedStatus = vi.mocked(getUserExportStatus);
 const mockedDownload = vi.mocked(downloadUserExport);
@@ -97,11 +114,11 @@ describe("privacy-data async exports", () => {
             .mockResolvedValueOnce({ status: "pending" })
             .mockResolvedValueOnce({
                 status: "done",
-                filename: "mike-account-export-u1.json",
+                filename: "mike-chat-export-u1.json",
             });
         mockedDownload.mockResolvedValue({
             blob: new Blob(["{}"], { type: "application/json" }),
-            filename: "mike-account-export-u1.json",
+            filename: "mike-chat-export-u1.json",
         });
         // jsdom has no createObjectURL.
         globalThis.URL.createObjectURL = vi.fn(() => "blob:mock");
@@ -109,13 +126,13 @@ describe("privacy-data async exports", () => {
 
         render(<PrivacyDataPage />);
         await userEvent.click(
-            screen.getByRole("button", { name: "Export all data" }),
+            screen.getByRole("button", { name: "Export chats" }),
         );
 
         await waitFor(() =>
             expect(mockedDownload).toHaveBeenCalledWith("job-9"),
         );
-        expect(mockedStart).toHaveBeenCalledWith("account", {
+        expect(mockedStart).toHaveBeenCalledWith("chats", {
             workspace: "personal",
         });
         expect(mockedStatus).toHaveBeenCalledTimes(2);
@@ -233,7 +250,7 @@ describe("privacy-data async exports", () => {
             allow_member_deletes: true,
         };
         workspaceState.organizations = [workspaceState.activeOrganization];
-        mockedDeleteChats.mockResolvedValue();
+        mockedDeleteChats.mockResolvedValue({ deleted: 2, kept: 0 });
 
         render(<PrivacyDataPage />);
         expect(screen.queryByText(/Acme LLP only/)).toBeNull();
@@ -257,6 +274,145 @@ describe("privacy-data async exports", () => {
         await waitFor(() =>
             expect(mockedDeleteChats).toHaveBeenCalledWith("org-1"),
         );
+    });
+
+    it("says how many chats were kept because the person is a viewer", async () => {
+        clearToasts();
+        mockedDeleteChats.mockResolvedValue({ deleted: 12, kept: 3 });
+
+        render(
+            <>
+                <PrivacyDataPage />
+                <ToastViewportUI />
+            </>,
+        );
+        await userEvent.click(
+            screen.getByRole("button", { name: "Delete all chats" }),
+        );
+        await userEvent.click(
+            screen.getAllByRole("button", { name: "Delete" }).at(-1)!,
+        );
+
+        expect(
+            await screen.findByText(
+                "Deleted 12 chats. 3 were kept because you're a viewer in those projects, or no longer have access.",
+            ),
+        ).toBeVisible();
+        clearToasts();
+    });
+
+    it("says nothing extra when every review was deleted", async () => {
+        clearToasts();
+        vi.mocked(deleteAllTabularReviews).mockResolvedValue({ deleted: 4, kept: 0 });
+
+        render(
+            <>
+                <PrivacyDataPage />
+                <ToastViewportUI />
+            </>,
+        );
+        await userEvent.click(
+            screen.getByRole("button", { name: "Delete all tabular reviews" }),
+        );
+        await userEvent.click(
+            screen.getAllByRole("button", { name: "Delete" }).at(-1)!,
+        );
+
+        await waitFor(() =>
+            expect(deleteAllTabularReviews).toHaveBeenCalledWith("personal"),
+        );
+        expect(screen.queryByText("Some items were kept")).toBeNull();
+    });
+
+    it.each([
+        [
+            "Delete all playbooks",
+            deleteAllPlaybooks,
+            { deleted: 3, kept: 1 },
+            "Deleted 3 playbooks and reviews. 1 was kept because you're no longer the playbook's owner.",
+        ],
+        [
+            "Delete all skills",
+            deleteAllSkills,
+            { deleted: 1, kept: 2 },
+            "Deleted 1 skill. 2 were kept because you're no longer their owner, or no longer have access.",
+        ],
+    ] as const)("%s says how many it kept", async (name, remove, outcome, notice) => {
+        clearToasts();
+        vi.mocked(remove).mockResolvedValue(outcome);
+
+        render(
+            <>
+                <PrivacyDataPage />
+                <ToastViewportUI />
+            </>,
+        );
+        await userEvent.click(screen.getByRole("button", { name }));
+        await userEvent.click(
+            screen.getAllByRole("button", { name: "Delete" }).at(-1)!,
+        );
+
+        expect(await screen.findByText(notice)).toBeVisible();
+        clearToasts();
+    });
+
+    it("Delete all data says, kind by kind, what it kept", async () => {
+        clearToasts();
+        vi.mocked(deleteAllData).mockResolvedValue({
+            ...NOTHING_KEPT,
+            chats: { deleted: 5, kept: 1 },
+            skills: { deleted: 0, kept: 1 },
+        });
+
+        render(
+            <>
+                <PrivacyDataPage />
+                <ToastViewportUI />
+            </>,
+        );
+        await userEvent.click(screen.getByRole("button", { name: "Delete everything" }));
+        await userEvent.click(
+            screen.getAllByRole("button", { name: "Delete" }).at(-1)!,
+        );
+
+        expect(
+            await screen.findByText(
+                "Deleted 5 chats. 1 was kept because you're a viewer in that project, or no longer have access. Deleted 0 skills. 1 was kept because you're no longer its owner, or no longer have access.",
+            ),
+        ).toBeVisible();
+        clearToasts();
+    });
+
+    it("reloads chats, projects and reviews when Delete everything fails part-way", async () => {
+        clearToasts();
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        chatHistory.loadChats.mockClear();
+        const projects = vi.fn();
+        const reviews = vi.fn();
+        const stopProjects = subscribeProjectChanges(projects);
+        const stopReviews = subscribeTabularReviewChanges(reviews);
+        vi.mocked(deleteAllData).mockRejectedValue(
+            Object.assign(new Error("library failed"), { status: 500 }),
+        );
+
+        render(
+            <>
+                <PrivacyDataPage />
+                <ToastViewportUI />
+            </>,
+        );
+        await userEvent.click(screen.getByRole("button", { name: "Delete everything" }));
+        await userEvent.click(
+            screen.getAllByRole("button", { name: "Delete" }).at(-1)!,
+        );
+
+        // Projects and chats it deleted before failing must leave the lists.
+        await waitFor(() => expect(chatHistory.loadChats).toHaveBeenCalled());
+        expect(projects).toHaveBeenCalled();
+        expect(reviews).toHaveBeenCalled();
+        stopProjects();
+        stopReviews();
+        clearToasts();
     });
 
     it("re-asks for confirmation when Retry follows a failed deletion", async () => {
@@ -350,14 +506,13 @@ describe("privacy-data async exports", () => {
         expect(screen.getByText("Delete data")).toBeVisible();
     });
 
-    it("lists every export and deletion, with all data first and last", () => {
+    it("lists every export and deletion, with everything last in each", () => {
         render(<PrivacyDataPage />);
 
         const exports = screen
             .getAllByRole("button", { name: /^Export / })
             .map((button) => button.getAttribute("aria-label"));
         expect(exports).toEqual([
-            "Export all data",
             "Export chats",
             "Export projects",
             "Export library",
@@ -365,9 +520,10 @@ describe("privacy-data async exports", () => {
             "Export playbooks",
             "Export skills",
             "Export memory",
+            "Export everything",
         ]);
         const deletes = screen
-            .getAllByRole("button", { name: /^Delete all / })
+            .getAllByRole("button", { name: /^Delete / })
             .map((button) => button.getAttribute("aria-label"));
         expect(deletes).toEqual([
             "Delete all chats",
@@ -377,7 +533,7 @@ describe("privacy-data async exports", () => {
             "Delete all playbooks",
             "Delete all skills",
             "Delete all memory",
-            "Delete all data",
+            "Delete everything",
         ]);
     });
 
@@ -423,7 +579,7 @@ describe("privacy-data async exports", () => {
     ] as const)(
         "%s confirms, then deletes in the active workspace",
         async (name, title, remove) => {
-            vi.mocked(remove).mockResolvedValue();
+            vi.mocked(remove).mockResolvedValue(NONE);
 
             render(<PrivacyDataPage />);
             await userEvent.click(screen.getByRole("button", { name }));
@@ -440,11 +596,11 @@ describe("privacy-data async exports", () => {
     );
 
     it("deletes all data in one request, then reloads the chat list", async () => {
-        vi.mocked(deleteAllData).mockResolvedValue();
+        vi.mocked(deleteAllData).mockResolvedValue(NOTHING_KEPT);
 
         render(<PrivacyDataPage />);
         await userEvent.click(
-            screen.getByRole("button", { name: "Delete all data" }),
+            screen.getByRole("button", { name: "Delete everything" }),
         );
         expect(screen.getByText("Delete all data?")).toBeVisible();
         // Once in the row, once in the confirmation.
@@ -470,7 +626,7 @@ describe("privacy-data async exports", () => {
             role: "owner",
         };
         workspaceState.organizations = [workspaceState.activeOrganization];
-        vi.mocked(deleteAllSkills).mockResolvedValue();
+        vi.mocked(deleteAllSkills).mockResolvedValue(NONE);
 
         render(<PrivacyDataPage />);
         await userEvent.click(
@@ -487,5 +643,119 @@ describe("privacy-data async exports", () => {
         );
         // Deleting skills leaves chats alone, so the list is not reloaded.
         expect(chatHistory.loadChats).not.toHaveBeenCalled();
+    });
+});
+
+describe("privacy-data whole-account actions", () => {
+    it("offers one Export everything and one Delete everything, to everyone", () => {
+        render(<PrivacyDataPage />);
+        expect(screen.getAllByRole("button", { name: "Export everything" })).toHaveLength(1);
+        expect(screen.getAllByRole("button", { name: "Delete everything" })).toHaveLength(1);
+        expect(screen.queryByRole("button", { name: "Export all data" })).toBeNull();
+    });
+
+    it("puts each whole-account action in a card of its own below the feature rows, with an \"all\" button", () => {
+        render(<PrivacyDataPage />);
+        for (const [name, featureRow, text] of [
+            ["Export everything", "Export memory", "Export all"],
+            ["Delete everything", "Delete all memory", "Delete all"],
+        ] as const) {
+            const button = screen.getByRole("button", { name });
+            expect(button).toHaveTextContent(text);
+            const feature = screen.getByRole("button", { name: featureRow });
+            expect(feature.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            const card = (element: HTMLElement) => element.closest("section > div");
+            expect(card(button)).not.toBe(card(feature));
+        }
+    });
+
+    it("asks the backend for one archive of the workspace and downloads it", async () => {
+        mockedStart.mockResolvedValue({ export_id: "everything" });
+        mockedStatus.mockResolvedValue({
+            status: "done",
+            filename: "mike-export-everything-u1.zip",
+            parts: [{ part: 1, filename: "mike-export-everything-u1.zip", size_bytes: 10 }],
+        });
+        mockedDownload.mockResolvedValue({ blob: new Blob(["zip"]), filename: null });
+        globalThis.URL.createObjectURL = vi.fn(() => "blob:mock");
+        globalThis.URL.revokeObjectURL = vi.fn();
+        const clicked: string[] = [];
+        const click = vi
+            .spyOn(HTMLAnchorElement.prototype, "click")
+            .mockImplementation(function (this: HTMLAnchorElement) {
+                clicked.push(this.download);
+            });
+
+        render(<PrivacyDataPage />);
+        await userEvent.click(screen.getByRole("button", { name: "Export everything" }));
+
+        await waitFor(() => expect(mockedDownload).toHaveBeenCalledTimes(1));
+        // One request: the backend builds the archive, the browser runs no
+        // chain of exports and zips nothing.
+        expect(mockedStart).toHaveBeenCalledTimes(1);
+        expect(mockedStart).toHaveBeenCalledWith("everything-zip", { workspace: "personal" });
+        expect(mockedDownload).toHaveBeenCalledWith("everything", 1);
+        expect(clicked).toEqual(["mike-export-everything-u1.zip"]);
+        click.mockRestore();
+    });
+
+    it("downloads each part of an archive the backend split, one after another", async () => {
+        mockedStart.mockResolvedValue({ export_id: "everything" });
+        mockedStatus.mockResolvedValue({
+            status: "done",
+            filename: "a-part-1-of-3.zip",
+            parts: [1, 2, 3].map((part) => ({ part, filename: `a-part-${part}-of-3.zip`, size_bytes: null })),
+        });
+        mockedDownload.mockResolvedValue({ blob: new Blob(["zip"]), filename: null });
+        globalThis.URL.createObjectURL = vi.fn(() => "blob:mock");
+        globalThis.URL.revokeObjectURL = vi.fn();
+        const clicked: string[] = [];
+        const click = vi
+            .spyOn(HTMLAnchorElement.prototype, "click")
+            .mockImplementation(function (this: HTMLAnchorElement) {
+                clicked.push(this.download);
+            });
+
+        render(<PrivacyDataPage />);
+        await userEvent.click(screen.getByRole("button", { name: "Export everything" }));
+
+        await waitFor(() => expect(mockedDownload).toHaveBeenCalledTimes(3));
+        expect(mockedDownload.mock.calls.map(([, part]) => part)).toEqual([1, 2, 3]);
+        expect(clicked).toEqual(["a-part-1-of-3.zip", "a-part-2-of-3.zip", "a-part-3-of-3.zip"]);
+        click.mockRestore();
+    });
+
+    it("reports a failed archive build with a retry", async () => {
+        mockedStart.mockResolvedValue({ export_id: "everything" });
+        mockedStatus.mockResolvedValue({ status: "failed" });
+
+        render(<PrivacyDataPage />);
+        await userEvent.click(screen.getByRole("button", { name: "Export everything" }));
+
+        await waitFor(() => expect(mockedStatus).toHaveBeenCalled());
+        expect(mockedDownload).not.toHaveBeenCalled();
+        await waitFor(() =>
+            expect(screen.getByRole("button", { name: "Export everything" })).not.toBeDisabled(),
+        );
+    });
+
+    it("deletes everything on the backend, in one request, only after the confirmation", async () => {
+        vi.mocked(deleteAllData).mockResolvedValue(NOTHING_KEPT);
+
+        render(<PrivacyDataPage />);
+        await userEvent.click(screen.getByRole("button", { name: "Delete everything" }));
+        expect(await screen.findByText("Delete all data?")).toBeInTheDocument();
+        expect(deleteAllData).not.toHaveBeenCalled();
+
+        await userEvent.click(
+            screen.getAllByRole("button", { name: "Delete" }).at(-1)!,
+        );
+
+        await waitFor(() => expect(deleteAllData).toHaveBeenCalledWith("personal"));
+        // No browser-side sequence: the backend runs every step.
+        expect(deleteAllProjects).not.toHaveBeenCalled();
+        expect(mockedDeleteChats).not.toHaveBeenCalled();
+        expect(listLibraryDocumentIds).not.toHaveBeenCalled();
+        expect(bulkDeleteLibraryDocuments).not.toHaveBeenCalled();
     });
 });
