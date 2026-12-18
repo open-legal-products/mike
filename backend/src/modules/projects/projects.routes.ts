@@ -190,6 +190,7 @@ projectsRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
 
   const result = await createProject(db, {
     userId,
+    userEmail: res.locals.userEmail as string | undefined,
     name,
     cm_number,
     practice,
