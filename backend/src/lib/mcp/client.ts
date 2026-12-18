@@ -188,7 +188,7 @@ function sanitizeToolPart(value: string, fallback: string) {
 
 function toolSlug(toolName: string) {
     const sanitized = sanitizeToolPart(toolName, "tool");
-    if (sanitized.length <= TOOL_SLUG_MAX_LENGTH) return sanitized;
+    if (sanitized === toolName && sanitized.length <= TOOL_SLUG_MAX_LENGTH) return sanitized;
 
     const prefixLength =
         TOOL_SLUG_MAX_LENGTH -

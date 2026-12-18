@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
+  listTools: vi.fn(),
   callTool: vi.fn(),
   connect: vi.fn(),
   urls: [] as string[],
 }));
 vi.mock("@modelcontextprotocol/sdk/client/index.js", () => ({
   Client: class {
+    listTools = mocks.listTools;
     connect = mocks.connect;
     callTool = mocks.callTool;
     close = async () => {};
@@ -28,13 +30,14 @@ vi.mock("./client", async (original) => ({
   ...(await original<typeof import("./client")>()),
   validateRemoteMcpUrl: async (url: string) => url,
 }));
-import { authConfigPatch, isMcpWriteTool } from "./client";
+import { authConfigPatch, isMcpWriteTool, openaiToolName } from "./client";
 import {
   executeMcpToolCall,
   executeApprovedMcpToolCall,
   planMcpToolCall,
+  refreshUserMcpConnectorTools,
 } from "./servers";
-import type { Db } from "./types";
+import type { ConnectorRow, Db } from "./types";
 import { personalConnectorOwner } from "../connectorOwner";
 function fixture(
   annotations: Record<string, unknown> | undefined = { readOnlyHint: false },
@@ -66,16 +69,37 @@ function fixture(
     encrypted_access_token: "original-token",
   };
   let table = "";
+  let requestedName: string | undefined;
+  const upsert = vi.fn(async (rows: Record<string, unknown>[], options: { onConflict: string }) => {
+    expect(options.onConflict).toBe("connector_id,tool_name");
+    for (const row of rows) {
+      expect(row.connector_id).toBe(tool.connector_id);
+      expect(row.tool_name).toBe(tool.tool_name);
+      Object.assign(tool, row);
+    }
+    return { error: null };
+  });
   const chain = {
     select: () => chain,
-    eq: () => chain,
+    eq: (key: string, value: unknown) => {
+      if (key === "openai_tool_name") requestedName = String(value);
+      return chain;
+    },
     filter: () => chain,
+    order: () => chain,
+    upsert,
+    then: (resolve: (value: unknown) => unknown) =>
+      Promise.resolve({ data: [{ ...tool }], error: null }).then(resolve),
     maybeSingle: async () => ({
       data: table === "user_mcp_oauth_tokens" ? { ...token } : null,
       error: null,
     }),
     single: async () => ({
-      data: { ...tool, user_mcp_connectors: { ...connector } },
+      data: table === "user_mcp_connectors"
+        ? { ...connector }
+        : requestedName !== undefined && requestedName !== tool.openai_tool_name
+          ? null
+          : { ...tool, user_mcp_connectors: { ...connector } },
       error: null,
     }),
     insert: async () => ({ error: null }),
@@ -83,10 +107,11 @@ function fixture(
   const db = {
     from: (name: string) => {
       table = name;
+      requestedName = undefined;
       return chain;
     },
   } as unknown as Db;
-  return { connector, tool, db, token };
+  return { connector, tool, db, token, upsert };
 }
 beforeEach(() => {
   vi.clearAllMocks();
@@ -101,6 +126,55 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.unstubAllEnvs());
+it.each([true, false])("refreshes a noncanonical name without replacing row identity or enabled=%s", async (enabled) => {
+  const { connector, tool, db, upsert } = fixture();
+  tool.tool_name = "send-message";
+  tool.openai_tool_name = openaiToolName(connector as ConnectorRow, "send_message");
+  tool.enabled = enabled;
+  const oldName = tool.openai_tool_name;
+  mocks.listTools.mockResolvedValue({ tools: [{ name: tool.tool_name, inputSchema: { type: "object" } }] });
+
+  const summary = await refreshUserMcpConnectorTools("u1", connector.id, db);
+
+  expect(upsert).toHaveBeenCalledOnce();
+  expect(upsert.mock.calls[0][0][0]).not.toHaveProperty("id");
+  expect(upsert.mock.calls[0][0][0]).not.toHaveProperty("enabled");
+  expect(tool).toMatchObject({ id: "t1", tool_name: "send-message", enabled });
+  expect(tool.openai_tool_name).not.toBe(oldName);
+  expect(summary.tools).toEqual([expect.objectContaining({ id: "t1", toolName: "send-message", enabled })]);
+});
+it("refuses a pending approval after refresh changes the model-facing name", async () => {
+  const { connector, tool, db } = fixture();
+  connector.require_write_approval = true;
+  tool.tool_name = "send-message";
+  tool.openai_tool_name = openaiToolName(connector as ConnectorRow, "send_message");
+  const owner = personalConnectorOwner("u1");
+  const plan = await planMcpToolCall(owner, tool.openai_tool_name, { text: "reviewed" }, db);
+  if (plan.type !== "approval") throw new Error("expected approval");
+  mocks.listTools.mockResolvedValue({ tools: [{ name: tool.tool_name, inputSchema: { type: "object" } }] });
+  await refreshUserMcpConnectorTools("u1", connector.id, db);
+
+  const result = await executeApprovedMcpToolCall(owner, { ...plan.item, id: "a1" }, db);
+
+  expect(tool.id).toBe(plan.item.binding.type === "mcp" && plan.item.binding.tool_id);
+  expect(tool.openai_tool_name).toBe(openaiToolName(connector as ConnectorRow, tool.tool_name));
+  expect(result.event).toMatchObject({ status: "error", approval_id: "a1" });
+  expect(mocks.callTool).not.toHaveBeenCalled();
+});
+it("refuses a call whose model-facing name changes while the connection opens", async () => {
+  const { connector, tool, db } = fixture();
+  tool.tool_name = "send-message";
+  tool.openai_tool_name = openaiToolName(connector as ConnectorRow, "send_message");
+  const oldName = tool.openai_tool_name;
+  mocks.connect.mockImplementation(async () => {
+    tool.openai_tool_name = openaiToolName(connector as ConnectorRow, tool.tool_name);
+  });
+
+  const result = await executeMcpToolCall(personalConnectorOwner("u1"), oldName, {}, db);
+
+  expect(result.event.status).toBe("error");
+  expect(mocks.callTool).not.toHaveBeenCalled();
+});
 it("read-only mode must block a write tool whose server omitted annotations", async () => {
   const { connector, tool, db } = fixture({});
   connector.read_only = true;

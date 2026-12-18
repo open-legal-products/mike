@@ -8,6 +8,19 @@ Calendar and [CourtListener](courtlistener.md) are listed the same way. The
 page shows placeholder cards until every connector source has answered, so a
 card never appears in one list and then moves or disappears.
 
+## Tool names and refresh
+
+Mike hashes tool names that change during sanitization, so short names such as
+`get-status` and `get_status` remain distinct. On the first tool refresh after
+this update, noncanonical short tools receive new model-facing names; canonical
+short names and existing long-name mappings stay unchanged. Refresh upserts by
+the original server tool name, preserving tool row IDs and enabled choices.
+Pending approvals for renamed tools are refused rather than rebound; request a
+new approval. Calls recheck the model-facing name and tool identity before
+remote dispatch, so a refresh before that check can refuse an in-flight call.
+Calls already dispatched to the server are not cancelled by this naming change.
+The existing six-hex-character hash is not a guarantee against hash collisions.
+
 ## Workspace availability
 
 Connectors are per workspace. A user keeps a separate set of connections for
