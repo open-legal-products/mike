@@ -17,6 +17,79 @@ vi.mock("../../../lib/storage", () => {
     };
 });
 
+// The bulk deletes ask the same access derivation as the single-item routes.
+// Here it answers from `access.projectRoles` (a project id to the caller's
+// role in it, or null for a project they can no longer open); the
+// caller's own standalone rows are theirs to Own. lib/__tests__/access.test.ts
+// runs the real derivation.
+const access = vi.hoisted(() => ({
+    projectRoles: {} as Record<string, "owner" | "editor" | "viewer" | null>,
+    // A skill id to the caller's role on it, or null for one they can no
+    // longer open; absent is Owner, as its creator is.
+    skillRoles: {} as Record<string, "owner" | "editor" | "viewer" | null>,
+    checked: [] as string[],
+}));
+vi.mock("../../../lib/access", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../../../lib/access")>();
+    return {
+        ...actual,
+        createSharedRowAccessChecker:
+            (_kind: string, userId: string) =>
+            async (row: { id: string; user_id: string | null; project_id: string | null }) => {
+                access.checked.push(row.id);
+                const isCreator = row.user_id === userId;
+                if (!row.project_id)
+                    return isCreator
+                        ? { ok: true, isCreator, orgRole: null, projectRole: "owner" }
+                        : { ok: false };
+                const role = access.projectRoles[row.project_id];
+                if (role === null) return { ok: false };
+                return { ok: true, isCreator, orgRole: null, projectRole: role ?? "owner" };
+            },
+        checkSkillAccess: async (skillId: string) => {
+            access.checked.push(skillId);
+            const role = access.skillRoles[skillId];
+            if (role === null) return { ok: false };
+            return { ok: true, isCreator: true, orgRole: null, projectRole: role ?? "owner" };
+        },
+    };
+});
+
+// The playbook bulk delete runs each playbook's and each review's own single
+// delete (modules/playbooks, tested there). Here each deletes its row, and
+// `playbooks.refused` makes one answer as the single route would refuse it.
+const playbooks = vi.hoisted(() => ({
+    refused: {} as Record<string, 403 | 404 | 409 | 400>,
+    deleted: [] as string[],
+    canceled: [] as string[],
+}));
+vi.mock("../../../modules/playbooks/playbooks.service", () => {
+    class PlaybookRequestError extends Error {
+        constructor(message: string, readonly status: number) {
+            super(message);
+        }
+    }
+    const single =
+        (table: string) =>
+        async (userId: string, id: string, db: any) => {
+            const status = playbooks.refused[id];
+            if (status) throw new PlaybookRequestError("refused", status);
+            let query = db.from(table).delete().eq("id", id);
+            if (table === "playbook_runs") query = query.eq("user_id", userId);
+            const { error } = await query;
+            if (error) throw error;
+            playbooks.deleted.push(id);
+        };
+    return {
+        PlaybookRequestError,
+        cancelPlaybookWork: async (_db: unknown, _userId: string, work: { importIds?: string[] }) => {
+            playbooks.canceled.push(...(work.importIds ?? []));
+        },
+        deletePlaybook: single("playbooks"),
+        deletePlaybookRun: single("playbook_runs"),
+    };
+});
+
 import { deleteFile, listFiles } from "../../../lib/storage";
 import {
     deleteAllUserChats,
@@ -275,6 +348,18 @@ function makeDb(
                     narrow((row) => row[column] !== value);
                     return query;
                 },
+                // PostgREST's "a.eq.x,b.is.null": a row matching any clause.
+                or: (filter: string) => {
+                    const clauses = filter.split(",").map((clause) => {
+                        const [column, operator, value] = clause.split(".");
+                        return (row: Row) =>
+                            operator === "is" && value === "null"
+                                ? row[column] == null
+                                : String(row[column]) === value;
+                    });
+                    narrow((row) => clauses.some((matches) => matches(row)));
+                    return query;
+                },
                 // Keyset pages: rows strictly after the cursor, in key order.
                 // A limit is not needed to end the loop: the page after the
                 // last row is empty.
@@ -378,6 +463,12 @@ function makeDb(
 const ids = (rows: Row[] | undefined) => (rows ?? []).map((row) => row.id);
 
 beforeEach(() => {
+    access.projectRoles = {};
+    access.skillRoles = {};
+    access.checked = [];
+    playbooks.refused = {};
+    playbooks.canceled = [];
+    playbooks.deleted = [];
     vi.stubEnv("DB_JOBS_ENABLED", "false");
     deleteFileMock.mockClear();
     deleteFileMock.mockResolvedValue(undefined as never);
@@ -400,7 +491,8 @@ describe("deleteAllUserChats", () => {
             ],
             tabular_reviews: [
                 { id: "r-personal", user_id: "u1", org_id: null },
-                { id: "r-firm", user_id: "u2", org_id: "o1" },
+                // A colleague's review in a firm project the user can open.
+                { id: "r-firm", user_id: "u2", project_id: "p-firm", org_id: "o1" },
                 { id: "r-other-firm", user_id: "u1", org_id: "o2" },
             ],
             tabular_review_chats: [
@@ -427,7 +519,10 @@ describe("deleteAllUserChats", () => {
 
     it("deletes only the user's Personal assistant, Word, and tabular chats", async () => {
         const { db, tables } = fixture();
-        await deleteAllUserChats(db, "u1", null);
+        await expect(deleteAllUserChats(db, "u1", null, "u1@x.test")).resolves.toEqual({
+            deleted: 3,
+            kept: 0,
+        });
         expect(ids(tables.chats)).toEqual(["c-firm", "c-other-firm", "c-colleague"]);
         expect(ids(tables.tabular_review_chats)).toEqual([
             "tc-firm",
@@ -442,7 +537,10 @@ describe("deleteAllUserChats", () => {
 
     it("deletes only the user's chats in the organization named", async () => {
         const { db, tables } = fixture();
-        await deleteAllUserChats(db, "u1", "o1");
+        await expect(deleteAllUserChats(db, "u1", "o1", "u1@x.test")).resolves.toEqual({
+            deleted: 3,
+            kept: 0,
+        });
         expect(ids(tables.chats)).toEqual([
             "c-personal",
             "c-other-firm",
@@ -465,9 +563,79 @@ describe("deleteAllUserChats", () => {
             { chats: [{ id: "c1", user_id: "u1" }], tabular_review_chats: [] },
             { deleteErrors: { chats: "boom" } },
         );
-        await expect(deleteAllUserChats(db, "u1", null)).rejects.toThrow(
+        await expect(deleteAllUserChats(db, "u1", null, "u1@x.test")).rejects.toThrow(
             "Failed to delete assistant chats: boom",
         );
+    });
+
+    describe("deletes only what the user could delete one chat at a time", () => {
+        const roleFixture = () => {
+            access.projectRoles = {
+                "p-owner": "owner",
+                "p-editor": "editor",
+                "p-viewer": "viewer",
+                "p-gone": null,
+            };
+            return makeDb({
+                chats: [
+                    { id: "c-standalone", user_id: "u1", project_id: null, org_id: null },
+                    { id: "c-owner", user_id: "u1", project_id: "p-owner", org_id: null },
+                    { id: "c-editor", user_id: "u1", project_id: "p-editor", org_id: null },
+                    { id: "c-viewer", user_id: "u1", project_id: "p-viewer", org_id: null },
+                    { id: "c-viewer-2", user_id: "u1", project_id: "p-viewer", org_id: null },
+                    { id: "c-gone", user_id: "u1", project_id: "p-gone", org_id: null },
+                ],
+                tabular_reviews: [
+                    { id: "r-viewer", user_id: "u2", project_id: "p-viewer", org_id: null },
+                    { id: "r-gone", user_id: "u2", project_id: "p-gone", org_id: null },
+                ],
+                tabular_review_chats: [
+                    // Review chats are creator-write: a Viewer may still
+                    // delete their own thread on a review they can open.
+                    { id: "tc-viewer", user_id: "u1", review_id: "r-viewer" },
+                    { id: "tc-gone", user_id: "u1", review_id: "r-gone" },
+                ],
+                word_chats: [
+                    { id: "w-personal", user_id: "u1", word_document_id: "wd1", org_id: null },
+                ],
+            });
+        };
+
+        it("keeps a viewer-creator's chats and counts them", async () => {
+            const { db, tables } = roleFixture();
+            await expect(deleteAllUserChats(db, "u1", null, "u1@x.test")).resolves.toEqual({
+                // c-standalone, c-owner, c-editor, w-personal, tc-viewer
+                deleted: 5,
+                // c-viewer, c-viewer-2, c-gone, tc-gone
+                kept: 4,
+            });
+            expect(ids(tables.chats)).toEqual(["c-viewer", "c-viewer-2", "c-gone"]);
+            expect(ids(tables.tabular_review_chats)).toEqual(["tc-gone"]);
+            expect(tables.word_chats).toEqual([]);
+        });
+
+        it("asks the access check about the user's own rows only", async () => {
+            const { db } = roleFixture();
+            await deleteAllUserChats(db, "u1", null, "u1@x.test");
+            expect(access.checked.sort()).toEqual([
+                "c-editor",
+                "c-gone",
+                "c-owner",
+                "c-standalone",
+                "c-viewer",
+                "c-viewer-2",
+                "r-gone",
+                "r-viewer",
+            ]);
+        });
+
+        it("reports nothing kept when there is nothing to delete", async () => {
+            const { db } = makeDb({ chats: [], tabular_review_chats: [], word_chats: [] });
+            await expect(deleteAllUserChats(db, "u1", null, "u1@x.test")).resolves.toEqual({
+                deleted: 0,
+                kept: 0,
+            });
+        });
     });
 });
 
@@ -501,7 +669,10 @@ describe("deleteAllUserTabularReviews", () => {
 
     it("atomically cascades messages, chats, and cells with the Personal reviews", async () => {
         const { db, tables } = fixture();
-        await expect(deleteAllUserTabularReviews(db, "u1", null)).resolves.toBe(2);
+        await expect(deleteAllUserTabularReviews(db, "u1", null, "u1@x.test")).resolves.toEqual({
+            deleted: 2,
+            kept: 0,
+        });
         expect(ids(tables.tabular_reviews)).toEqual(["r-firm", "r-other"]);
         expect(ids(tables.tabular_review_chats)).toEqual(["rc-firm", "rc-other"]);
         expect(ids(tables.tabular_review_chat_messages)).toEqual(["rm-other"]);
@@ -510,16 +681,67 @@ describe("deleteAllUserTabularReviews", () => {
 
     it("deletes only the user's reviews in the organization named", async () => {
         const { db, tables } = fixture();
-        await expect(deleteAllUserTabularReviews(db, "u1", "o1")).resolves.toBe(1);
+        await expect(deleteAllUserTabularReviews(db, "u1", "o1", "u1@x.test")).resolves.toEqual({
+            deleted: 1,
+            kept: 0,
+        });
         expect(ids(tables.tabular_reviews)).toEqual(["r1", "r2", "r-other"]);
         expect(ids(tables.tabular_review_chats)).toEqual(["rc1", "rc-other"]);
     });
 
     it("returns 0 and deletes nothing for a user with no reviews", async () => {
         const { db, tables } = fixture();
-        await expect(deleteAllUserTabularReviews(db, "u3", null)).resolves.toBe(0);
+        await expect(deleteAllUserTabularReviews(db, "u3", null, "u3@x.test")).resolves.toEqual({
+            deleted: 0,
+            kept: 0,
+        });
         expect(tables.tabular_reviews).toHaveLength(4);
         expect(tables.tabular_cells).toHaveLength(2);
+    });
+
+    it("deletes only the reviews the user owns, keeping editor- and viewer-created ones", async () => {
+        access.projectRoles = {
+            "p-owner": "owner",
+            "p-editor": "editor",
+            "p-viewer": "viewer",
+            "p-gone": null,
+        };
+        const { db, tables } = makeDb({
+            tabular_reviews: [
+                { id: "r-standalone", user_id: "u1", project_id: null, org_id: null },
+                { id: "r-owner", user_id: "u1", project_id: "p-owner", org_id: null },
+                { id: "r-editor", user_id: "u1", project_id: "p-editor", org_id: null },
+                { id: "r-viewer", user_id: "u1", project_id: "p-viewer", org_id: null },
+                { id: "r-gone", user_id: "u1", project_id: "p-gone", org_id: null },
+            ],
+            tabular_review_chats: [
+                { id: "rc-viewer", review_id: "r-viewer" },
+                { id: "rc-owner", review_id: "r-owner" },
+            ],
+        });
+        await expect(deleteAllUserTabularReviews(db, "u1", null, "u1@x.test")).resolves.toEqual({
+            deleted: 2,
+            kept: 3,
+        });
+        expect(ids(tables.tabular_reviews)).toEqual(["r-editor", "r-viewer", "r-gone"]);
+        // A kept review keeps its chats.
+        expect(ids(tables.tabular_review_chats)).toEqual(["rc-viewer"]);
+    });
+
+    it("keeps a viewer-creator's review in an organization workspace too", async () => {
+        access.projectRoles = { "p-firm": "viewer" };
+        const { db, tables } = makeDb({
+            tabular_reviews: [
+                { id: "r-firm-standalone", user_id: "u1", project_id: null, org_id: "o1" },
+                { id: "r-firm-viewer", user_id: "u1", project_id: "p-firm", org_id: "o1" },
+                { id: "r-personal", user_id: "u1", project_id: null, org_id: null },
+            ],
+        });
+        await expect(deleteAllUserTabularReviews(db, "u1", "o1", "u1@x.test")).resolves.toEqual({
+            deleted: 1,
+            kept: 1,
+        });
+        expect(ids(tables.tabular_reviews)).toEqual(["r-firm-viewer", "r-personal"]);
     });
 });
 
@@ -561,7 +783,7 @@ describe("deleteAllUserLibrary", () => {
 
     it("deletes the user's Personal files, templates, folders and their stored versions", async () => {
         const { db, tables } = fixture();
-        await expect(deleteAllUserLibrary(db, "u1", null)).resolves.toBe(2);
+        await expect(deleteAllUserLibrary(db, "u1", null)).resolves.toEqual({ deleted: 2, kept: 0 });
         expect(ids(tables.documents)).toEqual([
             "firm-file",
             "project-doc",
@@ -576,7 +798,7 @@ describe("deleteAllUserLibrary", () => {
 
     it("deletes only the user's library in the organization named", async () => {
         const { db, tables } = fixture();
-        await expect(deleteAllUserLibrary(db, "u1", "o1")).resolves.toBe(1);
+        await expect(deleteAllUserLibrary(db, "u1", "o1")).resolves.toEqual({ deleted: 1, kept: 0 });
         expect(ids(tables.documents)).not.toContain("firm-file");
         expect(ids(tables.documents)).toContain("file");
         expect(ids(tables.library_folders)).toEqual(["folder", "subfolder", "colleague-folder"]);
@@ -616,7 +838,7 @@ describe("deleteAllUserSkills", () => {
 
     it("deletes the user's Personal skills with their assets", async () => {
         const { db, tables } = fixture();
-        await expect(deleteAllUserSkills(db, "u1", null)).resolves.toBe(1);
+        await expect(deleteAllUserSkills(db, "u1", null, "u1@example.test")).resolves.toEqual({ deleted: 1, kept: 0 });
         expect(ids(tables.skills)).toEqual(["s-firm", "s-other"]);
         expect(ids(tables.documents)).toEqual(["firm-asset"]);
         expect(ids(tables.quick_actions)).toEqual(["qa-other"]);
@@ -625,9 +847,27 @@ describe("deleteAllUserSkills", () => {
 
     it("deletes only the skills the user created in the organization named", async () => {
         const { db, tables } = fixture();
-        await expect(deleteAllUserSkills(db, "u1", "o1")).resolves.toBe(1);
+        await expect(deleteAllUserSkills(db, "u1", "o1", "u1@example.test")).resolves.toEqual({ deleted: 1, kept: 0 });
         expect(ids(tables.skills)).toEqual(["s1", "s-other"]);
         expect(ids(tables.documents)).toEqual(["asset"]);
+    });
+
+    it("keeps a skill the user could not delete on its own, and counts it", async () => {
+        const { db, tables } = makeDb({
+            skills: [
+                { id: "s-owned", user_id: "u1", org_id: "o1" },
+                { id: "s-demoted", user_id: "u1", org_id: "o1" },
+                { id: "s-gone", user_id: "u1", org_id: "o1" },
+            ],
+        });
+        // An override took them off one; they can no longer open another.
+        access.skillRoles = { "s-demoted": "editor", "s-gone": null };
+
+        await expect(deleteAllUserSkills(db, "u1", "o1", "u1@example.test")).resolves.toEqual({
+            deleted: 1,
+            kept: 2,
+        });
+        expect(ids(tables.skills)).toEqual(["s-demoted", "s-gone"]);
     });
 });
 
@@ -657,26 +897,53 @@ describe("deleteAllUserPlaybooks", () => {
             ],
         });
 
-    it("deletes the user's Personal playbooks, their files, runs and finished imports", async () => {
+    it("deletes the user's Personal playbooks, their files, runs and imports, stopping a running import first", async () => {
         const { db, tables } = fixture();
-        await expect(deleteAllUserPlaybooks(db, "u1", null)).resolves.toBe(1);
+        // The playbook, and their review of someone else's Personal playbook.
+        await expect(deleteAllUserPlaybooks(db, "u1", null, "u1@example.test")).resolves.toEqual({
+            deleted: 2,
+            kept: 0,
+        });
         expect(ids(tables.playbooks)).toEqual(["pb-firm", "pb-colleague", "pb-other"]);
         expect(tables.playbook_sources).toEqual([]);
         expect(tables.playbook_shares).toEqual([]);
-        // Their review of someone else's Personal playbook is Personal too.
         expect(ids(tables.playbook_runs)).toEqual(["run-on-colleague", "run-colleague"]);
-        expect(ids(tables.playbook_imports)).toEqual(["import-running", "import-firm"]);
-        expect(deleteFileMock).toHaveBeenCalledWith("playbooks/u1/pb/source.docx");
-        expect(deleteFileMock).toHaveBeenCalledWith("playbooks/u1/pb/sources/a.pdf");
+        expect(ids(tables.playbook_imports)).toEqual(["import-firm"]);
+        expect(playbooks.canceled).toEqual(["import-running"]);
+        // Each through its own single delete.
+        expect(playbooks.deleted).toEqual(["pb", "run-on-other"]);
+    });
+
+    it("keeps what the single deletes refuse, and counts it", async () => {
+        const { db, tables } = fixture();
+        // No longer the playbook's Owner; a review its playbook's owner removed.
+        playbooks.refused = { "pb-firm": 403, "run-on-colleague": 404 };
+
+        await expect(deleteAllUserPlaybooks(db, "u1", "o1", "u1@example.test")).resolves.toEqual({
+            deleted: 0,
+            kept: 2,
+        });
+        expect(ids(tables.playbooks)).toContain("pb-firm");
+        expect(ids(tables.playbook_runs)).toContain("run-on-colleague");
+    });
+
+    it("fails on a refusal that is not about permission", async () => {
+        const { db } = fixture();
+        playbooks.refused = { pb: 400 };
+        await expect(deleteAllUserPlaybooks(db, "u1", null, "u1@example.test")).rejects.toThrow("refused");
     });
 
     it("deletes the playbooks the user created in the organization named and their reviews there", async () => {
         const { db, tables } = fixture();
-        await expect(deleteAllUserPlaybooks(db, "u1", "o1")).resolves.toBe(1);
+        await expect(deleteAllUserPlaybooks(db, "u1", "o1", "u1@example.test")).resolves.toEqual({
+            deleted: 2,
+            kept: 0,
+        });
         expect(ids(tables.playbooks)).toEqual(["pb", "pb-colleague", "pb-other"]);
         // A colleague's playbook and their own runs stay; this user's review with it goes.
         expect(ids(tables.playbook_runs)).toEqual(["run-own", "run-colleague", "run-on-other"]);
         expect(ids(tables.playbook_imports)).toEqual(["import-done", "import-running"]);
+        expect(playbooks.canceled).toEqual([]);
     });
 });
 
@@ -1504,7 +1771,10 @@ describe("cleanup past PostgREST's max_rows", () => {
             { tabular_reviews: many("r", 1201, { user_id: "u1", org_id: null }) },
             { maxRows: MAX_ROWS },
         );
-        await expect(deleteAllUserTabularReviews(db, "u1", null)).resolves.toBe(1201);
+        await expect(deleteAllUserTabularReviews(db, "u1", null, "u1@x.test")).resolves.toEqual({
+            deleted: 1201,
+            kept: 0,
+        });
         expect(tables.tabular_reviews).toEqual([]);
     });
 
@@ -1522,7 +1792,7 @@ describe("cleanup past PostgREST's max_rows", () => {
             { tabular_reviews: [{ id: "r1", user_id: "u1", org_id: null }] },
             { selectErrors: { tabular_reviews: "connection reset" } },
         );
-        const failure = await deleteAllUserTabularReviews(db, "u1", null).catch(
+        const failure = await deleteAllUserTabularReviews(db, "u1", null, "u1@x.test").catch(
             (error: unknown) => error,
         );
         expect(failure).toBeInstanceOf(Error);
@@ -1556,12 +1826,13 @@ describe("cleanup past PostgREST's max_rows", () => {
     it("deletes every review chat in the workspace, not the first 1000", async () => {
         const { db, tables } = makeDb(
             {
-                tabular_reviews: [{ id: "r1", user_id: "u2", org_id: null }],
+                // A colleague's review in a project shared with the user.
+                tabular_reviews: [{ id: "r1", user_id: "u2", project_id: "p1", org_id: null }],
                 tabular_review_chats: many("rc", 1201, { user_id: "u1", review_id: "r1" }),
             },
             { maxRows: MAX_ROWS },
         );
-        await deleteAllUserChats(db, "u1", null);
+        await deleteAllUserChats(db, "u1", null, "u1@x.test");
         expect(tables.tabular_review_chats).toEqual([]);
     });
 

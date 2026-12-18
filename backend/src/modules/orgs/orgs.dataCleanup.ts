@@ -19,6 +19,7 @@ import { wipeMemoryFiles as wipeMemoryFilesBatch } from "../../lib/memory/files"
 import { dbJobsEnabled } from "../../lib/dbq/runner";
 import { deleteFilesBestEffort } from "../../lib/storage";
 import type { Db } from "../../lib/supabase";
+import { playbookImportJobKey, playbookReviewJobKey } from "../playbooks/playbooks.service";
 
 /** `in(...)` travels in the request URL; 50 uuids stay under the gateway's limit. */
 const BATCH_SIZE = 50;
@@ -206,9 +207,9 @@ async function inlinePlaybookStorageKeys(
 
 /**
  * Every playbook the organization owns, public or private, with its runs,
- * supplementary documents, shares and files, then the finished import
- * records that name it. An import still compiling keeps its record so its
- * own progress updates have a row to land on.
+ * supplementary documents, shares and files, then its import records. A
+ * review still running or an import still compiling is stopped first
+ * (public.cancel_db_jobs), and writes nothing once its row is gone.
  */
 export async function deleteOrgPlaybooks(
     db: Db,
@@ -216,6 +217,7 @@ export async function deleteOrgPlaybooks(
 ): Promise<number> {
     const deleted = await purgeOrgTable(db, "playbooks", orgId, async (ids) => {
         const keys = await inlinePlaybookStorageKeys(db, orgId, ids);
+        await cancelRunningPlaybookWork(db, "playbook_runs", "playbook_id", ids);
         // Runs, sources, shares and overrides cascade in this statement.
         const { error } = await db
             .from("playbooks")
@@ -226,13 +228,33 @@ export async function deleteOrgPlaybooks(
         await deleteFilesBestEffort(keys, "org-playbook-purge");
     });
 
+    await cancelRunningPlaybookWork(db, "playbook_imports", "org_id", [orgId]);
     const { error } = await db
         .from("playbook_imports")
         .delete()
-        .eq("org_id", orgId)
-        .neq("status", "running");
+        .eq("org_id", orgId);
     if (error) fail("Failed to delete organization playbook imports");
     return deleted;
+}
+
+/** Cancel the jobs of the running reviews or imports matched. */
+async function cancelRunningPlaybookWork(
+    db: Db,
+    table: "playbook_runs" | "playbook_imports",
+    column: string,
+    values: string[],
+): Promise<void> {
+    const { data, error } = await db
+        .from(table)
+        .select("id")
+        .in(column, values)
+        .eq("status", "running");
+    if (error) fail(`Failed to load running ${table}`);
+    const ids = ((data ?? []) as { id: string }[]).map((row) => row.id);
+    if (ids.length === 0) return;
+    const key = table === "playbook_runs" ? playbookReviewJobKey : playbookImportJobKey;
+    const cancel = await db.rpc("cancel_db_jobs", { p_dedupe_keys: ids.map(key) });
+    if (cancel.error) fail("Failed to stop running playbook work");
 }
 
 /**
