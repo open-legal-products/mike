@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -15,8 +15,8 @@ import type { Db } from "../../lib/supabase";
 
 // Keeping a long run's access in user mode (20261217_01): a run's token is
 // exchanged for a short-lived one only while the database, asked as that
-// user, says the session exists and a run is open. These tests put the
-// signed tokens to the real data API and gate.
+// user, says the session still exists. These tests put the signed tokens to
+// the real data API and gate.
 const jwtSecret = process.env.SUPABASE_TEST_JWT_SECRET;
 const maybeDescribe = rlsStackAvailable && jwtSecret ? describe : describe.skip;
 
@@ -30,39 +30,23 @@ const userDb = (token: string): Db =>
 maybeDescribe("run token renewal", () => {
     let stack: RlsStack;
     let owner: RlsUser;
-    let other: RlsUser;
     let renew: (token: string) => Promise<string | null>;
 
-    const openRun = (who: RlsUser) => {
-        const id = randomUUID();
-        sql(
-            `insert into public.assistant_turn_runs (message_id, surface, chat_id, user_id, expires_at)
-             values ('${id}', 'chat', '${randomUUID()}', '${who.id}', now() + interval '25 hours')`,
-        );
-        return id;
-    };
-    const closeRuns = (who: RlsUser) =>
-        sql(`update public.assistant_turn_runs set closed_at = now() where user_id = '${who.id}'`);
     const ownProfile = (token: string) =>
         userDb(token).from("user_profiles").select("user_id");
 
     beforeAll(async () => {
         stack = createRlsStack();
         owner = await stack.createUser("run-owner");
-        other = await stack.createUser("run-other");
         renew = runTokenRenewer(userDb, { SUPABASE_RUN_TOKEN_SECRET: jwtSecret })!;
     });
     afterAll(async () => {
         await stack?.cleanup();
     });
 
-    it("is refused while the user has no run open", async () => {
-        closeRuns(owner);
-        expect(await renew(owner.token)).toBeNull();
-    });
-
     it("gives a run a token the data API accepts as the same user, again and again", async () => {
-        openRun(owner);
+        // Asked before any row records the run: the exchange cannot race the
+        // request that opens it.
         const first = await renew(owner.token);
         expect(first).not.toBeNull();
         expect(first).not.toBe(owner.token);
@@ -78,7 +62,6 @@ maybeDescribe("run token renewal", () => {
     });
 
     it("keeps a run's client working past the expiry of the token it started with", async () => {
-        openRun(owner);
         // The owner's own session, as a token with about six seconds left:
         // the data API allows a token 30 seconds past its expiry.
         const claims = JSON.parse(
@@ -112,21 +95,7 @@ maybeDescribe("run token renewal", () => {
         expect((await read(left)).error?.code).toMatch(/^PGRST30/);
     }, 20_000);
 
-    it("does not let one user's open run renew another user's token", async () => {
-        openRun(owner);
-        closeRuns(other);
-        expect(await renew(other.token)).toBeNull();
-    });
-
-    it("stops when the run ends", async () => {
-        openRun(owner);
-        const live = await renew(owner.token);
-        closeRuns(owner);
-        expect(await renew(live!)).toBeNull();
-    });
-
     it("is refused for a token the project did not sign", async () => {
-        openRun(owner);
         const [header, payload] = owner.token.split(".");
         const forged = `${header}.${payload}.${createHmac("sha256", "not-the-secret")
             .update(`${header}.${payload}`)
@@ -134,9 +103,8 @@ maybeDescribe("run token renewal", () => {
         expect(await renew(forged)).toBeNull();
     });
 
-    it("stops when the user signs out, even with a run still open", async () => {
+    it("stops when the user signs out", async () => {
         const leaving = await stack.createUser("run-leaving");
-        openRun(leaving);
         const live = await renew(leaving.token);
         expect(live).not.toBeNull();
         sql(`delete from auth.sessions where user_id = '${leaving.id}'`);
@@ -146,7 +114,6 @@ maybeDescribe("run token renewal", () => {
 
     it("stops for an account whose deletion was requested", async () => {
         const deleting = await stack.createUser("run-deleting");
-        openRun(deleting);
         sql(
             `update public.user_profiles set account_deletion_requested_at = now() where user_id = '${deleting.id}'`,
         );

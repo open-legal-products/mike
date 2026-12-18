@@ -10,10 +10,11 @@ import type { TokenRenewer } from "./sessionToken";
  * backend cannot refresh the user's session for them: the new refresh token
  * could not be handed back to the browser. So a run's token is exchanged
  * instead: while it is still valid, the database is asked, as that user,
- * whether the session still exists and a run is open
- * (public.run_token_renewable), and only then is a token with the same
- * claims and a short life signed. Signing out, deleting the account or the
- * run ending stops the chain at the next exchange.
+ * whether the session still exists (public.run_token_renewable), and only
+ * then is a token with the same claims and a short life signed. Signing out
+ * or deleting the account stops the chain at the next exchange, and the
+ * backend stops exchanging when the run ends (SessionToken.keepFresh). What
+ * the run may still touch is decided on each write, as for any request.
  *
  * Signing needs SUPABASE_RUN_TOKEN_SECRET, the project's JWT secret under a
  * name of its own, so that a deployment gives it to the API on purpose.
