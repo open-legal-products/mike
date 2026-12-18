@@ -3,9 +3,9 @@ import { tableDb } from "../../../__tests__/helpers/tableDb";
 import { conversionJobId } from "../../../lib/queue/conversionQueue";
 
 const queue = vi.hoisted(() => ({ live: new Set<string>() }));
-// With the Redis driver on, a BullMQ entry is only a delivery of a db_jobs
-// row id: it must not keep a document alive. Every lookup would claim one.
-const getJob = vi.hoisted(() => vi.fn(async () => ({ id: "delivery" })));
+// With the Redis driver on, a current BullMQ entry is only a delivery of a
+// db_jobs row id: it must not keep a document alive. Every lookup finds one.
+const getJob = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({ id: "delivery", data: { dbJobId: "row-1" } })));
 vi.mock("../../../lib/dbq/driver", () => ({ redisEnabled: () => true }));
 vi.mock("../../../lib/queue/conversionQueue", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../../lib/queue/conversionQueue")>()),
@@ -20,6 +20,7 @@ vi.mock("../../../lib/dbq/enqueue", () => ({
 // The sweep's resume point is module state: each test starts a fresh pass.
 let sweep: typeof import("../documents.maintenance").sweepStaleProcessingDocuments;
 beforeEach(async () => {
+    getJob.mockImplementation(async () => ({ id: "delivery", data: { dbJobId: "row-1" } }));
     vi.resetModules();
     vi.stubEnv("ASYNC_DOCUMENT_CONVERSION", "true");
     queue.live.clear();
@@ -72,7 +73,17 @@ it("visits every candidate across pages with equal timestamps, then wraps around
     expect(statusOf(fake, "d0001")).toBe("error");
 });
 
-it("judges liveness by the db_jobs row alone, not by a Redis delivery", async () => {
+it("keeps a document whose conversion an earlier release left waiting in Redis", async () => {
+    getJob.mockImplementation(async () => ({ id: "legacy", data: { documentId: "old", versionId: "v-old" } }));
+    const docs = [{ ...orphan("old"), current_version_id: "v-old" }];
+    const fake = tableDb({ documents: docs, document_versions: versionsOf(docs) });
+
+    expect(await sweep(fake.db)).toBe(0);
+
+    expect(statusOf(fake, "old")).toBe("processing");
+});
+
+it("judges liveness by the db_jobs row, not by a current Redis delivery", async () => {
     const docs = [liveDoc("held"), { ...orphan("gone"), current_version_id: "v-gone" }];
     const fake = tableDb({ documents: docs, document_versions: versionsOf(docs) });
 
@@ -80,5 +91,4 @@ it("judges liveness by the db_jobs row alone, not by a Redis delivery", async ()
 
     expect(statusOf(fake, "gone")).toBe("error");
     expect(statusOf(fake, "held")).toBe("processing");
-    expect(getJob).not.toHaveBeenCalled();
 });

@@ -32,6 +32,7 @@
 import { createServerSupabase, type Db } from "../../lib/supabase";
 import { conversionJobId } from "../../lib/queue/conversionQueue";
 import { liveDbJobDedupeKeys } from "../../lib/dbq/enqueue";
+import { queuedRedisJobs } from "../../lib/queue/legacyJobs";
 import { chunkArray } from "../../lib/arrays";
 import { ID_FILTER_BATCH_SIZE, selectInBatches } from "../../lib/batchedQuery";
 import { log } from "../../lib/log";
@@ -121,14 +122,15 @@ export async function sweepStaleProcessingDocuments(
                 jobIdByDoc.set(doc.id, conversionJobId(doc.current_version_id, storagePath));
         }
         // A job whose db_jobs row is still live (pending/running) owns its
-        // document; a terminal job leaves the dedupe index. The row is the
-        // only signal: Redis carries just a delivery of the row id, so a
-        // BullMQ entry does not prove the work is still alive. One query per
-        // 50 keys.
+        // document; a terminal job leaves the dedupe index. One query per 50
+        // keys. A job an earlier release left in Redis has no row yet, so it
+        // is looked up there (queuedRedisJobs).
         const jobIds = [...jobIdByDoc.values()];
         const live = new Set<string>();
         for (const batch of chunkArray(jobIds, ID_FILTER_BATCH_SIZE))
             for (const key of await liveDbJobDedupeKeys(db, batch)) live.add(key);
+        for (const key of await queuedRedisJobs("conversion", jobIds.filter((id) => !live.has(id))))
+            live.add(key);
         stale = rows
             .filter((doc) => !live.has(jobIdByDoc.get(doc.id) ?? ""))
             .map((doc) => doc.id);

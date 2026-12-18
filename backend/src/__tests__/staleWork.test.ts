@@ -17,6 +17,11 @@ vi.mock("../lib/dbq/enqueue", () => ({
         return live;
     },
 }));
+// Jobs an earlier release left in Redis (no db_jobs row yet).
+const queuedRedis = vi.fn(async (_kind: string, _ids: readonly string[]): Promise<string[]> => []);
+vi.mock("../lib/queue/legacyJobs", () => ({
+    queuedRedisJobs: (kind: string, ids: readonly string[]) => queuedRedis(kind, ids),
+}));
 vi.mock("../lib/queue/conversionQueue", () => ({
     conversionJobId: (versionId: string, storagePath: string) =>
         `convert_${versionId}_${storagePath}`,
@@ -156,6 +161,8 @@ beforeEach(() => {
     }
     conversionJobLive.mockReset();
     extractionJobLive.mockReset();
+    queuedRedis.mockReset();
+    queuedRedis.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -207,6 +214,31 @@ describe("sweepStaleProcessingDocuments", () => {
         expect(flipped).toBe(1);
         const updates = db.calls.filter((c) => c.op === "update");
         expect(updates).toHaveLength(1);
+        expect(updates[0].filters["in:id"]).toEqual(["doc-dead"]);
+    });
+
+    it("skips a document whose conversion an earlier release left waiting in Redis", async () => {
+        process.env.ASYNC_DOCUMENT_CONVERSION = "true";
+        conversionJobLive.mockResolvedValue(null); // no db_jobs row yet
+        queuedRedis.mockImplementation(async (_kind, ids) =>
+            ids.filter((id) => id === "convert_ver-old_uploads/old.docx"),
+        );
+        const db = makeDb({
+            documents: [
+                { id: "doc-old", current_version_id: "ver-old" },
+                { id: "doc-dead", current_version_id: "ver-dead" },
+            ],
+            document_versions: [
+                { id: "ver-old", storage_path: "uploads/old.docx" },
+                { id: "ver-dead", storage_path: "uploads/dead.docx" },
+            ],
+        });
+
+        const flipped = await sweepStaleProcessingDocuments(db as never);
+
+        expect(flipped).toBe(1);
+        expect(queuedRedis).toHaveBeenCalledWith("conversion", expect.arrayContaining(["convert_ver-old_uploads/old.docx"]));
+        const updates = db.calls.filter((c) => c.op === "update");
         expect(updates[0].filters["in:id"]).toEqual(["doc-dead"]);
     });
 
@@ -348,6 +380,25 @@ describe("sweepStaleGeneratingCells", () => {
         process.env.ASYNC_TABULAR_EXTRACTION = "true";
         extractionJobLive.mockImplementation(async (jobId: string) =>
             jobId === "extract_rev-1_row-1_2" ? { id: jobId } : null,
+        );
+        const db = makeDb({
+            tabular_reviews: NO_LEASE,
+            tabular_cells: [
+                { id: "c2", review_id: "rev-1", row_id: "row-1", column_index: 2 },
+            ],
+        });
+
+        const flipped = await sweepStaleGeneratingCells(db as never);
+
+        expect(flipped).toBe(0);
+        expect(db.calls.filter((c) => c.op === "update")).toHaveLength(0);
+    });
+
+    it("spares a cell whose extraction an earlier release left waiting in Redis, after its lease lapsed", async () => {
+        process.env.ASYNC_TABULAR_EXTRACTION = "true";
+        extractionJobLive.mockResolvedValue(null); // no db_jobs row yet
+        queuedRedis.mockImplementation(async (kind, ids) =>
+            kind === "extraction" ? ids.filter((id) => id === "extract_rev-1_row-1_2") : [],
         );
         const db = makeDb({
             tabular_reviews: NO_LEASE,

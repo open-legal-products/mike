@@ -38,6 +38,7 @@ import { extractionJobId } from "../../lib/queue/extractionQueue";
 // tabular half into the module instead).
 import { finishGenerationIfIdle } from "./tabular.shared";
 import { liveDbJobDedupeKeys } from "../../lib/dbq/enqueue";
+import { queuedRedisJobs } from "../../lib/queue/legacyJobs";
 import { chunkArray } from "../../lib/arrays";
 import { ID_FILTER_BATCH_SIZE, mutateInBatches, selectInBatches } from "../../lib/batchedQuery";
 import { AppError } from "../../lib/appError";
@@ -101,16 +102,17 @@ async function reviewLeasesHeld(db: Db, reviewIds: string[]): Promise<Set<string
 
 /**
  * Which of these extraction job ids still have a live db_jobs row
- * (pending/running), one query per 50 ids. The row is the only signal on
- * either driver: Redis carries just a delivery of the row id, so a BullMQ
- * entry does not prove the work is alive. Fails SAFE — an unanswerable
- * lookup counts as live.
+ * (pending/running), one query per 50 ids, or are still queued in Redis by
+ * an earlier release (queuedRedisJobs). Fails SAFE — an unanswerable lookup
+ * counts as live.
  */
 async function liveExtractionJobs(db: Db, jobIds: string[]): Promise<Set<string>> {
     const live = new Set<string>();
     try {
         for (const batch of chunkArray(jobIds, ID_FILTER_BATCH_SIZE))
             for (const key of await liveDbJobDedupeKeys(db, batch)) live.add(key);
+        for (const key of await queuedRedisJobs("extraction", jobIds.filter((id) => !live.has(id))))
+            live.add(key);
     } catch (error) {
         console.error("[stale-sweep] extraction job lookup failed", {
             jobs: jobIds.length,
