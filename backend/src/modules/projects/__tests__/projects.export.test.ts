@@ -53,4 +53,32 @@ describe("project export manifest", () => {
         const fake = tableDb(tables, { failSelects: ["document_versions"] });
         await expect(buildProjectExportManifest(fake.db, "p1")).rejects.toThrow(/document_versions/);
     });
+
+    /** A project whose d000 gains a version each time `document_edits` is read, as if edited mid-export, `times` times. */
+    function editedDuringExport(times: number) {
+        const { tables } = project(1);
+        const fake = tableDb(tables);
+        let edits = 0;
+        const db = { ...fake.db, from: (table: string) => {
+            if (table === "document_edits" && edits < times) {
+                edits += 1;
+                const id = `d000-v${2 + edits}`;
+                tables.document_versions.push({ ...tables.document_versions[0], id, version_number: 2 + edits, created_at: stamp(100 + edits) });
+                tables.documents[0].current_version_id = id;
+            }
+            return fake.db.from(table);
+        } } as typeof fake.db;
+        return db;
+    }
+
+    it("reads again when the project changes during the export, and seals only a body two reads agree on", async () => {
+        const manifest = await buildProjectExportManifest(editedDuringExport(1), "p1");
+        const [doc] = manifest.documents;
+        expect(doc.current_version_id).toBe("d000-v3");
+        expect(doc.versions.map((v) => v.id)).toContain("d000-v3");
+    });
+
+    it("fails rather than sealing a project that keeps changing", async () => {
+        await expect(buildProjectExportManifest(editedDuringExport(10), "p1")).rejects.toThrow(/changed during export/);
+    });
 });
