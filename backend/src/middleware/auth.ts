@@ -16,9 +16,9 @@ import { requestOriginIsTrusted } from "../lib/origins";
 import { devLog, isDev } from "../lib/log";
 import { AppError } from "../lib/appError";
 import { runWithRequestContext } from "../lib/requestContext";
+import { tokenLastingForRuns } from "../lib/runAccessToken";
+import { streamRunDeadlines } from "../lib/runtimeConfig";
 import { requestsActAsUser, resolveRequestAccessMode } from "../lib/requestAccessMode";
-import { runTokenRenewer } from "../lib/runTokens";
-import { SessionToken } from "../lib/sessionToken";
 import {
   reportError,
   requestRoutePattern,
@@ -186,17 +186,6 @@ function isGateRefusal(error: { code?: string; message: string }) {
   );
 }
 
-// A run that could not renew its token loses database access when the token
-// expires: its writes then fail and the turn ends with an error.
-function reportRunTokenFailure(error: unknown) {
-  reportError(
-    new AppError("auth.run_token_renewal_failed", "a run's access token could not be renewed", {
-      cause: error,
-    }),
-    { tags: { component: "http", operation: "auth.run_token" } },
-  );
-}
-
 function getAdminClient(res: Response): SupabaseClient | null {
   try {
     return requestsActAsUser()
@@ -346,15 +335,18 @@ export async function requireAuth(
   // the handlers; in service mode it is the secret-key client and handlers
   // keep obtaining their own.
   let db: Db;
-  let session: SessionToken | null = null;
   if (actsAsUser) {
-    try {
-      session = new SessionToken(
+    // The run this request may start acts with this token until it ends.
+    if (res.locals.authSource === "cookie" && res.locals.authClient) {
+      token = await tokenLastingForRuns(
+        res.locals.authClient as SupabaseClient,
         token,
-        runTokenRenewer(createUserSupabase),
-        reportRunTokenFailure,
+        user.id,
+        streamRunDeadlines().maxMs,
       );
-      db = createUserSupabase(session);
+    }
+    try {
+      db = createUserSupabase(token);
     } catch (error) {
       sendInternalError(
         res,
@@ -454,18 +446,7 @@ export async function requireAuth(
   }
   // The rest of the request runs with the user's token in context, so that
   // storage calls reach the storage broker as this user (lib/requestContext).
-  runWithRequestContext(
-    session
-      ? {
-          get accessToken() {
-            return session.current();
-          },
-          actsAsUser,
-          keepTokenFresh: (done) => session.keepFresh(done),
-        }
-      : { accessToken: token, actsAsUser },
-    () => next(),
-  );
+  runWithRequestContext({ accessToken: token, actsAsUser }, () => next());
 }
 
 export async function requireMfaIfEnrolled(

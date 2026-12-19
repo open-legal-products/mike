@@ -760,21 +760,30 @@ Data API directly with a user's token stops working.
 
 An answer or a tabular generation keeps running on the server after the
 request that started it, for up to `STREAM_MAX_LIFETIME_MS` (four hours by
-default), while the user's access token lasts an hour. Set
-`SUPABASE_RUN_TOKEN_SECRET` to the project's JWT secret and the API keeps
-such a run's access: shortly before the token expires it asks the database,
-as that user, whether the session still exists, and only then signs a token
-with the same claims that lasts 15 minutes. Signing out or requesting
-account deletion stops it at the next exchange, so a run can keep its access
-for up to 15 minutes after either. It stops when the run ends, and what the
-run may write is checked on every write, as for any request.
+default), and acts with the access token of that request the whole time.
+Nothing renews that token, so set the Supabase Auth JWT expiry (Dashboard:
+Authentication, Sessions; locally `auth.jwt_expiry`) longer than the run
+lifetime, for example 12 hours against four.
 
-Whoever holds this secret can sign a token for any user, so give it only to
-an API process that also holds `SUPABASE_SECRET_KEY`. Without it nothing is
-renewed, and a run loses database access when its token expires. The tokens
-are signed with HS256: the project must still accept its legacy JWT secret,
-which a project that has moved to asymmetric signing keys does until that
-secret is revoked.
+Two things keep that safe and working:
+
+- The request gate refuses a token whose session has ended (signed out,
+  "sign out everywhere", the account deleted, a time-boxed session past its
+  end), on its next request, however long the token itself has left. A
+  user's token also reaches the Data API only with the backend's gate
+  secret, so a copied token is no use on its own.
+- For a web session (the auth cookie), the backend refreshes the session
+  while handling a request when its token has less left than the run
+  lifetime, or than half the token's own lifetime when that is shorter, and
+  sets the new cookie in that response. Every run then starts with a token
+  that outlasts it. A client that sends its own bearer token refreshes it
+  itself.
+
+With a JWT expiry shorter than the run lifetime, a run can lose database
+access part-way, and the API logs a warning the first time it sees one.
+Turn on Supabase Auth's secure password change and secure email change too:
+a longer token is otherwise a longer window to change those with a copied
+token.
 
 #### Moving accounts over a few at a time
 
@@ -820,10 +829,8 @@ request that has no signed-in user, or to write a table users may not:
 
 The two sign-in routes answer 501 `not_available_on_this_deployment`.
 
-A chat or tabular run that outlasts the user's session token (one hour by
-default) loses database access part-way in this arrangement: renewing a
-run's token needs a signing secret (below), which this API must not hold.
-Set the Supabase JWT expiry with that in mind.
+Long runs need nothing extra in this arrangement: see "Keeping a long
+run's access".
 
 #### Object storage through the storage broker
 

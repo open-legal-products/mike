@@ -49,8 +49,11 @@ function mintToken(user: RlsUser, aal: "aal1" | "aal2"): string {
     const encode = (value: object) =>
         Buffer.from(JSON.stringify(value)).toString("base64url");
     const now = Math.floor(Date.now() / 1000);
+    // The gate refuses a token whose session has ended, so keep the user's own.
+    const { session_id } = JSON.parse(Buffer.from(user.token.split(".")[1], "base64url").toString());
     const body = `${encode({ alg: "HS256", typ: "JWT" })}.${encode({
         sub: user.id,
+        session_id,
         role: "authenticated",
         aud: "authenticated",
         email: user.email,

@@ -12825,6 +12825,21 @@ begin
     end if;
 
     v_uid := authz.uid();
+
+    -- The token's session must still exist, so signing out, "sign out
+    -- everywhere", deleting the account or ending the session in the
+    -- dashboard refuses every token it issued on its next request, however
+    -- long the token itself has left.
+    if not exists (
+      select 1
+      from auth.sessions s
+      where s.id = nullif(auth.jwt() ->> 'session_id', '')::uuid
+        and s.user_id = v_uid
+        and (s.not_after is null or s.not_after > now())
+    ) then
+      raise exception 'session_not_found' using errcode = '42501';
+    end if;
+
     select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
       into v_deletion, v_mfa
     from public.user_profiles p
@@ -25179,5 +25194,6 @@ insert into public.schema_migrations (filename) values
   ('20261216_21_authz_review_fixes.sql'),
   ('20261216_22_org_purge_functions.sql'),
   ('20261216_23_sign_in_profile_read.sql'),
-  ('20261217_01_run_token_renewal.sql')
+  ('20261217_01_run_token_renewal.sql'),
+  ('20261218_08_gate_session_check.sql')
 on conflict (filename) do nothing;
