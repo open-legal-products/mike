@@ -428,6 +428,7 @@ export async function consumeAssistantTurnStream(
     appendCancellation,
   } = sink;
   const updateLatestAssistantMessage = turn.update;
+  let terminal = false;
 
   for await (const frame of readSseFrames(response, {
     signal,
@@ -435,11 +436,13 @@ export async function consumeAssistantTurnStream(
       const seq = Number.parseInt(id, 10);
       if (Number.isFinite(seq)) cursor.lastSeq = seq;
     },
-    // The turn's stream always ends with [DONE]. Ending without it looks, to
-    // this loop, exactly like a finished reply, so it is the only place the
-    // cut-off can be seen at all.
+    // A clean EOF can still be a dropped connection; enter the same resume
+    // path as a failed body read rather than finalizing a partial answer.
     onIncomplete: () => {
-      if (!signal?.aborted) reportGatewayLimit("stream-incomplete");
+      if (!signal?.aborted) {
+        reportGatewayLimit("stream-incomplete");
+        if (!terminal) throw new Error("Chat stream ended before the completion marker.");
+      }
     },
   })) {
     const data = frame as Record<string, unknown>;
@@ -459,6 +462,7 @@ export async function consumeAssistantTurnStream(
         }
 
         if (data.type === "cancelled") {
+          terminal = true;
           // Stop was pressed, here or in another tab. The server stores
           // the partial answer with the same label.
           appendCancellation();
@@ -480,6 +484,7 @@ export async function consumeAssistantTurnStream(
         }
 
         if (data.type === "error") {
+          terminal = true;
           const safeToDisplay = data.safe_to_display === true;
           const message = readableStreamError(
             data.message,

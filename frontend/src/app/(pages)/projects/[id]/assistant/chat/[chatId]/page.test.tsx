@@ -1117,7 +1117,10 @@ describe("leaving a project chat mid-stream", () => {
             state,
             send: (frame: string) =>
                 act(() => controller.enqueue(encoder.encode(frame))),
-            close: () => act(() => controller.close()),
+            finish: () => act(() => {
+                controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+                controller.close();
+            }),
         };
     }
 
@@ -1190,7 +1193,7 @@ describe("leaving a project chat mid-stream", () => {
         await body.send(
             'data: {"type":"content_delta","text":" and the rest"}\n\n',
         );
-        await body.close();
+        await body.finish();
         expect(body.state.cancelled).toBe(false);
         // Radix opens on pointerdown, not click.
         fireEvent.pointerDown(
@@ -1312,7 +1315,7 @@ describe("leaving a project chat mid-stream", () => {
         expect(
             await screen.findByText("First answer continues and the rest"),
         ).toBeVisible();
-        await body.close();
+        await body.finish();
         await waitFor(() =>
             expect(
                 screen.getByRole("button", { name: "Send question" }),
@@ -1351,7 +1354,7 @@ describe("leaving a project chat mid-stream", () => {
         await body.send(
             'data: {"type":"content_delta","text":" and the rest"}\n\n',
         );
-        await body.close();
+        await body.finish();
         expect(body.state.cancelled).toBe(false);
         expect(screen.queryByText(/First answer/)).not.toBeInTheDocument();
         expect(screen.queryByText(/and the rest/)).not.toBeInTheDocument();

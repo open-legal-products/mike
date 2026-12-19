@@ -211,8 +211,8 @@ describe("same-origin API gateway", () => {
             });
         };
 
-        // An event stream errors too: the chat client resumes a turn only
-        // when its read fails, so a clean end would leave the answer partial.
+        // Keep an upstream read failure visible to streaming clients rather
+        // than disguising it as a clean EOF.
         it("reports one pinned warning and errors an event stream so the client resumes", async () => {
             const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
             const failure = socketClosed();
