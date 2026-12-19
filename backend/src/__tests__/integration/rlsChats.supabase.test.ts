@@ -593,7 +593,7 @@ maybeDescribe("chats, Word chats and memory under row-level security", () => {
             expect((await outcome(eve.db.from("word_documents").insert({ user_id: alice.id, client_document_id: randomUUID() }))).errorCode).toBe(PERMISSION_DENIED);
             expect((await outcome(eve.db.from("word_documents").update({ updated_at: new Date().toISOString() }).eq("id", aliceDoc).select("id"))).rows).toBe(0);
             expect((await outcome(alice.db.from("word_documents").update({ user_id: eve.id }).eq("id", aliceDoc))).errorCode).toBe(PERMISSION_DENIED);
-            expect((await outcome(alice.db.from("word_documents").delete().eq("id", aliceDoc))).errorCode).toBe(PERMISSION_DENIED);
+            expect((await outcome(eve.db.from("word_documents").delete().eq("id", aliceDoc).select("id"))).rows).toBe(0);
         });
 
         it("creates Word chats only on the caller's own document and workspace", async () => {
@@ -613,6 +613,8 @@ maybeDescribe("chats, Word chats and memory under row-level security", () => {
         it("shows a Word chat only to its author, while they can reach its workspace", async () => {
             expect((await outcome(alice.db.from("word_chats").select("id"))).rows).toBe(2);
             expect((await outcome(eve.db.from("word_chats").select("id"))).rows).toBe(0);
+            // Its author deletes a document only once no chat is left about it.
+            expect((await outcome(alice.db.from("word_documents").delete().eq("id", aliceDoc).select("id"))).rows).toBe(0);
             expect((await outcome(oscar.db.from("word_chats").select("id"))).rows).toBe(0);
             await must(admin().from("org_members").delete().eq("org_id", teamOrg).eq("user_id", alice.id));
             expect((await outcome(alice.db.from("word_chats").select("id"))).rows).toBe(1);
@@ -829,7 +831,7 @@ maybeDescribe("chats, Word chats and memory under row-level security", () => {
                 "INSERT(chat_id)", "INSERT(delegation_id)", "INSERT(message_id)", "INSERT(status)", "INSERT(transcript)", "INSERT(user_id)",
             ],
             word_documents: [
-                "SELECT",
+                "SELECT", "DELETE",
                 "INSERT(client_document_id)", "INSERT(updated_at)", "INSERT(user_id)",
                 "UPDATE(client_document_id)", "UPDATE(updated_at)", "UPDATE(user_id)",
             ],
