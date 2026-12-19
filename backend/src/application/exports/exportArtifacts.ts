@@ -8,6 +8,7 @@
 import { exportArtifactPaths } from "../../lib/dbq/exportJob";
 import { enqueueDbJob } from "../../lib/dbq/enqueue";
 import { dbJobsEnabled } from "../../lib/dbq/runner";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { deleteFile } from "../../lib/storage";
 import { selectAllByKey } from "../../lib/batchedQuery";
 import { chunkArray } from "../../lib/arrays";
@@ -44,6 +45,7 @@ type ExportJobRow = {
  * Whether an export copies the workspace being cleared: a Settings export
  * of that workspace, an audit log export of it, or a documents ZIP, which
  * has no workspace of its own and is taken with any.
+ * public.delete_own_exports applies the same rule.
  */
 export function exportInWorkspace(payload: Record<string, unknown>, orgId: string | null): boolean {
     const type = payload.type as ExportType;
@@ -69,6 +71,22 @@ export async function deleteExportArtifacts(
     orgId: string | null,
     types: readonly ExportType[] | null,
 ): Promise<{ deleted: number; kept: number }> {
+    if (requestsActAsUser()) {
+        // db_jobs is closed to signed-in users; the function applies the
+        // same rule and queues the files' cleanup with the row delete.
+        const { data, error } = await db.rpc("delete_own_exports", {
+            p_actor_id: userId,
+            p_org_id: orgId,
+            p_types: types,
+        });
+        if (error) throw error;
+        const outcome = (data ?? {}) as { deleted?: unknown; kept?: unknown };
+        return {
+            deleted: typeof outcome.deleted === "number" ? outcome.deleted : 0,
+            kept: typeof outcome.kept === "number" ? outcome.kept : 0,
+        };
+    }
+
     const rows = await selectAllByKey<ExportJobRow>("export artifacts", () =>
         db
             .from("db_jobs")

@@ -1043,6 +1043,10 @@ export class PlaybookWorkStoppedError extends PlaybookRequestError {
  * outcome it could still write is guarded on the row running, so it writes
  * nothing. Callers cancel only work the caller may delete: their own runs
  * and imports, and the runs of a playbook they own.
+ *
+ * As the signed-in user the queue is closed, and another member's runs on
+ * the caller's playbook are not readable, so public.cancel_playbook_work
+ * finds the work and cancels only what the caller may delete.
  */
 export async function cancelPlaybookWork(
   db: Db,
@@ -1053,6 +1057,16 @@ export async function cancelPlaybookWork(
   const importIds = work.importIds ?? [];
   const playbookIds = work.playbookIds ?? [];
   if (!runIds.length && !importIds.length && !playbookIds.length) return;
+  if (requestsActAsUser()) {
+    const { error } = await db.rpc("cancel_playbook_work", {
+      p_actor_id: userId,
+      p_run_ids: runIds,
+      p_import_ids: importIds,
+      p_playbook_ids: playbookIds,
+    });
+    if (error) throw error;
+    return;
+  }
   const running = playbookIds.length
     ? await db
         .from("playbook_runs")

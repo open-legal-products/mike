@@ -48,12 +48,15 @@ const MAX_PURGE_ROUNDS = 10_000;
  * The owner-only database functions that purge a kind across the
  * organization for a signed-in owner, who cannot see the private work of the
  * other members. Each call removes a bounded batch and returns its size
- * (20261216_22); memories and playbooks finish in one call.
+ * (20261216_22, and 20261218_13 for library and skills); memories and
+ * playbooks finish in one call.
  */
 const USER_MODE_PURGE: Record<OrgDataKind, { fn: string; actor: "p_actor_id" | "p_user_id"; batched: boolean }> = {
     chats: { fn: "purge_org_chats", actor: "p_actor_id", batched: true },
     "tabular-reviews": { fn: "purge_org_tabular_reviews", actor: "p_actor_id", batched: true },
     projects: { fn: "purge_org_projects", actor: "p_actor_id", batched: true },
+    library: { fn: "purge_org_library", actor: "p_actor_id", batched: true },
+    skills: { fn: "purge_org_skills", actor: "p_actor_id", batched: true },
     memories: { fn: "wipe_org_memories", actor: "p_actor_id", batched: false },
     playbooks: { fn: "purge_org_playbooks", actor: "p_user_id", batched: false },
 };
