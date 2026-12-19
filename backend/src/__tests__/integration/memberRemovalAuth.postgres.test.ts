@@ -14,8 +14,12 @@ const container = process.env.MIKE_TEST_POSTGRES_CONTAINER;
 const database = `mike_test_member_removal_${process.pid}_${Date.now()}`;
 const uid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const q = (n: number) => `'${uid(n)}'`;
+// Supabase's image makes `postgres` a non-superuser that cannot act as
+// supabase_auth_admin; its superuser is supabase_admin. A plain Postgres
+// image has only `postgres`, which is a superuser.
+let superuser = "postgres";
 const sql = (query: string): string => execFileSync("docker", [
-    "exec", "-i", container!, "psql", "-U", "postgres", "-d", database,
+    "exec", "-i", container!, "psql", "-U", superuser, "-d", database,
     "-v", "ON_ERROR_STOP=1", "-XqAt",
 ], { input: `${query}\n\\q\n`, encoding: "utf8", timeout: 60_000, stdio: ["pipe", "pipe", "pipe"] }).trim();
 const migration = () => readFileSync(
@@ -28,7 +32,10 @@ const members = () => sql(`select string_agg(user_id::text, ',' order by user_id
 describe.skipIf(!container)("removing an organization member on Supabase's grants", () => {
     let created = false;
     beforeAll(() => {
-        execFileSync("docker", ["exec", container!, "createdb", "-U", "postgres", database]);
+        superuser = execFileSync("docker", ["exec", container!, "psql", "-U", "postgres", "-XqAt", "-c",
+            "select coalesce((select rolname from pg_roles where rolname = 'supabase_admin' and rolsuper), 'postgres')"],
+        { encoding: "utf8" }).trim();
+        execFileSync("docker", ["exec", container!, "createdb", "-U", superuser, database]);
         created = true;
         sql(`do $$ begin
                 if not exists (select from pg_roles where rolname='supabase_auth_admin') then
@@ -45,7 +52,7 @@ describe.skipIf(!container)("removing an organization member on Supabase's grant
         sql(readFileSync(resolve(process.cwd(), "schema.sql"), "utf8"));
     }, 120_000);
     afterAll(() => {
-        if (created) execFileSync("docker", ["exec", container!, "dropdb", "-U", "postgres", "--force", database]);
+        if (created) execFileSync("docker", ["exec", container!, "dropdb", "-U", superuser, "--force", database]);
     });
     beforeEach(() => {
         sql(`truncate auth.users,public.organizations cascade;
