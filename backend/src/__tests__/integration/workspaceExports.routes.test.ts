@@ -94,6 +94,17 @@ describe("workspace exports", () => {
         },
     );
 
+    it("queues filtered exports without a dedupe key, which enqueue_job refuses for them", async () => {
+        for (const body of [
+            { type: "documents-zip", params: { document_ids: ["a"] } },
+            { type: "audit-csv", params: {} },
+        ]) {
+            const res = await request(app).post("/user/exports").set(...AUTH).send(body);
+            expect(res.status).toBe(202);
+            expect(lastJob().dedupe_key ?? null).toBeNull();
+        }
+    });
+
     it("covers an organization whose owners allow members to export", async () => {
         state.membership = { org_id: ORG_ID, role: "member" };
         state.organization = { kind: "team", allow_member_exports: true };

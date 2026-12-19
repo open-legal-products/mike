@@ -11,6 +11,7 @@ import {
 import type { Db } from "../../lib/supabase";
 import { enqueueDbJob, liveDbJobDedupeKeys } from "../../lib/dbq/enqueue";
 import { getExportJob } from "../../lib/dbq/exportJob";
+import { startUserExport } from "../../application/exports/requestExport";
 import { conversionJobId, enqueueConversion } from "../../lib/queue/conversionQueue";
 import {
     enqueueExtraction,
@@ -588,6 +589,26 @@ maybeDescribe("db_jobs: closed queue, enqueue_job and job reads", () => {
                 expect(await getExportJob(alice.db as Db, "not-a-uuid", alice.id)).toBeNull();
             } finally {
                 sql(`update public.db_jobs set status = 'failed', finished_at = now() where id = '${id}'`);
+            }
+        });
+
+        it("queues a selected-document ZIP and an audit CSV through startUserExport", async () => {
+            const zip = { userId: alice.id, userEmail: alice.email, type: "documents-zip", document_ids: [ids.doc] };
+            const query = { orgId: ids.org, sortBy: "created_at", sortDirection: "desc", page: 1, limit: 2000 };
+            const audit = { userId: alice.id, userEmail: alice.email, type: "audit-csv", query };
+            const results = [
+                await startUserExport(alice.db as Db, { userId: alice.id, type: "documents-zip", payload: zip }),
+                await startUserExport(alice.db as Db, { userId: alice.id, type: "documents-zip", payload: { ...zip } }),
+                await startUserExport(alice.db as Db, { userId: alice.id, type: "audit-csv", payload: audit }),
+            ];
+            const jobs = results.flatMap((r) => (r.ok ? [r.exportId] : []));
+            try {
+                for (const r of results) expect(r.ok ? null : r.detail).toBeNull();
+                // No dedupe key: a repeat builds again.
+                expect(new Set(jobs).size).toBe(3);
+            } finally {
+                for (const id of jobs)
+                    sql(`update public.db_jobs set status = 'failed', finished_at = now() where id = '${id}'`);
             }
         });
 
