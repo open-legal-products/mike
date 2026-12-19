@@ -82,6 +82,11 @@ id in `meta`). `attachAssistantTurnSse(res, run)` hands back the same
 - A chat has at most one run at a time: a second `POST` while one is
   generating answers `409 turn_in_progress`.
 
+Documents selected in an assistant document prompt remain available on later
+turns of the same chat, including project chats. Each turn checks the current
+caller's access and the document's active version again. Selecting a personal
+file does not move it into the project or share it with other participants.
+
 #### Tabular review chat
 
 `POST /tabular-review/:reviewId/chat` registers the same kind of run under the
