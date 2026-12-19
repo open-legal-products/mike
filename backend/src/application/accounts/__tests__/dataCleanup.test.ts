@@ -505,6 +505,8 @@ describe("deleteAllUserChats", () => {
             word_documents: [
                 { id: "wd1", user_id: "u1" },
                 { id: "wd2", user_id: "u2" },
+                // No chat about it any more: a link the add-in may reuse.
+                { id: "wd3", user_id: "u1" },
             ],
             word_chats: [
                 { id: "w-personal", user_id: "u1", word_document_id: "wd1", org_id: null },
@@ -531,8 +533,9 @@ describe("deleteAllUserChats", () => {
         ]);
         expect(ids(tables.word_chats)).toEqual(["w-firm", "w-colleague"]);
         expect(ids(tables.word_chat_messages)).toEqual(["wm-firm"]);
-        // One document can hold chats in several workspaces.
-        expect(ids(tables.word_documents)).toEqual(["wd1", "wd2"]);
+        // A link to a document open in Word holds no content and stays: removing
+        // it would race the add-in starting a chat on it.
+        expect(ids(tables.word_documents)).toEqual(["wd1", "wd2", "wd3"]);
     });
 
     it("deletes only the user's chats in the organization named", async () => {
@@ -553,7 +556,7 @@ describe("deleteAllUserChats", () => {
         ]);
         expect(ids(tables.word_chats)).toEqual(["w-personal", "w-colleague"]);
         expect(ids(tables.word_chat_messages)).toEqual(["wm-personal"]);
-        expect(ids(tables.word_documents)).toEqual(["wd1", "wd2"]);
+        expect(ids(tables.word_documents)).toEqual(["wd1", "wd2", "wd3"]);
         // The reviews themselves stay.
         expect(tables.tabular_reviews).toHaveLength(3);
     });

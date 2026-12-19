@@ -57,8 +57,12 @@ function compiled(name: string): string {
 /** Records every statement so the test can assert what the import wrote. */
 function fakeDb(
   existing: Record<string, unknown> | null,
-  /** The import attempt was deleted while it compiled. */
-  attemptDeleted = false,
+  /**
+   * When the import attempt was deleted: after its last stage update, so
+   * only its outcome write lands on nothing ("before saving"), or before a
+   * stage update ("while compiling").
+   */
+  attemptDeleted: false | "before saving" | "while compiling" = false,
 ) {
   const calls: Array<{ table: string; op: string; values?: unknown }> = [];
   const from = (table: string) => {
@@ -72,9 +76,14 @@ function fakeDb(
       // fake does not apply filters, so it always matches.
       if (state.op === "update" && table === "playbooks")
         return { data: existing ? [existing] : [], error: null };
-      // The attempt is running, so each of its guarded updates lands.
-      if (state.op === "update" && table === "playbook_imports")
-        return { data: attemptDeleted ? [] : [{ id: "attempt" }], error: null };
+      // A running attempt's guarded updates land; a deleted one's do not.
+      if (state.op === "update" && table === "playbook_imports") {
+        const outcome = Boolean((state.values as { status?: unknown })?.status);
+        const gone =
+          attemptDeleted === "while compiling" ||
+          (attemptDeleted === "before saving" && outcome);
+        return { data: gone ? [] : [{ id: "attempt" }], error: null };
+      }
       if (state.op !== "select") return { data: null, error: null };
       if (table === "playbooks") return { data: existing, error: null };
       return { data: null, error: null };
@@ -275,7 +284,7 @@ describe("replacing a playbook from a Word file", () => {
   });
 
   it("removes the playbook it saved when the import was deleted meanwhile", async () => {
-    const { db, calls } = fakeDb(EXISTING, true);
+    const { db, calls } = fakeDb(EXISTING, "before saving");
 
     await expect(
       importPlaybookFromFile({
@@ -294,6 +303,25 @@ describe("replacing a playbook from a Word file", () => {
     expect(writes.map((call) => call.op)).toEqual(
       expect.arrayContaining(["insert", "delete"]),
     );
+  });
+
+  it("stores no source and writes no playbook once a stage finds the import deleted", async () => {
+    const { db, calls } = fakeDb(EXISTING, "while compiling");
+    const completeText = vi.fn().mockResolvedValue(compiled("New Playbook"));
+
+    await expect(
+      importPlaybookFromFile({
+        userId: "u1",
+        filename: "new.docx",
+        buffer: await sourceDocx(),
+        model: MODEL,
+        db,
+        dependencies: { completeText },
+      }),
+    ).rejects.toThrow(/deleted/);
+
+    expect(uploadFile).not.toHaveBeenCalled();
+    expect(calls.filter((call) => call.table === "playbooks" && call.op !== "select")).toEqual([]);
   });
 });
 

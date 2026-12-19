@@ -1872,7 +1872,7 @@ userRouter.get(
         // ?part=N picks one part of an archive split into parts.
         const rawPart = req.query.part;
         const part = rawPart === undefined ? 1 : Number(rawPart);
-        if (!Number.isInteger(part) || part < 1 || part > 1000)
+        if (!Number.isInteger(part) || part < 1)
             return void res.status(400).json({ detail: "part must be a positive whole number" });
         const result = await loadUserExportArtifact(
             db,

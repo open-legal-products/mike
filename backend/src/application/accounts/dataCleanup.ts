@@ -838,7 +838,6 @@ export async function deleteAllUserChats(
     ).select("id");
     await throwIfError(wordResult.error, "Failed to delete Word chats");
     const wordDeleted = (wordResult.data ?? []).length;
-    await deleteUnusedWordDocuments(db, userId);
 
     const reviewChats = await deleteUserTabularReviewChats(
         db,
@@ -850,44 +849,6 @@ export async function deleteAllUserChats(
         deleted: assistant.deletable.length + wordDeleted + reviewChats.deleted,
         kept: assistant.kept + reviewChats.kept,
     };
-}
-
-/**
- * The Word documents a user has no chat about any more, in any workspace.
- * A row only links a document open in Word to its chats, so once its last
- * chat is gone nothing else refers to it; one that still has a chat in
- * another workspace stays.
- */
-async function deleteUnusedWordDocuments(db: Db, userId: string) {
-    const documents = await selectEveryRow<{ id: string | null }>(
-        "Failed to load Word documents",
-        () => db.from("word_documents").select("id").eq("user_id", userId),
-    );
-    const documentIds = uniqueIds(documents.map((row) => row.id));
-    if (documentIds.length === 0) return;
-    const inUse = new Set(
-        (
-            await selectEveryRowIn<{ id: string | null; word_document_id: string | null }>(
-                "Failed to load Word chats",
-                documentIds,
-                (batch) =>
-                    db
-                        .from("word_chats")
-                        .select("id, word_document_id")
-                        .eq("user_id", userId)
-                        .in("word_document_id", batch),
-            )
-        ).map((row) => row.word_document_id),
-    );
-    const unused = documentIds.filter((id) => !inUse.has(id));
-    for (const batch of chunkArray(unused, DELETE_BATCH_SIZE)) {
-        const { error } = await db
-            .from("word_documents")
-            .delete()
-            .eq("user_id", userId)
-            .in("id", batch);
-        await throwIfError(error, "Failed to delete Word documents");
-    }
 }
 
 /**

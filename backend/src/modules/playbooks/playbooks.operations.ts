@@ -1515,7 +1515,13 @@ export async function compilePlaybookImport(
    */
   const continueAt = async (next: PlaybookImportStage) => {
     if (attemptDeleted) throw new PlaybookWorkStoppedError();
-    await updateImportAttempt(db, attemptId, { stage: next });
+    // A stage that lands on no row: deleted since the last beat, so stop
+    // before anything more is stored (another claim's finish is not this).
+    if (
+      !(await updateImportAttempt(db, attemptId, { stage: next })) &&
+      !(await importAttemptExists(db, attemptId))
+    )
+      throw new PlaybookWorkStoppedError();
   };
   try {
     const buffer = typeof file === "function" ? await file() : file;
@@ -2346,7 +2352,9 @@ export async function runPlaybookReview(
   const deleted = new AbortController();
   // A chat turn's review stops with the turn; a queued one (no turn) when
   // its run is deleted. Its outcome is guarded on the run either way.
-  const signal = callerSignal ?? deleted.signal;
+  const signal = callerSignal
+    ? AbortSignal.any([callerSignal, deleted.signal])
+    : deleted.signal;
   const stopHeartbeat = keepPlaybookWorkAttended(db, "playbook_runs", runId, () =>
     deleted.abort(new PlaybookWorkStoppedError()),
   );

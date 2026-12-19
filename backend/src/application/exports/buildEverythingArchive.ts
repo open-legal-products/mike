@@ -280,22 +280,31 @@ async function writeZip(
 ): Promise<void> {
     const JSZip = (await import("jszip")).default;
     const zip = new JSZip();
-    for (const entry of entries) {
-        // JSZip reads a stream input only when generation reaches it, so
-        // one stored file is open at a time.
-        // JSZip reads a string under `binary` as one byte per character, which
-        // would cut every character past U+00FF down to a control byte. Text
-        // goes in as its UTF-8 bytes; streams are already bytes.
-        const source = entry.source();
-        zip.file(entry.path, typeof source === "string" ? Buffer.from(source, "utf8") : source, {
-            binary: true,
-            compression: entry.store ? "STORE" : "DEFLATE",
-        });
+    // The pipeline below does not own these: a failed write leaves them open.
+    const streams: Readable[] = [];
+    try {
+        for (const entry of entries) {
+            // JSZip reads a stream input only when generation reaches it, so
+            // one stored file is open at a time.
+            // JSZip reads a string under `binary` as one byte per character, which
+            // would cut every character past U+00FF down to a control byte. Text
+            // goes in as its UTF-8 bytes; streams are already bytes.
+            const source = entry.source();
+            if (typeof source !== "string") streams.push(source);
+            zip.file(entry.path, typeof source === "string" ? Buffer.from(source, "utf8") : source, {
+                binary: true,
+                compression: entry.store ? "STORE" : "DEFLATE",
+                // Only the files planParts counted: no folder records beside them.
+                createFolders: false,
+            });
+        }
+        await pipeline(
+            zip.generateNodeStream({ type: "nodebuffer", streamFiles: true, compression: "DEFLATE" }) as unknown as Readable,
+            createWriteStream(target),
+        );
+    } finally {
+        for (const stream of streams) stream.destroy();
     }
-    await pipeline(
-        zip.generateNodeStream({ type: "nodebuffer", streamFiles: true, compression: "DEFLATE" }) as unknown as Readable,
-        createWriteStream(target),
-    );
 }
 
 /**

@@ -143,6 +143,8 @@ describe("buildEverythingArchive", () => {
         expect(parts[0].storage_path).toBe(`exports/${userId}/job-1-part-1.zip`);
         expect(parts[0].filename).toMatch(/^mike-export-everything-u1-.*\.zip$/);
         const zip = await unzip(storage.uploads.get(parts[0].storage_path)!);
+        // Only the files planParts counted: no folder records beside them.
+        expect(Object.values(zip.files).filter((entry) => entry.dir)).toEqual([]);
         const names = Object.keys(zip.files).filter((name) => !zip.files[name].dir).sort();
         expect(names).toEqual(
             [

@@ -95,6 +95,8 @@ export async function sendObjectDownload(
     try {
         body = await download.open(clientGone.signal);
     } catch (error) {
+        // The client left while storage opened the object: nobody to answer.
+        if (clientGone.signal.aborted) return;
         // The error answer is JSON, not this object: drop its validator.
         res.removeHeader("ETag");
         throw error;

@@ -288,7 +288,9 @@ export const USER_DATA_INVENTORY: InventoryEntry[] = [
     {
         table: "public.word_documents",
         exported: { in: ["chats", "account"] },
-        deleted: { by: ["chats", "data"] },
+        // Removing one in a bulk delete would race the add-in starting a chat
+        // on it, and its cascade would take that chat; it goes with the account.
+        deleted: { kept: "only links a document open in Word to its chats, and holds none of its content" },
     },
     {
         table: "public.word_chats",

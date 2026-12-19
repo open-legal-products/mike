@@ -729,7 +729,8 @@ describe("playbook access and autosave", () => {
 
         await expect(review(db, { signal: turn.signal })).rejects.toThrow();
 
-        expect(completeText.mock.lastCall?.[0].abortSignal).toBe(turn.signal);
+        // The model's signal follows the turn (and the run's deletion too).
+        expect(completeText.mock.lastCall?.[0].abortSignal?.aborted).toBe(true);
         // A review stopped while the model answers never prepares an edit; one
         // stopped during the download prepares it, then deletes that upload.
         expect(docs.prepareDocumentReviewEdits).toHaveBeenCalledTimes(
