@@ -621,9 +621,18 @@ maybeDescribe("playbooks under row-level security", () => {
             expect((await mallory.db.from("playbook_imports").update({ stage: "x" }).eq("id", IMPORT_ALICE).select("id")).data).toHaveLength(0);
         });
 
-        it("is not deleted by users", async () => {
-            expect((await alice.db.from("playbook_imports").delete().eq("id", IMPORT_ALICE)).error?.code).toBe("42501");
-            expect(await row("playbook_imports", IMPORT_ALICE)).not.toBeNull();
+        it("is deleted only by its importer, running or not", async () => {
+            // One still compiling too: Privacy & Data cancels its job first
+            // (cancel_playbook_work), and it saves nothing once its row is gone.
+            const compiling = randomUUID();
+            await seed("playbook_imports", [importRow(compiling, bob.id, { status: "running" })]);
+            expect((await mallory.db.from("playbook_imports").delete().eq("id", compiling).select("id")).data).toEqual([]);
+            expect((await bob.db.from("playbook_imports").delete().eq("id", compiling).select("id")).data).toHaveLength(1);
+            const done = randomUUID();
+            await seed("playbook_imports", [importRow(done, bob.id, { status: "failed" })]);
+            expect((await mallory.db.from("playbook_imports").delete().eq("id", done).select("id")).data).toEqual([]);
+            expect((await bob.db.from("playbook_imports").delete().eq("id", done).select("id")).data).toHaveLength(1);
+            expect(await row("playbook_imports", done)).toBeNull();
         });
     });
 
@@ -1073,6 +1082,7 @@ maybeDescribe("playbooks under row-level security", () => {
             `select table_name || ':' || privilege_type from information_schema.role_table_grants where table_schema = 'public' and grantee = 'authenticated' and table_name in (${list}) order by 1`,
         ).split("\n").filter(Boolean);
         expect(tableGrants).toEqual([
+            "playbook_imports:DELETE",
             "playbook_imports:SELECT",
             "playbook_org_access_overrides:SELECT",
             "playbook_runs:DELETE",
@@ -1111,7 +1121,7 @@ maybeDescribe("playbooks under row-level security", () => {
             `select tablename || ':' || string_agg(cmd || '/' || array_to_string(roles, '+'), ',' order by cmd) from pg_policies where schemaname = 'public' and tablename in (${list}) group by tablename order by 1`,
         ).split("\n").filter(Boolean);
         expect(policies).toEqual([
-            "playbook_imports:INSERT/authenticated,SELECT/authenticated,UPDATE/authenticated",
+            "playbook_imports:DELETE/authenticated,INSERT/authenticated,SELECT/authenticated,UPDATE/authenticated",
             "playbook_org_access_overrides:SELECT/authenticated",
             "playbook_runs:DELETE/authenticated,INSERT/authenticated,SELECT/authenticated,UPDATE/authenticated",
             "playbook_shares:SELECT/authenticated",
@@ -1122,7 +1132,7 @@ maybeDescribe("playbooks under row-level security", () => {
             `select string_agg(p.proname, ',' order by p.proname) from pg_proc p where p.pronamespace = 'public'::regnamespace and (p.proname like '%playbook%') and has_function_privilege('authenticated', p.oid, 'execute')`,
         );
         expect(callable).toBe(
-            "add_playbook_source,playbook_member_roster,playbook_running_replacements,publish_playbook_review,purge_org_playbooks,revoke_playbook_access,share_playbook",
+            "add_playbook_source,cancel_playbook_work,playbook_member_roster,playbook_running_replacements,publish_playbook_review,purge_org_playbooks,revoke_playbook_access,share_playbook",
         );
         expect(
             sql(`select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like '%playbook%' and has_function_privilege('anon', p.oid, 'execute')`),
