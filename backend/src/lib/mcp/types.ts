@@ -56,6 +56,7 @@ export type ConnectorCallPlan =
     | { type: "result"; content: string; event: McpToolEvent };
 
 export type ConnectorRow = {
+    refresh_generation?: string;
     id: string;
     user_id: string;
     name: string;

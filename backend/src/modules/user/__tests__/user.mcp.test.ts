@@ -25,6 +25,7 @@ vi.mock("../../../lib/mcpConnectors", async (importOriginal) => ({
         mocks.refreshUserMcpConnectorTools(...args),
     createUserMcpConnector: (...args: unknown[]) => mocks.createUserMcpConnector(...args),
 }));
+import { McpRefreshSupersededError } from "../../../lib/mcp/errors";
 import { ConnectorSetupError } from "../../../lib/mcp/errors";
 import { McpOAuthRequiredError } from "../../../lib/mcp/oauth";
 import {
@@ -81,6 +82,21 @@ describe("MCP connector failure reporting", () => {
         );
     });
 
+    it("treats superseded refresh as a state without failure reporting", async () => {
+        mocks.refreshUserMcpConnectorTools.mockRejectedValueOnce(new McpRefreshSupersededError());
+        expect(await refreshMcpConnectorTools(db, "u1", "c1")).toMatchObject({ ok: false, kind: "superseded" });
+        expect(mocks.reportError).not.toHaveBeenCalled();
+    });
+    it("does not delete a newly registered connector refreshed elsewhere", async () => {
+        mocks.createUserMcpConnector.mockResolvedValueOnce({ id: "c1" });
+        mocks.refreshUserMcpConnectorTools.mockRejectedValueOnce(new McpRefreshSupersededError());
+        const from = vi.fn(() => { throw new Error("must not attempt cleanup"); });
+        const result = await createMcpConnector({ from } as unknown as Db, personalConnectorOwner("u1"), {
+            name: "Account", serverUrl: "https://example.com/mcp", bearerToken: "synthetic", headers: undefined,
+        });
+        expect(result).toMatchObject({ ok: false, kind: "superseded", connectorId: "c1" });
+        expect(from).not.toHaveBeenCalled();
+    });
     it("treats a refresh that needs authorization as a state, not a failure", async () => {
         mocks.refreshUserMcpConnectorTools.mockRejectedValue(
             new McpOAuthRequiredError("authorize first"),

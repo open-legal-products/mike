@@ -115,7 +115,16 @@ function fixture(
     }),
     insert: async () => ({ error: null }),
   };
+  let generation = 0;
   const db = {
+    rpc: async (name: string, args: { p_generation?: string; p_tools?: Record<string, unknown>[] }) => {
+      if (name === "reserve_mcp_tool_refresh") return { data: { ...connector, refresh_generation: String(++generation) }, error: null };
+      expect(name).toBe("apply_mcp_tool_refresh");
+      if (args.p_generation !== String(generation)) return { data: "superseded", error: null };
+      await upsert(args.p_tools!, { onConflict: "connector_id,tool_name" });
+      generation++;
+      return { data: "applied", error: null };
+    },
     from: (name: string) => {
       table = name;
       requestedName = undefined;

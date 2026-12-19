@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mutateInBatches, selectAllByKey } from "../batchedQuery";
+import { createHash } from "node:crypto";
+import { selectAllByKey } from "../batchedQuery";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { ConnectorApprovalItem } from "@mike/contracts";
@@ -34,6 +34,8 @@ import {
     startUserMcpConnectorOAuth,
 } from "./oauth";
 import {
+    McpRefreshSupersededError,
+    McpOAuthCatalogueError,
     formatMcpErrorForAgent,
     mcpToolResultErrorMessage,
     sanitizeMcpToolErrorResult,
@@ -352,7 +354,7 @@ export async function completeUserMcpConnectorOAuth(
         completed.userId,
         completed.connectorId,
         db,
-    );
+    ).catch((error: unknown) => { throw new McpOAuthCatalogueError(completed.connectorId, error); });
     return { ...completed, connector: refreshed };
 }
 
@@ -373,14 +375,27 @@ export async function refreshUserMcpConnectorTools(
     userId: string,
     connectorId: string,
     db: Db = createServerSupabase(),
+    onReserved?: (generation: string) => void,
 ): Promise<McpConnectorSummary> {
-    const connector = await loadConnector(userId, connectorId, db);
-    const now = new Date().toISOString();
+    // Reservation returns the coherent configuration snapshot used for discovery.
+    const { data: reservedConnector, error: reserveError } = await db.rpc("reserve_mcp_tool_refresh", {
+        p_user_id: userId, p_connector_id: connectorId,
+    });
+    if (reserveError) throw reserveError;
+    const connector = reservedConnector as ConnectorRow & { refresh_generation: string };
+    const generation = connector.refresh_generation;
+    onReserved?.(generation);
     const result = await withMcpClient(
         connector,
         (client) => client.listTools({}, { timeout: MCP_REQUEST_TIMEOUT_MS }),
         db,
-    );
+    ).catch(async (error: unknown) => {
+        // Registration must not clean up a connector refreshed by another caller,
+        // including when this superseded caller's discovery itself failed.
+        const current = await loadConnector(userId, connectorId, db);
+        if (current.refresh_generation !== generation) throw new McpRefreshSupersededError();
+        throw error;
+    });
 
     const existing = await selectAllByKey<Pick<ToolCacheRow,
         "id" | "tool_name" | "openai_tool_name" | "available" | "approval_epoch"
@@ -415,32 +430,17 @@ export async function refreshUserMcpConnectorTools(
             output_schema: tool.outputSchema ?? null,
             annotations,
             requires_confirmation: isMcpWriteTool(annotations),
-            last_seen_at: now,
+
         };
     });
 
-    if (rows.length) {
-        const { error } = await db
-            .from("user_mcp_connector_tools")
-            .upsert(rows, {
-                onConflict: "connector_id,tool_name",
-            });
-        if (error) throw error;
-    }
-
-    const staleNames = new Set(rows.map((row) => row.tool_name));
-    const staleIds = (existing ?? [])
-        .filter((row) => row.available !== false && !staleNames.has(String(row.tool_name)))
-        .map((row) => String(row.id));
-    if (staleIds.length) {
-        // Reserve the alias independently of user preference. Revoke approvals
-        // permanently across disappearance/reappearance of this raw tool.
-        await mutateInBatches("MCP stale tool update", staleIds, (ids) =>
-            db.from("user_mcp_connector_tools")
-                .update({ enabled: false, available: false, approval_epoch: randomUUID() })
-                .in("id", ids),
-        );
-    }
+    const { data: applied, error: applyError } = await db.rpc("apply_mcp_tool_refresh", {
+        p_user_id: userId, p_connector_id: connector.id,
+        p_generation: generation, p_tools: rows,
+    });
+    if (applyError) throw applyError;
+    if (applied === "superseded") throw new McpRefreshSupersededError();
+    if (applied !== "applied") throw new Error("Invalid MCP refresh result.");
 
     return getUserMcpConnector(userId, connector.id, db).catch(() =>
         toConnectorSummary(connector),

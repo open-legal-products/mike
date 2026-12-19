@@ -1,14 +1,15 @@
 import { beforeEach, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ listTools: vi.fn(), callTool: vi.fn(), connect: vi.fn() }));
+const mocks = vi.hoisted(() => ({ listTools: vi.fn(), callTool: vi.fn(), connect: vi.fn(), completeOAuth: vi.fn() }));
 vi.mock("@modelcontextprotocol/sdk/client/index.js", () => ({ Client: class {
     listTools = mocks.listTools; callTool = mocks.callTool; connect = mocks.connect;
     close = async () => {};
 } }));
 vi.mock("@modelcontextprotocol/sdk/client/streamableHttp.js", () => ({ StreamableHTTPClientTransport: class {} }));
 vi.mock("./client", async (original) => ({ ...(await original<typeof import("./client")>()), validateRemoteMcpUrl: async (url: string) => url }));
-vi.mock("./oauth", async (original) => ({ ...(await original<typeof import("./oauth")>()), discoverOAuthMetadata: async () => { throw new Error("not OAuth"); } }));
+vi.mock("./oauth", async (original) => ({ ...(await original<typeof import("./oauth")>()), completeMcpConnectorOAuthAuthorization: mocks.completeOAuth, discoverOAuthMetadata: async () => { throw new Error("not OAuth"); } }));
 import { openaiToolName } from "./client";
-import { buildUserMcpTools, executeMcpToolCall, executeMcpToolOnServer, executeApprovedMcpToolCall, getUserMcpConnector, listUserMcpConnectors, planMcpToolCall, setUserMcpToolEnabled, refreshUserMcpConnectorTools } from "./servers";
+import { McpRefreshSupersededError } from "./errors";
+import { completeUserMcpConnectorOAuth, buildUserMcpTools, executeMcpToolCall, executeMcpToolOnServer, executeApprovedMcpToolCall, getUserMcpConnector, listUserMcpConnectors, planMcpToolCall, setUserMcpToolEnabled, refreshUserMcpConnectorTools } from "./servers";
 import { personalConnectorOwner } from "../connectorOwner";
 import type { ConnectorRow, Db, ToolCacheRow } from "./types";
 
@@ -16,7 +17,7 @@ import type { ConnectorRow, Db, ToolCacheRow } from "./types";
 // connector/raw-name conflict target of schema.sql. Optional limits model
 // PostgREST's response cap (after filtering/ordering) and gateway ID limits.
 // This is NOT a live DB test.
-function fixture(names = ["get-status"], limits: { responseCap?: number; idLimit?: number; pageErrorAfter?: string; pageError?: Error } = {}) {
+function fixture(names = ["get-status"], limits: { responseCap?: number; idLimit?: number; pageErrorAfter?: string; pageError?: Error; beforeUpsert?: () => Promise<void>; beforeToolUpdate?: () => Promise<void> } = {}) {
     const connector: ConnectorRow = {
         id: "c1", user_id: "u1", name: "Account", transport: "streamable_http",
         server_url: "https://example.com/mcp", auth_type: "none", enabled: true,
@@ -34,7 +35,34 @@ function fixture(names = ["get-status"], limits: { responseCap?: number; idLimit
     const updates: string[][] = [];
     const reservationReads: Array<{ after?: string; limit?: number }> = [];
     const upserts: Record<string, unknown>[][] = [];
-    const db = { from: (table: string) => {
+    const applies: Record<string, unknown>[][] = [];
+    let generation = 0;
+    const db = { rpc: async (name: string, args: { p_generation?: string; p_tools?: Record<string, unknown>[] }) => {
+        if (name === "reserve_mcp_tool_refresh") {
+            connector.refresh_generation = String(++generation);
+            return { data: { ...connector }, error: null };
+        }
+        expect(name).toBe("apply_mcp_tool_refresh");
+        const incoming = args.p_tools!;
+        if (incoming.length) await limits.beforeUpsert?.();
+        else await limits.beforeToolUpdate?.();
+        if (connector.refresh_generation !== args.p_generation) return { data: "superseded", error: null };
+        applies.push(incoming);
+        const next = rows.map(row => ({ ...row }));
+        for (const row of incoming) {
+            if (next.some(old => old.openai_tool_name === row.openai_tool_name && old.tool_name !== row.tool_name)) return { data: null, error: new Error("UNIQUE(openai_tool_name)") };
+            const existing = next.find(old => old.tool_name === row.tool_name);
+            if (existing && existing.openai_tool_name !== row.openai_tool_name) return { data: null, error: new Error("alias ownership changed") };
+            if (existing) Object.assign(existing, row, { last_seen_at: new Date().toISOString() });
+            else next.push({ id: `new-${row.tool_name}`, enabled: true, last_seen_at: new Date().toISOString(), ...row } as ToolCacheRow);
+        }
+        for (const row of next) if (row.available !== false && !incoming.some(tool => tool.tool_name === row.tool_name)) {
+            Object.assign(row, { available: false, enabled: false, approval_epoch: `removed-${generation}` });
+        }
+        rows.splice(0, rows.length, ...next);
+        connector.refresh_generation = String(++generation);
+        return { data: "applied", error: null };
+    }, from: (table: string) => {
         const filters: [string, unknown][] = [];
         let update: Record<string, unknown> | undefined;
         let remove = false;
@@ -80,11 +108,15 @@ function fixture(names = ["get-status"], limits: { responseCap?: number; idLimit
             in: (key: string, value: unknown[]) => { filters.push([key, value]); return chain; },
             update: (value: Record<string, unknown>) => { update = value; return chain; },
             delete: () => { remove = true; return chain; },
-            then: (resolve: (value: unknown) => unknown) => Promise.resolve(result()).then(resolve),
+            then: async (resolve: (value: unknown) => unknown) => {
+                if (update && table === "user_mcp_connector_tools") await limits.beforeToolUpdate?.();
+                return resolve(result());
+            },
             single: async () => ({ data: table === "user_mcp_connectors" ? { ...connector } : result().data[0] ?? null, error: null }),
             maybeSingle: async () => ({ data: null, error: null }),
             insert: async () => ({ error: null }),
             upsert: async (incoming: Record<string, unknown>[], options: { onConflict: string }) => {
+                await limits.beforeUpsert?.();
                 upserts.push(incoming);
                 expect(options.onConflict).toBe("connector_id,tool_name");
                 const next = rows.map(row => ({ ...row }));
@@ -100,7 +132,7 @@ function fixture(names = ["get-status"], limits: { responseCap?: number; idLimit
         };
         return chain;
     } } as unknown as Db;
-    return { connector, rows, db, updates, reservationReads, upserts };
+    return { connector, rows, db, updates, reservationReads, upserts, applies };
 }
 beforeEach(() => {
     vi.clearAllMocks();
@@ -110,6 +142,17 @@ beforeEach(() => {
 function listed(names: string[]) {
     mocks.listTools.mockResolvedValue({ tools: names.map(name => ({ name, inputSchema: { type: "object" }, annotations: { readOnlyHint: true } })) });
 }
+it("reports saved authorization when catalogue refresh is superseded", async () => {
+    const { connector, db } = fixture();
+    mocks.completeOAuth.mockResolvedValueOnce({ userId: "u1", connectorId: connector.id });
+    mocks.listTools.mockImplementationOnce(async () => {
+        await db.rpc("reserve_mcp_tool_refresh", { p_user_id: "u1", p_connector_id: connector.id });
+        return { tools: [] };
+    });
+    await expect(completeUserMcpConnectorOAuth("u1", "synthetic-state", "synthetic-code", db))
+        .rejects.toMatchObject({ authorizationSaved: true, connectorId: connector.id });
+    expect(mocks.completeOAuth).toHaveBeenCalledOnce();
+});
 it("keeps an unavailable alias owner beyond the first capped reservation page", async () => {
     const { connector, rows, db, reservationReads } = fixture(["pad_a", "pad_b", "get-status"], { responseCap: 2 });
     rows.forEach(row => { row.available = false; row.enabled = false; });
@@ -173,7 +216,7 @@ it.each(["list", "count", "get"])("keeps live and legacy-null tools visible past
     if (read !== "count") expect(summary.tools.map(tool => tool.toolName)).toEqual(["live", "null_legacy"]);
 });
 it("batches newly removed tools without rewriting historical reservations", async () => {
-    const { connector, rows, db, updates } = fixture(
+    const { connector, rows, db, applies } = fixture(
         Array.from({ length: 121 }, (_, i) => `removed_${i}`), { idLimit: 50 },
     );
     rows[0].available = false;
@@ -181,14 +224,15 @@ it("batches newly removed tools without rewriting historical reservations", asyn
     const originalAliases = rows.map(row => row.openai_tool_name);
     listed([]);
     await refreshUserMcpConnectorTools("u1", connector.id, db);
-    expect(updates.map(ids => ids.length)).toEqual([50, 50, 20]);
-    expect(updates.flat().sort()).toEqual(rows.slice(1).map(row => row.id).sort());
+    // The historical test identity is retained; removal batches now execute
+    // inside one atomic RPC rather than independent client HTTP updates.
+    expect(applies).toEqual([[]]);
     expect(rows[0].approval_epoch).toBe("already-revoked");
     expect(rows.slice(1).every(row => row.available === false && row.enabled === false && row.approval_epoch)).toBe(true);
     expect(rows.map(row => row.openai_tool_name)).toEqual(originalAliases);
     const epochs = rows.map(row => row.approval_epoch);
     await refreshUserMcpConnectorTools("u1", connector.id, db);
-    expect(updates).toHaveLength(3);
+    expect(applies).toHaveLength(2);
     expect(rows.map(row => row.approval_epoch)).toEqual(epochs);
 });
 it.each([["get_status", "get-status"], ["get-status", "get_status"]])("refreshes legacy identity with listed order %j", async (...names) => {
@@ -275,6 +319,107 @@ it.each([false, true])("invalidates an old approval through removal and reappear
     const result = await executeApprovedMcpToolCall(owner, { ...plan.item, id: "old-approval" }, db);
     expect(result.event.status).toBe("error");
     expect(mocks.callTool).not.toHaveBeenCalled();
+});
+// Promise barriers pause real production writes at the database seam, not a
+// reimplementation of refresh. Separate Db handles share the same fixture rows.
+// This models backend callers but is not live-DB or multi-process verification.
+function barrier() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    return { promise, resolve: () => resolve() };
+}
+it.each([false, true])("does not resurrect a newer removal when old upsert writes last=%s", async (oldWritesLast) => {
+    const entered = barrier(), release = barrier();
+    const newerEntered = barrier(), releaseNewer = barrier();
+    let pause = true;
+    const { connector, rows, db } = fixture(["get-status"], {
+        beforeUpsert: async () => {
+            if (!pause) return;
+            pause = false;
+            entered.resolve();
+            await release.promise;
+        },
+    });
+    const alias = rows[0].openai_tool_name;
+    const secondDb = { ...db } as Db;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        vi.setSystemTime(new Date("2026-12-19T15:10:00Z"));
+        listed(["get-status"]);
+        const older = refreshUserMcpConnectorTools("u1", connector.id, db).catch(error => { expect(error).toBeInstanceOf(McpRefreshSupersededError); });
+        await entered.promise;
+        vi.setSystemTime(new Date("2026-12-19T15:11:00Z"));
+        listed([]);
+        if (!oldWritesLast) mocks.listTools.mockImplementationOnce(async () => {
+            newerEntered.resolve();
+            await releaseNewer.promise;
+            return { tools: [] };
+        });
+        const newer = refreshUserMcpConnectorTools("u1", connector.id, secondDb);
+        if (!oldWritesLast) {
+            await newerEntered.promise;
+            release.resolve();
+            await older;
+            releaseNewer.resolve();
+        }
+        await newer;
+        const removed = { ...rows[0] };
+        release.resolve();
+        await older;
+        console.info("overlap-removal", JSON.stringify({ oldWritesLast, removed, final: rows[0] }));
+        expect(rows[0].enabled).toBe(false); // Availability alone is NOT enable/approval bypass.
+        expect(rows[0].approval_epoch).toBe(removed.approval_epoch);
+        expect(rows[0].openai_tool_name).toBe(alias);
+        expect((await executeMcpToolCall(personalConnectorOwner("u1"), alias, {}, db)).event.status).toBe("error");
+        expect(mocks.callTool).not.toHaveBeenCalled();
+        expect(rows[0].available).toBe(false);
+    } finally { release.resolve(); releaseNewer.resolve(); vi.useRealTimers(); }
+});
+it.each([false, true])("does not hide a newer listing when old removal writes last=%s", async (oldWritesLast) => {
+    const entered = barrier(), release = barrier();
+    const newerEntered = barrier(), releaseNewer = barrier();
+    let pause = true;
+    const { connector, rows, db } = fixture(["get-status"], {
+        beforeToolUpdate: async () => {
+            if (!pause) return;
+            pause = false;
+            entered.resolve();
+            await release.promise;
+        },
+    });
+    const alias = rows[0].openai_tool_name;
+    const secondDb = { ...db } as Db;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        vi.setSystemTime(new Date("2026-12-19T15:10:00Z"));
+        listed([]);
+        const older = refreshUserMcpConnectorTools("u1", connector.id, db).catch(error => { expect(error).toBeInstanceOf(McpRefreshSupersededError); });
+        await entered.promise;
+        vi.setSystemTime(new Date("2026-12-19T15:11:00Z"));
+        listed(["get-status"]);
+        if (!oldWritesLast) mocks.listTools.mockImplementationOnce(async () => {
+            newerEntered.resolve();
+            await releaseNewer.promise;
+            return { tools: [{ name: "get-status", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }] };
+        });
+        const newer = refreshUserMcpConnectorTools("u1", connector.id, secondDb);
+        if (!oldWritesLast) {
+            await newerEntered.promise;
+            release.resolve();
+            await older;
+            releaseNewer.resolve();
+        }
+        await newer;
+        const listedRow = { ...rows[0] };
+        release.resolve();
+        await older;
+        console.info("overlap-listing", JSON.stringify({ oldWritesLast, listed: listedRow, final: rows[0] }));
+        expect(rows[0].openai_tool_name).toBe(alias);
+        expect(rows[0].last_seen_at).toBe("2026-12-19T15:11:00.000Z");
+        expect.soft(rows[0].approval_epoch).toBe(listedRow.approval_epoch);
+        expect.soft(rows[0].enabled).toBe(listedRow.enabled);
+        expect(rows[0].available).toBe(true);
+    } finally { release.resolve(); releaseNewer.resolve(); vi.useRealTimers(); }
 });
 it("refuses removal and retoggle during connect with zero SDK calls", async () => {
     const { connector, rows, db } = fixture();

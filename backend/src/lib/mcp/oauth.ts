@@ -411,21 +411,7 @@ async function storeOAuthToken(
         .from("user_mcp_oauth_tokens")
         .upsert(row, { onConflict: "connector_id" });
     if (error) throw error;
-    // No updated_at: this runs only on a token refresh, which the background
-    // job does with nobody using the connector, and the idle cleanup
-    // (lib/storedCredentials.ts) reads the connector's updated_at as its
-    // owner's last change. A refresh every hour would keep an abandoned
-    // connector for ever.
-    const { error: connectorError } = await db
-        .from("user_mcp_connectors")
-        .update({
-            auth_type: "oauth",
-            encrypted_auth_config: null,
-            auth_config_iv: null,
-            auth_config_tag: null,
-        })
-        .eq("id", connectorId);
-    if (connectorError) throw connectorError;
+    // Token rotation must not rewrite connector configuration or its refresh fence.
 }
 
 /**
@@ -684,6 +670,9 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             .from("user_mcp_oauth_tokens")
             .upsert(row, { onConflict: "connector_id" });
         if (error) throw error;
+        // SDK token refresh retains the existing grant/configuration. Re-encrypting
+        // unchanged headers here would invalidate discovery in progress.
+        if (this.mode === "use") return;
         const authConfig = decryptAuthConfig(this.connector);
         const { error: connectorError } = await this.db
             .from("user_mcp_connectors")

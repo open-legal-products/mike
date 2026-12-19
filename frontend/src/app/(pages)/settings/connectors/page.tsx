@@ -145,9 +145,18 @@ const emptyAddDraft: AddDraft = {
 type McpOAuthPopupMessage = {
   type?: string;
   success?: boolean;
+  authorizationSaved?: boolean;
+  catalogueRefreshed?: boolean;
   connectorId?: string;
   detail?: string;
 };
+
+class McpOAuthCatalogueNotRefreshedError extends Error {
+  constructor() {
+    super("Authorization was saved, but connector tools were not refreshed. The connector is kept in Installed. Refresh it there; do not repeat authorization.");
+    this.name = "McpOAuthCatalogueNotRefreshedError";
+  }
+}
 
 /**
  * Thrown to unwind the OAuth wait when the user cancels the flow or navigates
@@ -636,6 +645,10 @@ function WorkspaceConnectors({
     try {
       await fn();
     } catch (err) {
+      if (err instanceof McpOAuthCatalogueNotRefreshedError) {
+        setError({ title: "Connector authorization saved", message: err.message });
+        return;
+      }
       if (
         isConnectorSetupError(err) &&
         action.type === "refresh" &&
@@ -777,11 +790,30 @@ function WorkspaceConnectors({
       throw err;
     }
     const { authorizationUrl, alreadyAuthorized, callbackOrigin } = started;
+    let authorizedConnector: McpConnectorSummary | undefined;
+    // Only entered after the backend/poll confirmed a committed grant. A
+    // catalogue or reload failure must never become failed-registration cleanup.
+    const finishAuthorization = async (refresh: boolean) => {
+      if (refresh) {
+        try {
+          const refreshed = await refreshMcpConnectorTools(connectorId);
+          replaceConnector(refreshed);
+          return refreshed;
+        } catch {
+          // Preserve authorization, not a false full-catalogue success.
+        }
+      }
+      if (authorizedConnector) replaceConnector(authorizedConnector);
+      try {
+        replaceConnector(await getMcpConnector(connectorId));
+      } catch {
+        // Keep the last known Installed state even if reloading also fails.
+      }
+      throw new McpOAuthCatalogueNotRefreshedError();
+    };
     if (alreadyAuthorized) {
       popup?.close();
-      const refreshed = await refreshMcpConnectorTools(connectorId);
-      replaceConnector(refreshed);
-      return refreshed;
+      return finishAuthorization(true);
     }
     if (!authorizationUrl) {
       popup?.close();
@@ -810,8 +842,9 @@ function WorkspaceConnectors({
     // `popup.closed` read can even report a false "closed". So we treat the
     // backend's `oauthConnected` flag as the source of truth and poll for it,
     // while still honouring a `postMessage` on the chance it gets through.
+    let catalogueRefreshed = true;
     try {
-      await new Promise<void>((resolve, reject) => {
+      catalogueRefreshed = await new Promise<boolean>((resolve, reject) => {
         let settled = false;
         const finish = (action: () => void) => {
           if (settled) return;
@@ -843,7 +876,8 @@ function WorkspaceConnectors({
             .then((connector) => {
               if (settled) return;
               if (connector.oauthConnected) {
-                finish(resolve);
+                authorizedConnector = connector;
+                finish(() => resolve(true));
                 return;
               }
               scheduleNextPoll();
@@ -864,6 +898,7 @@ function WorkspaceConnectors({
         const onMessage = (event: MessageEvent<McpOAuthPopupMessage>) => {
           if (event.origin !== expectedCallbackOrigin) return;
           if (event.data?.type !== "mcp_oauth_result") return;
+          if (event.source !== popup) return;
           if (
             event.data.connectorId &&
             event.data.connectorId !== connectorId
@@ -875,8 +910,16 @@ function WorkspaceConnectors({
             { type: "mcp_oauth_result_ack" },
             event.origin,
           );
+          if (
+            event.data.connectorId === connectorId &&
+            event.data.authorizationSaved === true &&
+            event.data.catalogueRefreshed === false
+          ) {
+            finish(() => resolve(false));
+            return;
+          }
           if (event.data.success) {
-            finish(resolve);
+            finish(() => resolve(true));
             return;
           }
           finish(() =>
@@ -904,9 +947,7 @@ function WorkspaceConnectors({
       }
     }
 
-    const refreshed = await refreshMcpConnectorTools(connectorId);
-    replaceConnector(refreshed);
-    return refreshed;
+    return finishAuthorization(catalogueRefreshed);
   };
 
   const handleCreate = async (
@@ -986,6 +1027,12 @@ function WorkspaceConnectors({
           setAddStep("success");
         }
       } catch (err) {
+        if (err instanceof McpOAuthCatalogueNotRefreshedError) {
+          createdConnector = null;
+          closeAddModal();
+          setError({ title: "Connector authorization saved", message: err.message });
+          return;
+        }
         // A user-initiated cancel (or navigation away) is not a failure:
         // closeAddModal has already reset the modal, so surfacing an
         // error would be noise. Just release the busy lock via `finally`.
