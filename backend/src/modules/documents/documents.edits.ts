@@ -159,6 +159,8 @@ async function resolveEditOnce(
     const wIds = [edit.del_w_id, edit.ins_w_id].filter(
         (v): v is string => typeof v === "string" && v.length > 0,
     );
+    // An empty identity cannot establish any decision, even for an old card.
+    if (!wIds.length) return VERSION_CONFLICT;
     // One id names the whole decision: a paragraph's words and its mark, or
     // both halves of a substitution, are resolved together.
     const { bytes: resolvedBytes, found } = await resolveDocxRevisions(
