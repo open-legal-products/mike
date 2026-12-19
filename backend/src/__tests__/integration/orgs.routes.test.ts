@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ownerlessRpcResult } from "../helpers/ownerlessRpc";
 import { handoverRpcResult } from "../helpers/handoverRpc";
+import { projectSharingRpcResult } from "../helpers/projectSharingRpc";
+import { orgRpcResult } from "../helpers/orgRpc";
 
 // ---------------------------------------------------------------------------
 // Organizations, invitations and project organization overrides, over HTTP.
@@ -287,6 +289,14 @@ vi.mock("../../lib/supabase", () => ({
             // ... and so is what a departing member alone owns.
             const handover = handoverRpcResult(tables, name ?? "", args);
             if (handover) return Promise.resolve(handover);
+            // Sharing a project goes through the database's sharing functions.
+            const sharing = projectSharingRpcResult(tables, name ?? "", args);
+            if (sharing) return Promise.resolve(sharing);
+            // Membership and invitations are written by their functions.
+            if (name && /invitation|create_organization|set_org_member_role/.test(name) && writeErrors.org_invitations)
+                return Promise.resolve({ data: null, error: writeErrors.org_invitations });
+            const membership = orgRpcResult(tables, name ?? "", args);
+            if (membership) return Promise.resolve(membership);
             // The one function these routes rely on for its effect: replace
             // an organization's model list for one provider.
             if (name === "replace_org_router_models" && args) {

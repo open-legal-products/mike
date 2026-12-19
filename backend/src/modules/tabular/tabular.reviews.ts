@@ -426,16 +426,20 @@ export async function syncRowsForDocumentChange(
         ),
         columns,
     );
-    // Renumber only kept rows whose position moved; one upsert per page.
-    const moved = order.flatMap((entry, sort_index) => {
-        if (!entry.row || entry.row.sort_index === sort_index) return [];
-        const { source_document_ids: _sources, ...row } = entry.row;
-        return [{ ...row, sort_index }];
-    });
+    // Renumber only kept rows whose position moved; one call per page. Only
+    // sort_index changes, so a caller acting as the user needs no more than
+    // the right to reorder rows (reorder_tabular_review_rows runs under the
+    // caller's own row-level security).
+    const moved = order.flatMap((entry, sort_index) =>
+        !entry.row || entry.row.sort_index === sort_index
+            ? []
+            : [{ id: entry.row.id, sort_index }],
+    );
     for (const batch of chunkArray(moved, 500)) {
-        const { error } = await db
-            .from("tabular_review_rows")
-            .upsert(batch, { onConflict: "id" });
+        const { error } = await db.rpc("reorder_tabular_review_rows", {
+            p_review_id: reviewId,
+            p_rows: batch,
+        });
         if (error) throw new Error(error.message);
     }
 }
@@ -966,6 +970,7 @@ export async function getTabularReviewPeople(
         db,
         "tabular_review",
         review as ReviewAccessRow,
+        userId,
     );
     if (!people.ok) return internalFailure(people.detail);
     return { ok: true, data: people };
@@ -1039,7 +1044,7 @@ export async function getTabularReviewAccess(
                 grants: [],
             },
         };
-    const listed = await listContentGrants(db, "tabular_review", args.reviewId);
+    const listed = await listContentGrants(db, "tabular_review", args.reviewId, args.userId);
     if (!listed.ok) return internalFailure(listed.detail);
     return {
         ok: true,
@@ -1131,6 +1136,7 @@ export async function revokeTabularReviewAccess(
         kind: "tabular_review",
         resourceId: args.reviewId,
         email: args.email,
+        actorId: args.userId,
     });
     if (!result.ok) return internalFailure(result.detail);
     if (!result.removed) return failure("not_found", "Access grant not found");
@@ -1382,6 +1388,17 @@ export async function updateTabularReview(
         .eq("id", reviewId)
         .select("*")
         .single();
+    // As the signed-in user, the write guard refuses a change the checks
+    // above cannot see, such as regrouping a review with documents the
+    // editor cannot read (tabular_reviews_user_write_guard).
+    if (updateError?.code === "42501")
+        return failure(
+            "forbidden",
+            body.document_grouping != null &&
+                body.document_grouping !== existingReview.document_grouping
+                ? "Only an editor who can read every document in the review can change its grouping"
+                : "You do not have permission to make this change",
+        );
     if (updateError || !updatedReview)
         return internalFailure(
             updateError ?? new Error("Review update returned no data"),

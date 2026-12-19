@@ -17,8 +17,16 @@ export async function bootstrapUserProfile(
     userId: string,
 ): Promise<{ ok: true } | { ok: false; error: unknown }> {
     const error = await ensureProfileRow(db, userId);
-    if (error) return { ok: false, error };
+    // A session that still owes its second factor may read its profile but
+    // not write it (authz.check_request). Its profile already exists: the
+    // sign-in setting that asks for the factor is stored in it.
+    if (error && !isSecondFactorOwed(error)) return { ok: false, error };
     return { ok: true };
+}
+
+function isSecondFactorOwed(error: unknown): boolean {
+    const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+    return code === "42501" && message === "mfa_verification_required";
 }
 
 export async function getUserProfile(

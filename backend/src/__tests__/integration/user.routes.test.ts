@@ -1765,7 +1765,11 @@ describe("user.routes", () => {
 
         it("POST /user/exports reports a failed enqueue as export.failed and answers an opaque 500", async () => {
             const cause = { code: "08006", message: "connection lost" };
-            supabaseState.tables.db_jobs = { data: null, error: cause };
+            supabaseRpc.mockImplementation(async (fn: unknown) =>
+                fn === "enqueue_job"
+                    ? { data: null, error: cause }
+                    : { data: null, error: null },
+            );
 
             const res = await request(app)
                 .post("/user/exports")
@@ -1794,10 +1798,14 @@ describe("user.routes", () => {
     describe("GET /user/integrations/google-drive", () => {
         it("reports a failed token-row query once, by kind, and answers an opaque 500", async () => {
             const cause = { code: "08006", message: "connection lost" };
-            supabaseState.tables.user_google_drive_tokens = {
-                data: null,
-                error: cause,
-            };
+            // The token row is read through google_drive_grant.
+            supabaseRpc.mockImplementation((name: unknown) =>
+                Promise.resolve(
+                    name === "google_drive_grant"
+                        ? { data: null, error: cause }
+                        : { data: null, error: null },
+                ),
+            );
 
             const res = await request(app)
                 .get("/user/integrations/google-drive")

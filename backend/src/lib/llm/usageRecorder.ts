@@ -12,6 +12,7 @@
 // committed but whose answer was lost is not counted twice. Requests made in
 // the meantime wait in a batch of their own.
 
+import { runOutsideRequestContext } from "../requestContext";
 import { randomUUID } from "node:crypto";
 import { createServerSupabase, type Db } from "../supabase";
 import { log, tpl } from "../log";
@@ -222,7 +223,9 @@ function warnDropped(): void {
 async function writeToDatabase(
   rows: UsageRow[],
   batchId: string,
-  db: Db = createServerSupabase(),
+  // Totals gathered from many requests, written as the deployment: only the
+  // secret key may record usage, whichever request's timer flushes them.
+  db: Db = runOutsideRequestContext(createServerSupabase),
 ): Promise<void> {
   const { error } = await db.rpc("record_api_key_usage", { p_batch_id: batchId, p_rows: rows });
   if (error) throw new Error("record_api_key_usage failed", { cause: error });

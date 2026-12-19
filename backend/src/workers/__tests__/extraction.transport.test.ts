@@ -1,13 +1,11 @@
-import { afterEach, expect, it, vi } from "vitest";
-import { UnrecoverableError, type Job } from "bullmq";
-import { ExtractionParseError } from "../../lib/extraction/failure";
-import { markErrorHandled, reportError } from "../../lib/observability/sentry";
-import { ExtractionBusyError, ExtractionLimitError } from "../../lib/extraction/limits";
-import type { ExtractionJobData } from "../../lib/queue/extractionQueue";
-import { AppError } from "../../lib/appError";
-import { toProviderStreamError } from "../../lib/llm/providerErrors";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Job } from "bullmq";
+import type { AppJobDelivery } from "../../lib/queue/appJobsQueue";
 
-const mocks = vi.hoisted(() => ({ run: vi.fn(), failed: vi.fn(), on: vi.fn(), worker: vi.fn() }));
+// The conversion and extraction workers are delivery workers: each Redis job
+// names a db_jobs row and nothing else. The row is claimed through Postgres
+// and run by the registry handler; nothing in the Redis job reaches it.
+const mocks = vi.hoisted(() => ({ on: vi.fn(), worker: vi.fn(), rpc: vi.fn() }));
 vi.mock("bullmq", async (importOriginal) => ({
     ...await importOriginal<typeof import("bullmq")>(),
     Worker: class {
@@ -17,84 +15,53 @@ vi.mock("bullmq", async (importOriginal) => ({
     },
 }));
 vi.mock("../../lib/queue/connection", () => ({ getRedisConnection: () => ({}), watchQueueErrors: vi.fn() }));
-vi.mock("../../lib/observability/sentry", () => ({ reportError: vi.fn(), markErrorHandled: vi.fn(), isReported: () => false }));
-vi.mock("../../modules/tabular/tabular.service", async () => ({
-    isRefusalShownToUser: (await vi.importActual<typeof import("../../modules/tabular/tabular.extraction")>("../../modules/tabular/tabular.extraction")).isRefusalShownToUser,
-    extractionJobOperation: () => "tabular.row",
-    runExtractionJob: mocks.run,
-    markExtractionFailed: mocks.failed,
-}));
+vi.mock("../../lib/supabase", () => ({ createServerSupabase: () => ({ rpc: mocks.rpc }) }));
+
 import { createExtractionWorker, stopExtractionWorker } from "../extraction.transport";
+import { createConversionWorker, stopConversionWorker } from "../conversion.transport";
 
-afterEach(async () => { await stopExtractionWorker(); vi.resetAllMocks(); });
+const ROW = "11111111-1111-4111-8111-111111111111";
 
-it.each([new ExtractionLimitError("too large"), new ExtractionBusyError(), new ExtractionParseError("extraction.parse_failed", "unreadable docx")])(
-    "applies BullMQ retry policy and terminal cleanup for %s",
-    async (error) => {
-        mocks.run.mockRejectedValueOnce(error);
-        createExtractionWorker();
-        const processJob = mocks.worker.mock.calls[0][1] as (job: Job<ExtractionJobData>) => Promise<void>;
-        const onFailed = mocks.on.mock.calls.find(([event]) => event === "failed")![1] as
-            (job: Job<ExtractionJobData>, error: Error) => Promise<void>;
-        const job = { data: { reviewId: "review", rowId: "row" }, attemptsMade: 1, opts: { attempts: 3 } } as Job<ExtractionJobData>;
-        const thrown = await processJob(job).catch((err: Error) => err);
-        if (error instanceof ExtractionLimitError || error instanceof ExtractionParseError) expect(thrown).toBeInstanceOf(UnrecoverableError);
-        else expect(thrown).toBe(error);
-        if (thrown instanceof UnrecoverableError) expect(thrown.cause).toBe(error);
-        await onFailed(job, thrown as Error);
-        if (error instanceof ExtractionParseError) expect(reportError).toHaveBeenCalledWith(thrown, expect.objectContaining({ level: "warning", tags: expect.objectContaining({ terminal: true }) }));
-        if (error instanceof ExtractionLimitError || error instanceof ExtractionParseError) expect(mocks.failed).toHaveBeenCalledWith(job.data);
-        else expect(mocks.failed).not.toHaveBeenCalled();
-    },
-);
-
-/** The error runExtractionJob ends with when the provider failed the row. */
-function providerFailure(statusCode: number, keySource: "user" | "deployment"): Error {
-    const answer = Object.assign(new Error(`${statusCode} from provider`), { name: "AI_APICallError", statusCode, responseBody: "" });
-    const cause = toProviderStreamError(answer, { label: "Anthropic", modelId: "m", keySource, provider: "claude" });
-    return new AppError("tabular.generation_failed", "[extraction-worker] incomplete extraction for row row", { cause });
-}
-
-async function runFailedAttempt(error: Error) {
-    mocks.run.mockRejectedValueOnce(error);
-    createExtractionWorker();
-    const processJob = mocks.worker.mock.calls[0][1] as (job: Job<ExtractionJobData>) => Promise<void>;
-    const onFailed = mocks.on.mock.calls.find(([event]) => event === "failed")![1] as
-        (job: Job<ExtractionJobData>, error: Error) => Promise<void>;
-    const job = { data: { reviewId: "review", rowId: "row" }, attemptsMade: 1, opts: { attempts: 3 } } as Job<ExtractionJobData>;
-    const thrown = await processJob(job).catch((err: Error) => err);
-    await onFailed(job, thrown as Error);
-    return { thrown, job };
-}
-
-// A provider refusal answers the same on every attempt: fail the row at once,
-// at the level the chat engine gives the same refusal. A user's own rejected
-// key is not reported at all: the grid was sent the remedy.
-it.each([
-    ["the user's own key", 401, "user", null],
-    ["the user's out-of-credits account", 402, "user", "warning"],
-    ["the deployment's key", 401, "deployment", "error"],
-] as const)("ends retries on the first attempt when the provider rejects %s", async (_name, status, keySource, level) => {
-    const error = providerFailure(status, keySource);
-    const { thrown, job } = await runFailedAttempt(error);
-    expect(thrown).toBeInstanceOf(UnrecoverableError);
-    expect((thrown as Error).cause).toBe(error);
-    if (level === null) {
-        expect(reportError).not.toHaveBeenCalled();
-        // Its log line must not reach Sentry through the console bridge.
-        expect(markErrorHandled).toHaveBeenCalledWith(thrown);
-    } else {
-        expect(reportError).toHaveBeenCalledTimes(1);
-        expect(reportError).toHaveBeenCalledWith(thrown, expect.objectContaining({ level, tags: expect.objectContaining({ terminal: true }) }));
-    }
-    expect(mocks.failed).toHaveBeenCalledWith(job.data);
+afterEach(async () => {
+    await stopExtractionWorker();
+    await stopConversionWorker();
+    vi.resetAllMocks();
 });
 
-// The counterexample: a transient provider failure keeps its retries.
-it.each([503, 429])("keeps retrying a provider %i", async (status) => {
-    const error = providerFailure(status, "user");
-    const { thrown } = await runFailedAttempt(error);
-    expect(thrown).toBe(error);
-    expect(reportError).toHaveBeenCalledWith(thrown, expect.objectContaining({ level: "warning", tags: expect.objectContaining({ terminal: false }) }));
-    expect(mocks.failed).not.toHaveBeenCalled();
+describe.each([
+    ["extraction", createExtractionWorker, "tabular-extraction", 3],
+    ["conversion", createConversionWorker, "document-conversion", 2],
+] as const)("the %s worker", (_name, create, queue, concurrency) => {
+    it("consumes its own queue at its own concurrency", () => {
+        create();
+        const [name, , options] = mocks.worker.mock.calls[0] as [string, unknown, { concurrency: number }];
+        expect(name).toBe(queue);
+        expect(options.concurrency).toBe(concurrency);
+    });
+
+    it("claims the delivered row and ignores every other field", async () => {
+        mocks.rpc.mockResolvedValue({ data: [], error: null });
+        create();
+        const processJob = mocks.worker.mock.calls[0][1] as (job: Job<AppJobDelivery>) => Promise<void>;
+        await processJob({
+            data: {
+                dbJobId: ROW,
+                reviewId: "victim-review",
+                userId: "victim",
+                storagePath: "documents/victim/secret.doc",
+            },
+        } as unknown as Job<AppJobDelivery>);
+        expect(mocks.rpc.mock.calls).toEqual([
+            ["claim_db_job", { p_id: ROW, p_stale_seconds: 600 }],
+        ]);
+    });
+
+    it("drops a job that carries a payload instead of a row id", async () => {
+        create();
+        const processJob = mocks.worker.mock.calls[0][1] as (job: Job<AppJobDelivery>) => Promise<void>;
+        await processJob({
+            data: { reviewId: "r", userId: "u", rowId: "w" },
+        } as unknown as Job<AppJobDelivery>);
+        expect(mocks.rpc).not.toHaveBeenCalled();
+    });
 });

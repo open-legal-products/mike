@@ -4,6 +4,7 @@ import {
     type ContentGrantKind,
 } from "./contentAccess";
 import { listProjectPeople } from "./projectAccess";
+import { loadProfilesByEmails, loadProfilesByIds } from "./userLookup";
 
 export type ResourcePeopleResult =
     | {
@@ -40,6 +41,8 @@ export async function listContentPeople(
         project_id: string | null;
         org_id?: string | null;
     },
+    /** The acting user; required in user mode for tabular reviews. */
+    actorId?: string,
 ): Promise<ResourcePeopleResult> {
     if (row.project_id) {
         const { data: project, error } = await db
@@ -65,30 +68,23 @@ export async function listContentPeople(
             : people;
     }
 
-    const listed = await listContentGrants(db, kind, row.id);
+    const listed = await listContentGrants(db, kind, row.id, actorId);
     if (!listed.ok) return listed;
     const profileEmails = listed.grants.map((grant) => grant.email);
     const profileIds = row.user_id ? [row.user_id] : [];
-    const [{ data: byEmail, error: emailError }, { data: byId, error: idError }] =
-        await Promise.all([
-            profileEmails.length
-                ? db
-                      .from("user_profiles")
-                      .select("user_id, email, display_name, profile_photo")
-                      .in("email", profileEmails)
-                : Promise.resolve({ data: [], error: null }),
-            profileIds.length
-                ? db
-                      .from("user_profiles")
-                      .select("user_id, email, display_name, profile_photo")
-                      .in("user_id", profileIds)
-                : Promise.resolve({ data: [], error: null }),
+    let byEmail: Awaited<ReturnType<typeof loadProfilesByEmails>>;
+    let byId: Awaited<ReturnType<typeof loadProfilesByIds>>;
+    try {
+        [byEmail, byId] = await Promise.all([
+            loadProfilesByEmails(db, profileEmails),
+            loadProfilesByIds(db, profileIds),
         ]);
-    if (emailError || idError)
+    } catch (error) {
         return {
             ok: false,
-            detail: emailError?.message ?? idError?.message ?? "Failed to load people",
+            detail: error instanceof Error ? error.message : "Failed to load people",
         };
+    }
     const profileByEmail = new Map(
         ((byEmail ?? []) as {
             user_id: string;

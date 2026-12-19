@@ -48,7 +48,6 @@ import { selectAllByKey, selectInBatches } from "../../lib/batchedQuery";
 import type { EditAnnotation } from "@mike/contracts";
 import { extractDocxBodyText, type EditInput } from "../../lib/docxTrackedChanges";
 import { loadActiveVersion } from "../../lib/documentVersions";
-import { buildDownloadUrl } from "../../lib/downloadTokens";
 import {
   prepareDocumentReviewEdits,
   discardUnpublishedReviewUpload,
@@ -58,6 +57,7 @@ import {
 } from "../documents/documents.service";
 import { loadCreatorProfiles, type CreatorProfile } from "../../lib/userLookup";
 import { createServerSupabase } from "../../lib/supabase";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { playbookImportJobKey, playbookReviewJobKey } from "./playbooks.jobKeys";
 import { loadWorkspacePreferences } from "../../lib/orgPreferences";
 import {
@@ -80,7 +80,7 @@ import {
 import type { Provider } from "../../lib/llm/types";
 import { hasApiKeyForModel } from "../../lib/modelSelection";
 import { getUserApiKeys, getEffectiveApiKeys } from "../../lib/providerCredentials/index";
-import { uploadFile } from "../../lib/storage";
+import { createDownloadUrl, storageBroker, uploadFile } from "../../lib/storage";
 import { getFileStreamSource } from "../documents/documents.service";
 import { liveDbJobDedupeKeys } from "../../lib/dbq/enqueue";
 import {
@@ -1043,6 +1043,10 @@ export class PlaybookWorkStoppedError extends PlaybookRequestError {
  * outcome it could still write is guarded on the row running, so it writes
  * nothing. Callers cancel only work the caller may delete: their own runs
  * and imports, and the runs of a playbook they own.
+ *
+ * As the signed-in user the queue is closed, and another member's runs on
+ * the caller's playbook are not readable, so public.cancel_playbook_work
+ * finds the work and cancels only what the caller may delete.
  */
 export async function cancelPlaybookWork(
   db: Db,
@@ -1053,6 +1057,16 @@ export async function cancelPlaybookWork(
   const importIds = work.importIds ?? [];
   const playbookIds = work.playbookIds ?? [];
   if (!runIds.length && !importIds.length && !playbookIds.length) return;
+  if (requestsActAsUser()) {
+    const { error } = await db.rpc("cancel_playbook_work", {
+      p_actor_id: userId,
+      p_run_ids: runIds,
+      p_import_ids: importIds,
+      p_playbook_ids: playbookIds,
+    });
+    if (error) throw error;
+    return;
+  }
   const running = playbookIds.length
     ? await db
         .from("playbook_runs")
@@ -1184,7 +1198,23 @@ export const PLAYBOOK_EDITED_DURING_REPLACEMENT_ERROR =
 async function assertPlaybookNotBeingReplaced(
   db: Db,
   playbookId: string,
+  userId: string,
+  email: string | null | undefined,
 ): Promise<void> {
+  if (requestsActAsUser()) {
+    // Another user's import rows, and the job queue, are not readable as the
+    // caller: the database answers for the playbook the caller can open.
+    const { data, error } = await db.rpc("playbook_running_replacements", {
+      p_playbook_id: playbookId,
+      p_user_id: userId,
+      p_user_email: email ?? "",
+    });
+    if (error) throw error;
+    const rows = (data ?? []) as (Record<string, unknown> & { job_live: boolean })[];
+    if (rows.some((row) => row.job_live || playbookWorkAttended(row)))
+      throw new PlaybookRequestError(PLAYBOOK_BEING_REPLACED_ERROR, 409);
+    return;
+  }
   const { data, error } = await db
     .from("playbook_imports")
     .select("id, status, started_at, updated_at, target_updated_at")
@@ -1420,7 +1450,10 @@ export async function beginPlaybookImport(
     created_at: now,
     updated_at: now,
   };
-  const attempt = await db.from("playbook_imports").insert(row);
+  // An attempt starts running with no outcome: the columns that record one
+  // are written later, so they are not sent (a user may not insert them).
+  const { error: _error, completed_at: _completedAt, ...inserted } = row;
+  const attempt = await db.from("playbook_imports").insert(inserted);
   if (attempt.error) throw attempt.error;
 
   try {
@@ -1850,9 +1883,6 @@ export async function createPlaybook(
     org_id: orgId,
     // Absent keeps the column's default: private.
     ...(visibility.visibility ? { visibility: visibility.visibility } : {}),
-    source_filename: null,
-    source_storage_key: null,
-    import_model: null,
     created_at: now,
     updated_at: now,
   });
@@ -1877,7 +1907,7 @@ export async function updatePlaybookContent(
   email?: string | null,
 ): Promise<Playbook> {
   const playbook = await editablePlaybook(userId, id, db, email);
-  await assertPlaybookNotBeingReplaced(db, id);
+  await assertPlaybookNotBeingReplaced(db, id, userId, email);
   const parsed = editablePlaybookSchema.safeParse(raw);
   if (!parsed.success)
     throw new PlaybookRequestError(
@@ -2286,7 +2316,16 @@ export async function beginPlaybookReview(args: PlaybookReviewRequest) {
     created_at: startedAt,
     updated_at: startedAt,
   };
-  const inserted = await db.from("playbook_runs").insert(row);
+  // The outcome columns are written only when the review is published or
+  // fails, so they are not sent (a user may not insert them).
+  const {
+    edited_version_id: _editedVersionId,
+    summary: _summary,
+    error: _error,
+    completed_at: _completedAt,
+    ...running
+  } = row;
+  const inserted = await db.from("playbook_runs").insert(running);
   if (inserted.error) throw inserted.error;
   const input: PlaybookReviewInput = {
     runId,
@@ -2474,7 +2513,7 @@ export async function runPlaybookReview(
         if (version) {
           editedVersionNumber = version.version_number;
           if (version.storage_path)
-            editedDownloadUrl = buildDownloadUrl(version.storage_path, version.filename?.trim() || "Untitled document.docx");
+            editedDownloadUrl = await createDownloadUrl(version.storage_path, version.filename?.trim() || "Untitled document.docx");
         }
       } catch (error) {
         reportPlaybookFailure(error, { stage: "review.save", jobKind: "playbook.review",
@@ -2910,6 +2949,9 @@ export async function deletePlaybook(
   });
   // Clear bytes promptly; the database also queues durable cleanup for failed
   // deletes and for cascades that do not pass through this request handler.
+  // Through the storage broker the API may not delete objects: the queued
+  // cleanup alone removes them.
+  if (storageBroker()) return;
   await removePlaybookObjects(
     [
       data.source_storage_key ? String(data.source_storage_key) : null,

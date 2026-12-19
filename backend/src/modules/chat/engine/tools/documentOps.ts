@@ -10,10 +10,9 @@ import {
 // Tracked-change editing lives in the documents module; the tool dispatcher
 // keeps calling it by its tool-facing name.
 export { applyTrackedEditsToDocument as runEditDocument, loadCurrentVersionBytes };
-import { downloadFileIfAvailable, extractedTextKey, generatedDocKey, uploadFile } from "../../../../lib/storage";
+import { createDownloadUrl, downloadFileIfAvailable, extractedTextKey, generatedDocKey, uploadFile } from "../../../../lib/storage";
 import { enqueueDbJob } from "../../../../lib/dbq/enqueue";
 import type { Db } from "../../../../lib/supabase";
-import { buildDownloadUrl } from "../../../../lib/downloadTokens";
 import {
   contentSha256,
   loadActiveVersion,
@@ -927,9 +926,12 @@ async function persistGeneratedFile(params: {
   orgId?: string | null;
 }) {
   const { title, extension, buffer, userId, db, projectId, orgId } = params;
-  const docId = crypto.randomUUID().replace(/-/g, "");
+  // The storage key names the document (dashes removed), which is what the
+  // guarded version functions accept for a generated file: the document row
+  // is inserted with this id below.
+  const documentId = crypto.randomUUID();
   const filename = safeGeneratedFilename(title, extension);
-  const key = generatedDocKey(userId, docId, filename);
+  const key = generatedDocKey(userId, documentId.replace(/-/g, ""), filename);
   await uploadFile(
     key,
     buffer.buffer.slice(
@@ -939,10 +941,11 @@ async function persistGeneratedFile(params: {
     contentTypeForDocumentType(extension),
   );
 
-  const downloadUrl = buildDownloadUrl(key, filename);
+  const downloadUrl = await createDownloadUrl(key, filename);
   const { data: docRow, error: docErr } = await db
     .from("documents")
     .insert({
+      id: documentId,
       project_id: projectId ?? null,
       org_id: orgId ?? null,
       user_id: userId,
@@ -955,7 +958,6 @@ async function persistGeneratedFile(params: {
       error: `Failed to record generated document: ${docErr?.message ?? "unknown"}`,
     };
   }
-  const documentId = docRow.id as string;
 
   const { data: versionRow, error: verErr } = await createDocumentVersion(db, {
       document_id: documentId,

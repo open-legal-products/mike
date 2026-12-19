@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AUTH_SCHEMA_STUB } from "../helpers/authSchemaStub";
 
 // The migration that adds last_used_at to every stored-credential table,
 // against real PostgreSQL in a disposable database it creates and drops.
@@ -38,6 +39,7 @@ describe.skipIf(!container)("recording when each stored credential was last used
         sql(
             "create schema auth; create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz,raw_user_meta_data jsonb default '{}',created_at timestamptz default now());",
         );
+        sql(AUTH_SCHEMA_STUB);
         sql(readFileSync(resolve("schema.sql"), "utf8"));
         // Shared by every test, so each one runs on its own.
         sql(`insert into auth.users(id,email,email_confirmed_at) values ('${USER}','owner@example.test',now());
@@ -55,8 +57,9 @@ describe.skipIf(!container)("recording when each stored credential was last used
 
     it("upgrades without rewriting a table, and counts existing credentials from the upgrade", () => {
         // A deployment from before the migration: the same tables, without
-        // the column, already holding credentials.
-        for (const table of TABLES) sql(`alter table public.${table} drop column last_used_at`);
+        // the column, already holding credentials. The column policies that
+        // name it (20261216) came later, so they go with it.
+        for (const table of TABLES) sql(`alter table public.${table} drop column last_used_at cascade`);
         sql("alter table public.user_google_workspace_tokens drop column updated_at");
         for (const table of ["user_api_keys", "org_api_keys"])
             sql(`alter table public.${table} drop constraint ${table}_enabled_has_key,

@@ -85,6 +85,11 @@ function fixture(
       table = name;
       return chain;
     },
+    // Token reads and the audit ledger go through their functions.
+    rpc: async (name: string) => ({
+      data: name === "user_mcp_oauth_tokens_for" ? [{ ...token, connector_id: "c1" }] : null,
+      error: null,
+    }),
   } as unknown as Db;
   return { connector, tool, db, token };
 }

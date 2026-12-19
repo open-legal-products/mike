@@ -1,4 +1,15 @@
 import { accessSync, constants, statSync } from "node:fs";
+import {
+  GATE_SECRET_MIN_LENGTH,
+  apiRunsWithoutWorkers,
+  dbAccessMode,
+  type DbAccessMode,
+} from "./dbAccessMode";
+import { PRIVILEGED_DATABASE_SECRETS } from "./roleSecrets";
+import {
+  DOWNLOAD_SIGNING_SECRET_PLACEHOLDER,
+  signingSecretProblem,
+} from "./signingSecret";
 import path from "node:path";
 import { extractionIsolated, extractionLauncher, extractionUserId } from "./extraction/limits";
 import { parserHelperProblem } from "./extraction/parserUser";
@@ -373,6 +384,7 @@ const CONFIGURATION_REASONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/ is still set to the \.env\.example placeholder/, "placeholder"],
   [/ must contain at least \d+ characters/, "too_short"],
   [/ is required/, "missing"],
+  [/ must not be set for the API/, "privileged_secret_present"],
   [/ is a published Supabase demo key/, "demo_key"],
   [/ must use https in production/, "not_https"],
   [/ must be an absolute URL| must use http or https/, "malformed"],
@@ -392,6 +404,10 @@ function configurationReason(issue: string): string {
  */
 export function validateRuntimeConfiguration(
   env: NodeJS.ProcessEnv = process.env,
+  // Variables the process was started with that role scoping has already
+  // removed from `env` (scopeRoleSecrets.ts). They were still handed to the
+  // process, so the split deployment's refusal counts them as present.
+  startedWith: readonly string[] = [],
 ): void {
   const errors: string[] = [];
   const session = supabaseSessionConfiguration(env);
@@ -400,8 +416,49 @@ export function validateRuntimeConfiguration(
   if (!session.key) {
     errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
   }
-  if (!env.SUPABASE_SECRET_KEY?.trim()) {
-    errors.push("SUPABASE_SECRET_KEY is required");
+  let accessMode: DbAccessMode = "service";
+  try {
+    accessMode = dbAccessMode(env);
+  } catch (error) {
+    errors.push((error as Error).message);
+  }
+  if (accessMode === "service") {
+    if (!env.SUPABASE_SECRET_KEY?.trim()) {
+      errors.push("SUPABASE_SECRET_KEY is required");
+    }
+  } else {
+    if ((env.SUPABASE_GATE_SECRET?.trim() ?? "").length < GATE_SECRET_MIN_LENGTH) {
+      errors.push(
+        `SUPABASE_GATE_SECRET is required when DB_ACCESS_MODE=user and must contain at least ${GATE_SECRET_MIN_LENGTH} characters`,
+      );
+    }
+    if (env.DB_JOBS_ENABLED === "false") {
+      // With the job queue off, background work (file cleanup, text
+      // extraction, account deletion) runs inline in the request. As the
+      // signed-in user it is refused by design: those steps touch rows and
+      // files no user may write.
+      errors.push(
+        "DB_JOBS_ENABLED must not be false when DB_ACCESS_MODE=user: background work has to run in a worker, which holds the secret key",
+      );
+    }
+    if (apiRunsWithoutWorkers(env)) {
+      // The split deployment: workers run elsewhere, so nothing in this
+      // process needs a credential that bypasses row-level security. Its
+      // presence is the exposure the split exists to remove, so it is a
+      // refusal to start rather than a warning.
+      for (const name of PRIVILEGED_DATABASE_SECRETS) {
+        if (env[name]?.trim() || startedWith.includes(name)) {
+          errors.push(
+            `${name} must not be set for the API when DB_ACCESS_MODE=user and WORKERS_MODE=none; give it only to the worker`,
+          );
+        }
+      }
+    } else if (!env.SUPABASE_SECRET_KEY?.trim()) {
+      // Workers share this process and still use the secret key.
+      errors.push(
+        "SUPABASE_SECRET_KEY is required while this process also runs workers (set WORKERS_MODE=none and run a separate worker to remove it)",
+      );
+    }
   }
 
   if (session.url) parsedUrl(session.url, "SUPABASE_URL", errors);
@@ -414,29 +471,25 @@ export function validateRuntimeConfiguration(
   // rest. Reject the exact placeholders and anything too short to be a real
   // secret. Production also requires a value before serving requests.
   const secretChecks: Array<[string, string]> = [
-    ["DOWNLOAD_SIGNING_SECRET", "replace-with-a-random-32-byte-hex-string"],
+    ["DOWNLOAD_SIGNING_SECRET", DOWNLOAD_SIGNING_SECRET_PLACEHOLDER],
     ["USER_API_KEYS_ENCRYPTION_SECRET", "your-long-random-secret"],
   ];
   for (const [name, placeholder] of secretChecks) {
     const rawValue = env[name];
     if (!rawValue) {
-      if (env.NODE_ENV === "production") {
+      // With a storage broker the broker signs download links, and the API
+      // must not hold the secret (lib/roleSecrets.ts, BROKER_HELD).
+      const heldByBroker =
+        name === "DOWNLOAD_SIGNING_SECRET" && Boolean(env.STORAGE_BROKER_URL?.trim());
+      if (env.NODE_ENV === "production" && !heldByBroker) {
         errors.push(
           `${name} is required in production; generate a unique value (openssl rand -hex 32)`,
         );
       }
       continue;
     }
-    // Consumers use the raw value, so whitespace-only values are configured
-    // secrets, not the absent/empty values they reject on first use.
-    const value = rawValue.trim();
-    if (value === placeholder) {
-      errors.push(
-        `${name} is still set to the .env.example placeholder; generate a unique value (openssl rand -hex 32)`,
-      );
-    } else if (value.length < 32) {
-      errors.push(`${name} must contain at least 32 characters`);
-    }
+    const problem = signingSecretProblem(name, rawValue, placeholder);
+    if (problem) errors.push(problem);
   }
 
   if (env.AUTH_HANDOFF_ENCRYPTION_SECRET?.trim()) {

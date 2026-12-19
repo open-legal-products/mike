@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { enqueuedJobResult, enqueuedJobRow } from "../helpers/enqueueJobRpc";
 import request from "supertest";
 
 // Settings > Privacy & Data exports cover one workspace, named by
@@ -45,7 +46,11 @@ function makeQuery(table: string) {
 vi.mock("../../lib/supabase", () => ({
     createServerSupabase: vi.fn(() => ({
         from: vi.fn((table: string) => makeQuery(table)),
-        rpc: vi.fn(async () => ({ data: null, error: null })),
+        rpc: vi.fn(async (fn: string, args: unknown) => {
+            if (fn !== "enqueue_job") return { data: null, error: null };
+            state.insertedJobs.push(enqueuedJobRow(args));
+            return enqueuedJobResult();
+        }),
     })),
 }));
 
@@ -88,6 +93,17 @@ describe("workspace exports", () => {
             expect(lastJob().dedupe_key).toBe(`export:u1:${type}:personal`);
         },
     );
+
+    it("queues filtered exports without a dedupe key, which enqueue_job refuses for them", async () => {
+        for (const body of [
+            { type: "documents-zip", params: { document_ids: ["a"] } },
+            { type: "audit-csv", params: {} },
+        ]) {
+            const res = await request(app).post("/user/exports").set(...AUTH).send(body);
+            expect(res.status).toBe(202);
+            expect(lastJob().dedupe_key ?? null).toBeNull();
+        }
+    });
 
     it("covers an organization whose owners allow members to export", async () => {
         state.membership = { org_id: ORG_ID, role: "member" };

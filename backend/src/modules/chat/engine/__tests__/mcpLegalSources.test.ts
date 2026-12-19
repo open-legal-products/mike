@@ -91,7 +91,10 @@ function fixture() {
       };
       return chain;
     },
-    rpc: async (_name: string, params: { p_events: unknown[] }) => {
+    rpc: async (name: string, params: { p_events: unknown[] }) => {
+      // Connector tokens and the tool ledger are reached through functions.
+      if (name === "user_mcp_oauth_tokens_for") return { data: [{ ...token, connector_id: connector.id }], error: null };
+      if (name === "record_user_mcp_tool_call") return { data: null, error: null };
       row.content.push(...params.p_events);
       return { data: "appended", error: null };
     },

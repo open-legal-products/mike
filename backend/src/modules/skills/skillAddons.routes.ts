@@ -6,7 +6,7 @@
 import { Router, type Response } from "express";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
-import { createServerSupabase } from "../../lib/supabase";
+import { requestDb } from "../../lib/userDb";
 import { sendDocumentDisplay } from "../../lib/documentDisplay";
 import { sendInternalError } from "../../lib/httpError";
 import { reportError, setOperation } from "../../lib/observability/sentry";
@@ -41,7 +41,7 @@ skillAddonsRouter.get(
   "/",
   requireAuth,
   asyncRoute(async (req, res) => {
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const type = typeof req.query.type === "string" ? req.query.type : null;
     const result = await listSkillAddons(db, { type });
     if (!result.ok) return void sendServiceFailure(res, result);
@@ -66,7 +66,7 @@ skillAddonsRouter.get(
   "/:addonId/assets/:assetId/display",
   requireAuth,
   asyncRoute(async (req, res) => {
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await loadSkillAddonAssetDisplay(db, {
       addonId: req.params.addonId,
       assetId: req.params.assetId,
@@ -88,7 +88,7 @@ skillAddonsRouter.get(
   "/:addonId",
   requireAuth,
   asyncRoute(async (req, res) => {
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await getSkillAddon(db, { addonId: req.params.addonId });
     if (!result.ok) return void sendServiceFailure(res, result);
     res.json(result.data);
@@ -102,7 +102,7 @@ skillAddonsRouter.post(
   asyncRoute(async (req, res) => {
     setOperation("skills.import_addon");
     const userId = res.locals.userId as string;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await importSkillAddon(db, {
       addonId: req.params.addonId,
       userId,

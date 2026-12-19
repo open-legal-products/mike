@@ -1,5 +1,6 @@
 // Sentry must hook http/express before anything else loads (see file).
 import "./instrument";
+import { WITHHELD_AT_START } from "./scopeRoleSecrets";
 import type { Server } from "node:http";
 import { Worker as ThreadWorker } from "node:worker_threads";
 import path from "node:path";
@@ -48,7 +49,7 @@ const HOST = process.env.HOST?.trim() || undefined;
 async function validateBootConfiguration(): Promise<void> {
   let stage = "runtime-config";
   try {
-    validateRuntimeConfiguration();
+    validateRuntimeConfiguration(process.env, WITHHELD_AT_START);
     for (const warning of storagePublicEndpointWarnings()) {
       log.warn(tpl`[storage] ${warning}`);
     }

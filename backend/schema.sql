@@ -165,14 +165,15 @@ create trigger on_auth_user_created
   for each row execute procedure public.handle_new_user();
 
 create or replace function public.sync_user_password_set(p_user_id uuid)
-returns timestamptz
+returns timestamp with time zone
 language plpgsql
 security definer
-set search_path = public, auth
+set search_path = ''
 as $$
 declare
   recorded_at timestamptz;
 begin
+  perform authz.assert_actor(p_user_id);
   update public.user_profiles as profile
   set password_set_at = coalesce(profile.password_set_at, now()),
       updated_at = now()
@@ -199,20 +200,24 @@ grant execute on function public.sync_user_password_set(uuid)
 -- null when the user has no profile. A null value in the patch removes that
 -- key, which is how a setting returns to its default. Merging in the database
 -- keeps two quick changes to different settings from overwriting each other.
-create or replace function public.merge_user_response_style(
-  p_user_id uuid,
-  p_patch jsonb
-)
+create or replace function public.merge_user_response_style(p_user_id uuid, p_patch jsonb)
 returns jsonb
-language sql
+language plpgsql
+security definer
 set search_path = ''
 as $$
+declare
+  v_result jsonb;
+begin
+  perform authz.assert_actor(p_user_id);
   update public.user_profiles
      set response_style = jsonb_strip_nulls(response_style || p_patch),
          updated_at = now()
    where user_id = p_user_id
      and jsonb_typeof(p_patch) = 'object'
-  returning response_style;
+  returning response_style into v_result;
+  return v_result;
+end;
 $$;
 
 revoke all on function public.merge_user_response_style(uuid, jsonb)
@@ -223,20 +228,24 @@ grant execute on function public.merge_user_response_style(uuid, jsonb)
 -- Merges a change into one user's web search settings and returns the result,
 -- or null when the user has no profile. A null value in the patch removes that
 -- key, which returns the setting to its default.
-create or replace function public.merge_user_web_search(
-  p_user_id uuid,
-  p_patch jsonb
-)
+create or replace function public.merge_user_web_search(p_user_id uuid, p_patch jsonb)
 returns jsonb
-language sql
+language plpgsql
+security definer
 set search_path = ''
 as $$
+declare
+  v_result jsonb;
+begin
+  perform authz.assert_actor(p_user_id);
   update public.user_profiles
      set web_search = jsonb_strip_nulls(web_search || p_patch),
          updated_at = now()
    where user_id = p_user_id
      and jsonb_typeof(p_patch) = 'object'
-  returning web_search;
+  returning web_search into v_result;
+  return v_result;
+end;
 $$;
 
 revoke all on function public.merge_user_web_search(uuid, jsonb)
@@ -760,11 +769,13 @@ create or replace function public.replace_user_router_models(
 )
 returns void
 language plpgsql
-security invoker
-set search_path = public
+security definer
+set search_path = ''
 as $$
 begin
-  if target_router !~ '^[a-z0-9][a-z0-9_-]{0,63}$' then
+  perform authz.assert_actor(target_user_id);
+
+  if target_router is null or target_router !~ '^[a-z0-9][a-z0-9_-]{0,63}$' then
     raise exception 'Invalid router slug';
   end if;
 
@@ -772,16 +783,7 @@ begin
     raise exception 'A router can have at most 50 selected models';
   end if;
 
-  -- Serialize concurrent replacements of the SAME user+router selection.
-  -- Two overlapping PATCHes would otherwise interleave delete+insert and one
-  -- of them would die on the (user_id, router, model_id) unique constraint.
-  -- An advisory xact lock is keyed by an application-chosen value (here a
-  -- hash of user+router), blocks only the matching key, and releases itself
-  -- at commit/rollback — no table-wide locking, nothing left behind.
-  -- hashtextextended (int8, the repo's convention for advisory locks) rather
-  -- than hashtext (int4): the wider namespace makes an accidental collision
-  -- with an unrelated lock key vastly less likely, and every other advisory
-  -- lock in this schema is already keyed the same way.
+  -- Serialize concurrent replacements of the same user+router selection.
   perform pg_advisory_xact_lock(
     hashtextextended(target_user_id::text || ':' || target_router, 0)
   );
@@ -878,17 +880,18 @@ alter table public.org_router_models enable row level security;
 -- Same body as replace_user_router_models, keyed by organization: validate,
 -- take an advisory lock on org+router so two overlapping saves cannot
 -- interleave their delete+insert, then replace the list.
-create or replace function public.replace_org_router_models(
-  target_org_id uuid,
-  target_router text,
-  target_model_ids text[]
-)
-returns void
-language plpgsql
-security invoker
-set search_path = public
+create or replace function public.replace_org_router_models(target_org_id uuid, target_router text, target_model_ids text[])
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
 as $$
 begin
+  perform authz.assert_mfa_if_enrolled();
+  if not authz.is_trusted_caller() and not authz.is_team_org_admin(target_org_id) then
+    raise exception 'Only an organization owner or admin can change its models' using errcode = '42501';
+  end if;
+
   if target_router !~ '^[a-z0-9][a-z0-9_-]{0,63}$' then
     raise exception 'Invalid router slug';
   end if;
@@ -1439,13 +1442,15 @@ create or replace function public.capture_upload_session_user_email()
 returns trigger
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path = ''
 as $$
 begin
-  select email
+  select lower(u.email)
     into new.user_email
-  from auth.users
-  where id = new.user_id;
+  from auth.users u
+  where u.id = new.user_id
+    and u.email is not null
+    and u.email_confirmed_at is not null;
   return new;
 end;
 $$;
@@ -2143,19 +2148,19 @@ $$;
 -- Install each user's editable defaults and Quick Actions atomically. The
 -- installation row remains after a default skill is deleted so it is not
 -- silently recreated on a later request.
-create or replace function public.install_missing_default_skills(
-  p_user_id text
-)
+create or replace function public.install_missing_default_skills(p_user_id text)
 returns integer
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
 declare
   catalog_item public.mike_skills%rowtype;
   skill_uuid uuid;
   installed_count integer := 0;
 begin
+  perform authz.assert_actor(p_user_id);
+
   perform pg_advisory_xact_lock(hashtextextended(p_user_id, 0));
 
   for catalog_item in
@@ -2683,11 +2688,12 @@ create or replace function public.append_chat_assistant_events(
 returns text
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path to 'public', 'pg_temp'
 as $$
 declare
   target public.chat_messages%rowtype;
 begin
+  perform authz.assert_actor(p_author_user_id);
   if jsonb_typeof(p_events) is distinct from 'array'
      or jsonb_typeof(p_citations) is distinct from 'array' then
     raise exception using errcode = '22023', message = 'invalid_assistant_events';
@@ -2701,6 +2707,9 @@ begin
   for update;
   if not found then return 'stale'; end if;
   if target.author_user_id is distinct from p_author_user_id then
+    return 'forbidden';
+  end if;
+  if not authz.is_trusted_caller() and not authz.owns_open_turn(p_message_id) then
     return 'forbidden';
   end if;
   if target.content is not null and jsonb_typeof(target.content) <> 'array' then
@@ -2734,17 +2743,27 @@ create or replace function public.append_chat_ask_inputs_response(
 returns text
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path to 'public', 'pg_temp'
 as $$
 declare
   target public.chat_messages%rowtype;
 begin
+  perform authz.assert_actor(p_author_user_id);
   if coalesce(p_ask_event_id, '') = ''
      or (p_response->>'type') is distinct from 'ask_inputs_response'
      or (p_response->>'ask_event_id') is distinct from p_ask_event_id
      or (p_response->>'assistant_message_id') is distinct from p_message_id::text
      or jsonb_typeof(p_response->'responses') is distinct from 'array' then
     raise exception using errcode = '22023', message = 'invalid_ask_inputs_response';
+  end if;
+  if not authz.is_trusted_caller() then
+    if not authz.role_at_least(authz.chat_role(p_chat_id), 'editor') then
+      return 'forbidden';
+    end if;
+    -- The stored answer records who answered; it must be the caller.
+    if (p_response->>'author_user_id') is distinct from p_author_user_id::text then
+      raise exception using errcode = '22023', message = 'invalid_ask_inputs_response';
+    end if;
   end if;
 
   select * into target
@@ -2778,6 +2797,14 @@ begin
   update public.chat_messages
   set content = target.content || jsonb_build_array(p_response)
   where id = target.id;
+
+  insert into public.assistant_turn_runs (message_id, surface, chat_id, user_id, expires_at)
+  values (target.id, 'chat', target.chat_id, p_author_user_id, now() + interval '25 hours')
+  on conflict (message_id) do update
+    set opened_at = now(),
+        expires_at = excluded.expires_at,
+        closed_at = null
+    where public.assistant_turn_runs.user_id = excluded.user_id;
   return 'appended';
 end;
 $$;
@@ -3145,11 +3172,25 @@ create or replace function public.begin_tabular_review_generation(
 returns text
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path = ''
 as $$
 declare
   current_review public.tabular_reviews%rowtype;
+  v_role text;
+  v_max_lease integer := 3600;
 begin
+  if not authz.is_trusted_caller() then
+    v_role := authz.review_role(target_review_id);
+    if v_role is null then
+      return 'not_found';
+    end if;
+    if not authz.role_at_least(v_role, 'editor') then
+      raise exception 'Only a review editor can run this review'
+        using errcode = '42501';
+    end if;
+    v_max_lease := 300;
+  end if;
+
   select *
     into current_review
     from public.tabular_reviews
@@ -3173,7 +3214,7 @@ begin
      set updated_at = now(),
          active_generation_id = target_generation_id,
          generation_lease_expires_at = now()
-           + make_interval(secs => greatest(60, least(lease_seconds, 3600)))
+           + make_interval(secs => greatest(60, least(lease_seconds, v_max_lease)))
    where id = target_review_id;
 
   return 'started';
@@ -3229,11 +3270,19 @@ create or replace function public.get_tabular_review_history_status(
   p_user_email text,
   p_review_ids uuid[]
 )
-returns table (id uuid, is_running boolean, is_complete boolean, updated_at timestamptz, title text, project_id uuid, org_id uuid)
-language sql
+returns table(
+  id uuid, is_running boolean, is_complete boolean,
+  updated_at timestamptz, title text, project_id uuid, org_id uuid
+)
+language plpgsql
 stable
-set search_path = public
+security definer
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   select tr.id,
     coalesce(tr.active_generation_id is not null and tr.generation_lease_expires_at > now(), false) as is_running,
     not coalesce(tr.active_generation_id is not null and tr.generation_lease_expires_at > now(), false)
@@ -3256,6 +3305,7 @@ as $$
     and public.review_access_role(
       tr.id, tr.user_id, tr.project_id, tr.org_id, p_user_id, p_user_email
     ) is not null;
+end;
 $$;
 
 revoke all on function public.get_tabular_review_history_status(text, text, uuid[])
@@ -3361,29 +3411,20 @@ create or replace function public.search_library_documents(
   p_sort_direction text default 'desc',
   p_workspace text default null
 )
-returns table (
-  id uuid,
-  project_id uuid,
-  user_id text,
-  status text,
-  folder_id uuid,
-  library_kind text,
-  library_folder_id uuid,
-  current_version_id uuid,
-  created_at timestamptz,
-  updated_at timestamptz,
-  filename text,
-  file_type text,
-  storage_path text,
-  pdf_storage_path text,
-  size_bytes integer,
-  page_count integer,
-  textless_page_count integer,
-  active_version_number integer
-)
-language sql
+returns table(id uuid, project_id uuid, user_id text, status text, folder_id uuid,
+  library_kind text, library_folder_id uuid, current_version_id uuid,
+  created_at timestamp with time zone, updated_at timestamp with time zone,
+  filename text, file_type text, storage_path text, pdf_storage_path text,
+  size_bytes integer, page_count integer, textless_page_count integer,
+  active_version_number integer)
+language plpgsql
 stable
+set search_path = public, pg_temp
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id);
+  return query
   select
     d.id,
     d.project_id,
@@ -3407,8 +3448,8 @@ as $$
   left join public.document_versions v
     on v.id = d.current_version_id
    and v.deleted_at is null
-  where d.user_id::text = p_user_id
-    and public.workspace_matches(p_workspace, d.org_id)
+  where d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
+    and (case when p_workspace is null then true when p_workspace='personal' then d.org_id is null else d.org_id=p_workspace::uuid end)
     and d.project_id is null
     and (
       (p_library_kind = 'file' and coalesce(d.library_kind, 'file') = 'file')
@@ -3442,6 +3483,7 @@ as $$
     d.id asc
   limit greatest(coalesce(p_limit, 50), 1)
   offset greatest(coalesce(p_offset, 0), 0);
+end;
 $$;
 
 create or replace function public.get_library_filter_options(
@@ -3449,10 +3491,15 @@ create or replace function public.get_library_filter_options(
   p_library_kind text,
   p_workspace text default null
 )
-returns table (file_types text[])
-language sql
+returns table(file_types text[])
+language plpgsql
 stable
+set search_path = public, pg_temp
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id);
+  return query
   select coalesce(
     array_agg(distinct lower(v.file_type) order by lower(v.file_type))
       filter (where nullif(trim(v.file_type), '') is not null),
@@ -3462,13 +3509,14 @@ as $$
   left join public.document_versions v
     on v.id = d.current_version_id
    and v.deleted_at is null
-  where d.user_id::text = p_user_id
-    and public.workspace_matches(p_workspace, d.org_id)
+  where d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
+    and (case when p_workspace is null then true when p_workspace='personal' then d.org_id is null else d.org_id=p_workspace::uuid end)
     and d.project_id is null
     and (
       (p_library_kind = 'file' and coalesce(d.library_kind, 'file') = 'file')
       or d.library_kind = p_library_kind
     );
+end;
 $$;
 
 drop function if exists public.get_project_filter_options(text, text);
@@ -3580,20 +3628,22 @@ create or replace function public.get_library_document_ids(
   p_offset integer,
   p_workspace text default null
 )
-returns table (
-  id uuid,
-  user_id text
-)
-language sql
+returns table(id uuid, user_id text)
+language plpgsql
 stable
+set search_path = public, pg_temp
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id);
+  return query
   select d.id, d.user_id::text as user_id
   from public.documents d
   left join public.document_versions v
     on v.id = d.current_version_id
    and v.deleted_at is null
-  where d.user_id::text = p_user_id
-    and public.workspace_matches(p_workspace, d.org_id)
+  where d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
+    and (case when p_workspace is null then true when p_workspace='personal' then d.org_id is null else d.org_id=p_workspace::uuid end)
     and d.project_id is null
     and (
       (p_library_kind = 'file' and coalesce(d.library_kind, 'file') = 'file')
@@ -3613,6 +3663,7 @@ as $$
   order by d.updated_at desc, d.id asc
   limit greatest(coalesce(p_limit, 1000), 1)
   offset greatest(coalesce(p_offset, 0), 0);
+end;
 $$;
 
 -- Resolve uploaded folder paths against the complete server-side hierarchy.
@@ -3632,8 +3683,7 @@ create or replace function public.resolve_project_folder_path(
 )
 returns jsonb
 language plpgsql
-security invoker
-set search_path = public
+set search_path = ''
 as $$
 declare
   current_parent_id uuid := base_folder_id;
@@ -3646,6 +3696,12 @@ declare
   suffix integer;
   segment_index integer;
 begin
+  perform authz.assert_actor(target_user_id);
+  if not authz.is_trusted_caller()
+     and not authz.role_at_least(authz.project_role(target_project_id), 'editor') then
+    raise exception 'You do not have permission to organize documents in this project.'
+      using errcode = '42501';
+  end if;
   if conflict_resolution not in ('error', 'reuse', 'rename') then
     raise exception 'Invalid folder conflict resolution';
   end if;
@@ -3740,7 +3796,6 @@ create or replace function public.resolve_library_folder_path(
 )
 returns jsonb
 language plpgsql
-security invoker
 set search_path = public
 as $$
 declare
@@ -3754,6 +3809,9 @@ declare
   suffix integer;
   segment_index integer;
 begin
+  -- Invoker: as a user, the folders it reads and the ones it creates are
+  -- the caller's own (library_folders policies), and only for the caller.
+  perform authz.assert_actor(target_user_id);
   if target_library_kind not in ('file', 'template') then
     raise exception 'Invalid library kind';
   end if;
@@ -3868,7 +3926,7 @@ create or replace function public.create_upload_session(
   target_user_id uuid,
   target_purpose text,
   target_destination jsonb,
-  target_expires_at timestamptz,
+  target_expires_at timestamp with time zone,
   target_files jsonb,
   target_hourly_session_limit integer default 50
 )
@@ -3882,9 +3940,45 @@ declare
   manifest_total_bytes bigint;
   recent_session_count integer;
 begin
+  perform authz.assert_actor(target_user_id);
   if jsonb_typeof(target_files) <> 'array' then
     raise exception using errcode = '22023', message = 'invalid_upload_manifest';
   end if;
+
+  -- A user request reaches this function without the route's checks, so it
+  -- repeats them: the destination is one the caller may write to, every key
+  -- is the one the backend derives from the user, session and file ids
+  -- (uploads.manifest.ts), every id is new (the worker creates a document
+  -- with resource_id as its id), and the hourly ceiling cannot be raised by
+  -- the caller.
+  if not authz.is_trusted_caller() then
+    target_hourly_session_limit := least(
+      target_hourly_session_limit,
+      coalesce(nullif(current_setting('mike.upload_session_hourly_limit', true), '')::integer, 50)
+    );
+    if exists (
+      select 1
+      from jsonb_to_recordset(target_files) as f(id uuid, resource_id uuid,
+        staging_storage_path text, sealed_storage_path text)
+      where f.id is null or f.resource_id is null
+        or f.staging_storage_path is distinct from
+          format('upload-sessions/%s/%s/%s/staging', target_user_id, target_session_id, f.id)
+        or f.sealed_storage_path is distinct from
+          format('upload-sessions/%s/%s/%s/sealed', target_user_id, target_session_id, f.id)
+        or exists (select 1 from public.documents d where d.id in (f.id, f.resource_id))
+        or exists (select 1 from public.document_versions v where v.id in (f.id, f.resource_id))
+        or exists (
+          select 1 from public.upload_session_files x
+          where x.id in (f.id, f.resource_id) or x.resource_id in (f.id, f.resource_id)
+        )
+    ) then
+      raise exception using errcode = '22023', message = 'invalid_upload_manifest';
+    end if;
+    if not public.upload_destination_allowed(target_purpose, target_destination, target_files) then
+      raise exception using errcode = '42501', message = 'upload_destination_forbidden';
+    end if;
+  end if;
+
   -- The API issues a 30-minute expiry. Permit one minute of clock skew between
   -- the application host and Postgres while keeping the issued TTL unchanged.
   if target_expires_at <= now()
@@ -3953,10 +4047,6 @@ begin
 
   -- Housekeeping runs FIRST, under the user lock: expire stale pending
   -- sessions and error out stale verifying ones before the busy check below.
-  -- In the earlier draft these updates sat after the busy check, so the one
-  -- branch where a stale session was exactly what blocked the caller
-  -- (upload_target_busy) rolled them back and the 409 persisted until the
-  -- 60-second background sweep happened to run.
   update public.upload_sessions
   set status = 'expired', updated_at = now()
   where user_id = target_user_id
@@ -4080,6 +4170,18 @@ begin
      or target_max_session_age_seconds not between 600 and 86400 then
     raise exception using errcode = '22023', message = 'invalid_upload_session_extension';
   end if;
+  -- A user extends only their own session, and only by the backend's
+  -- defaults: the absolute cap is not theirs to raise.
+  if not authz.is_trusted_caller() then
+    target_extension_seconds := least(target_extension_seconds, 1800);
+    target_max_session_age_seconds := least(target_max_session_age_seconds, 14400);
+    if not exists (
+      select 1 from public.upload_sessions s
+      where s.id = target_session_id and s.user_id = authz.uid()
+    ) then
+      raise exception using errcode = '42501', message = 'upload_session_not_owned';
+    end if;
+  end if;
 
   update public.upload_sessions
   set expires_at = greatest(
@@ -4095,9 +4197,7 @@ begin
 end;
 $$;
 
-create or replace function public.refresh_upload_session_status(
-  target_session_id uuid
-)
+create or replace function public.refresh_upload_session_status(target_session_id uuid)
 returns text
 language plpgsql
 security definer
@@ -4119,7 +4219,9 @@ begin
   where id = target_session_id
   for update;
 
-  if session_row.id is null then
+  -- A user refreshes only their own session; another user's reads as missing.
+  if session_row.id is null
+     or (not authz.is_trusted_caller() and session_row.user_id is distinct from authz.uid()) then
     raise exception using errcode = 'P0002', message = 'upload_session_not_found';
   end if;
   if session_row.status in ('cancelled', 'expired') then
@@ -4153,17 +4255,9 @@ begin
     terminal_at := now();
   end if;
 
-  -- cleaned_at means "this session's storage objects have been deleted".
-  -- A COMPLETED session's objects were already removed by the worker as part
-  -- of processing, so stamping it here is truthful. An ERROR session's
-  -- objects may still exist (the worker that would have deleted them is
-  -- often exactly what died), so cleaned_at must stay null — it is the
-  -- object sweeper's cursor, and stamping it here permanently hid errored
-  -- sessions from the sweep, orphaning their sealed objects.
-  -- The write is also guarded so repeated refreshes of an already-terminal
-  -- session do not advance completed_at/updated_at: retention filters on
-  -- updated_at, and an unconditional bump let any polling client defer the
-  -- retention delete indefinitely.
+  -- cleaned_at means "this session's storage objects have been deleted"; see
+  -- 20261216_13's predecessor for why only a completed session stamps it, and
+  -- why an already-terminal session's timestamps do not move.
   update public.upload_sessions
   set status = next_status,
       error_code = next_error_code,
@@ -4199,12 +4293,11 @@ declare
   file_row public.upload_session_files%rowtype;
   processing_job_id uuid;
 begin
+  perform authz.assert_actor(target_user_id);
   -- Plain read: this function only needs to VALIDATE the session status, and
   -- taking FOR UPDATE here created a session->file->job lock order while
-  -- claim_upload_processing_job acquires job->file->session — a genuine
-  -- deadlock cycle on the documented completion-retry path (reproduced live
-  -- during review). Locks below are acquired job-first to match the claim
-  -- function's order.
+  -- claim_upload_processing_job acquires job->file->session. Locks below are
+  -- acquired job-first to match the claim function's order.
   select *
     into session_row
   from public.upload_sessions
@@ -4227,17 +4320,12 @@ begin
     raise exception using errcode = 'P0002', message = 'upload_session_file_not_found';
   end if;
 
-  -- Job first (matches claim_upload_processing_job's lock order). The no-op
-  -- conflict update exists only to make RETURNING yield the existing id, so a
-  -- repeated completion call is idempotent.
   insert into public.upload_processing_jobs (session_id, file_id, user_id)
   values (target_session_id, target_file_id, target_user_id)
   on conflict (file_id) do update
     set file_id = excluded.file_id
   returning id into processing_job_id;
 
-  -- File second. A failed readiness check raises, which rolls the job upsert
-  -- back with the rest of the transaction.
   select *
     into file_row
   from public.upload_session_files
@@ -4851,11 +4939,28 @@ create or replace function public.create_project_with_memory(
 returns public.projects
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path = ''
 as $$
 declare
   created public.projects%rowtype;
 begin
+  perform authz.assert_actor(p_user_id);
+  if not authz.is_trusted_caller() then
+    if p_name is null or btrim(p_name) = '' then
+      raise exception 'name is required' using errcode = '22023';
+    end if;
+    if p_org_id is not null and not exists (
+      select 1
+      from public.org_members m
+      join public.organizations o on o.id = m.org_id
+      where m.org_id = p_org_id
+        and m.user_id = p_user_id
+        and o.deleted_at is null
+        and o.kind = 'team'
+    ) then
+      raise exception 'You are not a member of that organization.' using errcode = '42501';
+    end if;
+  end if;
   insert into public.projects(user_id, name, cm_number, practice, org_id)
   values (p_user_id, p_name, p_cm_number, p_practice, p_org_id)
   returning * into created;
@@ -4994,13 +5099,14 @@ create or replace function public.begin_memory_conversation_turn(
 returns table(conversation_generation bigint, source_epoch bigint)
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path to 'public', 'pg_temp'
 as $$
 declare
   activity public.memory_conversation_activity%rowtype;
   lease_until timestamptz;
   minimum_quiet_until timestamptz;
 begin
+  perform authz.assert_actor(p_actor_user_id);
   if p_surface not in ('chat', 'word', 'tabular')
     or p_activity_id is null
     or p_lease_seconds < 60 or p_lease_seconds > 14400
@@ -5008,12 +5114,14 @@ begin
   then
     raise exception using errcode = '22023', message = 'invalid_memory_activity';
   end if;
+  if not authz.is_trusted_caller()
+    and not authz.can_write_conversation(p_surface, p_conversation_id)
+  then
+    raise exception using errcode = '42501', message = 'memory_conversation_forbidden';
+  end if;
   lease_until := now() + make_interval(secs => p_lease_seconds);
   minimum_quiet_until := now() + make_interval(secs => p_quiet_seconds);
 
-  -- Every mutation that can race source deletion starts with the canonical
-  -- source row. The DELETE trigger therefore either fences this transaction
-  -- before it creates scheduler metadata or runs after this transaction ends.
   perform locked.locked_project_id
   from public.lock_memory_conversation_source(
     p_surface, p_conversation_id, p_actor_user_id
@@ -5033,11 +5141,6 @@ begin
     raise exception using errcode = 'P0001', message = 'memory_conversation_deleted';
   end if;
 
-  -- Only garbage is reaped here. An expired lease is already ignored by every
-  -- gate, but the successful-turn scheduler proves its activity id by deleting
-  -- its own lease row: reaping a row the moment it expired made a turn that
-  -- outlived its lease (a long tool loop) silently unlearnable as soon as
-  -- anyone else spoke in the conversation.
   delete from public.memory_conversation_turn_leases
   where surface = p_surface and conversation_id = p_conversation_id
     and expires_at <= now() - interval '1 day';
@@ -5050,7 +5153,11 @@ begin
         expires_at = greatest(
           public.memory_conversation_turn_leases.expires_at,
           excluded.expires_at
-        );
+        )
+    -- A signed-in caller cannot take over another actor's lease by reusing
+    -- its activity id.
+    where authz.is_trusted_caller()
+      or public.memory_conversation_turn_leases.actor_user_id = excluded.actor_user_id;
 
   update public.memory_conversation_activity
   set quiet_until = greatest(
@@ -5061,10 +5168,6 @@ begin
       updated_at = now()
   where surface = p_surface and conversation_id = p_conversation_id;
 
-  -- A claimed worker is fenced again during promotion. Pending work is moved
-  -- one quiet window: a turn that completes or is released retimes it
-  -- itself, so only a crashed stream ever waits this long, and it is retried
-  -- until its lease dies.
   update public.db_jobs
   set run_at = greatest(
         run_at,
@@ -5098,7 +5201,7 @@ create or replace function public.release_memory_conversation_turn(
 returns boolean
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path to 'public', 'pg_temp'
 as $$
 declare
   activity public.memory_conversation_activity%rowtype;
@@ -5109,6 +5212,15 @@ begin
     or p_quiet_seconds < 1 or p_quiet_seconds > 3600
   then
     raise exception using errcode = '22023', message = 'invalid_memory_activity';
+  end if;
+  if not authz.is_trusted_caller() and not exists (
+    select 1 from public.memory_conversation_turn_leases lease
+    where lease.surface = p_surface
+      and lease.conversation_id = p_conversation_id
+      and lease.activity_id = p_activity_id
+      and lease.actor_user_id = authz.uid()
+  ) then
+    return false;
   end if;
   next_quiet_until := now() + make_interval(secs => p_quiet_seconds);
   select * into activity from public.memory_conversation_activity
@@ -5126,10 +5238,6 @@ begin
       ),
       updated_at = now()
   where surface = p_surface and conversation_id = p_conversation_id;
-  -- A released turn is the earliest this conversation can be quiet again.
-  -- Pending work moves there in both directions: later when the turn had
-  -- interrupted a nearly-due job, earlier when a worker had deferred the job
-  -- behind this turn's lease.
   update public.db_jobs
   set run_at = next_quiet_until
   where kind = 'memory.consolidate' and status = 'pending'
@@ -5407,47 +5515,15 @@ $$;
 -- A new workspace memory starts as the person left their Personal one:
 -- somebody who turned memory off has not asked for it back because they
 -- opened a chat in their firm.
-create or replace function public.ensure_user_memory_file(
-  p_user_id uuid,
-  p_org_id uuid
-)
+create or replace function public.ensure_user_memory_file(p_user_id uuid, p_org_id uuid)
 returns setof public.memory_files
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path to 'public', 'pg_temp'
 as $$
 begin
-  if p_org_id is not null and not exists (
-    select 1 from public.org_members member
-    where member.org_id = p_org_id and member.user_id = p_user_id
-  ) then
-    return;
-  end if;
-  if not exists (
-    select 1 from public.memory_files file
-    where file.scope = 'user'
-      and file.user_id = p_user_id
-      and file.org_id is not distinct from p_org_id
-  ) then
-    insert into public.memory_files(scope, user_id, org_id, enabled)
-    values (
-      'user',
-      p_user_id,
-      p_org_id,
-      coalesce((
-        select personal.enabled from public.memory_files personal
-        where personal.scope = 'user'
-          and personal.user_id = p_user_id
-          and personal.org_id is null
-      ), true)
-    )
-    on conflict do nothing;
-  end if;
-  return query
-    select file.* from public.memory_files file
-    where file.scope = 'user'
-      and file.user_id = p_user_id
-      and file.org_id is not distinct from p_org_id;
+  perform authz.assert_actor(p_user_id);
+  return query select * from public.ensure_user_memory_file_unchecked(p_user_id, p_org_id);
 end;
 $$;
 
@@ -5586,22 +5662,33 @@ create or replace function public.write_memory_file(
 returns table(applied boolean, new_revision bigint)
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path to 'public', 'pg_temp'
 as $$
 declare
   target public.memory_files%rowtype;
   consolidation public.memory_consolidation_states%rowtype;
   activity public.memory_conversation_activity%rowtype;
 begin
+  if not authz.is_trusted_caller() then
+    perform authz.assert_actor(p_updated_by);
+    if p_source is distinct from 'manual'
+      or p_source_surface is not null or p_source_chat_id is not null
+      or p_source_job_id is not null or p_consolidation_state_id is not null
+      or p_consolidation_generation is not null
+      or p_conversation_generation is not null or p_source_epoch is not null
+    then
+      raise exception 'only manual memory edits are allowed' using errcode = '42501';
+    end if;
+    if not authz.role_at_least(authz.memory_file_role(p_memory_file_id), 'editor') then
+      raise exception 'you cannot edit this memory' using errcode = '42501';
+    end if;
+  end if;
   if p_source not in ('manual', 'curator') then
     raise exception using errcode = '22023', message = 'invalid_memory_source';
   end if;
   if p_size_bytes < 0 or p_size_bytes > 16384 then
     raise exception using errcode = '22023', message = 'memory_content_too_large';
   end if;
-  -- Match canonical DELETE's source -> scheduler-state lock order. Holding
-  -- this key-share lock through the write makes deletion and learning
-  -- serialize without a check/write gap.
   if p_source = 'curator' then
     if p_consolidation_state_id is null
       or p_consolidation_generation is null
@@ -5661,8 +5748,6 @@ begin
     raise exception using errcode = 'P0002', message = 'memory_file_not_found';
   end if;
 
-  -- A curator job that is retried after its transaction already committed
-  -- must not apply the same replacement twice.
   if p_source_job_id is not null
     and target.last_source_job_id = p_source_job_id
   then
@@ -5683,8 +5768,6 @@ begin
     then
       raise exception using errcode = 'P0001', message = 'memory_scope_ineligible';
     end if;
-    -- A conversation learns only into the memory of the workspace it is in:
-    -- never an organization's chat into Personal, nor the other way round.
     if target.scope = 'user'
       and target.org_id is distinct from
         public.memory_source_org_id(p_source_surface, p_source_chat_id)
@@ -5703,9 +5786,6 @@ begin
     raise exception using errcode = 'P0001', message = 'memory_revision_conflict';
   end if;
 
-  -- An unchanged body is not a write: it would burn a revision and, for the
-  -- curator, look like new learning in the audit trail. The job receipt is
-  -- still stamped so a retried job is recognised above and applied once.
   if target.content_sha256 is not distinct from p_content_sha256 then
     if p_source_job_id is not null then
       update public.memory_files
@@ -5769,54 +5849,22 @@ create or replace function public.wipe_memory_file(
   p_source text default 'wipe'
 )
 returns table(
-  new_epoch bigint,
-  new_revision bigint,
-  effective_enabled boolean,
-  mutation_at timestamptz,
-  mutation_by uuid
+  new_epoch bigint, new_revision bigint, effective_enabled boolean,
+  mutation_at timestamptz, mutation_by uuid
 )
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path to 'public', 'pg_temp'
 as $$
-declare
-  target public.memory_files%rowtype;
-  changed_at timestamptz := now();
 begin
-  if p_source not in ('wipe', 'settings') then
-    raise exception using errcode = '22023', message = 'invalid_memory_source';
+  if not authz.is_trusted_caller() then
+    perform authz.assert_actor(p_updated_by);
+    perform authz.assert_memory_file_manager(p_memory_file_id);
   end if;
-  select * into target from public.memory_files
-  where id = p_memory_file_id for update;
-  if not found then
-    raise exception using errcode = 'P0002', message = 'memory_file_not_found';
-  end if;
-
-  -- The body lives on this row, so erasure is the same UPDATE that fences
-  -- in-flight curator work: the epoch bump supersedes any job that read the
-  -- old content, and the revision bump invalidates loaded editor drafts.
-  update public.memory_files
-  set enabled = coalesce(p_enabled, target.enabled),
-      epoch = target.epoch + 1,
-      revision = target.revision + 1,
-      learning_cutoff_at = changed_at,
-      content = '',
-      content_sha256 = null,
-      size_bytes = 0,
-      status = 'idle',
-      last_error_code = null,
-      last_source = p_source,
-      last_source_job_id = null,
-      updated_by = p_updated_by,
-      updated_at = changed_at
-  where id = target.id;
-
-  return query select
-    target.epoch + 1,
-    target.revision + 1,
-    coalesce(p_enabled, target.enabled),
-    changed_at,
-    p_updated_by;
+  return query
+    select * from public.wipe_memory_file_unchecked(
+      p_memory_file_id, p_enabled, p_updated_by, p_source
+    );
 end;
 $$;
 
@@ -5835,16 +5883,12 @@ create or replace function public.wipe_memory_files(
   p_source text default 'wipe'
 )
 returns table(
-  memory_file_id uuid,
-  new_epoch bigint,
-  new_revision bigint,
-  effective_enabled boolean,
-  mutation_at timestamptz,
-  mutation_by uuid
+  memory_file_id uuid, new_epoch bigint, new_revision bigint,
+  effective_enabled boolean, mutation_at timestamptz, mutation_by uuid
 )
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path to 'public', 'pg_temp'
 as $$
 declare
   file_id uuid;
@@ -5852,14 +5896,18 @@ begin
   if p_source is null or p_source not in ('wipe', 'settings') then
     raise exception using errcode = '22023', message = 'invalid_memory_source';
   end if;
+  if not authz.is_trusted_caller() then
+    perform authz.assert_actor(p_updated_by);
+  end if;
   for file_id in
     select distinct requested.id from unnest(coalesce(p_ids, '{}'::uuid[])) requested(id)
     order by requested.id
   loop
+    perform authz.assert_memory_file_manager(file_id);
     return query
       select file_id, wiped.new_epoch, wiped.new_revision, wiped.effective_enabled,
         wiped.mutation_at, wiped.mutation_by
-      from public.wipe_memory_file(file_id, p_enabled, p_updated_by, p_source) wiped;
+      from public.wipe_memory_file_unchecked(file_id, p_enabled, p_updated_by, p_source) wiped;
   end loop;
 end;
 $$;
@@ -5875,22 +5923,19 @@ grant execute on function public.wipe_memory_files(uuid[], boolean, uuid, text)
 -- only the person's own memory there; the organization's project memories
 -- are its own, cleared from its Privacy & Data settings.
 drop function if exists public.delete_user_private_memories(uuid);
-create or replace function public.delete_user_private_memories(
-  p_user_id uuid,
-  p_org_id uuid default null
-)
-returns integer
-language plpgsql
-security definer
-set search_path = public, pg_temp
+create or replace function public.delete_user_private_memories(p_user_id uuid, p_org_id uuid default null::uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to 'public', 'pg_temp'
 as $$
 declare
   target record;
   deleted_projects integer := 0;
 begin
+  perform authz.assert_mfa_if_enrolled();
+  perform authz.assert_actor(p_user_id);
   if p_org_id is not null then
-    -- One file per person per workspace; none for a non-member, since the
-    -- file is tied to the membership.
     for target in
       select file.id
       from public.memory_files file
@@ -5898,18 +5943,11 @@ begin
         and file.user_id = p_user_id
         and file.org_id = p_org_id
     loop
-      perform public.wipe_memory_file(target.id, null, p_user_id, 'wipe');
+      perform public.wipe_memory_file_unchecked(target.id, null, p_user_id, 'wipe');
     end loop;
     return 0;
   end if;
 
-  -- Lock the caller's own private projects rather than the whole table.
-  -- FOR UPDATE on a project row blocks both a move into an organization (an
-  -- UPDATE of that row) and a new access grant (the grant's foreign key takes
-  -- KEY SHARE on the project, which FOR UPDATE excludes), so eligibility
-  -- cannot change between this check and the wipe. A table-level SHARE lock
-  -- did the same job by stalling every project write in the system for as
-  -- long as this user's files took to wipe.
   perform project.id from public.projects project
   where project.user_id = p_user_id and project.org_id is null
   order by project.id
@@ -5922,8 +5960,6 @@ begin
   for target in
     select eligible.id, eligible.scope
     from (
-      -- The person's Personal memory. Their memory in each organization is
-      -- that workspace's, deleted from it.
       select file.id, file.scope
       from public.memory_files file
       where file.scope = 'user'
@@ -5943,7 +5979,7 @@ begin
     ) eligible
     order by eligible.id
   loop
-    perform public.wipe_memory_file(target.id, null, p_user_id, 'wipe');
+    perform public.wipe_memory_file_unchecked(target.id, null, p_user_id, 'wipe');
     if target.scope = 'project' then
       deleted_projects := deleted_projects + 1;
     end if;
@@ -5954,25 +5990,23 @@ end;
 $$;
 
 drop function if exists public.enable_memory_file(uuid, uuid);
-create or replace function public.enable_memory_file(
-  p_memory_file_id uuid,
-  p_updated_by uuid
-)
+create or replace function public.enable_memory_file(p_memory_file_id uuid, p_updated_by uuid)
 returns table(
-  effective_enabled boolean,
-  new_epoch bigint,
-  new_revision bigint,
-  mutation_at timestamptz,
-  mutation_by uuid
+  effective_enabled boolean, new_epoch bigint, new_revision bigint,
+  mutation_at timestamptz, mutation_by uuid
 )
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path to 'public', 'pg_temp'
 as $$
 declare
   target public.memory_files%rowtype;
   changed_at timestamptz := now();
 begin
+  if not authz.is_trusted_caller() then
+    perform authz.assert_actor(p_updated_by);
+    perform authz.assert_memory_file_manager(p_memory_file_id);
+  end if;
   select * into target from public.memory_files
   where id = p_memory_file_id for update;
   if not found then
@@ -6022,7 +6056,7 @@ create or replace function public.schedule_memory_consolidation(
 returns table(job_id uuid, generation bigint)
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path to 'public', 'pg_temp'
 as $$
 declare
   state public.memory_consolidation_states%rowtype;
@@ -6044,20 +6078,27 @@ declare
   app_enabled boolean;
   project_enabled boolean;
   pending_actor_ids uuid[];
-  -- The workspace whose memory this conversation's actors learn into: a
-  -- team organization, or null for Personal.
   workspace_org_id uuid;
 begin
+  perform authz.assert_actor(p_actor_user_id);
   if p_surface not in ('chat', 'word', 'tabular')
     or p_turn_id is null or p_activity_id is null
     or p_quiet_seconds < 1 or p_quiet_seconds > 3600
   then
     raise exception using errcode = '22023', message = 'invalid_memory_turn';
   end if;
+  if not authz.is_trusted_caller() then
+    if not authz.can_write_conversation(p_surface, p_conversation_id) then
+      raise exception using errcode = '42501', message = 'memory_conversation_forbidden';
+    end if;
+    if p_project_id is not null
+      and not authz.role_at_least(authz.project_role(p_project_id), 'editor')
+    then
+      raise exception using errcode = '42501', message = 'memory_project_forbidden';
+    end if;
+  end if;
   next_quiet_until := terminal_at + make_interval(secs => p_quiet_seconds);
 
-  -- Lock the canonical source before activity/state/files. The terminal row is
-  -- also verified here so a forged or failed assistant id is never scheduled.
   select locked.locked_project_id into canonical_project_id
   from public.lock_memory_conversation_source(
     p_surface, p_conversation_id, p_actor_user_id
@@ -6198,9 +6239,6 @@ begin
     and current_state.actor_user_id = p_actor_user_id
   for update;
   if not found then
-    -- The upsert above guarantees the row; a miss means it was deleted under
-    -- us. Every later statement keys on state.id, so continuing would be a
-    -- silent no-op that looks exactly like "nothing to schedule".
     raise exception using errcode = 'P0001', message = 'memory_state_missing';
   end if;
 
@@ -6225,10 +6263,6 @@ begin
       updated_at = terminal_at
   where current_state.id = state.id;
 
-  -- Extend the global quiet generation without losing any actor's most recent
-  -- successful cursor. The retained project curator is also rearmed even when
-  -- their app cursor was already processed, so a viewer's later project turn
-  -- can still be learned by a currently-authorized editor.
   update public.memory_consolidation_states rearmed
   set generation = rearmed.generation + 1,
       conversation_generation = next_conversation_generation,
@@ -6247,7 +6281,8 @@ begin
     );
 
   workspace_org_id := public.memory_source_org_id(p_surface, p_conversation_id);
-  perform public.ensure_user_memory_file(pending.actor_user_id, workspace_org_id)
+  -- Every pending actor's file, not only the caller's: the unchecked form.
+  perform public.ensure_user_memory_file_unchecked(pending.actor_user_id, workspace_org_id)
   from (
     select distinct candidate.actor_user_id
     from public.memory_consolidation_states candidate
@@ -6262,10 +6297,6 @@ begin
     on conflict do nothing;
   end if;
 
-  -- Lock every file this turn may touch, in id order, through the unique
-  -- indexes. The obvious "user_id in (subquery) or project_id = ..." shape
-  -- cannot use either index under a top-level OR and scanned (and row
-  -- locked) the whole table on every assistant turn.
   select coalesce(array_agg(distinct pending.actor_user_id), '{}')
   into pending_actor_ids
   from public.memory_consolidation_states pending
@@ -6497,7 +6528,8 @@ $$;
 create or replace function public.validate_direct_access_scope()
 returns trigger
 language plpgsql
-set search_path = public
+security definer
+set search_path = ''
 as $$
 declare invalid_scope boolean;
 begin
@@ -6541,7 +6573,8 @@ create trigger skill_shares_scope_guard before insert or update
 create or replace function public.validate_org_access_override()
 returns trigger
 language plpgsql
-set search_path = public
+security definer
+set search_path = ''
 as $$
 declare resource_org_id uuid;
 declare resource_creator_id uuid;
@@ -6568,7 +6601,7 @@ begin
   end case;
 
   if archived is not null then
-    raise exception 'Archived work must be restored by an organization owner' using errcode='23514';
+    raise exception 'Archived work must be restored by an organization owner' using errcode = '23514';
   end if;
   if resource_org_id is null or resource_org_id is distinct from new.org_id then
     raise exception 'Organization override does not match the resource organization'
@@ -6616,7 +6649,8 @@ create trigger playbook_org_access_overrides_guard before insert or update
 create or replace function public.cleanup_org_admin_access_overrides()
 returns trigger
 language plpgsql
-set search_path = public
+security definer
+set search_path = ''
 as $$
 begin
   if new.role = 'owner' then
@@ -6901,7 +6935,8 @@ grant execute on function public.org_member_private_standalone(uuid, uuid)
 create or replace function public.sync_project_child_org_id()
 returns trigger
 language plpgsql
-set search_path = public
+security definer
+set search_path = ''
 as $$
 declare parent_org_id uuid;
 begin
@@ -6926,7 +6961,8 @@ create trigger documents_sync_project_org before insert or update of project_id,
 create or replace function public.cleanup_inherited_direct_grants()
 returns trigger
 language plpgsql
-set search_path = public
+security definer
+set search_path = ''
 as $$
 begin
   if tg_table_name = 'projects' then
@@ -7351,15 +7387,33 @@ for each row execute function public.queue_playbook_storage_cleanup('storage_key
 -- persistence primitives; a parent lock serializes number allocation and
 -- activation with deletion, including concurrent requests on different hosts.
 create or replace function public.create_document_version(
-  p_document_id uuid, p_version jsonb, p_activate boolean default true
-) returns jsonb
-language plpgsql security definer set search_path = ''
+  p_document_id uuid,
+  p_version jsonb,
+  p_activate boolean default true
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
 as $$
 declare
   v_id uuid := coalesce((p_version->>'id')::uuid, gen_random_uuid());
   v_row public.document_versions%rowtype;
   v_number integer;
 begin
+  -- A user adds versions to documents they can edit, with bytes stored
+  -- under their own keys for that document. Checked before the row lock so
+  -- a refused caller never holds another user's document.
+  if not authz.is_trusted_caller() then
+    if not authz.document_editable(p_document_id) then
+      raise exception 'document_not_writable' using errcode = '42501';
+    end if;
+    if not public.document_version_keys_allowed(
+      p_document_id, p_version->>'storage_path', p_version->>'pdf_storage_path'
+    ) then
+      raise exception 'storage_key_refused' using errcode = '42501';
+    end if;
+  end if;
   perform 1 from public.documents where id = p_document_id for update;
   if not found then raise exception 'document_not_found' using errcode = 'P0002'; end if;
   select * into v_row from public.document_versions where id = v_id;
@@ -7401,15 +7455,26 @@ revoke all on function public.create_document_version(uuid, jsonb, boolean) from
 grant execute on function public.create_document_version(uuid, jsonb, boolean) to service_role;
 
 create or replace function public.delete_document_version(
-  p_document_id uuid, p_version_id uuid, p_actor_id uuid
-) returns jsonb
-language plpgsql security definer set search_path = ''
+  p_document_id uuid,
+  p_version_id uuid,
+  p_actor_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
 as $$
 declare
   v_current uuid;
   v_next uuid;
   v_deleted_at timestamptz := now();
 begin
+  perform authz.assert_actor(p_actor_id);
+  -- deleteVersion's rule (canManageDocument). A document the caller cannot
+  -- manage, or one that does not exist, is refused the same way.
+  if not authz.is_trusted_caller() and not authz.document_can_manage(p_document_id) then
+    raise exception 'document_not_manageable' using errcode = '42501';
+  end if;
   select current_version_id into v_current from public.documents
     where id = p_document_id for update;
   if not found then return jsonb_build_object('kind', 'doc_not_found'); end if;
@@ -7437,13 +7502,24 @@ revoke all on function public.delete_document_version(uuid, uuid, uuid) from pub
 grant execute on function public.delete_document_version(uuid, uuid, uuid) to service_role;
 
 create or replace function public.create_document_versions(p_versions jsonb)
-returns jsonb language plpgsql security definer set search_path = '' as $$
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
 declare
   item jsonb;
   result jsonb := '[]'::jsonb;
 begin
   if jsonb_typeof(p_versions) <> 'array' or jsonb_array_length(p_versions) > 500 then
     raise exception 'invalid_version_batch' using errcode = '22023';
+  end if;
+  -- Refuse the whole batch before locking anything a user cannot edit.
+  if not authz.is_trusted_caller() and exists (
+    select 1 from jsonb_array_elements(p_versions) e
+    where not authz.document_editable((e.value->>'document_id')::uuid)
+  ) then
+    raise exception 'document_not_writable' using errcode = '42501';
   end if;
   -- Consistent lock order prevents overlapping batches from deadlocking.
   perform 1 from public.documents
@@ -7460,8 +7536,15 @@ revoke all on function public.create_document_versions(jsonb) from public, anon,
 grant execute on function public.create_document_versions(jsonb) to service_role;
 
 create or replace function public.activate_document_version(p_document_id uuid, p_version_id uuid)
-returns boolean language plpgsql security definer set search_path = '' as $$
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
 begin
+  if not authz.is_trusted_caller() and not authz.document_editable(p_document_id) then
+    return false;
+  end if;
   perform 1 from public.documents where id = p_document_id for update;
   if not found then return false; end if;
   perform 1 from public.document_versions
@@ -7824,14 +7907,25 @@ grant select, insert, update, delete
 -- consumed in the same transaction as the token write: cancelled, expired or
 -- replayed callbacks cannot recreate a connection after disconnect.
 create or replace function public.complete_google_drive_oauth(p_state_hash text, p_tokens jsonb)
-returns boolean language plpgsql security definer set search_path = '' as $$
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
 declare
   v_user_id uuid;
   v_org_id uuid;
 begin
-  select user_id into v_user_id from public.google_workspace_oauth_states
-    where state_hash = p_state_hash and provider = 'google-drive';
+  select s.user_id, s.org_id into v_user_id, v_org_id
+  from public.google_workspace_oauth_states s
+  where s.state_hash = p_state_hash and s.provider = 'google-drive';
   if not found then return false; end if;
+  if not authz.is_trusted_caller() and (
+    v_user_id is distinct from authz.uid()
+    or not authz.connector_workspace_ok(v_org_id)
+  ) then
+    return false;
+  end if;
   perform 1 from auth.users where id = v_user_id for update;
   if not found then return false; end if;
   -- The workspace the sign-in was started in.
@@ -7864,9 +7958,14 @@ revoke all on function public.complete_google_drive_oauth(text, jsonb) from publ
 grant execute on function public.complete_google_drive_oauth(text, jsonb) to service_role;
 
 create or replace function public.disconnect_google_drive(p_user_id uuid, p_org_id uuid default null)
-returns jsonb language plpgsql security definer set search_path = '' as $$
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
 declare v_token jsonb;
 begin
+  perform authz.assert_actor(p_user_id);
   perform 1 from auth.users where id = p_user_id for update;
   if not found then return null; end if;
   delete from public.google_workspace_oauth_states
@@ -7874,7 +7973,10 @@ begin
       and org_id is not distinct from p_org_id;
   delete from public.user_google_drive_tokens
     where user_id = p_user_id and org_id is not distinct from p_org_id
-    returning to_jsonb(user_google_drive_tokens) into v_token;
+    returning to_jsonb(user_google_drive_tokens) - array[
+      'encrypted_access_token', 'access_token_iv', 'access_token_tag',
+      'encrypted_refresh_token', 'refresh_token_iv', 'refresh_token_tag'
+    ] into v_token;
   return v_token;
 end;
 $$;
@@ -7934,11 +8036,21 @@ revoke all on public.user_google_workspace_tokens, public.google_workspace_oauth
 grant select, insert, update, delete on public.user_google_workspace_tokens, public.google_workspace_oauth_states to service_role;
 
 create or replace function public.complete_google_workspace_oauth(p_state_hash text, p_provider text, p_tokens jsonb)
-returns boolean language plpgsql security definer set search_path = '' as $$
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
 declare v_state public.google_workspace_oauth_states;
 begin
   select * into v_state from public.google_workspace_oauth_states where state_hash = p_state_hash and provider = p_provider;
   if not found then return false; end if;
+  if not authz.is_trusted_caller() and (
+    v_state.user_id is distinct from authz.uid()
+    or not authz.connector_workspace_ok(v_state.org_id)
+  ) then
+    return false;
+  end if;
   perform 1 from auth.users where id = v_state.user_id for update;
   if not found then return false; end if;
   delete from public.google_workspace_oauth_states where state_hash = p_state_hash and provider = p_provider and expires_at > now() returning * into v_state;
@@ -7956,8 +8068,13 @@ end;
 $$;
 
 create or replace function public.disconnect_google_workspace(p_user_id uuid, p_provider text, p_org_id uuid default null)
-returns void language plpgsql security definer set search_path = '' as $$
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
 begin
+  perform authz.assert_actor(p_user_id);
   perform 1 from auth.users where id = p_user_id for update;
   if not found then return; end if;
   delete from public.google_workspace_oauth_states
@@ -8057,10 +8174,18 @@ $$;
 
 -- Both API removal and account erasure call this. Recheck roles while holding
 -- the same organization lock that serializes last-owner changes.
-create or replace function public.remove_org_member(p_org_id uuid,p_user_id uuid,p_actor_id uuid,p_successor_id uuid default null)
-returns void language plpgsql set search_path = public as $$
+create or replace function public.remove_org_member(p_org_id uuid, p_user_id uuid, p_actor_id uuid, p_successor_id uuid DEFAULT NULL::uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
 declare actor_role text; target_role text;
 begin
+  perform authz.assert_actor(p_actor_id);
+  if not authz.is_trusted_caller() and public.org_live_member_role(p_org_id, p_actor_id) is null then
+    raise exception 'Organization not found' using errcode='P0002';
+  end if;
   perform 1 from public.organizations where id=p_org_id and kind='team' for update;
   if not found then raise exception 'Organization not found' using errcode='P0002'; end if;
   select role into actor_role from public.org_members where org_id=p_org_id and user_id=p_actor_id;
@@ -8095,10 +8220,16 @@ begin
 end;
 $$;
 
-create or replace function public.request_account_deletion(p_user_id uuid,p_user_email text)
-returns uuid language plpgsql set search_path = public as $$
+create or replace function public.request_account_deletion(p_user_id uuid, p_user_email text)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
 declare job_id uuid;
 begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  perform authz.assert_mfa_if_enrolled();
   perform 1 from public.user_profiles where user_id=p_user_id for update;
   perform public.prepare_account_org_departures(p_user_id);
   insert into public.db_jobs(kind,payload,dedupe_key,max_attempts)
@@ -8124,9 +8255,13 @@ $$;
 
 
 create or replace function public.org_archive_deleted_item()
-returns trigger language plpgsql set search_path = public as $$
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
 begin
-  delete from public.org_departure_archives where kind=TG_ARGV[0] and item_id=old.id;
+  delete from public.org_departure_archives where kind = tg_argv[0] and item_id = old.id;
   return old;
 end;
 $$;
@@ -8147,10 +8282,21 @@ drop trigger if exists org_archive_cleanup on public.documents;
 create trigger org_archive_cleanup after delete on public.documents for each row execute function public.org_archive_deleted_item('document');
 
 
-create or replace function public.resolve_org_departure_archive(p_org_id uuid,p_archive_id uuid,p_actor_id uuid,p_successor_id uuid default null,p_delete boolean default false)
-returns void language plpgsql set search_path = public as $$
+create or replace function public.resolve_org_departure_archive(p_org_id uuid, p_archive_id uuid, p_actor_id uuid, p_successor_id uuid default null::uuid, p_delete boolean default false)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare archived public.org_departure_archives; item_table text; dependent record;
 begin
+  if p_delete then
+    perform authz.assert_mfa_if_enrolled();
+  end if;
+  perform authz.assert_actor(p_actor_id);
+  if not authz.is_trusted_caller() and coalesce(public.org_live_member_role(p_org_id, p_actor_id), '') <> 'owner' then
+    raise exception 'Only organization owners can manage archived work' using errcode='42501';
+  end if;
   perform 1 from public.organizations where id=p_org_id for update;
   if not exists(select 1 from public.org_members where org_id=p_org_id and user_id=p_actor_id and role='owner') then
     raise exception 'Only organization owners can manage archived work' using errcode='42501'; end if;
@@ -8262,12 +8408,24 @@ grant execute on function public.expire_org_departure_archives(integer) to servi
 
 
 
-create or replace function public.list_org_departure_archives(p_org_id uuid,p_actor_id uuid,p_limit integer default 51,p_offset integer default 0)
-returns setof public.org_departure_archives language sql stable set search_path = public as $$
+create or replace function public.list_org_departure_archives(p_org_id uuid, p_actor_id uuid, p_limit integer DEFAULT 51, p_offset integer DEFAULT 0)
+returns setof public.org_departure_archives
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_actor_id);
+  if not authz.is_trusted_caller() and coalesce(public.org_live_member_role(p_org_id, p_actor_id), '') <> 'owner' then
+    raise exception 'Only organization owners can manage archived work' using errcode='42501';
+  end if;
+  return query
   select a.* from public.org_departure_archives a
   where a.org_id=p_org_id and a.expires_at>now()
     and exists(select 1 from public.org_members m where m.org_id=p_org_id and m.user_id=p_actor_id and m.role='owner')
   order by a.archived_at,a.id limit greatest(1,least(p_limit,101)) offset greatest(0,p_offset);
+end;
 $$;
 revoke all on function public.list_org_departure_archives(uuid,uuid,integer,integer) from public,anon,authenticated;
 grant execute on function public.list_org_departure_archives(uuid,uuid,integer,integer) to service_role;
@@ -8276,10 +8434,19 @@ grant execute on function public.list_org_departure_archives(uuid,uuid,integer,i
 -- with whose it was and what a project or skill holds, in one read that
 -- rechecks the caller is an owner. A deleted account leaves no profile, so
 -- its name and email come back null.
-create or replace function public.list_org_departure_work(p_org_id uuid,p_actor_id uuid,p_limit integer default 2001)
-returns table(id uuid,kind text,item_id uuid,title text,archived_at timestamptz,expires_at timestamptz,
-  former_user_id uuid,former_display_name text,former_email text,documents integer,chats integer,tabular_reviews integer)
-language sql stable set search_path = public as $$
+create or replace function public.list_org_departure_work(p_org_id uuid, p_actor_id uuid, p_limit integer DEFAULT 2001)
+returns table(id uuid, kind text, item_id uuid, title text, archived_at timestamp with time zone, expires_at timestamp with time zone, former_user_id uuid, former_display_name text, former_email text, documents integer, chats integer, tabular_reviews integer)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_actor_id);
+  if not authz.is_trusted_caller() and coalesce(public.org_live_member_role(p_org_id, p_actor_id), '') <> 'owner' then
+    raise exception 'Only organization owners can manage archived work' using errcode='42501';
+  end if;
+  return query
   select a.id,a.kind,a.item_id,a.title,a.archived_at,a.expires_at,a.former_user_id,p.display_name,p.email,
     case a.kind when 'project' then (select count(*)::integer from public.documents d where d.project_id=a.item_id)
       when 'skill' then (select count(*)::integer from public.documents d where d.skill_id=a.item_id) end,
@@ -8290,6 +8457,7 @@ language sql stable set search_path = public as $$
   where a.org_id=p_org_id and a.expires_at>now()
     and exists(select 1 from public.org_members m where m.org_id=p_org_id and m.user_id=p_actor_id and m.role='owner')
   order by a.expires_at,a.archived_at,a.id limit greatest(1,least(p_limit,5001));
+end;
 $$;
 revoke all on function public.list_org_departure_work(uuid,uuid,integer) from public,anon,authenticated;
 grant execute on function public.list_org_departure_work(uuid,uuid,integer) to service_role;
@@ -8539,15 +8707,19 @@ $$;
 -- Serialize lifecycle actions and new organization-owned writes. This also
 -- closes invitation acceptance and content creation races with deletion.
 create or replace function public.require_active_organization()
-returns trigger language plpgsql set search_path = public, pg_temp as $$
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
 begin
-  if tg_op='UPDATE' and old.org_id is not null then
-    perform 1 from public.organizations where id=old.org_id and deleted_at is null for share;
-    if not found then raise exception 'Organization is unavailable' using errcode='23514'; end if;
+  if tg_op = 'UPDATE' and old.org_id is not null then
+    perform 1 from public.organizations where id = old.org_id and deleted_at is null for key share;
+    if not found then raise exception 'Organization is unavailable' using errcode = '23514'; end if;
   end if;
   if new.org_id is not null then
-    perform 1 from public.organizations where id=new.org_id and deleted_at is null for share;
-    if not found then raise exception 'Organization is unavailable' using errcode='23514'; end if;
+    perform 1 from public.organizations where id = new.org_id and deleted_at is null for key share;
+    if not found then raise exception 'Organization is unavailable' using errcode = '23514'; end if;
   end if;
   return new;
 end;
@@ -8559,10 +8731,16 @@ do $$ declare t text; begin
   end loop;
 end $$;
 
-create or replace function public.soft_delete_organization(p_org_id uuid,p_actor_id uuid)
-returns void language plpgsql set search_path = public, pg_temp as $$
+create or replace function public.soft_delete_organization(p_org_id uuid, p_actor_id uuid)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare org public.organizations; actor_role text;
 begin
+  perform authz.assert_mfa_if_enrolled();
+  perform authz.assert_actor(p_actor_id);
   select * into org from public.organizations where id=p_org_id and kind='team' for update;
   if not found then raise exception 'Organization not found' using errcode='P0002'; end if;
   select role into actor_role from public.org_members where org_id=p_org_id and user_id=p_actor_id;
@@ -8575,10 +8753,16 @@ begin
 end;
 $$;
 
-create or replace function public.restore_organization(p_org_id uuid,p_actor_id uuid)
-returns void language plpgsql set search_path = public, pg_temp as $$
+create or replace function public.restore_organization(p_org_id uuid, p_actor_id uuid)
+ returns void
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
 declare org public.organizations; actor_role text;
 begin
+  perform authz.assert_mfa_if_enrolled();
+  perform authz.assert_actor(p_actor_id);
   select * into org from public.organizations where id=p_org_id and kind='team' for update;
   if not found then raise exception 'Organization not found' using errcode='P0002'; end if;
   select role into actor_role from public.org_members where org_id=p_org_id and user_id=p_actor_id;
@@ -8845,50 +9029,6 @@ as $$
       limit 1
     )
   end;
-$$;
-
-create or replace function public.ensure_user_memory_file(
-  p_user_id uuid,
-  p_org_id uuid
-)
-returns setof public.memory_files
-language plpgsql
-security definer
-set search_path = public, pg_temp
-as $$
-begin
-  if p_org_id is not null and not exists (
-    select 1 from public.active_org_members member
-    where member.org_id = p_org_id and member.user_id = p_user_id
-  ) then
-    return;
-  end if;
-  if not exists (
-    select 1 from public.memory_files file
-    where file.scope = 'user'
-      and file.user_id = p_user_id
-      and file.org_id is not distinct from p_org_id
-  ) then
-    insert into public.memory_files(scope, user_id, org_id, enabled)
-    values (
-      'user',
-      p_user_id,
-      p_org_id,
-      coalesce((
-        select personal.enabled from public.memory_files personal
-        where personal.scope = 'user'
-          and personal.user_id = p_user_id
-          and personal.org_id is null
-      ), true)
-    )
-    on conflict do nothing;
-  end if;
-  return query
-    select file.* from public.memory_files file
-    where file.scope = 'user'
-      and file.user_id = p_user_id
-      and file.org_id is not distinct from p_org_id;
-end;
 $$;
 
 create or replace function public.memory_source_allows_app_memory(
@@ -9186,10 +9326,15 @@ returns boolean language sql stable set search_path=public,pg_temp as $$
     ));
 $$;
 
-create or replace function public.set_org_private_content_permission(p_org_id uuid,p_actor_id uuid,p_target_id uuid,p_enabled boolean)
-returns void language plpgsql set search_path=public,pg_temp as $$
+create or replace function public.set_org_private_content_permission(p_org_id uuid, p_actor_id uuid, p_target_id uuid, p_enabled boolean)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
 declare target_email text;
 begin
+  perform authz.assert_actor(p_actor_id);
   perform 1 from public.organizations where id=p_org_id and kind='team' and deleted_at is null for update;
   if not found then raise exception 'Organization not found' using errcode='P0002'; end if;
   perform 1 from public.org_members where org_id=p_org_id and user_id=p_actor_id and role='owner' for update;
@@ -9206,10 +9351,15 @@ begin
 end;
 $$;
 
-create or replace function public.open_org_private_content(p_org_id uuid,p_actor_id uuid,p_kind text,p_item_id uuid)
-returns void language plpgsql set search_path=public,pg_temp as $$
+create or replace function public.open_org_private_content(p_org_id uuid, p_actor_id uuid, p_kind text, p_item_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
 declare item_title text;
 begin
+  perform authz.assert_actor(p_actor_id);
   perform 1 from public.organizations where id=p_org_id and kind='team' and deleted_at is null for update;
   if not found then raise exception 'Organization not found' using errcode='P0002'; end if;
   perform 1 from public.org_members where org_id=p_org_id and user_id=p_actor_id for update;
@@ -9227,9 +9377,14 @@ begin
 end;
 $$;
 
-create or replace function public.close_org_private_content(p_org_id uuid,p_actor_id uuid,p_kind text,p_item_id uuid)
-returns void language plpgsql set search_path=public,pg_temp as $$
+create or replace function public.close_org_private_content(p_org_id uuid, p_actor_id uuid, p_kind text, p_item_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
 begin
+  perform authz.assert_actor(p_actor_id);
   delete from public.org_private_content_access where org_id=p_org_id and user_id=p_actor_id and kind=p_kind and item_id=p_item_id;
   if found then
     insert into public.audit_events(org_id,user_id,action,surface,detail)
@@ -9238,11 +9393,16 @@ begin
 end;
 $$;
 
-create or replace function public.list_org_private_content(p_org_id uuid,p_actor_id uuid,p_limit integer default 50,p_offset integer default 0,p_search text default '')
-returns table(kind text,item_id uuid,title text,user_id uuid,display_name text,email text,has_access boolean)
-language plpgsql stable set search_path=public,pg_temp as $$
+create or replace function public.list_org_private_content(p_org_id uuid, p_actor_id uuid, p_limit integer DEFAULT 50, p_offset integer DEFAULT 0, p_search text DEFAULT ''::text)
+returns table(kind text, item_id uuid, title text, user_id uuid, display_name text, email text, has_access boolean)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
 declare page_end bigint := greatest(0,p_offset)::bigint+greatest(1,least(p_limit,101));
 begin
+  perform authz.assert_actor(p_actor_id);
   if not public.can_access_org_private_content(p_org_id,p_actor_id) then
     raise exception 'Private content permission required' using errcode='42501';
   end if;
@@ -9306,12 +9466,20 @@ create trigger revoke_org_private_content_on_membership_change before update on 
   for each row execute function public.revoke_org_private_content_on_membership_change();
 
 create or replace function public.clear_org_private_item_access()
-returns trigger language plpgsql set search_path=public,pg_temp as $$
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
 begin
-  if tg_op='DELETE' or new.org_id is distinct from old.org_id or new.user_id is distinct from old.user_id or new.archived_at is distinct from old.archived_at then
-    delete from public.org_private_content_access where kind=tg_argv[0] and item_id=old.id;
+  if tg_op = 'DELETE'
+     or new.org_id is distinct from old.org_id
+     or new.user_id is distinct from old.user_id
+     or new.archived_at is distinct from old.archived_at then
+    delete from public.org_private_content_access
+    where kind = tg_argv[0] and item_id = old.id;
   end if;
-  return coalesce(new,old);
+  return coalesce(new, old);
 end;
 $$;
 do $$ declare item record; begin
@@ -9328,13 +9496,22 @@ grant execute on function public.can_access_org_private_content(uuid,uuid),publi
 
 -- Batched equivalents for directory and export authorization; page past the
 -- REST row limit without losing grants. Each read rechecks current permission.
-create or replace function public.list_org_private_content_access(p_org_ids uuid[],p_user_id text,p_offset integer default 0)
-returns table(kind text,item_id uuid) language sql stable set search_path=public,pg_temp as $$
+create or replace function public.list_org_private_content_access(p_org_ids uuid[], p_user_id text, p_offset integer DEFAULT 0)
+returns table(kind text, item_id uuid)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  return query
   select a.kind,a.item_id from public.org_private_content_access a
-    join lateral public.org_private_content_items(a.org_id) item on item.kind=a.kind and item.item_id=a.item_id
-    where a.org_id=any(p_org_ids) and a.user_id::text=p_user_id
+    join lateral public.org_private_content_item(a.org_id,a.kind,a.item_id) item on item.kind=a.kind and item.item_id=a.item_id
+    where a.org_id=any(p_org_ids) and a.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
       and public.can_access_org_private_content(a.org_id,a.user_id)
     order by a.org_id,a.kind,a.item_id limit 500 offset greatest(0,p_offset);
+end;
 $$;
 revoke all on function public.list_org_private_content_access(uuid[],text,integer) from public,anon,authenticated;
 grant execute on function public.list_org_private_content_access(uuid[],text,integer) to service_role;
@@ -9525,143 +9702,24 @@ create or replace function public.get_chats_overview(
   p_before_id uuid default null,
   p_workspace text default null
 )
-returns table (
-  id uuid,
-  project_id uuid,
-  user_id text,
-  title text,
-  model text,
-  created_at timestamptz,
-  updated_at timestamptz,
-  project_name text,
-  is_owner boolean,
-  access_role text
+returns table(
+  id uuid, project_id uuid, user_id text, title text, model text,
+  created_at timestamptz, updated_at timestamptz, project_name text,
+  is_owner boolean, access_role text
 )
-language sql
+language plpgsql
 stable
-set search_path = public
+security definer
+set search_path = ''
 as $$
--- Who is asking. The API passes the account id as text and the ladder only
--- ever compares it as text, so a value that is not a uuid matches no creator;
--- grants are stored lowercased.
-with actor as materialized (
-  select
-    case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-         then p_user_id::uuid end as id,
-    case when coalesce(p_user_email, '') <> '' then lower(p_user_email) end as email
-),
--- The caller's organizations, plus the one derived fact the private-content
--- fallback needs (can_access_org_private_content, inlined).
-membership as materialized (
-  select m.org_id, m.role,
-         (o.kind = 'team' and o.deleted_at is null
-          and (m.role = 'owner' or (m.role = 'admin' and m.can_access_private_content))) as opens_private
-  from public.org_members m
-  join public.organizations o on o.id = m.org_id
-  where m.user_id = (select id from actor)
-),
--- Projects worth a verdict. Each indexed lookup is a superset of one branch
--- of project_access_role, so no reachable project is missed; the verdict
--- below removes the rest.
-project_candidates as materialized (
-  select p.id from public.projects p where p.user_id = (select id from actor)
-  union
-  select p.id from public.projects p join membership m on m.org_id = p.org_id
-  union
-  select g.project_id from public.project_access_grants g where g.email = (select email from actor)
-  union
-  select x.item_id from public.org_private_content_access x
-    where x.user_id = (select id from actor) and x.kind = 'project'
-),
--- project_access_role, set-based: the same branches in the same order, one
--- row per candidate. The coalesce is its org_private_access_role fallback
--- (a private project the caller opened as an owner or permitted admin).
-reachable_projects as materialized (
-  select p.id, p.name,
-    coalesce(
-      case
-        when p.org_id is not null and (o.id is null or o.deleted_at is not null) then null
-        when p.archived_at is not null then null
-        when p.org_id is not null then
-          case
-            when m.org_id is null then null
-            when p.user_id = (select id from actor) then 'owner'
-            when m.role = 'owner' and (p.visibility = 'organization'
-                 or public.project_is_ownerless(p.id, p.user_id, p.org_id)) then 'owner'
-            when ov.role = 'deny' then null
-            when ov.role in ('owner', 'editor', 'viewer') then ov.role
-            when p.visibility = 'organization' then 'editor'
-          end
-        when p.user_id = (select id from actor) then 'owner'
-        else g.role
-      end,
-      case when x.item_id is not null and m.opens_private
-                and p.archived_at is null and p.visibility = 'private' then 'viewer' end
-    ) as role
-  from project_candidates c
-  join public.projects p on p.id = c.id
-  left join public.organizations o on o.id = p.org_id
-  left join membership m on m.org_id = p.org_id
-  left join public.project_org_access_overrides ov
-    on ov.project_id = p.id and ov.org_id = p.org_id and ov.user_id = (select id from actor)
-  left join public.project_access_grants g on g.project_id = p.id and g.email = (select email from actor)
-  left join public.org_private_content_access x
-    on x.org_id = p.org_id and x.user_id = (select id from actor) and x.kind = 'project' and x.item_id = p.id
-),
--- Direct chat grants and opened private chats for the caller; both tiny.
-granted_chats as materialized (
-  select g.chat_id, g.role from public.chat_access_grants g where g.email = (select email from actor)
-),
-opened_chats as materialized (
-  select x.org_id, x.item_id from public.org_private_content_access x
-  where x.user_id = (select id from actor) and x.kind = 'chat'
-)
--- chat_access_role, set-based, evaluated only for rows the candidate predicate
--- admits. Branch order mirrors the function; the coalesce is its
--- org_private_access_role fallback (an opened private standalone chat).
-select c.id, c.project_id, c.user_id::text as user_id, c.title, c.model, c.created_at, c.updated_at,
-       rp.name as project_name,
-       coalesce(c.user_id = (select id from actor), false) as is_owner,
-       verdict.role as access_role
-from public.chats c
-left join reachable_projects rp on rp.id = c.project_id
-left join granted_chats g on g.chat_id = c.id
-left join opened_chats x on x.item_id = c.id and x.org_id = c.org_id
-left join membership m on m.org_id = c.org_id
-left join public.organizations o on o.id = c.org_id
-cross join lateral (
-  select coalesce(
-    case
-      when c.org_id is not null and (o.id is null or o.deleted_at is not null) then null
-      when c.project_id is not null then rp.role
-      when o.kind = 'team' then
-        case when m.org_id is null then null
-             when c.user_id = (select id from actor) then 'owner'
-             else g.role end
-      when c.user_id = (select id from actor) then 'owner'
-      else g.role
-    end,
-    case when x.item_id is not null and m.opens_private and c.project_id is null then 'viewer' end
-  ) as role
-) verdict
-where c.archived_at is null
-  and public.workspace_matches(p_workspace, c.org_id)
-  and (
-    p_before_updated_at is null
-    or c.updated_at < p_before_updated_at
-    or (c.updated_at = p_before_updated_at and c.id > p_before_id)
-  )
-  -- Candidates: four indexable facts. The scalar subqueries become InitPlans,
-  -- so the planner can BitmapOr idx_chats_user, idx_chats_project and the
-  -- primary key instead of walking chats in activity order.
-  and (c.user_id = (select id from actor)
-    or c.project_id = any (array(select id from reachable_projects where role is not null))
-    or c.id = any (array(select chat_id from granted_chats))
-    or c.id = any (array(select item_id from opened_chats)))
-  and verdict.role is not null
-order by c.updated_at desc, c.id asc
-limit case when p_limit is null then null else greatest(1, least(p_limit, 100)) end
-offset greatest(coalesce(p_offset, 0), 0);
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
+    select * from public.chats_overview_rows(
+      p_user_id, p_user_email, p_limit, p_offset,
+      p_before_updated_at, p_before_id, p_workspace
+    );
+end;
 $$;
 
 create or replace function public.review_access_role(
@@ -9818,21 +9876,34 @@ grant execute on function public.organization_audit_events(uuid,uuid,text) to se
 create index if not exists audit_events_org_actor_created
   on public.audit_events(org_id, user_id, created_at desc, id desc);
 
-create or replace function public.organization_audit_actors(
-  p_org_id uuid, p_actor_id uuid, p_search text default '',
-  p_offset integer default 0, p_limit integer default 21
-)
+create or replace function public.organization_audit_actors(p_org_id uuid, p_actor_id uuid, p_search text DEFAULT ''::text, p_offset integer DEFAULT 0, p_limit integer DEFAULT 21)
 returns table(user_id uuid, email text, display_name text, profile_photo text)
-language sql stable set search_path = public, pg_temp as $$
-  with actors as (
-    select distinct on (a.user_id) a.user_id, a.user_email
-    from public.audit_events a
-    where a.org_id = p_org_id and a.user_id is not null and exists (
-      select 1 from public.active_org_members m
-      where m.org_id = p_org_id and m.user_id = p_actor_id
-        and m.role in ('owner', 'admin')
-    )
-    order by a.user_id, a.created_at desc, a.id desc
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_actor_id);
+  return query
+  -- Seek to the next distinct actor using the leading (org_id,user_id)
+  -- index columns. DISTINCT ON would read every historical event first.
+  with recursive actors as (
+    (select a.user_id, a.user_email
+     from public.audit_events a
+     where a.org_id=p_org_id and a.user_id is not null and exists (
+       select 1 from public.active_org_members m
+       where m.org_id=p_org_id and m.user_id=p_actor_id and m.role in ('owner','admin')
+     )
+     order by a.user_id,a.created_at desc,a.id desc limit 1)
+    union all
+    select next_actor.user_id,next_actor.user_email
+    from actors previous
+    cross join lateral (
+      select a.user_id,a.user_email from public.audit_events a
+      where a.org_id=p_org_id and a.user_id>previous.user_id
+      order by a.user_id,a.created_at desc,a.id desc limit 1
+    ) next_actor
   ), identities as (
     select a.user_id, coalesce(nullif(btrim(p.email), ''), a.user_email) as email,
       nullif(btrim(p.display_name), '') as display_name, p.profile_photo,
@@ -9846,27 +9917,13 @@ language sql stable set search_path = public, pg_temp as $$
   order by lower(coalesce(i.display_name, i.email, i.user_id::text)), i.user_id
   limit greatest(0, least(coalesce(p_limit, 21), 51))
   offset greatest(0, coalesce(p_offset, 0));
+end;
 $$;
 revoke all on function public.organization_audit_actors(uuid,uuid,text,integer,integer) from public,anon,authenticated;
 grant execute on function public.organization_audit_actors(uuid,uuid,text,integer,integer) to service_role;
 
 -- Migration date: 2026-10-14
 -- Preserve lifecycle serialization without blocking ordinary organization updates.
-create or replace function public.require_active_organization()
-returns trigger language plpgsql set search_path = public, pg_temp as $$
-begin
-  if tg_op='UPDATE' and old.org_id is not null then
-    perform 1 from public.organizations where id=old.org_id and deleted_at is null for key share;
-    if not found then raise exception 'Organization is unavailable' using errcode='23514'; end if;
-  end if;
-  if new.org_id is not null then
-    perform 1 from public.organizations where id=new.org_id and deleted_at is null for key share;
-    if not found then raise exception 'Organization is unavailable' using errcode='23514'; end if;
-  end if;
-  return new;
-end;
-$$;
-
 -- Account deletion may cascade memberships while an organization is deleted.
 create or replace function public.cleanup_removed_org_member_overrides()
 returns trigger language plpgsql set search_path = public as $$
@@ -10025,14 +10082,16 @@ grant execute on function public.organization_audit_events(uuid,uuid,text) to se
 
 -- Page and count authorized metadata before resolving resource access. Title
 -- search/sort deliberately redact first so hidden titles cannot affect results.
-create or replace function public.organization_audit_events_page(
-  p_org_id uuid, p_actor_id uuid, p_actor_email text,
-  p_filter jsonb default '{}'::jsonb,
-  p_sort_by text default 'created_at', p_sort_direction text default 'desc',
-  p_offset integer default 0, p_limit integer default 50
-) returns jsonb language plpgsql stable set search_path = public, pg_temp as $$
+create or replace function public.organization_audit_events_page(p_org_id uuid, p_actor_id uuid, p_actor_email text, p_filter jsonb DEFAULT '{}'::jsonb, p_sort_by text DEFAULT 'created_at'::text, p_sort_direction text DEFAULT 'desc'::text, p_offset integer DEFAULT 0, p_limit integer DEFAULT 50)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
 declare candidates text; filtered text; result jsonb; ordering text;
 begin
+  perform authz.assert_actor(p_actor_id, p_actor_email);
   if not exists(select 1 from public.active_org_members m
     where m.org_id=p_org_id and m.user_id=p_actor_id and m.role in ('owner','admin')) then
     return jsonb_build_object('events','[]'::jsonb,'total',0);
@@ -10274,30 +10333,46 @@ $$;
 
 -- Server-only policy shared by find and read; counts and snippets use exactly
 -- the same permissions. Organization membership/denials are evaluated live.
-create or replace function public.document_text_access(p_document_id uuid,p_user_id text,p_user_email text)
-returns boolean language sql stable set search_path=public,pg_temp as $$
-  select exists(select 1 from public.documents d
-    left join public.projects p on p.id=d.project_id
-    left join public.skills w on w.id=d.skill_id
-    where d.id=p_document_id and d.archived_at is null and public.org_is_active(d.org_id)
-      and case
-        when d.project_id is not null then public.project_access_role(p.id,p.user_id,p.org_id,p_user_id,p_user_email) is not null
-        when d.skill_id is not null then public.skill_access_role(w.id,w.user_id,w.org_id,p_user_id,p_user_email) is not null
-        else (d.user_id::text=p_user_id and (d.org_id is null or exists(
-          select 1 from public.org_members m where m.org_id=d.org_id and m.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end))))
-          or public.org_private_document_access(d.org_id,d.id,p_user_id)
-      end);
+create or replace function public.document_text_access(
+  p_document_id uuid,
+  p_user_id text,
+  p_user_email text
+)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return public.document_text_access_for(p_document_id, p_user_id, p_user_email);
+end;
 $$;
 
 -- Literal, case-insensitive matching. %, _, backslashes and regex syntax are
 -- data. Offsets are zero-based Unicode character offsets into extracted text.
 create or replace function public.find_document_text(
-  p_user_id text,p_user_email text,p_workspace text,p_scope text,p_query text,
-  p_project_id uuid default null,p_document_id uuid default null,p_version_id uuid default null,
-  p_limit integer default 10,p_offset integer default 0
-) returns jsonb language plpgsql stable security invoker set search_path=public,pg_temp as $$
-declare result jsonb; page_limit integer:=least(greatest(coalesce(p_limit,10),1),20);
+  p_user_id text,
+  p_user_email text,
+  p_workspace text,
+  p_scope text,
+  p_query text,
+  p_project_id uuid default null,
+  p_document_id uuid default null,
+  p_version_id uuid default null,
+  p_limit integer default 10,
+  p_offset integer default 0
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare result jsonb; project_allowed boolean; page_limit integer:=least(greatest(coalesce(p_limit,10),1),20);
 begin
+  perform authz.assert_actor(p_user_id, p_user_email);
   if p_scope is null or p_scope not in ('project','library','templates','document') or p_query is null
     or char_length(trim(p_query))<2 or char_length(p_query)>500
     or p_offset is null or p_offset<0 or p_offset>100000
@@ -10306,33 +10381,47 @@ begin
     or (p_version_id is not null and p_scope<>'document') then
     raise exception 'Invalid document search' using errcode='22023';
   end if;
+  if p_scope='project' then
+    select public.project_access_role(p.id,p.user_id,p.org_id,p_user_id,p_user_email) is not null
+      into project_allowed from public.projects p where p.id=p_project_id;
+  end if;
   with eligible as materialized (
     select d.id document_id,d.library_kind,v.id version_id,v.version_number,v.filename,v.file_type,
       v.storage_path,v.text_revision
     from public.documents d join public.document_versions v on v.document_id=d.id
     where d.archived_at is null and v.deleted_at is null
       and (case when p_version_id is null then v.id=d.current_version_id else v.id=p_version_id end)
-      and public.workspace_matches(coalesce(p_workspace,'personal'),d.org_id)
+      and (case when coalesce(p_workspace,'personal')='personal' then d.org_id is null else d.org_id=p_workspace::uuid end)
       and case p_scope
         when 'project' then d.project_id=p_project_id
-        when 'library' then d.project_id is null and d.skill_id is null and d.library_kind='file' and d.user_id::text=p_user_id
-        when 'templates' then d.project_id is null and d.skill_id is null and d.library_kind='template' and d.user_id::text=p_user_id
+        when 'library' then d.project_id is null and d.skill_id is null and d.library_kind='file' and d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
+        when 'templates' then d.project_id is null and d.skill_id is null and d.library_kind='template' and d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
         when 'document' then d.id=p_document_id
         else false end
-      and public.document_text_access(d.id,p_user_id,p_user_email)
+      and case when p_scope='project' then coalesce(project_allowed,false) and public.org_is_active(d.org_id)
+        else public.document_text_access_for(d.id,p_user_id,p_user_email) end
   ), coverage as (
     select count(*) total_versions,
       count(*) filter(where t.status='ready') indexed_versions,
       count(*) filter(where t.status='failed') failed_versions,
       count(*) filter(where t.status is null or t.status in ('pending','processing')) pending_versions,
       count(*) filter(where t.status='ready' and t.textless_page_count>0) versions_needing_ocr
-    from eligible e left join public.document_version_texts t
-      on t.version_id=e.version_id and t.source_revision=e.text_revision and t.extractor_version=1
+    -- Each eligible version's text is one primary-key probe (OFFSET 0 keeps
+    -- the subquery from being flattened).
+    from eligible e left join lateral (
+      select item.status,item.textless_page_count from public.document_version_texts item
+      where item.version_id=e.version_id and item.source_revision=e.text_revision and item.extractor_version=1
+      offset 0
+    ) t on true
   ), hits as (
     select e.*,t.text_content,strpos(lower(t.text_content),lower(p_query)) pos
-    from public.document_version_texts t join eligible e on e.version_id=t.version_id and e.text_revision=t.source_revision
-    where t.status='ready' and t.extractor_version=1 and lower(t.text_content) like
-      '%'||replace(replace(replace(lower(p_query),'\','\\'),'%','\%'),'_','\_')||'%' escape '\'
+    from eligible e cross join lateral (
+      select item.text_content from public.document_version_texts item
+      where item.version_id=e.version_id and item.source_revision=e.text_revision
+        and item.status='ready' and item.extractor_version=1 and lower(item.text_content) like
+          '%'||replace(replace(replace(lower(p_query),'\','\\'),'%','\%'),'_','\_')||'%' escape '\'
+      offset 0
+    ) t
     order by e.document_id,e.version_id limit page_limit+1 offset p_offset
   ), page as (
     select * from hits order by document_id,version_id limit page_limit
@@ -10350,14 +10439,29 @@ begin
 end;
 $$;
 
-create or replace function public.read_document_text(p_user_id text,p_user_email text,p_document_id uuid,p_version_id uuid)
-returns jsonb language sql stable security invoker set search_path=public,pg_temp as $$
-  select jsonb_build_object('revision',v.text_revision,'status',coalesce(t.status,'pending'),
-    'text',t.text_content,'textless_page_count',t.textless_page_count)
-  from public.document_versions v left join public.document_version_texts t
-    on t.version_id=v.id and t.source_revision=v.text_revision and t.extractor_version=1
-  where v.id=p_version_id and v.document_id=p_document_id and v.deleted_at is null
-    and public.document_text_access(p_document_id,p_user_id,p_user_email);
+create or replace function public.read_document_text(
+  p_user_id text,
+  p_user_email text,
+  p_document_id uuid,
+  p_version_id uuid
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return (
+    select jsonb_build_object('revision',v.text_revision,'status',coalesce(t.status,'pending'),
+      'text',t.text_content,'textless_page_count',t.textless_page_count)
+    from public.document_versions v left join public.document_version_texts t
+      on t.version_id=v.id and t.source_revision=v.text_revision and t.extractor_version=1
+    where v.id=p_version_id and v.document_id=p_document_id and v.deleted_at is null
+      and public.document_text_access_for(p_document_id,p_user_id,p_user_email)
+  );
+end;
 $$;
 
 revoke all on function public.queue_document_text(uuid,boolean),public.document_text_revision_changed(),public.document_text_changed(),
@@ -10381,45 +10485,6 @@ create index if not exists document_versions_pdf_storage_path_idx
   on public.document_versions(pdf_storage_path) where deleted_at is null and pdf_storage_path is not null;
 
 -- Migration date: 2026-10-30
-create or replace function public.organization_audit_actors(
-  p_org_id uuid, p_actor_id uuid, p_search text default '',
-  p_offset integer default 0, p_limit integer default 21
-)
-returns table(user_id uuid, email text, display_name text, profile_photo text)
-language sql stable set search_path = public, pg_temp as $$
-  -- Seek to the next distinct actor using the leading (org_id,user_id)
-  -- index columns. DISTINCT ON would read every historical event first.
-  with recursive actors as (
-    (select a.user_id, a.user_email
-     from public.audit_events a
-     where a.org_id=p_org_id and a.user_id is not null and exists (
-       select 1 from public.active_org_members m
-       where m.org_id=p_org_id and m.user_id=p_actor_id and m.role in ('owner','admin')
-     )
-     order by a.user_id,a.created_at desc,a.id desc limit 1)
-    union all
-    select next_actor.user_id,next_actor.user_email
-    from actors previous
-    cross join lateral (
-      select a.user_id,a.user_email from public.audit_events a
-      where a.org_id=p_org_id and a.user_id>previous.user_id
-      order by a.user_id,a.created_at desc,a.id desc limit 1
-    ) next_actor
-  ), identities as (
-    select a.user_id, coalesce(nullif(btrim(p.email), ''), a.user_email) as email,
-      nullif(btrim(p.display_name), '') as display_name, p.profile_photo,
-      a.user_email as recorded_email
-    from actors a left join public.user_profiles p on p.user_id = a.user_id
-  )
-  select i.user_id, i.email, i.display_name, i.profile_photo from identities i
-  where strpos(lower(coalesce(i.display_name, '')), lower(left(coalesce(p_search, ''), 200))) > 0
-    or strpos(lower(coalesce(i.email, '')), lower(left(coalesce(p_search, ''), 200))) > 0
-    or strpos(lower(coalesce(i.recorded_email, '')), lower(left(coalesce(p_search, ''), 200))) > 0
-  order by lower(coalesce(i.display_name, i.email, i.user_id::text)), i.user_id
-  limit greatest(0, least(coalesce(p_limit, 21), 51))
-  offset greatest(0, coalesce(p_offset, 0));
-$$;
-
 -- Migration date: 2026-11-01
 -- The reverse of org_item_document_ids: the chats and reviews whose stored
 -- references name one document, each with its project. Same reference
@@ -10497,15 +10562,6 @@ returns boolean language sql stable set search_path=public,pg_temp as $$
         join public.org_private_content_item(p_org_id,a.kind,a.item_id) item on item.kind=a.kind and item.item_id=a.item_id
         where public.can_access_org_private_content(p_org_id,a.user_id))
     ));
-$$;
-
-create or replace function public.list_org_private_content_access(p_org_ids uuid[],p_user_id text,p_offset integer default 0)
-returns table(kind text,item_id uuid) language sql stable set search_path=public,pg_temp as $$
-  select a.kind,a.item_id from public.org_private_content_access a
-    join lateral public.org_private_content_item(a.org_id,a.kind,a.item_id) item on item.kind=a.kind and item.item_id=a.item_id
-    where a.org_id=any(p_org_ids) and a.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
-      and public.can_access_org_private_content(a.org_id,a.user_id)
-    order by a.org_id,a.kind,a.item_id limit 500 offset greatest(0,p_offset);
 $$;
 
 -- Migration date: 2026-10-30
@@ -10677,38 +10733,21 @@ $$;
 revoke all on function public.project_list_access(text,text,text) from public,anon,authenticated;
 grant execute on function public.project_list_access(text,text,text) to service_role;
 
-create or replace function public.get_projects_overview(
-  p_user_id text,
-  p_user_email text default null
-)
-returns table (
-  id uuid,
-  user_id text,
-  org_id uuid,
-  access_scope text,
-  organization_name text,
-  name text,
-  cm_number text,
-  practice text,
-  created_at timestamptz,
-  updated_at timestamptz,
-  is_owner boolean,
-  owner_display_name text,
-  owner_email text,
-  access_role text,
-  document_count integer,
-  chat_count integer,
-  review_count integer
-)
-language sql
+create or replace function public.get_projects_overview(p_user_id text, p_user_email text default null)
+returns table(id uuid, user_id text, org_id uuid, access_scope text, organization_name text, name text, cm_number text, practice text, created_at timestamp with time zone, updated_at timestamp with time zone, is_owner boolean, owner_display_name text, owner_email text, access_role text, document_count integer, chat_count integer, review_count integer)
+language plpgsql
 stable
-set search_path=public,pg_temp
+security definer
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   with visible_projects as (
     select p.*, access.role as list_access_role
     from public.project_list_access(p_user_id,p_user_email,null) access
     join public.projects p on p.id=access.project_id
-    where true
   ),
   document_counts as (
     select d.project_id, count(*)::integer as document_count
@@ -10745,9 +10784,6 @@ as $$
     vp.updated_at,
     coalesce(vp.user_id = (case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end), false) as is_owner,
     nullif(trim(up.display_name), '') as owner_display_name,
-    -- Populated at last. The column has always been declared and always
-    -- returned NULL, so the UI's "ask the project admin" line had no address
-    -- to render and silently collapsed to nothing.
     up.email as owner_email,
     vp.list_access_role as access_role,
     coalesce(dc.document_count, 0) as document_count,
@@ -10763,6 +10799,7 @@ as $$
   left join review_counts rc
     on rc.project_id = vp.id
   order by vp.created_at desc;
+end;
 $$;
 
 drop function if exists public.get_projects_overview(text,text,text,integer,integer,text,text,text,text,text,text);
@@ -10780,29 +10817,16 @@ create or replace function public.get_projects_overview(
   p_workspace text default null,
   p_participating_only boolean default false
 )
-returns table (
-  id uuid,
-  user_id text,
-  org_id uuid,
-  access_scope text,
-  organization_name text,
-  name text,
-  cm_number text,
-  practice text,
-  created_at timestamptz,
-  updated_at timestamptz,
-  is_owner boolean,
-  owner_display_name text,
-  owner_email text,
-  access_role text,
-  document_count integer,
-  chat_count integer,
-  review_count integer
-)
-language sql
+returns table(id uuid, user_id text, org_id uuid, access_scope text, organization_name text, name text, cm_number text, practice text, created_at timestamp with time zone, updated_at timestamp with time zone, is_owner boolean, owner_display_name text, owner_email text, access_role text, document_count integer, chat_count integer, review_count integer)
+language plpgsql
 stable
-set search_path=public,pg_temp
+security definer
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   with visible_projects as (
     select p.*, access.role as list_access_role
     from public.project_list_access(p_user_id,p_user_email,p_workspace) access
@@ -10915,9 +10939,6 @@ as $$
     vp.updated_at,
     coalesce(vp.user_id = (case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end), false) as is_owner,
     nullif(trim(up.display_name), '') as owner_display_name,
-    -- Populated at last. The column has always been declared and always
-    -- returned NULL, so the UI's "ask the project admin" line had no address
-    -- to render and silently collapsed to nothing.
     up.email as owner_email,
     vp.list_access_role as access_role,
     coalesce(vp.sort_document_count, (select count(*)::integer from public.documents d where d.project_id = vp.id)) as document_count,
@@ -10943,6 +10964,7 @@ as $$
     case when p_sort_key = 'updated' and p_sort_direction = 'desc' then vp.updated_at else null end desc,
     vp.created_at desc,
     vp.id asc;
+end;
 $$;
 revoke all on function public.get_projects_overview(text,text,text,integer,integer,text,text,text,text,text,text,boolean) from public,anon,authenticated;
 grant execute on function public.get_projects_overview(text,text,text,integer,integer,text,text,text,text,text,text,boolean) to service_role;
@@ -10959,14 +10981,16 @@ create or replace function public.get_project_ids_overview(
   p_offset integer,
   p_workspace text default null
 )
-returns table (
-  id uuid,
-  user_id text
-)
-language sql
+returns table(id uuid, user_id text)
+language plpgsql
 stable
-set search_path=public,pg_temp
+security definer
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   select p.id, p.user_id::text as user_id
   from public.project_list_access(p_user_id,p_user_email,p_workspace) access
     join public.projects p on p.id=access.project_id
@@ -10989,9 +11013,6 @@ as $$
         and p.user_id = (case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
         and public.project_access_scope(p.id, p.org_id, p.visibility) = 'private'
       )
-      -- The Public and Private tabs: public is open to the whole
-      -- organization; everything else, shared with individuals or not, is
-      -- private.
       or (
         p_scope = 'public'
         and public.project_access_scope(p.id, p.org_id, p.visibility) = 'organization'
@@ -11019,6 +11040,7 @@ as $$
   order by p.created_at desc, p.id asc
   limit greatest(coalesce(p_limit, 1000), 1)
   offset greatest(coalesce(p_offset, 0), 0);
+end;
 $$;
 
 create or replace function public.get_project_filter_options(
@@ -11026,11 +11048,16 @@ create or replace function public.get_project_filter_options(
   p_user_email text default null,
   p_workspace text default null
 )
-returns table (practices text[], owners jsonb)
-language sql
+returns table(practices text[], owners jsonb)
+language plpgsql
 stable
-set search_path=public,pg_temp
+security definer
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   with visible_projects as (
     select p.user_id, nullif(trim(p.practice), '') as practice
     from public.project_list_access(p_user_id,p_user_email,p_workspace) access
@@ -11039,11 +11066,7 @@ as $$
       and public.workspace_matches(p_workspace, p.org_id)
   ),
   distinct_owners as (
-    -- NULL is not an owner. A project whose creator's account was deleted
-    -- carries user_id = NULL (on delete set null), and emitting it here put
-    -- an option with value null in the owner dropdown -- selecting which made
-    -- `p_owner_user_id is null or ...` true for EVERY row, so the filter
-    -- silently turned itself off instead of filtering.
+    -- NULL is not an owner (a creator whose account was deleted).
     select distinct vp.user_id
     from visible_projects vp
     where vp.user_id is not null
@@ -11065,18 +11088,19 @@ as $$
   )
   select
     coalesce(
-      (select array_agg(distinct practice order by practice)
-       from visible_projects
-       where practice is not null),
+      (select array_agg(distinct vp.practice order by vp.practice)
+       from visible_projects vp
+       where vp.practice is not null),
       array[]::text[]
     ) as practices,
     coalesce(
       (select jsonb_agg(
-          jsonb_build_object('value', user_id, 'label', label)
-          order by label, user_id
-       ) from owner_options),
+          jsonb_build_object('value', oo.user_id, 'label', oo.label)
+          order by oo.label, oo.user_id
+       ) from owner_options oo),
       '[]'::jsonb
     ) as owners;
+end;
 $$;
 
 create or replace function public.get_project_summaries(
@@ -11086,18 +11110,16 @@ create or replace function public.get_project_summaries(
   p_offset integer,
   p_workspace text default null
 )
-returns table (
-  id uuid,
-  user_id text,
-  name text,
-  created_at timestamptz,
-  updated_at timestamptz,
-  is_owner boolean
-)
-language sql
+returns table(id uuid, user_id text, name text, created_at timestamp with time zone, updated_at timestamp with time zone, is_owner boolean)
+language plpgsql
 stable
-set search_path=public,pg_temp
+security definer
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   select
     p.id,
     p.user_id::text as user_id,
@@ -11112,6 +11134,7 @@ as $$
   order by p.updated_at desc, p.created_at desc, p.id asc
   limit greatest(coalesce(p_limit, 11), 1)
   offset greatest(coalesce(p_offset, 0), 0);
+end;
 $$;
 
 -- Migration date: 2026-10-30
@@ -11155,27 +11178,24 @@ create or replace function public.get_tabular_reviews_overview(
   p_search_term text,
   p_sort_key text,
   p_sort_direction text,
-  p_workspace text default null,
-  p_owner_user_id text default null
+  p_workspace text default null::text,
+  p_owner_user_id text default null::text
 )
-returns table (
-  id uuid,
-  project_id uuid,
-  user_id text,
-  title text,
-  columns_config jsonb,
-  document_ids jsonb,
-  skill_id uuid,
-  created_at timestamptz,
-  updated_at timestamptz,
-  is_owner boolean,
-  access_role text,
+returns table(
+  id uuid, project_id uuid, user_id text, title text, columns_config jsonb,
+  document_ids jsonb, skill_id uuid, created_at timestamptz,
+  updated_at timestamptz, is_owner boolean, access_role text,
   document_count integer
 )
-language sql
+language plpgsql
 stable
-set search_path=public,pg_temp
+security definer
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   with visible_reviews as (
     select tr.*,access.role as list_access_role
     from public.review_list_access(p_user_id,p_user_email,p_project_id,p_workspace) access
@@ -11279,6 +11299,7 @@ as $$
     case when p_sort_key = 'created' and p_sort_direction = 'desc' then vr.created_at else null end desc,
     vr.created_at desc,
     vr.id asc;
+end;
 $$;
 
 create or replace function public.get_tabular_review_ids_overview(
@@ -11289,17 +11310,19 @@ create or replace function public.get_tabular_review_ids_overview(
   p_search_term text,
   p_limit integer,
   p_offset integer,
-  p_workspace text default null,
-  p_owner_user_id text default null
+  p_workspace text default null::text,
+  p_owner_user_id text default null::text
 )
-returns table (
-  id uuid,
-  user_id text
-)
-language sql
+returns table(id uuid, user_id text)
+language plpgsql
 stable
-set search_path=public,pg_temp
+security definer
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   select tr.id, tr.user_id::text as user_id
   from public.review_list_access(p_user_id,p_user_email,p_project_id,p_workspace) access
     join public.tabular_reviews tr on tr.id=access.review_id
@@ -11331,6 +11354,7 @@ as $$
   order by tr.created_at desc, tr.id asc
   limit greatest(coalesce(p_limit, 1000), 1)
   offset greatest(coalesce(p_offset, 0), 0);
+end;
 $$;
 
 -- Migration date: 2026-10-30
@@ -11360,32 +11384,25 @@ grant execute on function public.skill_list_access(text,text,text) to service_ro
 
 create or replace function public.get_skills_overview(
   p_user_id text,
-  p_user_email text default null,
-  p_type text default null
+  p_user_email text default null::text,
+  p_type text default null::text
 )
-returns table (
-  id uuid,
-  user_id text,
-  org_id uuid,
-  access_scope text,
-  organization_name text,
-  title text,
-  type text,
-  prompt_md text,
-  columns_config jsonb,
-  language text,
-  practice text,
-  jurisdictions text[],
-  is_system boolean,
-  created_at timestamptz,
-  allow_edit boolean,
-  is_owner boolean,
-  shared_by_name text
+returns table(
+  id uuid, user_id text, org_id uuid, access_scope text,
+  organization_name text, title text, type text, prompt_md text,
+  columns_config jsonb, language text, practice text, jurisdictions text[],
+  is_system boolean, created_at timestamp with time zone, allow_edit boolean,
+  is_owner boolean, shared_by_name text
 )
-language sql
+language plpgsql
 stable
-set search_path=public,pg_temp
+security definer
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   with accessible as materialized (
     select w.*,access.role as list_role
     from public.skill_list_access(p_user_id,p_user_email,null) access
@@ -11449,10 +11466,6 @@ as $$
       and (p_type is null or w.type = p_type)
   ),
   org_shared as (
-    -- Skills in an org the caller belongs to. Admins default to Owner and
-    -- Members default to Editor; per-skill overrides may narrow either.
-    -- Mirrors resolveSkillAccess in routes/skills.ts, so a row's
-    -- affordances in the list match what the detail route will allow.
     select
       w.id,
       w.user_id::text as user_id,
@@ -11511,6 +11524,7 @@ as $$
     vw.shared_by_name
   from visible_skills vw
   order by vw.sort_bucket asc, vw.created_at desc;
+end;
 $$;
 
 create or replace function public.get_skills_overview(
@@ -11526,31 +11540,24 @@ create or replace function public.get_skills_overview(
   p_practice text,
   p_language text,
   p_jurisdiction text,
-  p_workspace text default null
+  p_workspace text default null::text
 )
-returns table (
-  id uuid,
-  user_id text,
-  org_id uuid,
-  access_scope text,
-  organization_name text,
-  title text,
-  type text,
-  prompt_md text,
-  columns_config jsonb,
-  language text,
-  practice text,
-  jurisdictions text[],
-  is_system boolean,
-  created_at timestamptz,
-  allow_edit boolean,
-  is_owner boolean,
-  shared_by_name text
+returns table(
+  id uuid, user_id text, org_id uuid, access_scope text,
+  organization_name text, title text, type text, prompt_md text,
+  columns_config jsonb, language text, practice text, jurisdictions text[],
+  is_system boolean, created_at timestamp with time zone, allow_edit boolean,
+  is_owner boolean, shared_by_name text
 )
-language sql
+language plpgsql
 stable
-set search_path=public,pg_temp
+security definer
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   with accessible as materialized (
     select w.*,access.role as list_role
     from public.skill_list_access(p_user_id,p_user_email,p_workspace) access
@@ -11597,12 +11604,6 @@ as $$
       and public.workspace_matches(p_workspace, w.org_id)
   ),
   org_shared as (
-    -- Skills in an org the caller belongs to. Admins default to Owner and
-    -- Members default to Editor; per-skill overrides may narrow either.
-    -- Mirrors resolveSkillAccess in routes/skills.ts and the legacy
-    -- 3-argument overload. Under the scope filter these rows count as
-    -- "shared" — shared-with-me and shared-via-my-org are one bucket from
-    -- the caller's point of view.
     select
       w.id, w.user_id::text as user_id, w.org_id,
       public.skill_access_scope(w.id, w.org_id, w.visibility) as access_scope,
@@ -11674,6 +11675,7 @@ as $$
     vw.id asc
   limit greatest(coalesce(p_limit, 20), 1)
   offset greatest(coalesce(p_offset, 0), 0);
+end;
 $$;
 
 create or replace function public.get_skill_ids_overview(
@@ -11687,16 +11689,18 @@ create or replace function public.get_skill_ids_overview(
   p_jurisdiction text,
   p_limit integer,
   p_offset integer,
-  p_workspace text default null
+  p_workspace text default null::text
 )
-returns table (
-  id uuid,
-  user_id text
-)
-language sql
+returns table(id uuid, user_id text)
+language plpgsql
 stable
-set search_path=public,pg_temp
+security definer
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   with accessible as materialized (
     select w.*,access.role as list_role
     from public.skill_list_access(p_user_id,p_user_email,p_workspace) access
@@ -11727,9 +11731,6 @@ as $$
       and public.workspace_matches(p_workspace, w.org_id)
   ),
   org_shared as (
-    -- Same org-membership arm as get_skills_overview: the ids RPC must
-    -- compute the same visible set, or "select all matching" silently
-    -- omits org-shared rows the list view shows.
     select
       w.id, w.user_id::text as user_id, public.skill_access_scope(w.id, w.org_id, w.visibility) as access_scope,
       w.title, w.practice, w.language, w.jurisdictions,
@@ -11775,24 +11776,26 @@ as $$
   order by vw.sort_bucket asc, vw.created_at desc, vw.id asc
   limit greatest(coalesce(p_limit, 1000), 1)
   offset greatest(coalesce(p_offset, 0), 0);
+end;
 $$;
 
 create or replace function public.get_skill_filter_options(
   p_user_id text,
-  p_user_email text default null,
-  p_type text default null,
-  p_scope text default 'all',
-  p_workspace text default null
+  p_user_email text default null::text,
+  p_type text default null::text,
+  p_scope text default 'all'::text,
+  p_workspace text default null::text
 )
-returns table (
-  practices text[],
-  languages text[],
-  jurisdictions text[]
-)
-language sql
+returns table(practices text[], languages text[], jurisdictions text[])
+language plpgsql
 stable
-set search_path=public,pg_temp
+security definer
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   with accessible as materialized (
     select w.*,access.role as list_role
     from public.skill_list_access(p_user_id,p_user_email,p_workspace) access
@@ -11815,10 +11818,6 @@ as $$
       and public.workspace_matches(p_workspace, w.org_id)
   ),
   org_shared as (
-    -- Same org-membership arm as get_skills_overview, including the
-    -- skill_shares NOT EXISTS dedup, so a row visible via both routes
-    -- contributes its options exactly once. Tagged 'shared' to match the
-    -- overview's scope bucketing.
     select w.practice, w.language, w.jurisdictions, 'shared'::text as source
     from accessible w
     where w.org_id is not null
@@ -11857,252 +11856,11 @@ as $$
       array[]::text[]
     ) as jurisdictions
   from scoped;
-$$;
-
--- Migration date: 2026-10-30
-create or replace function public.search_library_documents(
-  p_user_id text,
-  p_library_kind text,
-  p_limit integer,
-  p_offset integer,
-  p_search_term text default null,
-  p_file_type text default null,
-  p_sort_key text default 'updated',
-  p_sort_direction text default 'desc',
-  p_workspace text default null
-)
-returns table (
-  id uuid,
-  project_id uuid,
-  user_id text,
-  status text,
-  folder_id uuid,
-  library_kind text,
-  library_folder_id uuid,
-  current_version_id uuid,
-  created_at timestamptz,
-  updated_at timestamptz,
-  filename text,
-  file_type text,
-  storage_path text,
-  pdf_storage_path text,
-  size_bytes integer,
-  page_count integer,
-  textless_page_count integer,
-  active_version_number integer
-)
-language sql
-stable
-set search_path=public,pg_temp
-as $$
-  select
-    d.id,
-    d.project_id,
-    d.user_id::text as user_id,
-    d.status,
-    d.folder_id,
-    d.library_kind,
-    d.library_folder_id,
-    d.current_version_id,
-    d.created_at,
-    d.updated_at,
-    coalesce(nullif(trim(v.filename), ''), 'Untitled document') as filename,
-    v.file_type,
-    v.storage_path,
-    v.pdf_storage_path,
-    v.size_bytes,
-    v.page_count,
-    v.textless_page_count,
-    v.version_number as active_version_number
-  from public.documents d
-  left join public.document_versions v
-    on v.id = d.current_version_id
-   and v.deleted_at is null
-  where d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
-    and (case when p_workspace is null then true when p_workspace='personal' then d.org_id is null else d.org_id=p_workspace::uuid end)
-    and d.project_id is null
-    and (
-      (p_library_kind = 'file' and coalesce(d.library_kind, 'file') = 'file')
-      or d.library_kind = p_library_kind
-    )
-    and (
-      p_search_term is null
-      or p_search_term = ''
-      or lower(coalesce(v.filename, '')) like
-        '%' || replace(replace(replace(lower(p_search_term), '\', '\\'), '%', '\%'), '_', '\_') || '%'
-        escape '\'
-    )
-    and (
-      p_file_type is null
-      or lower(coalesce(v.file_type, '')) = lower(p_file_type)
-    )
-  order by
-    case when p_sort_key = 'name' and p_sort_direction = 'asc' then lower(coalesce(v.filename, '')) else null end asc,
-    case when p_sort_key = 'name' and p_sort_direction = 'desc' then lower(coalesce(v.filename, '')) else null end desc,
-    case when p_sort_key = 'type' and p_sort_direction = 'asc' then lower(coalesce(v.file_type, '')) else null end asc,
-    case when p_sort_key = 'type' and p_sort_direction = 'desc' then lower(coalesce(v.file_type, '')) else null end desc,
-    case when p_sort_key = 'size' and p_sort_direction = 'asc' then coalesce(v.size_bytes, 0) else null end asc,
-    case when p_sort_key = 'size' and p_sort_direction = 'desc' then coalesce(v.size_bytes, 0) else null end desc,
-    case when p_sort_key = 'version' and p_sort_direction = 'asc' then coalesce(v.version_number, 0) else null end asc,
-    case when p_sort_key = 'version' and p_sort_direction = 'desc' then coalesce(v.version_number, 0) else null end desc,
-    case when p_sort_key = 'created' and p_sort_direction = 'asc' then d.created_at else null end asc,
-    case when p_sort_key = 'created' and p_sort_direction = 'desc' then d.created_at else null end desc,
-    case when p_sort_key = 'updated' and p_sort_direction = 'asc' then d.updated_at else null end asc,
-    case when p_sort_key = 'updated' and p_sort_direction = 'desc' then d.updated_at else null end desc,
-    d.updated_at desc,
-    d.id asc
-  limit greatest(coalesce(p_limit, 50), 1)
-  offset greatest(coalesce(p_offset, 0), 0);
-$$;
-
-create or replace function public.get_library_document_ids(
-  p_user_id text,
-  p_library_kind text,
-  p_search_term text,
-  p_file_type text,
-  p_limit integer,
-  p_offset integer,
-  p_workspace text default null
-)
-returns table (
-  id uuid,
-  user_id text
-)
-language sql
-stable
-set search_path=public,pg_temp
-as $$
-  select d.id, d.user_id::text as user_id
-  from public.documents d
-  left join public.document_versions v
-    on v.id = d.current_version_id
-   and v.deleted_at is null
-  where d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
-    and (case when p_workspace is null then true when p_workspace='personal' then d.org_id is null else d.org_id=p_workspace::uuid end)
-    and d.project_id is null
-    and (
-      (p_library_kind = 'file' and coalesce(d.library_kind, 'file') = 'file')
-      or d.library_kind = p_library_kind
-    )
-    and (
-      p_search_term is null
-      or p_search_term = ''
-      or lower(coalesce(v.filename, '')) like
-        '%' || replace(replace(replace(lower(p_search_term), '\', '\\'), '%', '\%'), '_', '\_') || '%'
-        escape '\'
-    )
-    and (
-      p_file_type is null
-      or lower(coalesce(v.file_type, '')) = lower(p_file_type)
-    )
-  order by d.updated_at desc, d.id asc
-  limit greatest(coalesce(p_limit, 1000), 1)
-  offset greatest(coalesce(p_offset, 0), 0);
-$$;
-
-create or replace function public.get_library_filter_options(
-  p_user_id text,
-  p_library_kind text,
-  p_workspace text default null
-)
-returns table (file_types text[])
-language sql
-stable
-set search_path=public,pg_temp
-as $$
-  select coalesce(
-    array_agg(distinct lower(v.file_type) order by lower(v.file_type))
-      filter (where nullif(trim(v.file_type), '') is not null),
-    array[]::text[]
-  ) as file_types
-  from public.documents d
-  left join public.document_versions v
-    on v.id = d.current_version_id
-   and v.deleted_at is null
-  where d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
-    and (case when p_workspace is null then true when p_workspace='personal' then d.org_id is null else d.org_id=p_workspace::uuid end)
-    and d.project_id is null
-    and (
-      (p_library_kind = 'file' and coalesce(d.library_kind, 'file') = 'file')
-      or d.library_kind = p_library_kind
-    );
-$$;
-
--- Migration date: 2026-10-30
-create or replace function public.find_document_text(
-  p_user_id text,p_user_email text,p_workspace text,p_scope text,p_query text,
-  p_project_id uuid default null,p_document_id uuid default null,p_version_id uuid default null,
-  p_limit integer default 10,p_offset integer default 0
-) returns jsonb language plpgsql stable security invoker set search_path=public,pg_temp as $$
-declare result jsonb; project_allowed boolean; page_limit integer:=least(greatest(coalesce(p_limit,10),1),20);
-begin
-  if p_scope is null or p_scope not in ('project','library','templates','document') or p_query is null
-    or char_length(trim(p_query))<2 or char_length(p_query)>500
-    or p_offset is null or p_offset<0 or p_offset>100000
-    or (p_scope='project' and p_project_id is null)
-    or (p_scope='document' and p_document_id is null)
-    or (p_version_id is not null and p_scope<>'document') then
-    raise exception 'Invalid document search' using errcode='22023';
-  end if;
-  if p_scope='project' then
-    select public.project_access_role(p.id,p.user_id,p.org_id,p_user_id,p_user_email) is not null
-      into project_allowed from public.projects p where p.id=p_project_id;
-  end if;
-  with eligible as materialized (
-    select d.id document_id,d.library_kind,v.id version_id,v.version_number,v.filename,v.file_type,
-      v.storage_path,v.text_revision
-    from public.documents d join public.document_versions v on v.document_id=d.id
-    where d.archived_at is null and v.deleted_at is null
-      and (case when p_version_id is null then v.id=d.current_version_id else v.id=p_version_id end)
-      and (case when coalesce(p_workspace,'personal')='personal' then d.org_id is null else d.org_id=p_workspace::uuid end)
-      and case p_scope
-        when 'project' then d.project_id=p_project_id
-        when 'library' then d.project_id is null and d.skill_id is null and d.library_kind='file' and d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
-        when 'templates' then d.project_id is null and d.skill_id is null and d.library_kind='template' and d.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end)
-        when 'document' then d.id=p_document_id
-        else false end
-      and case when p_scope='project' then coalesce(project_allowed,false) and public.org_is_active(d.org_id)
-        else public.document_text_access(d.id,p_user_id,p_user_email) end
-  ), coverage as (
-    select count(*) total_versions,
-      count(*) filter(where t.status='ready') indexed_versions,
-      count(*) filter(where t.status='failed') failed_versions,
-      count(*) filter(where t.status is null or t.status in ('pending','processing')) pending_versions,
-      count(*) filter(where t.status='ready' and t.textless_page_count>0) versions_needing_ocr
-    -- Each eligible version's text is one primary-key probe (OFFSET 0 keeps
-    -- the subquery from being flattened). Joined freely, a reused generic
-    -- plan scanned the text table, or its trigram index, across all tenants.
-    from eligible e left join lateral (
-      select item.status,item.textless_page_count from public.document_version_texts item
-      where item.version_id=e.version_id and item.source_revision=e.text_revision and item.extractor_version=1
-      offset 0
-    ) t on true
-  ), hits as (
-    select e.*,t.text_content,strpos(lower(t.text_content),lower(p_query)) pos
-    from eligible e cross join lateral (
-      select item.text_content from public.document_version_texts item
-      where item.version_id=e.version_id and item.source_revision=e.text_revision
-        and item.status='ready' and item.extractor_version=1 and lower(item.text_content) like
-          '%'||replace(replace(replace(lower(p_query),'\','\\'),'%','\%'),'_','\_')||'%' escape '\'
-      offset 0
-    ) t
-    order by e.document_id,e.version_id limit page_limit+1 offset p_offset
-  ), page as (
-    select * from hits order by document_id,version_id limit page_limit
-  )
-  select jsonb_build_object('coverage',(select to_jsonb(coverage) from coverage),
-    'next_offset',case when (select count(*) from hits)>page_limit then p_offset+page_limit else null end,
-    'matches',coalesce((select jsonb_agg(jsonb_build_object(
-      'document_id',document_id,'version_id',version_id,'version_number',version_number,
-      'revision',text_revision,'filename',filename,'file_type',file_type,'storage_path',storage_path,
-      'library_kind',library_kind,'start_char',pos-1,'end_char',pos-1+char_length(p_query),
-      'excerpt_start_char',greatest(pos-161,0),
-      'excerpt',substring(text_content from greatest(pos-160,1) for char_length(p_query)+320)
-    ) order by document_id,version_id) from page),'[]'::jsonb)) into result;
-  return result;
 end;
 $$;
 
+-- Migration date: 2026-10-30
+-- Migration date: 2026-10-30
 -- Migration date: 2026-10-30
 -- Audit history may contain many events for the same resource. Resolve live
 -- permissions per distinct resource and join the verdict back to each event.
@@ -12321,8 +12079,22 @@ $$;
 -- needs only existence; it must not transfer every matching document from
 -- every reachable project merely to discard all but one page in JavaScript.
 create or replace function public.search_project_directory(
-  p_user_id text,p_user_email text,p_search_term text,p_limit integer,p_offset integer,p_workspace text default null
-) returns jsonb language sql stable set search_path=public,pg_temp as $$
+  p_user_id text,
+  p_user_email text,
+  p_search_term text,
+  p_limit integer,
+  p_offset integer,
+  p_workspace text default null
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return (
   with search as materialized (
     select lower(coalesce(p_search_term,'')) term,
       '%'||replace(replace(replace(coalesce(p_search_term,''),'\','\\'),'%','\%'),'_','\_')||'%' pattern
@@ -12350,7 +12122,9 @@ create or replace function public.search_project_directory(
   select coalesce(jsonb_agg(to_jsonb(p)||jsonb_build_object(
     'is_owner',coalesce(p.user_id::text=p_user_id,false),'documents',coalesce(d.documents,'[]'::jsonb),'folders','[]'::jsonb
   ) order by p.updated_at desc nulls last,p.id),'[]'::jsonb)
-  from page p left join grouped_documents d on d.project_id=p.id;
+  from page p left join grouped_documents d on d.project_id=p.id
+  );
+end;
 $$;
 revoke all on function public.search_project_directory(text,text,text,integer,integer,text) from public,anon,authenticated;
 grant execute on function public.search_project_directory(text,text,text,integer,integer,text) to service_role;
@@ -12358,31 +12132,29 @@ grant execute on function public.search_project_directory(text,text,text,integer
 -- Compatibility overload delegates to the final workspace-aware review RPC.
 create or replace function public.get_tabular_reviews_overview(
   p_user_id text,
-  p_user_email text default null,
-  p_project_id text default null
+  p_user_email text default null::text,
+  p_project_id text default null::text
 )
-returns table (
-  id uuid,
-  project_id uuid,
-  user_id text,
-  title text,
-  columns_config jsonb,
-  document_ids jsonb,
-  skill_id uuid,
-  created_at timestamptz,
-  updated_at timestamptz,
-  is_owner boolean,
-  access_role text,
+returns table(
+  id uuid, project_id uuid, user_id text, title text, columns_config jsonb,
+  document_ids jsonb, skill_id uuid, created_at timestamptz,
+  updated_at timestamptz, is_owner boolean, access_role text,
   document_count integer
 )
-language sql
+language plpgsql
 stable
+set search_path = ''
 as $$
+#variable_conflict use_column
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  return query
   select *
   from public.get_tabular_reviews_overview(
     p_user_id, p_user_email, p_project_id, 'all', 2147483647, 0,
     null, 'created', 'desc'
   );
+end;
 $$;
 
 -- Migration date: 2026-11-01
@@ -12494,19 +12266,12 @@ create index if not exists document_version_texts_unfinished_idx
 -- Migration date: 2026-11-07
 -- Publish a review outcome and its document effects in one transaction.
 -- Drain old in-flight reviews before deploying the new publisher on all workers.
-create or replace function public.publish_playbook_review(
-  p_run_id uuid,
-  p_user_id uuid,
-  p_summary text,
-  p_findings jsonb,
-  p_document_id uuid default null,
-  p_expected_version_id uuid default null,
-  p_expected_storage_path text default null,
-  p_version jsonb default null,
-  p_edits jsonb default '[]'::jsonb
-) returns jsonb
-language plpgsql security definer set search_path = ''
-as $$
+create or replace function public.publish_playbook_review(p_run_id uuid, p_user_id uuid, p_summary text, p_findings jsonb, p_document_id uuid DEFAULT NULL::uuid, p_expected_version_id uuid DEFAULT NULL::uuid, p_expected_storage_path text DEFAULT NULL::text, p_version jsonb DEFAULT NULL::jsonb, p_edits jsonb DEFAULT '[]'::jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $$
 declare
   v_run public.playbook_runs%rowtype;
   v_current uuid;
@@ -12525,6 +12290,28 @@ declare
   v_disposition text := 'published';
   v_completed_at timestamptz := clock_timestamp();
 begin
+  perform authz.assert_actor(p_user_id);
+  if not authz.is_trusted_caller() and p_version is not null then
+    if jsonb_typeof(p_version) is distinct from 'object'
+       or p_document_id is null
+       or exists (
+         select 1 from jsonb_object_keys(p_version) k
+         where k not in ('id', 'storage_path', 'source', 'filename', 'file_type',
+                         'size_bytes', 'page_count', 'content_sha256')
+       )
+       or (p_version->>'id') is null
+       or (p_version->>'id') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       or p_version->>'storage_path' is distinct from format(
+         'documents/%s/%s/edits/%s.docx',
+         p_user_id, p_document_id, replace(p_version->>'id', '-', '')
+       ) then
+      raise exception 'invalid_review_version' using errcode = '22023';
+    end if;
+    if not authz.role_at_least(authz.document_role(p_document_id), 'editor') then
+      raise exception 'review_document_not_editable' using errcode = '42501';
+    end if;
+  end if;
+
   if p_summary is null or p_findings is null or jsonb_typeof(p_findings) <> 'array'
      or jsonb_array_length(p_findings) > 1000
      or p_edits is null or jsonb_typeof(p_edits) <> 'array'
@@ -12666,6 +12453,12762 @@ revoke all on function public.publish_playbook_review(uuid, uuid, text, jsonb, u
   from public, anon, authenticated;
 grant execute on function public.publish_playbook_review(uuid, uuid, text, jsonb, uuid, uuid, text, jsonb, jsonb)
   to service_role;
+
+-- >>> User-scoped database access (backend/migrations/20261216_*.sql)
+--
+-- Row-level security, the request gate and the guarded functions that let the
+-- API act as the signed-in user (DB_ACCESS_MODE=user). Each file below is the
+-- migration of the same name, in the order an upgrade applies them. A function
+-- that a later file (or this section) replaces appears once, in its final form,
+-- where it is first defined.
+
+-- ---- 20261216_01_authz_foundation.sql ----
+
+-- Foundation for running user requests as the signed-in user instead of with
+-- the secret key.
+--
+-- Nothing in this file opens a table. It adds:
+--
+--   1. The `authz` schema: identity helpers (who is calling, is the caller the
+--      backend's own privileged path) and the assertions guarded functions use.
+--   2. A request gate. PostgREST runs authz.check_request() before every
+--      request. A signed-in user's request passes only when it carries the
+--      backend's gate header, so a user cannot reach the data API directly
+--      with their own token even once later migrations add policies. Until a
+--      gate key is registered every such request is refused, which is what
+--      the absence of policies meant before.
+--
+-- `authz` is not an exposed API schema: its functions are reachable from
+-- policies and from other functions, never as /rpc endpoints.
+--
+-- Safe to re-run.
+
+create schema if not exists authz;
+
+revoke all on schema authz from public;
+grant usage on schema authz to anon, authenticated, service_role;
+
+-- Functions created in authz are not executable by PUBLIC unless a migration
+-- grants them. Applies to the role that runs migrations.
+alter default privileges in schema authz revoke execute on functions from public;
+
+-- ---------------------------------------------------------------------------
+-- Who is calling
+-- ---------------------------------------------------------------------------
+
+-- The role PostgREST switched to for this request: 'authenticated', 'anon' or
+-- 'service_role'. A direct database session (migrations, psql) has no request
+-- role and reads as 'none'. Read from the `role` setting rather than
+-- current_user so the answer is the same inside a security-definer function.
+create or replace function authz.request_role()
+returns text
+language sql
+stable
+set search_path = ''
+as $$
+  select coalesce(nullif(current_setting('role', true), ''), 'none');
+$$;
+
+-- True for the backend's privileged path: the secret key (service_role) or a
+-- direct database session. False for anything that arrived through PostgREST
+-- as a signed-in or anonymous user. Unknown combinations are not trusted.
+create or replace function authz.is_trusted_caller()
+returns boolean
+language sql
+stable
+set search_path = ''
+as $$
+  select case authz.request_role()
+    when 'service_role' then true
+    when 'authenticated' then false
+    when 'anon' then false
+    else session_user <> 'authenticator'
+  end;
+$$;
+
+-- The signed-in user's id, or null.
+-- Read from the request's verified token claims, as Supabase's auth.uid()
+-- does, without touching the auth schema: the API roles are not granted that
+-- schema on every stack (the desktop app's local database, for one), and
+-- this runs for the secret key as well.
+create or replace function authz.uid()
+returns uuid
+language sql
+stable
+set search_path = ''
+as $$
+  select coalesce(
+    nullif(current_setting('request.jwt.claim.sub', true), ''),
+    nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'
+  )::uuid;
+$$;
+
+-- The signed-in user's confirmed email address, lowercased, or '' when the
+-- account has not confirmed one. This is the only address grants and
+-- invitations are matched against: it is read from auth.users, never from a
+-- column or a parameter the user can write.
+create or replace function authz.email()
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(
+    (
+      select lower(u.email)
+      from auth.users u
+      where u.id = authz.uid()
+        and u.email is not null
+        and u.email_confirmed_at is not null
+    ),
+    ''
+  );
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Guards for functions that take the acting user as a parameter
+-- ---------------------------------------------------------------------------
+--
+-- Most of the schema's functions were written for the secret key and trust
+-- p_user_id / p_user_email. A function that becomes callable by signed-in
+-- users must first bind those parameters to the caller. The trusted path
+-- (worker, migrations) passes unchanged.
+
+create or replace function authz.actor_is(p_user_id uuid)
+returns boolean
+language sql
+stable
+set search_path = ''
+as $$
+  select authz.is_trusted_caller()
+    or (p_user_id is not null and p_user_id = authz.uid());
+$$;
+
+create or replace function authz.actor_is(p_user_id text)
+returns boolean
+language sql
+stable
+set search_path = ''
+as $$
+  select authz.is_trusted_caller()
+    or (p_user_id is not null and p_user_id = authz.uid()::text);
+$$;
+
+-- An empty address is accepted: it matches no grant, which is how the backend
+-- represents an account whose address is not confirmed.
+create or replace function authz.actor_email_is(p_user_email text)
+returns boolean
+language sql
+stable
+set search_path = ''
+as $$
+  select authz.is_trusted_caller()
+    or coalesce(p_user_email, '') = ''
+    or lower(p_user_email) = authz.email();
+$$;
+
+create or replace function authz.assert_actor(p_user_id uuid)
+returns void
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  if not authz.actor_is(p_user_id) then
+    raise exception 'caller is not the acting user' using errcode = '42501';
+  end if;
+end;
+$$;
+
+create or replace function authz.assert_actor(p_user_id text)
+returns void
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  if not authz.actor_is(p_user_id) then
+    raise exception 'caller is not the acting user' using errcode = '42501';
+  end if;
+end;
+$$;
+
+create or replace function authz.assert_actor(p_user_id uuid, p_user_email text)
+returns void
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  if not authz.actor_is(p_user_id) or not authz.actor_email_is(p_user_email) then
+    raise exception 'caller is not the acting user' using errcode = '42501';
+  end if;
+end;
+$$;
+
+create or replace function authz.assert_actor(p_user_id text, p_user_email text)
+returns void
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  if not authz.actor_is(p_user_id) or not authz.actor_email_is(p_user_email) then
+    raise exception 'caller is not the acting user' using errcode = '42501';
+  end if;
+end;
+$$;
+
+-- For functions only the worker or a deployment step may call.
+create or replace function authz.assert_trusted()
+returns void
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  if not authz.is_trusted_caller() then
+    raise exception 'this function is not available to user requests'
+      using errcode = '42501';
+  end if;
+end;
+$$;
+
+-- Role ladder shared by projects, chats, reviews, skills and playbooks.
+create or replace function authz.role_rank(p_role text)
+returns integer
+language sql
+immutable
+set search_path = ''
+as $$
+  select case p_role
+    when 'owner' then 3
+    when 'editor' then 2
+    when 'viewer' then 1
+    else 0
+  end;
+$$;
+
+create or replace function authz.role_at_least(p_role text, p_minimum text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select authz.role_rank(p_role) > 0
+    and authz.role_rank(p_role) >= authz.role_rank(p_minimum);
+$$;
+
+grant execute on function
+  authz.request_role(),
+  authz.is_trusted_caller(),
+  authz.uid(),
+  authz.email(),
+  authz.actor_is(uuid),
+  authz.actor_is(text),
+  authz.actor_email_is(text),
+  authz.assert_actor(uuid),
+  authz.assert_actor(text),
+  authz.assert_actor(uuid, text),
+  authz.assert_actor(text, text),
+  authz.assert_trusted(),
+  authz.role_rank(text),
+  authz.role_at_least(text, text)
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Request gate
+-- ---------------------------------------------------------------------------
+
+-- SHA-256 of each gate secret the backend may present. Only the hash is
+-- stored, so reading this table does not let anyone pass the gate. More than
+-- one row allows rotation without downtime.
+create table if not exists authz.gate_keys (
+  key_sha256 text primary key,
+  label text not null default 'backend',
+  created_at timestamptz not null default now()
+);
+
+alter table authz.gate_keys enable row level security;
+revoke all on authz.gate_keys from public, anon, authenticated, service_role;
+
+-- Register a gate secret. Run by the deployment (scripts/migrate.sh) or by an
+-- operator over a direct database connection; never reachable through the API.
+create or replace function authz.register_gate_key(
+  p_secret text,
+  p_label text default 'backend'
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if p_secret is null or length(p_secret) < 32 then
+    raise exception 'gate secret must be at least 32 characters';
+  end if;
+  insert into authz.gate_keys (key_sha256, label)
+  values (
+    encode(sha256(convert_to(p_secret, 'UTF8')), 'hex'),
+    coalesce(nullif(p_label, ''), 'backend')
+  )
+  on conflict (key_sha256) do update set label = excluded.label;
+end;
+$$;
+
+-- Remove every gate key except the one for p_keep_secret (rotation), or all
+-- of them when p_keep_secret is null.
+create or replace function authz.revoke_gate_keys(p_keep_secret text default null)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_removed integer;
+begin
+  delete from authz.gate_keys g
+  where p_keep_secret is null
+     or g.key_sha256 <> encode(sha256(convert_to(p_keep_secret, 'UTF8')), 'hex');
+  get diagnostics v_removed = row_count;
+  return v_removed;
+end;
+$$;
+
+revoke all on function authz.register_gate_key(text, text) from public, anon, authenticated, service_role;
+revoke all on function authz.revoke_gate_keys(text) from public, anon, authenticated, service_role;
+
+-- Runs before every PostgREST request (see pgrst.db_pre_request below).
+--
+--   service_role   passes: the worker and the backend's privileged path.
+--   authenticated  passes only with a registered gate secret in the
+--                  x-mike-backend header, which the browser never has.
+--   anon           refused: nothing in Mike reads the database anonymously.
+create or replace function authz.check_request()
+returns void
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_role text := authz.request_role();
+  v_headers text;
+  v_secret text;
+  v_uid uuid;
+  v_deletion timestamptz;
+  v_mfa boolean;
+begin
+  if v_role = 'service_role' then
+    return;
+  end if;
+
+  if v_role = 'authenticated' then
+    v_headers := nullif(current_setting('request.headers', true), '');
+    if v_headers is not null then
+      v_secret := v_headers::json ->> 'x-mike-backend';
+    end if;
+    if v_secret is null or not exists (
+      select 1
+      from authz.gate_keys g
+      where g.key_sha256 = encode(sha256(convert_to(v_secret, 'UTF8')), 'hex')
+    ) then
+      raise exception 'direct access to the database API is not allowed'
+        using errcode = '42501';
+    end if;
+
+    -- Through the backend. The sign-in rules follow, except for the call
+    -- that reports them.
+    if current_setting('request.path', true) = '/rpc/auth_session_state' then
+      return;
+    end if;
+
+    v_uid := authz.uid();
+
+    -- The token's session must still exist, so signing out, "sign out
+    -- everywhere", deleting the account or ending the session in the
+    -- dashboard refuses every token it issued on its next request, however
+    -- long the token itself has left.
+    if not exists (
+      select 1
+      from auth.sessions s
+      where s.id = nullif(auth.jwt() ->> 'session_id', '')::uuid
+        and s.user_id = v_uid
+        and (s.not_after is null or s.not_after > now())
+    ) then
+      raise exception 'session_not_found' using errcode = '42501';
+    end if;
+
+    select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
+      into v_deletion, v_mfa
+    from public.user_profiles p
+    where p.user_id = v_uid;
+
+    if v_deletion is not null then
+      raise exception 'account_deletion_pending' using errcode = '42501';
+    end if;
+
+    -- The backend's rule (requireAuth): the setting is on, the account has a
+    -- verified second factor, and this session has not used it.
+    if v_mfa
+       and coalesce(auth.jwt() ->> 'aal', '') <> 'aal2'
+       and not authz.is_sign_in_profile_read(
+         current_setting('request.method', true),
+         current_setting('request.path', true))
+       and exists (
+         select 1 from auth.mfa_factors f
+         where f.user_id = v_uid and f.status = 'verified'
+       ) then
+      raise exception 'mfa_verification_required' using errcode = '42501';
+    end if;
+    return;
+  end if;
+
+  raise exception 'direct access to the database API is not allowed'
+    using errcode = '42501';
+end;
+$$;
+
+revoke all on function authz.check_request() from public;
+grant execute on function authz.check_request() to anon, authenticated, service_role;
+
+-- A no-op the backend calls at startup to prove its gate secret is accepted.
+-- It is an /rpc endpoint, so it lives in public; it returns nothing useful.
+create or replace function public.authz_ping()
+returns boolean
+language sql
+stable
+set search_path = ''
+as $$
+  select true;
+$$;
+
+revoke all on function public.authz_ping() from public, anon;
+grant execute on function public.authz_ping() to authenticated, service_role;
+
+-- PostgREST reads its configuration from the authenticator role's settings
+-- (db-config, on by default in the Supabase platform, the CLI stack,
+-- docker-compose.yml and the desktop app).
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'authenticator') then
+    execute 'alter role authenticator set pgrst.db_pre_request = ''authz.check_request''';
+  end if;
+end;
+$$;
+
+notify pgrst, 'reload config';
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_02_authz_verdicts.sql ----
+
+-- Access verdicts for the signed-in user.
+--
+-- Row-level security policies and guarded functions ask one question: what
+-- may the caller do with this organization, project, skill, chat, review or
+-- document? These helpers answer it with the schema's existing rules
+-- (public.project_access_role and its siblings), bound to the caller's own id
+-- and confirmed address so no parameter can name somebody else.
+--
+-- Each is security definer: the rules read membership, grant and override
+-- tables the caller cannot read directly. Each returns only a verdict about
+-- the caller, never another user's data.
+--
+-- Depends on 20261216_01_authz_foundation.sql. Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- Organizations
+-- ---------------------------------------------------------------------------
+
+-- The caller's role in an organization that has not been deleted, or null.
+create or replace function authz.org_role(p_org_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select m.role
+  from public.org_members m
+  join public.organizations o on o.id = m.org_id
+  where m.org_id = p_org_id
+    and m.user_id = authz.uid()
+    and o.deleted_at is null;
+$$;
+
+-- Every live organization the caller belongs to.
+create or replace function authz.org_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select m.org_id
+  from public.org_members m
+  join public.organizations o on o.id = m.org_id
+  where m.user_id = authz.uid()
+    and o.deleted_at is null;
+$$;
+
+-- Owners and admins administer an organization.
+create or replace function authz.is_org_admin(p_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(authz.org_role(p_org_id) in ('owner', 'admin'), false);
+$$;
+
+create or replace function authz.is_org_owner(p_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(authz.org_role(p_org_id) = 'owner', false);
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Projects
+-- ---------------------------------------------------------------------------
+
+-- 'owner', 'editor', 'viewer' or null.
+create or replace function authz.project_role(p_project_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select public.project_access_role(
+    p.id, p.user_id, p.org_id, authz.uid()::text, authz.email()
+  )
+  from public.projects p
+  where p.id = p_project_id;
+$$;
+
+-- Every project the caller can open, for set-based policies:
+--   using (project_id in (select authz.project_ids()))
+create or replace function authz.project_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select a.project_id
+  from public.project_list_access(authz.uid()::text, authz.email(), null) a;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Skills
+-- ---------------------------------------------------------------------------
+
+create or replace function authz.skill_role(p_skill_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select public.skill_access_role(
+    w.id, w.user_id, w.org_id, authz.uid()::text, authz.email()
+  )
+  from public.skills w
+  where w.id = p_skill_id;
+$$;
+
+create or replace function authz.skill_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select a.skill_id
+  from public.skill_list_access(authz.uid()::text, authz.email(), null) a;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Chats and tabular reviews
+-- ---------------------------------------------------------------------------
+
+create or replace function authz.chat_role(p_chat_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select public.chat_access_role(
+    c.id, c.user_id, c.project_id, c.org_id, authz.uid()::text, authz.email()
+  )
+  from public.chats c
+  where c.id = p_chat_id;
+$$;
+
+create or replace function authz.review_role(p_review_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select public.review_access_role(
+    r.id, r.user_id, r.project_id, r.org_id, authz.uid()::text, authz.email()
+  )
+  from public.tabular_reviews r
+  where r.id = p_review_id;
+$$;
+
+create or replace function authz.review_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select a.review_id
+  from public.review_list_access(authz.uid()::text, authz.email(), null, null) a;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Documents
+-- ---------------------------------------------------------------------------
+
+-- The SQL twin of ensureDocAccess (src/lib/access.ts). A document in a
+-- project or skill takes that container's role. A document in neither is its
+-- uploader's alone (who must still belong to a team organization it sits in),
+-- or readable through an opened private-content grant.
+create or replace function authz.document_role(p_document_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when not public.org_is_active(d.org_id) then null
+    when d.project_id is not null then (
+      select public.project_access_role(
+        p.id, p.user_id, p.org_id, authz.uid()::text, authz.email()
+      )
+      from public.projects p
+      where p.id = d.project_id
+    )
+    when d.skill_id is not null then (
+      select case
+        -- A published skill runs in other members' assistants: only its
+        -- creator and the organization's admins may change its files.
+        when w.visibility = 'organization'
+          and w.user_id is distinct from authz.uid()
+          and not authz.is_org_admin(w.org_id)
+          and public.skill_access_role(
+            w.id, w.user_id, w.org_id, authz.uid()::text, authz.email()
+          ) is not null
+        then 'viewer'
+        else public.skill_access_role(
+          w.id, w.user_id, w.org_id, authz.uid()::text, authz.email()
+        )
+      end
+      from public.skills w
+      where w.id = d.skill_id
+    )
+    when d.user_id = authz.uid() and (
+      not public.org_is_team(d.org_id)
+      or authz.org_role(d.org_id) is not null
+    ) then 'owner'
+    when public.org_private_document_access(d.org_id, d.id, authz.uid()::text)
+    then 'viewer'
+    else null
+  end
+  from public.documents d
+  where d.id = p_document_id;
+$$;
+
+grant execute on function
+  authz.org_role(uuid),
+  authz.org_ids(),
+  authz.is_org_admin(uuid),
+  authz.is_org_owner(uuid),
+  authz.project_role(uuid),
+  authz.project_ids(),
+  authz.skill_role(uuid),
+  authz.skill_ids(),
+  authz.chat_role(uuid),
+  authz.review_role(uuid),
+  authz.review_ids(),
+  authz.document_role(uuid)
+to authenticated, service_role;
+
+-- ---- 20261216_03_jobs_enqueue.sql ----
+
+-- The background job queue under user-scoped database access.
+--
+-- public.db_jobs stays CLOSED: `authenticated` holds no privilege on it.
+-- The worker holds the secret key and acts on whatever a job row says (whose
+-- account to erase, whose data to export, which storage keys to delete, which
+-- document to read), so a row a signed-in user could write is a row that
+-- makes the worker act as someone else.
+--
+-- Request paths reach the queue only through the definer functions below:
+--
+--   enqueue_job                     every enqueue (the secret key may queue any
+--                                   kind; a signed-in user only an allowlisted
+--                                   kind whose payload is validated and whose
+--                                   every id is authorised for the caller)
+--   live_db_job_keys                liveness by dedupe key, own jobs only
+--   pending_document_cleanup_job_ids
+--                                   ids of the caller's own pending cleanup
+--                                   rows, for Redis delivery
+--   get_export_job                  status and result of the caller's export
+--   cancel_extraction_jobs          clear-cells' queue half, for one review
+--                                   the caller can edit
+--
+-- db_jobs.requested_by records which signed-in user asked for a job (null for
+-- the secret key and for direct sessions). It is server-owned: enqueue_job
+-- stamps it, and its default stamps rows that triggers insert inside a user's
+-- request.
+--
+-- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- The table stays closed
+-- ---------------------------------------------------------------------------
+
+alter table public.db_jobs add column if not exists requested_by uuid;
+-- Set apart from the add so existing rows keep null without a rewrite.
+alter table public.db_jobs alter column requested_by set default authz.uid();
+
+alter table public.db_jobs enable row level security;
+revoke all on table public.db_jobs from public, anon, authenticated;
+
+-- Worker-only queue functions. They are security invoker and the caller needs
+-- the table, so they could not work for a user anyway; closing them keeps
+-- them off the API's function list.
+revoke all on function public.claim_db_jobs(integer, integer, text) from public, anon, authenticated;
+revoke all on function public.claim_db_job(uuid, integer) from public, anon, authenticated;
+revoke all on function public.cancel_db_jobs(text[]) from public, anon, authenticated;
+revoke all on function public.document_cache_writer_active(text[]) from public, anon, authenticated;
+revoke all on function public.document_text_job_failed() from public, anon, authenticated;
+grant execute on function public.claim_db_jobs(integer, integer, text) to service_role;
+grant execute on function public.claim_db_job(uuid, integer) to service_role;
+grant execute on function public.cancel_db_jobs(text[]) to service_role;
+grant execute on function public.document_cache_writer_active(text[]) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Payload validation helpers (internal: not executable by any API role)
+-- ---------------------------------------------------------------------------
+
+create or replace function authz.job_shape_error(p_message text)
+returns void
+language plpgsql
+immutable
+set search_path = ''
+as $$
+begin
+  raise exception 'invalid job payload: %', p_message using errcode = '22023';
+end;
+$$;
+
+create or replace function authz.job_denied(p_message text)
+returns void
+language plpgsql
+immutable
+set search_path = ''
+as $$
+begin
+  raise exception 'job not allowed: %', p_message using errcode = '42501';
+end;
+$$;
+
+-- Every key must be allowed, every required key present.
+create or replace function authz.job_check_keys(
+  p_obj jsonb,
+  p_label text,
+  p_allowed text[],
+  p_required text[] default array[]::text[]
+)
+returns void
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+  k text;
+begin
+  if p_obj is null or jsonb_typeof(p_obj) <> 'object' then
+    perform authz.job_shape_error(p_label || ' must be an object');
+  end if;
+  for k in select jsonb_object_keys(p_obj) loop
+    if not (k = any (p_allowed)) then
+      perform authz.job_shape_error(p_label || ' has unknown key ' || k);
+    end if;
+  end loop;
+  foreach k in array p_required loop
+    if not (p_obj ? k) then
+      perform authz.job_shape_error(p_label || ' is missing ' || k);
+    end if;
+  end loop;
+end;
+$$;
+
+-- A uuid field: absent or JSON null reads as null (refused when required).
+create or replace function authz.job_uuid(
+  p_obj jsonb,
+  p_key text,
+  p_required boolean default false
+)
+returns uuid
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+  v jsonb := p_obj -> p_key;
+begin
+  if v is null or jsonb_typeof(v) = 'null' then
+    if p_required then
+      perform authz.job_shape_error(p_key || ' is required');
+    end if;
+    return null;
+  end if;
+  if jsonb_typeof(v) <> 'string'
+    or (v #>> '{}') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  then
+    perform authz.job_shape_error(p_key || ' must be a uuid');
+  end if;
+  return (v #>> '{}')::uuid;
+end;
+$$;
+
+create or replace function authz.job_text(
+  p_obj jsonb,
+  p_key text,
+  p_required boolean default false,
+  p_max_length integer default 1000
+)
+returns text
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+  v jsonb := p_obj -> p_key;
+begin
+  if v is null or jsonb_typeof(v) = 'null' then
+    if p_required then
+      perform authz.job_shape_error(p_key || ' is required');
+    end if;
+    return null;
+  end if;
+  if jsonb_typeof(v) <> 'string' then
+    perform authz.job_shape_error(p_key || ' must be a string');
+  end if;
+  if length(v #>> '{}') > p_max_length then
+    perform authz.job_shape_error(p_key || ' is too long');
+  end if;
+  return v #>> '{}';
+end;
+$$;
+
+create or replace function authz.job_bool(p_obj jsonb, p_key text)
+returns boolean
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+  v jsonb := p_obj -> p_key;
+begin
+  if v is null or jsonb_typeof(v) = 'null' then
+    return null;
+  end if;
+  if jsonb_typeof(v) <> 'boolean' then
+    perform authz.job_shape_error(p_key || ' must be a boolean');
+  end if;
+  return (v #>> '{}')::boolean;
+end;
+$$;
+
+create or replace function authz.job_int(
+  p_obj jsonb,
+  p_key text,
+  p_min integer,
+  p_max integer
+)
+returns integer
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+  v jsonb := p_obj -> p_key;
+begin
+  if v is null or jsonb_typeof(v) = 'null' then
+    return null;
+  end if;
+  if jsonb_typeof(v) <> 'number' or (v #>> '{}') !~ '^-?[0-9]+$' then
+    perform authz.job_shape_error(p_key || ' must be an integer');
+  end if;
+  if (v #>> '{}')::numeric < p_min or (v #>> '{}')::numeric > p_max then
+    perform authz.job_shape_error(p_key || ' is out of range');
+  end if;
+  return (v #>> '{}')::integer;
+end;
+$$;
+
+-- The caller's confirmed address, as a payload value: null when unconfirmed.
+-- A payload address reaches grant checks in the worker, so it is never the
+-- value the request sent.
+create or replace function authz.job_caller_email()
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+  select coalesce(to_jsonb(nullif(authz.email(), '')), 'null'::jsonb);
+$$;
+
+-- The payload's user must be the caller.
+create or replace function authz.job_assert_caller(p_obj jsonb, p_key text)
+returns uuid
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  v uuid := authz.job_uuid(p_obj, p_key, true);
+begin
+  if v is distinct from authz.uid() then
+    perform authz.job_denied(p_key || ' is not the caller');
+  end if;
+  return v;
+end;
+$$;
+
+-- An optional verdict helper another migration owns (authz.playbook_role is
+-- added by the playbooks migration). Missing: the caller is refused.
+create or replace function authz.job_optional_role(p_helper text, p_id uuid)
+returns text
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  v_role text;
+begin
+  if to_regprocedure('authz.' || p_helper || '(uuid)') is null then
+    perform authz.job_denied(p_helper || ' is not available');
+  end if;
+  execute format('select authz.%I($1)', p_helper) into v_role using p_id;
+  return v_role;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Per-kind validation for signed-in callers
+-- ---------------------------------------------------------------------------
+--
+-- Each returns the payload to store, the dedupe key the request path must
+-- have computed, and the attempt budget the request path uses. They run
+-- inside enqueue_job (definer), as the table owner, with authz.uid() still the
+-- caller.
+
+-- audit.chat_turn: lib/audit.ts enqueueChatTurnAudit, after a chat turn.
+-- The worker fans the turn out into audit rows attributed to base.userId in
+-- base.orgId, so both are bound to the caller.
+create or replace function authz.job_audit_chat_turn(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
+declare
+  v_base jsonb := p_payload -> 'base';
+  v_events jsonb := p_payload -> 'events';
+  v_org uuid;
+  v_chat uuid;
+  v_project uuid;
+  v_status text;
+  v_surface text;
+  v_event jsonb;
+  v_document text;
+begin
+  perform authz.job_check_keys(p_payload, 'payload', array['base', 'events'], array['base']);
+  perform authz.job_check_keys(
+    v_base, 'base',
+    array['userId', 'orgId', 'userEmail', 'chatId', 'projectId', 'title',
+          'model', 'status', 'flags', 'surface'],
+    array['userId']
+  );
+  perform authz.job_assert_caller(v_base, 'userId');
+  v_org := authz.job_uuid(v_base, 'orgId');
+  v_chat := authz.job_uuid(v_base, 'chatId');
+  v_project := authz.job_uuid(v_base, 'projectId');
+  perform authz.job_text(v_base, 'userEmail', false, 320);
+  perform authz.job_text(v_base, 'title', false, 1000);
+  perform authz.job_text(v_base, 'model', false, 200);
+  v_surface := authz.job_text(v_base, 'surface', false, 64);
+  -- The limits record_audit_event applies to an event recorded directly.
+  if v_surface is not null and v_surface !~ '^[a-z][a-z0-9_]{0,49}$' then
+    perform authz.job_shape_error('base.surface is not a surface name');
+  end if;
+  if v_base ? 'flags' and octet_length((v_base -> 'flags')::text) > 16384 then
+    perform authz.job_shape_error('base.flags is too large');
+  end if;
+  v_status := authz.job_text(v_base, 'status', false, 20);
+  if v_status is not null and v_status not in ('completed', 'cancelled', 'failed') then
+    perform authz.job_shape_error('base.status is not a turn status');
+  end if;
+  if v_base ? 'flags' and jsonb_typeof(v_base -> 'flags') not in ('object', 'null') then
+    perform authz.job_shape_error('base.flags must be an object');
+  end if;
+  if v_events is not null and jsonb_typeof(v_events) not in ('array', 'null') then
+    perform authz.job_shape_error('events must be an array');
+  end if;
+  if jsonb_typeof(v_events) = 'array' and jsonb_array_length(v_events) > 1000 then
+    perform authz.job_shape_error('events has too many entries');
+  end if;
+  if octet_length(p_payload::text) > 2 * 1024 * 1024 then
+    perform authz.job_shape_error('payload is too large');
+  end if;
+
+  if v_org is not null and authz.org_role(v_org) is null then
+    perform authz.job_denied('base.orgId');
+  end if;
+  if v_chat is not null and authz.chat_role(v_chat) is null then
+    perform authz.job_denied('base.chatId');
+  end if;
+  if v_project is not null and authz.project_role(v_project) is null then
+    perform authz.job_denied('base.projectId');
+  end if;
+
+  if jsonb_typeof(v_events) = 'array' then
+    for v_event in select e from jsonb_array_elements(v_events) e loop
+      if jsonb_typeof(v_event) <> 'object' then
+        perform authz.job_shape_error('events entries must be objects');
+      end if;
+      v_document := v_event ->> 'document_id';
+      if v_document is not null then
+        if v_document !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+          perform authz.job_shape_error('events document_id must be a uuid');
+        end if;
+        if exists (select 1 from public.documents d where d.id = v_document::uuid)
+           and authz.document_role(v_document::uuid) is null then
+          perform authz.job_denied('events document_id');
+        end if;
+      end if;
+    end loop;
+  end if;
+
+  v_base := v_base
+    || jsonb_build_object('userId', authz.uid()::text, 'userEmail', authz.job_caller_email());
+  if v_org is not null then v_base := v_base || jsonb_build_object('orgId', v_org::text); end if;
+  if v_chat is not null then v_base := v_base || jsonb_build_object('chatId', v_chat::text); end if;
+  if v_project is not null then v_base := v_base || jsonb_build_object('projectId', v_project::text); end if;
+  o_payload := jsonb_set(p_payload, '{base}', v_base);
+  o_dedupe := null;
+  o_max_attempts := null;
+end;
+$$;
+
+-- export.build: application/exports/requestExport.ts startUserExport, behind
+-- POST /user/exports. The worker builds an archive of payload.userId's data
+-- (resolving grants with payload.userEmail) and parks it under exports/<user>/.
+create or replace function authz.job_export_build(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
+declare
+  v_type text;
+  v_org uuid;
+  v_query jsonb;
+  v_query_org uuid;
+  v_ids jsonb;
+  v_id jsonb;
+  v_doc uuid;
+  v_role text;
+  v_allowed boolean;
+begin
+  perform authz.assert_mfa_if_enrolled();
+  v_type := authz.job_text(p_payload, 'type', true, 40);
+  if v_type in ('account', 'chats', 'tabular-reviews', 'projects', 'library',
+                'playbooks', 'skills', 'memory-zip', 'everything-zip') then
+    perform authz.job_check_keys(p_payload, 'payload',
+      array['userId', 'userEmail', 'type', 'orgId'], array['userId', 'type']);
+  elsif v_type = 'audit-csv' then
+    perform authz.job_check_keys(p_payload, 'payload',
+      array['userId', 'userEmail', 'type', 'query'], array['userId', 'type', 'query']);
+  elsif v_type = 'documents-zip' then
+    perform authz.job_check_keys(p_payload, 'payload',
+      array['userId', 'userEmail', 'type', 'document_ids'], array['userId', 'type', 'document_ids']);
+  else
+    perform authz.job_shape_error('type is not an export type');
+  end if;
+  perform authz.job_assert_caller(p_payload, 'userId');
+  perform authz.job_text(p_payload, 'userEmail', false, 320);
+  o_payload := p_payload
+    || jsonb_build_object('userId', authz.uid()::text, 'userEmail', authz.job_caller_email());
+
+  if v_type = 'audit-csv' then
+    v_query := p_payload -> 'query';
+    perform authz.job_check_keys(v_query, 'query',
+      array['orgId', 'workspace', 'userName', 'actorUserId', 'eventIds', 'q',
+            'action', 'status', 'surface', 'from', 'to', 'sortBy',
+            'sortDirection', 'page', 'limit'],
+      array['sortBy', 'sortDirection', 'page', 'limit']);
+    v_query_org := authz.job_uuid(v_query, 'orgId');
+    perform authz.job_uuid(v_query, 'actorUserId');
+    perform authz.job_text(v_query, 'userName', false, 200);
+    perform authz.job_text(v_query, 'q', false, 200);
+    perform authz.job_text(v_query, 'action', false, 60);
+    perform authz.job_text(v_query, 'status', false, 20);
+    perform authz.job_text(v_query, 'surface', false, 30);
+    perform authz.job_text(v_query, 'sortBy', true, 40);
+    if coalesce(authz.job_text(v_query, 'from', false, 10), '2000-01-01') !~ '^\d{4}-\d{2}-\d{2}$'
+      or coalesce(authz.job_text(v_query, 'to', false, 10), '2000-01-01') !~ '^\d{4}-\d{2}-\d{2}$' then
+      perform authz.job_shape_error('query dates must be YYYY-MM-DD');
+    end if;
+    if authz.job_text(v_query, 'sortDirection', true, 4) not in ('asc', 'desc') then
+      perform authz.job_shape_error('query.sortDirection');
+    end if;
+    perform authz.job_int(v_query, 'page', 1, 100000);
+    perform authz.job_int(v_query, 'limit', 1, 2000);
+    if v_query ? 'workspace' and lower(coalesce(authz.job_text(v_query, 'workspace', false, 36), '')) <> 'personal' then
+      perform authz.job_uuid(v_query, 'workspace');
+    end if;
+    if v_query ? 'eventIds' then
+      if jsonb_typeof(v_query -> 'eventIds') <> 'array'
+        or jsonb_array_length(v_query -> 'eventIds') not between 1 and 2000 then
+        perform authz.job_shape_error('query.eventIds');
+      end if;
+      for v_id in select jsonb_array_elements(v_query -> 'eventIds') loop
+        perform authz.job_uuid(jsonb_build_object('eventId', v_id), 'eventId', true);
+      end loop;
+    end if;
+    if (v_query ? 'actorUserId' or v_query ? 'userName') and v_query_org is null then
+      perform authz.job_shape_error('actor and username filters require an organization');
+    end if;
+    -- canReadOrgAudit: an organization's log is for its owners and admins.
+    if v_query_org is not null and not authz.is_org_admin(v_query_org) then
+      perform authz.job_denied('query.orgId');
+    end if;
+    o_dedupe := null;
+  elsif v_type = 'documents-zip' then
+    v_ids := p_payload -> 'document_ids';
+    if jsonb_typeof(v_ids) <> 'array' or jsonb_array_length(v_ids) not between 1 and 500 then
+      perform authz.job_shape_error('document_ids must hold 1 to 500 ids');
+    end if;
+    for v_id in select jsonb_array_elements(v_ids) loop
+      v_doc := authz.job_uuid(jsonb_build_object('documentId', v_id), 'documentId', true);
+      if authz.document_role(v_doc) is null then
+        perform authz.job_denied('document_ids');
+      end if;
+    end loop;
+    o_dedupe := null;
+  else
+    -- Settings' workspace exports (dataActionWorkspace): a member of the
+    -- organization, and an owner or a member its owners allow to export.
+    v_org := authz.job_uuid(p_payload, 'orgId');
+    if v_org is not null then
+      v_role := authz.org_role(v_org);
+      if v_role is null then
+        perform authz.job_denied('orgId');
+      end if;
+      if v_role <> 'owner' then
+        select o.allow_member_exports into v_allowed
+          from public.organizations o where o.id = v_org;
+        if not coalesce(v_allowed, false) then
+          perform authz.job_denied('organization does not allow member exports');
+        end if;
+      end if;
+      o_payload := o_payload || jsonb_build_object('orgId', v_org::text);
+    end if;
+    o_dedupe := 'export:' || authz.uid()::text || ':' || v_type || ':'
+      || coalesce(v_org::text, 'personal');
+  end if;
+  o_max_attempts := 3;
+end;
+$$;
+
+-- conversion.convert: lib/queue/conversionQueue.ts enqueueConversion, from
+-- version add/copy (documents.versions.ts) and replicate_document
+-- (toolDispatcher.ts). The worker downloads storagePath, writes a PDF to
+-- pdfKey, sets that version's pdf_storage_path and may finalize the document.
+-- storagePath is the version's own current file (checked, not trusted); the
+-- PDF key can only name the caller's rendition namespace for this document.
+create or replace function authz.job_conversion_convert(
+  p_payload jsonb,
+  out o_payload jsonb,
+  out o_dedupe text,
+  out o_max_attempts integer
+)
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  v_doc uuid;
+  v_version uuid;
+  v_path text;
+  v_stored_path text;
+  v_pdf_key text;
+  v_file_type text;
+begin
+  perform authz.job_check_keys(p_payload, 'payload',
+    array['documentId', 'versionId', 'userId', 'storagePath', 'fileType',
+          'pdfKey', 'finalizeDocumentStatus'],
+    array['documentId', 'versionId', 'userId', 'storagePath', 'fileType']);
+  perform authz.job_assert_caller(p_payload, 'userId');
+  v_doc := authz.job_uuid(p_payload, 'documentId', true);
+  v_version := authz.job_uuid(p_payload, 'versionId', true);
+  v_path := authz.job_text(p_payload, 'storagePath', true, 1024);
+  v_file_type := authz.job_text(p_payload, 'fileType', true, 16);
+  v_pdf_key := authz.job_text(p_payload, 'pdfKey', false, 1024);
+  perform authz.job_bool(p_payload, 'finalizeDocumentStatus');
+  if v_file_type !~ '^[a-z0-9]+$' then
+    perform authz.job_shape_error('fileType');
+  end if;
+
+  if not authz.role_at_least(authz.document_role(v_doc), 'editor') then
+    perform authz.job_denied('documentId');
+  end if;
+  select v.storage_path into v_stored_path
+    from public.document_versions v
+   where v.id = v_version and v.document_id = v_doc and v.deleted_at is null;
+  if v_stored_path is null then
+    perform authz.job_denied('versionId');
+  end if;
+  if v_path is distinct from v_stored_path then
+    perform authz.job_denied('storagePath is not the version''s file');
+  end if;
+  if v_pdf_key is not null and v_pdf_key <> 'converted-pdfs/' || authz.uid()::text || '/' || v_doc::text || '.pdf'
+    and v_pdf_key !~ ('^converted-pdfs/' || authz.uid()::text || '/' || v_doc::text || '/[A-Za-z0-9_-]{1,64}\.pdf$')
+  then
+    perform authz.job_denied('pdfKey');
+  end if;
+
+  o_payload := p_payload || jsonb_build_object(
+    'userId', authz.uid()::text,
+    'documentId', v_doc::text,
+    'versionId', v_version::text,
+    'storagePath', v_stored_path
+  );
+  -- conversionJobId(versionId, storagePath)
+  o_dedupe := 'convert_' || v_version::text || '_'
+    || left(encode(sha256(convert_to(v_stored_path, 'UTF8')), 'hex'), 12);
+  o_max_attempts := 3;
+end;
+$$;
+
+-- extraction.extract: lib/queue/extractionQueue.ts enqueueExtraction, from
+-- the tabular generate and regenerate-cell routes. The worker fills a row's
+-- cells with payload.userId's model and API keys.
+create or replace function authz.job_extraction_extract(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
+declare
+  v_review uuid;
+  v_row uuid;
+  v_generation uuid;
+  v_column integer;
+  v_active uuid;
+begin
+  perform authz.job_check_keys(p_payload, 'payload',
+    array['reviewId', 'userId', 'rowId', 'generationId', 'columnIndex'],
+    array['reviewId', 'userId', 'rowId']);
+  perform authz.job_assert_caller(p_payload, 'userId');
+  v_review := authz.job_uuid(p_payload, 'reviewId', true);
+  v_row := authz.job_uuid(p_payload, 'rowId', true);
+  v_generation := authz.job_uuid(p_payload, 'generationId');
+  v_column := authz.job_int(p_payload, 'columnIndex', 0, 100000);
+
+  if not authz.role_at_least(authz.review_role(v_review), 'editor') then
+    perform authz.job_denied('reviewId');
+  end if;
+  -- The row must be one the caller may edit: the worker reads its source
+  -- documents and writes its cells with the secret key.
+  if not exists (
+    select 1 from public.tabular_review_rows r
+     where r.id = v_row and r.review_id = v_review
+       and r.id in (select authz.editable_review_row_ids())
+  ) then
+    perform authz.job_denied('rowId');
+  end if;
+  if v_generation is not null then
+    select r.active_generation_id into v_active
+      from public.tabular_reviews r where r.id = v_review;
+    if v_active is distinct from v_generation then
+      perform authz.job_denied('generationId is not the review''s active generation');
+    end if;
+  end if;
+
+  o_payload := p_payload || jsonb_build_object(
+    'userId', authz.uid()::text,
+    'reviewId', v_review::text,
+    'rowId', v_row::text
+  );
+  if v_generation is not null then
+    o_payload := o_payload || jsonb_build_object('generationId', v_generation::text);
+  end if;
+  -- extractionJobId(reviewId, rowId, columnIndex, generationId)
+  o_dedupe := 'extract_' || v_review::text || '_' || v_row::text
+    || case
+         when v_column is not null then '_' || v_column::text
+         when v_generation is not null then '_' || v_generation::text
+         else ''
+       end;
+  o_max_attempts := 3;
+end;
+$$;
+
+-- document.precompute_text: read_document (documentOps.ts) warming the text
+-- cache of a legacy Office version the caller just read.
+create or replace function authz.job_document_precompute_text(
+  p_payload jsonb,
+  out o_payload jsonb,
+  out o_dedupe text,
+  out o_max_attempts integer
+)
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  v_version uuid;
+  v_path text;
+  v_doc uuid;
+  v_stored_path text;
+  v_file_type text;
+begin
+  perform authz.job_check_keys(p_payload, 'payload',
+    array['versionId', 'storagePath', 'fileType'],
+    array['versionId', 'storagePath', 'fileType']);
+  v_version := authz.job_uuid(p_payload, 'versionId', true);
+  v_path := authz.job_text(p_payload, 'storagePath', true, 1024);
+  v_file_type := authz.job_text(p_payload, 'fileType', true, 16);
+  if v_file_type !~ '^[a-z0-9]+$' then
+    perform authz.job_shape_error('fileType');
+  end if;
+  select v.document_id, v.storage_path into v_doc, v_stored_path
+    from public.document_versions v
+   where v.id = v_version and v.deleted_at is null;
+  if v_doc is null or authz.document_role(v_doc) is null then
+    perform authz.job_denied('versionId');
+  end if;
+  if v_path is distinct from v_stored_path then
+    perform authz.job_denied('storagePath is not the version''s file');
+  end if;
+  o_payload := p_payload || jsonb_build_object(
+    'versionId', v_version::text,
+    'storagePath', v_stored_path
+  );
+  o_dedupe := 'precompute:' || v_version::text;
+  o_max_attempts := 3;
+end;
+$$;
+
+-- playbook.review: playbooks.jobs.ts queuePlaybookReview, after
+-- beginPlaybookReview recorded a running playbook_runs row for the caller.
+-- The worker re-reads the run row; the payload adds the document text, the
+-- instructions, the address grants are resolved with and the version the
+-- review's edits must apply to.
+create or replace function authz.job_playbook_review(p_payload jsonb, out o_payload jsonb, out o_dedupe text, out o_max_attempts integer)
+ returns record
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
+declare
+  v_run uuid;
+  v_run_row record;
+  v_expected jsonb := p_payload -> 'expectedVersion';
+  v_version uuid;
+  v_path text;
+begin
+  perform authz.job_check_keys(p_payload, 'payload',
+    array['runId', 'userId', 'documentText', 'instructions', 'userEmail', 'expectedVersion'],
+    array['runId', 'userId', 'documentText']);
+  perform authz.job_assert_caller(p_payload, 'userId');
+  v_run := authz.job_uuid(p_payload, 'runId', true);
+  perform authz.job_text(p_payload, 'documentText', true, 50 * 1024 * 1024);
+  perform authz.job_text(p_payload, 'instructions', false, 100000);
+  perform authz.job_text(p_payload, 'userEmail', false, 320);
+
+  select r.id, r.user_id, r.status, r.playbook_id, r.document_id into v_run_row
+    from public.playbook_runs r where r.id = v_run;
+  if v_run_row.id is null or v_run_row.user_id is distinct from authz.uid()
+    or v_run_row.status <> 'running' then
+    perform authz.job_denied('runId');
+  end if;
+  if authz.job_optional_role('playbook_role', v_run_row.playbook_id) is null then
+    perform authz.job_denied('playbook');
+  end if;
+  if v_run_row.document_id is not null and authz.document_role(v_run_row.document_id) is null then
+    perform authz.job_denied('document');
+  end if;
+
+  o_payload := p_payload || jsonb_build_object(
+    'userId', authz.uid()::text,
+    'runId', v_run::text,
+    'userEmail', authz.job_caller_email()
+  );
+  if v_expected is not null and jsonb_typeof(v_expected) <> 'null' then
+    perform authz.job_check_keys(v_expected, 'expectedVersion', array['id', 'storagePath'], array['id', 'storagePath']);
+    v_version := authz.job_uuid(v_expected, 'id', true);
+    v_path := authz.job_text(v_expected, 'storagePath', true, 1024);
+    -- An expected version means the review writes a new one.
+    if not authz.role_at_least(authz.document_role(v_run_row.document_id), 'editor') then
+      perform authz.job_denied('document is not editable');
+    end if;
+    if v_run_row.document_id is null or not exists (
+      select 1 from public.document_versions v
+       where v.id = v_version
+         and v.document_id = v_run_row.document_id
+         and v.storage_path = v_path
+         and v.deleted_at is null
+    ) then
+      perform authz.job_denied('expectedVersion is not a version of the run''s document');
+    end if;
+    o_payload := o_payload || jsonb_build_object(
+      'expectedVersion', jsonb_build_object('id', v_version::text, 'storagePath', v_path));
+  end if;
+  o_dedupe := 'playbook.review:' || v_run::text;
+  o_max_attempts := 3;
+end;
+$$;
+
+-- playbook.import: playbooks.jobs.ts queuePlaybookImport, after
+-- beginPlaybookImport recorded a running playbook_imports row for the
+-- caller. Every field must equal what that row recorded; the source is
+-- either a document the caller can read or the caller's own staged upload
+-- (the exact shape playbooks.staging.ts mints and the worker re-checks).
+create or replace function authz.job_playbook_import(
+  p_payload jsonb,
+  out o_payload jsonb,
+  out o_dedupe text,
+  out o_max_attempts integer
+)
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  v_attempt uuid;
+  v_row record;
+  v_org uuid;
+  v_replace uuid;
+  v_new uuid;
+  v_doc uuid;
+  v_key text;
+  v_target text;
+  v_started text;
+begin
+  perform authz.job_check_keys(p_payload, 'payload',
+    array['attemptId', 'userId', 'userEmail', 'filename', 'name', 'model',
+          'orgId', 'replacePlaybookId', 'targetUpdatedAt', 'newPlaybookId',
+          'startedAt', 'storageKey', 'documentId'],
+    array['attemptId', 'userId', 'filename', 'model', 'newPlaybookId', 'startedAt']);
+  perform authz.job_assert_caller(p_payload, 'userId');
+  v_attempt := authz.job_uuid(p_payload, 'attemptId', true);
+  v_org := authz.job_uuid(p_payload, 'orgId');
+  v_replace := authz.job_uuid(p_payload, 'replacePlaybookId');
+  v_new := authz.job_uuid(p_payload, 'newPlaybookId', true);
+  v_doc := authz.job_uuid(p_payload, 'documentId');
+  v_key := authz.job_text(p_payload, 'storageKey', false, 1024);
+  v_target := authz.job_text(p_payload, 'targetUpdatedAt', false, 64);
+  v_started := authz.job_text(p_payload, 'startedAt', true, 64);
+  perform authz.job_text(p_payload, 'userEmail', false, 320);
+  perform authz.job_text(p_payload, 'filename', true, 1024);
+  perform authz.job_text(p_payload, 'name', false, 1024);
+  perform authz.job_text(p_payload, 'model', true, 200);
+  if (v_doc is null) = (v_key is null) then
+    perform authz.job_shape_error('exactly one of documentId and storageKey is required');
+  end if;
+
+  select i.* into v_row from public.playbook_imports i where i.id = v_attempt;
+  if v_row.id is null or v_row.user_id is distinct from authz.uid() or v_row.status <> 'running' then
+    perform authz.job_denied('attemptId');
+  end if;
+  begin
+    if v_row.filename is distinct from p_payload ->> 'filename'
+      or v_row.requested_name is distinct from p_payload ->> 'name'
+      or v_row.model is distinct from p_payload ->> 'model'
+      or v_row.org_id is distinct from v_org
+      or v_row.playbook_id is distinct from v_replace
+      or v_row.target_updated_at is distinct from v_target::timestamptz
+      or v_row.started_at is distinct from v_started::timestamptz
+    then
+      perform authz.job_denied('payload does not match the recorded import');
+    end if;
+  exception when invalid_datetime_format or datetime_field_overflow then
+    perform authz.job_shape_error('timestamps');
+  end;
+  if v_org is not null and authz.org_role(v_org) is null then
+    perform authz.job_denied('orgId');
+  end if;
+  if v_replace is not null
+    and not authz.role_at_least(authz.job_optional_role('playbook_role', v_replace), 'editor') then
+    perform authz.job_denied('replacePlaybookId');
+  end if;
+  -- A compile writes the new playbook under this id: it must be new.
+  if exists (select 1 from public.playbooks p where p.id = v_new) then
+    perform authz.job_denied('newPlaybookId');
+  end if;
+  if v_doc is not null and authz.document_role(v_doc) is null then
+    perform authz.job_denied('documentId');
+  end if;
+  if v_key is not null and v_key !~ (
+    '^playbooks/' || authz.uid()::text
+    || '/imports/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(docx|pdf)$'
+  ) then
+    perform authz.job_denied('storageKey is not the caller''s staged upload');
+  end if;
+
+  o_payload := p_payload || jsonb_build_object(
+    'userId', authz.uid()::text,
+    'attemptId', v_attempt::text,
+    'newPlaybookId', v_new::text,
+    'userEmail', authz.job_caller_email()
+  );
+  o_dedupe := 'playbook.import:' || v_attempt::text;
+  o_max_attempts := 3;
+end;
+$$;
+
+revoke all on function
+  authz.job_shape_error(text),
+  authz.job_denied(text),
+  authz.job_check_keys(jsonb, text, text[], text[]),
+  authz.job_uuid(jsonb, text, boolean),
+  authz.job_text(jsonb, text, boolean, integer),
+  authz.job_bool(jsonb, text),
+  authz.job_int(jsonb, text, integer, integer),
+  authz.job_caller_email(),
+  authz.job_assert_caller(jsonb, text),
+  authz.job_optional_role(text, uuid),
+  authz.job_audit_chat_turn(jsonb),
+  authz.job_export_build(jsonb),
+  authz.job_conversion_convert(jsonb),
+  authz.job_extraction_extract(jsonb),
+  authz.job_document_precompute_text(jsonb),
+  authz.job_playbook_review(jsonb),
+  authz.job_playbook_import(jsonb)
+from public, anon, authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- enqueue_job
+-- ---------------------------------------------------------------------------
+
+-- Queue one job; the API's only way to write db_jobs. Returns the job id and
+-- whether an equal live job (same dedupe key, pending or running) already
+-- existed, in which case that job's id is returned (null if it finished in
+-- the meantime): exactly what enqueueDbJob reported when it inserted itself.
+create or replace function public.enqueue_job(
+  p_kind text,
+  p_payload jsonb,
+  p_dedupe_key text default null,
+  p_max_attempts integer default null,
+  p_run_at timestamptz default null
+)
+returns table (job_id uuid, deduped boolean)
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_payload jsonb := p_payload;
+  v_dedupe text := p_dedupe_key;
+  v_max integer := p_max_attempts;
+  v_requester uuid := null;
+  v_id uuid;
+  v_check record;
+begin
+  if p_kind is null or p_kind = '' then
+    raise exception 'job kind is required' using errcode = '22023';
+  end if;
+  if p_payload is null or jsonb_typeof(p_payload) <> 'object' then
+    raise exception 'job payload must be an object' using errcode = '22023';
+  end if;
+
+  if not authz.is_trusted_caller() then
+    if authz.request_role() <> 'authenticated' or authz.uid() is null then
+      raise exception 'job not allowed' using errcode = '42501';
+    end if;
+    if octet_length(p_payload::text) > 64 * 1024 * 1024 then
+      raise exception 'job payload is too large' using errcode = '22023';
+    end if;
+    -- Only kinds request paths really enqueue. Storage cleanup, account
+    -- erasure, token refresh, text indexing and memory curation are queued by
+    -- the worker or by their own domain's definer functions from rows.
+    case p_kind
+      when 'audit.chat_turn' then
+        select * into v_check from authz.job_audit_chat_turn(p_payload);
+      when 'export.build' then
+        select * into v_check from authz.job_export_build(p_payload);
+      when 'conversion.convert' then
+        select * into v_check from authz.job_conversion_convert(p_payload);
+      when 'extraction.extract' then
+        select * into v_check from authz.job_extraction_extract(p_payload);
+      when 'document.precompute_text' then
+        select * into v_check from authz.job_document_precompute_text(p_payload);
+      when 'playbook.review' then
+        select * into v_check from authz.job_playbook_review(p_payload);
+      when 'playbook.import' then
+        select * into v_check from authz.job_playbook_import(p_payload);
+      else
+        raise exception 'job kind % cannot be queued by a user request', p_kind
+          using errcode = '42501';
+    end case;
+    -- The dedupe key decides which live job a later request collapses into,
+    -- so it must be the one this payload implies, never a chosen one.
+    if p_dedupe_key is distinct from v_check.o_dedupe then
+      raise exception 'job dedupe key does not match its payload' using errcode = '42501';
+    end if;
+    if p_max_attempts is not null and p_max_attempts is distinct from v_check.o_max_attempts then
+      raise exception 'job attempt budget is fixed for this kind' using errcode = '22023';
+    end if;
+    if p_run_at is not null then
+      raise exception 'a user request cannot schedule a job' using errcode = '22023';
+    end if;
+    v_payload := v_check.o_payload;
+    v_dedupe := v_check.o_dedupe;
+    v_max := v_check.o_max_attempts;
+    v_requester := authz.uid();
+  elsif p_max_attempts is not null and p_max_attempts < 1 then
+    raise exception 'max_attempts must be at least 1' using errcode = '22023';
+  end if;
+
+  insert into public.db_jobs (kind, payload, dedupe_key, max_attempts, run_at, requested_by)
+  values (p_kind, v_payload, v_dedupe, coalesce(v_max, 5), coalesce(p_run_at, now()), v_requester)
+  on conflict (dedupe_key) where dedupe_key is not null and status in ('pending', 'running')
+  do nothing
+  returning id into v_id;
+
+  if v_id is not null then
+    return query select v_id, false;
+    return;
+  end if;
+  select j.id into v_id
+    from public.db_jobs j
+   where j.dedupe_key = v_dedupe
+     and j.status in ('pending', 'running')
+   limit 1;
+  return query select v_id, true;
+end;
+$$;
+
+revoke all on function public.enqueue_job(text, jsonb, text, integer, timestamptz) from public, anon;
+grant execute on function public.enqueue_job(text, jsonb, text, integer, timestamptz)
+  to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- What a request may learn about jobs
+-- ---------------------------------------------------------------------------
+
+-- A job the caller asked for. Rows queued before requested_by existed are
+-- recognised by the payload's user, which enqueue_job binds to the caller.
+create or replace function authz.job_is_callers(p_requested_by uuid, p_payload jsonb)
+returns boolean
+language sql
+stable
+set search_path = ''
+as $$
+  select authz.uid() is not null and (
+    p_requested_by = authz.uid()
+    or (p_requested_by is null and p_payload ->> 'userId' = authz.uid()::text)
+  );
+$$;
+
+revoke all on function authz.job_is_callers(uuid, jsonb) from public, anon, authenticated, service_role;
+
+-- Which of these dedupe keys have a pending or running job. The secret key
+-- learns about every job (the worker's stale-work sweeps); a signed-in user
+-- only about jobs they asked for (playbook history's interrupted check).
+create or replace function public.live_db_job_keys(p_dedupe_keys text[])
+returns setof text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_trusted boolean := authz.is_trusted_caller();
+begin
+  if not v_trusted and (authz.request_role() <> 'authenticated' or authz.uid() is null) then
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  if not v_trusted and cardinality(p_dedupe_keys) > 1000 then
+    raise exception 'too many keys' using errcode = '22023';
+  end if;
+  return query
+    select distinct j.dedupe_key
+      from public.db_jobs j
+     where j.dedupe_key = any (p_dedupe_keys)
+       and j.status in ('pending', 'running')
+       and (v_trusted or authz.job_is_callers(j.requested_by, j.payload));
+end;
+$$;
+
+revoke all on function public.live_db_job_keys(text[]) from public, anon;
+grant execute on function public.live_db_job_keys(text[]) to authenticated, service_role;
+
+-- Pending document.cleanup rows to hand to Redis after a delete. The trigger
+-- that wrote them ran inside the caller's request, so requested_by is the
+-- caller; a user is given only those.
+create or replace function public.pending_document_cleanup_job_ids(p_limit integer default 5)
+returns setof uuid
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_trusted boolean := authz.is_trusted_caller();
+begin
+  if not v_trusted and (authz.request_role() <> 'authenticated' or authz.uid() is null) then
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  return query
+    select j.id
+      from public.db_jobs j
+     where j.kind = 'document.cleanup'
+       and j.status = 'pending'
+       and (v_trusted or j.requested_by = authz.uid())
+     order by j.run_at
+     limit least(greatest(coalesce(p_limit, 5), 1), 50);
+end;
+$$;
+
+revoke all on function public.pending_document_cleanup_job_ids(integer) from public, anon;
+grant execute on function public.pending_document_cleanup_job_ids(integer) to authenticated, service_role;
+
+-- One export job of p_user_id's (GET /user/exports/:id and its download).
+-- A foreign or unknown id returns nothing, as before. An organization audit
+-- export also needs the caller to administer the organization now.
+create or replace function public.get_export_job(p_job_id uuid, p_user_id uuid)
+returns table (job_id uuid, status text, result jsonb, audit_org_id uuid)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_trusted boolean := authz.is_trusted_caller();
+begin
+  perform authz.assert_actor(p_user_id);
+  return query
+    select j.id, j.status, j.result,
+           case
+             when (j.payload #>> '{query,orgId}') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+             then (j.payload #>> '{query,orgId}')::uuid
+           end as org
+      from public.db_jobs j
+     where j.id = p_job_id
+       and j.kind = 'export.build'
+       and j.payload ->> 'userId' = p_user_id::text
+       and (v_trusted or j.requested_by is null or j.requested_by = authz.uid())
+       and (
+         v_trusted
+         or (j.payload #>> '{query,orgId}') is null
+         or authz.is_org_admin((j.payload #>> '{query,orgId}')::uuid)
+       );
+end;
+$$;
+
+revoke all on function public.get_export_job(uuid, uuid) from public, anon;
+grant execute on function public.get_export_job(uuid, uuid) to authenticated, service_role;
+
+-- clear-cells' queue half (removeQueuedExtractionJobs): pending extraction
+-- jobs of one review are removed and running ones are marked canceled, which
+-- their next attempt honours. Only that review's extraction jobs are touched,
+-- and a user must be able to edit the review.
+create or replace function public.cancel_extraction_jobs(p_review_id uuid, p_dedupe_keys text[])
+returns integer
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_deleted integer;
+  v_marked integer;
+begin
+  if not authz.is_trusted_caller()
+    and not authz.role_at_least(authz.review_role(p_review_id), 'editor') then
+    raise exception 'not allowed' using errcode = '42501';
+  end if;
+  delete from public.db_jobs j
+   where j.dedupe_key = any (p_dedupe_keys)
+     and j.kind = 'extraction.extract'
+     and j.payload ->> 'reviewId' = p_review_id::text
+     and j.status = 'pending';
+  get diagnostics v_deleted = row_count;
+  update public.db_jobs j
+     set payload = j.payload || jsonb_build_object('canceled', true)
+   where j.dedupe_key = any (p_dedupe_keys)
+     and j.kind = 'extraction.extract'
+     and j.payload ->> 'reviewId' = p_review_id::text
+     and j.status = 'running';
+  get diagnostics v_marked = row_count;
+  return v_deleted + v_marked;
+end;
+$$;
+
+revoke all on function public.cancel_extraction_jobs(uuid, text[]) from public, anon;
+grant execute on function public.cancel_extraction_jobs(uuid, text[]) to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_10_rls_accounts.sql ----
+
+-- Row-level security for the accounts domain: profiles, personal settings,
+-- personal provider keys, the CourtListener connector, quick actions, usage
+-- totals, the Word sign-in handoff and the CourtListener reference index.
+--
+-- With DB_ACCESS_MODE=user each request reaches the database as the signed-in
+-- user. What a user may touch here:
+--
+--   user_profiles                    open: own row; a column list of
+--                                    preferences is writable, everything the
+--                                    server decides (email, deletion fence,
+--                                    login MFA, credits, tier, password
+--                                    capability) is not
+--   user_router_models               read own rows; written through
+--                                    replace_user_router_models
+--   quick_actions                    open: own rows, pointing at an assistant
+--                                    skill the caller can use
+--   api_key_usage_daily              read: own rows (Personal and live
+--                                    organizations) and, for an organization's
+--                                    owners and admins, all of its rows
+--   courtlistener_*_index            read: public reference data
+--   user_api_keys,
+--   user_courtlistener_connections,
+--   auth_handoff_tickets             closed: encrypted secrets, reached only
+--                                    through the functions below, which hand
+--                                    a user's own ciphertext only to that user
+--   api_key_usage_batches,
+--   schema_migrations                closed
+--
+-- Other people's profiles are reached only through lookup_profiles_by_ids and
+-- lookup_profiles_by_emails, which take exact inputs and return the minimum.
+--
+-- Depends on 20261216_01 and 20261216_02. Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- Helpers (schema authz: verdicts about the caller only)
+-- ---------------------------------------------------------------------------
+
+-- When the caller has a verified second factor, the session must have used
+-- it (aal2). The HTTP layer applies the same rule (requireMfaIfEnrolled) to
+-- the routes that reach the functions using this; here it also binds a
+-- caller who goes to the data API directly. The trusted path passes.
+create or replace function authz.assert_mfa_if_enrolled()
+returns void
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if authz.is_trusted_caller() then
+    return;
+  end if;
+  if exists (
+    select 1 from auth.mfa_factors f
+    where f.user_id = authz.uid() and f.status = 'verified'
+  ) and coalesce(auth.jwt() ->> 'aal', '') <> 'aal2' then
+    raise exception 'mfa_verification_required' using errcode = '42501';
+  end if;
+end;
+$$;
+
+-- A quick action may point only at an assistant skill the caller can use
+-- (checkSkillAccess in quickActions.service.ts).
+create or replace function authz.quick_action_skill_usable(p_skill_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.skills s
+    where s.id = p_skill_id and s.type = 'assistant'
+  ) and authz.skill_role(p_skill_id) is not null;
+$$;
+
+-- The organizations whose usage the caller administers.
+create or replace function authz.admin_org_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select m.org_id
+  from public.org_members m
+  join public.organizations o on o.id = m.org_id
+  where m.user_id = authz.uid()
+    and m.role in ('owner', 'admin')
+    and o.deleted_at is null;
+$$;
+
+-- Of p_user_ids, the people the caller shares something with: themself, a
+-- fellow member of a live organization, someone invited to one of the
+-- caller's organizations (or who invited the caller), or the owner of or a
+-- grantee on a project, tabular review, skill or chat the caller can reach.
+-- Only these get an address and photo from lookup_profiles_by_*. Set based:
+-- the caller's reachable projects, reviews and skills are computed once.
+create or replace function authz.related_user_ids(p_user_ids uuid[])
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with me as (
+    select authz.uid() as uid, authz.email() as email
+  ),
+  targets as (
+    select p.user_id, lower(nullif(btrim(p.email), '')) as email
+    from public.user_profiles p
+    where p.user_id = any (p_user_ids)
+  ),
+  my_orgs as materialized (select o as org_id from authz.org_ids() o),
+  my_projects as materialized (select x as project_id from authz.project_ids() x),
+  my_reviews as materialized (select x as review_id from authz.review_ids() x),
+  my_skills as materialized (select x as skill_id from authz.skill_ids() x)
+  select t.user_id
+  from targets t cross join me
+  where me.uid is not null
+    and (
+      t.user_id = me.uid
+      or exists (
+        select 1 from public.org_members m
+        where m.user_id = t.user_id
+          and m.org_id in (select org_id from my_orgs)
+      )
+      or exists (
+        select 1 from public.org_invitations i
+        where i.status = 'pending'
+          and i.org_id in (select org_id from my_orgs)
+          and lower(i.email) = t.email
+      )
+      or exists (
+        select 1 from public.org_invitations i
+        where i.status = 'pending'
+          and me.email <> ''
+          and lower(i.email) = me.email
+          and i.invited_by = t.user_id
+      )
+      or exists (
+        select 1 from public.projects pr
+        where pr.user_id = t.user_id
+          and pr.id in (select project_id from my_projects)
+      )
+      or exists (
+        select 1 from public.project_access_grants g
+        where g.email = t.email
+          and g.project_id in (select project_id from my_projects)
+      )
+      or exists (
+        select 1 from public.tabular_reviews r
+        where r.user_id = t.user_id
+          and r.id in (select review_id from my_reviews)
+      )
+      or exists (
+        select 1 from public.tabular_review_access_grants g
+        where g.email = t.email
+          and g.tabular_review_id in (select review_id from my_reviews)
+      )
+      or exists (
+        select 1 from public.skills s
+        where s.user_id = t.user_id
+          and s.id in (select skill_id from my_skills)
+      )
+      or exists (
+        select 1 from public.skill_shares sh
+        where sh.skill_id in (select skill_id from my_skills)
+          and (sh.shared_by_user_id = t.user_id or lower(sh.shared_with_email) = t.email)
+      )
+      or exists (
+        select 1 from public.chat_access_grants g
+        join public.chats c on c.id = g.chat_id
+        where c.user_id = me.uid and g.email = t.email
+      )
+      or exists (
+        select 1 from public.chat_access_grants g
+        join public.chats c on c.id = g.chat_id
+        where me.email <> '' and g.email = me.email and c.user_id = t.user_id
+      )
+    );
+$$;
+
+revoke all on function authz.assert_mfa_if_enrolled() from public, anon;
+revoke all on function authz.quick_action_skill_usable(uuid) from public, anon;
+revoke all on function authz.admin_org_ids() from public, anon;
+revoke all on function authz.related_user_ids(uuid[]) from public, anon;
+grant execute on function
+  authz.assert_mfa_if_enrolled(),
+  authz.quick_action_skill_usable(uuid),
+  authz.admin_org_ids(),
+  authz.related_user_ids(uuid[])
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- user_profiles
+-- ---------------------------------------------------------------------------
+--
+-- Server-owned columns (never written by a user): id, user_id (after
+-- insert), email (an authorization and lookup input, copied from auth.users
+-- by sync_own_profile_email), account_deletion_requested_at (the deletion
+-- fence requireAuth reads), mfa_on_login (set_own_mfa_on_login, which needs
+-- the second factor), password_set_at (sync_user_password_set, verified
+-- against auth.users), tier, message_credits_used, credits_reset_date
+-- (reset_own_message_credits), response_style and web_search
+-- (merge_user_*), created_at.
+
+alter table public.user_profiles enable row level security;
+
+revoke all on public.user_profiles from anon, authenticated;
+grant select on public.user_profiles to authenticated;
+grant insert (user_id) on public.user_profiles to authenticated;
+grant update (
+  display_name,
+  profile_photo,
+  organisation,
+  jurisdiction,
+  practice_setting,
+  professional_title,
+  practice_areas,
+  onboarding_version,
+  title_model,
+  tabular_model,
+  memory_curator_model,
+  last_selected_chat_model,
+  last_selected_reasoning_level,
+  subagent_model,
+  subagent_reasoning,
+  quote_model,
+  legal_research_us,
+  quick_actions_visible,
+  response_details_visible,
+  dark_mode,
+  project_memory_default,
+  custom_instructions,
+  updated_at
+) on public.user_profiles to authenticated;
+
+drop policy if exists user_profiles_select_own on public.user_profiles;
+create policy user_profiles_select_own on public.user_profiles
+  for select to authenticated
+  using (user_id = (select authz.uid()));
+
+drop policy if exists user_profiles_insert_own on public.user_profiles;
+create policy user_profiles_insert_own on public.user_profiles
+  for insert to authenticated
+  with check (user_id = (select authz.uid()));
+
+drop policy if exists user_profiles_update_own on public.user_profiles;
+create policy user_profiles_update_own on public.user_profiles
+  for update to authenticated
+  using (user_id = (select authz.uid()))
+  with check (user_id = (select authz.uid()));
+
+-- Copy the caller's address from auth.users into their own profile row,
+-- creating the row if it is missing (syncProfileEmail in lib/userLookup.ts,
+-- for user mode; requireAuth calls it on every request).
+create or replace function public.sync_own_profile_email()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := authz.uid();
+  v_email text;
+begin
+  if v_uid is null then
+    raise exception 'sync_own_profile_email needs a signed-in caller'
+      using errcode = '42501';
+  end if;
+  select lower(btrim(u.email)) into v_email from auth.users u where u.id = v_uid;
+  if coalesce(v_email, '') = '' then
+    return;
+  end if;
+  insert into public.user_profiles as p (user_id, email)
+  values (v_uid, v_email)
+  on conflict (user_id) do update
+    set email = excluded.email,
+        updated_at = now()
+    where p.email is distinct from excluded.email;
+end;
+$$;
+
+revoke all on function public.sync_own_profile_email() from public, anon;
+grant execute on function public.sync_own_profile_email() to authenticated, service_role;
+
+-- Name, address and photo of exact user ids (loadCreatorProfiles,
+-- loadProfileUsersByEmail). Any id gets its display name; the address and
+-- photo only for people related to the caller (authz.related_user_ids). The
+-- trusted path gets everything, as before. At most 200 ids per call.
+create or replace function public.lookup_profiles_by_ids(p_user_ids uuid[])
+returns table (user_id uuid, display_name text, email text, profile_photo text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if coalesce(cardinality(p_user_ids), 0) > 200 then
+    raise exception 'at most 200 ids per lookup' using errcode = '22023';
+  end if;
+  if coalesce(cardinality(p_user_ids), 0) = 0 then
+    return;
+  end if;
+  if authz.is_trusted_caller() then
+    return query
+      select p.user_id, p.display_name, p.email, p.profile_photo
+      from public.user_profiles p
+      where p.user_id = any (p_user_ids);
+    return;
+  end if;
+  if authz.uid() is null then
+    raise exception 'lookup needs a signed-in caller' using errcode = '42501';
+  end if;
+  return query
+    with related as materialized (
+      select r as user_id from authz.related_user_ids(p_user_ids) r
+    )
+    select p.user_id,
+           p.display_name,
+           case when rel.user_id is not null then p.email end,
+           case when rel.user_id is not null then p.profile_photo end
+    from public.user_profiles p
+    left join related rel on rel.user_id = p.user_id
+    where p.user_id = any (p_user_ids);
+end;
+$$;
+
+-- People by exact address (findProfileUserByEmail, findMissingUserEmails,
+-- loadProfileUsersByEmail). GET /user/lookup already tells any signed-in
+-- user whether an address has an account and its display name; this adds
+-- the account id. The photo only for people related to the caller. At most
+-- 200 addresses per call; matching is case-insensitive and exact.
+create or replace function public.lookup_profiles_by_emails(p_emails text[])
+returns table (user_id uuid, email text, display_name text, profile_photo text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_emails text[];
+begin
+  if coalesce(cardinality(p_emails), 0) > 200 then
+    raise exception 'at most 200 addresses per lookup' using errcode = '22023';
+  end if;
+  select coalesce(array_agg(distinct lower(btrim(e))), '{}')
+    into v_emails
+  from unnest(coalesce(p_emails, '{}')) e
+  where coalesce(btrim(e), '') <> '';
+  if cardinality(v_emails) = 0 then
+    return;
+  end if;
+  if authz.is_trusted_caller() then
+    return query
+      select p.user_id, lower(p.email), p.display_name, p.profile_photo
+      from public.user_profiles p
+      where lower(p.email) = any (v_emails)
+        and p.email is not null and btrim(p.email) <> '';
+    return;
+  end if;
+  if authz.uid() is null then
+    raise exception 'lookup needs a signed-in caller' using errcode = '42501';
+  end if;
+  return query
+    with found as materialized (
+      select p.user_id, lower(p.email) as email, p.display_name, p.profile_photo
+      from public.user_profiles p
+      where lower(p.email) = any (v_emails)
+        and p.email is not null and btrim(p.email) <> ''
+    ),
+    related as materialized (
+      select r as user_id
+      from authz.related_user_ids((select coalesce(array_agg(f.user_id), '{}') from found f)) r
+    )
+    select f.user_id, f.email, f.display_name,
+           case when rel.user_id is not null then f.profile_photo end
+    from found f
+    left join related rel on rel.user_id = f.user_id;
+end;
+$$;
+
+revoke all on function public.lookup_profiles_by_ids(uuid[]) from public, anon;
+revoke all on function public.lookup_profiles_by_emails(text[]) from public, anon;
+grant execute on function public.lookup_profiles_by_ids(uuid[]) to authenticated, service_role;
+grant execute on function public.lookup_profiles_by_emails(text[]) to authenticated, service_role;
+
+-- The monthly message-credit reset loadProfile performs when the reset date
+-- has passed. Credits are server-owned, so a user cannot reset them at will.
+create or replace function public.reset_own_message_credits(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  update public.user_profiles
+     set message_credits_used = 0,
+         credits_reset_date = now() + interval '30 days',
+         updated_at = now()
+   where user_id = p_user_id
+     and credits_reset_date < now();
+end;
+$$;
+
+revoke all on function public.reset_own_message_credits(uuid) from public, anon;
+grant execute on function public.reset_own_message_credits(uuid) to authenticated, service_role;
+
+-- Turn login MFA on or off (setMfaOnLogin). Needs the second factor when the
+-- caller has one (PATCH /user/security/mfa-login carries
+-- requireMfaIfEnrolled); turning it on needs a verified TOTP factor, which
+-- is read from auth.mfa_factors rather than the Auth admin API. Returns false
+-- when there is none; the row is created if missing.
+create or replace function public.set_own_mfa_on_login(p_user_id uuid, p_enabled boolean)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  perform authz.assert_mfa_if_enrolled();
+  if p_enabled is null then
+    raise exception 'p_enabled is required' using errcode = '22023';
+  end if;
+  if p_enabled and not exists (
+    select 1 from auth.mfa_factors f
+    where f.user_id = p_user_id
+      and f.factor_type = 'totp'
+      and f.status = 'verified'
+  ) then
+    return false;
+  end if;
+  insert into public.user_profiles (user_id) values (p_user_id)
+  on conflict (user_id) do nothing;
+  update public.user_profiles
+     set mfa_on_login = p_enabled, updated_at = now()
+   where user_id = p_user_id;
+  return true;
+end;
+$$;
+
+revoke all on function public.set_own_mfa_on_login(uuid, boolean) from public, anon;
+grant execute on function public.set_own_mfa_on_login(uuid, boolean) to authenticated, service_role;
+
+-- Same signature and result as before; now bound to the caller.
+revoke all on function public.merge_user_response_style(uuid, jsonb) from public, anon;
+revoke all on function public.merge_user_web_search(uuid, jsonb) from public, anon;
+grant execute on function public.merge_user_response_style(uuid, jsonb) to authenticated, service_role;
+grant execute on function public.merge_user_web_search(uuid, jsonb) to authenticated, service_role;
+
+revoke all on function public.sync_user_password_set(uuid) from public, anon;
+grant execute on function public.sync_user_password_set(uuid) to authenticated, service_role;
+
+-- Queue the account's deletion (deleteUserAccount). Writes the job queue and
+-- hands over organizations, so it runs as definer, bound to the caller and
+-- the caller's confirmed address; the job's email deletes grants by address.
+-- Needs the second factor when the caller has one (DELETE /user/account
+-- carries requireMfaIfEnrolled).
+revoke all on function public.request_account_deletion(uuid, text) from public, anon;
+grant execute on function public.request_account_deletion(uuid, text) to authenticated, service_role;
+
+-- Trigger functions on auth.users. A trigger fires whatever EXECUTE says;
+-- nobody needs to call these directly.
+revoke all on function public.handle_new_user() from public, anon, authenticated;
+revoke all on function public.handle_user_email_updated() from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- user_router_models: read own rows; replaced only through the function
+-- ---------------------------------------------------------------------------
+
+alter table public.user_router_models enable row level security;
+
+revoke all on public.user_router_models from anon, authenticated;
+grant select on public.user_router_models to authenticated;
+
+drop policy if exists user_router_models_select_own on public.user_router_models;
+create policy user_router_models_select_own on public.user_router_models
+  for select to authenticated
+  using (user_id = (select authz.uid()));
+
+revoke all on function public.replace_user_router_models(uuid, text, text[]) from public, anon;
+grant execute on function public.replace_user_router_models(uuid, text, text[]) to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- quick_actions: open, own rows, pointing at a usable assistant skill
+-- ---------------------------------------------------------------------------
+
+alter table public.quick_actions enable row level security;
+
+revoke all on public.quick_actions from anon, authenticated;
+grant select, delete on public.quick_actions to authenticated;
+grant insert (
+  user_id, skill_id, name, prompt, document_upload, enabled, sort_order, surface
+) on public.quick_actions to authenticated;
+grant update (
+  skill_id, name, prompt, document_upload, enabled, sort_order, surface, updated_at
+) on public.quick_actions to authenticated;
+
+drop policy if exists quick_actions_select_own on public.quick_actions;
+create policy quick_actions_select_own on public.quick_actions
+  for select to authenticated
+  using (user_id = (select authz.uid()));
+
+drop policy if exists quick_actions_insert_own on public.quick_actions;
+create policy quick_actions_insert_own on public.quick_actions
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and authz.quick_action_skill_usable(skill_id)
+  );
+
+drop policy if exists quick_actions_update_own on public.quick_actions;
+create policy quick_actions_update_own on public.quick_actions
+  for update to authenticated
+  using (user_id = (select authz.uid()))
+  with check (
+    user_id = (select authz.uid())
+    and authz.quick_action_skill_usable(skill_id)
+  );
+
+drop policy if exists quick_actions_delete_own on public.quick_actions;
+create policy quick_actions_delete_own on public.quick_actions
+  for delete to authenticated
+  using (user_id = (select authz.uid()));
+
+-- ---------------------------------------------------------------------------
+-- api_key_usage_daily: read only; written by record_api_key_usage
+-- ---------------------------------------------------------------------------
+
+alter table public.api_key_usage_daily enable row level security;
+alter table public.api_key_usage_batches enable row level security;
+
+revoke all on public.api_key_usage_daily from anon, authenticated;
+revoke all on public.api_key_usage_batches from anon, authenticated;
+grant select on public.api_key_usage_daily to authenticated;
+
+-- Own usage in Personal and in organizations the caller still belongs to;
+-- every member's usage in an organization the caller owns or administers
+-- (viewerScope in usage.service.ts).
+drop policy if exists api_key_usage_daily_select_visible on public.api_key_usage_daily;
+create policy api_key_usage_daily_select_visible on public.api_key_usage_daily
+  for select to authenticated
+  using (
+    (
+      user_id = (select authz.uid())
+      and (org_id is null or org_id in (select authz.org_ids()))
+    )
+    or org_id in (select authz.admin_org_ids())
+  );
+
+-- record_api_key_usage stays the worker's and the secret key's: a user could
+-- otherwise write any totals for anyone. It is already executable by
+-- service_role only; this keeps it that way on a re-run.
+revoke all on function public.record_api_key_usage(uuid, jsonb) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- CourtListener reference index: public data, read only
+-- ---------------------------------------------------------------------------
+
+alter table public.courtlistener_citation_index enable row level security;
+alter table public.courtlistener_opinion_cluster_index enable row level security;
+
+revoke all on public.courtlistener_citation_index from anon, authenticated;
+revoke all on public.courtlistener_opinion_cluster_index from anon, authenticated;
+grant select on public.courtlistener_citation_index to authenticated;
+grant select on public.courtlistener_opinion_cluster_index to authenticated;
+
+drop policy if exists courtlistener_citation_index_select_all on public.courtlistener_citation_index;
+create policy courtlistener_citation_index_select_all on public.courtlistener_citation_index
+  for select to authenticated
+  using (true);
+
+drop policy if exists courtlistener_opinion_cluster_index_select_all on public.courtlistener_opinion_cluster_index;
+create policy courtlistener_opinion_cluster_index_select_all on public.courtlistener_opinion_cluster_index
+  for select to authenticated
+  using (true);
+
+-- ---------------------------------------------------------------------------
+-- Closed tables
+-- ---------------------------------------------------------------------------
+
+alter table public.user_api_keys enable row level security;
+alter table public.user_courtlistener_connections enable row level security;
+alter table public.auth_handoff_tickets enable row level security;
+alter table public.schema_migrations enable row level security;
+
+revoke all on public.user_api_keys from anon, authenticated;
+revoke all on public.user_courtlistener_connections from anon, authenticated;
+revoke all on public.auth_handoff_tickets from anon, authenticated;
+revoke all on public.schema_migrations from anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Personal provider keys (lib/providerCredentials/store.ts, enabled.ts)
+-- ---------------------------------------------------------------------------
+--
+-- The key is encrypted by the backend (AES-256-GCM, a secret the database
+-- never sees); these functions store and return the ciphertext of the
+-- caller's own rows only.
+
+create or replace function public.user_api_key_rows(p_user_id uuid)
+returns table (
+  id uuid,
+  provider text,
+  encrypted_key text,
+  iv text,
+  auth_tag text,
+  settings jsonb,
+  enabled boolean
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  return query
+    select k.id, k.provider, k.encrypted_key, k.iv, k.auth_tag, k.settings, k.enabled
+    from public.user_api_keys k
+    where k.user_id = p_user_id;
+end;
+$$;
+
+-- Save or replace a key; a new key is a request to use it, so it is enabled.
+create or replace function public.save_user_api_key(
+  p_user_id uuid,
+  p_provider text,
+  p_encrypted_key text,
+  p_iv text,
+  p_auth_tag text,
+  p_settings jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if coalesce(p_encrypted_key, '') = '' or coalesce(p_iv, '') = '' or coalesce(p_auth_tag, '') = '' then
+    raise exception 'an encrypted key, iv and tag are required' using errcode = '22023';
+  end if;
+  insert into public.user_api_keys as k (
+    user_id, provider, encrypted_key, iv, auth_tag, settings, enabled, updated_at
+  )
+  values (
+    p_user_id, p_provider, p_encrypted_key, p_iv, p_auth_tag, p_settings, true, now()
+  )
+  on conflict (user_id, provider) do update
+    set encrypted_key = excluded.encrypted_key,
+        iv = excluded.iv,
+        auth_tag = excluded.auth_tag,
+        settings = excluded.settings,
+        enabled = true,
+        updated_at = now();
+end;
+$$;
+
+create or replace function public.delete_user_api_key(p_user_id uuid, p_provider text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  delete from public.user_api_keys
+  where user_id = p_user_id and provider = p_provider;
+end;
+$$;
+
+-- Change the setting saved with a key; false when there is no saved key.
+create or replace function public.update_user_api_key_settings(
+  p_user_id uuid,
+  p_provider text,
+  p_settings jsonb
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
+  perform authz.assert_actor(p_user_id);
+  if p_settings is null then
+    raise exception 'settings are required' using errcode = '22023';
+  end if;
+  update public.user_api_keys
+     set settings = p_settings, updated_at = now()
+   where user_id = p_user_id and provider = p_provider;
+  get diagnostics v_count = row_count;
+  return v_count > 0;
+end;
+$$;
+
+-- Turn a saved key on or off (setApiKeyEnabledFor). Only a row that still has
+-- its key can be turned on; turning on a row whose key the idle cleanup
+-- erased removes it. Returns 'updated', 'removed' or 'not_found'.
+create or replace function public.set_user_api_key_enabled(
+  p_user_id uuid,
+  p_provider text,
+  p_enabled boolean
+)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
+  perform authz.assert_actor(p_user_id);
+  if p_enabled is null then
+    raise exception 'p_enabled is required' using errcode = '22023';
+  end if;
+  update public.user_api_keys
+     set enabled = p_enabled, updated_at = now()
+   where user_id = p_user_id
+     and provider = p_provider
+     and (not p_enabled or encrypted_key is not null);
+  get diagnostics v_count = row_count;
+  if v_count > 0 then
+    return 'updated';
+  end if;
+  if p_enabled then
+    delete from public.user_api_keys
+     where user_id = p_user_id
+       and provider = p_provider
+       and encrypted_key is null;
+    get diagnostics v_count = row_count;
+    if v_count > 0 then
+      return 'removed';
+    end if;
+  end if;
+  return 'not_found';
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- CourtListener connector (user_courtlistener_connections)
+-- ---------------------------------------------------------------------------
+
+-- The caller's connection for one workspace (p_org_id null is Personal).
+create or replace function public.courtlistener_connection_row(p_user_id uuid, p_org_id uuid)
+returns table (id uuid, enabled boolean, encrypted_key text, iv text, auth_tag text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  return query
+    select c.id, c.enabled, c.encrypted_key, c.iv, c.auth_tag
+    from public.user_courtlistener_connections c
+    where c.user_id = p_user_id
+      and c.org_id is not distinct from p_org_id;
+end;
+$$;
+
+-- Change the switch (p_enabled, null keeps it), the token (p_set_token: the
+-- three encrypted parts, or all null to remove it), or both, creating the
+-- connection on first use. An organization must be one the caller belongs
+-- to (the membership foreign key requires it too).
+create or replace function public.save_courtlistener_connection(
+  p_user_id uuid,
+  p_org_id uuid,
+  p_enabled boolean,
+  p_set_token boolean,
+  p_encrypted_key text,
+  p_iv text,
+  p_auth_tag text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if p_org_id is not null
+     and not authz.is_trusted_caller()
+     and p_org_id not in (select authz.org_ids()) then
+    raise exception 'not a member of this organization' using errcode = '42501';
+  end if;
+  if coalesce(p_set_token, false)
+     and not ((p_encrypted_key is null and p_iv is null and p_auth_tag is null)
+          or (coalesce(p_encrypted_key, '') <> '' and coalesce(p_iv, '') <> '' and coalesce(p_auth_tag, '') <> '')) then
+    raise exception 'a token is all three encrypted parts or none' using errcode = '22023';
+  end if;
+  insert into public.user_courtlistener_connections as c (
+    user_id, org_id, enabled, encrypted_key, iv, auth_tag, updated_at
+  )
+  values (
+    p_user_id,
+    p_org_id,
+    coalesce(p_enabled, true),
+    case when coalesce(p_set_token, false) then p_encrypted_key end,
+    case when coalesce(p_set_token, false) then p_iv end,
+    case when coalesce(p_set_token, false) then p_auth_tag end,
+    now()
+  )
+  on conflict (user_id, org_id) do update
+    set enabled = coalesce(p_enabled, c.enabled),
+        encrypted_key = case when coalesce(p_set_token, false) then excluded.encrypted_key else c.encrypted_key end,
+        iv = case when coalesce(p_set_token, false) then excluded.iv else c.iv end,
+        auth_tag = case when coalesce(p_set_token, false) then excluded.auth_tag else c.auth_tag end,
+        updated_at = now();
+end;
+$$;
+
+-- Record that a stored credential of the caller's was used (at most once an
+-- hour; recordStoredCredentialUse in lib/storedCredentials.ts). Only the
+-- accounts domain's credential tables.
+create or replace function public.record_own_credential_use(p_table text, p_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_trusted boolean := authz.is_trusted_caller();
+  v_uid uuid := authz.uid();
+begin
+  if not v_trusted and v_uid is null then
+    raise exception 'needs a signed-in caller' using errcode = '42501';
+  end if;
+  if p_table = 'user_api_keys' then
+    update public.user_api_keys
+       set last_used_at = now()
+     where id = p_id
+       and (v_trusted or user_id = v_uid)
+       and (last_used_at is null or last_used_at < now() - interval '1 hour');
+  elsif p_table = 'user_courtlistener_connections' then
+    update public.user_courtlistener_connections
+       set last_used_at = now()
+     where id = p_id
+       and (v_trusted or user_id = v_uid)
+       and (last_used_at is null or last_used_at < now() - interval '1 hour');
+  else
+    raise exception 'unknown credential table' using errcode = '22023';
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Word add-in sign-in handoff (lib/authHandoff.ts)
+-- ---------------------------------------------------------------------------
+
+-- Store a one-shot ticket for the caller's own session (issueAuthHandoff).
+-- The session is encrypted by the backend with a secret the database never
+-- sees; only the ticket's SHA-256 is stored. Expired tickets are cleared.
+create or replace function public.issue_auth_handoff(
+  p_user_id uuid,
+  p_ticket_hash text,
+  p_request_id text,
+  p_origin text,
+  p_encrypted_session text,
+  p_session_iv text,
+  p_session_tag text,
+  p_ttl_seconds integer
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if p_ticket_hash is null or p_ticket_hash !~ '^[0-9a-f]{64}$' then
+    raise exception 'invalid ticket hash' using errcode = '22023';
+  end if;
+  delete from public.auth_handoff_tickets where expires_at < now();
+  insert into public.auth_handoff_tickets (
+    user_id, ticket_hash, request_id, origin,
+    encrypted_session, session_iv, session_tag, expires_at
+  )
+  values (
+    p_user_id, p_ticket_hash, p_request_id, p_origin,
+    p_encrypted_session, p_session_iv, p_session_tag,
+    now() + make_interval(secs => least(300, greatest(30, coalesce(p_ttl_seconds, 120))))
+  );
+end;
+$$;
+
+revoke all on function public.user_api_key_rows(uuid) from public, anon;
+revoke all on function public.save_user_api_key(uuid, text, text, text, text, jsonb) from public, anon;
+revoke all on function public.delete_user_api_key(uuid, text) from public, anon;
+revoke all on function public.update_user_api_key_settings(uuid, text, jsonb) from public, anon;
+revoke all on function public.set_user_api_key_enabled(uuid, text, boolean) from public, anon;
+revoke all on function public.courtlistener_connection_row(uuid, uuid) from public, anon;
+revoke all on function public.save_courtlistener_connection(uuid, uuid, boolean, boolean, text, text, text) from public, anon;
+revoke all on function public.record_own_credential_use(text, uuid) from public, anon;
+revoke all on function public.issue_auth_handoff(uuid, text, text, text, text, text, text, integer) from public, anon;
+
+grant execute on function
+  public.user_api_key_rows(uuid),
+  public.save_user_api_key(uuid, text, text, text, text, jsonb),
+  public.delete_user_api_key(uuid, text),
+  public.update_user_api_key_settings(uuid, text, jsonb),
+  public.set_user_api_key_enabled(uuid, text, boolean),
+  public.courtlistener_connection_row(uuid, uuid),
+  public.save_courtlistener_connection(uuid, uuid, boolean, boolean, text, text, text),
+  public.record_own_credential_use(text, uuid),
+  public.issue_auth_handoff(uuid, text, text, text, text, text, text, integer)
+to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_11_rls_orgs.sql ----
+
+-- Organizations and audit, as the signed-in user.
+--
+-- In DB_ACCESS_MODE=user a request reaches Postgres as the signed-in user.
+-- This file decides what that user may do with the organization tables and
+-- the audit ledger, following the rules the backend already applies
+-- (src/lib/orgs.ts, src/lib/access.ts, src/modules/orgs, src/lib/audit.ts):
+--
+--   organizations              open: members read their live organizations,
+--                              owners also their deleted ones; owners and
+--                              admins of a team organization change its name
+--                              and preferences (column grants). Creation,
+--                              deletion, restore and the member data policy
+--                              go through functions.
+--   org_members                read-only: the caller's own memberships and the
+--                              rosters of their live organizations. Roles and
+--                              the private-content permission are permissions,
+--                              so every change goes through a function.
+--   active_org_members         the view over the two above (security invoker).
+--   org_logos                  open: members read, team owners/admins write.
+--   org_router_models          read-only for members; written by
+--                              replace_org_router_models (owners/admins).
+--   org_departure_archives     read-only for owners of the live organization.
+--   org_invitations            closed: invitations carry a role and an address
+--                              used for authorization. Admins and invitees use
+--                              the *_org_invitation functions.
+--   org_api_keys               closed: encrypted provider keys. Narrow
+--                              functions read them for members and write them
+--                              for owners/admins.
+--   org_departure_events       closed (ledger written by departure functions).
+--   org_private_content_access closed (written by the private-content
+--                              functions, read through verdict functions).
+--   audit_events               a ledger: the caller reads their own events;
+--                              nobody writes or deletes directly. New events
+--                              go through record_audit_event, which stamps the
+--                              caller as the actor; organization logs are read
+--                              through organization_audit_events_page.
+--
+-- Every function that request paths call is security definer with an empty
+-- search_path, binds its acting-user parameter to the caller
+-- (authz.assert_actor) and authorizes every object it names for that caller.
+-- The trusted path (secret key: the worker, and the backend in service mode)
+-- passes the guards unchanged, so DB_ACCESS_MODE=service behaves as before.
+--
+-- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Safe to re-run.
+
+-- ===========================================================================
+-- Verdict helpers (about the caller only)
+-- ===========================================================================
+
+-- The caller is an owner or admin of a live TEAM organization. A person's own
+-- organization has no settings, roster, invitations, keys or logo to manage
+-- (src/modules/orgs/orgs.routes.ts refusePersonalOrg), so nothing is
+-- administered there.
+create or replace function authz.is_team_org_admin(p_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.org_id = p_org_id
+      and m.user_id = authz.uid()
+      and m.role in ('owner', 'admin')
+      and o.kind = 'team'
+      and o.deleted_at is null
+  );
+$$;
+
+-- Deleted organizations the caller owns, still within their recovery period
+-- or not: what the recovery list (listDeletedOrganizations) reads.
+create or replace function authz.deleted_owned_org_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select m.org_id
+  from public.org_members m
+  join public.organizations o on o.id = m.org_id
+  where m.user_id = authz.uid()
+    and m.role = 'owner'
+    and o.deleted_at is not null;
+$$;
+
+revoke all on function authz.is_team_org_admin(uuid), authz.deleted_owned_org_ids()
+  from public, anon;
+grant execute on function authz.is_team_org_admin(uuid), authz.deleted_owned_org_ids()
+  to authenticated, service_role;
+
+-- ===========================================================================
+-- Tables: row-level security, grants and policies
+-- ===========================================================================
+
+alter table public.organizations enable row level security;
+alter table public.org_members enable row level security;
+alter table public.org_invitations enable row level security;
+alter table public.org_logos enable row level security;
+alter table public.org_api_keys enable row level security;
+alter table public.org_router_models enable row level security;
+alter table public.org_departure_archives enable row level security;
+alter table public.org_departure_events enable row level security;
+alter table public.org_private_content_access enable row level security;
+alter table public.audit_events enable row level security;
+
+-- Start every table from nothing for the API roles, then grant exactly what
+-- each one needs. service_role keeps what it had. Every policy on these
+-- tables is dropped and the intended ones are created below, so a re-run
+-- also removes any policy added by hand since.
+
+do $$
+declare
+  r record;
+begin
+  for r in
+    select schemaname, tablename, policyname
+    from pg_policies
+    where schemaname = 'public'
+      and tablename in (
+        'organizations', 'org_members', 'org_invitations', 'org_logos',
+        'org_api_keys', 'org_router_models', 'org_departure_archives',
+        'org_departure_events', 'org_private_content_access', 'audit_events'
+      )
+  loop
+    execute format('drop policy if exists %I on %I.%I', r.policyname, r.schemaname, r.tablename);
+  end loop;
+end;
+$$;
+
+revoke all on table
+  public.organizations,
+  public.org_members,
+  public.org_invitations,
+  public.org_logos,
+  public.org_api_keys,
+  public.org_router_models,
+  public.org_departure_archives,
+  public.org_departure_events,
+  public.org_private_content_access,
+  public.audit_events,
+  public.active_org_members
+from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- organizations
+-- ---------------------------------------------------------------------------
+-- Read: any member of a live organization (getOrg, listMyOrgs, preferences,
+-- the data policy); an owner also reads the organizations they deleted
+-- (listDeletedOrganizations). Write: owners and admins rename a team
+-- organization and change its preferences (updateOrg, updateOrgPreferences).
+-- Only owners change the member data policy (setOrgMemberDataPolicy): those
+-- two columns are granted too, and a trigger refuses the change from anyone
+-- else. Everything else (kind, personal owner, the deletion window, the logo
+-- timestamp, creation, deletion) is server-owned.
+
+grant select on public.organizations to authenticated;
+grant update (
+  name,
+  title_model,
+  tabular_model,
+  memory_curator_model,
+  subagent_model,
+  subagent_reasoning,
+  quick_actions_visible,
+  response_details_visible,
+  web_search,
+  allow_member_exports,
+  allow_member_deletes,
+  updated_at
+) on public.organizations to authenticated;
+
+-- Row-level security cannot tell one column from another, so the owner-only
+-- columns are guarded here: a signed-in caller changes them only as an owner
+-- of the organization. The trusted path is unaffected.
+create or replace function public.organizations_guard_owner_columns()
+ returns trigger
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
+begin
+  perform authz.assert_mfa_if_enrolled();
+  if (new.allow_member_exports is distinct from old.allow_member_exports
+      or new.allow_member_deletes is distinct from old.allow_member_deletes)
+     and not authz.is_trusted_caller()
+     and not authz.is_org_owner(old.id) then
+    raise exception 'Only organization owners can change this' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists organizations_guard_owner_columns on public.organizations;
+create trigger organizations_guard_owner_columns
+  before update of allow_member_exports, allow_member_deletes on public.organizations
+  for each row execute function public.organizations_guard_owner_columns();
+
+drop policy if exists organizations_select_member on public.organizations;
+create policy organizations_select_member on public.organizations
+  for select to authenticated
+  using (
+    -- An array of ids computed once per statement lets the planner use the
+    -- primary key, where `id in (select ...)` scans the whole table.
+    id = any (array(
+      select authz.org_ids()
+      union all
+      select authz.deleted_owned_org_ids()
+    ))
+  );
+
+drop policy if exists organizations_update_admin on public.organizations;
+create policy organizations_update_admin on public.organizations
+  for update to authenticated
+  using (authz.is_team_org_admin(id))
+  with check (authz.is_team_org_admin(id) and btrim(name) <> '');
+
+-- ---------------------------------------------------------------------------
+-- org_members (and the active_org_members view)
+-- ---------------------------------------------------------------------------
+-- Read: the caller's own memberships (any organization, so a deleted one can
+-- still be listed for recovery) and the roster of every live organization
+-- they belong to (listMembers: any member). No writes.
+
+grant select on public.org_members to authenticated;
+grant select on public.active_org_members to authenticated;
+
+drop policy if exists org_members_select_member on public.org_members;
+create policy org_members_select_member on public.org_members
+  for select to authenticated
+  using (
+    user_id = (select authz.uid())
+    or org_id = any (array(select authz.org_ids()))
+  );
+
+-- ---------------------------------------------------------------------------
+-- org_logos
+-- ---------------------------------------------------------------------------
+-- Read: any member (getOrgLogo). Write: owners and admins of a team
+-- organization (saveOrgLogo upserts, removeOrgLogo deletes), recorded as
+-- themselves.
+
+grant select, delete on public.org_logos to authenticated;
+grant insert (org_id, content_type, data_base64, updated_by, updated_at)
+  on public.org_logos to authenticated;
+-- An upsert sets every column it sends, org_id included.
+grant update (org_id, content_type, data_base64, updated_by, updated_at)
+  on public.org_logos to authenticated;
+
+drop policy if exists org_logos_select_member on public.org_logos;
+create policy org_logos_select_member on public.org_logos
+  for select to authenticated
+  using (org_id = any (array(select authz.org_ids())));
+
+drop policy if exists org_logos_insert_admin on public.org_logos;
+create policy org_logos_insert_admin on public.org_logos
+  for insert to authenticated
+  with check (
+    authz.is_team_org_admin(org_id)
+    and updated_by = (select authz.uid())
+  );
+
+drop policy if exists org_logos_update_admin on public.org_logos;
+create policy org_logos_update_admin on public.org_logos
+  for update to authenticated
+  using (authz.is_team_org_admin(org_id))
+  with check (
+    authz.is_team_org_admin(org_id)
+    and updated_by = (select authz.uid())
+  );
+
+drop policy if exists org_logos_delete_admin on public.org_logos;
+create policy org_logos_delete_admin on public.org_logos
+  for delete to authenticated
+  using (authz.is_team_org_admin(org_id));
+
+-- ---------------------------------------------------------------------------
+-- org_router_models
+-- ---------------------------------------------------------------------------
+-- Read: any member (getAllOrgRouterModels behind the API key settings, and
+-- getEffectiveRouterModels for a member's work). Written only by
+-- replace_org_router_models.
+
+grant select on public.org_router_models to authenticated;
+
+drop policy if exists org_router_models_select_member on public.org_router_models;
+create policy org_router_models_select_member on public.org_router_models
+  for select to authenticated
+  using (org_id = any (array(select authz.org_ids())));
+
+-- ---------------------------------------------------------------------------
+-- org_departure_archives
+-- ---------------------------------------------------------------------------
+-- Read: owners of the live organization (orgs.retention.ts requireOwner).
+-- Changed only by the departure functions.
+
+grant select on public.org_departure_archives to authenticated;
+
+drop policy if exists org_departure_archives_select_owner on public.org_departure_archives;
+create policy org_departure_archives_select_owner on public.org_departure_archives
+  for select to authenticated
+  using (authz.is_org_owner(org_id));
+
+-- ---------------------------------------------------------------------------
+-- audit_events
+-- ---------------------------------------------------------------------------
+-- A ledger. Read: the caller's own events (the personal activity view,
+-- queryEvents without an organization). Organization logs are read through
+-- organization_audit_events_page. Never inserted, updated or deleted directly
+-- by a user: record_audit_event below is the only way in.
+
+grant select on public.audit_events to authenticated;
+
+drop policy if exists audit_events_select_own on public.audit_events;
+create policy audit_events_select_own on public.audit_events
+  for select to authenticated
+  using (user_id = (select authz.uid()));
+
+-- org_invitations, org_api_keys, org_departure_events and
+-- org_private_content_access stay closed: no grant to authenticated and no
+-- policy (any policy was dropped above), so a later grant alone cannot open
+-- them.
+
+-- ===========================================================================
+-- Trigger functions that now fire as the signed-in user
+-- ===========================================================================
+--
+-- These fire on writes users are allowed to make (their own projects, chats,
+-- documents, skills, reviews and memory files once those domains open them,
+-- and org_logos here) and touch tables the user cannot. Each one acts only on
+-- the row being written, so running it as the owner cannot be steered at
+-- another user's rows. The bodies are unchanged.
+
+-- Locks the organization row (for key share needs UPDATE rights the user
+-- does not hold) to refuse work in a deleted organization.
+alter function public.require_active_organization() security definer;
+alter function public.require_active_organization() set search_path = '';
+
+-- Withdraws opened private-content access when its item moves, changes hands,
+-- is archived or deleted.
+alter function public.clear_org_private_item_access() security definer;
+alter function public.clear_org_private_item_access() set search_path = '';
+
+-- Drops the departure archive entry of an item being deleted.
+alter function public.org_archive_deleted_item() security definer;
+alter function public.org_archive_deleted_item() set search_path = '';
+
+-- Keeps organizations.logo_updated_at, which admins cannot write directly.
+alter function public.sync_org_logo_updated_at() security definer;
+alter function public.sync_org_logo_updated_at() set search_path = '';
+
+-- Validates an access override against its resource and the member's role
+-- (locks the resource row and the membership). Fires on the override tables,
+-- which belong to the projects, skills and playbooks domains; made definer
+-- here because it locks org_members, which no user can update.
+alter function public.validate_org_access_override() security definer;
+alter function public.validate_org_access_override() set search_path = '';
+
+-- ===========================================================================
+-- Internal helper
+-- ===========================================================================
+
+-- The role `p_user_id` holds in a live organization, or null. Used inside the
+-- functions below after authz.assert_actor has bound p_user_id to the caller
+-- (or the caller is trusted). Not callable by users.
+create or replace function public.org_live_member_role(p_org_id uuid, p_user_id uuid)
+returns text
+language sql
+stable
+set search_path = ''
+as $$
+  select m.role
+  from public.org_members m
+  join public.organizations o on o.id = m.org_id
+  where m.org_id = p_org_id
+    and m.user_id = p_user_id
+    and o.deleted_at is null;
+$$;
+
+-- canManageOrgRole (src/lib/access.ts): an owner manages every role; anyone
+-- else only roles below their own.
+create or replace function public.org_can_manage_role(p_actor_role text, p_role text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select case
+    when p_actor_role is null then false
+    when p_actor_role = 'owner' then true
+    else (case p_actor_role when 'admin' then 2 when 'member' then 1 else 0 end)
+       > (case p_role when 'owner' then 3 when 'admin' then 2 when 'member' then 1 else 0 end)
+  end;
+$$;
+
+revoke all on function public.org_live_member_role(uuid, uuid) from public, anon, authenticated;
+revoke all on function public.org_can_manage_role(text, text) from public, anon, authenticated;
+grant execute on function public.org_live_member_role(uuid, uuid) to service_role;
+grant execute on function public.org_can_manage_role(text, text) to service_role;
+
+-- ===========================================================================
+-- Organizations: create, rename is direct, delete, restore, data policy
+-- ===========================================================================
+
+-- createOrg: the organization and its creator's ownership, in one transaction
+-- (the creator is the only member who joins without an invitation).
+create or replace function public.create_organization(p_name text, p_actor_id uuid)
+returns setof public.organizations
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_name text := btrim(coalesce(p_name, ''));
+  v_org public.organizations;
+begin
+  perform authz.assert_actor(p_actor_id);
+  if p_actor_id is null then
+    raise exception 'An acting user is required' using errcode = '22023';
+  end if;
+  if v_name = '' then
+    raise exception 'name is required' using errcode = '22023';
+  end if;
+  insert into public.organizations (name, created_by)
+  values (v_name, p_actor_id)
+  returning * into v_org;
+  insert into public.org_members (org_id, user_id, role)
+  values (v_org.id, p_actor_id, 'owner');
+  return next v_org;
+end;
+$$;
+
+-- Owner-only soft deletion (live definition, guarded).
+-- Owner-only restore within the recovery period (live definition, guarded).
+-- Which of these organizations are somebody's personal organization. Answers
+-- isPersonalOrg / teamOrgIdsAmong for any id, as the backend does today: a
+-- document shared from another person's Personal workspace must still be
+-- recognised as personal. It tells nothing beyond that.
+create or replace function public.personal_org_ids_among(p_org_ids uuid[])
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select o.id
+  from public.organizations o
+  where o.id = any(p_org_ids[1:1000])
+    and o.kind = 'personal';
+$$;
+
+-- ===========================================================================
+-- Membership: role changes, departures
+-- ===========================================================================
+
+-- updateMember: an owner or admin changes another member's role, checked at
+-- both ends (canManageOrgRole on the current and the new role). The last-owner
+-- trigger still has the final say.
+create or replace function public.set_org_member_role(
+  p_org_id uuid,
+  p_actor_id uuid,
+  p_target_user_id uuid,
+  p_role text
+)
+returns setof public.org_members
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor_role text;
+  v_target_role text;
+begin
+  perform authz.assert_actor(p_actor_id);
+  if p_role is null or p_role not in ('owner', 'admin', 'member') then
+    raise exception 'invalid role' using errcode = '22023';
+  end if;
+  perform 1 from public.organizations
+    where id = p_org_id and kind = 'team' and deleted_at is null for update;
+  if not found then raise exception 'Organization not found' using errcode = 'P0002'; end if;
+  v_actor_role := public.org_live_member_role(p_org_id, p_actor_id);
+  if v_actor_role is null then raise exception 'Organization not found' using errcode = 'P0002'; end if;
+  if v_actor_role not in ('owner', 'admin') then
+    raise exception 'Only an organization admin can do that' using errcode = '42501';
+  end if;
+  select role into v_target_role from public.org_members
+    where org_id = p_org_id and user_id = p_target_user_id for update;
+  if v_target_role is null then raise exception 'Member not found' using errcode = 'P0002'; end if;
+  if not public.org_can_manage_role(v_actor_role, v_target_role)
+     or not public.org_can_manage_role(v_actor_role, p_role) then
+    raise exception 'Only an organization owner can do that' using errcode = '42501';
+  end if;
+  return query
+    update public.org_members
+    set role = p_role, updated_at = now()
+    where org_id = p_org_id and user_id = p_target_user_id
+    returning *;
+end;
+$$;
+
+-- removeMember (live definition, guarded). Callers other than the trusted
+-- path must also hold a role in the LIVE organization, as getOrgRole requires.
+-- What removing these members would hand over and archive (getMemberHandover,
+-- and removeMember before it removes). The guarded entry point over the
+-- internal org_members_departure_items, which the departure trigger calls for
+-- any member. Answered only to somebody who could go on to remove each of
+-- them: themselves, or an admin who outranks them (authorizeRemovals).
+create or replace function public.org_member_departure_preview(
+  p_org_id uuid,
+  p_user_ids uuid[],
+  p_actor_id uuid
+)
+returns table(kind text, item_id uuid, title text, disposition text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor_role text;
+  v_target uuid;
+  v_target_role text;
+begin
+  perform authz.assert_actor(p_actor_id);
+  if not authz.is_trusted_caller() then
+    if coalesce(cardinality(p_user_ids), 0) = 0 or cardinality(p_user_ids) > 101 then
+      raise exception 'Choose between 1 and 101 members' using errcode = '22023';
+    end if;
+    v_actor_role := public.org_live_member_role(p_org_id, p_actor_id);
+    if v_actor_role is null then
+      raise exception 'Organization not found' using errcode = '42501';
+    end if;
+    foreach v_target in array p_user_ids loop
+      v_target_role := public.org_live_member_role(p_org_id, v_target);
+      if v_target_role is null then
+        raise exception 'Member not found' using errcode = '42501';
+      end if;
+      if v_target is distinct from p_actor_id and not (
+        v_actor_role in ('owner', 'admin')
+        and public.org_can_manage_role(v_actor_role, v_target_role)
+      ) then
+        raise exception 'Cannot remove this member' using errcode = '42501';
+      end if;
+    end loop;
+  end if;
+  return query
+    select i.kind, i.item_id, i.title, i.disposition
+    from public.org_members_departure_items(p_org_id, p_user_ids) i;
+end;
+$$;
+
+-- ===========================================================================
+-- Invitations (closed table; these functions are the only way in)
+-- ===========================================================================
+
+-- The invitation columns the backend returns, plus the inviter's address.
+create or replace function public.org_invitation_json(p_invitation public.org_invitations)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+  select to_jsonb(p_invitation) || jsonb_build_object(
+    'invited_by_email',
+    (select p.email from public.user_profiles p where p.user_id = p_invitation.invited_by)
+  );
+$$;
+
+revoke all on function public.org_invitation_json(public.org_invitations) from public, anon, authenticated;
+grant execute on function public.org_invitation_json(public.org_invitations) to service_role;
+
+-- createInvitation after the backend's validation: an owner or admin invites
+-- an address at a role they may appoint. Outcomes:
+--   created | refreshed (an expired pending invitation, renewed in place)
+--   member_exists | pending_exists | not_found | forbidden | owner_required
+create or replace function public.create_org_invitation(
+  p_org_id uuid,
+  p_actor_id uuid,
+  p_email text,
+  p_role text
+)
+returns table(outcome text, invitation jsonb)
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_email text := lower(btrim(coalesce(p_email, '')));
+  v_actor_role text;
+  v_row public.org_invitations;
+begin
+  perform authz.assert_actor(p_actor_id);
+  if v_email = '' or position('@' in v_email) = 0 then
+    raise exception 'A valid email address is required' using errcode = '22023';
+  end if;
+  if p_role is null or p_role not in ('admin', 'member') then
+    raise exception 'Role must be admin or member' using errcode = '22023';
+  end if;
+  perform 1 from public.organizations
+    where id = p_org_id and kind = 'team' and deleted_at is null for update;
+  if not found then return query select 'not_found'::text, null::jsonb; return; end if;
+  v_actor_role := public.org_live_member_role(p_org_id, p_actor_id);
+  if v_actor_role is null then return query select 'not_found'::text, null::jsonb; return; end if;
+  if v_actor_role not in ('owner', 'admin') then return query select 'forbidden'::text, null::jsonb; return; end if;
+  if not public.org_can_manage_role(v_actor_role, p_role) then
+    return query select 'owner_required'::text, null::jsonb; return;
+  end if;
+  if exists (
+    select 1 from public.user_profiles p
+    join public.org_members m on m.user_id = p.user_id and m.org_id = p_org_id
+    where p.email = v_email
+  ) then
+    return query select 'member_exists'::text, null::jsonb; return;
+  end if;
+  select * into v_row from public.org_invitations
+    where org_id = p_org_id and email = v_email and status = 'pending' for update;
+  if found then
+    if v_row.expires_at > now() then
+      return query select 'pending_exists'::text, null::jsonb; return;
+    end if;
+    update public.org_invitations
+      set role = p_role, invited_by = p_actor_id, expires_at = now() + interval '14 days'
+      where id = v_row.id
+      returning * into v_row;
+    return query select 'refreshed'::text, public.org_invitation_json(v_row); return;
+  end if;
+  begin
+    insert into public.org_invitations (org_id, email, role, invited_by, status, expires_at)
+    values (p_org_id, v_email, p_role, p_actor_id, 'pending', now() + interval '14 days')
+    returning * into v_row;
+  exception when unique_violation then
+    return query select 'pending_exists'::text, null::jsonb; return;
+  end;
+  return query select 'created'::text, public.org_invitation_json(v_row);
+end;
+$$;
+
+-- listInvitations: owners and admins of the live organization, newest first.
+create or replace function public.list_org_invitations(p_org_id uuid, p_actor_id uuid)
+returns setof jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_actor_id);
+  if coalesce(public.org_live_member_role(p_org_id, p_actor_id), '') not in ('owner', 'admin') then
+    raise exception 'Only an organization admin can do that' using errcode = '42501';
+  end if;
+  return query
+    select public.org_invitation_json(i)
+    from public.org_invitations i
+    where i.org_id = p_org_id
+    order by i.created_at desc, i.id;
+end;
+$$;
+
+-- cancelInvitation / resendInvitation. Outcomes:
+--   cancelled | resent | not_found | forbidden | owner_required | answered
+create or replace function public.change_org_invitation(
+  p_org_id uuid,
+  p_actor_id uuid,
+  p_invitation_id uuid,
+  p_action text
+)
+returns table(outcome text, invitation jsonb)
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor_role text;
+  v_row public.org_invitations;
+begin
+  perform authz.assert_actor(p_actor_id);
+  if p_action is null or p_action not in ('cancel', 'resend') then
+    raise exception 'Unknown invitation action' using errcode = '22023';
+  end if;
+  v_actor_role := public.org_live_member_role(p_org_id, p_actor_id);
+  if v_actor_role is null then return query select 'not_found'::text, null::jsonb; return; end if;
+  if v_actor_role not in ('owner', 'admin') then return query select 'forbidden'::text, null::jsonb; return; end if;
+  select * into v_row from public.org_invitations
+    where id = p_invitation_id and org_id = p_org_id for update;
+  if not found then return query select 'not_found'::text, null::jsonb; return; end if;
+  if not public.org_can_manage_role(v_actor_role, v_row.role) then
+    return query select 'owner_required'::text, null::jsonb; return;
+  end if;
+  if v_row.status = 'cancelled' then return query select 'not_found'::text, null::jsonb; return; end if;
+  if v_row.status <> 'pending' then return query select 'answered'::text, null::jsonb; return; end if;
+  if p_action = 'cancel' then
+    update public.org_invitations
+      set status = 'cancelled', cancelled_at = now()
+      where id = v_row.id
+      returning * into v_row;
+    return query select 'cancelled'::text, public.org_invitation_json(v_row);
+  else
+    update public.org_invitations
+      set expires_at = now() + interval '14 days'
+      where id = v_row.id
+      returning * into v_row;
+    return query select 'resent'::text, public.org_invitation_json(v_row);
+  end if;
+end;
+$$;
+
+-- listMyInvitations: the pending, unexpired invitations addressed to the
+-- caller's CONFIRMED address, in live organizations, with the organization's
+-- name. The invitee is not a member yet, so this is how they see them.
+create or replace function public.list_my_org_invitations(p_user_email text)
+returns setof jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_email text := lower(btrim(coalesce(p_user_email, '')));
+begin
+  if not authz.actor_email_is(p_user_email) then
+    raise exception 'caller is not the acting user' using errcode = '42501';
+  end if;
+  if v_email = '' then return; end if;
+  return query
+    select public.org_invitation_json(i) || jsonb_build_object('org_name', o.name)
+    from public.org_invitations i
+    join public.organizations o on o.id = i.org_id and o.deleted_at is null
+    where i.email = v_email
+      and i.status = 'pending'
+      and i.expires_at > now()
+    order by i.created_at desc, i.id;
+end;
+$$;
+
+-- acceptInvitation / declineInvitation for the invitee. Outcomes:
+--   accepted | declined | not_found | answered | expired
+-- On accept, `role` is the role now in force: an invitation is a floor, never
+-- a demotion (strongerOrgRole).
+create or replace function public.answer_org_invitation(
+  p_invitation_id uuid,
+  p_user_id uuid,
+  p_user_email text,
+  p_accept boolean
+)
+returns table(outcome text, org_id uuid, role text, invited_role text, email text)
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_email text := lower(btrim(coalesce(p_user_email, '')));
+  v_row public.org_invitations;
+  v_existing text;
+  v_effective text;
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  if p_accept is null then raise exception 'Choose accept or decline' using errcode = '22023'; end if;
+  select i.* into v_row
+    from public.org_invitations i
+    join public.organizations o on o.id = i.org_id and o.deleted_at is null
+    where i.id = p_invitation_id
+    for update of i;
+  -- Another address's invitation reads as missing, never as forbidden.
+  if not found or v_email = '' or v_row.email <> v_email then
+    return query select 'not_found'::text, null::uuid, null::text, null::text, null::text; return;
+  end if;
+  if v_row.status = 'cancelled' then
+    return query select 'not_found'::text, null::uuid, null::text, null::text, null::text; return;
+  end if;
+  if v_row.status <> 'pending' then
+    return query select 'answered'::text, v_row.org_id, null::text, v_row.role, v_row.email; return;
+  end if;
+  if v_row.expires_at <= now() then
+    return query select 'expired'::text, v_row.org_id, null::text, v_row.role, v_row.email; return;
+  end if;
+  if not p_accept then
+    update public.org_invitations set status = 'declined', declined_at = now() where id = v_row.id;
+    return query select 'declined'::text, v_row.org_id, null::text, v_row.role, v_row.email; return;
+  end if;
+  select m.role into v_existing from public.org_members m
+    where m.org_id = v_row.org_id and m.user_id = p_user_id for update;
+  v_effective := case
+    when v_existing is null then v_row.role
+    when (case v_existing when 'owner' then 3 when 'admin' then 2 else 1 end)
+       >= (case v_row.role when 'owner' then 3 when 'admin' then 2 else 1 end) then v_existing
+    else v_row.role
+  end;
+  if v_existing is null then
+    insert into public.org_members (org_id, user_id, role)
+    values (v_row.org_id, p_user_id, v_effective)
+    on conflict on constraint org_members_org_id_user_id_key do nothing;
+  elsif v_effective <> v_existing then
+    -- Qualified: org_id and role are also this function's output columns.
+    update public.org_members m set role = v_effective, updated_at = now()
+      where m.org_id = v_row.org_id and m.user_id = p_user_id;
+  end if;
+  update public.org_invitations set status = 'accepted', accepted_at = now() where id = v_row.id;
+  return query select 'accepted'::text, v_row.org_id, v_effective, v_row.role, v_row.email;
+end;
+$$;
+
+-- ===========================================================================
+-- Organization provider keys (closed table)
+-- ===========================================================================
+--
+-- Who may use an organization's key (src/lib/providerCredentials/store.ts):
+-- every member of the live organization (getEffectiveApiKeys checks
+-- isOrgMember; getOrgApiKeySettings shows the status to any member). Who may
+-- change it: its owners and admins (orgs.apiKeys.ts), never in a Personal
+-- organization.
+
+-- Provider, settings and switch: no secret.
+create or replace function public.org_api_key_status(p_org_id uuid)
+returns table(provider text, settings jsonb, enabled boolean)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not authz.is_trusted_caller() and authz.org_role(p_org_id) is null then
+    return;
+  end if;
+  return query
+    select k.provider, k.settings, k.enabled
+    from public.org_api_keys k
+    where k.org_id = p_org_id
+    order by k.provider;
+end;
+$$;
+
+-- The encrypted values, for running a member's work on the organization's
+-- keys. Decryption needs the backend's own secret.
+create or replace function public.org_api_key_secrets(p_org_id uuid)
+returns table(id uuid, provider text, encrypted_key text, iv text, auth_tag text, settings jsonb, enabled boolean)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not authz.is_trusted_caller() and authz.org_role(p_org_id) is null then
+    return;
+  end if;
+  return query
+    select k.id, k.provider, k.encrypted_key, k.iv, k.auth_tag, k.settings, k.enabled
+    from public.org_api_keys k
+    where k.org_id = p_org_id
+    order by k.provider;
+end;
+$$;
+
+-- The owner/admin check shared by the key writers.
+create or replace function public.org_api_key_assert_manager(p_org_id uuid)
+ returns void
+ language plpgsql
+ stable
+ set search_path to ''
+as $$
+begin
+  perform authz.assert_mfa_if_enrolled();
+  if not authz.is_trusted_caller() and not authz.is_team_org_admin(p_org_id) then
+    raise exception 'Only an organization owner or admin can change its keys' using errcode = '42501';
+  end if;
+end;
+$$;
+
+revoke all on function public.org_api_key_assert_manager(uuid) from public, anon, authenticated;
+grant execute on function public.org_api_key_assert_manager(uuid) to service_role;
+
+-- saveApiKeyFor(orgKeyOwner): save or replace, and switch it on.
+create or replace function public.save_org_api_key(
+  p_org_id uuid,
+  p_provider text,
+  p_encrypted_key text,
+  p_iv text,
+  p_auth_tag text,
+  p_settings jsonb default null,
+  p_saved_by uuid default null
+)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  if p_saved_by is not null then
+    perform authz.assert_actor(p_saved_by);
+  end if;
+  perform public.org_api_key_assert_manager(p_org_id);
+  if coalesce(p_encrypted_key, '') = '' or coalesce(p_iv, '') = '' or coalesce(p_auth_tag, '') = '' then
+    raise exception 'An encrypted key is required' using errcode = '22023';
+  end if;
+  insert into public.org_api_keys (org_id, provider, encrypted_key, iv, auth_tag, settings, enabled, updated_by, updated_at)
+  values (
+    p_org_id, p_provider, p_encrypted_key, p_iv, p_auth_tag, p_settings, true,
+    case when authz.is_trusted_caller() then p_saved_by else authz.uid() end,
+    now()
+  )
+  on conflict (org_id, provider) do update set
+    encrypted_key = excluded.encrypted_key,
+    iv = excluded.iv,
+    auth_tag = excluded.auth_tag,
+    settings = excluded.settings,
+    enabled = true,
+    updated_by = coalesce(excluded.updated_by, public.org_api_keys.updated_by),
+    updated_at = now();
+end;
+$$;
+
+-- saveApiKeyFor with an empty value: remove the key. True when one was removed.
+create or replace function public.delete_org_api_key(p_org_id uuid, p_provider text)
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  perform public.org_api_key_assert_manager(p_org_id);
+  delete from public.org_api_keys where org_id = p_org_id and provider = p_provider;
+  return found;
+end;
+$$;
+
+-- setApiKeyEnabledFor: 'updated', 'removed' (turning on a key whose secret
+-- the idle cleanup erased removes the row) or 'not_found'.
+create or replace function public.set_org_api_key_enabled(p_org_id uuid, p_provider text, p_enabled boolean)
+returns text
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  perform public.org_api_key_assert_manager(p_org_id);
+  if p_enabled is null then raise exception 'enabled is required' using errcode = '22023'; end if;
+  update public.org_api_keys
+    set enabled = p_enabled, updated_at = now()
+    where org_id = p_org_id and provider = p_provider
+      and (not p_enabled or encrypted_key is not null);
+  if found then return 'updated'; end if;
+  if p_enabled then
+    delete from public.org_api_keys
+      where org_id = p_org_id and provider = p_provider and encrypted_key is null;
+    if found then return 'removed'; end if;
+  end if;
+  return 'not_found';
+end;
+$$;
+
+-- updateApiKeySettings: change the setting saved with an existing key.
+create or replace function public.update_org_api_key_settings(p_org_id uuid, p_provider text, p_settings jsonb)
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  perform public.org_api_key_assert_manager(p_org_id);
+  update public.org_api_keys
+    set settings = p_settings, updated_at = now()
+    where org_id = p_org_id and provider = p_provider;
+  return found;
+end;
+$$;
+
+-- recordStoredCredentialUse for an organization's key: a member whose work
+-- used it marks it used (at most once per p_stale_before window).
+create or replace function public.touch_org_api_key(p_key_id uuid, p_stale_before timestamptz)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  update public.org_api_keys k
+    set last_used_at = now()
+    where k.id = p_key_id
+      and (k.last_used_at is null or k.last_used_at < p_stale_before)
+      and (authz.is_trusted_caller() or authz.org_role(k.org_id) is not null);
+end;
+$$;
+
+-- ===========================================================================
+-- Router model lists
+-- ===========================================================================
+
+-- replace_org_router_models (live definition, guarded): owners and admins of
+-- a live team organization.
+-- ===========================================================================
+-- Ownerless organization items (lib/access.ts)
+-- ===========================================================================
+--
+-- Whether a private project or skill has no Owner left matters only to an
+-- organization owner (resolveOrgContentRole). Anyone else is told "no", which
+-- is also what they are told when the check fails.
+
+create or replace function public.org_item_is_ownerless(p_kind text, p_item_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when not (
+      authz.is_trusted_caller()
+      or authz.is_org_owner(case p_kind
+        when 'project' then (select p.org_id from public.projects p where p.id = p_item_id)
+        when 'skill' then (select w.org_id from public.skills w where w.id = p_item_id)
+      end)
+    ) then false
+    else case p_kind
+      when 'project' then coalesce((
+        select public.project_is_ownerless(p.id, p.user_id, p.org_id)
+        from public.projects p where p.id = p_item_id
+      ), false)
+      when 'skill' then coalesce((
+        select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
+        from public.skills w where w.id = p_item_id
+      ), false)
+      else false
+    end
+  end;
+$$;
+
+create or replace function public.ownerless_org_item_ids(p_org_ids uuid[])
+returns table(kind text, item_id uuid)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  -- project_is_ownerless / skill_is_ownerless, written as anti-joins so
+  -- the planner evaluates them for the whole set at once instead of calling
+  -- a function (three subqueries) per private item. Keep the conditions in
+  -- step with those functions: not archived, creator no longer a member of
+  -- the item's organization, and no 'owner' override. Only organizations the
+  -- caller owns are answered for.
+  with owned as materialized (
+    select o.id from unnest(p_org_ids) o(id)
+    where authz.is_trusted_caller() or authz.is_org_owner(o.id)
+  )
+  select 'project'::text, p.id
+  from public.projects p
+  where p.org_id in (select id from owned)
+    and p.visibility <> 'organization'
+    and p.archived_at is null
+    and not exists (
+      select 1 from public.org_members creator
+      where creator.org_id = p.org_id and creator.user_id = p.user_id
+    )
+    and not exists (
+      select 1 from public.project_org_access_overrides o
+      where o.project_id = p.id and o.role = 'owner'
+    )
+  union all
+  select 'skill'::text, w.id
+  from public.skills w
+  where w.org_id in (select id from owned)
+    and w.visibility <> 'organization'
+    and w.archived_at is null
+    and not exists (
+      select 1 from public.org_members creator
+      where creator.org_id = w.org_id and creator.user_id = w.user_id
+    )
+    and not exists (
+      select 1 from public.skill_org_access_overrides o
+      where o.skill_id = w.id and o.role = 'owner'
+    );
+$$;
+
+-- ===========================================================================
+-- Departure archives
+-- ===========================================================================
+
+-- ===========================================================================
+-- Private content (owners and permitted admins opening a member's item)
+-- ===========================================================================
+
+-- listOrgPrivateContentAccess: the items the caller has opened (live verdict).
+-- hasOrgPrivateContentAccess: the guarded entry point over the internal
+-- verdicts org_private_access_role / org_private_document_access, which the
+-- schema's role functions call for any user and so stay unguarded and closed.
+create or replace function public.check_org_private_content_access(
+  p_org_id uuid,
+  p_kind text,
+  p_item_id uuid,
+  p_user_id text
+)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if p_org_id is null or p_item_id is null then return false; end if;
+  if p_kind = 'document' then
+    return coalesce(public.org_private_document_access(p_org_id, p_item_id, p_user_id), false);
+  end if;
+  return public.org_private_access_role(p_org_id, p_kind, p_item_id, p_user_id) is not null;
+end;
+$$;
+
+-- ===========================================================================
+-- Audit
+-- ===========================================================================
+
+-- organization_audit_events_page (live definition, guarded). The caller's
+-- address must be their confirmed one or empty: it decides which grants the
+-- page's access verdicts honour.
+-- organization_audit_actors (live definition, guarded; plpgsql so a foreign
+-- actor id raises).
+-- The names of the organizations the caller's own events happened in, for
+-- the personal activity view (they acted there, so the name is theirs to see
+-- even after leaving).
+create or replace function public.audit_organization_names(p_org_ids uuid[], p_actor_id uuid)
+returns table(id uuid, name text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_actor_id);
+  return query
+    select o.id, o.name
+    from public.organizations o
+    where o.id = any(p_org_ids[1:1000])
+      and exists (
+        select 1 from public.audit_events a
+        where a.org_id = o.id and a.user_id = p_actor_id
+      );
+end;
+$$;
+
+-- The one way to add to the audit ledger from a request (lib/audit.ts).
+--
+-- For a signed-in caller the actor is the caller: p_user_id must be their own
+-- id and p_user_email empty or their confirmed address. The event's shape is
+-- validated, the organization it names (explicitly or as detail.org_id) must
+-- be one the caller belongs to, holds an invitation to, or has just left
+-- (org.member.left), and every project, chat, review, document or skill it
+-- names must be one the caller can open, unless it no longer exists (an event
+-- recorded after a deletion). Events the database itself records
+-- (private-content access, departures, deletion, restore, purge) cannot be
+-- written this way. The trusted path records for any user, as before.
+create or replace function public.record_audit_event(p_user_id uuid, p_action text, p_status text default 'completed'::text, p_title text default null::text, p_surface text default null::text, p_org_id uuid default null::uuid, p_project_id uuid default null::uuid, p_chat_id uuid default null::uuid, p_document_id uuid default null::uuid, p_review_id uuid default null::uuid, p_model text default null::text, p_detail jsonb default null::jsonb, p_user_email text default null::text)
+ returns uuid
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
+declare
+  v_trusted boolean := authz.is_trusted_caller();
+  v_org uuid := p_org_id;
+  v_skill uuid;
+  v_id uuid;
+  v_uuid constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+
+  if p_action is null or length(p_action) > 100
+     or p_action !~ '^[a-z][a-z0-9_]*(\.[a-z0-9_]+){0,5}$' then
+    raise exception 'Invalid audit action' using errcode = '22023';
+  end if;
+  if coalesce(p_status, 'completed') not in ('completed', 'cancelled', 'failed') then
+    raise exception 'Invalid audit status' using errcode = '22023';
+  end if;
+  if p_surface is not null and p_surface !~ '^[a-z][a-z0-9_]{0,49}$' then
+    raise exception 'Invalid audit surface' using errcode = '22023';
+  end if;
+  if p_model is not null and length(p_model) > 200 then
+    raise exception 'Invalid audit model' using errcode = '22023';
+  end if;
+  if p_detail is not null and (jsonb_typeof(p_detail) <> 'object' or octet_length(p_detail::text) > 16384) then
+    raise exception 'Invalid audit detail' using errcode = '22023';
+  end if;
+
+  if not v_trusted then
+    if p_action like 'org.private\_content.%' or p_action like 'org.departure.%'
+       or p_action in ('org.deleted', 'org.restored', 'org.purged') then
+      raise exception 'This event is recorded by the database' using errcode = '42501';
+    end if;
+
+    if v_org is null and p_detail ? 'org_id' and p_detail->>'org_id' ~* v_uuid then
+      v_org := (p_detail->>'org_id')::uuid;
+    end if;
+    -- Events about administering the organization come from its owners and
+    -- admins.
+    if v_org is not null
+       and (p_action in ('org.member.role_changed', 'org.member.removed', 'org.data.deleted',
+                         'org.invite.created', 'org.invite.resent', 'org.invite.cancelled')
+            or p_action like 'org.api\_key.%' or p_action like 'org.router\_models.%'
+            or p_action like 'org.member\_exports.%' or p_action like 'org.member\_deletes.%')
+       and coalesce(authz.org_role(v_org), '') not in ('owner', 'admin') then
+      raise exception 'This event is recorded by an organization admin' using errcode = '42501';
+    end if;
+    if v_org is not null and authz.org_role(v_org) is null
+       and not (p_action in ('org.invite.accepted', 'org.invite.declined') and exists (
+         -- A live invitation, or one the caller answered just now (the
+         -- declined event is recorded after the answer).
+         select 1 from public.org_invitations i
+         where i.org_id = v_org and authz.email() <> '' and i.email = authz.email()
+           and (
+             (i.status = 'pending' and i.expires_at > now())
+             or coalesce(i.declined_at, i.accepted_at) > now() - interval '10 minutes'
+           )
+       ))
+       and not (
+         p_action = 'org.member.left' and exists (
+           select 1 from public.org_departure_events e
+           where e.org_id = v_org and e.actor_id = authz.uid()
+             and e.action = 'member.departed'
+             and e.created_at > now() - interval '10 minutes'
+         )
+       ) then
+      raise exception 'Not a member of this organization' using errcode = '42501';
+    end if;
+
+    if p_project_id is not null
+       and exists (select 1 from public.projects where id = p_project_id)
+       and authz.project_role(p_project_id) is null then
+      raise exception 'Project not accessible' using errcode = '42501';
+    end if;
+    if p_chat_id is not null
+       and exists (select 1 from public.chats where id = p_chat_id)
+       and authz.chat_role(p_chat_id) is null then
+      raise exception 'Chat not accessible' using errcode = '42501';
+    end if;
+    if p_review_id is not null
+       and exists (select 1 from public.tabular_reviews where id = p_review_id)
+       and authz.review_role(p_review_id) is null then
+      raise exception 'Review not accessible' using errcode = '42501';
+    end if;
+    if p_document_id is not null
+       and exists (select 1 from public.documents where id = p_document_id)
+       and authz.document_role(p_document_id) is null then
+      raise exception 'Document not accessible' using errcode = '42501';
+    end if;
+    if p_detail ? 'skill_id' and p_detail->>'skill_id' ~* v_uuid then
+      v_skill := (p_detail->>'skill_id')::uuid;
+      if exists (select 1 from public.skills where id = v_skill)
+         and authz.skill_role(v_skill) is null then
+        raise exception 'Skill not accessible' using errcode = '42501';
+      end if;
+    end if;
+  end if;
+
+  insert into public.audit_events (
+    user_id, org_id, user_email, action, status, title, surface,
+    project_id, chat_id, document_id, review_id, model, detail
+  ) values (
+    case when v_trusted then p_user_id else authz.uid() end,
+    p_org_id,
+    p_user_email,
+    p_action,
+    coalesce(p_status, 'completed'),
+    left(p_title, 300),
+    p_surface,
+    p_project_id, p_chat_id, p_document_id, p_review_id,
+    p_model,
+    p_detail
+  )
+  returning id into v_id;
+  return v_id;
+end;
+$$;
+
+-- ===========================================================================
+-- Execute privileges
+-- ===========================================================================
+
+-- Close every function this domain owns, then open the entry points.
+do $$
+declare
+  f regprocedure;
+begin
+  for f in
+    select p.oid::regprocedure
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.proname in (
+        'ensure_personal_organization', 'org_members_guard_personal', 'org_invitations_guard_personal',
+        'org_members_protect_last_owner', 'cleanup_org_admin_access_overrides', 'cleanup_removed_org_member_overrides',
+        'revoke_org_private_content_on_membership_change', 'clear_org_private_item_access',
+        'clear_org_private_access_on_deletion', 'sync_org_logo_updated_at', 'org_archive_deleted_item',
+        'require_active_organization', 'audit_event_org', 'audit_org_departure', 'validate_org_access_override',
+        'replace_org_router_models', 'remove_org_member', 'soft_delete_organization', 'restore_organization',
+        'purge_expired_organizations', 'org_default_departure_successor', 'org_members_departure_items',
+        'org_member_sole_owned_items', 'org_member_private_standalone', 'assign_org_member_items',
+        'assign_org_departure_item', 'resolve_org_departure_archive', 'expire_org_departure_archives',
+        'list_org_departure_archives', 'list_org_departure_work', 'prepare_account_org_departures',
+        'organization_audit_events', 'organization_audit_events_page', 'organization_audit_actors',
+        'can_access_org_private_content', 'org_private_content_items', 'org_private_content_item',
+        'org_private_access_role', 'org_private_document_access', 'set_org_private_content_permission',
+        'open_org_private_content', 'close_org_private_content', 'list_org_private_content',
+        'list_org_private_content_access', 'org_item_is_ownerless', 'ownerless_org_item_ids',
+        'org_item_document_ids',
+        'create_organization', 'organizations_guard_owner_columns', 'personal_org_ids_among',
+        'set_org_member_role', 'org_member_departure_preview', 'create_org_invitation',
+        'list_org_invitations', 'change_org_invitation', 'list_my_org_invitations',
+        'answer_org_invitation', 'org_api_key_status', 'org_api_key_secrets', 'save_org_api_key',
+        'delete_org_api_key', 'set_org_api_key_enabled', 'update_org_api_key_settings',
+        'touch_org_api_key', 'check_org_private_content_access', 'audit_organization_names',
+        'record_audit_event'
+      )
+  loop
+    execute format('revoke all on function %s from public, anon, authenticated', f);
+    execute format('grant execute on function %s to service_role', f);
+  end loop;
+end;
+$$;
+
+-- Request-path entry points: each binds its acting user to the caller and
+-- authorizes what it names.
+grant execute on function
+  public.create_organization(text, uuid),
+  public.soft_delete_organization(uuid, uuid),
+  public.restore_organization(uuid, uuid),
+  public.personal_org_ids_among(uuid[]),
+  public.set_org_member_role(uuid, uuid, uuid, text),
+  public.remove_org_member(uuid, uuid, uuid, uuid),
+  public.org_member_departure_preview(uuid, uuid[], uuid),
+  public.create_org_invitation(uuid, uuid, text, text),
+  public.list_org_invitations(uuid, uuid),
+  public.change_org_invitation(uuid, uuid, uuid, text),
+  public.list_my_org_invitations(text),
+  public.answer_org_invitation(uuid, uuid, text, boolean),
+  public.org_api_key_status(uuid),
+  public.org_api_key_secrets(uuid),
+  public.save_org_api_key(uuid, text, text, text, text, jsonb, uuid),
+  public.delete_org_api_key(uuid, text),
+  public.set_org_api_key_enabled(uuid, text, boolean),
+  public.update_org_api_key_settings(uuid, text, jsonb),
+  public.touch_org_api_key(uuid, timestamptz),
+  public.replace_org_router_models(uuid, text, text[]),
+  public.org_item_is_ownerless(text, uuid),
+  public.ownerless_org_item_ids(uuid[]),
+  public.list_org_departure_archives(uuid, uuid, integer, integer),
+  public.list_org_departure_work(uuid, uuid, integer),
+  public.resolve_org_departure_archive(uuid, uuid, uuid, uuid, boolean),
+  public.list_org_private_content(uuid, uuid, integer, integer, text),
+  public.set_org_private_content_permission(uuid, uuid, uuid, boolean),
+  public.open_org_private_content(uuid, uuid, text, uuid),
+  public.close_org_private_content(uuid, uuid, text, uuid),
+  public.list_org_private_content_access(uuid[], text, integer),
+  public.check_org_private_content_access(uuid, text, uuid, text),
+  public.organization_audit_events_page(uuid, uuid, text, jsonb, text, text, integer, integer),
+  public.organization_audit_actors(uuid, uuid, text, integer, integer),
+  public.audit_organization_names(uuid[], uuid),
+  public.record_audit_event(uuid, text, text, text, text, uuid, uuid, uuid, uuid, uuid, text, jsonb, text)
+to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_12_rls_projects.sql ----
+
+-- Projects as the signed-in user.
+--
+-- Opens projects and project_subfolders to the `authenticated` role under
+-- row-level security, keeps the two permission tables (project_access_grants
+-- and project_org_access_overrides) closed to direct writes, and makes the
+-- project functions the backend calls over /rpc safe to call as the user.
+--
+-- The access rule is the schema's own, public.project_access_role, which
+-- encodes the ladder in src/lib/permissions.ts and checkProjectAccess in
+-- src/lib/access.ts:
+--
+--   viewer  reads the project and everything in it
+--   editor  edits content and organises folders
+--   owner   changes settings, sharing and visibility, and deletes it
+--
+-- A personal project belongs to its creator and to the addresses it is shared
+-- with (project_access_grants). An organization's project is private to its
+-- creator until it is opened to the organization (every member is an editor)
+-- or shared with members (project_org_access_overrides, which can also deny).
+-- Organization owners own what is public and what has no owner left. An
+-- archived project, or one in a deleted organization, grants nothing.
+--
+-- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- Verdict helpers
+-- ---------------------------------------------------------------------------
+
+-- Every project the caller can open, with the role they hold. The same answer
+-- as public.project_list_access(caller, caller's confirmed address) (see
+-- rlsProjects.supabase.test.ts, which compares the two), computed as one
+-- set-based query instead of one project_access_role call per candidate:
+-- authz.project_ids() takes about 0.8 s for the owner of an organization with
+-- 3,000 projects, this takes about 6 ms. Policies on tables that are listed in
+-- bulk use this one.
+create or replace function authz.accessible_projects()
+returns table (project_id uuid, role text)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with me as materialized (
+    select authz.uid() as id, authz.email() as email
+  ),
+  ladder as (
+    -- Personal projects the caller created.
+    select p.id, 'owner'::text as role
+    from me
+    join public.projects p on p.user_id = me.id
+    where p.org_id is null and p.archived_at is null
+    union all
+    -- Personal projects shared with the caller's confirmed address.
+    select p.id, g.role
+    from me
+    join public.project_access_grants g on g.email = me.email
+    join public.projects p on p.id = g.project_id
+    where me.email <> ''
+      and p.org_id is null
+      and p.archived_at is null
+      and p.user_id is distinct from me.id
+    union all
+    -- Projects of live organizations the caller belongs to. Only rows the
+    -- ladder can admit are candidates: the caller's own, public ones, any
+    -- with an override for the caller, and all of them for an org owner.
+    select p.id,
+      case
+        when p.user_id = m.user_id then 'owner'
+        when m.role = 'owner' and (
+          p.visibility = 'organization'
+          or (
+            not exists (
+              select 1 from public.org_members creator
+              where creator.org_id = p.org_id and creator.user_id = p.user_id
+            )
+            and not exists (
+              select 1 from public.project_org_access_overrides oo
+              where oo.project_id = p.id and oo.role = 'owner'
+            )
+          )
+        ) then 'owner'
+        when ov.role = 'deny' then null
+        when ov.role in ('owner', 'editor', 'viewer') then ov.role
+        when p.visibility = 'organization' then 'editor'
+        else null
+      end
+    from me
+    join public.org_members m on m.user_id = me.id
+    join public.organizations o on o.id = m.org_id and o.deleted_at is null
+    join public.projects p on p.org_id = m.org_id and p.archived_at is null
+    left join public.project_org_access_overrides ov
+      on ov.project_id = p.id and ov.org_id = p.org_id and ov.user_id = m.user_id
+    where p.user_id = m.user_id
+       or p.visibility = 'organization'
+       or m.role = 'owner'
+       or ov.role is not null
+  ),
+  opened as (
+    -- Private work an organization administrator opened on the record.
+    select p.id,
+      public.org_private_access_role(p.org_id, 'project', p.id, me.id::text) as role
+    from me
+    join public.org_private_content_access a
+      on a.user_id = me.id and a.kind = 'project'
+    join public.projects p on p.id = a.item_id
+  )
+  select coalesce(l.id, x.id), coalesce(l.role, x.role)
+  from (select * from ladder where ladder.role is not null) l
+  full join opened x on x.id = l.id
+  where coalesce(l.role, x.role) is not null;
+$$;
+
+-- Ids only, for policies:  using (project_id in (select authz.accessible_project_ids()))
+create or replace function authz.accessible_project_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select a.project_id from authz.accessible_projects() a;
+$$;
+
+-- A folder's parent must be a folder of the same project, and never the
+-- folder itself or one of its descendants (a cycle).
+create or replace function authz.project_folder_parent_ok(
+  p_project_id uuid,
+  p_parent_id uuid,
+  p_folder_id uuid
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with recursive ancestors(id, parent_id, depth) as (
+    select f.id, f.parent_folder_id, 1
+    from public.project_subfolders f
+    where f.id = p_parent_id and f.project_id = p_project_id
+    union
+    select f.id, f.parent_folder_id, a.depth + 1
+    from public.project_subfolders f
+    join ancestors a on f.id = a.parent_id
+    where a.depth < 10000
+  )
+  select p_parent_id is null
+    or (
+      exists (select 1 from ancestors where ancestors.id = p_parent_id)
+      and (
+        p_folder_id is null
+        or not exists (select 1 from ancestors where ancestors.id = p_folder_id)
+      )
+    );
+$$;
+
+-- deleteProjectFolder (modules/projects/projects.folders.ts): an owner may
+-- delete any folder; an editor only a subtree holding no document somebody
+-- else created (a document without a creator counts as somebody else's).
+create or replace function authz.project_folder_delete_allowed(p_folder_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce((
+    select case authz.project_role(f.project_id)
+      when 'owner' then true
+      when 'editor' then not exists (
+        with recursive tree(id) as (
+          select p_folder_id
+          union
+          select c.id
+          from public.project_subfolders c
+          join tree t on c.parent_folder_id = t.id
+        )
+        select 1
+        from public.documents d
+        join tree t on d.folder_id = t.id
+        where d.user_id is distinct from authz.uid()
+      )
+      else false
+    end
+    from public.project_subfolders f
+    where f.id = p_folder_id
+  ), false);
+$$;
+
+revoke all on function
+  authz.accessible_projects(),
+  authz.accessible_project_ids(),
+  authz.project_folder_parent_ok(uuid, uuid, uuid),
+  authz.project_folder_delete_allowed(uuid)
+from public, anon;
+
+grant execute on function
+  authz.accessible_projects(),
+  authz.accessible_project_ids(),
+  authz.project_folder_parent_ok(uuid, uuid, uuid),
+  authz.project_folder_delete_allowed(uuid)
+to authenticated, service_role;
+
+-- The role a given user holds on a project, for the guarded write functions
+-- below. Internal: callers bind p_actor_id to the caller first (a signed-in
+-- user can only ask about themselves; the trusted path names the actor). The
+-- address is the actor's confirmed one, read from auth.users.
+create or replace function public.project_actor_role(p_project_id uuid, p_actor_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select public.project_access_role(
+    p.id,
+    p.user_id,
+    p.org_id,
+    p_actor_id::text,
+    coalesce((
+      select lower(u.email) from auth.users u
+      where u.id = p_actor_id
+        and u.email is not null
+        and u.email_confirmed_at is not null
+    ), '')
+  )
+  from public.projects p
+  where p.id = p_project_id;
+$$;
+
+revoke all on function public.project_actor_role(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.project_actor_role(uuid, uuid) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Rule functions stay internal
+-- ---------------------------------------------------------------------------
+--
+-- They take the user to judge as a parameter, so they are never endpoints.
+-- The authz helpers and the guarded functions below call them as their owner.
+
+revoke all on function public.project_access_role(uuid, uuid, uuid, text, text) from public, anon, authenticated;
+revoke all on function public.project_is_ownerless(uuid, uuid, uuid) from public, anon, authenticated;
+revoke all on function public.project_list_access(text, text, text) from public, anon, authenticated;
+revoke all on function public.project_access_scope(uuid, uuid, text) from public, anon, authenticated;
+grant execute on function
+  public.project_access_role(uuid, uuid, uuid, text, text),
+  public.project_is_ownerless(uuid, uuid, uuid),
+  public.project_list_access(text, text, text),
+  public.project_access_scope(uuid, uuid, text)
+to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Trigger functions on the project tables
+-- ---------------------------------------------------------------------------
+--
+-- Triggers now fire as the user. Each of these reads or writes a table the
+-- user has no rights on (or locks a row FOR UPDATE / KEY SHARE, which needs
+-- UPDATE privilege), so each runs as its owner with a fixed search_path. None
+-- takes direction from a column the user controls beyond the row being
+-- written: each touches only rows keyed by that row's own id, or validates.
+
+-- Fires on documents, chats and tabular_reviews: a child of a project takes
+-- the project's organization. Reading (and key-share locking) the project
+-- must not depend on the writer's own rights to the project row; the child
+-- table's own policies decide whether the write is allowed at all.
+-- Fires on org_members: a member promoted to organization owner needs no
+-- override on a public item any more.
+revoke all on function
+  public.clear_org_private_item_access(),
+  public.org_archive_deleted_item(),
+  public.cleanup_inherited_direct_grants(),
+  public.require_active_organization(),
+  public.sync_project_child_org_id(),
+  public.validate_direct_access_scope(),
+  public.validate_org_access_override(),
+  public.cleanup_org_admin_access_overrides()
+from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- projects: open, bounded by policies
+-- ---------------------------------------------------------------------------
+--
+-- Read: any role. Change: owners only, and only the settings the app edits
+-- (updateProject): name, cm_number, practice, visibility, updated_at. The
+-- creator (user_id), the organization (org_id), the archive mark and the
+-- creation time are not writable at all, so a project cannot be moved to
+-- another owner or workspace, or taken out of an organization's archive, by
+-- an update. Create: only through create_project_with_memory. Delete: owners.
+
+alter table public.projects enable row level security;
+revoke all on public.projects from anon, authenticated;
+grant select, delete on public.projects to authenticated;
+grant update (name, cm_number, practice, visibility, updated_at) on public.projects to authenticated;
+
+drop policy if exists projects_select_member on public.projects;
+create policy projects_select_member on public.projects
+  for select to authenticated
+  using (id in (select authz.accessible_project_ids()));
+
+drop policy if exists projects_update_owner on public.projects;
+create policy projects_update_owner on public.projects
+  for update to authenticated
+  using (authz.project_role(id) = 'owner')
+  with check (authz.project_role(id) = 'owner');
+
+drop policy if exists projects_delete_owner on public.projects;
+create policy projects_delete_owner on public.projects
+  for delete to authenticated
+  using (authz.project_role(id) = 'owner');
+
+-- ---------------------------------------------------------------------------
+-- project_subfolders: open, bounded by policies
+-- ---------------------------------------------------------------------------
+--
+-- Read: any role on the project. Create, rename and move: editors
+-- (docs.organize), as themselves, under a parent in the same project and
+-- never into a cycle. Delete: deleteProjectFolder's rule. A folder cannot be
+-- moved to another project or re-attributed (project_id and user_id are not
+-- updatable).
+
+alter table public.project_subfolders enable row level security;
+revoke all on public.project_subfolders from anon, authenticated;
+grant select, delete on public.project_subfolders to authenticated;
+grant insert (project_id, user_id, name, parent_folder_id) on public.project_subfolders to authenticated;
+grant update (name, parent_folder_id, updated_at) on public.project_subfolders to authenticated;
+
+drop policy if exists project_subfolders_select_member on public.project_subfolders;
+create policy project_subfolders_select_member on public.project_subfolders
+  for select to authenticated
+  using (project_id in (select authz.accessible_project_ids()));
+
+drop policy if exists project_subfolders_insert_editor on public.project_subfolders;
+create policy project_subfolders_insert_editor on public.project_subfolders
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and authz.role_at_least(authz.project_role(project_id), 'editor')
+    and authz.project_folder_parent_ok(project_id, parent_folder_id, id)
+  );
+
+drop policy if exists project_subfolders_update_editor on public.project_subfolders;
+create policy project_subfolders_update_editor on public.project_subfolders
+  for update to authenticated
+  using (authz.role_at_least(authz.project_role(project_id), 'editor'))
+  with check (
+    authz.role_at_least(authz.project_role(project_id), 'editor')
+    and authz.project_folder_parent_ok(project_id, parent_folder_id, id)
+  );
+
+drop policy if exists project_subfolders_delete_editor on public.project_subfolders;
+create policy project_subfolders_delete_editor on public.project_subfolders
+  for delete to authenticated
+  using (authz.project_folder_delete_allowed(id));
+
+-- ---------------------------------------------------------------------------
+-- project_access_grants: readable roster, closed to writes
+-- ---------------------------------------------------------------------------
+--
+-- Everyone who can open a personal project sees who it is shared with and at
+-- which role (GET /projects/:id/people serves that roster at every tier), and
+-- each person sees the grants addressed to their own confirmed address. Who
+-- granted it and when changed (created_by, updated_at) is the management
+-- surface: owners read full rows through list_project_access_grants. Every
+-- change goes through the guarded functions below.
+
+alter table public.project_access_grants enable row level security;
+revoke all on public.project_access_grants from anon, authenticated;
+grant select (id, project_id, email, role, created_at) on public.project_access_grants to authenticated;
+
+drop policy if exists project_access_grants_select_member on public.project_access_grants;
+create policy project_access_grants_select_member on public.project_access_grants
+  for select to authenticated
+  using (
+    email = (select authz.email())
+    or project_id in (select authz.accessible_project_ids())
+  );
+
+-- ---------------------------------------------------------------------------
+-- project_org_access_overrides: readable roster, closed to writes
+-- ---------------------------------------------------------------------------
+--
+-- The organization roster of a project (who holds which role, and who is
+-- walled off) is shown to everyone who can open it; each member also sees the
+-- overrides that name them. assigned_by and updated_at are not exposed.
+
+alter table public.project_org_access_overrides enable row level security;
+revoke all on public.project_org_access_overrides from anon, authenticated;
+grant select (id, project_id, org_id, user_id, role, created_at) on public.project_org_access_overrides to authenticated;
+
+drop policy if exists project_org_access_overrides_select_member on public.project_org_access_overrides;
+create policy project_org_access_overrides_select_member on public.project_org_access_overrides
+  for select to authenticated
+  using (
+    user_id = (select authz.uid())
+    or project_id in (select authz.accessible_project_ids())
+  );
+
+-- ---------------------------------------------------------------------------
+-- Sharing: the only way to change grants and overrides
+-- ---------------------------------------------------------------------------
+--
+-- Each requires the actor to be an owner of the project (`access.manage`)
+-- and repeats the application's validation (src/lib/projectAccess.ts,
+-- src/lib/orgAccessOverrides.ts, modules/projects/projects.access.ts).
+-- Validation failures raise 22023 with the message the API returns.
+
+create or replace function public.upsert_project_access_grant(
+  p_project_id uuid,
+  p_email text,
+  p_role text,
+  p_actor_id uuid
+)
+returns public.project_access_grants
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_email text := lower(btrim(coalesce(p_email, '')));
+  v_project public.projects;
+  v_actor_email text;
+  v_row public.project_access_grants;
+begin
+  perform authz.assert_actor(p_actor_id);
+  select * into v_project from public.projects p where p.id = p_project_id;
+  if not found
+     or public.project_actor_role(p_project_id, p_actor_id) is distinct from 'owner' then
+    raise exception 'Only a project owner can change who has access.' using errcode = '42501';
+  end if;
+  if v_project.org_id is not null then
+    raise exception 'Direct grants are not allowed for organization or inherited content'
+      using errcode = '22023';
+  end if;
+  if v_email = '' or position('@' in v_email) = 0 then
+    raise exception 'A valid email address is required' using errcode = '22023';
+  end if;
+  if p_role is null or p_role not in ('owner', 'editor', 'viewer') then
+    raise exception 'role must be owner, editor or viewer' using errcode = '22023';
+  end if;
+  select lower(u.email) into v_actor_email
+  from auth.users u
+  where u.id = p_actor_id and u.email_confirmed_at is not null;
+  if v_email = v_actor_email then
+    raise exception 'You cannot share a project with yourself.' using errcode = '22023';
+  end if;
+  if exists (
+    select 1 from public.user_profiles up
+    where up.user_id = v_project.user_id and lower(btrim(up.email)) = v_email
+  ) then
+    raise exception 'The project creator already has owner access' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.user_profiles up where up.email = v_email) then
+    raise exception '% does not belong to a Mike user.', v_email using errcode = '22023';
+  end if;
+
+  insert into public.project_access_grants (project_id, email, role, created_by, updated_at)
+  values (p_project_id, v_email, p_role, p_actor_id, now())
+  on conflict (project_id, email) do update
+    set role = excluded.role,
+        created_by = excluded.created_by,
+        updated_at = excluded.updated_at
+  returning * into v_row;
+  return v_row;
+end;
+$$;
+
+create or replace function public.delete_project_access_grant(
+  p_project_id uuid,
+  p_email text,
+  p_actor_id uuid
+)
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare v_removed integer;
+begin
+  perform authz.assert_actor(p_actor_id);
+  if public.project_actor_role(p_project_id, p_actor_id) is distinct from 'owner' then
+    raise exception 'Only a project owner can change who has access.' using errcode = '42501';
+  end if;
+  delete from public.project_access_grants g
+  where g.project_id = p_project_id
+    and g.email = lower(btrim(coalesce(p_email, '')));
+  get diagnostics v_removed = row_count;
+  return v_removed > 0;
+end;
+$$;
+
+-- The management view of a personal project's grants (GET /projects/:id/access):
+-- full rows, owners only.
+create or replace function public.list_project_access_grants(
+  p_project_id uuid,
+  p_actor_id uuid
+)
+returns setof public.project_access_grants
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_actor_id);
+  if public.project_actor_role(p_project_id, p_actor_id) is distinct from 'owner' then
+    raise exception 'Only a project owner can change who has access.' using errcode = '42501';
+  end if;
+  return query
+    select g.* from public.project_access_grants g
+    where g.project_id = p_project_id
+    order by g.created_at, g.id;
+end;
+$$;
+
+-- Give organization members a role on an organization's project, or deny
+-- them. One statement for the whole list: a refusal writes nothing.
+create or replace function public.set_project_org_access_overrides(
+  p_project_id uuid,
+  p_user_ids uuid[],
+  p_role text,
+  p_actor_id uuid
+)
+returns setof public.project_org_access_overrides
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_project public.projects;
+  v_target uuid;
+  v_member_role text;
+begin
+  perform authz.assert_actor(p_actor_id);
+  select * into v_project from public.projects p where p.id = p_project_id;
+  if not found
+     or public.project_actor_role(p_project_id, p_actor_id) is distinct from 'owner' then
+    raise exception 'Only a project owner can change who has access.' using errcode = '42501';
+  end if;
+  if v_project.org_id is null then
+    raise exception 'Organization access overrides require an organization project'
+      using errcode = '22023';
+  end if;
+  if p_role is null or p_role not in ('owner', 'editor', 'viewer', 'deny') then
+    raise exception 'role must be owner, editor, viewer or deny' using errcode = '22023';
+  end if;
+  foreach v_target in array coalesce(p_user_ids, array[]::uuid[]) loop
+    if v_target is null then
+      raise exception 'Only current organization members can be assigned a role'
+        using errcode = '22023';
+    end if;
+    if v_target = p_actor_id then
+      raise exception 'You cannot share a project with yourself.' using errcode = '22023';
+    end if;
+    select m.role into v_member_role
+    from public.org_members m
+    where m.org_id = v_project.org_id and m.user_id = v_target;
+    if not found then
+      raise exception 'Only current organization members can be assigned a role'
+        using errcode = '22023';
+    end if;
+    if v_target = v_project.user_id then
+      raise exception 'The creator is always an owner' using errcode = '22023';
+    end if;
+    if v_member_role = 'owner' and v_project.visibility = 'organization' then
+      raise exception 'Organization owners always own a public item' using errcode = '22023';
+    end if;
+  end loop;
+
+  return query
+    insert into public.project_org_access_overrides as o
+      (project_id, org_id, user_id, role, assigned_by, updated_at)
+    select p_project_id, v_project.org_id, t.user_id, p_role, p_actor_id, now()
+    from (select distinct u as user_id from unnest(p_user_ids) u) t
+    on conflict (project_id, user_id) do update
+      set role = excluded.role,
+          assigned_by = excluded.assigned_by,
+          updated_at = excluded.updated_at
+    returning o.*;
+end;
+$$;
+
+create or replace function public.delete_project_org_access_override(
+  p_project_id uuid,
+  p_user_id uuid,
+  p_actor_id uuid
+)
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare v_removed integer;
+begin
+  perform authz.assert_actor(p_actor_id);
+  if public.project_actor_role(p_project_id, p_actor_id) is distinct from 'owner' then
+    raise exception 'Only a project owner can change who has access.' using errcode = '42501';
+  end if;
+  delete from public.project_org_access_overrides o
+  where o.project_id = p_project_id and o.user_id = p_user_id;
+  get diagnostics v_removed = row_count;
+  return v_removed > 0;
+end;
+$$;
+
+revoke all on function
+  public.upsert_project_access_grant(uuid, text, text, uuid),
+  public.delete_project_access_grant(uuid, text, uuid),
+  public.list_project_access_grants(uuid, uuid),
+  public.set_project_org_access_overrides(uuid, uuid[], text, uuid),
+  public.delete_project_org_access_override(uuid, uuid, uuid)
+from public, anon;
+grant execute on function
+  public.upsert_project_access_grant(uuid, text, text, uuid),
+  public.delete_project_access_grant(uuid, text, uuid),
+  public.list_project_access_grants(uuid, uuid),
+  public.set_project_org_access_overrides(uuid, uuid[], text, uuid),
+  public.delete_project_org_access_override(uuid, uuid, uuid)
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Creating a project
+-- ---------------------------------------------------------------------------
+--
+-- The only way a user creates a project (createProject). It inserts the
+-- project and its memory setting in one transaction. A signed-in user creates
+-- only as themselves, with a non-blank name, and only in a live team
+-- organization they belong to (or personally, with no organization). The row
+-- is always created private; createProject opens it afterwards as its owner.
+
+revoke all on function public.create_project_with_memory(uuid, text, text, text, uuid, boolean) from public, anon;
+grant execute on function public.create_project_with_memory(uuid, text, text, text, uuid, boolean) to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Folder paths (folder uploads)
+-- ---------------------------------------------------------------------------
+--
+-- Runs as the caller: every folder it reads or creates passes the
+-- project_subfolders policies. It creates folders only as the caller, and
+-- only for an editor of the project.
+
+revoke all on function public.resolve_project_folder_path(uuid, uuid, uuid, text[], text) from public, anon;
+grant execute on function public.resolve_project_folder_path(uuid, uuid, uuid, text[], text) to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Ownerless organization items
+-- ---------------------------------------------------------------------------
+--
+-- checkProjectAccess, the accessible-project list and the organization's
+-- resource list ask these only for organizations the caller owns. A
+-- signed-in caller gets an answer only there: elsewhere false / nothing.
+
+create or replace function public.org_item_is_ownerless(p_kind text, p_item_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case p_kind
+    when 'project' then coalesce((
+      select public.project_is_ownerless(p.id, p.user_id, p.org_id)
+      from public.projects p
+      where p.id = p_item_id
+        and (authz.is_trusted_caller() or authz.is_org_owner(p.org_id))
+    ), false)
+    when 'skill' then coalesce((
+      select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
+      from public.skills w
+      where w.id = p_item_id
+        and (authz.is_trusted_caller() or authz.is_org_owner(w.org_id))
+    ), false)
+    else false
+  end;
+$$;
+
+create or replace function public.ownerless_org_item_ids(p_org_ids uuid[])
+returns table(kind text, item_id uuid)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  -- project_is_ownerless / skill_is_ownerless, written as anti-joins so
+  -- the planner evaluates them for the whole set at once instead of calling
+  -- a function (three subqueries) per private item. Keep the conditions in
+  -- step with those functions: not archived, creator no longer a member of
+  -- the item's organization, and no 'owner' override.
+  with orgs as materialized (
+    select distinct requested.id
+    from unnest(p_org_ids) as requested(id)
+    where authz.is_trusted_caller() or authz.is_org_owner(requested.id)
+  )
+  select 'project'::text, p.id
+  from public.projects p
+  where p.org_id in (select orgs.id from orgs)
+    and p.visibility <> 'organization'
+    and p.archived_at is null
+    and not exists (
+      select 1 from public.org_members creator
+      where creator.org_id = p.org_id and creator.user_id = p.user_id
+    )
+    and not exists (
+      select 1 from public.project_org_access_overrides o
+      where o.project_id = p.id and o.role = 'owner'
+    )
+  union all
+  select 'skill'::text, w.id
+  from public.skills w
+  where w.org_id in (select orgs.id from orgs)
+    and w.visibility <> 'organization'
+    and w.archived_at is null
+    and not exists (
+      select 1 from public.org_members creator
+      where creator.org_id = w.org_id and creator.user_id = w.user_id
+    )
+    and not exists (
+      select 1 from public.skill_org_access_overrides o
+      where o.skill_id = w.id and o.role = 'owner'
+    );
+$$;
+
+revoke all on function public.org_item_is_ownerless(text, uuid) from public, anon;
+revoke all on function public.ownerless_org_item_ids(uuid[]) from public, anon;
+grant execute on function public.org_item_is_ownerless(text, uuid) to authenticated, service_role;
+grant execute on function public.ownerless_org_item_ids(uuid[]) to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Project lists
+-- ---------------------------------------------------------------------------
+--
+-- The overview, id, summary, filter and directory-search lists. Each was an
+-- invoker function trusting p_user_id / p_user_email, reading membership,
+-- grant and override tables the caller cannot read in full. Each now runs as
+-- its owner, is bound to the caller first (42501 otherwise), and returns
+-- exactly what it returned before for the same user.
+
+-- The unpaginated list (sidebar and legacy pickers).
+revoke all on function
+  public.get_projects_overview(text, text, text, integer, integer, text, text, text, text, text, text, boolean),
+  public.get_projects_overview(text, text),
+  public.get_project_ids_overview(text, text, text, text, text, text, integer, integer, text),
+  public.get_project_summaries(text, text, integer, integer, text),
+  public.get_project_filter_options(text, text, text),
+  public.search_project_directory(text, text, text, integer, integer, text)
+from public, anon;
+grant execute on function
+  public.get_projects_overview(text, text, text, integer, integer, text, text, text, text, text, text, boolean),
+  public.get_projects_overview(text, text),
+  public.get_project_ids_overview(text, text, text, text, text, text, integer, integer, text),
+  public.get_project_summaries(text, text, integer, integer, text),
+  public.get_project_filter_options(text, text, text),
+  public.search_project_directory(text, text, text, integer, integer, text)
+to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_13_rls_documents.sql ----
+
+-- Documents, the library and uploads, as the signed-in user.
+--
+-- These rows point at stored files: document_versions.storage_path and
+-- pdf_storage_path, upload_session_files.staging_storage_path and
+-- sealed_storage_path are storage keys. A user who could write one could
+-- point a row they own at another user's file and download it through the
+-- backend, so no user writes a storage key column, directly or through a
+-- parameter. Versions are created and replaced only by the functions below,
+-- which accept a key only in the exact form the backend computes for the
+-- caller and the document (authz.document_storage_key_ok); upload keys are
+-- recomputed from the session and file ids.
+--
+--   documents               open: read by the document's access rule, written
+--                           within the caller's container role
+--   document_versions       read like the document; only `filename` is
+--                           writable directly (rename), everything else goes
+--                           through create/update/delete/activate functions
+--   document_edits          read like the document; editors record and
+--                           resolve tracked changes
+--   document_version_texts  read like the document; written by the worker
+--   library_folders         open: the caller's own folders
+--   upload_sessions,        read: the caller's own; writes are the status
+--   upload_session_files    transitions the request path makes, checked by
+--                           a trigger; keys, sizes and ids are not writable
+--   upload_processing_jobs  closed (a queue)
+--
+-- Depends on 20261216_01 and 20261216_02. Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- Verdict helpers
+-- ---------------------------------------------------------------------------
+
+-- The caller's role on a document described by its column values: the same
+-- rule as authz.document_role (and ensureDocAccess), but for a row that may
+-- not be stored yet, so it can sit in an insert/update WITH CHECK.
+create or replace function authz.document_role_of(
+  p_document_id uuid,
+  p_user_id uuid,
+  p_project_id uuid,
+  p_skill_id uuid,
+  p_org_id uuid
+)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when not public.org_is_active(p_org_id) then null
+    when p_project_id is not null then authz.project_role(p_project_id)
+    when p_skill_id is not null then (
+      select case
+        when w.visibility = 'organization'
+          and w.user_id is distinct from authz.uid()
+          and not authz.is_org_admin(w.org_id)
+          and authz.skill_role(w.id) is not null
+        then 'viewer'
+        else authz.skill_role(w.id)
+      end
+      from public.skills w
+      where w.id = p_skill_id
+    )
+    when p_user_id = authz.uid() and (
+      not public.org_is_team(p_org_id)
+      or authz.org_role(p_org_id) is not null
+    ) then 'owner'
+    when p_document_id is not null
+      and public.org_private_document_access(p_org_id, p_document_id, authz.uid()::text)
+    then 'viewer'
+    else null
+  end;
+$$;
+
+-- Documents outside any project or skill that the caller may read through
+-- an opened private-content grant (organization owners, and admins allowed
+-- to see private content). Same answer as public.org_private_document_access
+-- for every such document, computed once per statement for the select policy.
+create or replace function authz.private_document_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select distinct d.id
+  from public.org_private_content_access a
+  cross join lateral (
+    select a.item_id as document_id where a.kind = 'document'
+    union all
+    select x.document_id
+    from public.org_item_document_ids(a.kind, a.item_id) x
+    where a.kind <> 'document'
+  ) ids
+  join public.documents d
+    on d.id = ids.document_id
+   and d.org_id = a.org_id
+   and d.archived_at is null
+   and d.project_id is null
+   and d.skill_id is null
+  where a.user_id = authz.uid()
+    and public.can_access_org_private_content(a.org_id, a.user_id)
+    and exists (
+      select 1 from public.org_private_content_item(a.org_id, a.kind, a.item_id)
+    );
+$$;
+
+-- canManageDocument (modules/documents/documents.access.ts): content.edit
+-- where the document lives, and either a skill document, its creator, or the
+-- container's owner once the creator's account is gone. Replacing or
+-- deleting versions and deleting one document use this.
+create or replace function authz.document_can_manage(p_document_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce((
+    select authz.role_at_least(r.role, 'editor')
+      and (
+        d.skill_id is not null
+        or d.user_id = authz.uid()
+        or (d.user_id is null and r.role = 'owner')
+      )
+    from public.documents d
+    cross join lateral (
+      select authz.document_role_of(d.id, d.user_id, d.project_id, d.skill_id, d.org_id) as role
+    ) r
+    where d.id = p_document_id
+  ), false);
+$$;
+
+-- Deleting a document row: canManageDocument, or a project owner removing a
+-- folder's contents (projects.folders: container.delete covers colleagues'
+-- documents in the project).
+create or replace function authz.document_can_delete(p_document_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select authz.document_can_manage(p_document_id)
+    or coalesce((
+      select d.project_id is not null
+        and authz.project_role(d.project_id) = 'owner'
+      from public.documents d
+      where d.id = p_document_id
+    ), false);
+$$;
+
+-- content.edit on a stored document.
+create or replace function authz.document_editable(p_document_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select authz.role_at_least(authz.document_role(p_document_id), 'editor');
+$$;
+
+-- Whether a documents row, as it would be written, is one the caller may
+-- hold: content.edit in its container, a project folder of the same project,
+-- the caller's own library folder of the same kind and workspace, a skill in
+-- the document's organization, and a workspace the caller belongs to.
+create or replace function authz.document_row_writable(
+  p_document_id uuid,
+  p_user_id uuid,
+  p_project_id uuid,
+  p_skill_id uuid,
+  p_org_id uuid,
+  p_folder_id uuid,
+  p_library_folder_id uuid,
+  p_library_kind text
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select authz.role_at_least(
+      authz.document_role_of(p_document_id, p_user_id, p_project_id, p_skill_id, p_org_id),
+      'editor'
+    )
+    and (p_project_id is null or p_skill_id is null)
+    and (
+      p_folder_id is null
+      or (
+        p_project_id is not null
+        and exists (
+          select 1 from public.project_subfolders f
+          where f.id = p_folder_id and f.project_id = p_project_id
+        )
+      )
+    )
+    and (
+      p_library_folder_id is null
+      or (
+        p_project_id is null and p_skill_id is null
+        and exists (
+          select 1 from public.library_folders lf
+          where lf.id = p_library_folder_id
+            and lf.user_id = authz.uid()
+            and lf.user_id = p_user_id
+            and lf.library_kind = p_library_kind
+            and lf.org_id is not distinct from p_org_id
+        )
+      )
+    )
+    and (
+      p_skill_id is null
+      or exists (
+        select 1 from public.skills w
+        where w.id = p_skill_id
+          -- skills.addons files a skill's assets without an org_id.
+          and (p_org_id is null or w.org_id is not distinct from p_org_id)
+      )
+    )
+    and (
+      p_project_id is not null or p_skill_id is not null
+      or p_org_id is null or authz.org_role(p_org_id) is not null
+    );
+$$;
+
+-- One of the caller's library folders, of this kind, in this workspace.
+create or replace function authz.library_folder_usable(
+  p_folder_id uuid,
+  p_library_kind text,
+  p_org_id uuid
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.library_folders f
+    where f.id = p_folder_id
+      and f.user_id = authz.uid()
+      and f.library_kind = p_library_kind
+      and f.org_id is not distinct from p_org_id
+  );
+$$;
+
+create or replace function authz.version_in_document(p_version_id uuid, p_document_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.document_versions v
+    where v.id = p_version_id and v.document_id = p_document_id
+  );
+$$;
+
+-- Whether a document version may reference this storage key, for the
+-- caller. The backend writes a version's bytes under keys that name the
+-- acting user and the document (lib/storage.ts storageKey, versionStorageKey,
+-- generatedDocKey; lib/convert.ts convertedPdfKey; the edit writers'
+-- documents/<user>/<document>/edits/<id>.docx), so a key the caller may name
+-- is one in their own namespace for a document they can edit. Any other key
+-- (another user's, another document's, a bare path) is refused: a row that
+-- named it would let the caller download a file they were never given.
+-- The trusted path (worker, migrations) writes keys for other users.
+create or replace function authz.document_storage_key_ok(p_key text, p_document_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select authz.is_trusted_caller() or coalesce((
+    select p_key ~ (
+      '^(documents/' || x.u || '/' || x.d
+        || '/(source|versions/(' || x.slug || ')|edits/[0-9a-f]{32})\.[a-z0-9]{1,16}'
+        || '|generated/' || x.u || '/(' || x.d || '|' || x.dn || ')/generated\.[a-z0-9]{1,16}'
+        || '|converted-pdfs/' || x.u || '/' || x.d || '(/(' || x.slug || '))?\.pdf)$'
+    )
+    from (
+      select authz.uid()::text as u,
+        p_document_id::text as d,
+        replace(p_document_id::text, '-', '') as dn,
+        '[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'::text as slug
+    ) x
+    where p_key is not null and authz.uid() is not null and p_document_id is not null
+  ), false);
+$$;
+
+revoke all on function
+  authz.document_role_of(uuid, uuid, uuid, uuid, uuid),
+  authz.private_document_ids(),
+  authz.document_can_manage(uuid),
+  authz.document_can_delete(uuid),
+  authz.document_editable(uuid),
+  authz.document_row_writable(uuid, uuid, uuid, uuid, uuid, uuid, uuid, text),
+  authz.library_folder_usable(uuid, text, uuid),
+  authz.version_in_document(uuid, uuid),
+  authz.document_storage_key_ok(text, uuid)
+from public, anon;
+
+grant execute on function
+  authz.document_role_of(uuid, uuid, uuid, uuid, uuid),
+  authz.private_document_ids(),
+  authz.document_can_manage(uuid),
+  authz.document_can_delete(uuid),
+  authz.document_editable(uuid),
+  authz.document_row_writable(uuid, uuid, uuid, uuid, uuid, uuid, uuid, text),
+  authz.library_folder_usable(uuid, text, uuid),
+  authz.version_in_document(uuid, uuid)
+to authenticated, service_role;
+
+-- Only definer functions (owned by the migration role) use the key check.
+grant execute on function authz.document_storage_key_ok(text, uuid) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- documents: triggers that now fire as the user
+-- ---------------------------------------------------------------------------
+--
+-- The shared trigger functions these replaced are invoker functions that read
+-- projects and organizations FOR KEY SHARE and delete from private-content
+-- and departure tables a user cannot write. These copies are definer, act only
+-- on the row being written (OLD.id, NEW.project_id, NEW.org_id), and leave
+-- the shared functions untouched for the other tables that use them.
+
+create or replace function public.documents_sync_project_org_id()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  parent_org_id uuid;
+begin
+  if new.project_id is null then return new; end if;
+  select p.org_id into parent_org_id
+  from public.projects p where p.id = new.project_id for key share;
+  if not found then
+    raise exception 'Project not found' using errcode = '23503';
+  end if;
+  new.org_id := parent_org_id;
+  return new;
+end;
+$$;
+
+create or replace function public.documents_require_active_organization()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if tg_op = 'UPDATE' and old.org_id is not null then
+    perform 1 from public.organizations where id = old.org_id and deleted_at is null for key share;
+    if not found then raise exception 'Organization is unavailable' using errcode = '23514'; end if;
+  end if;
+  if new.org_id is not null then
+    perform 1 from public.organizations where id = new.org_id and deleted_at is null for key share;
+    if not found then raise exception 'Organization is unavailable' using errcode = '23514'; end if;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.documents_clear_org_private_item_access()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if tg_op = 'DELETE'
+    or new.org_id is distinct from old.org_id
+    or new.user_id is distinct from old.user_id
+    or new.archived_at is distinct from old.archived_at then
+    delete from public.org_private_content_access
+    where kind = 'document' and item_id = old.id;
+  end if;
+  return coalesce(new, old);
+end;
+$$;
+
+create or replace function public.documents_org_archive_deleted_item()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.org_departure_archives where kind = 'document' and item_id = old.id;
+  return old;
+end;
+$$;
+
+-- A user moves a document between containers in one way only: their own
+-- standalone document into a project of the same workspace
+-- (projects.documents assign). Everything else that changes a container or
+-- workspace is the worker's. Column grants already keep user_id, skill_id,
+-- current_version_id and archived_at out of a user's reach.
+--
+-- Invoker, and it acts only when the statement itself runs as a user
+-- (current_user = authenticated): an update made inside a definer function
+-- runs as that function's owner and is that function's to check. It is
+-- named to fire after documents_sync_project_org (BEFORE triggers fire in
+-- name order), so NEW.org_id is already the destination project's.
+create or replace function public.documents_validate_user_move()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if current_user not in ('authenticated', 'anon') then return new; end if;
+  if new.project_id is distinct from old.project_id
+     or new.skill_id is distinct from old.skill_id then
+    if (
+      old.project_id is null and old.skill_id is null
+      and new.skill_id is null and new.project_id is not null
+      and old.user_id = authz.uid()
+      and old.library_kind = 'file'
+    ) is not true then
+      raise exception 'document_container_locked' using errcode = '42501';
+    end if;
+  end if;
+  if new.org_id is distinct from old.org_id then
+    raise exception 'document_workspace_locked' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists documents_guard_user_update on public.documents;
+drop function if exists public.documents_guard_user_update();
+
+revoke all on function
+  public.documents_sync_project_org_id(),
+  public.documents_require_active_organization(),
+  public.documents_clear_org_private_item_access(),
+  public.documents_org_archive_deleted_item(),
+  public.documents_validate_user_move()
+from public, anon, authenticated;
+
+drop trigger if exists documents_sync_project_org on public.documents;
+create trigger documents_sync_project_org
+  before insert or update of project_id, org_id on public.documents
+  for each row execute function public.documents_sync_project_org_id();
+
+drop trigger if exists require_active_organization on public.documents;
+create trigger require_active_organization
+  before insert or update of org_id on public.documents
+  for each row execute function public.documents_require_active_organization();
+
+drop trigger if exists clear_org_private_item_access on public.documents;
+create trigger clear_org_private_item_access
+  after delete or update on public.documents
+  for each row execute function public.documents_clear_org_private_item_access();
+
+drop trigger if exists org_archive_cleanup on public.documents;
+create trigger org_archive_cleanup
+  after delete on public.documents
+  for each row execute function public.documents_org_archive_deleted_item();
+
+drop trigger if exists documents_validate_user_move on public.documents;
+create trigger documents_validate_user_move
+  before update on public.documents
+  for each row execute function public.documents_validate_user_move();
+
+-- ---------------------------------------------------------------------------
+-- documents: grants and policies
+-- ---------------------------------------------------------------------------
+
+alter table public.documents enable row level security;
+
+revoke all on public.documents from anon, authenticated;
+grant select, delete on public.documents to authenticated;
+grant insert (
+  id, project_id, org_id, user_id, status, folder_id, library_kind,
+  library_folder_id, skill_id
+) on public.documents to authenticated;
+grant update (
+  project_id, org_id, status, folder_id, library_folder_id, updated_at
+) on public.documents to authenticated;
+
+-- The same verdict as authz.document_role, as a union of indexable sets so a
+-- listing does not call a per-row function over the table: a project's
+-- documents follow the project, a skill's follow the skill, a standalone
+-- document is its uploader's (in Personal or a workspace they still belong
+-- to), plus standalone documents opened through private-content access.
+drop policy if exists documents_select_member on public.documents;
+create policy documents_select_member on public.documents
+  for select to authenticated
+  using (
+    (project_id is not null and project_id in (select authz.project_ids()))
+    or (
+      project_id is null and skill_id is not null
+      and skill_id in (select authz.skill_ids())
+    )
+    or (
+      project_id is null and skill_id is null
+      and user_id = (select authz.uid())
+      and (org_id is null or org_id in (select authz.org_ids()))
+    )
+    or (
+      project_id is null and skill_id is null
+      and id in (select authz.private_document_ids())
+    )
+  );
+
+drop policy if exists documents_insert_editor on public.documents;
+create policy documents_insert_editor on public.documents
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and authz.document_row_writable(
+      id, user_id, project_id, skill_id, org_id, folder_id,
+      library_folder_id, library_kind
+    )
+  );
+
+drop policy if exists documents_update_editor on public.documents;
+create policy documents_update_editor on public.documents
+  for update to authenticated
+  using (authz.document_editable(id))
+  with check (
+    authz.document_row_writable(
+      id, user_id, project_id, skill_id, org_id, folder_id,
+      library_folder_id, library_kind
+    )
+  );
+
+drop policy if exists documents_delete_manager on public.documents;
+create policy documents_delete_manager on public.documents
+  for delete to authenticated
+  using (authz.document_can_delete(id));
+
+-- ---------------------------------------------------------------------------
+-- document_versions
+-- ---------------------------------------------------------------------------
+
+alter table public.document_versions enable row level security;
+
+revoke all on public.document_versions from anon, authenticated;
+grant select on public.document_versions to authenticated;
+grant update (filename) on public.document_versions to authenticated;
+
+drop policy if exists document_versions_select_member on public.document_versions;
+create policy document_versions_select_member on public.document_versions
+  for select to authenticated
+  using (exists (select 1 from public.documents d where d.id = document_id));
+
+-- Renaming a version is content.edit (documents.versions renameVersion,
+-- documents.rename). Every other column is written by the functions below.
+drop policy if exists document_versions_update_editor on public.document_versions;
+create policy document_versions_update_editor on public.document_versions
+  for update to authenticated
+  using (authz.document_editable(document_id))
+  with check (authz.document_editable(document_id));
+
+-- ---------------------------------------------------------------------------
+-- document_edits
+-- ---------------------------------------------------------------------------
+
+alter table public.document_edits enable row level security;
+
+revoke all on public.document_edits from anon, authenticated;
+grant select on public.document_edits to authenticated;
+grant insert (
+  id, document_id, version_id, change_id, del_w_id, ins_w_id, deleted_text,
+  inserted_text, context_before, context_after, status
+) on public.document_edits to authenticated;
+grant update (status, resolved_at) on public.document_edits to authenticated;
+
+drop policy if exists document_edits_select_member on public.document_edits;
+create policy document_edits_select_member on public.document_edits
+  for select to authenticated
+  using (exists (select 1 from public.documents d where d.id = document_id));
+
+drop policy if exists document_edits_insert_editor on public.document_edits;
+create policy document_edits_insert_editor on public.document_edits
+  for insert to authenticated
+  with check (
+    status = 'pending'
+    and authz.document_editable(document_id)
+    and authz.version_in_document(version_id, document_id)
+  );
+
+drop policy if exists document_edits_update_editor on public.document_edits;
+create policy document_edits_update_editor on public.document_edits
+  for update to authenticated
+  using (authz.document_editable(document_id))
+  with check (authz.document_editable(document_id));
+
+-- ---------------------------------------------------------------------------
+-- document_version_texts
+-- ---------------------------------------------------------------------------
+
+alter table public.document_version_texts enable row level security;
+
+revoke all on public.document_version_texts from anon, authenticated;
+grant select on public.document_version_texts to authenticated;
+
+drop policy if exists document_version_texts_select_member on public.document_version_texts;
+create policy document_version_texts_select_member on public.document_version_texts
+  for select to authenticated
+  using (exists (select 1 from public.document_versions v where v.id = version_id));
+
+-- ---------------------------------------------------------------------------
+-- library_folders
+-- ---------------------------------------------------------------------------
+
+alter table public.library_folders enable row level security;
+
+revoke all on public.library_folders from anon, authenticated;
+grant select, delete on public.library_folders to authenticated;
+grant insert (user_id, library_kind, name, parent_folder_id, org_id)
+  on public.library_folders to authenticated;
+grant update (name, parent_folder_id, updated_at)
+  on public.library_folders to authenticated;
+
+-- A library folder is its owner's alone, in Personal or in a workspace they
+-- still belong to.
+drop policy if exists library_folders_select_owner on public.library_folders;
+create policy library_folders_select_owner on public.library_folders
+  for select to authenticated
+  using (
+    user_id = (select authz.uid())
+    and (org_id is null or org_id in (select authz.org_ids()))
+  );
+
+drop policy if exists library_folders_insert_owner on public.library_folders;
+create policy library_folders_insert_owner on public.library_folders
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and (org_id is null or org_id in (select authz.org_ids()))
+    and (
+      parent_folder_id is null
+      or authz.library_folder_usable(parent_folder_id, library_kind, org_id)
+    )
+  );
+
+drop policy if exists library_folders_update_owner on public.library_folders;
+create policy library_folders_update_owner on public.library_folders
+  for update to authenticated
+  using (
+    user_id = (select authz.uid())
+    and (org_id is null or org_id in (select authz.org_ids()))
+  )
+  with check (
+    user_id = (select authz.uid())
+    and (org_id is null or org_id in (select authz.org_ids()))
+    and (
+      parent_folder_id is null
+      or (
+        parent_folder_id <> id
+        and authz.library_folder_usable(parent_folder_id, library_kind, org_id)
+      )
+    )
+  );
+
+drop policy if exists library_folders_delete_owner on public.library_folders;
+create policy library_folders_delete_owner on public.library_folders
+  for delete to authenticated
+  using (
+    user_id = (select authz.uid())
+    and (org_id is null or org_id in (select authz.org_ids()))
+  );
+
+-- ---------------------------------------------------------------------------
+-- Upload sessions
+-- ---------------------------------------------------------------------------
+--
+-- The request path seals and cancels a session by updating its own rows
+-- (modules/uploads/uploads.sessions.ts). A user may make exactly those
+-- transitions on their own session and nothing else: the trigger below
+-- allows them, stamps updated_at itself (it fences verification leases and
+-- retention), and refuses any other change. Keys, sizes, ids, results and
+-- worker state are not granted at all.
+--
+-- 'uploaded' is the client's report that its bytes are in place; nothing in
+-- the database can prove it. The worker does not trust it: it streams the
+-- sealed object, whose key is server-derived and which only the backend
+-- writes, checks its size against the size fixed at session creation, and
+-- re-authorizes the destination before writing any document row
+-- (uploads.processing.ts requireSealedFile, recheckDestination).
+--
+-- The guards are invoker and act only on statements that run as a user:
+-- the definer functions below (housekeeping in create_upload_session,
+-- refresh_upload_session_status) run as their owner and keep their own rules.
+-- As the user they read only the user's own rows, which is all they need.
+
+create or replace function public.upload_sessions_guard_user_update()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_lease constant interval := interval '5 minutes';
+begin
+  if current_user not in ('authenticated', 'anon') then return new; end if;
+  if old.user_id is distinct from authz.uid() then
+    raise exception 'upload_session_not_owned' using errcode = '42501';
+  end if;
+  if (new.id, new.user_id, new.purpose, new.destination, new.expected_file_count,
+      new.expected_total_bytes, new.expires_at, new.completed_at, new.error_code,
+      new.created_at, new.user_email)
+     is distinct from
+     (old.id, old.user_id, old.purpose, old.destination, old.expected_file_count,
+      old.expected_total_bytes, old.expires_at, old.completed_at, old.error_code,
+      old.created_at, old.user_email) then
+    raise exception 'upload_session_column_locked' using errcode = '42501';
+  end if;
+  new.updated_at := now();
+
+  if new.status = old.status then
+    -- Recording that a cancelled session's staged objects were removed.
+    if new.status <> 'cancelled' or new.cancelled_at is distinct from old.cancelled_at
+       or old.cleaned_at is not null or new.cleaned_at is null then
+      raise exception 'upload_session_transition_refused' using errcode = '42501';
+    end if;
+    new.cleaned_at := now();
+    return new;
+  end if;
+  if new.cleaned_at is distinct from old.cleaned_at then
+    raise exception 'upload_session_transition_refused' using errcode = '42501';
+  end if;
+
+  if old.status = 'pending_upload' and new.status = 'expired' then
+    if old.expires_at > now() or new.cancelled_at is distinct from old.cancelled_at then
+      raise exception 'upload_session_transition_refused' using errcode = '42501';
+    end if;
+    return new;
+  end if;
+
+  if new.status = 'cancelled' and (
+    old.status = 'pending_upload'
+    or (old.status = 'verifying' and old.updated_at <= now() - v_lease)
+  ) then
+    if exists (
+      select 1 from public.upload_session_files f
+      where f.session_id = old.id
+        and f.status in ('uploaded', 'processing', 'completed')
+    ) then
+      raise exception 'upload_session_files_in_progress' using errcode = '42501';
+    end if;
+    new.cancelled_at := now();
+    return new;
+  end if;
+
+  raise exception 'upload_session_transition_refused' using errcode = '42501';
+end;
+$$;
+
+create or replace function public.upload_session_files_guard_user_update()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_session public.upload_sessions%rowtype;
+begin
+  if current_user not in ('authenticated', 'anon') then return new; end if;
+  select * into v_session from public.upload_sessions where id = old.session_id;
+  if v_session.user_id is distinct from authz.uid() then
+    raise exception 'upload_session_not_owned' using errcode = '42501';
+  end if;
+  if v_session.status not in ('pending_upload', 'verifying', 'uploaded', 'processing') then
+    raise exception 'upload_session_not_active' using errcode = '42501';
+  end if;
+  if (new.id, new.session_id, new.resource_id, new.client_id, new.filename,
+      new.target_folder_id, new.file_type, new.content_type,
+      new.expected_size_bytes, new.staging_storage_path,
+      new.sealed_storage_path, new.result, new.document_created_at,
+      new.created_at)
+     is distinct from
+     (old.id, old.session_id, old.resource_id, old.client_id, old.filename,
+      old.target_folder_id, old.file_type, old.content_type,
+      old.expected_size_bytes, old.staging_storage_path,
+      old.sealed_storage_path, old.result, old.document_created_at,
+      old.created_at) then
+    raise exception 'upload_file_column_locked' using errcode = '42501';
+  end if;
+  if new.etag is not null and length(new.etag) > 512 then
+    raise exception 'upload_file_transition_refused' using errcode = '42501';
+  end if;
+  new.updated_at := now();
+
+  -- Claim a pending file for verification.
+  if old.status = 'pending_upload' and new.status = 'verifying'
+     and new.error_code is not distinct from old.error_code
+     and new.observed_size_bytes is not distinct from old.observed_size_bytes
+     and new.etag is not distinct from old.etag then
+    return new;
+  end if;
+  -- Re-sign: clear a pending file's error.
+  if old.status = 'pending_upload' and new.status = 'pending_upload'
+     and new.error_code is null
+     and new.observed_size_bytes is not distinct from old.observed_size_bytes
+     and new.etag is not distinct from old.etag then
+    return new;
+  end if;
+  -- Sealed: the observed size must be the size fixed at creation.
+  if old.status = 'verifying' and new.status = 'uploaded'
+     and new.error_code is null
+     and new.observed_size_bytes = old.expected_size_bytes then
+    return new;
+  end if;
+  -- The staged object is missing (or a stale lease is reclaimed).
+  if old.status = 'verifying' and new.status = 'pending_upload'
+     and (new.error_code is null or new.error_code is not distinct from old.error_code)
+     and new.observed_size_bytes is not distinct from old.observed_size_bytes
+     and new.etag is not distinct from old.etag then
+    return new;
+  end if;
+  -- The staged object is wrong, or the client gave up.
+  if old.status in ('pending_upload', 'verifying') and new.status = 'error'
+     and new.error_code in ('size_mismatch', 'content_type_mismatch', 'direct_upload_failed') then
+    return new;
+  end if;
+  raise exception 'upload_file_transition_refused' using errcode = '42501';
+end;
+$$;
+
+revoke all on function
+  public.upload_sessions_guard_user_update(),
+  public.upload_session_files_guard_user_update()
+from public, anon, authenticated;
+
+drop trigger if exists upload_sessions_guard_user_update on public.upload_sessions;
+create trigger upload_sessions_guard_user_update
+  before update on public.upload_sessions
+  for each row execute function public.upload_sessions_guard_user_update();
+
+drop trigger if exists upload_session_files_guard_user_update on public.upload_session_files;
+create trigger upload_session_files_guard_user_update
+  before update on public.upload_session_files
+  for each row execute function public.upload_session_files_guard_user_update();
+
+alter table public.upload_sessions enable row level security;
+alter table public.upload_session_files enable row level security;
+alter table public.upload_processing_jobs enable row level security;
+
+revoke all on public.upload_sessions from anon, authenticated;
+revoke all on public.upload_session_files from anon, authenticated;
+revoke all on public.upload_processing_jobs from anon, authenticated;
+
+grant select on public.upload_sessions to authenticated;
+grant update (status, cancelled_at, cleaned_at, updated_at)
+  on public.upload_sessions to authenticated;
+grant select on public.upload_session_files to authenticated;
+grant update (status, error_code, observed_size_bytes, etag, updated_at)
+  on public.upload_session_files to authenticated;
+
+drop policy if exists upload_sessions_select_owner on public.upload_sessions;
+create policy upload_sessions_select_owner on public.upload_sessions
+  for select to authenticated
+  using (user_id = (select authz.uid()));
+
+drop policy if exists upload_sessions_update_owner on public.upload_sessions;
+create policy upload_sessions_update_owner on public.upload_sessions
+  for update to authenticated
+  using (user_id = (select authz.uid()))
+  with check (user_id = (select authz.uid()));
+
+drop policy if exists upload_session_files_select_owner on public.upload_session_files;
+create policy upload_session_files_select_owner on public.upload_session_files
+  for select to authenticated
+  using (
+    session_id in (
+      select s.id from public.upload_sessions s where s.user_id = (select authz.uid())
+    )
+  );
+
+drop policy if exists upload_session_files_update_owner on public.upload_session_files;
+create policy upload_session_files_update_owner on public.upload_session_files
+  for update to authenticated
+  using (
+    session_id in (
+      select s.id from public.upload_sessions s where s.user_id = (select authz.uid())
+    )
+  )
+  with check (
+    session_id in (
+      select s.id from public.upload_sessions s where s.user_id = (select authz.uid())
+    )
+  );
+
+-- Record the uploader's CONFIRMED address only. The worker re-authorizes the
+-- destination with it (grants and shares match on email), so an address the
+-- account has not confirmed must not be captured.
+revoke all on function public.capture_upload_session_user_email() from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Upload session functions
+-- ---------------------------------------------------------------------------
+
+-- The SQL twin of validateDestinationAccess (modules/uploads/uploads.access.ts)
+-- for the caller. create_upload_session runs it for user requests, which can
+-- reach the function without the route's own check.
+create or replace function public.upload_destination_allowed(
+  p_purpose text,
+  p_destination jsonb,
+  p_files jsonb
+)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_uuid constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  v_scope text := p_destination ->> 'scope';
+  v_org uuid;
+  v_project uuid;
+  v_skill uuid;
+  v_document uuid;
+  v_version uuid;
+  v_folder_ids uuid[];
+  v_kind text;
+  v_skill_row public.skills%rowtype;
+  v_doc public.documents%rowtype;
+begin
+  if jsonb_typeof(p_destination) <> 'object' or jsonb_typeof(p_files) <> 'array' then
+    return false;
+  end if;
+  -- Every uuid the destination or the files name must be well formed.
+  if exists (
+    select 1 from jsonb_each_text(p_destination) e
+    where e.key in ('org_id', 'project_id', 'folder_id', 'skill_id', 'document_id', 'version_id', 'reference_id')
+      and e.value is not null and e.value !~ v_uuid
+  ) or exists (
+    select 1 from jsonb_array_elements(p_files) f
+    where f.value ->> 'target_folder_id' is not null
+      and (f.value ->> 'target_folder_id') !~ v_uuid
+  ) then
+    return false;
+  end if;
+
+  select coalesce(array_agg(distinct x.id), '{}') into v_folder_ids
+  from (
+    select (p_destination ->> 'folder_id')::uuid as id
+    union all
+    select (f.value ->> 'target_folder_id')::uuid from jsonb_array_elements(p_files) f
+  ) x
+  where x.id is not null;
+
+  if p_purpose = 'document_create' and v_scope in ('standalone', 'library') then
+    v_org := (p_destination ->> 'org_id')::uuid;
+    if v_org is not null and (
+      authz.org_role(v_org) is null
+      or exists (select 1 from public.organizations o where o.id = v_org and o.kind = 'personal')
+    ) then
+      return false;
+    end if;
+    if v_scope = 'standalone' then
+      return cardinality(v_folder_ids) = 0;
+    end if;
+    v_kind := p_destination ->> 'library_kind';
+    if v_kind is null or v_kind not in ('file', 'template') then return false; end if;
+    return not exists (
+      select 1 from unnest(v_folder_ids) f(id)
+      where not authz.library_folder_usable(f.id, v_kind, v_org)
+    );
+  end if;
+
+  if p_purpose = 'document_create' and v_scope = 'project' then
+    v_project := (p_destination ->> 'project_id')::uuid;
+    if v_project is null or not authz.role_at_least(authz.project_role(v_project), 'editor') then
+      return false;
+    end if;
+    return not exists (
+      select 1 from unnest(v_folder_ids) f(id)
+      where not exists (
+        select 1 from public.project_subfolders sf
+        where sf.id = f.id and sf.project_id = v_project
+      )
+    );
+  end if;
+
+  if p_purpose in ('document_version_create', 'document_version_replace') then
+    v_document := (p_destination ->> 'document_id')::uuid;
+    if v_document is null or cardinality(v_folder_ids) > 0 then return false; end if;
+    if p_purpose = 'document_version_create' then
+      return authz.document_editable(v_document);
+    end if;
+    if not authz.document_can_manage(v_document) then return false; end if;
+    v_version := (p_destination ->> 'version_id')::uuid;
+    return v_version is not null and exists (
+      select 1 from public.document_versions v
+      where v.id = v_version and v.document_id = v_document and v.deleted_at is null
+        and (v.file_type is null or v.file_type = (p_files -> 0 ->> 'file_type'))
+    );
+  end if;
+
+  -- Skill assets (current) and the previous release's skill references.
+  if (p_purpose = 'document_create' and v_scope = 'skill')
+     or p_purpose in ('skill_reference_create', 'skill_reference_replace') then
+    v_skill := (p_destination ->> 'skill_id')::uuid;
+    if v_skill is null or cardinality(v_folder_ids) > 0 then return false; end if;
+    select * into v_skill_row from public.skills w where w.id = v_skill;
+    if v_skill_row.id is null or v_skill_row.type = 'tabular' then return false; end if;
+    if p_purpose = 'document_create' and v_skill_row.type <> 'assistant' then return false; end if;
+    if not authz.role_at_least(
+      authz.document_role_of(null, null, null, v_skill, v_skill_row.org_id), 'editor'
+    ) then
+      return false;
+    end if;
+    if p_purpose = 'skill_reference_replace' then
+      return exists (
+        select 1 from public.documents d
+        where d.id = (p_destination ->> 'reference_id')::uuid and d.skill_id = v_skill
+      );
+    end if;
+    return true;
+  end if;
+
+  return false;
+end;
+$$;
+
+revoke all on function public.upload_destination_allowed(text, jsonb, jsonb) from public, anon, authenticated;
+
+revoke all on function
+  public.create_upload_session(uuid, uuid, text, jsonb, timestamp with time zone, jsonb, integer),
+  public.extend_upload_session_expiry(uuid, integer, integer),
+  public.refresh_upload_session_status(uuid),
+  public.queue_upload_session_file_processing(uuid, uuid, uuid)
+from public, anon;
+grant execute on function
+  public.create_upload_session(uuid, uuid, text, jsonb, timestamp with time zone, jsonb, integer),
+  public.extend_upload_session_expiry(uuid, integer, integer),
+  public.refresh_upload_session_status(uuid),
+  public.queue_upload_session_file_processing(uuid, uuid, uuid)
+to authenticated, service_role;
+
+-- The worker's claim stays the worker's.
+revoke all on function public.claim_upload_processing_job(text, integer, integer)
+  from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Version lifecycle functions
+-- ---------------------------------------------------------------------------
+
+-- A version row as a user may write it: a key of their own for this document
+-- (or none for the rendition), never someone else's.
+create or replace function public.document_version_keys_allowed(
+  p_document_id uuid,
+  p_storage_path text,
+  p_pdf_storage_path text
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select authz.is_trusted_caller() or (
+    authz.document_storage_key_ok(p_storage_path, p_document_id)
+    and (
+      p_pdf_storage_path is null
+      or p_pdf_storage_path = p_storage_path
+      or authz.document_storage_key_ok(p_pdf_storage_path, p_document_id)
+    )
+  );
+$$;
+
+revoke all on function public.document_version_keys_allowed(uuid, text, text) from public, anon, authenticated;
+
+-- Replace a live version's file or metadata in place (updateDocumentVersion in
+-- modules/documents/documents.lifecycle.ts: an edit resolution, an assistant
+-- edit that reuses its version, an upload replacing a version). The fences
+-- are the caller's optimistic checks: the version still holds the expected
+-- file and hash. Returns the version's public columns, or null when nothing
+-- matched.
+create or replace function public.update_document_version_file(
+  p_document_id uuid,
+  p_version_id uuid,
+  p_patch jsonb,
+  p_expected_storage_path text default null,
+  p_check_content_sha256 boolean default false,
+  p_expected_content_sha256 text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_row public.document_versions%rowtype;
+begin
+  if jsonb_typeof(p_patch) <> 'object' or exists (
+    select 1 from jsonb_object_keys(p_patch) k
+    where k not in ('storage_path', 'pdf_storage_path', 'filename', 'file_type',
+      'size_bytes', 'page_count', 'textless_page_count', 'content_sha256', 'created_at')
+  ) or (p_patch ? 'storage_path' and p_patch->>'storage_path' is null) then
+    raise exception 'invalid_version_patch' using errcode = '22023';
+  end if;
+  if not authz.is_trusted_caller() then
+    if not authz.document_editable(p_document_id) then
+      raise exception 'document_not_writable' using errcode = '42501';
+    end if;
+    if (p_patch ? 'storage_path'
+          and not authz.document_storage_key_ok(p_patch->>'storage_path', p_document_id))
+       or (p_patch ? 'pdf_storage_path' and p_patch->>'pdf_storage_path' is not null
+          and p_patch->>'pdf_storage_path' is distinct from p_patch->>'storage_path'
+          and not authz.document_storage_key_ok(p_patch->>'pdf_storage_path', p_document_id)) then
+      raise exception 'storage_key_refused' using errcode = '42501';
+    end if;
+  end if;
+
+  update public.document_versions v set
+    storage_path = case when p_patch ? 'storage_path' then p_patch->>'storage_path' else v.storage_path end,
+    pdf_storage_path = case when p_patch ? 'pdf_storage_path' then p_patch->>'pdf_storage_path' else v.pdf_storage_path end,
+    filename = case when p_patch ? 'filename' then p_patch->>'filename' else v.filename end,
+    file_type = case when p_patch ? 'file_type' then p_patch->>'file_type' else v.file_type end,
+    size_bytes = case when p_patch ? 'size_bytes' then (p_patch->>'size_bytes')::integer else v.size_bytes end,
+    page_count = case when p_patch ? 'page_count' then (p_patch->>'page_count')::integer else v.page_count end,
+    textless_page_count = case when p_patch ? 'textless_page_count' then (p_patch->>'textless_page_count')::integer else v.textless_page_count end,
+    content_sha256 = case when p_patch ? 'content_sha256' then p_patch->>'content_sha256' else v.content_sha256 end,
+    created_at = case when p_patch ? 'created_at' then (p_patch->>'created_at')::timestamptz else v.created_at end
+  where v.id = p_version_id
+    and v.document_id = p_document_id
+    and v.deleted_at is null
+    and (p_expected_storage_path is null or v.storage_path = p_expected_storage_path)
+    and (not p_check_content_sha256 or v.content_sha256 is not distinct from p_expected_content_sha256)
+  returning * into v_row;
+  if not found then return null; end if;
+  return jsonb_build_object(
+    'id', v_row.id, 'version_number', v_row.version_number, 'source', v_row.source,
+    'created_at', v_row.created_at, 'filename', v_row.filename,
+    'file_type', v_row.file_type, 'size_bytes', v_row.size_bytes,
+    'page_count', v_row.page_count, 'textless_page_count', v_row.textless_page_count
+  );
+end;
+$$;
+
+-- A request that wrote bytes no row will reference (an edit that lost its
+-- race) hands them to the worker for deletion. Only keys in the caller's own
+-- namespace for a document they can edit are accepted, and the cleanup job
+-- still keeps any key a live version references.
+-- Writes the db_jobs row directly; see the report for the jobs domain.
+create or replace function public.queue_document_orphan_cleanup(
+  p_document_id uuid,
+  p_keys text[]
+)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_keys text[];
+begin
+  select coalesce(array_agg(distinct k), '{}') into v_keys
+  from unnest(coalesce(p_keys, '{}')) k
+  where k is not null and k <> '';
+  if cardinality(v_keys) = 0 then return 0; end if;
+  if cardinality(v_keys) > 20 then
+    raise exception 'too_many_keys' using errcode = '22023';
+  end if;
+  if not authz.is_trusted_caller() then
+    if not authz.document_editable(p_document_id) then
+      raise exception 'document_not_writable' using errcode = '42501';
+    end if;
+    if exists (
+      select 1 from unnest(v_keys) k
+      where not authz.document_storage_key_ok(k, p_document_id)
+    ) then
+      raise exception 'storage_key_refused' using errcode = '42501';
+    end if;
+  end if;
+  insert into public.db_jobs(kind, payload, max_attempts)
+  values ('document.cleanup', jsonb_build_object(
+    'documentId', p_document_id, 'keys', to_jsonb(v_keys),
+    'requestedBy', authz.uid()), 8);
+  return cardinality(v_keys);
+end;
+$$;
+
+revoke all on function
+  public.create_document_version(uuid, jsonb, boolean),
+  public.create_document_versions(jsonb),
+  public.delete_document_version(uuid, uuid, uuid),
+  public.activate_document_version(uuid, uuid),
+  public.update_document_version_file(uuid, uuid, jsonb, text, boolean, text),
+  public.queue_document_orphan_cleanup(uuid, text[])
+from public, anon;
+grant execute on function
+  public.create_document_version(uuid, jsonb, boolean),
+  public.create_document_versions(jsonb),
+  public.delete_document_version(uuid, uuid, uuid),
+  public.activate_document_version(uuid, uuid),
+  public.update_document_version_file(uuid, uuid, jsonb, text, boolean, text),
+  public.queue_document_orphan_cleanup(uuid, text[])
+to authenticated, service_role;
+
+-- Worker-only: cleanup, cache and text pipeline, lifecycle probe. Revoked
+-- from users explicitly (most were never granted).
+revoke all on function
+  public.document_lifecycle_version(),
+  public.document_cleanup_referenced_keys(text[]),
+  public.document_cache_writer_active(text[]),
+  public.queue_document_text(uuid, boolean),
+  public.backfill_document_text(integer, boolean),
+  public.publish_document_text(uuid, uuid, text, text, integer),
+  public.document_referencing_items(uuid),
+  public.org_item_document_ids(text, uuid),
+  public.queue_document_version_cleanup(),
+  public.document_text_changed(),
+  public.document_text_revision_changed(),
+  public.document_text_job_failed()
+from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Document text
+-- ---------------------------------------------------------------------------
+
+-- The text-search access rule, unguarded, for the guarded entry points below
+-- (each has already bound p_user_id / p_user_email to the caller).
+create or replace function public.document_text_access_for(
+  p_document_id uuid,
+  p_user_id text,
+  p_user_email text
+)
+returns boolean
+language sql
+stable
+set search_path = public, pg_temp
+as $$
+  select exists(select 1 from public.documents d
+    left join public.projects p on p.id=d.project_id
+    left join public.skills w on w.id=d.skill_id
+    where d.id=p_document_id and d.archived_at is null and public.org_is_active(d.org_id)
+      and case
+        when d.project_id is not null then public.project_access_role(p.id,p.user_id,p.org_id,p_user_id,p_user_email) is not null
+        when d.skill_id is not null then public.skill_access_role(w.id,w.user_id,w.org_id,p_user_id,p_user_email) is not null
+        else (d.user_id::text=p_user_id and (d.org_id is null or exists(
+          select 1 from public.org_members m where m.org_id=d.org_id and m.user_id=(case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then p_user_id::uuid end))))
+          or public.org_private_document_access(d.org_id,d.id,p_user_id)
+      end);
+$$;
+
+revoke all on function public.document_text_access_for(uuid, text, text) from public, anon, authenticated;
+
+revoke all on function
+  public.document_text_access(uuid, text, text),
+  public.read_document_text(text, text, uuid, uuid),
+  public.find_document_text(text, text, text, text, text, uuid, uuid, uuid, integer, integer)
+from public, anon;
+grant execute on function
+  public.document_text_access(uuid, text, text),
+  public.read_document_text(text, text, uuid, uuid),
+  public.find_document_text(text, text, text, text, text, uuid, uuid, uuid, integer, integer)
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Library listing and folder paths
+-- ---------------------------------------------------------------------------
+--
+-- Invoker functions: as a user they read documents, versions and folders
+-- through the policies above, and the guard binds p_user_id to the caller.
+
+revoke all on function
+  public.search_library_documents(text, text, integer, integer, text, text, text, text, text),
+  public.get_library_filter_options(text, text, text),
+  public.get_library_document_ids(text, text, text, text, integer, integer, text),
+  public.resolve_library_folder_path(uuid, text, uuid, text[], text, uuid)
+from public, anon;
+grant execute on function
+  public.search_library_documents(text, text, integer, integer, text, text, text, text, text),
+  public.get_library_filter_options(text, text, text),
+  public.get_library_document_ids(text, text, text, text, integer, integer, text),
+  public.resolve_library_folder_path(uuid, text, uuid, text[], text, uuid)
+to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_14_rls_chats.sql ----
+
+-- Row-level security for assistant chats, Word add-in chats and memory.
+--
+-- In DB_ACCESS_MODE=user a request reaches these tables as the signed-in user
+-- (see 20261216_01_authz_foundation.sql). This file decides what that user can
+-- touch, table by table, and makes the functions request paths call safe to
+-- call as that user.
+--
+--   chats                        open: read by role, created by the author,
+--                                settings changed by editors, deleted by
+--                                owners or an editing author
+--   chat_access_grants           read by anyone who can open the chat;
+--                                written only through set/remove/leave
+--                                functions that check the caller manages it
+--   chat_messages                read with the chat; a user inserts only
+--                                their own 'user' messages into a chat they
+--                                may write to; assistant rows are written
+--                                only through a turn the caller opened
+--   chat_subagent_runs           the caller's own runs in readable chats;
+--                                inserted only into the caller's open turn
+--   word_documents, word_chats,  the caller's own, and only while they can
+--   word_chat_messages,          reach the workspace the chat belongs to
+--   word_document_edits
+--   memory_files                 read: a person's own file, a project's file
+--                                by the project's members; written only
+--                                through the guarded memory functions
+--   memory_consolidation_*,      closed: curator machinery, reached through
+--   memory_conversation_*        guarded functions only
+--   assistant_turn_runs (new)    closed: binds assistant-message writes to a
+--                                turn the caller started
+--
+-- Depends on 20261216_01 and 20261216_02. Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- 1. Verdict helpers for policies
+-- ---------------------------------------------------------------------------
+
+-- The chats the caller can open, set-based: the same rows (and verdicts)
+-- get_chats_overview lists. Defined further down, after the overview's
+-- internal function exists.
+
+-- The verdict for a chat row the caller is looking at, from its own column
+-- values. Policies use it for the caller's own rows, including a row being
+-- inserted, which no table read inside the statement can see yet.
+create or replace function authz.chat_row_role(
+  p_chat_id uuid,
+  p_chat_user_id uuid,
+  p_project_id uuid,
+  p_org_id uuid
+)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select public.chat_access_role(
+    p_chat_id, p_chat_user_id, p_project_id, p_org_id,
+    authz.uid()::text, authz.email()
+  );
+$$;
+
+-- Whether the caller can still reach content filed under an organization:
+-- always outside a team organization (Personal), and inside one only while a
+-- member of it, and only while it has not been deleted. The SQL twin of
+-- creatorCanReachWorkspace (src/lib/access.ts).
+create or replace function authz.workspace_reachable(p_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select p_org_id is null
+    or not public.org_is_team(p_org_id)
+    or authz.org_role(p_org_id) is not null;
+$$;
+
+-- Whether the caller may file NEW standalone content in a workspace: Personal
+-- (null), or a team organization they belong to. Never a person's own
+-- organization by id (resolveStandaloneOrgId refuses it).
+create or replace function authz.can_file_in_workspace(p_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select p_org_id is null
+    or (public.org_is_team(p_org_id) and authz.org_role(p_org_id) is not null);
+$$;
+
+-- The caller's own Word chats in workspaces they can still reach.
+create or replace function authz.word_chat_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select c.id
+  from public.word_chats c
+  where c.user_id = authz.uid()
+    and authz.workspace_reachable(c.org_id);
+$$;
+
+-- Whether the caller may write to a memory conversation (a chat they may
+-- edit, their own reachable Word chat, a review chat whose review they may
+-- edit). Memory bookkeeping functions refuse every other conversation.
+create or replace function authz.can_write_conversation(
+  p_surface text,
+  p_conversation_id uuid
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case p_surface
+    when 'chat' then authz.role_at_least(authz.chat_role(p_conversation_id), 'editor')
+    when 'word' then exists (
+      select 1 from public.word_chats c
+      where c.id = p_conversation_id
+        and c.user_id = authz.uid()
+        and authz.workspace_reachable(c.org_id)
+    )
+    when 'tabular' then coalesce((
+      select authz.role_at_least(authz.review_role(c.review_id), 'editor')
+      from public.tabular_review_chats c
+      where c.id = p_conversation_id
+    ), false)
+    else false
+  end;
+$$;
+
+-- What the caller may do with a memory file: 'owner' for their own file in a
+-- workspace they can reach, the project role for a project's file, else null.
+create or replace function authz.memory_file_role(p_memory_file_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when f.scope = 'user' then
+      case when f.user_id = authz.uid() and authz.workspace_reachable(f.org_id)
+        then 'owner' end
+    when f.scope = 'project' then authz.project_role(f.project_id)
+  end
+  from public.memory_files f
+  where f.id = p_memory_file_id;
+$$;
+
+grant execute on function
+  authz.chat_row_role(uuid, uuid, uuid, uuid),
+  authz.workspace_reachable(uuid),
+  authz.can_file_in_workspace(uuid),
+  authz.word_chat_ids(),
+  authz.can_write_conversation(text, uuid),
+  authz.memory_file_role(uuid)
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- 2. The chat list (get_chats_overview), and the set-based chat verdict
+-- ---------------------------------------------------------------------------
+
+-- The overview's body, unchanged, as an internal function with a fixed
+-- search path. It trusts its arguments, so nobody but the functions below
+-- may call it.
+create or replace function public.chats_overview_rows(
+  p_user_id text,
+  p_user_email text,
+  p_limit integer default null,
+  p_offset integer default 0,
+  p_before_updated_at timestamptz default null,
+  p_before_id uuid default null,
+  p_workspace text default null
+)
+returns table(
+  id uuid, project_id uuid, user_id text, title text, model text,
+  created_at timestamptz, updated_at timestamptz, project_name text,
+  is_owner boolean, access_role text
+)
+language sql
+stable
+set search_path = ''
+as $$
+with actor as materialized (
+  select
+    case when p_user_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+         then p_user_id::uuid end as id,
+    case when coalesce(p_user_email, '') <> '' then lower(p_user_email) end as email
+),
+membership as materialized (
+  select m.org_id, m.role,
+         (o.kind = 'team' and o.deleted_at is null
+          and (m.role = 'owner' or (m.role = 'admin' and m.can_access_private_content))) as opens_private
+  from public.org_members m
+  join public.organizations o on o.id = m.org_id
+  where m.user_id = (select id from actor)
+),
+project_candidates as materialized (
+  select p.id from public.projects p where p.user_id = (select id from actor)
+  union
+  select p.id from public.projects p join membership m on m.org_id = p.org_id
+  union
+  select g.project_id from public.project_access_grants g where g.email = (select email from actor)
+  union
+  select x.item_id from public.org_private_content_access x
+    where x.user_id = (select id from actor) and x.kind = 'project'
+),
+reachable_projects as materialized (
+  select p.id, p.name,
+    coalesce(
+      case
+        when p.org_id is not null and (o.id is null or o.deleted_at is not null) then null
+        when p.archived_at is not null then null
+        when p.org_id is not null then
+          case
+            when m.org_id is null then null
+            when p.user_id = (select id from actor) then 'owner'
+            when m.role = 'owner' and (p.visibility = 'organization'
+                 or public.project_is_ownerless(p.id, p.user_id, p.org_id)) then 'owner'
+            when ov.role = 'deny' then null
+            when ov.role in ('owner', 'editor', 'viewer') then ov.role
+            when p.visibility = 'organization' then 'editor'
+          end
+        when p.user_id = (select id from actor) then 'owner'
+        else g.role
+      end,
+      case when x.item_id is not null and m.opens_private
+                and p.archived_at is null and p.visibility = 'private' then 'viewer' end
+    ) as role
+  from project_candidates c
+  join public.projects p on p.id = c.id
+  left join public.organizations o on o.id = p.org_id
+  left join membership m on m.org_id = p.org_id
+  left join public.project_org_access_overrides ov
+    on ov.project_id = p.id and ov.org_id = p.org_id and ov.user_id = (select id from actor)
+  left join public.project_access_grants g on g.project_id = p.id and g.email = (select email from actor)
+  left join public.org_private_content_access x
+    on x.org_id = p.org_id and x.user_id = (select id from actor) and x.kind = 'project' and x.item_id = p.id
+),
+granted_chats as materialized (
+  select g.chat_id, g.role from public.chat_access_grants g where g.email = (select email from actor)
+),
+opened_chats as materialized (
+  select x.org_id, x.item_id from public.org_private_content_access x
+  where x.user_id = (select id from actor) and x.kind = 'chat'
+)
+select c.id, c.project_id, c.user_id::text as user_id, c.title, c.model, c.created_at, c.updated_at,
+       rp.name as project_name,
+       coalesce(c.user_id = (select id from actor), false) as is_owner,
+       verdict.role as access_role
+from public.chats c
+left join reachable_projects rp on rp.id = c.project_id
+left join granted_chats g on g.chat_id = c.id
+left join opened_chats x on x.item_id = c.id and x.org_id = c.org_id
+left join membership m on m.org_id = c.org_id
+left join public.organizations o on o.id = c.org_id
+cross join lateral (
+  select coalesce(
+    case
+      when c.org_id is not null and (o.id is null or o.deleted_at is not null) then null
+      when c.project_id is not null then rp.role
+      when o.kind = 'team' then
+        case when m.org_id is null then null
+             when c.user_id = (select id from actor) then 'owner'
+             else g.role end
+      when c.user_id = (select id from actor) then 'owner'
+      else g.role
+    end,
+    case when x.item_id is not null and m.opens_private and c.project_id is null then 'viewer' end
+  ) as role
+) verdict
+where c.archived_at is null
+  and public.workspace_matches(p_workspace, c.org_id)
+  and (
+    p_before_updated_at is null
+    or c.updated_at < p_before_updated_at
+    or (c.updated_at = p_before_updated_at and c.id > p_before_id)
+  )
+  and (c.user_id = (select id from actor)
+    or c.project_id = any (array(select id from reachable_projects where role is not null))
+    or c.id = any (array(select chat_id from granted_chats))
+    or c.id = any (array(select item_id from opened_chats)))
+  and verdict.role is not null
+order by c.updated_at desc, c.id asc
+limit case when p_limit is null then null else greatest(1, least(p_limit, 100)) end
+offset greatest(coalesce(p_offset, 0), 0);
+$$;
+
+revoke all on function public.chats_overview_rows(text, text, integer, integer, timestamptz, uuid, text)
+  from public, anon, authenticated;
+grant execute on function public.chats_overview_rows(text, text, integer, integer, timestamptz, uuid, text)
+  to service_role;
+
+-- The /rpc entry point keeps its signature and result. It is now bound to
+-- the caller: a signed-in user may list only their own chats, with their own
+-- confirmed address (or none). It reads tables the user cannot read, so it
+-- runs as its owner.
+revoke all on function public.get_chats_overview(text, text, integer, integer, timestamptz, uuid, text)
+  from public, anon;
+grant execute on function public.get_chats_overview(text, text, integer, integer, timestamptz, uuid, text)
+  to authenticated, service_role;
+
+-- Every chat the caller can open: the overview's rows for the caller.
+create or replace function authz.chat_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select o.id
+  from public.chats_overview_rows(authz.uid()::text, authz.email()) o
+  where authz.uid() is not null;
+$$;
+
+grant execute on function authz.chat_ids() to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- 3. Trigger functions on chats that now fire as the user
+-- ---------------------------------------------------------------------------
+--
+-- The shared trigger functions (sync_project_child_org_id,
+-- require_active_organization, cleanup_inherited_direct_grants,
+-- clear_org_private_item_access, org_archive_deleted_item) run as the caller
+-- and read or write tables a user has no rights on (FOR KEY SHARE on
+-- projects/organizations needs UPDATE there). The chats triggers use these
+-- chat-only owner-run copies instead. Each acts only on the row being
+-- written, which the caller's policies already admitted.
+
+create or replace function public.chats_sync_project_org()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  parent_org_id uuid;
+begin
+  if new.project_id is null then return new; end if;
+  select p.org_id into parent_org_id
+  from public.projects p where p.id = new.project_id for key share;
+  if not found then
+    raise exception 'Project not found' using errcode = '23503';
+  end if;
+  new.org_id := parent_org_id;
+  return new;
+end;
+$$;
+
+create or replace function public.chats_require_active_organization()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if tg_op = 'UPDATE' and old.org_id is not null then
+    perform 1 from public.organizations
+    where id = old.org_id and deleted_at is null for key share;
+    if not found then
+      raise exception 'Organization is unavailable' using errcode = '23514';
+    end if;
+  end if;
+  if new.org_id is not null then
+    perform 1 from public.organizations
+    where id = new.org_id and deleted_at is null for key share;
+    if not found then
+      raise exception 'Organization is unavailable' using errcode = '23514';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.chats_cleanup_direct_grants()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.project_id is not null then
+    delete from public.chat_access_grants where chat_id = new.id;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.chats_clear_org_private_item_access()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if tg_op = 'DELETE'
+    or new.org_id is distinct from old.org_id
+    or new.user_id is distinct from old.user_id
+    or new.archived_at is distinct from old.archived_at
+  then
+    delete from public.org_private_content_access
+    where kind = 'chat' and item_id = old.id;
+  end if;
+  return coalesce(new, old);
+end;
+$$;
+
+create or replace function public.chats_org_archive_cleanup()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.org_departure_archives where kind = 'chat' and item_id = old.id;
+  return old;
+end;
+$$;
+
+-- A chat's title is managed by its owners (PATCH /chat/:id requires
+-- access.manage). Editors may still give an untitled chat its first title:
+-- the streaming routes do exactly that from the editor's first message.
+create or replace function public.chats_guard_user_update()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if authz.is_trusted_caller() then return new; end if;
+  if new.title is distinct from old.title
+    and old.title is not null
+    and authz.chat_role(old.id) is distinct from 'owner'
+  then
+    raise exception 'only a chat owner can rename this chat' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function
+  public.chats_sync_project_org(),
+  public.chats_require_active_organization(),
+  public.chats_cleanup_direct_grants(),
+  public.chats_clear_org_private_item_access(),
+  public.chats_org_archive_cleanup(),
+  public.chats_guard_user_update()
+from public, anon, authenticated;
+
+drop trigger if exists chats_sync_project_org on public.chats;
+create trigger chats_sync_project_org
+  before insert or update of project_id, org_id on public.chats
+  for each row execute function public.chats_sync_project_org();
+
+drop trigger if exists require_active_organization on public.chats;
+create trigger require_active_organization
+  before insert or update of org_id on public.chats
+  for each row execute function public.chats_require_active_organization();
+
+drop trigger if exists chats_cleanup_direct_grants on public.chats;
+create trigger chats_cleanup_direct_grants
+  after insert or update of project_id, org_id on public.chats
+  for each row execute function public.chats_cleanup_direct_grants();
+
+drop trigger if exists clear_org_private_item_access on public.chats;
+create trigger clear_org_private_item_access
+  after delete or update on public.chats
+  for each row execute function public.chats_clear_org_private_item_access();
+
+drop trigger if exists org_archive_cleanup on public.chats;
+create trigger org_archive_cleanup
+  after delete on public.chats
+  for each row execute function public.chats_org_archive_cleanup();
+
+drop trigger if exists chats_guard_user_update on public.chats;
+create trigger chats_guard_user_update
+  before update of title on public.chats
+  for each row execute function public.chats_guard_user_update();
+
+-- Trigger functions are never /rpc endpoints.
+revoke all on function public.set_chat_updated_at() from public, anon, authenticated;
+revoke all on function public.touch_chat_from_message() from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 4. Grants and policies: chats, grants, messages, subagent runs
+-- ---------------------------------------------------------------------------
+
+alter table public.chats enable row level security;
+alter table public.chat_access_grants enable row level security;
+alter table public.chat_messages enable row level security;
+alter table public.chat_subagent_runs enable row level security;
+
+revoke all on public.chats from anon, authenticated;
+revoke all on public.chat_access_grants from anon, authenticated;
+revoke all on public.chat_messages from anon, authenticated;
+revoke all on public.chat_subagent_runs from anon, authenticated;
+
+-- chats ---------------------------------------------------------------------
+-- Insert: who it belongs to and where it is filed; id, title, timestamps and
+-- archived_at are the server's. Update: the per-chat settings only, never
+-- its owner, project, organization or archive state.
+grant select on public.chats to authenticated;
+grant insert (user_id, project_id, org_id, model, reasoning_level)
+  on public.chats to authenticated;
+grant update (title, model, reasoning_level) on public.chats to authenticated;
+grant delete on public.chats to authenticated;
+
+-- Read: ensureChatAccess. A project chat takes the project's role; a
+-- standalone chat in a team organization is its author's (while a member)
+-- plus named grants to members; a personal chat is its creator's plus
+-- direct grants by email; an owner or permitted admin may open private
+-- content. The set check comes first: it is computed once per statement and
+-- answers every row. The second branch, a per-row check, is reached only for
+-- the caller's own row as it is inserted (INSERT ... RETURNING), which the
+-- set computed before the insert cannot contain.
+drop policy if exists chats_select_member on public.chats;
+create policy chats_select_member on public.chats
+  for select to authenticated
+  using (
+    id in (select authz.chat_ids())
+    or (user_id = (select authz.uid())
+      and archived_at is null
+      and authz.chat_row_role(id, user_id, project_id, org_id) is not null)
+  );
+
+-- Create: createChat / prepareChatStream. In a project the author needs
+-- content.edit there; standalone it is filed in Personal or in a team
+-- organization the author belongs to.
+drop policy if exists chats_insert_author on public.chats;
+create policy chats_insert_author on public.chats
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and case
+      when project_id is not null then
+        authz.role_at_least(authz.project_role(project_id), 'editor')
+      else authz.can_file_in_workspace(org_id)
+    end
+  );
+
+-- Settings: model and reasoning are content.edit; the title is guarded by
+-- chats_guard_user_update (owners, or the first title of an untitled chat).
+drop policy if exists chats_update_editor on public.chats;
+create policy chats_update_editor on public.chats
+  for update to authenticated
+  using (authz.role_at_least(authz.chat_role(id), 'editor'))
+  with check (authz.role_at_least(authz.chat_role(id), 'editor'));
+
+-- Delete: owners delete any chat; an editor may delete a chat they started.
+drop policy if exists chats_delete_owner_or_author on public.chats;
+create policy chats_delete_owner_or_author on public.chats
+  for delete to authenticated
+  using (
+    authz.chat_role(id) = 'owner'
+    or (user_id = (select authz.uid())
+      and authz.role_at_least(authz.chat_role(id), 'editor'))
+  );
+
+-- chat_access_grants --------------------------------------------------------
+-- Readable with the chat (GET /chat/:id/people lists the same roster to
+-- anyone who can see the chat). Written only by the functions below.
+grant select on public.chat_access_grants to authenticated;
+
+drop policy if exists chat_access_grants_select_member on public.chat_access_grants;
+create policy chat_access_grants_select_member on public.chat_access_grants
+  for select to authenticated
+  using (chat_id in (select authz.chat_ids()));
+
+-- chat_messages -------------------------------------------------------------
+-- A user writes only their own 'user' message. Assistant rows, citations,
+-- memory stamps and created_at are the server's (open_assistant_turn,
+-- save_assistant_turn, the memory scheduler).
+grant select on public.chat_messages to authenticated;
+grant insert (id, chat_id, role, content, files, skill, playbook, author_user_id)
+  on public.chat_messages to authenticated;
+
+drop policy if exists chat_messages_select_member on public.chat_messages;
+create policy chat_messages_select_member on public.chat_messages
+  for select to authenticated
+  using (chat_id in (select authz.chat_ids()));
+
+drop policy if exists chat_messages_insert_editor on public.chat_messages;
+create policy chat_messages_insert_editor on public.chat_messages
+  for insert to authenticated
+  with check (
+    role = 'user'
+    and author_user_id = (select authz.uid())
+    and authz.role_at_least(authz.chat_role(chat_id), 'editor')
+  );
+
+-- ---------------------------------------------------------------------------
+-- 5. Assistant turns: writes bound to a run the caller opened
+-- ---------------------------------------------------------------------------
+--
+-- An assistant answer is written while the turn runs and when it ends,
+-- possibly hours after the request began. The turn's row is reserved, and a
+-- run opened for it, by the request that starts the turn (while its token is
+-- certainly valid). Later writes of that answer are accepted only for an open
+-- run the caller owns: never for another user's message, never for a message
+-- whose turn has ended, and never as a direct table write.
+--
+-- NOTE: every call still has to pass PostgREST with a JWT that has not
+-- expired. A run does not extend a token by itself: the backend exchanges
+-- it while the run is open (public.run_token_renewable).
+
+create table if not exists public.assistant_turn_runs (
+  message_id uuid primary key,
+  surface text not null check (surface in ('chat', 'word')),
+  chat_id uuid not null,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  opened_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  closed_at timestamptz
+);
+
+create index if not exists assistant_turn_runs_user_expiry_idx
+  on public.assistant_turn_runs (user_id, expires_at);
+
+alter table public.assistant_turn_runs enable row level security;
+revoke all on public.assistant_turn_runs from public, anon, authenticated;
+grant select, insert, update, delete on public.assistant_turn_runs to service_role;
+
+-- A run outlives the longest turn the backend allows
+-- (STREAM_MAX_LIFETIME_MS is capped at 24 hours) by one hour. It binds a
+-- turn's writes to the caller's current write access too: a turn still
+-- running when that access is revoked writes nothing more.
+create or replace function authz.owns_open_turn(p_message_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.assistant_turn_runs r
+    where r.message_id = p_message_id
+      and r.user_id = authz.uid()
+      and r.closed_at is null
+      and r.expires_at > now()
+      and authz.can_write_conversation(r.surface, r.chat_id)
+  );
+$$;
+
+-- The same, for an answer in a given assistant chat (policies cannot read
+-- the closed run table themselves).
+create or replace function authz.owns_open_chat_turn(p_message_id uuid, p_chat_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.assistant_turn_runs r
+    where r.message_id = p_message_id
+      and r.surface = 'chat'
+      and r.chat_id = p_chat_id
+      and r.user_id = authz.uid()
+      and r.closed_at is null
+      and r.expires_at > now()
+      and authz.can_write_conversation('chat', p_chat_id)
+  );
+$$;
+
+grant execute on function
+  authz.owns_open_turn(uuid),
+  authz.owns_open_chat_turn(uuid, uuid)
+to authenticated, service_role;
+
+-- Reserve the assistant row for a new turn and open its run.
+create or replace function public.open_assistant_turn(
+  p_surface text,
+  p_chat_id uuid,
+  p_message_id uuid,
+  p_input_message_id uuid,
+  p_author_user_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_author_user_id);
+  if p_surface is null or p_surface not in ('chat', 'word')
+    or p_chat_id is null or p_message_id is null or p_author_user_id is null
+  then
+    raise exception 'invalid assistant turn' using errcode = '22023';
+  end if;
+
+  if not authz.is_trusted_caller() then
+    if not authz.can_write_conversation(p_surface, p_chat_id) then
+      raise exception 'you cannot write to this chat' using errcode = '42501';
+    end if;
+    -- The turn answers the caller's own message in this chat, when that
+    -- message exists (a turn without a stored user message has none).
+    if p_input_message_id is not null and (
+      exists (
+        select 1 from public.chat_messages m
+        where m.id = p_input_message_id
+          and (p_surface <> 'chat' or m.chat_id <> p_chat_id
+               or m.role <> 'user' or m.author_user_id is distinct from p_author_user_id)
+      )
+      or exists (
+        select 1 from public.word_chat_messages m
+        where m.id = p_input_message_id
+          and (p_surface <> 'word' or m.chat_id <> p_chat_id
+               or m.role <> 'user' or m.author_user_id is distinct from p_author_user_id)
+      )
+    ) then
+      raise exception 'the turn must answer your own message' using errcode = '42501';
+    end if;
+  end if;
+
+  if p_surface = 'chat' then
+    insert into public.chat_messages (
+      id, chat_id, role, content, citations, author_user_id, memory_input_message_id
+    ) values (
+      p_message_id, p_chat_id, 'assistant', null, null, p_author_user_id, p_input_message_id
+    );
+  else
+    insert into public.word_chat_messages (
+      id, chat_id, role, content, citations, author_user_id, memory_input_message_id
+    ) values (
+      p_message_id, p_chat_id, 'assistant', null, null, p_author_user_id, p_input_message_id
+    );
+  end if;
+
+  -- Old runs of this user are garbage.
+  delete from public.assistant_turn_runs
+  where user_id = p_author_user_id and expires_at < now() - interval '1 day';
+
+  insert into public.assistant_turn_runs (message_id, surface, chat_id, user_id, expires_at)
+  values (p_message_id, p_surface, p_chat_id, p_author_user_id, now() + interval '25 hours');
+end;
+$$;
+
+-- Write the answer of an open turn. Returns 'saved', or 'stale' when the row
+-- no longer exists (the chat was deleted meanwhile) or the caller can no
+-- longer write to the chat.
+create or replace function public.save_assistant_turn(
+  p_surface text,
+  p_chat_id uuid,
+  p_message_id uuid,
+  p_content jsonb,
+  p_citations jsonb
+)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid := authz.uid();
+begin
+  if p_surface is null or p_surface not in ('chat', 'word') then
+    raise exception 'invalid assistant turn' using errcode = '22023';
+  end if;
+  if (p_content is not null and jsonb_typeof(p_content) <> 'array')
+    or (p_citations is not null and jsonb_typeof(p_citations) <> 'array')
+  then
+    raise exception 'invalid assistant content' using errcode = '22023';
+  end if;
+
+  if not authz.is_trusted_caller() then
+    perform 1 from public.assistant_turn_runs r
+    where r.message_id = p_message_id
+      and r.surface = p_surface
+      and r.chat_id = p_chat_id
+      and r.user_id = v_user
+      and r.closed_at is null
+      and r.expires_at > now()
+    for update;
+    if not found then
+      raise exception 'assistant turn is not open' using errcode = '42501';
+    end if;
+    -- Write access revoked while the turn ran: like a chat deleted meanwhile.
+    if not authz.can_write_conversation(p_surface, p_chat_id) then
+      return 'stale';
+    end if;
+  end if;
+
+  if p_surface = 'chat' then
+    update public.chat_messages
+    set content = p_content, citations = p_citations
+    where id = p_message_id and chat_id = p_chat_id and role = 'assistant'
+      and (v_user is null or author_user_id = v_user or authz.is_trusted_caller());
+  else
+    update public.word_chat_messages
+    set content = p_content, citations = p_citations
+    where id = p_message_id and chat_id = p_chat_id and role = 'assistant'
+      and (v_user is null or author_user_id = v_user or authz.is_trusted_caller());
+  end if;
+  if not found then return 'stale'; end if;
+  return 'saved';
+end;
+$$;
+
+-- End a turn: its answer can no longer be written.
+create or replace function public.close_assistant_turn(p_message_id uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  update public.assistant_turn_runs
+  set closed_at = now()
+  where message_id = p_message_id
+    and closed_at is null
+    and (authz.is_trusted_caller() or user_id = authz.uid());
+  return found;
+end;
+$$;
+
+-- Take back the user message of a request whose turn could not start (a
+-- turn was already running in this chat): only the caller's own, only just
+-- written, and only while no answer refers to it.
+create or replace function public.discard_rejected_chat_input(
+  p_chat_id uuid,
+  p_message_id uuid,
+  p_user_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  delete from public.chat_messages m
+  where m.id = p_message_id
+    and m.chat_id = p_chat_id
+    and m.role = 'user'
+    and m.author_user_id = p_user_id
+    and (authz.is_trusted_caller() or m.created_at > now() - interval '15 minutes')
+    and not exists (
+      select 1 from public.chat_messages a
+      where a.chat_id = p_chat_id and a.memory_input_message_id = p_message_id
+    );
+  return found;
+end;
+$$;
+
+revoke all on function
+  public.open_assistant_turn(text, uuid, uuid, uuid, uuid),
+  public.save_assistant_turn(text, uuid, uuid, jsonb, jsonb),
+  public.close_assistant_turn(uuid),
+  public.discard_rejected_chat_input(uuid, uuid, uuid)
+from public, anon;
+grant execute on function
+  public.open_assistant_turn(text, uuid, uuid, uuid, uuid),
+  public.save_assistant_turn(text, uuid, uuid, jsonb, jsonb),
+  public.close_assistant_turn(uuid),
+  public.discard_rejected_chat_input(uuid, uuid, uuid)
+to authenticated, service_role;
+
+-- Appending to a stored answer (the stop label after a save, a continued
+-- ask_inputs turn, approved connector results). The author check was always
+-- there; a signed-in caller must also hold an open run for that message.
+-- The single-use answer to an ask_inputs pause. Its success reopens the
+-- paused turn's run for the continuation that follows.
+revoke all on function
+  public.append_chat_assistant_events(uuid, uuid, uuid, jsonb, jsonb),
+  public.append_chat_ask_inputs_response(uuid, uuid, uuid, text, jsonb)
+from public, anon;
+grant execute on function
+  public.append_chat_assistant_events(uuid, uuid, uuid, jsonb, jsonb),
+  public.append_chat_ask_inputs_response(uuid, uuid, uuid, text, jsonb)
+to authenticated, service_role;
+
+-- chat_subagent_runs --------------------------------------------------------
+-- A subagent's transcript is kept for its own user in their own chat. It is
+-- saved at the end of the turn that ran it, into that open turn's answer.
+grant select on public.chat_subagent_runs to authenticated;
+grant insert (chat_id, message_id, delegation_id, user_id, status, transcript)
+  on public.chat_subagent_runs to authenticated;
+
+drop policy if exists chat_subagent_runs_select_own on public.chat_subagent_runs;
+create policy chat_subagent_runs_select_own on public.chat_subagent_runs
+  for select to authenticated
+  using (
+    user_id = (select authz.uid())
+    and chat_id in (select authz.chat_ids())
+  );
+
+drop policy if exists chat_subagent_runs_insert_own_turn on public.chat_subagent_runs;
+create policy chat_subagent_runs_insert_own_turn on public.chat_subagent_runs
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and authz.owns_open_chat_turn(message_id, chat_id)
+  );
+
+-- ---------------------------------------------------------------------------
+-- 6. Chat sharing: grant, revoke, leave
+-- ---------------------------------------------------------------------------
+--
+-- The SQL twins of upsertContentGrant / deleteContentGrant (lib/contentAccess)
+-- and leaveChat (modules/chat/chat.sharing.ts) for chats. Validation
+-- failures raise 22023 with the message the API returns.
+--
+-- Seam for tabular reviews: lib/contentAccess.ts calls these by name for the
+-- "chat" kind. A tabular_review twin with the same argument names
+-- (p_resource_id, p_email, p_role, p_actor_id) plugs into the same seam.
+
+create or replace function public.set_chat_access_grant(
+  p_resource_id uuid,
+  p_email text,
+  p_role text,
+  p_actor_id uuid
+)
+returns public.chat_access_grants
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_chat public.chats%rowtype;
+  v_email text := lower(btrim(coalesce(p_email, '')));
+  v_creator_email text;
+  v_recipient uuid;
+  v_row public.chat_access_grants%rowtype;
+begin
+  perform authz.assert_actor(p_actor_id);
+  if v_email = '' or position('@' in v_email) = 0 then
+    raise exception 'A valid email address is required' using errcode = '22023';
+  end if;
+  if p_role is null or p_role not in ('owner', 'editor', 'viewer') then
+    raise exception 'role must be owner, editor or viewer' using errcode = '22023';
+  end if;
+
+  select * into v_chat from public.chats c where c.id = p_resource_id;
+  if not found then
+    raise exception 'Chat not found' using errcode = '42501';
+  end if;
+  if not authz.is_trusted_caller() then
+    if authz.chat_role(p_resource_id) is distinct from 'owner' then
+      raise exception 'Only a chat owner can change who has access.' using errcode = '42501';
+    end if;
+    if authz.email() <> '' and authz.email() = v_email then
+      raise exception 'You cannot share a chat with yourself.' using errcode = '22023';
+    end if;
+  end if;
+  if v_chat.project_id is not null then
+    raise exception 'Project-owned chats inherit access from their project.'
+      using errcode = '23514';
+  end if;
+
+  select lower(p.email) into v_creator_email
+  from public.user_profiles p where p.user_id = v_chat.user_id;
+  if v_creator_email is not null and v_creator_email = v_email then
+    raise exception 'The chat creator already has owner access' using errcode = '22023';
+  end if;
+
+  select p.user_id into v_recipient
+  from public.user_profiles p where p.email = v_email;
+  if v_recipient is null then
+    raise exception '% does not belong to a Mike user.', v_email using errcode = '22023';
+  end if;
+  if public.org_is_team(v_chat.org_id) and not exists (
+    select 1 from public.org_members m
+    where m.org_id = v_chat.org_id and m.user_id = v_recipient
+  ) then
+    raise exception '% is not a member of this organization.', v_email using errcode = '22023';
+  end if;
+
+  insert into public.chat_access_grants (chat_id, email, role, created_by, updated_at)
+  values (p_resource_id, v_email, p_role, p_actor_id, now())
+  on conflict (chat_id, email) do update
+    set role = excluded.role,
+        created_by = excluded.created_by,
+        updated_at = excluded.updated_at
+  returning * into v_row;
+  return v_row;
+end;
+$$;
+
+create or replace function public.remove_chat_access_grant(
+  p_resource_id uuid,
+  p_email text,
+  p_actor_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_email text := lower(btrim(coalesce(p_email, '')));
+begin
+  perform authz.assert_actor(p_actor_id);
+  if v_email = '' then return false; end if;
+  if not authz.is_trusted_caller()
+    and authz.chat_role(p_resource_id) is distinct from 'owner'
+  then
+    raise exception 'Only a chat owner can change who has access.' using errcode = '42501';
+  end if;
+  delete from public.chat_access_grants g
+  where g.chat_id = p_resource_id and g.email = v_email;
+  return found;
+end;
+$$;
+
+-- A direct recipient leaving: only their own editor or viewer grant.
+create or replace function public.leave_chat(
+  p_chat_id uuid,
+  p_user_id uuid,
+  p_user_email text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  if coalesce(p_user_email, '') = '' then return false; end if;
+  delete from public.chat_access_grants g
+  where g.chat_id = p_chat_id
+    and g.email = lower(p_user_email)
+    and g.role in ('editor', 'viewer');
+  return found;
+end;
+$$;
+
+revoke all on function
+  public.set_chat_access_grant(uuid, text, text, uuid),
+  public.remove_chat_access_grant(uuid, text, uuid),
+  public.leave_chat(uuid, uuid, text)
+from public, anon;
+grant execute on function
+  public.set_chat_access_grant(uuid, text, text, uuid),
+  public.remove_chat_access_grant(uuid, text, uuid),
+  public.leave_chat(uuid, uuid, text)
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- 7. Word add-in: documents, chats, messages, edits
+-- ---------------------------------------------------------------------------
+
+alter table public.word_documents enable row level security;
+alter table public.word_chats enable row level security;
+alter table public.word_chat_messages enable row level security;
+alter table public.word_document_edits enable row level security;
+
+revoke all on public.word_documents from anon, authenticated;
+revoke all on public.word_chats from anon, authenticated;
+revoke all on public.word_chat_messages from anon, authenticated;
+revoke all on public.word_document_edits from anon, authenticated;
+
+-- word_documents: the caller's own rows (ensureWordDocumentRow upserts).
+grant select on public.word_documents to authenticated;
+grant insert (user_id, client_document_id, updated_at) on public.word_documents to authenticated;
+grant update (user_id, client_document_id, updated_at) on public.word_documents to authenticated;
+
+drop policy if exists word_documents_select_own on public.word_documents;
+create policy word_documents_select_own on public.word_documents
+  for select to authenticated
+  using (user_id = (select authz.uid()));
+
+drop policy if exists word_documents_insert_own on public.word_documents;
+create policy word_documents_insert_own on public.word_documents
+  for insert to authenticated
+  with check (user_id = (select authz.uid()));
+
+drop policy if exists word_documents_update_own on public.word_documents;
+create policy word_documents_update_own on public.word_documents
+  for update to authenticated
+  using (user_id = (select authz.uid()))
+  with check (user_id = (select authz.uid()));
+
+-- word_chats: never shared. Its author, while they can reach its workspace.
+grant select on public.word_chats to authenticated;
+grant insert (word_document_id, user_id, org_id, model, reasoning_level)
+  on public.word_chats to authenticated;
+grant update (title, model, reasoning_level, updated_at) on public.word_chats to authenticated;
+grant delete on public.word_chats to authenticated;
+
+drop policy if exists word_chats_select_own on public.word_chats;
+create policy word_chats_select_own on public.word_chats
+  for select to authenticated
+  using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
+
+drop policy if exists word_chats_insert_own on public.word_chats;
+create policy word_chats_insert_own on public.word_chats
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and authz.can_file_in_workspace(org_id)
+    and exists (
+      select 1 from public.word_documents d
+      where d.id = word_document_id and d.user_id = (select authz.uid())
+    )
+  );
+
+drop policy if exists word_chats_update_own on public.word_chats;
+create policy word_chats_update_own on public.word_chats
+  for update to authenticated
+  using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id))
+  with check (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
+
+drop policy if exists word_chats_delete_own on public.word_chats;
+create policy word_chats_delete_own on public.word_chats
+  for delete to authenticated
+  using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
+
+-- word_chat_messages: as chat_messages, inside the caller's own Word chats.
+grant select on public.word_chat_messages to authenticated;
+grant insert (id, chat_id, role, content, files, skill, playbook, author_user_id)
+  on public.word_chat_messages to authenticated;
+
+drop policy if exists word_chat_messages_select_own on public.word_chat_messages;
+create policy word_chat_messages_select_own on public.word_chat_messages
+  for select to authenticated
+  using (chat_id in (select authz.word_chat_ids()));
+
+drop policy if exists word_chat_messages_insert_own on public.word_chat_messages;
+create policy word_chat_messages_insert_own on public.word_chat_messages
+  for insert to authenticated
+  with check (
+    role = 'user'
+    and author_user_id = (select authz.uid())
+    and chat_id in (select authz.word_chat_ids())
+  );
+
+-- word_document_edits: proposed edits of the caller's own assistant answers,
+-- and their apply / accept / reject outcome. The proposal itself (text,
+-- formats, apply mode) is never rewritten.
+grant select on public.word_document_edits to authenticated;
+grant insert (
+  word_chat_message_id, block_index, original_text, replacement_text,
+  formats, occurrence, reason, apply_mode
+) on public.word_document_edits to authenticated;
+grant update (
+  apply_status, resolution_status, matched_occurrences, applied_occurrences,
+  error_code, error_message, applied_at, resolved_at, updated_at
+) on public.word_document_edits to authenticated;
+
+drop policy if exists word_document_edits_select_own on public.word_document_edits;
+create policy word_document_edits_select_own on public.word_document_edits
+  for select to authenticated
+  using (
+    word_chat_message_id in (
+      select m.id from public.word_chat_messages m
+      where m.chat_id in (select authz.word_chat_ids())
+    )
+  );
+
+drop policy if exists word_document_edits_insert_own on public.word_document_edits;
+create policy word_document_edits_insert_own on public.word_document_edits
+  for insert to authenticated
+  with check (
+    word_chat_message_id in (
+      select m.id from public.word_chat_messages m
+      where m.chat_id in (select authz.word_chat_ids())
+        and m.role = 'assistant'
+    )
+  );
+
+drop policy if exists word_document_edits_update_own on public.word_document_edits;
+create policy word_document_edits_update_own on public.word_document_edits
+  for update to authenticated
+  using (
+    word_chat_message_id in (
+      select m.id from public.word_chat_messages m
+      where m.chat_id in (select authz.word_chat_ids())
+    )
+  )
+  with check (
+    word_chat_message_id in (
+      select m.id from public.word_chat_messages m
+      where m.chat_id in (select authz.word_chat_ids())
+    )
+  );
+
+-- ---------------------------------------------------------------------------
+-- 8. Memory
+-- ---------------------------------------------------------------------------
+
+alter table public.memory_files enable row level security;
+alter table public.memory_consolidation_states enable row level security;
+alter table public.memory_conversation_activity enable row level security;
+alter table public.memory_conversation_turn_leases enable row level security;
+alter table public.memory_consolidation_results enable row level security;
+
+revoke all on public.memory_files from anon, authenticated;
+revoke all on public.memory_consolidation_states from anon, authenticated;
+revoke all on public.memory_conversation_activity from anon, authenticated;
+revoke all on public.memory_conversation_turn_leases from anon, authenticated;
+revoke all on public.memory_consolidation_results from anon, authenticated;
+
+-- memory_files: readable, never written directly (revision, epoch and status
+-- fence the curator; every write goes through the functions below).
+-- A person's memory is theirs alone, for a workspace they can still reach;
+-- a project's memory is read by whoever can open the project.
+grant select on public.memory_files to authenticated;
+
+drop policy if exists memory_files_select_owner on public.memory_files;
+create policy memory_files_select_owner on public.memory_files
+  for select to authenticated
+  using (
+    (scope = 'user'
+      and user_id = (select authz.uid())
+      and authz.workspace_reachable(org_id))
+    or (scope = 'project'
+      and project_id in (select authz.project_ids()))
+  );
+
+-- Internal: create a person's memory file for a workspace. Also used by the
+-- scheduler for every actor of a conversation, so it takes no caller check.
+create or replace function public.ensure_user_memory_file_unchecked(
+  p_user_id uuid,
+  p_org_id uuid
+)
+returns setof public.memory_files
+language plpgsql
+security definer
+set search_path to 'public', 'pg_temp'
+as $$
+begin
+  if p_org_id is not null and not exists (
+    select 1 from public.active_org_members member
+    where member.org_id = p_org_id and member.user_id = p_user_id
+  ) then
+    return;
+  end if;
+  if not exists (
+    select 1 from public.memory_files file
+    where file.scope = 'user'
+      and file.user_id = p_user_id
+      and file.org_id is not distinct from p_org_id
+  ) then
+    insert into public.memory_files(scope, user_id, org_id, enabled)
+    values (
+      'user',
+      p_user_id,
+      p_org_id,
+      coalesce((
+        select personal.enabled from public.memory_files personal
+        where personal.scope = 'user'
+          and personal.user_id = p_user_id
+          and personal.org_id is null
+      ), true)
+    )
+    on conflict do nothing;
+  end if;
+  return query
+    select file.* from public.memory_files file
+    where file.scope = 'user'
+      and file.user_id = p_user_id
+      and file.org_id is not distinct from p_org_id;
+end;
+$$;
+
+revoke all on function public.ensure_user_memory_file_unchecked(uuid, uuid)
+  from public, anon, authenticated;
+grant execute on function public.ensure_user_memory_file_unchecked(uuid, uuid) to service_role;
+
+-- A project's memory file, created on first touch by anyone who can open the
+-- project (resolveProjectMemoryContext checks the capability it needs).
+create or replace function public.ensure_project_memory_file(p_project_id uuid)
+returns setof public.memory_files
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not authz.is_trusted_caller() and authz.project_role(p_project_id) is null then
+    raise exception 'project not found' using errcode = '42501';
+  end if;
+  if not exists (select 1 from public.projects p where p.id = p_project_id) then
+    return;
+  end if;
+  insert into public.memory_files (scope, project_id, enabled)
+  values ('project', p_project_id, true)
+  on conflict do nothing;
+  return query
+    select f.* from public.memory_files f
+    where f.scope = 'project' and f.project_id = p_project_id;
+end;
+$$;
+
+-- Internal: empty one memory file. Shared by the guarded entry points below
+-- and the private-memory deletion.
+create or replace function public.wipe_memory_file_unchecked(
+  p_memory_file_id uuid,
+  p_enabled boolean,
+  p_updated_by uuid default null,
+  p_source text default 'wipe'
+)
+returns table(
+  new_epoch bigint, new_revision bigint, effective_enabled boolean,
+  mutation_at timestamptz, mutation_by uuid
+)
+language plpgsql
+security definer
+set search_path to 'public', 'pg_temp'
+as $$
+declare
+  target public.memory_files%rowtype;
+  changed_at timestamptz := now();
+begin
+  if p_source not in ('wipe', 'settings') then
+    raise exception using errcode = '22023', message = 'invalid_memory_source';
+  end if;
+  select * into target from public.memory_files
+  where id = p_memory_file_id for update;
+  if not found then
+    raise exception using errcode = 'P0002', message = 'memory_file_not_found';
+  end if;
+
+  update public.memory_files
+  set enabled = coalesce(p_enabled, target.enabled),
+      epoch = target.epoch + 1,
+      revision = target.revision + 1,
+      learning_cutoff_at = changed_at,
+      content = '',
+      content_sha256 = null,
+      size_bytes = 0,
+      status = 'idle',
+      last_error_code = null,
+      last_source = p_source,
+      last_source_job_id = null,
+      updated_by = p_updated_by,
+      updated_at = changed_at
+  where id = target.id;
+
+  return query select
+    target.epoch + 1,
+    target.revision + 1,
+    coalesce(p_enabled, target.enabled),
+    changed_at,
+    p_updated_by;
+end;
+$$;
+
+revoke all on function public.wipe_memory_file_unchecked(uuid, boolean, uuid, text)
+  from public, anon, authenticated;
+grant execute on function public.wipe_memory_file_unchecked(uuid, boolean, uuid, text) to service_role;
+
+-- The checks the API applies before a wipe or a settings change: a person's
+-- own file, or a project's file for its owners (access.manage).
+create or replace function authz.assert_memory_file_manager(p_memory_file_id uuid)
+returns void
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if authz.is_trusted_caller() then return; end if;
+  if authz.memory_file_role(p_memory_file_id) is distinct from 'owner' then
+    raise exception 'you cannot manage this memory' using errcode = '42501';
+  end if;
+end;
+$$;
+
+grant execute on function authz.assert_memory_file_manager(uuid) to authenticated, service_role;
+
+-- write_memory_file: a signed-in caller writes only by hand ('manual'), as
+-- themselves, into a file they may edit (their own, or a project's as an
+-- editor), with none of the curator's fencing arguments.
+-- Conversation turn bookkeeping. The actor is the caller, the conversation
+-- one the caller may write to.
+-- Releasing a turn: only the caller's own lease.
+-- Scheduling the curator after a saved turn: the caller schedules their own
+-- turn, in a conversation they may write to, and names a project to curate
+-- only when they may edit it.
+-- Organization content purge (DELETE /orgs/:orgId/data/:kind, owner only).
+-- The chats and memory files it reaches belong to other members, so a
+-- signed-in owner reaches them only through these.
+create or replace function public.purge_org_chats(p_org_id uuid, p_actor_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count integer;
+  v_total integer := 0;
+begin
+  perform authz.assert_mfa_if_enrolled();
+  perform authz.assert_actor(p_actor_id);
+  if not authz.is_trusted_caller() and not authz.is_org_owner(p_org_id) then
+    raise exception 'only an organization owner can delete its chats' using errcode = '42501';
+  end if;
+  delete from public.chats c
+  where c.id in (
+    select c2.id from public.chats c2
+    where c2.org_id = p_org_id
+       or c2.project_id in (select p.id from public.projects p where p.org_id = p_org_id)
+    limit 500
+  );
+  get diagnostics v_count = row_count;
+  v_total := v_total + v_count;
+  delete from public.tabular_review_chats t
+  where t.id in (
+    select t2.id from public.tabular_review_chats t2
+    where t2.review_id in (select r.id from public.tabular_reviews r where r.org_id = p_org_id)
+    limit 500
+  );
+  get diagnostics v_count = row_count;
+  return v_total + v_count;
+end;
+$$;
+
+create or replace function public.wipe_org_memories(p_org_id uuid, p_actor_id uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
+declare
+  v_file uuid;
+  v_count integer := 0;
+begin
+  perform authz.assert_mfa_if_enrolled();
+  perform authz.assert_actor(p_actor_id);
+  if not authz.is_trusted_caller() and not authz.is_org_owner(p_org_id) then
+    raise exception 'only an organization owner can delete its memory' using errcode = '42501';
+  end if;
+  for v_file in
+    select f.id from public.memory_files f
+    where (f.scope = 'user' and f.org_id = p_org_id)
+       or (f.scope = 'project' and f.project_id in (
+            select p.id from public.projects p where p.org_id = p_org_id))
+    order by f.id
+  loop
+    perform public.wipe_memory_file_unchecked(v_file, null, null, 'wipe');
+    v_count := v_count + 1;
+  end loop;
+  return v_count;
+end;
+$$;
+
+revoke all on function
+  public.ensure_user_memory_file(uuid, uuid),
+  public.ensure_project_memory_file(uuid),
+  public.wipe_memory_file(uuid, boolean, uuid, text),
+  public.wipe_memory_files(uuid[], boolean, uuid, text),
+  public.delete_user_private_memories(uuid, uuid),
+  public.enable_memory_file(uuid, uuid),
+  public.write_memory_file(uuid, bigint, bigint, text, text, integer, text, uuid, text, uuid, uuid, uuid, bigint, bigint, bigint),
+  public.begin_memory_conversation_turn(text, uuid, uuid, uuid, integer, integer),
+  public.release_memory_conversation_turn(text, uuid, uuid, integer),
+  public.schedule_memory_consolidation(text, uuid, uuid, uuid, uuid, uuid, integer),
+  public.purge_org_chats(uuid, uuid),
+  public.wipe_org_memories(uuid, uuid)
+from public, anon;
+grant execute on function
+  public.ensure_user_memory_file(uuid, uuid),
+  public.ensure_project_memory_file(uuid),
+  public.wipe_memory_file(uuid, boolean, uuid, text),
+  public.wipe_memory_files(uuid[], boolean, uuid, text),
+  public.delete_user_private_memories(uuid, uuid),
+  public.enable_memory_file(uuid, uuid),
+  public.write_memory_file(uuid, bigint, bigint, text, text, integer, text, uuid, text, uuid, uuid, uuid, bigint, bigint, bigint),
+  public.begin_memory_conversation_turn(text, uuid, uuid, uuid, integer, integer),
+  public.release_memory_conversation_turn(text, uuid, uuid, integer),
+  public.schedule_memory_consolidation(text, uuid, uuid, uuid, uuid, uuid, integer),
+  public.purge_org_chats(uuid, uuid),
+  public.wipe_org_memories(uuid, uuid)
+to authenticated, service_role;
+
+-- Worker-only memory functions stay with the secret key.
+revoke all on function
+  public.lock_memory_conversation_source(text, uuid, uuid),
+  public.memory_source_org_id(text, uuid),
+  public.memory_project_is_private(uuid),
+  public.memory_source_allows_app_memory(text, uuid, uuid, uuid),
+  public.set_memory_consolidation_status(uuid, bigint, text, text, boolean),
+  public.refresh_memory_file_status(uuid, bigint, uuid, text, text),
+  public.initialize_new_user_memory(),
+  public.fence_memory_conversation_delete()
+from public, anon, authenticated;
+
+-- A pure predicate other overview functions use; harmless, but never anon.
+revoke all on function public.workspace_matches(text, uuid) from public, anon;
+grant execute on function public.workspace_matches(text, uuid) to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_15_rls_skills.sql ----
+
+-- Skills: row-level security for user requests.
+--
+-- In DB_ACCESS_MODE=user a request reaches Postgres as the signed-in user.
+-- This file decides what such a request may do with the skills tables and
+-- functions. The rules are the application's own (lib/access.ts
+-- checkSkillAccess / skillContentRole, modules/skills/*):
+--
+--   skills                          open: read what the caller can open;
+--                                   create their own; editors edit content;
+--                                   owners delete. A guard trigger enforces
+--                                   the published-skill rule and keeps the
+--                                   server-owned columns server-owned.
+--   skill_shares                    read-only (the people who can open the
+--                                   skill); written by share_skill /
+--                                   unshare_skill.
+--   skill_org_access_overrides      read-only (the caller's own rows, and the
+--                                   rows of skills the caller can open);
+--                                   written by share_skill / unshare_skill.
+--   default_skill_installations     own rows, read-only; written by
+--                                   install_missing_default_skills.
+--   skill_open_source_submissions   own rows, read-only summary columns;
+--                                   written by submit_skill_open_source.
+--   mike_skills                     the built-in catalog: read-only.
+--   mike_skill_assets               read-only for active add-ons, without
+--                                   storage_path; get_skill_addon_asset_files
+--                                   hands the key to the backend.
+--   hidden_skills, skill_addons     closed: no request path uses them.
+--
+-- Depends on 20261216_01 and 20261216_02. Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- Verdict helpers
+-- ---------------------------------------------------------------------------
+
+-- Whether the caller may file a new skill under p_org_id: a member of a live
+-- team organization (POST /skills: getOrgRole and not isPersonalOrg).
+create or replace function authz.skill_org_assignable(p_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.org_id = p_org_id
+      and m.user_id = authz.uid()
+      and o.deleted_at is null
+      and o.kind <> 'personal'
+  );
+$$;
+
+-- The caller's role on a skill's instructions and assets (skillContentRole):
+-- an organization-wide skill runs in other members' assistants, so only its
+-- creator and the organization's admins may change what it says, whatever
+-- grant anybody else holds. Everyone else who can open it reads it.
+create or replace function authz.skill_content_role(p_skill_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when w.visibility = 'organization'
+      and w.user_id is distinct from authz.uid()
+      and not authz.is_org_admin(w.org_id)
+      and authz.skill_role(w.id) is not null
+    then 'viewer'
+    else authz.skill_role(w.id)
+  end
+  from public.skills w
+  where w.id = p_skill_id;
+$$;
+
+-- Small per-caller sets for the skills read policy. A policy that asks
+-- authz.skill_role() of every row costs ~0.3-0.5 ms a row (2.5 s for 8,000
+-- rows); one that builds authz.skill_ids() costs the full list (~150 ms)
+-- even for a read by id. These sets are each a short index read, computed
+-- once per statement, so a read by id and a read of a whole organization are
+-- both cheap. Together with the row's own columns they restate
+-- skill_access_role exactly; rlsSkills.supabase.test.ts checks the policy
+-- against skill_list_access for every kind of caller.
+
+-- Personal skills shared with the caller's confirmed address.
+create or replace function authz.skill_shared_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select s.skill_id
+  from public.skill_shares s
+  where authz.email() <> ''
+    and lower(s.shared_with_email) = authz.email();
+$$;
+
+-- Skills the caller holds an Owner, Editor or Viewer override on.
+create or replace function authz.skill_override_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select o.skill_id
+  from public.skill_org_access_overrides o
+  where o.user_id = authz.uid()
+    and o.role in ('owner', 'editor', 'viewer');
+$$;
+
+-- Skills the caller is walled off from.
+create or replace function authz.skill_denied_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select o.skill_id
+  from public.skill_org_access_overrides o
+  where o.user_id = authz.uid()
+    and o.role = 'deny';
+$$;
+
+-- Live organizations the caller owns.
+create or replace function authz.owned_org_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select m.org_id
+  from public.org_members m
+  join public.organizations o on o.id = m.org_id
+  where m.user_id = authz.uid()
+    and m.role = 'owner'
+    and o.deleted_at is null;
+$$;
+
+-- Private skills opened to the caller through the audited private-content
+-- path (public.org_private_access_role).
+create or replace function authz.skill_private_access_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select a.item_id
+  from public.org_private_content_access a
+  join public.skills w
+    on w.id = a.item_id
+   and w.org_id = a.org_id
+   and w.archived_at is null
+   and w.visibility = 'private'
+  where a.user_id = authz.uid()
+    and a.kind = 'skill'
+    and public.can_access_org_private_content(a.org_id, a.user_id);
+$$;
+
+-- skill_is_ownerless for one skill, readable from a policy.
+create or replace function authz.skill_is_ownerless(p_skill_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce((
+    select public.skill_is_ownerless(w.id, w.user_id, w.org_id)
+    from public.skills w
+    where w.id = p_skill_id
+  ), false);
+$$;
+
+revoke all on function authz.skill_org_assignable(uuid) from public, anon;
+revoke all on function authz.skill_content_role(uuid) from public, anon;
+revoke all on function authz.skill_shared_ids() from public, anon;
+revoke all on function authz.skill_override_ids() from public, anon;
+revoke all on function authz.skill_denied_ids() from public, anon;
+revoke all on function authz.owned_org_ids() from public, anon;
+revoke all on function authz.skill_private_access_ids() from public, anon;
+revoke all on function authz.skill_is_ownerless(uuid) from public, anon;
+grant execute on function
+  authz.skill_org_assignable(uuid),
+  authz.skill_content_role(uuid),
+  authz.skill_shared_ids(),
+  authz.skill_override_ids(),
+  authz.skill_denied_ids(),
+  authz.owned_org_ids(),
+  authz.skill_private_access_ids(),
+  authz.skill_is_ownerless(uuid)
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Triggers on skills
+-- ---------------------------------------------------------------------------
+--
+-- The shared trigger functions on skills (clear_org_private_item_access,
+-- org_archive_deleted_item, require_active_organization,
+-- cleanup_inherited_direct_grants) run with the caller's rights. A user's
+-- write would then fail on, or silently skip, tables the user cannot touch.
+-- skills gets its own security-definer copies. Each acts only on rows keyed
+-- by the id of the skill row being written, which the user's policies have
+-- already admitted, so no column value can steer it elsewhere.
+
+create or replace function public.skills_clear_org_private_item_access()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if tg_op = 'DELETE'
+    or new.org_id is distinct from old.org_id
+    or new.user_id is distinct from old.user_id
+    or new.archived_at is distinct from old.archived_at
+  then
+    delete from public.org_private_content_access
+    where kind = 'skill' and item_id = old.id;
+  end if;
+  return coalesce(new, old);
+end;
+$$;
+
+create or replace function public.skills_org_archive_cleanup()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.org_departure_archives
+  where kind = 'skill' and item_id = old.id;
+  return old;
+end;
+$$;
+
+create or replace function public.skills_require_active_organization()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if tg_op = 'UPDATE' and old.org_id is not null then
+    perform 1 from public.organizations
+    where id = old.org_id and deleted_at is null
+    for key share;
+    if not found then
+      raise exception 'Organization is unavailable' using errcode = '23514';
+    end if;
+  end if;
+  if new.org_id is not null then
+    perform 1 from public.organizations
+    where id = new.org_id and deleted_at is null
+    for key share;
+    if not found then
+      raise exception 'Organization is unavailable' using errcode = '23514';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.skills_cleanup_inherited_direct_grants()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.org_id is not null then
+    delete from public.skill_shares where skill_id = new.id;
+  end if;
+  delete from public.skill_org_access_overrides
+  where skill_id = new.id and org_id is distinct from new.org_id;
+  return new;
+end;
+$$;
+
+-- What a signed-in user's own UPDATE statement may change (updateSkill in
+-- modules/skills/skills.crud.ts). Runs only for statements executed with the
+-- user's own rights (current_user 'authenticated'): the worker, migrations
+-- and the schema's security-definer functions (member departure, archive
+-- recovery, account deletion) run as another role and are not limited here.
+--
+--   * the caller must be at least Editor on the skill (also the policy);
+--   * the owner, organization, archive state, type, id and creation time
+--     never change;
+--   * nobody re-establishes creator authorship (creator_authored false ->
+--     true); a collaborator changing the instructions clears it;
+--   * visibility (publish / unpublish) only by an Owner who is the creator
+--     or an organization admin;
+--   * title, instructions and columns of an organization-wide skill only by
+--     its creator or an organization admin.
+create or replace function public.skills_guard_user_update()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_role text;
+  v_creator boolean;
+  v_publisher boolean;
+  v_model_changed boolean;
+begin
+  if current_user::text not in ('authenticated', 'anon') then
+    return new;
+  end if;
+
+  v_role := authz.skill_role(old.id);
+  if not authz.role_at_least(v_role, 'editor') then
+    raise exception 'You cannot edit this skill' using errcode = '42501';
+  end if;
+
+  if new.id is distinct from old.id
+    or new.user_id is distinct from old.user_id
+    or new.org_id is distinct from old.org_id
+    or new.archived_at is distinct from old.archived_at
+    or new.type is distinct from old.type
+    or new.created_at is distinct from old.created_at
+  then
+    raise exception 'This skill field cannot be changed' using errcode = '42501';
+  end if;
+
+  if new.creator_authored and not old.creator_authored then
+    raise exception 'Authorship cannot be re-established' using errcode = '42501';
+  end if;
+
+  v_creator := old.user_id is not null and old.user_id = authz.uid();
+  v_publisher := v_creator
+    or (old.org_id is not null and authz.is_org_admin(old.org_id));
+
+  if new.visibility is distinct from old.visibility
+    and not (v_role = 'owner' and old.org_id is not null and v_publisher)
+  then
+    raise exception 'Only the creator or an organization admin can publish or unpublish this skill.'
+      using errcode = '42501';
+  end if;
+
+  v_model_changed := new.title is distinct from old.title
+    or new.prompt_md is distinct from old.prompt_md
+    or new.columns_config is distinct from old.columns_config;
+
+  if v_model_changed then
+    if old.visibility = 'organization' and not v_publisher then
+      raise exception 'Only the creator or an organization admin can edit a published skill''s instructions, title or columns.'
+        using errcode = '42501';
+    end if;
+    if not v_creator then
+      new.creator_authored := false;
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke all on function public.skills_clear_org_private_item_access() from public, anon, authenticated;
+revoke all on function public.skills_org_archive_cleanup() from public, anon, authenticated;
+revoke all on function public.skills_require_active_organization() from public, anon, authenticated;
+revoke all on function public.skills_cleanup_inherited_direct_grants() from public, anon, authenticated;
+revoke all on function public.skills_guard_user_update() from public, anon, authenticated;
+
+drop trigger if exists clear_org_private_item_access on public.skills;
+create trigger clear_org_private_item_access
+  after delete or update on public.skills
+  for each row execute function public.skills_clear_org_private_item_access();
+
+drop trigger if exists org_archive_cleanup on public.skills;
+create trigger org_archive_cleanup
+  after delete on public.skills
+  for each row execute function public.skills_org_archive_cleanup();
+
+drop trigger if exists require_active_organization on public.skills;
+create trigger require_active_organization
+  before insert or update of org_id on public.skills
+  for each row execute function public.skills_require_active_organization();
+
+drop trigger if exists skills_cleanup_direct_grants on public.skills;
+create trigger skills_cleanup_direct_grants
+  after insert or update of org_id on public.skills
+  for each row execute function public.skills_cleanup_inherited_direct_grants();
+
+drop trigger if exists skills_guard_user_update on public.skills;
+create trigger skills_guard_user_update
+  before update on public.skills
+  for each row execute function public.skills_guard_user_update();
+
+-- ---------------------------------------------------------------------------
+-- Grants and policies
+-- ---------------------------------------------------------------------------
+
+alter table public.skills enable row level security;
+alter table public.hidden_skills enable row level security;
+alter table public.skill_shares enable row level security;
+alter table public.skill_org_access_overrides enable row level security;
+alter table public.default_skill_installations enable row level security;
+alter table public.mike_skills enable row level security;
+alter table public.mike_skill_assets enable row level security;
+alter table public.skill_addons enable row level security;
+alter table public.skill_open_source_submissions enable row level security;
+
+-- Start from nothing for the user roles, then grant exactly what is needed.
+revoke all on public.skills from anon, authenticated;
+revoke all on public.hidden_skills from anon, authenticated;
+revoke all on public.skill_shares from anon, authenticated;
+revoke all on public.skill_org_access_overrides from anon, authenticated;
+revoke all on public.default_skill_installations from anon, authenticated;
+revoke all on public.mike_skills from anon, authenticated;
+revoke all on public.mike_skill_assets from anon, authenticated;
+revoke all on public.skill_addons from anon, authenticated;
+revoke all on public.skill_open_source_submissions from anon, authenticated;
+
+-- skills ---------------------------------------------------------------------
+
+grant select on public.skills to authenticated;
+grant insert (
+  user_id, title, type, prompt_md, columns_config, language, practice,
+  jurisdictions, org_id, visibility, creator_authored
+) on public.skills to authenticated;
+grant update (
+  title, prompt_md, columns_config, language, practice, jurisdictions,
+  visibility, creator_authored
+) on public.skills to authenticated;
+grant delete on public.skills to authenticated;
+
+-- Every skill the caller can open: skill_access_role is not null, stated
+-- over the row's columns and the caller's sets above.
+--
+--   not archived, and either
+--   personal:      the creator, or shared with the caller's confirmed address;
+--   organization:  in a live organization the caller belongs to, and
+--                  the creator; or an organization owner, when it is public
+--                  or has no Owner left; or an Owner/Editor/Viewer override;
+--                  or public and not denied to the caller; or opened through
+--                  audited private-content access.
+drop policy if exists skills_select_accessible on public.skills;
+create policy skills_select_accessible on public.skills
+  for select to authenticated
+  using (
+    archived_at is null
+    and (
+      (
+        org_id is null
+        and (
+          user_id = (select authz.uid())
+          or id in (select authz.skill_shared_ids())
+        )
+      )
+      or (
+        org_id in (select authz.org_ids())
+        and (
+          user_id = (select authz.uid())
+          or id in (select authz.skill_override_ids())
+          or (
+            visibility = 'organization'
+            and not (id in (select authz.skill_denied_ids()))
+          )
+          or (
+            org_id in (select authz.owned_org_ids())
+            and (visibility = 'organization' or authz.skill_is_ownerless(id))
+          )
+          or id in (select authz.skill_private_access_ids())
+        )
+      )
+    )
+  );
+
+-- A new skill is the caller's own, personal or filed under a team
+-- organization they belong to, an assistant or tabular skill with a title
+-- (POST /skills; the table itself does not constrain type). It may claim
+-- creator authorship only when it starts blank (createSkill).
+drop policy if exists skills_insert_own on public.skills;
+create policy skills_insert_own on public.skills
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and archived_at is null
+    and type in ('assistant', 'tabular')
+    and btrim(title) <> ''
+    and (org_id is null or authz.skill_org_assignable(org_id))
+    and (
+      not creator_authored
+      or (prompt_md is null and columns_config is null)
+    )
+  );
+
+-- Editors edit (content.edit). The guard trigger applies the finer rules.
+drop policy if exists skills_update_editor on public.skills;
+create policy skills_update_editor on public.skills
+  for update to authenticated
+  using (authz.role_at_least(authz.skill_role(id), 'editor'))
+  with check (authz.role_at_least(authz.skill_role(id), 'editor'));
+
+-- Owners delete (container.delete).
+drop policy if exists skills_delete_owner on public.skills;
+create policy skills_delete_owner on public.skills
+  for delete to authenticated
+  using (authz.skill_role(id) = 'owner');
+
+-- skill_shares ---------------------------------------------------------------
+--
+-- A personal skill's roster is readable by everyone who can open the skill
+-- (GET /skills/:id/people); its recipient's own row is how checkSkillAccess
+-- resolves their role. "Can open" is the skills read policy itself, through
+-- the subquery. Writes go through share_skill / unshare_skill.
+
+grant select on public.skill_shares to authenticated;
+
+drop policy if exists skill_shares_select_accessible on public.skill_shares;
+create policy skill_shares_select_accessible on public.skill_shares
+  for select to authenticated
+  using (exists (select 1 from public.skills w where w.id = skill_id));
+
+-- skill_org_access_overrides --------------------------------------------------
+--
+-- The caller's own rows (checkSkillAccess, the organization resource list)
+-- and the rows of skills they can open (the people roster). Writes go
+-- through share_skill / unshare_skill.
+
+grant select on public.skill_org_access_overrides to authenticated;
+
+drop policy if exists skill_org_access_overrides_select_visible on public.skill_org_access_overrides;
+create policy skill_org_access_overrides_select_visible on public.skill_org_access_overrides
+  for select to authenticated
+  using (
+    user_id = (select authz.uid())
+    or exists (select 1 from public.skills w where w.id = skill_id)
+  );
+
+-- default_skill_installations ------------------------------------------------
+
+grant select on public.default_skill_installations to authenticated;
+
+drop policy if exists default_skill_installations_select_own on public.default_skill_installations;
+create policy default_skill_installations_select_own on public.default_skill_installations
+  for select to authenticated
+  using (user_id = (select authz.uid()));
+
+-- skill_open_source_submissions ----------------------------------------------
+--
+-- The submitter sees the status of their own submissions, which is all the
+-- application shows. The snapshot, the contact details and the reviewers'
+-- notes stay server-side. Submitting goes through submit_skill_open_source.
+
+grant select (
+  id, skill_id, submitted_by_user_id, status, submitted_at, updated_at,
+  reviewed_at
+) on public.skill_open_source_submissions to authenticated;
+
+drop policy if exists skill_open_source_submissions_select_own on public.skill_open_source_submissions;
+create policy skill_open_source_submissions_select_own on public.skill_open_source_submissions
+  for select to authenticated
+  using (submitted_by_user_id = (select authz.uid()));
+
+-- mike_skills ----------------------------------------------------------------
+--
+-- The built-in catalog is the same for everyone. /skills/builtin-<key> reads
+-- inactive versions too, so every row is readable. Only the skill-sync job
+-- (replace_mike_skills, secret key) writes it.
+
+grant select on public.mike_skills to authenticated;
+
+drop policy if exists mike_skills_select_all on public.mike_skills;
+create policy mike_skills_select_all on public.mike_skills
+  for select to authenticated
+  using (true);
+
+-- mike_skill_assets ----------------------------------------------------------
+--
+-- The asset lists of active add-ons, as /skill-addons shows them. storage_path
+-- is a storage key and is not granted.
+
+grant select (
+  id, mike_skill_id, filename, file_type, size_bytes, content_hash, created_at
+) on public.mike_skill_assets to authenticated;
+
+drop policy if exists mike_skill_assets_select_active_addon on public.mike_skill_assets;
+create policy mike_skill_assets_select_active_addon on public.mike_skill_assets
+  for select to authenticated
+  using (
+    exists (
+      select 1 from public.mike_skills s
+      where s.id = mike_skill_id
+        and s.active
+        and s.distribution = 'addon'
+    )
+  );
+
+-- ---------------------------------------------------------------------------
+-- Listing functions: guarded, security definer
+-- ---------------------------------------------------------------------------
+--
+-- They take the acting user as p_user_id / p_user_email. Each now binds those
+-- to the caller (the worker and the secret key pass unchanged) and runs as
+-- the definer, so it reads the grant and membership tables it needs without
+-- the caller holding any right on them. Bodies are the live definitions,
+-- unchanged apart from the guard.
+
+revoke all on function public.get_skills_overview(text, text, text) from public, anon;
+revoke all on function public.get_skills_overview(text, text, text, text, integer, integer, text, text, text, text, text, text, text) from public, anon;
+revoke all on function public.get_skill_ids_overview(text, text, text, text, text, text, text, text, integer, integer, text) from public, anon;
+revoke all on function public.get_skill_filter_options(text, text, text, text, text) from public, anon;
+grant execute on function
+  public.get_skills_overview(text, text, text),
+  public.get_skills_overview(text, text, text, text, integer, integer, text, text, text, text, text, text, text),
+  public.get_skill_ids_overview(text, text, text, text, text, text, text, text, integer, integer, text),
+  public.get_skill_filter_options(text, text, text, text, text)
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Default skills
+-- ---------------------------------------------------------------------------
+
+-- Installs the default catalog skills a user does not have yet (GET /skills
+-- and friends). The live body, bound to the caller.
+revoke all on function public.install_missing_default_skills(text) from public, anon;
+grant execute on function public.install_missing_default_skills(text) to authenticated, service_role;
+
+-- The payload overload installs arbitrary content as a user's default
+-- skills. Nothing in the backend calls it; it stays with the secret key.
+revoke all on function public.install_missing_default_skills(text, jsonb) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Internal rule functions: not endpoints
+-- ---------------------------------------------------------------------------
+--
+-- Called from the definer functions and the authz verdicts above. Several
+-- take a user id and would answer for anybody, so none is user-callable.
+revoke all on function public.skill_access_scope(uuid, uuid, text) from public, anon, authenticated;
+revoke all on function public.skill_access_role(uuid, uuid, uuid, text, text) from public, anon, authenticated;
+revoke all on function public.skill_list_access(text, text, text) from public, anon, authenticated;
+revoke all on function public.skill_is_ownerless(uuid, uuid, uuid) from public, anon, authenticated;
+revoke all on function public.replace_mike_skills(text, jsonb) from public, anon, authenticated;
+grant execute on function public.skill_access_scope(uuid, uuid, text) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Sharing (skill_shares, skill_org_access_overrides)
+-- ---------------------------------------------------------------------------
+--
+-- POST /skills/:id/share (shareSkill in modules/skills/skills.sharing.ts),
+-- with the same checks in the same order and the same messages:
+--
+--   * the addresses are trimmed, lowercased and de-duplicated; none may be
+--     the caller's own;
+--   * the caller must be an Owner of the skill (else P0002, "not found");
+--   * organization skill: role owner/editor/viewer/deny; every address must
+--     belong to a current member who is not the creator, and not an
+--     organization owner of a public skill; then one upsert of overrides;
+--   * personal skill: role owner/editor/viewer; every address must belong to
+--     a Mike user; then one upsert of shares keyed by address.
+--
+-- Validation failures raise 22023 with the message the API returns.
+create or replace function public.share_skill(
+  p_skill_id uuid,
+  p_user_id uuid,
+  p_user_email text,
+  p_emails text[],
+  p_role text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_caller_email text := lower(trim(coalesce(p_user_email, '')));
+  v_emails text[];
+  v_skill record;
+  v_email text;
+  v_target uuid;
+  v_target_role text;
+  v_targets uuid[] := array[]::uuid[];
+  v_missing text;
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+
+  select coalesce(array_agg(e.email order by e.first_seen), array[]::text[])
+    into v_emails
+  from (
+    select lower(trim(x)) as email, min(ord) as first_seen
+    from unnest(coalesce(p_emails, array[]::text[])) with ordinality as u(x, ord)
+    where x is not null and trim(x) <> ''
+    group by lower(trim(x))
+  ) e;
+  if cardinality(v_emails) = 0 then
+    raise exception 'emails is required' using errcode = '22023';
+  end if;
+  if v_caller_email <> '' and v_caller_email = any(v_emails) then
+    raise exception 'You cannot share a skill with yourself.' using errcode = '22023';
+  end if;
+
+  select w.id, w.user_id, w.org_id, w.visibility
+    into v_skill
+  from public.skills w
+  where w.id = p_skill_id
+  for update;
+  if not found or public.skill_access_role(
+    v_skill.id, v_skill.user_id, v_skill.org_id, p_user_id::text, v_caller_email
+  ) is distinct from 'owner' then
+    raise exception 'Skill not found or not editable' using errcode = 'P0002';
+  end if;
+
+  if v_skill.org_id is not null then
+    if p_role is null or p_role not in ('owner', 'editor', 'viewer', 'deny') then
+      raise exception 'role must be owner, editor, viewer or deny' using errcode = '22023';
+    end if;
+    foreach v_email in array v_emails loop
+      v_target := null;
+      v_target_role := null;
+      select p.user_id, m.role
+        into v_target, v_target_role
+      from public.user_profiles p
+      join public.org_members m
+        on m.user_id = p.user_id and m.org_id = v_skill.org_id
+      where p.email = v_email
+      limit 1;
+      if v_target is null then
+        raise exception 'Only current organization members can be assigned a role'
+          using errcode = '22023';
+      end if;
+      if v_target = v_skill.user_id then
+        raise exception 'The creator is always an owner' using errcode = '22023';
+      end if;
+      if v_target_role = 'owner' and v_skill.visibility = 'organization' then
+        raise exception 'Organization owners always own a public item'
+          using errcode = '22023';
+      end if;
+      v_targets := v_targets || v_target;
+    end loop;
+
+    insert into public.skill_org_access_overrides (
+      skill_id, org_id, user_id, role, assigned_by, updated_at
+    )
+    select v_skill.id, v_skill.org_id, t.user_id, p_role, p_user_id, now()
+    from (select distinct unnest(v_targets) as user_id) t
+    on conflict (skill_id, user_id) do update set
+      org_id = excluded.org_id,
+      role = excluded.role,
+      assigned_by = excluded.assigned_by,
+      updated_at = excluded.updated_at;
+    return;
+  end if;
+
+  if p_role is null or p_role not in ('owner', 'editor', 'viewer') then
+    raise exception 'role must be owner, editor or viewer' using errcode = '22023';
+  end if;
+  select e.email into v_missing
+  from unnest(v_emails) with ordinality as e(email, ord)
+  where not exists (
+    select 1 from public.user_profiles p where p.email = e.email
+  )
+  order by e.ord
+  limit 1;
+  if v_missing is not null then
+    raise exception '% does not belong to a Mike user.', v_missing
+      using errcode = '22023';
+  end if;
+
+  insert into public.skill_shares (
+    skill_id, shared_by_user_id, shared_with_email, role
+  )
+  select v_skill.id, p_user_id, e.email, p_role
+  from unnest(v_emails) as e(email)
+  on conflict (skill_id, shared_with_email) do update set
+    shared_by_user_id = excluded.shared_by_user_id,
+    role = excluded.role;
+end;
+$$;
+
+-- DELETE /skills/:id/shares/:shareId (deleteSkillShare). The caller must be
+-- an Owner. For an organization skill p_share_id is the member's user id
+-- (their override is removed); for a personal skill it is the share's id.
+-- Returns whether a row was removed.
+create or replace function public.unshare_skill(
+  p_skill_id uuid,
+  p_user_id uuid,
+  p_user_email text,
+  p_share_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_skill record;
+  v_removed integer;
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+
+  select w.id, w.user_id, w.org_id
+    into v_skill
+  from public.skills w
+  where w.id = p_skill_id
+  for update;
+  if not found or public.skill_access_role(
+    v_skill.id, v_skill.user_id, v_skill.org_id, p_user_id::text,
+    lower(trim(coalesce(p_user_email, '')))
+  ) is distinct from 'owner' then
+    raise exception 'Skill not found or not editable' using errcode = 'P0002';
+  end if;
+
+  if v_skill.org_id is not null then
+    delete from public.skill_org_access_overrides
+    where skill_id = v_skill.id and user_id = p_share_id;
+  else
+    delete from public.skill_shares
+    where skill_id = v_skill.id and id = p_share_id;
+  end if;
+  get diagnostics v_removed = row_count;
+  return v_removed > 0;
+end;
+$$;
+
+revoke all on function public.share_skill(uuid, uuid, text, text[], text) from public, anon;
+revoke all on function public.unshare_skill(uuid, uuid, text, uuid) from public, anon;
+grant execute on function
+  public.share_skill(uuid, uuid, text, text[], text),
+  public.unshare_skill(uuid, uuid, text, uuid)
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Open-source submissions
+-- ---------------------------------------------------------------------------
+--
+-- POST /skills/:id/open-source (submitOpenSourceSkill). Only the skill's
+-- creator submits. Reviewers act on the snapshot, so its content is taken
+-- from the skill row here, never from the caller: the skill id, the
+-- instructions, the columns, the type, title, language, practice,
+-- jurisdictions and creation time. What the caller supplies is only what the
+-- application lets them choose: the contributor credit and the skill name
+-- shown with it. Status is always pending; the submitter is the caller.
+create or replace function public.submit_skill_open_source(
+  p_skill_id uuid,
+  p_user_id uuid,
+  p_user_email text,
+  p_contributor_mode text,
+  p_snapshot jsonb
+)
+returns table(
+  id uuid,
+  status text,
+  submitted_at timestamp with time zone,
+  updated_at timestamp with time zone,
+  reviewed_at timestamp with time zone,
+  mode text
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  v_skill public.skills%rowtype;
+  v_mode text := case when p_contributor_mode = 'named' then 'named' else 'anonymous' end;
+  v_snapshot jsonb;
+  v_name text;
+  v_pending uuid;
+  v_row public.skill_open_source_submissions%rowtype;
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+
+  select * into v_skill
+  from public.skills w
+  where w.id = p_skill_id and w.user_id = p_user_id;
+  if not found then
+    raise exception 'Skill not found or not open-sourceable' using errcode = 'P0002';
+  end if;
+
+  if v_skill.type = 'assistant' then
+    if v_skill.prompt_md is null or trim(v_skill.prompt_md) = '' then
+      raise exception 'Assistant skills need instructions before they can be opened source.'
+        using errcode = '22023';
+    end if;
+  elsif v_skill.type = 'tabular' then
+    if jsonb_typeof(v_skill.columns_config) is distinct from 'array'
+      or jsonb_array_length(v_skill.columns_config) = 0 then
+      raise exception 'Tabular skills need at least one column before they can be opened source.'
+        using errcode = '22023';
+    end if;
+  else
+    raise exception 'Skill type must be ''assistant'' or ''tabular''.' using errcode = '22023';
+  end if;
+
+  if jsonb_typeof(p_snapshot) is distinct from 'object' then
+    raise exception 'snapshot must be an object' using errcode = '22023';
+  end if;
+  v_snapshot := p_snapshot || jsonb_build_object(
+    'skill_id', v_skill.id,
+    'skill_md', v_skill.prompt_md,
+    'columns_config', v_skill.columns_config,
+    'contributor_mode', v_mode,
+    'created_at', v_skill.created_at,
+    'metadata',
+      (case when jsonb_typeof(p_snapshot->'metadata') = 'object'
+        then p_snapshot->'metadata' else '{}'::jsonb end)
+      || jsonb_build_object(
+        'title', coalesce(v_skill.title, ''),
+        'type', v_skill.type,
+        'language', coalesce(v_skill.language, 'English'),
+        'practice', coalesce(v_skill.practice, 'General Transactions'),
+        'jurisdictions', to_jsonb(coalesce(v_skill.jurisdictions, array['General']::text[]))
+      )
+  );
+
+  if v_mode = 'named' then
+    select nullif(trim(p.display_name), '') into v_name
+    from public.user_profiles p
+    where p.user_id = p_user_id;
+  end if;
+
+  select s.id into v_pending
+  from public.skill_open_source_submissions s
+  where s.skill_id = v_skill.id
+    and s.submitted_by_user_id = p_user_id
+    and s.status = 'pending'
+  for update;
+
+  if v_pending is not null then
+    update public.skill_open_source_submissions s set
+      (submitter_email, submitter_name, contributor_mode, snapshot, updated_at)
+        = (p_user_email, v_name, v_mode, v_snapshot, now())
+    where s.id = v_pending
+    returning s.* into v_row;
+    return query select v_row.id, v_row.status, v_row.submitted_at,
+      v_row.updated_at, v_row.reviewed_at, 'updated'::text;
+    return;
+  end if;
+
+  insert into public.skill_open_source_submissions (
+    skill_id, submitted_by_user_id, submitter_email, submitter_name,
+    contributor_mode, status, snapshot, submitted_at, updated_at
+  ) values (
+    v_skill.id, p_user_id, p_user_email, v_name,
+    v_mode, 'pending', v_snapshot, now(), now()
+  )
+  returning * into v_row;
+  return query select v_row.id, v_row.status, v_row.submitted_at,
+    v_row.updated_at, v_row.reviewed_at, 'created'::text;
+end;
+$$;
+
+revoke all on function public.submit_skill_open_source(uuid, uuid, text, text, jsonb) from public, anon;
+grant execute on function public.submit_skill_open_source(uuid, uuid, text, text, jsonb)
+  to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Add-on asset files
+-- ---------------------------------------------------------------------------
+--
+-- The files of one active assistant add-on, with their storage keys, for the
+-- backend to stream (GET /skill-addons/:id/assets/:assetId/display) or copy
+-- (POST /skill-addons/:id/import). The catalog is the same for every user, so
+-- the caller needs no right beyond being signed in. Never takes a key.
+create or replace function public.get_skill_addon_asset_files(
+  p_addon_id uuid,
+  p_asset_id uuid default null
+)
+returns table(
+  id uuid,
+  filename text,
+  file_type text,
+  storage_path text,
+  size_bytes integer
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select a.id, a.filename, a.file_type, a.storage_path, a.size_bytes
+  from public.mike_skill_assets a
+  join public.mike_skills s on s.id = a.mike_skill_id
+  where s.id = p_addon_id
+    and s.distribution = 'addon'
+    and s.active
+    and s.type = 'assistant'
+    and (p_asset_id is null or a.id = p_asset_id)
+  order by a.created_at, a.id;
+$$;
+
+revoke all on function public.get_skill_addon_asset_files(uuid, uuid) from public, anon;
+grant execute on function public.get_skill_addon_asset_files(uuid, uuid)
+  to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_16_rls_playbooks.sql ----
+
+-- Playbooks as the signed-in user.
+--
+-- Opens the playbook tables to user requests under row-level security, and
+-- adds the narrow functions for the writes a user may not make directly:
+--
+--   playbooks                       open: viewers read, editors edit, owners
+--                                   delete. The source file's storage key,
+--                                   file name and import model are written
+--                                   only by the import worker.
+--   playbook_runs                   open for the caller's own runs: insert a
+--                                   running run, fail it, delete it. Results
+--                                   are written by publish_playbook_review.
+--   playbook_imports                open for the caller's own attempts: insert
+--                                   a running attempt, advance or fail it. The
+--                                   saved playbook is recorded by the worker.
+--   playbook_sources                read by viewers, deleted by editors; added
+--                                   only through add_playbook_source, which
+--                                   derives the storage key.
+--   playbook_shares                 read-only to users; written through
+--   playbook_org_access_overrides   share_playbook / revoke_playbook_access.
+--
+-- Access is decided by public.playbook_access_role, the SQL twin of
+-- resolvePlaybookRole (src/modules/playbooks/playbooks.access.ts), reached
+-- for the caller through authz.playbook_role and authz.playbook_ids.
+--
+-- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- Access verdicts
+-- ---------------------------------------------------------------------------
+
+-- One user's role on one playbook: 'owner', 'editor', 'viewer' or null.
+--
+--   organization playbook: membership of a live organization is required,
+--     even of the creator; then creator -> owner; an organization owner on a
+--     public playbook -> owner; a deny override -> none; another override ->
+--     its role; a public playbook -> viewer; otherwise none.
+--   personal playbook: creator -> owner; otherwise the role shared with the
+--     user's confirmed address, if any.
+--
+-- Unguarded: it answers for any user. Callers pass the caller (the authz
+-- helpers below) or a user they have bound to the caller (assert_actor).
+create or replace function public.playbook_access_role(
+  p_playbook_id uuid,
+  p_user_id uuid,
+  p_user_email text
+)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when b.org_id is not null then (
+      select case
+        when m.role is null then null
+        when b.user_id = p_user_id then 'owner'
+        when m.role = 'owner' and b.visibility = 'organization' then 'owner'
+        when o.role = 'deny' then null
+        when o.role is not null then o.role
+        when b.visibility = 'organization' then 'viewer'
+        else null
+      end
+      from (select 1) as one
+      left join (
+        select mm.role
+        from public.org_members mm
+        join public.organizations org on org.id = mm.org_id
+        where mm.org_id = b.org_id
+          and mm.user_id = p_user_id
+          and org.deleted_at is null
+      ) m on true
+      left join public.playbook_org_access_overrides o
+        on o.playbook_id = b.id
+       and o.org_id = b.org_id
+       and o.user_id = p_user_id
+    )
+    when b.user_id = p_user_id then 'owner'
+    else (
+      select s.role
+      from public.playbook_shares s
+      where s.playbook_id = b.id
+        and coalesce(p_user_email, '') <> ''
+        and s.shared_with_email = lower(trim(p_user_email))
+    )
+  end
+  from public.playbooks b
+  where b.id = p_playbook_id
+    and p_user_id is not null;
+$$;
+
+revoke all on function public.playbook_access_role(uuid, uuid, text) from public, anon, authenticated;
+grant execute on function public.playbook_access_role(uuid, uuid, text) to service_role;
+
+-- The caller's role on a playbook, or null.
+create or replace function authz.playbook_role(p_playbook_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select public.playbook_access_role(p_playbook_id, authz.uid(), authz.email());
+$$;
+
+-- Every playbook the caller can open, for set-based policies:
+--   using (playbook_id in (select authz.playbook_ids()))
+-- Exactly the ids for which authz.playbook_role is not null.
+create or replace function authz.playbook_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with orgs as (
+    select m.org_id, m.role
+    from public.org_members m
+    join public.organizations o on o.id = m.org_id
+    where m.user_id = authz.uid()
+      and o.deleted_at is null
+  )
+  -- Created: personal, or in an organization the caller still belongs to.
+  select b.id
+  from public.playbooks b
+  where b.user_id = authz.uid()
+    and (b.org_id is null or b.org_id in (select orgs.org_id from orgs))
+  union
+  -- Public in the caller's organizations, unless the caller is denied (an
+  -- organization owner owns every public playbook, deny or not).
+  select b.id
+  from public.playbooks b
+  join orgs on orgs.org_id = b.org_id
+  where b.visibility = 'organization'
+    and (
+      orgs.role = 'owner'
+      or not exists (
+        select 1
+        from public.playbook_org_access_overrides o
+        where o.playbook_id = b.id
+          and o.org_id = b.org_id
+          and o.user_id = authz.uid()
+          and o.role = 'deny'
+      )
+    )
+  union
+  -- Given by an override in an organization the caller belongs to.
+  select o.playbook_id
+  from public.playbook_org_access_overrides o
+  join public.playbooks b on b.id = o.playbook_id and b.org_id = o.org_id
+  join orgs on orgs.org_id = b.org_id
+  where o.user_id = authz.uid()
+    and o.role <> 'deny'
+  union
+  -- Shared with the caller's confirmed address (personal playbooks only).
+  select s.playbook_id
+  from public.playbook_shares s
+  join public.playbooks b on b.id = s.playbook_id
+  where b.org_id is null
+    and authz.email() <> ''
+    and s.shared_with_email = authz.email();
+$$;
+
+grant execute on function authz.playbook_role(uuid), authz.playbook_ids()
+  to authenticated, service_role;
+
+-- The email the functions below match grants against: the caller's confirmed
+-- address for a user request, the address the trusted caller passed otherwise.
+create or replace function public.playbook_actor_email(p_user_email text)
+returns text
+language sql
+stable
+set search_path = ''
+as $$
+  select case
+    when authz.is_trusted_caller() then lower(trim(coalesce(p_user_email, '')))
+    else authz.email()
+  end;
+$$;
+
+-- Called only inside the security definer functions below.
+revoke all on function public.playbook_actor_email(text) from public, anon, authenticated;
+grant execute on function public.playbook_actor_email(text) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- playbooks
+-- ---------------------------------------------------------------------------
+
+alter table public.playbooks enable row level security;
+
+revoke all on public.playbooks from anon, authenticated;
+grant select on public.playbooks to authenticated;
+-- Not source_storage_key, source_filename or import_model: the import worker
+-- writes those with the file it stored.
+grant insert (
+  id, user_id, org_id, visibility, name, description, content_json,
+  created_at, updated_at
+) on public.playbooks to authenticated;
+-- Not user_id or org_id: a playbook is never moved by its users.
+grant update (name, description, content_json, visibility, updated_at)
+  on public.playbooks to authenticated;
+grant delete on public.playbooks to authenticated;
+
+drop policy if exists playbooks_select_member on public.playbooks;
+create policy playbooks_select_member on public.playbooks
+  for select to authenticated
+  using (id in (select authz.playbook_ids()));
+
+-- Created by the caller, personally or in an organization they belong to.
+drop policy if exists playbooks_insert_creator on public.playbooks;
+create policy playbooks_insert_creator on public.playbooks
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and (org_id is null or authz.org_role(org_id) is not null)
+  );
+
+-- Editors change rules and details; visibility needs an owner (trigger below).
+drop policy if exists playbooks_update_editor on public.playbooks;
+create policy playbooks_update_editor on public.playbooks
+  for update to authenticated
+  using (authz.role_at_least(authz.playbook_role(id), 'editor'))
+  with check (authz.role_at_least(authz.playbook_role(id), 'editor'));
+
+drop policy if exists playbooks_delete_owner on public.playbooks;
+create policy playbooks_delete_owner on public.playbooks
+  for delete to authenticated
+  using (authz.playbook_role(id) = 'owner');
+
+-- Opening a playbook to its organization, or closing it, is an access change:
+-- only an owner may make it (updatePlaybookContent's canManageAccess check).
+create or replace function public.guard_playbook_visibility_change()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if new.visibility is distinct from old.visibility
+     and not authz.is_trusted_caller()
+     and authz.playbook_role(old.id) is distinct from 'owner' then
+    raise exception 'Only an owner of this playbook can change who can open it.'
+      using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.guard_playbook_visibility_change() from public, anon, authenticated;
+
+drop trigger if exists playbook_visibility_guard on public.playbooks;
+create trigger playbook_visibility_guard
+  before update of visibility on public.playbooks
+  for each row execute function public.guard_playbook_visibility_change();
+
+-- ---------------------------------------------------------------------------
+-- playbook_runs
+-- ---------------------------------------------------------------------------
+--
+-- Request path: insert a running run (beginPlaybookReview), heartbeat and fail
+-- it when a chat turn runs the review inline, delete one, read one's own.
+-- Completion (status, summary, findings, edited version) is written only by
+-- publish_playbook_review.
+
+alter table public.playbook_runs enable row level security;
+
+revoke all on public.playbook_runs from anon, authenticated;
+grant select on public.playbook_runs to authenticated;
+grant insert (
+  id, playbook_id, content_json, user_id, model, document_name, document_id,
+  review_mode, review_scope, status, findings_json, started_at, created_at, updated_at
+) on public.playbook_runs to authenticated;
+grant update (status, error, completed_at, updated_at)
+  on public.playbook_runs to authenticated;
+grant delete on public.playbook_runs to authenticated;
+
+-- The caller's own runs, of playbooks the caller can still open: a run's
+-- rules snapshot is its playbook's policy (see buildJsonExport).
+drop policy if exists playbook_runs_select_runner on public.playbook_runs;
+create policy playbook_runs_select_runner on public.playbook_runs
+  for select to authenticated
+  using (
+    user_id = (select authz.uid())
+    and playbook_id in (select authz.playbook_ids())
+  );
+
+-- A new run is running, of a playbook the caller can open, on a document the
+-- caller can open.
+drop policy if exists playbook_runs_insert_runner on public.playbook_runs;
+create policy playbook_runs_insert_runner on public.playbook_runs
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and status = 'running'
+    and (findings_json is null or findings_json = '[]'::jsonb)
+    and authz.playbook_role(playbook_id) is not null
+    and (document_id is null or authz.document_role(document_id) is not null)
+  );
+
+-- Only a running run, and only to running (heartbeat) or failed.
+drop policy if exists playbook_runs_update_runner on public.playbook_runs;
+create policy playbook_runs_update_runner on public.playbook_runs
+  for update to authenticated
+  using (user_id = (select authz.uid()) and status = 'running')
+  with check (
+    user_id = (select authz.uid())
+    and status in ('running', 'failed')
+  );
+
+drop policy if exists playbook_runs_delete_runner on public.playbook_runs;
+create policy playbook_runs_delete_runner on public.playbook_runs
+  for delete to authenticated
+  using (user_id = (select authz.uid()));
+
+-- ---------------------------------------------------------------------------
+-- playbook_imports
+-- ---------------------------------------------------------------------------
+--
+-- Request path: insert a running attempt and advance or fail it
+-- (beginPlaybookImport). The worker records the saved playbook (playbook_id
+-- on completion) with the secret key. The importer may delete their own
+-- attempts that have stopped (Privacy & Data, 20261218_13); organization
+-- cleanup runs with the secret key or purge_org_playbooks.
+
+alter table public.playbook_imports enable row level security;
+
+revoke all on public.playbook_imports from anon, authenticated;
+grant select on public.playbook_imports to authenticated;
+grant insert (
+  id, user_id, filename, requested_name, model, status, stage, playbook_id,
+  org_id, started_at, created_at, updated_at
+) on public.playbook_imports to authenticated;
+grant update (stage, org_id, target_updated_at, status, error, completed_at, updated_at)
+  on public.playbook_imports to authenticated;
+
+drop policy if exists playbook_imports_select_importer on public.playbook_imports;
+create policy playbook_imports_select_importer on public.playbook_imports
+  for select to authenticated
+  using (user_id = (select authz.uid()));
+
+-- playbook_id names the playbook a replacement asked for, before the request
+-- has checked it may edit it (a refused target is recorded as a failed
+-- attempt). It holds that playbook only once target_updated_at is set, which
+-- the update policy allows to editors alone.
+drop policy if exists playbook_imports_insert_importer on public.playbook_imports;
+create policy playbook_imports_insert_importer on public.playbook_imports
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and status = 'running'
+    and (org_id is null or authz.org_role(org_id) is not null)
+  );
+
+drop policy if exists playbook_imports_update_importer on public.playbook_imports;
+create policy playbook_imports_update_importer on public.playbook_imports
+  for update to authenticated
+  using (user_id = (select authz.uid()) and status = 'running')
+  with check (
+    user_id = (select authz.uid())
+    and status in ('running', 'failed')
+    and (org_id is null or authz.org_role(org_id) is not null)
+    and (
+      target_updated_at is null
+      or authz.role_at_least(authz.playbook_role(playbook_id), 'editor')
+    )
+  );
+
+-- ---------------------------------------------------------------------------
+-- playbook_sources
+-- ---------------------------------------------------------------------------
+
+alter table public.playbook_sources enable row level security;
+
+revoke all on public.playbook_sources from anon, authenticated;
+grant select, delete on public.playbook_sources to authenticated;
+
+drop policy if exists playbook_sources_select_viewer on public.playbook_sources;
+create policy playbook_sources_select_viewer on public.playbook_sources
+  for select to authenticated
+  using (playbook_id in (select authz.playbook_ids()));
+
+-- Deleting queues the stored file's cleanup (queue_playbook_storage_cleanup):
+-- the key comes from the row, which only add_playbook_source and the worker
+-- write.
+drop policy if exists playbook_sources_delete_editor on public.playbook_sources;
+create policy playbook_sources_delete_editor on public.playbook_sources
+  for delete to authenticated
+  using (authz.role_at_least(authz.playbook_role(playbook_id), 'editor'));
+
+-- Add a supplementary document whose bytes the caller has stored at the key
+-- this returns. The key is derived here, never taken from the caller:
+-- playbooks/<creator>/<playbook>/sources/<source id>.<type>, the same
+-- formula as storeSource (playbooks.sources.ts).
+create or replace function public.add_playbook_source(
+  p_playbook_id uuid,
+  p_user_id uuid,
+  p_user_email text,
+  p_source_id uuid,
+  p_filename text,
+  p_file_type text,
+  p_size_bytes integer,
+  p_extracted_text text
+)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_book public.playbooks%rowtype;
+  v_key text;
+  v_filename text := left(trim(coalesce(p_filename, '')), 255);
+  v_text text := coalesce(p_extracted_text, '');
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  if not authz.role_at_least(
+    public.playbook_access_role(p_playbook_id, p_user_id, public.playbook_actor_email(p_user_email)),
+    'editor'
+  ) then
+    raise exception 'You can view this playbook but not change it.' using errcode = '42501';
+  end if;
+  if p_source_id is null or p_file_type not in ('docx', 'pdf') then
+    raise exception 'Add a .docx or .pdf file.' using errcode = '22023';
+  end if;
+  if p_size_bytes is null or p_size_bytes <= 0 or p_size_bytes > 25 * 1024 * 1024 then
+    raise exception 'Supplementary documents must be 25 MB or smaller.' using errcode = '22023';
+  end if;
+  if length(v_text) > 2000000 then
+    raise exception 'The document text is too long.' using errcode = '22023';
+  end if;
+  if v_filename = '' then
+    v_filename := 'document.' || p_file_type;
+  end if;
+
+  -- Serializes adds to one playbook, so the limit holds.
+  select * into v_book from public.playbooks where id = p_playbook_id for update;
+  if not found then
+    raise exception 'Playbook not found.' using errcode = '42501';
+  end if;
+  if (select count(*) from public.playbook_sources s where s.playbook_id = p_playbook_id) >= 20 then
+    raise exception 'A playbook can keep up to 20 supplementary documents.' using errcode = '22023';
+  end if;
+
+  v_key := format('playbooks/%s/%s/sources/%s.%s', v_book.user_id, v_book.id, p_source_id, p_file_type);
+  insert into public.playbook_sources (
+    id, playbook_id, filename, file_type, storage_key, size_bytes,
+    extracted_text, text_length, created_by
+  ) values (
+    p_source_id, p_playbook_id, v_filename, p_file_type, v_key, p_size_bytes,
+    v_text, length(v_text), p_user_id
+  );
+  return v_key;
+end;
+$$;
+
+revoke all on function public.add_playbook_source(uuid, uuid, text, uuid, text, text, integer, text) from public, anon;
+grant execute on function public.add_playbook_source(uuid, uuid, text, uuid, text, text, integer, text)
+  to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- playbook_shares and playbook_org_access_overrides
+-- ---------------------------------------------------------------------------
+--
+-- Permission rows: read by those who may see the roster, written only by
+-- share_playbook and revoke_playbook_access.
+
+alter table public.playbook_shares enable row level security;
+alter table public.playbook_org_access_overrides enable row level security;
+
+revoke all on public.playbook_shares from anon, authenticated;
+revoke all on public.playbook_org_access_overrides from anon, authenticated;
+grant select on public.playbook_shares to authenticated;
+grant select on public.playbook_org_access_overrides to authenticated;
+
+-- The caller's own grants, and the recipients of a playbook the caller can
+-- open (the people dialog lists them to every viewer).
+drop policy if exists playbook_shares_select_viewer on public.playbook_shares;
+create policy playbook_shares_select_viewer on public.playbook_shares
+  for select to authenticated
+  using (
+    (
+      (select authz.email()) <> ''
+      and shared_with_email = (select authz.email())
+    )
+    or playbook_id in (select authz.playbook_ids())
+  );
+
+-- The caller's own override (deny included), every override of a playbook
+-- the caller owns, and the non-deny overrides of one the caller can open:
+-- who is walled off is for the playbook's owners to see.
+drop policy if exists playbook_org_access_overrides_select_viewer on public.playbook_org_access_overrides;
+create policy playbook_org_access_overrides_select_viewer on public.playbook_org_access_overrides
+  for select to authenticated
+  using (
+    user_id = (select authz.uid())
+    or (
+      playbook_id in (select authz.playbook_ids())
+      -- Per row only for a deny on a playbook the caller can open; an owner
+      -- can always open it.
+      and (role <> 'deny' or authz.playbook_role(playbook_id) = 'owner')
+    )
+  );
+
+-- Give people a role on a playbook the caller owns: by email for a personal
+-- playbook, to organization members for an organization's. Replicates
+-- sharePlaybook (playbooks.sharing.ts) and findAssignableOrgMembers
+-- (lib/orgAccessOverrides.ts), including their messages. Every target is
+-- checked before anything is written.
+create or replace function public.share_playbook(
+  p_playbook_id uuid,
+  p_user_id uuid,
+  p_user_email text,
+  p_emails text[],
+  p_role text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_email text := public.playbook_actor_email(p_user_email);
+  v_book public.playbooks%rowtype;
+  v_emails text[];
+  v_target text;
+  v_target_id uuid;
+  v_member_role text;
+  v_targets uuid[] := '{}';
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  if public.playbook_access_role(p_playbook_id, p_user_id, v_email) is distinct from 'owner' then
+    raise exception 'Only an owner of this playbook can do that.' using errcode = '42501';
+  end if;
+  select * into v_book from public.playbooks where id = p_playbook_id for update;
+
+  select coalesce(array_agg(e order by first_seen), '{}')
+    into v_emails
+  from (
+    select lower(trim(value)) as e, min(ordinality) as first_seen
+    from unnest(coalesce(p_emails, '{}')) with ordinality as t(value, ordinality)
+    where value is not null and trim(value) <> ''
+    group by lower(trim(value))
+  ) normalized;
+  if cardinality(v_emails) = 0 or cardinality(v_emails) > 50 then
+    raise exception 'Add between 1 and 50 email addresses.' using errcode = '22023';
+  end if;
+  if exists (select 1 from unnest(v_emails) e where length(e) > 320 or position('@' in e) = 0) then
+    raise exception 'Use valid email addresses.' using errcode = '22023';
+  end if;
+  if v_email <> '' and v_email = any(v_emails) then
+    raise exception 'You cannot share a playbook with yourself.' using errcode = '22023';
+  end if;
+
+  if v_book.org_id is not null then
+    if p_role is null or p_role not in ('owner', 'editor', 'viewer', 'deny') then
+      raise exception 'Choose owner, editor, viewer or deny.' using errcode = '22023';
+    end if;
+    foreach v_target in array v_emails loop
+      select p.user_id into v_target_id
+      from public.user_profiles p
+      where p.email = v_target
+      limit 1;
+      select m.role into v_member_role
+      from public.org_members m
+      where m.org_id = v_book.org_id and m.user_id = v_target_id;
+      if v_target_id is null or v_member_role is null then
+        raise exception 'Only current organization members can be assigned a role'
+          using errcode = '22023';
+      end if;
+      if v_target_id = v_book.user_id then
+        raise exception 'The creator is always an owner' using errcode = '22023';
+      end if;
+      if v_member_role = 'owner' and v_book.visibility = 'organization' then
+        raise exception 'Organization owners always own a public item' using errcode = '22023';
+      end if;
+      v_targets := v_targets || v_target_id;
+    end loop;
+    insert into public.playbook_org_access_overrides as o (
+      playbook_id, org_id, user_id, role, assigned_by, updated_at
+    )
+    select v_book.id, v_book.org_id, t.user_id, p_role, p_user_id, now()
+    from unnest(v_targets) as t(user_id)
+    on conflict (playbook_id, user_id) do update
+      set role = excluded.role,
+          org_id = excluded.org_id,
+          assigned_by = excluded.assigned_by,
+          updated_at = excluded.updated_at;
+    return;
+  end if;
+
+  if p_role is null or p_role not in ('owner', 'editor', 'viewer') then
+    raise exception 'Choose owner, editor or viewer.' using errcode = '22023';
+  end if;
+  select e into v_target
+  from unnest(v_emails) with ordinality as t(e, n)
+  where not exists (select 1 from public.user_profiles p where p.email = t.e)
+  order by n
+  limit 1;
+  if v_target is not null then
+    raise exception '% does not belong to a Mike user.', v_target using errcode = '22023';
+  end if;
+  insert into public.playbook_shares as s (playbook_id, shared_by_user_id, shared_with_email, role)
+  select v_book.id, p_user_id, e, p_role
+  from unnest(v_emails) as t(e)
+  on conflict (playbook_id, shared_with_email) do update
+    set role = excluded.role,
+        shared_by_user_id = excluded.shared_by_user_id;
+end;
+$$;
+
+revoke all on function public.share_playbook(uuid, uuid, text, text[], text) from public, anon;
+grant execute on function public.share_playbook(uuid, uuid, text, text[], text)
+  to authenticated, service_role;
+
+-- Remove one grant from a playbook the caller owns: a share id, or a member's
+-- user id for an organization's playbook. False when there was none.
+create or replace function public.revoke_playbook_access(
+  p_playbook_id uuid,
+  p_user_id uuid,
+  p_user_email text,
+  p_grant_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_org uuid;
+  v_removed integer;
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  if public.playbook_access_role(
+    p_playbook_id, p_user_id, public.playbook_actor_email(p_user_email)
+  ) is distinct from 'owner' then
+    raise exception 'Only an owner of this playbook can do that.' using errcode = '42501';
+  end if;
+  select org_id into v_org from public.playbooks where id = p_playbook_id;
+  if v_org is not null then
+    delete from public.playbook_org_access_overrides
+    where playbook_id = p_playbook_id and user_id = p_grant_id;
+  else
+    delete from public.playbook_shares
+    where playbook_id = p_playbook_id and id = p_grant_id;
+  end if;
+  get diagnostics v_removed = row_count;
+  return v_removed > 0;
+end;
+$$;
+
+revoke all on function public.revoke_playbook_access(uuid, uuid, text, uuid) from public, anon;
+grant execute on function public.revoke_playbook_access(uuid, uuid, text, uuid)
+  to authenticated, service_role;
+
+-- The organization roster of a playbook the caller can open, as
+-- listOrgAccessPeople computes it for playbooks (members hold Viewer on a
+-- public playbook; owners do not take over a private one). Deny is listed
+-- only to the playbook's owners. Empty for a personal playbook.
+create or replace function public.playbook_member_roster(
+  p_playbook_id uuid,
+  p_user_id uuid,
+  p_user_email text
+)
+returns table (
+  user_id uuid,
+  email text,
+  display_name text,
+  profile_photo text,
+  role text,
+  has_override boolean
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_role text;
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  v_role := public.playbook_access_role(
+    p_playbook_id, p_user_id, public.playbook_actor_email(p_user_email)
+  );
+  if v_role is null then
+    raise exception 'Playbook not found.' using errcode = '42501';
+  end if;
+  return query
+  select r.user_id, r.email, r.display_name, r.profile_photo, r.role, r.has_override
+  from (
+    select
+      m.user_id,
+      p.email,
+      p.display_name,
+      p.profile_photo,
+      case
+        when m.user_id = b.user_id
+          or (m.role = 'owner' and b.visibility = 'organization') then 'owner'
+        else coalesce(
+          o.role,
+          case when b.visibility = 'organization' then 'viewer' end
+        )
+      end as role,
+      (
+        o.role is not null
+        and not (
+          m.user_id = b.user_id
+          or (m.role = 'owner' and b.visibility = 'organization')
+        )
+      ) as has_override
+    from public.playbooks b
+    join public.org_members m on m.org_id = b.org_id
+    join public.user_profiles p on p.user_id = m.user_id
+    left join public.playbook_org_access_overrides o
+      on o.playbook_id = b.id and o.user_id = m.user_id
+    where b.id = p_playbook_id
+      and p.email is not null
+      and p.email <> ''
+  ) r
+  where r.role is not null
+    and (v_role = 'owner' or r.role <> 'deny')
+  order by r.email;
+end;
+$$;
+
+revoke all on function public.playbook_member_roster(uuid, uuid, text) from public, anon;
+grant execute on function public.playbook_member_roster(uuid, uuid, text)
+  to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Replacement imports
+-- ---------------------------------------------------------------------------
+
+-- The running replacement imports of a playbook the caller can open, whoever
+-- started them, with whether a job is still queued or claimed for each: what
+-- assertPlaybookNotBeingReplaced needs before a content write. Other users'
+-- import rows and db_jobs are not readable by the caller.
+create or replace function public.playbook_running_replacements(
+  p_playbook_id uuid,
+  p_user_id uuid,
+  p_user_email text
+)
+returns table (
+  id uuid,
+  status text,
+  started_at timestamptz,
+  updated_at timestamptz,
+  target_updated_at timestamptz,
+  job_live boolean
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  if public.playbook_access_role(
+    p_playbook_id, p_user_id, public.playbook_actor_email(p_user_email)
+  ) is null then
+    raise exception 'Playbook not found.' using errcode = '42501';
+  end if;
+  return query
+  select i.id, i.status, i.started_at, i.updated_at, i.target_updated_at,
+    exists (
+      select 1 from public.db_jobs j
+      where j.dedupe_key = 'playbook.import:' || i.id::text
+        and j.status in ('pending', 'running')
+    )
+  from public.playbook_imports i
+  where i.playbook_id = p_playbook_id
+    and i.status = 'running'
+    and i.target_updated_at is not null;
+end;
+$$;
+
+revoke all on function public.playbook_running_replacements(uuid, uuid, text) from public, anon;
+grant execute on function public.playbook_running_replacements(uuid, uuid, text)
+  to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Organization purge
+-- ---------------------------------------------------------------------------
+
+-- Every playbook an organization owns, public or private, with its runs,
+-- sources, shares and overrides (cascades), then its finished import records:
+-- deleteOrgPlaybooks (modules/orgs/orgs.dataCleanup.ts) for an organization
+-- owner, who cannot see a private playbook to delete it directly. The storage
+-- triggers queue the files' cleanup. Returns the number of playbooks deleted.
+create or replace function public.purge_org_playbooks(p_org_id uuid, p_user_id uuid)
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to ''
+as $$
+declare
+  v_deleted integer;
+begin
+  perform authz.assert_mfa_if_enrolled();
+  perform authz.assert_actor(p_user_id);
+  if not authz.is_trusted_caller() and not authz.is_org_owner(p_org_id) then
+    raise exception 'Only an organization owner can delete its playbooks.'
+      using errcode = '42501';
+  end if;
+  -- Work still running stops first: its waiting job goes, its running job
+  -- is marked canceled, and it writes nothing once its row is gone.
+  perform public.cancel_db_jobs(array(
+    select 'playbook.review:' || r.id::text
+      from public.playbook_runs r
+      join public.playbooks p on p.id = r.playbook_id
+     where p.org_id = p_org_id and r.status = 'running'
+    union all
+    select 'playbook.import:' || i.id::text
+      from public.playbook_imports i
+     where i.org_id = p_org_id and i.status = 'running'
+  ));
+  delete from public.playbooks where org_id = p_org_id;
+  get diagnostics v_deleted = row_count;
+  delete from public.playbook_imports where org_id = p_org_id;
+  return v_deleted;
+end;
+$$;
+
+revoke all on function public.purge_org_playbooks(uuid, uuid) from public, anon;
+grant execute on function public.purge_org_playbooks(uuid, uuid) to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- publish_playbook_review
+-- ---------------------------------------------------------------------------
+--
+-- Completes a review: the run's findings and, for a Word document, the new
+-- version with its tracked changes. Called from the request path when a chat
+-- turn runs a review inline (run_playbook), and by the playbook.review
+-- worker. Unchanged for the trusted path. For a user request it is bound to
+-- the caller's own run, and the new version's storage path must be exactly
+-- the one prepareDocumentReviewEdits (documents.reviewPublication.ts)
+-- derives, on a document the caller may edit, with no other storage path.
+revoke all on function public.publish_playbook_review(uuid, uuid, text, jsonb, uuid, uuid, text, jsonb, jsonb) from public, anon;
+grant execute on function public.publish_playbook_review(uuid, uuid, text, jsonb, uuid, uuid, text, jsonb, jsonb)
+  to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Storage cleanup trigger
+-- ---------------------------------------------------------------------------
+--
+-- queue_playbook_storage_cleanup (unchanged) now also fires for a user's
+-- delete. It is security definer with an empty search_path, and it queues
+-- only the key stored on the deleted row: playbooks.source_storage_key and
+-- playbook_sources.storage_key, which no user can write (no column grant; only
+-- the worker and add_playbook_source write them). Trigger functions are not
+-- callable through /rpc.
+revoke all on function public.queue_playbook_storage_cleanup() from public, anon, authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_17_rls_tabular.sql ----
+
+-- Tabular reviews, as the signed-in user.
+--
+-- Opens the review tables to the `authenticated` role behind row-level
+-- security, closes the permission tables (direct grants, legacy shares) and
+-- routes their reads and writes through guarded functions, and binds every
+-- review function that trusted a p_user_id / p_user_email to the caller.
+--
+-- The rules encoded here are the application's (src/lib/access.ts
+-- ensureReviewAccess, src/lib/permissions.ts, src/modules/tabular):
+--
+--   * A review in a project takes the caller's project role. A standalone
+--     review in a team organization is its author's (while a member) plus
+--     named grants to members. A personal review is its creator's plus direct
+--     grants by email. The verdict is authz.review_role / authz.review_ids
+--     (public.review_access_role / review_list_access).
+--   * Viewers read. Editors change content: the review's settings, rows,
+--     cells, generation lease, and their own assistant chats. Owners manage
+--     access and delete the review. Moving a review between projects is its
+--     creator's.
+--   * Review access is not document access. A row (and its sources and
+--     cells) is visible only when the caller can read every source document
+--     feeding it (filterReadableReviewRows), and nothing can attach a
+--     document the caller cannot read (filterAccessibleDocumentIds).
+--
+-- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- Verdict helpers for the review tables
+-- ---------------------------------------------------------------------------
+
+-- Reviews the caller may change: editor or owner.
+create or replace function authz.editable_review_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select a.review_id
+  from public.review_list_access(authz.uid()::text, authz.email(), null, null) a
+  where a.role in ('owner', 'editor');
+$$;
+
+-- The caller's role on a review row given its columns rather than its id.
+-- For policies that judge a row the statement is writing (or has just
+-- written), which a lookup by id cannot see yet. Never trust it for a row the
+-- caller supplies unless the policy also pins user_id to the caller.
+create or replace function authz.review_row_role(
+  p_review_id uuid,
+  p_user_id uuid,
+  p_project_id uuid,
+  p_org_id uuid,
+  p_archived_at timestamptz
+)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when p_archived_at is not null then null
+    else public.review_access_role(
+      p_review_id, p_user_id, p_project_id, p_org_id,
+      authz.uid()::text, authz.email()
+    )
+  end;
+$$;
+
+-- Rows of the reviews the caller can open that the caller may NOT see: at
+-- least one source document is unreadable to them. A row's sources are its
+-- tabular_review_row_sources, or its document_id when it has none.
+--
+-- Set-based so a policy evaluates it once per statement. A document in a
+-- project is settled by the caller's project set (authz.project_ids: the
+-- list twin of the project verdict authz.document_role applies to it), and
+-- the caller's own standalone file is readable outright. Only the remaining
+-- documents (skill files, other people's standalone files) go through
+-- authz.document_role, once per distinct document.
+create or replace function authz.hidden_review_row_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with reviews as materialized (
+    select r.id
+    from public.tabular_reviews r
+    where r.id in (select authz.review_ids())
+  ),
+  member_orgs as materialized (
+    select authz.org_ids() as org_id
+  ),
+  member_projects as materialized (
+    select authz.project_ids() as project_id
+  ),
+  sources as materialized (
+    select rr.id as row_id,
+      coalesce(s.document_id, rr.document_id) as document_id
+    from reviews rv
+    join public.tabular_review_rows rr on rr.review_id = rv.id
+    left join public.tabular_review_row_sources s on s.row_id = rr.id
+  ),
+  classified as materialized (
+    select src.row_id,
+      src.document_id,
+      case
+        when d.org_id is not null and o.deleted_at is not null then 'hidden'
+        when d.project_id is not null then
+          case when d.project_id in (select mp.project_id from member_projects mp)
+            then 'readable' else 'hidden' end
+        when d.skill_id is null
+          and d.user_id = authz.uid()
+          and (
+            d.org_id is null
+            or o.kind <> 'team'
+            or d.org_id in (select m.org_id from member_orgs m)
+          ) then 'readable'
+        else 'unsettled'
+      end as verdict
+    from sources src
+    join public.documents d on d.id = src.document_id
+    left join public.organizations o on o.id = d.org_id
+  ),
+  -- Materialized so the per-document verdict runs only on these, never
+  -- pushed down onto a scan of every document.
+  verdicts as materialized (
+    select v.document_id, authz.document_role(v.document_id) as role
+    from (
+      select distinct c.document_id from classified c where c.verdict = 'unsettled'
+    ) v
+  )
+  select c.row_id from classified c where c.verdict = 'hidden'
+  union
+  select c.row_id
+  from classified c
+  join verdicts v on v.document_id = c.document_id
+  where c.verdict = 'unsettled' and v.role is null;
+$$;
+
+-- Rows the caller can see (in a review they can open, every source readable).
+create or replace function authz.review_row_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select rr.id
+  from public.tabular_review_rows rr
+  where rr.review_id in (select authz.review_ids())
+    and not (rr.id in (select authz.hidden_review_row_ids()));
+$$;
+
+-- Rows the caller can see in a review they may change.
+create or replace function authz.editable_review_row_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select rr.id
+  from public.tabular_review_rows rr
+  where rr.review_id in (select authz.editable_review_ids())
+    and not (rr.id in (select authz.hidden_review_row_ids()));
+$$;
+
+-- A team organization (not personal, not deleted) the caller belongs to.
+create or replace function authz.team_org_member(p_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.organizations o
+    where o.id = p_org_id
+      and o.kind = 'team'
+      and o.deleted_at is null
+  ) and authz.org_role(p_org_id) is not null;
+$$;
+
+-- p_org_id when it names a team organization, otherwise null (no
+-- organization, or a personal one): the review's workspace (teamOrgIdOf).
+create or replace function authz.team_org_of(p_org_id uuid)
+returns uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select o.id
+  from public.organizations o
+  where o.id = p_org_id
+    and o.kind <> 'personal';
+$$;
+
+-- Assistant chats in reviews the caller can open (read is collaborative).
+create or replace function authz.review_chat_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select c.id
+  from public.tabular_review_chats c
+  where c.review_id in (select authz.review_ids());
+$$;
+
+-- The caller's own chats in reviews they may change: where they post turns.
+create or replace function authz.own_editable_review_chat_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select c.id
+  from public.tabular_review_chats c
+  where c.user_id = authz.uid()
+    and c.review_id in (select authz.editable_review_ids());
+$$;
+
+-- Whether a message belongs to a chat (memory_input_message_id must point
+-- into the same thread).
+create or replace function authz.review_chat_message_in_chat(
+  p_message_id uuid,
+  p_chat_id uuid
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.tabular_review_chat_messages m
+    where m.id = p_message_id
+      and m.chat_id = p_chat_id
+  );
+$$;
+
+revoke all on function
+  authz.editable_review_ids(),
+  authz.review_row_role(uuid, uuid, uuid, uuid, timestamptz),
+  authz.hidden_review_row_ids(),
+  authz.review_row_ids(),
+  authz.editable_review_row_ids(),
+  authz.team_org_member(uuid),
+  authz.team_org_of(uuid),
+  authz.review_chat_ids(),
+  authz.own_editable_review_chat_ids(),
+  authz.review_chat_message_in_chat(uuid, uuid)
+from public, anon;
+
+grant execute on function
+  authz.editable_review_ids(),
+  authz.review_row_role(uuid, uuid, uuid, uuid, timestamptz),
+  authz.hidden_review_row_ids(),
+  authz.review_row_ids(),
+  authz.editable_review_row_ids(),
+  authz.team_org_member(uuid),
+  authz.team_org_of(uuid),
+  authz.review_chat_ids(),
+  authz.own_editable_review_chat_ids(),
+  authz.review_chat_message_in_chat(uuid, uuid)
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Triggers on tabular_reviews, now fired by user requests
+-- ---------------------------------------------------------------------------
+--
+-- The shared trigger functions these replace on this table
+-- (sync_project_child_org_id, require_active_organization,
+-- cleanup_inherited_direct_grants, clear_org_private_item_access,
+-- org_archive_deleted_item) are security invoker: as the user they would read
+-- projects/organizations FOR KEY SHARE (needs UPDATE rights the user does not
+-- hold) or delete from tables the user cannot touch. These are their
+-- tabular_reviews branches as security definer functions with a fixed
+-- search_path. Each acts only on the row being written, which the policies
+-- below have already limited to what the caller may write.
+
+create or replace function public.tabular_reviews_sync_project_org()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  parent_org_id uuid;
+begin
+  if new.project_id is null then
+    return new;
+  end if;
+  select p.org_id into parent_org_id
+  from public.projects p
+  where p.id = new.project_id
+  for key share;
+  if not found then
+    raise exception 'Project not found' using errcode = '23503';
+  end if;
+  new.org_id := parent_org_id;
+  return new;
+end;
+$$;
+
+create or replace function public.tabular_reviews_require_active_org()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if tg_op = 'UPDATE' and old.org_id is not null then
+    perform 1 from public.organizations
+    where id = old.org_id and deleted_at is null
+    for key share;
+    if not found then
+      raise exception 'Organization is unavailable' using errcode = '23514';
+    end if;
+  end if;
+  if new.org_id is not null then
+    perform 1 from public.organizations
+    where id = new.org_id and deleted_at is null
+    for key share;
+    if not found then
+      raise exception 'Organization is unavailable' using errcode = '23514';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.tabular_reviews_cleanup_direct_grants()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if new.project_id is not null then
+    delete from public.tabular_review_access_grants
+    where tabular_review_id = new.id;
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.tabular_reviews_clear_private_access()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if tg_op = 'DELETE'
+     or new.org_id is distinct from old.org_id
+     or new.user_id is distinct from old.user_id
+     or new.archived_at is distinct from old.archived_at then
+    delete from public.org_private_content_access
+    where kind = 'tabular_review' and item_id = old.id;
+  end if;
+  return coalesce(new, old);
+end;
+$$;
+
+create or replace function public.tabular_reviews_archive_cleanup()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.org_departure_archives
+  where kind = 'tabular_review' and item_id = old.id;
+  return old;
+end;
+$$;
+
+-- What a user's own write to a review may change beyond what the column
+-- grants and policies already decide (updateTabularReview / createTabularReview):
+--
+--   * document_ids: every document added must be one the caller can read and,
+--     unless it is a skill's file, in the review's workspace; a document the
+--     caller cannot read can be neither added nor removed (hidden sources are
+--     preserved for the collaborators who can read them). A move into another
+--     workspace takes every document with it, so all of them must belong there.
+--   * project_id / org_id: only the review's creator moves it (or, once the
+--     creator's account is gone, its owner), and a team organization's review
+--     stays in that organization.
+--   * skill_id: a skill the caller can open.
+--   * updated_at is the server's clock.
+--
+-- The worker and other trusted callers are not restricted.
+create or replace function public.tabular_reviews_user_write_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_new_ids text[];
+  v_old_ids text[] := '{}';
+  v_added text[];
+  v_removed text[];
+  v_check_workspace text[];
+  v_old_ws uuid;
+  v_new_ws uuid;
+  v_id text;
+begin
+  if authz.is_trusted_caller() then
+    return new;
+  end if;
+
+  if new.document_ids is not null and jsonb_typeof(new.document_ids) <> 'array' then
+    raise exception 'document_ids must be an array' using errcode = '22023';
+  end if;
+  select coalesce(array_agg(distinct e), '{}') into v_new_ids
+  from jsonb_array_elements_text(coalesce(new.document_ids, '[]'::jsonb)) e;
+
+  v_new_ws := authz.team_org_of(new.org_id);
+
+  if tg_op = 'INSERT' then
+    new.created_at := now();
+    new.updated_at := now();
+    if new.skill_id is not null and authz.skill_role(new.skill_id) is null then
+      raise exception 'skill not available' using errcode = '42501';
+    end if;
+    v_added := v_new_ids;
+    v_removed := '{}';
+    v_check_workspace := v_new_ids;
+  else
+    -- A write that sets updated_at gets the server's time; a lease renewal
+    -- (which leaves it alone) keeps it, so a client's expected_updated_at
+    -- is not made stale by a running generation's heartbeat.
+    if new.updated_at is distinct from old.updated_at then
+      new.updated_at := now();
+    end if;
+    if old.document_ids is not null and jsonb_typeof(old.document_ids) = 'array' then
+      select coalesce(array_agg(distinct e), '{}') into v_old_ids
+      from jsonb_array_elements_text(old.document_ids) e;
+    end if;
+    v_old_ws := authz.team_org_of(old.org_id);
+
+    if new.project_id is distinct from old.project_id
+       or new.org_id is distinct from old.org_id then
+      -- IS NOT TRUE: with no creator (user_id cleared on departure) and no
+      -- role the test is null, and a null IF condition would let it through.
+      if (
+        old.user_id = authz.uid()
+        or (old.user_id is null and authz.review_role(old.id) = 'owner')
+      ) is not true then
+        raise exception 'Only the review''s creator can move a review'
+          using errcode = '42501';
+      end if;
+      if v_old_ws is not null and new.org_id is distinct from v_old_ws then
+        raise exception 'This review belongs to an organization and can only be moved to a project in the same organization.'
+          using errcode = '42501';
+      end if;
+      if new.project_id is null and new.org_id is distinct from v_old_ws then
+        raise exception 'A standalone review stays in its workspace'
+          using errcode = '42501';
+      end if;
+    end if;
+
+    -- Regrouping deletes the review's rows and rebuilds them from
+    -- document_ids as the caller. Rows over a document the caller cannot read
+    -- would survive in the old grouping, and that document would get no row
+    -- in the new one, so only an editor who can read them all may regroup.
+    if new.document_grouping is distinct from old.document_grouping and (
+      exists (
+        select 1 from public.documents d
+        where d.id in (
+            select x::uuid from unnest(v_new_ids) x
+            where x ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          )
+          and authz.document_role(d.id) is null
+      )
+      or exists (
+        select 1 from public.tabular_review_rows rr
+        where rr.review_id = old.id
+          and rr.id in (select authz.hidden_review_row_ids())
+      )
+    ) then
+      raise exception 'Only an editor who can read every document in the review can change its grouping'
+        using errcode = '42501';
+    end if;
+
+    select coalesce(array_agg(x), '{}') into v_added
+    from unnest(v_new_ids) x where not (x = any (v_old_ids));
+    select coalesce(array_agg(x), '{}') into v_removed
+    from unnest(v_old_ids) x where not (x = any (v_new_ids));
+    v_check_workspace := case
+      when v_new_ws is distinct from v_old_ws then v_new_ids
+      else v_added
+    end;
+  end if;
+
+  foreach v_id in array v_added loop
+    if v_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       or authz.document_role(v_id::uuid) is null then
+      raise exception 'A document in document_ids is not available'
+        using errcode = '42501';
+    end if;
+  end loop;
+
+  foreach v_id in array v_removed loop
+    if v_id !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       or authz.document_role(v_id::uuid) is null then
+      raise exception 'A document you cannot read cannot be removed from the review'
+        using errcode = '42501';
+    end if;
+  end loop;
+
+  if exists (
+    select 1
+    from public.documents d
+    left join public.projects p on p.id = d.project_id
+    where d.id::text = any (v_check_workspace)
+      and d.skill_id is null
+      and authz.team_org_of(
+        case when d.project_id is not null then p.org_id else d.org_id end
+      ) is distinct from v_new_ws
+  ) then
+    raise exception 'One or more of those documents belong to a different workspace.'
+      using errcode = '22023';
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke all on function
+  public.tabular_reviews_sync_project_org(),
+  public.tabular_reviews_require_active_org(),
+  public.tabular_reviews_cleanup_direct_grants(),
+  public.tabular_reviews_clear_private_access(),
+  public.tabular_reviews_archive_cleanup(),
+  public.tabular_reviews_user_write_guard()
+from public, anon, authenticated;
+
+drop trigger if exists tabular_reviews_sync_project_org on public.tabular_reviews;
+create trigger tabular_reviews_sync_project_org
+  before insert or update of project_id, org_id on public.tabular_reviews
+  for each row execute function public.tabular_reviews_sync_project_org();
+
+drop trigger if exists require_active_organization on public.tabular_reviews;
+create trigger require_active_organization
+  before insert or update of org_id on public.tabular_reviews
+  for each row execute function public.tabular_reviews_require_active_org();
+
+drop trigger if exists tabular_reviews_cleanup_direct_grants on public.tabular_reviews;
+create trigger tabular_reviews_cleanup_direct_grants
+  after insert or update of project_id, org_id on public.tabular_reviews
+  for each row execute function public.tabular_reviews_cleanup_direct_grants();
+
+drop trigger if exists clear_org_private_item_access on public.tabular_reviews;
+create trigger clear_org_private_item_access
+  after delete or update on public.tabular_reviews
+  for each row execute function public.tabular_reviews_clear_private_access();
+
+drop trigger if exists org_archive_cleanup on public.tabular_reviews;
+create trigger org_archive_cleanup
+  after delete on public.tabular_reviews
+  for each row execute function public.tabular_reviews_archive_cleanup();
+
+-- Named to fire after tabular_reviews_sync_project_org (BEFORE triggers run in
+-- name order), so it sees the organization the project assigns.
+drop trigger if exists tabular_reviews_user_write_guard on public.tabular_reviews;
+create trigger tabular_reviews_user_write_guard
+  before insert or update on public.tabular_reviews
+  for each row execute function public.tabular_reviews_user_write_guard();
+
+-- The cell revision stamp touches no table; it never needs to be callable.
+revoke all on function public.stamp_tabular_cell_revision() from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- tabular_reviews (open)
+-- ---------------------------------------------------------------------------
+--
+-- Server-owned and not writable by users: archived_at (departure archive),
+-- active_generation_id / generation_lease_expires_at (the lease, changed only
+-- through begin/renew/finish_tabular_review_generation), user_id after
+-- creation, created_at, practice, skill_id after creation.
+
+revoke all on public.tabular_reviews from anon, authenticated;
+grant select, delete on public.tabular_reviews to authenticated;
+grant insert (user_id, title, model, columns_config, document_ids, skill_id,
+  document_grouping, project_id, org_id)
+  on public.tabular_reviews to authenticated;
+grant update (title, model, columns_config, document_ids, document_grouping,
+  project_id, org_id, updated_at)
+  on public.tabular_reviews to authenticated;
+
+alter table public.tabular_reviews enable row level security;
+
+-- Viewers and up. The second branch admits the caller's own row the
+-- statement has just written (insert ... returning), which the set of
+-- reviews computed for the statement cannot contain yet.
+drop policy if exists tabular_reviews_select_member on public.tabular_reviews;
+create policy tabular_reviews_select_member on public.tabular_reviews
+  for select to authenticated
+  using (
+    id in (select authz.review_ids())
+    or (
+      user_id = (select authz.uid())
+      and authz.review_row_role(id, user_id, project_id, org_id, archived_at) is not null
+    )
+  );
+
+-- createTabularReview: the caller is the creator; in a project they must be
+-- an editor there; standalone, Personal or a team organization they belong to.
+drop policy if exists tabular_reviews_insert_creator on public.tabular_reviews;
+create policy tabular_reviews_insert_creator on public.tabular_reviews
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and archived_at is null
+    and active_generation_id is null
+    and generation_lease_expires_at is null
+    and (
+      (project_id is not null
+        and authz.role_at_least(authz.project_role(project_id), 'editor'))
+      or (project_id is null
+        and (org_id is null or authz.team_org_member(org_id)))
+    )
+  );
+
+-- updateTabularReview: content.edit on the review now, and still editor on
+-- the row as written (a move needs write access where it lands).
+drop policy if exists tabular_reviews_update_editor on public.tabular_reviews;
+create policy tabular_reviews_update_editor on public.tabular_reviews
+  for update to authenticated
+  using (id in (select authz.editable_review_ids()))
+  with check (
+    authz.role_at_least(
+      authz.review_row_role(id, user_id, project_id, org_id, archived_at),
+      'editor'
+    )
+  );
+
+-- deleteTabularReview: container.delete (owner). The creator may also delete
+-- a review they can still edit, which createTabularReview's rollback and
+-- clearAccountData rely on.
+drop policy if exists tabular_reviews_delete_owner on public.tabular_reviews;
+create policy tabular_reviews_delete_owner on public.tabular_reviews
+  for delete to authenticated
+  using (
+    authz.review_role(id) = 'owner'
+    or (
+      user_id = (select authz.uid())
+      and authz.role_at_least(authz.review_role(id), 'editor')
+    )
+  );
+
+-- ---------------------------------------------------------------------------
+-- tabular_review_access_grants, tabular_review_legacy_shares (closed)
+-- ---------------------------------------------------------------------------
+--
+-- Permission rows. Read and written only through the functions below.
+
+revoke all on public.tabular_review_access_grants from anon, authenticated;
+revoke all on public.tabular_review_legacy_shares from anon, authenticated;
+alter table public.tabular_review_access_grants enable row level security;
+alter table public.tabular_review_legacy_shares enable row level security;
+
+-- ---------------------------------------------------------------------------
+-- tabular_review_rows (open)
+-- ---------------------------------------------------------------------------
+
+revoke all on public.tabular_review_rows from anon, authenticated;
+grant select, delete on public.tabular_review_rows to authenticated;
+grant insert (review_id, label, row_type, folder_id, library_folder_id,
+  document_id, sort_index)
+  on public.tabular_review_rows to authenticated;
+grant update (sort_index) on public.tabular_review_rows to authenticated;
+
+alter table public.tabular_review_rows enable row level security;
+
+drop policy if exists tabular_review_rows_select_member on public.tabular_review_rows;
+create policy tabular_review_rows_select_member on public.tabular_review_rows
+  for select to authenticated
+  using (
+    review_id in (select authz.review_ids())
+    and not (id in (select authz.hidden_review_row_ids()))
+  );
+
+-- A row may name only a document the caller can read (no confused deputy:
+-- attaching a document to a review one can edit must not expose it).
+drop policy if exists tabular_review_rows_insert_editor on public.tabular_review_rows;
+create policy tabular_review_rows_insert_editor on public.tabular_review_rows
+  for insert to authenticated
+  with check (
+    review_id in (select authz.editable_review_ids())
+    and (document_id is null or authz.document_role(document_id) is not null)
+  );
+
+drop policy if exists tabular_review_rows_update_editor on public.tabular_review_rows;
+create policy tabular_review_rows_update_editor on public.tabular_review_rows
+  for update to authenticated
+  using (
+    review_id in (select authz.editable_review_ids())
+    and not (id in (select authz.hidden_review_row_ids()))
+  )
+  with check (review_id in (select authz.editable_review_ids()));
+
+drop policy if exists tabular_review_rows_delete_editor on public.tabular_review_rows;
+create policy tabular_review_rows_delete_editor on public.tabular_review_rows
+  for delete to authenticated
+  using (
+    review_id in (select authz.editable_review_ids())
+    and not (id in (select authz.hidden_review_row_ids()))
+  );
+
+-- ---------------------------------------------------------------------------
+-- tabular_review_row_sources (open: read and insert)
+-- ---------------------------------------------------------------------------
+
+revoke all on public.tabular_review_row_sources from anon, authenticated;
+grant select on public.tabular_review_row_sources to authenticated;
+grant insert (row_id, document_id, sort_index)
+  on public.tabular_review_row_sources to authenticated;
+
+alter table public.tabular_review_row_sources enable row level security;
+
+drop policy if exists tabular_review_row_sources_select_member on public.tabular_review_row_sources;
+create policy tabular_review_row_sources_select_member on public.tabular_review_row_sources
+  for select to authenticated
+  using (row_id in (select authz.review_row_ids()));
+
+drop policy if exists tabular_review_row_sources_insert_editor on public.tabular_review_row_sources;
+create policy tabular_review_row_sources_insert_editor on public.tabular_review_row_sources
+  for insert to authenticated
+  with check (
+    row_id in (select authz.editable_review_row_ids())
+    and authz.document_role(document_id) is not null
+  );
+
+-- ---------------------------------------------------------------------------
+-- tabular_cells (open)
+-- ---------------------------------------------------------------------------
+--
+-- Editors write cells: the synchronous generation, clear-cells and
+-- regenerate-cell all run in the request as the user. Viewers cannot.
+-- cache_revision is the server's (stamped by trigger); citations and content
+-- cannot be set on insert.
+
+revoke all on public.tabular_cells from anon, authenticated;
+grant select, delete on public.tabular_cells to authenticated;
+grant insert (review_id, row_id, document_id, column_index, status, generation_id)
+  on public.tabular_cells to authenticated;
+grant update (content, status, generation_id)
+  on public.tabular_cells to authenticated;
+
+alter table public.tabular_cells enable row level security;
+
+drop policy if exists tabular_cells_select_member on public.tabular_cells;
+create policy tabular_cells_select_member on public.tabular_cells
+  for select to authenticated
+  using (
+    review_id in (select authz.review_ids())
+    and not (row_id in (select authz.hidden_review_row_ids()))
+  );
+
+-- The cell's row must be a visible row of the same review, carrying the same
+-- document.
+drop policy if exists tabular_cells_insert_editor on public.tabular_cells;
+create policy tabular_cells_insert_editor on public.tabular_cells
+  for insert to authenticated
+  with check (
+    review_id in (select authz.editable_review_ids())
+    and not (row_id in (select authz.hidden_review_row_ids()))
+    and status in ('pending', 'generating', 'done', 'error')
+    and exists (
+      select 1
+      from public.tabular_review_rows r
+      where r.id = tabular_cells.row_id
+        and r.review_id = tabular_cells.review_id
+        and r.document_id is not distinct from tabular_cells.document_id
+    )
+  );
+
+drop policy if exists tabular_cells_update_editor on public.tabular_cells;
+create policy tabular_cells_update_editor on public.tabular_cells
+  for update to authenticated
+  using (
+    review_id in (select authz.editable_review_ids())
+    and not (row_id in (select authz.hidden_review_row_ids()))
+  )
+  with check (
+    review_id in (select authz.editable_review_ids())
+    and status in ('pending', 'generating', 'done', 'error')
+  );
+
+drop policy if exists tabular_cells_delete_editor on public.tabular_cells;
+create policy tabular_cells_delete_editor on public.tabular_cells
+  for delete to authenticated
+  using (
+    review_id in (select authz.editable_review_ids())
+    and not (row_id in (select authz.hidden_review_row_ids()))
+  );
+
+-- ---------------------------------------------------------------------------
+-- tabular_review_chats (open)
+-- ---------------------------------------------------------------------------
+--
+-- Every member of the review reads every thread. A thread is started by an
+-- editor and is its creator's: only the creator renames, re-models or deletes
+-- it (ensureReviewChatWriteAccess), or the review's owner once the creator's
+-- account is gone (creatorScopedAllowed).
+
+revoke all on public.tabular_review_chats from anon, authenticated;
+grant select, delete on public.tabular_review_chats to authenticated;
+grant insert (review_id, user_id, title, model, reasoning_level)
+  on public.tabular_review_chats to authenticated;
+grant update (title, model, reasoning_level, updated_at)
+  on public.tabular_review_chats to authenticated;
+
+alter table public.tabular_review_chats enable row level security;
+
+drop policy if exists tabular_review_chats_select_member on public.tabular_review_chats;
+create policy tabular_review_chats_select_member on public.tabular_review_chats
+  for select to authenticated
+  using (review_id in (select authz.review_ids()));
+
+drop policy if exists tabular_review_chats_insert_editor on public.tabular_review_chats;
+create policy tabular_review_chats_insert_editor on public.tabular_review_chats
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and review_id in (select authz.editable_review_ids())
+  );
+
+drop policy if exists tabular_review_chats_update_creator on public.tabular_review_chats;
+create policy tabular_review_chats_update_creator on public.tabular_review_chats
+  for update to authenticated
+  using (
+    review_id in (select authz.review_ids())
+    and (
+      user_id = (select authz.uid())
+      or (user_id is null and authz.review_role(review_id) = 'owner')
+    )
+  )
+  with check (
+    review_id in (select authz.review_ids())
+    and (
+      user_id = (select authz.uid())
+      or (user_id is null and authz.review_role(review_id) = 'owner')
+    )
+  );
+
+drop policy if exists tabular_review_chats_delete_creator on public.tabular_review_chats;
+create policy tabular_review_chats_delete_creator on public.tabular_review_chats
+  for delete to authenticated
+  using (
+    review_id in (select authz.review_ids())
+    and (
+      user_id = (select authz.uid())
+      or (user_id is null and authz.review_role(review_id) = 'owner')
+    )
+  );
+
+-- ---------------------------------------------------------------------------
+-- tabular_review_chat_messages (open: read, insert, update own answers)
+-- ---------------------------------------------------------------------------
+--
+-- The request stores both turns of an exchange in the caller's own thread.
+-- memory_eligible_at / memory_app_eligible_at belong to the memory worker.
+
+revoke all on public.tabular_review_chat_messages from anon, authenticated;
+grant select on public.tabular_review_chat_messages to authenticated;
+grant insert (id, chat_id, author_user_id, role, content, annotations,
+  memory_input_message_id)
+  on public.tabular_review_chat_messages to authenticated;
+grant update (content, annotations)
+  on public.tabular_review_chat_messages to authenticated;
+
+alter table public.tabular_review_chat_messages enable row level security;
+
+drop policy if exists tabular_review_chat_messages_select_member on public.tabular_review_chat_messages;
+create policy tabular_review_chat_messages_select_member on public.tabular_review_chat_messages
+  for select to authenticated
+  using (chat_id in (select authz.review_chat_ids()));
+
+drop policy if exists tabular_review_chat_messages_insert_author on public.tabular_review_chat_messages;
+create policy tabular_review_chat_messages_insert_author on public.tabular_review_chat_messages
+  for insert to authenticated
+  with check (
+    author_user_id = (select authz.uid())
+    and role in ('user', 'assistant')
+    and chat_id in (select authz.own_editable_review_chat_ids())
+    and (
+      memory_input_message_id is null
+      or authz.review_chat_message_in_chat(memory_input_message_id, chat_id)
+    )
+  );
+
+-- markSavedTabularChatTurnStopped: the caller's own stored answer.
+drop policy if exists tabular_review_chat_messages_update_author on public.tabular_review_chat_messages;
+create policy tabular_review_chat_messages_update_author on public.tabular_review_chat_messages
+  for update to authenticated
+  using (
+    role = 'assistant'
+    and author_user_id = (select authz.uid())
+    and chat_id in (select authz.own_editable_review_chat_ids())
+  )
+  with check (
+    role = 'assistant'
+    and author_user_id = (select authz.uid())
+    and chat_id in (select authz.own_editable_review_chat_ids())
+  );
+
+-- ---------------------------------------------------------------------------
+-- Row reordering (replaces a full-row upsert the column grants refuse)
+-- ---------------------------------------------------------------------------
+
+-- Security invoker: runs under the caller's own update policy.
+-- p_rows: [{"id": "<row uuid>", "sort_index": <int>}, ...]
+create or replace function public.reorder_tabular_review_rows(
+  p_review_id uuid,
+  p_rows jsonb
+)
+returns integer
+language plpgsql
+volatile
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
+  update public.tabular_review_rows r
+     set sort_index = (x ->> 'sort_index')::integer
+    from jsonb_array_elements(coalesce(p_rows, '[]'::jsonb)) x
+   where r.review_id = p_review_id
+     and r.id = (x ->> 'id')::uuid;
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+revoke all on function public.reorder_tabular_review_rows(uuid, jsonb) from public, anon;
+grant execute on function public.reorder_tabular_review_rows(uuid, jsonb) to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Direct access grants (closed table, guarded functions)
+-- ---------------------------------------------------------------------------
+--
+-- The SQL twins of src/lib/contentAccess.ts for kind 'tabular_review' plus the
+-- gates in src/modules/tabular/tabular.reviews.ts. Errors:
+--   42501  the caller may not do this (not the acting user, or below the role)
+--   P0002  review not found / not visible to the caller
+--   22023  validation; the message is the application's own detail text
+--   23514  'access_inherited': the review is in a project
+
+-- The caller's role on a review (the review row is read with the definer's
+-- rights). p_user_id / p_user_email are trusted only for the secret key.
+create or replace function public.tabular_review_actor_role(
+  p_user_id uuid,
+  p_user_email text,
+  p_review_id uuid
+)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  if not authz.is_trusted_caller() then
+    return authz.review_role(p_review_id);
+  end if;
+  return (
+    select case when r.archived_at is not null then null
+      else public.review_access_role(
+        r.id, r.user_id, r.project_id, r.org_id,
+        p_user_id::text, lower(coalesce(p_user_email, ''))
+      ) end
+    from public.tabular_reviews r
+    where r.id = p_review_id
+  );
+end;
+$$;
+
+-- listContentGrants: everyone who can open the review sees its roster
+-- (GET /:id/people); GET /:id/access additionally requires access.manage in
+-- the application.
+create or replace function public.list_tabular_review_grants(
+  p_user_id uuid,
+  p_user_email text,
+  p_review_id uuid
+)
+returns setof public.tabular_review_access_grants
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if public.tabular_review_actor_role(p_user_id, p_user_email, p_review_id) is null then
+    raise exception 'Review not found' using errcode = 'P0002';
+  end if;
+  return query
+    select g.*
+    from public.tabular_review_access_grants g
+    where g.tabular_review_id = p_review_id
+    order by g.created_at asc;
+end;
+$$;
+
+-- getContentGrantRole: the grant naming the caller's own address.
+create or replace function public.get_tabular_review_grant_role(
+  p_user_id uuid,
+  p_user_email text,
+  p_review_id uuid
+)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_email text;
+begin
+  perform authz.assert_actor(p_user_id, p_user_email);
+  v_email := case
+    when authz.is_trusted_caller() then lower(trim(coalesce(p_user_email, '')))
+    else authz.email()
+  end;
+  if v_email = '' then
+    return null;
+  end if;
+  return (
+    select g.role
+    from public.tabular_review_access_grants g
+    where g.tabular_review_id = p_review_id
+      and g.email = v_email
+      and g.role in ('owner', 'editor', 'viewer')
+    limit 1
+  );
+end;
+$$;
+
+-- hasDirectContentGrants: whether the review has any collaborator. Only for
+-- someone who can open it.
+create or replace function public.tabular_review_has_grants(
+  p_user_id uuid,
+  p_user_email text,
+  p_review_id uuid
+)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if public.tabular_review_actor_role(p_user_id, p_user_email, p_review_id) is null then
+    raise exception 'Review not found' using errcode = 'P0002';
+  end if;
+  return exists (
+    select 1 from public.tabular_review_access_grants g
+    where g.tabular_review_id = p_review_id
+  );
+end;
+$$;
+
+-- upsertContentGrant + grantTabularReviewAccess: owner only, standalone
+-- reviews only, a registered recipient who is not the caller or the creator,
+-- and a member of the review's team organization when it has one.
+create or replace function public.upsert_tabular_review_grant(
+  p_user_id uuid,
+  p_user_email text,
+  p_review_id uuid,
+  p_email text,
+  p_role text
+)
+returns public.tabular_review_access_grants
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_role text;
+  v_review public.tabular_reviews%rowtype;
+  v_caller_email text;
+  v_email text := lower(trim(coalesce(p_email, '')));
+  v_creator_email text;
+  v_recipient uuid;
+  v_team_org uuid;
+  v_grant public.tabular_review_access_grants%rowtype;
+begin
+  v_role := public.tabular_review_actor_role(p_user_id, p_user_email, p_review_id);
+  if v_role is null then
+    raise exception 'Review not found' using errcode = 'P0002';
+  end if;
+  if not authz.role_at_least(v_role, 'owner') then
+    raise exception 'Only a review owner can change who has access.'
+      using errcode = '42501';
+  end if;
+  select * into v_review from public.tabular_reviews where id = p_review_id;
+  if v_review.project_id is not null then
+    raise exception 'access_inherited'
+      using errcode = '23514',
+        detail = 'Project-owned reviews inherit access from their project.';
+  end if;
+
+  v_caller_email := case
+    when authz.is_trusted_caller() then lower(trim(coalesce(p_user_email, '')))
+    else authz.email()
+  end;
+  if v_email <> '' and v_caller_email <> '' and v_email = v_caller_email then
+    raise exception 'You cannot share a tabular review with yourself.'
+      using errcode = '22023';
+  end if;
+  if p_role = 'deny' then
+    raise exception 'Deny is only available for organization members'
+      using errcode = '22023';
+  end if;
+  if v_email = '' or position('@' in v_email) = 0 then
+    raise exception 'A valid email address is required' using errcode = '22023';
+  end if;
+  if p_role is null or p_role not in ('owner', 'editor', 'viewer') then
+    raise exception 'role must be owner, editor or viewer' using errcode = '22023';
+  end if;
+
+  if v_review.user_id is not null then
+    select lower(p.email) into v_creator_email
+    from public.user_profiles p
+    where p.user_id = v_review.user_id;
+    if v_creator_email is not null and v_creator_email = v_email then
+      raise exception 'The tabular review creator already has owner access'
+        using errcode = '22023';
+    end if;
+  end if;
+
+  select p.user_id into v_recipient
+  from public.user_profiles p
+  where p.email = v_email
+  limit 1;
+  if v_recipient is null then
+    raise exception '% does not belong to a Mike user.', v_email
+      using errcode = '22023';
+  end if;
+
+  select o.id into v_team_org
+  from public.organizations o
+  where o.id = v_review.org_id and o.kind <> 'personal';
+  if v_team_org is not null and not exists (
+    select 1 from public.org_members m
+    where m.org_id = v_team_org and m.user_id = v_recipient
+  ) then
+    raise exception '% is not a member of this organization.', v_email
+      using errcode = '22023';
+  end if;
+
+  insert into public.tabular_review_access_grants as g
+    (tabular_review_id, email, role, created_by, updated_at)
+  values (p_review_id, v_email, p_role, p_user_id, now())
+  on conflict (tabular_review_id, email) do update
+    set role = excluded.role,
+        created_by = excluded.created_by,
+        updated_at = excluded.updated_at
+  returning g.* into v_grant;
+  return v_grant;
+end;
+$$;
+
+-- deleteContentGrant + revokeTabularReviewAccess: owner only, standalone only.
+-- Returns whether a grant was removed.
+create or replace function public.delete_tabular_review_grant(
+  p_user_id uuid,
+  p_user_email text,
+  p_review_id uuid,
+  p_email text
+)
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_role text;
+  v_project_id uuid;
+  v_email text := lower(trim(coalesce(p_email, '')));
+  v_count integer;
+begin
+  v_role := public.tabular_review_actor_role(p_user_id, p_user_email, p_review_id);
+  if v_role is null then
+    raise exception 'Review not found' using errcode = 'P0002';
+  end if;
+  if not authz.role_at_least(v_role, 'owner') then
+    raise exception 'Only a review owner can change who has access.'
+      using errcode = '42501';
+  end if;
+  select r.project_id into v_project_id
+  from public.tabular_reviews r where r.id = p_review_id;
+  if v_project_id is not null then
+    raise exception 'access_inherited'
+      using errcode = '23514',
+        detail = 'Project-owned reviews inherit access from their project.';
+  end if;
+  if v_email = '' then
+    return false;
+  end if;
+  delete from public.tabular_review_access_grants g
+  where g.tabular_review_id = p_review_id and g.email = v_email;
+  get diagnostics v_count = row_count;
+  return v_count > 0;
+end;
+$$;
+
+-- removeContentGrantsForEmail (account deletion): a user may drop grants made
+-- to their own confirmed address; the secret key may drop any address's.
+create or replace function public.remove_tabular_review_grants_for_email(
+  p_email text
+)
+returns integer
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_email text := lower(trim(coalesce(p_email, '')));
+  v_count integer;
+begin
+  if v_email = '' then
+    return 0;
+  end if;
+  if not authz.is_trusted_caller() and v_email <> authz.email() then
+    raise exception 'caller is not the acting user' using errcode = '42501';
+  end if;
+  delete from public.tabular_review_access_grants g where g.email = v_email;
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+revoke all on function
+  public.tabular_review_actor_role(uuid, text, uuid),
+  public.list_tabular_review_grants(uuid, text, uuid),
+  public.get_tabular_review_grant_role(uuid, text, uuid),
+  public.tabular_review_has_grants(uuid, text, uuid),
+  public.upsert_tabular_review_grant(uuid, text, uuid, text, text),
+  public.delete_tabular_review_grant(uuid, text, uuid, text),
+  public.remove_tabular_review_grants_for_email(text)
+from public, anon;
+
+grant execute on function
+  public.tabular_review_actor_role(uuid, text, uuid),
+  public.list_tabular_review_grants(uuid, text, uuid),
+  public.get_tabular_review_grant_role(uuid, text, uuid),
+  public.tabular_review_has_grants(uuid, text, uuid),
+  public.upsert_tabular_review_grant(uuid, text, uuid, text, text),
+  public.delete_tabular_review_grant(uuid, text, uuid, text),
+  public.remove_tabular_review_grants_for_email(text)
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Generation lease
+-- ---------------------------------------------------------------------------
+--
+-- Request paths (generate, clear-cells, regenerate-cell) call these as the
+-- user; the extraction worker calls renew/finish with the secret key. A user
+-- needs editor rights on the review, and holds a lease for at most the
+-- application's 300 seconds per claim or renewal.
+
+create or replace function public.renew_tabular_review_generation(
+  target_review_id uuid,
+  target_generation_id uuid,
+  lease_seconds integer default 300
+)
+returns boolean
+language sql
+security definer
+set search_path = ''
+as $$
+  update public.tabular_reviews
+     set generation_lease_expires_at = now()
+       + make_interval(secs => greatest(60, least(
+           lease_seconds,
+           case when authz.is_trusted_caller() then 3600 else 300 end
+         )))
+   where id = target_review_id
+     and active_generation_id = target_generation_id
+     and (
+       authz.is_trusted_caller()
+       or authz.role_at_least(authz.review_role(target_review_id), 'editor')
+     )
+  returning true;
+$$;
+
+create or replace function public.finish_tabular_review_generation(
+  target_review_id uuid,
+  target_generation_id uuid
+)
+returns boolean
+language sql
+security definer
+set search_path = ''
+as $$
+  update public.tabular_reviews
+     set updated_at = now(),
+         active_generation_id = null,
+         generation_lease_expires_at = null
+   where id = target_review_id
+     and active_generation_id = target_generation_id
+     and (
+       authz.is_trusted_caller()
+       or authz.role_at_least(authz.review_role(target_review_id), 'editor')
+     )
+  returning true;
+$$;
+
+revoke all on function
+  public.begin_tabular_review_generation(uuid, timestamptz, uuid, integer),
+  public.renew_tabular_review_generation(uuid, uuid, integer),
+  public.finish_tabular_review_generation(uuid, uuid)
+from public, anon;
+
+grant execute on function
+  public.begin_tabular_review_generation(uuid, timestamptz, uuid, integer),
+  public.renew_tabular_review_generation(uuid, uuid, integer),
+  public.finish_tabular_review_generation(uuid, uuid)
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Listing functions: bound to the caller, readable without table rights
+-- ---------------------------------------------------------------------------
+--
+-- Same signatures, result shapes and volatility as before. They become
+-- security definer (review_list_access reads grant and membership tables the
+-- caller cannot) and first assert that p_user_id / p_user_email are the
+-- caller's own.
+
+revoke all on function
+  public.get_tabular_reviews_overview(text, text, text, text, integer, integer, text, text, text, text, text),
+  public.get_tabular_reviews_overview(text, text, text),
+  public.get_tabular_review_ids_overview(text, text, text, text, text, integer, integer, text, text),
+  public.get_tabular_review_history_status(text, text, uuid[])
+from public, anon;
+
+grant execute on function
+  public.get_tabular_reviews_overview(text, text, text, text, integer, integer, text, text, text, text, text),
+  public.get_tabular_reviews_overview(text, text, text),
+  public.get_tabular_review_ids_overview(text, text, text, text, text, integer, integer, text, text),
+  public.get_tabular_review_history_status(text, text, uuid[])
+to authenticated, service_role;
+
+-- The access rules themselves take any user id: reachable only through the
+-- authz verdicts and the guarded functions above.
+revoke all on function
+  public.review_access_role(uuid, uuid, uuid, uuid, text, text),
+  public.review_list_access(text, text, text, text)
+from public, anon, authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_18_rls_connectors.sql ----
+
+-- Connectors and integrations as the signed-in user: remote MCP connectors,
+-- Google Drive, Gmail and Google Calendar.
+--
+-- Every table here holds, or controls the use of, a person's third-party
+-- credentials. Connections are private to their person in every workspace
+-- (lib/connectorOwner.ts): nobody else, an organization's owners and admins
+-- included, may see or use them. A connection filed under an organization is
+-- usable only while its person is a member of that live organization.
+--
+--   user_mcp_connectors          open: the person's own rows, in a workspace
+--                                they still belong to. Column grants keep
+--                                id, owner, workspace and created_at out of
+--                                reach; updated_at and last_used_at cannot be
+--                                moved into the future.
+--   user_mcp_connector_tools     open for reading and for switching a tool on
+--                                or off; the tool cache itself is written only
+--                                by public.sync_user_mcp_connector_tools.
+--   user_mcp_tool_audit_logs     read own rows; written only by
+--                                public.record_user_mcp_tool_call, never
+--                                changed or deleted by a user.
+--   user_mcp_oauth_tokens,
+--   user_mcp_oauth_states,
+--   user_google_drive_tokens,
+--   user_google_workspace_tokens,
+--   google_workspace_oauth_states closed: no grant to authenticated. Narrow
+--                                security-definer functions below read and
+--                                write the caller's own rows only.
+--
+-- Depends on 20261216_01_authz_foundation.sql and 20261216_02_authz_verdicts.sql.
+-- Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- Verdict helpers (about the caller only)
+-- ---------------------------------------------------------------------------
+
+-- A connection's workspace is usable by the caller: Personal (null) or a live
+-- organization the caller belongs to.
+create or replace function authz.connector_workspace_ok(p_org_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select p_org_id is null or authz.org_role(p_org_id) is not null;
+$$;
+
+-- The caller's own MCP connectors in workspaces they can still use. Set-based,
+-- for policies: connector_id in (select authz.mcp_connector_ids()).
+create or replace function authz.mcp_connector_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select c.id
+  from public.user_mcp_connectors c
+  where c.user_id = authz.uid()
+    and (c.org_id is null or c.org_id in (select authz.org_ids()));
+$$;
+
+grant execute on function
+  authz.connector_workspace_ok(uuid),
+  authz.mcp_connector_ids()
+to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- user_mcp_connectors: open, owner only
+-- ---------------------------------------------------------------------------
+
+alter table public.user_mcp_connectors enable row level security;
+
+revoke all on public.user_mcp_connectors from anon, authenticated;
+revoke all on public.user_mcp_connectors from public;
+
+grant select on public.user_mcp_connectors to authenticated;
+-- What createUserMcpConnector sends. id, created_at, updated_at and
+-- last_used_at take their defaults; require_write_approval and read_only
+-- start at their safe defaults (approval on, writes allowed).
+grant insert (
+  user_id, org_id, name, transport, server_url, auth_type, enabled,
+  tool_policy, encrypted_auth_config, auth_config_iv, auth_config_tag
+) on public.user_mcp_connectors to authenticated;
+-- Never user_id, org_id, id, created_at or tool_policy: a connector cannot
+-- change hands or workspace.
+grant update (
+  name, server_url, auth_type, enabled, require_write_approval, read_only,
+  encrypted_auth_config, auth_config_iv, auth_config_tag,
+  updated_at, last_used_at
+) on public.user_mcp_connectors to authenticated;
+grant delete on public.user_mcp_connectors to authenticated;
+
+drop policy if exists user_mcp_connectors_select_owner on public.user_mcp_connectors;
+create policy user_mcp_connectors_select_owner on public.user_mcp_connectors
+  for select to authenticated
+  using (
+    user_id = (select authz.uid())
+    and (org_id is null or org_id in (select authz.org_ids()))
+  );
+
+drop policy if exists user_mcp_connectors_insert_owner on public.user_mcp_connectors;
+create policy user_mcp_connectors_insert_owner on public.user_mcp_connectors
+  for insert to authenticated
+  with check (
+    user_id = (select authz.uid())
+    and (org_id is null or org_id in (select authz.org_ids()))
+  );
+
+-- The idle cleanup (lib/storedCredentials.ts) deletes a credential whose
+-- updated_at and last_used_at are both old; neither may be set ahead of now.
+drop policy if exists user_mcp_connectors_update_owner on public.user_mcp_connectors;
+create policy user_mcp_connectors_update_owner on public.user_mcp_connectors
+  for update to authenticated
+  using (
+    user_id = (select authz.uid())
+    and (org_id is null or org_id in (select authz.org_ids()))
+  )
+  with check (
+    user_id = (select authz.uid())
+    and (org_id is null or org_id in (select authz.org_ids()))
+    and updated_at <= now() + interval '5 minutes'
+    and (last_used_at is null or last_used_at <= now() + interval '5 minutes')
+  );
+
+drop policy if exists user_mcp_connectors_delete_owner on public.user_mcp_connectors;
+create policy user_mcp_connectors_delete_owner on public.user_mcp_connectors
+  for delete to authenticated
+  using (
+    user_id = (select authz.uid())
+    and (org_id is null or org_id in (select authz.org_ids()))
+  );
+
+-- ---------------------------------------------------------------------------
+-- user_mcp_connector_tools: read, and the per-tool on/off switch
+-- ---------------------------------------------------------------------------
+
+alter table public.user_mcp_connector_tools enable row level security;
+
+revoke all on public.user_mcp_connector_tools from anon, authenticated;
+revoke all on public.user_mcp_connector_tools from public;
+
+grant select on public.user_mcp_connector_tools to authenticated;
+-- requires_confirmation, annotations and the names come from the server's
+-- tool list (sync_user_mcp_connector_tools), never from a direct write.
+grant update (enabled, updated_at) on public.user_mcp_connector_tools to authenticated;
+
+drop policy if exists user_mcp_connector_tools_select_owner on public.user_mcp_connector_tools;
+create policy user_mcp_connector_tools_select_owner on public.user_mcp_connector_tools
+  for select to authenticated
+  using (connector_id in (select authz.mcp_connector_ids()));
+
+drop policy if exists user_mcp_connector_tools_update_owner on public.user_mcp_connector_tools;
+create policy user_mcp_connector_tools_update_owner on public.user_mcp_connector_tools
+  for update to authenticated
+  using (connector_id in (select authz.mcp_connector_ids()))
+  with check (
+    connector_id in (select authz.mcp_connector_ids())
+    and updated_at <= now() + interval '5 minutes'
+  );
+
+-- ---------------------------------------------------------------------------
+-- user_mcp_tool_audit_logs: insert-only ledger, readable by its person
+-- ---------------------------------------------------------------------------
+
+alter table public.user_mcp_tool_audit_logs enable row level security;
+
+revoke all on public.user_mcp_tool_audit_logs from anon, authenticated;
+revoke all on public.user_mcp_tool_audit_logs from public;
+
+grant select on public.user_mcp_tool_audit_logs to authenticated;
+
+drop policy if exists user_mcp_tool_audit_logs_select_owner on public.user_mcp_tool_audit_logs;
+create policy user_mcp_tool_audit_logs_select_owner on public.user_mcp_tool_audit_logs
+  for select to authenticated
+  using (user_id = (select authz.uid()));
+
+-- ---------------------------------------------------------------------------
+-- Closed tables
+-- ---------------------------------------------------------------------------
+
+alter table public.user_mcp_oauth_tokens enable row level security;
+alter table public.user_mcp_oauth_states enable row level security;
+alter table public.user_google_drive_tokens enable row level security;
+alter table public.user_google_workspace_tokens enable row level security;
+alter table public.google_workspace_oauth_states enable row level security;
+
+revoke all on public.user_mcp_oauth_tokens from public, anon, authenticated;
+revoke all on public.user_mcp_oauth_states from public, anon, authenticated;
+revoke all on public.user_google_drive_tokens from public, anon, authenticated;
+revoke all on public.user_google_workspace_tokens from public, anon, authenticated;
+revoke all on public.google_workspace_oauth_states from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------
+-- MCP tool cache and audit
+-- ---------------------------------------------------------------------------
+
+-- Replace a connector's cached tool list with the server's current one:
+-- upsert each tool by name (keeping its on/off switch) and drop the rest.
+-- p_tools is a JSON array of objects with tool_name, openai_tool_name, title,
+-- description, input_schema, output_schema, annotations,
+-- requires_confirmation and last_seen_at.
+create or replace function public.sync_user_mcp_connector_tools(
+  p_user_id uuid,
+  p_connector_id uuid,
+  p_tools jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_suffix text := '_' || left(replace(p_connector_id::text, '-', ''), 8);
+begin
+  perform authz.assert_actor(p_user_id);
+  if not exists (
+    select 1 from public.user_mcp_connectors c
+    where c.id = p_connector_id
+      and c.user_id = p_user_id
+      and (authz.is_trusted_caller() or authz.connector_workspace_ok(c.org_id))
+  ) then
+    raise exception 'connector not found' using errcode = '42501';
+  end if;
+  if jsonb_typeof(coalesce(p_tools, '[]'::jsonb)) <> 'array' then
+    raise exception 'p_tools must be a JSON array' using errcode = '22023';
+  end if;
+  -- A tool's model-facing name carries its connector's id, so a user cannot
+  -- claim a name another person's connector will need.
+  if not authz.is_trusted_caller() and exists (
+    select 1 from jsonb_array_elements(coalesce(p_tools, '[]'::jsonb)) e
+    where right(coalesce(e->>'openai_tool_name', ''), 9) <> v_suffix
+  ) then
+    raise exception 'tool names must belong to their connector' using errcode = '22023';
+  end if;
+
+  -- Stale tools go first: a renamed tool may take over the model-facing name
+  -- of one the server dropped, and that name is unique.
+  delete from public.user_mcp_connector_tools t
+  where t.connector_id = p_connector_id
+    and t.tool_name not in (
+      select e->>'tool_name'
+      from jsonb_array_elements(coalesce(p_tools, '[]'::jsonb)) e
+      where e->>'tool_name' is not null
+    );
+
+  insert into public.user_mcp_connector_tools (
+    connector_id, tool_name, openai_tool_name, title, description,
+    input_schema, output_schema, annotations, requires_confirmation, last_seen_at
+  )
+  select
+    p_connector_id, x.tool_name, x.openai_tool_name, x.title, x.description,
+    coalesce(x.input_schema, '{"type": "object", "properties": {}}'::jsonb),
+    x.output_schema,
+    coalesce(x.annotations, '{}'::jsonb),
+    coalesce(x.requires_confirmation, false),
+    coalesce(x.last_seen_at, now())
+  from jsonb_to_recordset(coalesce(p_tools, '[]'::jsonb)) as x(
+    tool_name text, openai_tool_name text, title text, description text,
+    input_schema jsonb, output_schema jsonb, annotations jsonb,
+    requires_confirmation boolean, last_seen_at timestamptz
+  )
+  on conflict (connector_id, tool_name) do update set
+    openai_tool_name = excluded.openai_tool_name,
+    title = excluded.title,
+    description = excluded.description,
+    input_schema = excluded.input_schema,
+    output_schema = excluded.output_schema,
+    annotations = excluded.annotations,
+    requires_confirmation = excluded.requires_confirmation,
+    last_seen_at = excluded.last_seen_at;
+end;
+$$;
+
+-- Record one tool call. The row is the caller's: user_id is the acting user,
+-- the connector must be theirs, and a tool id that is not that connector's
+-- (or no longer exists) is recorded as null.
+create or replace function public.record_user_mcp_tool_call(
+  p_user_id uuid,
+  p_connector_id uuid,
+  p_tool_id uuid,
+  p_tool_name text,
+  p_openai_tool_name text,
+  p_status text,
+  p_error_message text,
+  p_duration_ms integer,
+  p_result_size_chars integer
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if not exists (
+    select 1 from public.user_mcp_connectors c
+    where c.id = p_connector_id
+      and c.user_id = p_user_id
+      and (authz.is_trusted_caller() or authz.connector_workspace_ok(c.org_id))
+  ) then
+    raise exception 'connector not found' using errcode = '42501';
+  end if;
+  insert into public.user_mcp_tool_audit_logs (
+    user_id, connector_id, tool_id, tool_name, openai_tool_name, status,
+    error_message, duration_ms, result_size_chars
+  ) values (
+    p_user_id,
+    p_connector_id,
+    (
+      select t.id from public.user_mcp_connector_tools t
+      where t.id = p_tool_id and t.connector_id = p_connector_id
+    ),
+    p_tool_name,
+    p_openai_tool_name,
+    p_status,
+    p_error_message,
+    greatest(coalesce(p_duration_ms, 0), 0),
+    greatest(coalesce(p_result_size_chars, 0), 0)
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- MCP OAuth tokens
+-- ---------------------------------------------------------------------------
+--
+-- Keyed by connector. The caller must own the connector (in a workspace they
+-- can use); the worker's trusted path reaches any connector, which the
+-- background refresh (mcp.refresh_token) needs.
+
+create or replace function public.user_mcp_oauth_tokens_for(p_connector_ids uuid[])
+returns setof public.user_mcp_oauth_tokens
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select t.*
+  from public.user_mcp_oauth_tokens t
+  where t.connector_id = any(p_connector_ids)
+    and (
+      authz.is_trusted_caller()
+      or t.connector_id in (select authz.mcp_connector_ids())
+    );
+$$;
+
+-- Create or change the connector's token row. Only the keys present in
+-- p_values change (a JSON null clears a column); p_new_grant starts a new
+-- grant id, which invalidates pending write approvals.
+create or replace function public.save_user_mcp_oauth_token(
+  p_connector_id uuid,
+  p_values jsonb,
+  p_new_grant boolean default false
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_values jsonb := coalesce(p_values, '{}'::jsonb);
+  v_unknown text;
+begin
+  if p_connector_id is null then
+    raise exception 'connector id is required' using errcode = '22004';
+  end if;
+  if not authz.is_trusted_caller()
+     and p_connector_id not in (select authz.mcp_connector_ids()) then
+    raise exception 'connector not found' using errcode = '42501';
+  end if;
+  if jsonb_typeof(v_values) <> 'object' then
+    raise exception 'p_values must be a JSON object' using errcode = '22023';
+  end if;
+  select string_agg(k, ', ') into v_unknown
+  from jsonb_object_keys(v_values) k
+  where k not in (
+    'encrypted_access_token', 'access_token_iv', 'access_token_tag',
+    'encrypted_refresh_token', 'refresh_token_iv', 'refresh_token_tag',
+    'token_type', 'scope', 'expires_at', 'authorization_server',
+    'token_endpoint', 'client_id', 'encrypted_client_secret',
+    'client_secret_iv', 'client_secret_tag', 'resource'
+  );
+  if v_unknown is not null then
+    raise exception 'unknown token fields: %', v_unknown using errcode = '22023';
+  end if;
+
+  insert into public.user_mcp_oauth_tokens (connector_id)
+  values (p_connector_id)
+  on conflict (connector_id) do nothing;
+
+  update public.user_mcp_oauth_tokens t set
+    grant_id = case when coalesce(p_new_grant, false) then gen_random_uuid() else t.grant_id end,
+    encrypted_access_token = case when v_values ? 'encrypted_access_token' then v_values->>'encrypted_access_token' else t.encrypted_access_token end,
+    access_token_iv = case when v_values ? 'access_token_iv' then v_values->>'access_token_iv' else t.access_token_iv end,
+    access_token_tag = case when v_values ? 'access_token_tag' then v_values->>'access_token_tag' else t.access_token_tag end,
+    encrypted_refresh_token = case when v_values ? 'encrypted_refresh_token' then v_values->>'encrypted_refresh_token' else t.encrypted_refresh_token end,
+    refresh_token_iv = case when v_values ? 'refresh_token_iv' then v_values->>'refresh_token_iv' else t.refresh_token_iv end,
+    refresh_token_tag = case when v_values ? 'refresh_token_tag' then v_values->>'refresh_token_tag' else t.refresh_token_tag end,
+    token_type = case when v_values ? 'token_type' then v_values->>'token_type' else t.token_type end,
+    scope = case when v_values ? 'scope' then v_values->>'scope' else t.scope end,
+    expires_at = case when v_values ? 'expires_at' then (v_values->>'expires_at')::timestamptz else t.expires_at end,
+    authorization_server = case when v_values ? 'authorization_server' then v_values->>'authorization_server' else t.authorization_server end,
+    token_endpoint = case when v_values ? 'token_endpoint' then v_values->>'token_endpoint' else t.token_endpoint end,
+    client_id = case when v_values ? 'client_id' then v_values->>'client_id' else t.client_id end,
+    encrypted_client_secret = case when v_values ? 'encrypted_client_secret' then v_values->>'encrypted_client_secret' else t.encrypted_client_secret end,
+    client_secret_iv = case when v_values ? 'client_secret_iv' then v_values->>'client_secret_iv' else t.client_secret_iv end,
+    client_secret_tag = case when v_values ? 'client_secret_tag' then v_values->>'client_secret_tag' else t.client_secret_tag end,
+    resource = case when v_values ? 'resource' then v_values->>'resource' else t.resource end,
+    updated_at = now()
+  where t.connector_id = p_connector_id;
+end;
+$$;
+
+create or replace function public.delete_user_mcp_oauth_token(p_connector_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not authz.is_trusted_caller()
+     and p_connector_id not in (select authz.mcp_connector_ids()) then
+    raise exception 'connector not found' using errcode = '42501';
+  end if;
+  delete from public.user_mcp_oauth_tokens where connector_id = p_connector_id;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- MCP OAuth states (a pending sign-in, bound to the person who started it)
+-- ---------------------------------------------------------------------------
+
+create or replace function public.create_user_mcp_oauth_state(
+  p_user_id uuid,
+  p_connector_id uuid,
+  p_state_hash text,
+  p_encrypted_state_config text,
+  p_state_config_iv text,
+  p_state_config_tag text,
+  p_expires_at timestamptz
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if not exists (
+    select 1 from public.user_mcp_connectors c
+    where c.id = p_connector_id
+      and c.user_id = p_user_id
+      and (authz.is_trusted_caller() or authz.connector_workspace_ok(c.org_id))
+  ) then
+    raise exception 'connector not found' using errcode = '42501';
+  end if;
+  if not authz.is_trusted_caller()
+     and (p_expires_at is null or p_expires_at > now() + interval '1 hour') then
+    raise exception 'a sign-in may stay pending for at most an hour' using errcode = '22023';
+  end if;
+  delete from public.user_mcp_oauth_states
+  where state_hash = p_state_hash and user_id = p_user_id;
+  insert into public.user_mcp_oauth_states (
+    user_id, connector_id, state_hash, encrypted_state_config,
+    state_config_iv, state_config_tag, expires_at
+  ) values (
+    p_user_id, p_connector_id, p_state_hash, p_encrypted_state_config,
+    p_state_config_iv, p_state_config_tag, p_expires_at
+  );
+end;
+$$;
+
+-- The caller's own unexpired pending sign-in for this state, or nothing.
+create or replace function public.user_mcp_oauth_state(
+  p_user_id uuid,
+  p_state_hash text
+)
+returns table (
+  id uuid,
+  user_id uuid,
+  connector_id uuid,
+  encrypted_state_config text,
+  state_config_iv text,
+  state_config_tag text,
+  expires_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  return query
+  select s.id, s.user_id, s.connector_id, s.encrypted_state_config,
+         s.state_config_iv, s.state_config_tag, s.expires_at
+  from public.user_mcp_oauth_states s
+  where s.state_hash = p_state_hash
+    and s.user_id = p_user_id
+    and s.expires_at > now();
+end;
+$$;
+
+create or replace function public.delete_user_mcp_oauth_state(
+  p_user_id uuid,
+  p_state_hash text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  delete from public.user_mcp_oauth_states
+  where state_hash = p_state_hash and user_id = p_user_id;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Google Drive grant (one per person per workspace)
+-- ---------------------------------------------------------------------------
+
+-- The person's grant row, ciphertext included, for the person alone.
+-- p_record_use stamps last_used_at (at most once an hour), which the idle
+-- cleanup reads: a grant used to call Google is not idle.
+create or replace function public.google_drive_grant(
+  p_user_id uuid,
+  p_org_id uuid default null,
+  p_record_use boolean default false
+)
+returns setof public.user_google_drive_tokens
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if not authz.is_trusted_caller() and not authz.connector_workspace_ok(p_org_id) then
+    return;
+  end if;
+  if coalesce(p_record_use, false) then
+    update public.user_google_drive_tokens t
+    set last_used_at = now()
+    where t.user_id = p_user_id
+      and t.org_id is not distinct from p_org_id
+      and (t.last_used_at is null or t.last_used_at < now() - interval '1 hour');
+  end if;
+  return query
+  select t.* from public.user_google_drive_tokens t
+  where t.user_id = p_user_id and t.org_id is not distinct from p_org_id;
+end;
+$$;
+
+-- Change the person's grant: settings, or tokens after a refresh. Only the
+-- keys present in p_patch change; p_match narrows the row (compare-and-set on
+-- grant_id or the previous encrypted access token). True when a row changed.
+create or replace function public.update_google_drive_grant(
+  p_user_id uuid,
+  p_org_id uuid,
+  p_patch jsonb,
+  p_match jsonb default '{}'::jsonb
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_patch jsonb := coalesce(p_patch, '{}'::jsonb);
+  v_match jsonb := coalesce(p_match, '{}'::jsonb);
+  v_unknown text;
+begin
+  perform authz.assert_actor(p_user_id);
+  if not authz.is_trusted_caller() and not authz.connector_workspace_ok(p_org_id) then
+    return false;
+  end if;
+  if jsonb_typeof(v_patch) <> 'object' or jsonb_typeof(v_match) <> 'object' then
+    raise exception 'p_patch and p_match must be JSON objects' using errcode = '22023';
+  end if;
+  select string_agg(k, ', ') into v_unknown
+  from jsonb_object_keys(v_patch) k
+  where k not in (
+    'enabled', 'require_write_approval', 'read_only', 'disabled_tools',
+    'encrypted_access_token', 'access_token_iv', 'access_token_tag',
+    'encrypted_refresh_token', 'refresh_token_iv', 'refresh_token_tag',
+    'scope', 'expires_at', 'updated_at'
+  );
+  if v_unknown is null then
+    select string_agg(k, ', ') into v_unknown
+    from jsonb_object_keys(v_match) k
+    where k not in ('grant_id', 'encrypted_access_token');
+  end if;
+  if v_unknown is not null then
+    raise exception 'unknown grant fields: %', v_unknown using errcode = '22023';
+  end if;
+
+  update public.user_google_drive_tokens t set
+    enabled = case when v_patch ? 'enabled' then (v_patch->>'enabled')::boolean else t.enabled end,
+    require_write_approval = case when v_patch ? 'require_write_approval' then (v_patch->>'require_write_approval')::boolean else t.require_write_approval end,
+    read_only = case when v_patch ? 'read_only' then (v_patch->>'read_only')::boolean else t.read_only end,
+    disabled_tools = case when v_patch ? 'disabled_tools'
+      then array(select jsonb_array_elements_text(v_patch->'disabled_tools'))
+      else t.disabled_tools end,
+    encrypted_access_token = case when v_patch ? 'encrypted_access_token' then v_patch->>'encrypted_access_token' else t.encrypted_access_token end,
+    access_token_iv = case when v_patch ? 'access_token_iv' then v_patch->>'access_token_iv' else t.access_token_iv end,
+    access_token_tag = case when v_patch ? 'access_token_tag' then v_patch->>'access_token_tag' else t.access_token_tag end,
+    encrypted_refresh_token = case when v_patch ? 'encrypted_refresh_token' then v_patch->>'encrypted_refresh_token' else t.encrypted_refresh_token end,
+    refresh_token_iv = case when v_patch ? 'refresh_token_iv' then v_patch->>'refresh_token_iv' else t.refresh_token_iv end,
+    refresh_token_tag = case when v_patch ? 'refresh_token_tag' then v_patch->>'refresh_token_tag' else t.refresh_token_tag end,
+    scope = case when v_patch ? 'scope' then v_patch->>'scope' else t.scope end,
+    expires_at = case when v_patch ? 'expires_at' then (v_patch->>'expires_at')::timestamptz else t.expires_at end,
+    updated_at = case when v_patch ? 'updated_at' then now() else t.updated_at end
+  where t.user_id = p_user_id
+    and t.org_id is not distinct from p_org_id
+    and (not v_match ? 'grant_id' or t.grant_id = (v_match->>'grant_id')::uuid)
+    and (not v_match ? 'encrypted_access_token'
+         or t.encrypted_access_token = v_match->>'encrypted_access_token');
+  return found;
+end;
+$$;
+
+-- Drop a grant Google says is dead. p_match must name the grant that was
+-- tried (grant_id or its encrypted refresh token), so a newer one survives.
+create or replace function public.delete_google_drive_grant(
+  p_user_id uuid,
+  p_org_id uuid,
+  p_match jsonb
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_match jsonb := coalesce(p_match, '{}'::jsonb);
+begin
+  perform authz.assert_actor(p_user_id);
+  if jsonb_typeof(v_match) <> 'object'
+     or not (v_match ? 'grant_id' or v_match ? 'encrypted_refresh_token')
+     or exists (
+       select 1 from jsonb_object_keys(v_match) k
+       where k not in ('grant_id', 'encrypted_refresh_token')
+     ) then
+    raise exception 'p_match must name the grant' using errcode = '22023';
+  end if;
+  delete from public.user_google_drive_tokens t
+  where t.user_id = p_user_id
+    and t.org_id is not distinct from p_org_id
+    and (not v_match ? 'grant_id' or t.grant_id = (v_match->>'grant_id')::uuid)
+    and (not v_match ? 'encrypted_refresh_token'
+         or t.encrypted_refresh_token = v_match->>'encrypted_refresh_token');
+  return found;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Gmail and Google Calendar grants (one per person per workspace per service)
+-- ---------------------------------------------------------------------------
+
+create or replace function public.google_workspace_grant(
+  p_user_id uuid,
+  p_org_id uuid,
+  p_provider text,
+  p_record_use boolean default false
+)
+returns setof public.user_google_workspace_tokens
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if not authz.is_trusted_caller() and not authz.connector_workspace_ok(p_org_id) then
+    return;
+  end if;
+  if coalesce(p_record_use, false) then
+    update public.user_google_workspace_tokens t
+    set last_used_at = now()
+    where t.user_id = p_user_id
+      and t.org_id is not distinct from p_org_id
+      and t.provider = p_provider
+      and (t.last_used_at is null or t.last_used_at < now() - interval '1 hour');
+  end if;
+  return query
+  select t.* from public.user_google_workspace_tokens t
+  where t.user_id = p_user_id
+    and t.org_id is not distinct from p_org_id
+    and t.provider = p_provider;
+end;
+$$;
+
+create or replace function public.update_google_workspace_grant(
+  p_user_id uuid,
+  p_org_id uuid,
+  p_provider text,
+  p_patch jsonb,
+  p_match jsonb default '{}'::jsonb
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_patch jsonb := coalesce(p_patch, '{}'::jsonb);
+  v_match jsonb := coalesce(p_match, '{}'::jsonb);
+  v_unknown text;
+begin
+  perform authz.assert_actor(p_user_id);
+  if not authz.is_trusted_caller() and not authz.connector_workspace_ok(p_org_id) then
+    return false;
+  end if;
+  if jsonb_typeof(v_patch) <> 'object' or jsonb_typeof(v_match) <> 'object' then
+    raise exception 'p_patch and p_match must be JSON objects' using errcode = '22023';
+  end if;
+  select string_agg(k, ', ') into v_unknown
+  from jsonb_object_keys(v_patch) k
+  where k not in (
+    'enabled', 'require_write_approval', 'read_only', 'disabled_tools',
+    'encrypted_access_token', 'access_token_iv', 'access_token_tag',
+    'encrypted_refresh_token', 'refresh_token_iv', 'refresh_token_tag',
+    'scope', 'expires_at', 'write_enabled', 'updated_at'
+  );
+  if v_unknown is null then
+    select string_agg(k, ', ') into v_unknown
+    from jsonb_object_keys(v_match) k
+    where k not in ('grant_id', 'encrypted_access_token');
+  end if;
+  if v_unknown is not null then
+    raise exception 'unknown grant fields: %', v_unknown using errcode = '22023';
+  end if;
+
+  update public.user_google_workspace_tokens t set
+    enabled = case when v_patch ? 'enabled' then (v_patch->>'enabled')::boolean else t.enabled end,
+    require_write_approval = case when v_patch ? 'require_write_approval' then (v_patch->>'require_write_approval')::boolean else t.require_write_approval end,
+    read_only = case when v_patch ? 'read_only' then (v_patch->>'read_only')::boolean else t.read_only end,
+    disabled_tools = case when v_patch ? 'disabled_tools'
+      then array(select jsonb_array_elements_text(v_patch->'disabled_tools'))
+      else t.disabled_tools end,
+    encrypted_access_token = case when v_patch ? 'encrypted_access_token' then v_patch->>'encrypted_access_token' else t.encrypted_access_token end,
+    access_token_iv = case when v_patch ? 'access_token_iv' then v_patch->>'access_token_iv' else t.access_token_iv end,
+    access_token_tag = case when v_patch ? 'access_token_tag' then v_patch->>'access_token_tag' else t.access_token_tag end,
+    encrypted_refresh_token = case when v_patch ? 'encrypted_refresh_token' then v_patch->>'encrypted_refresh_token' else t.encrypted_refresh_token end,
+    refresh_token_iv = case when v_patch ? 'refresh_token_iv' then v_patch->>'refresh_token_iv' else t.refresh_token_iv end,
+    refresh_token_tag = case when v_patch ? 'refresh_token_tag' then v_patch->>'refresh_token_tag' else t.refresh_token_tag end,
+    scope = case when v_patch ? 'scope' then v_patch->>'scope' else t.scope end,
+    expires_at = case when v_patch ? 'expires_at' then (v_patch->>'expires_at')::timestamptz else t.expires_at end,
+    write_enabled = case when v_patch ? 'write_enabled' then (v_patch->>'write_enabled')::boolean else t.write_enabled end,
+    updated_at = case when v_patch ? 'updated_at' then now() else t.updated_at end
+  where t.user_id = p_user_id
+    and t.org_id is not distinct from p_org_id
+    and t.provider = p_provider
+    and (not v_match ? 'grant_id' or t.grant_id = (v_match->>'grant_id')::uuid)
+    and (not v_match ? 'encrypted_access_token'
+         or t.encrypted_access_token = v_match->>'encrypted_access_token');
+  return found;
+end;
+$$;
+
+create or replace function public.delete_google_workspace_grant(
+  p_user_id uuid,
+  p_org_id uuid,
+  p_provider text,
+  p_grant_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if p_grant_id is null then
+    raise exception 'p_grant_id is required' using errcode = '22004';
+  end if;
+  delete from public.user_google_workspace_tokens t
+  where t.user_id = p_user_id
+    and t.org_id is not distinct from p_org_id
+    and t.provider = p_provider
+    and t.grant_id = p_grant_id;
+  return found;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Google sign-in states (Drive, Gmail and Calendar share the table)
+-- ---------------------------------------------------------------------------
+
+-- Start a sign-in for the caller in one of their workspaces. Also clears the
+-- caller's expired states in that workspace.
+create or replace function public.create_google_oauth_state(
+  p_user_id uuid,
+  p_org_id uuid,
+  p_provider text,
+  p_state_hash text,
+  p_encrypted_state_config text,
+  p_state_config_iv text,
+  p_state_config_tag text,
+  p_expires_at timestamptz
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  if not authz.is_trusted_caller() then
+    if not authz.connector_workspace_ok(p_org_id) then
+      raise exception 'workspace not found' using errcode = '42501';
+    end if;
+    if p_expires_at is null or p_expires_at > now() + interval '1 hour' then
+      raise exception 'a sign-in may stay pending for at most an hour' using errcode = '22023';
+    end if;
+  end if;
+  delete from public.google_workspace_oauth_states s
+  where s.user_id = p_user_id
+    and s.org_id is not distinct from p_org_id
+    and s.expires_at < now();
+  insert into public.google_workspace_oauth_states (
+    user_id, org_id, provider, state_hash, encrypted_state_config,
+    state_config_iv, state_config_tag, expires_at
+  ) values (
+    p_user_id, p_org_id, p_provider, p_state_hash, p_encrypted_state_config,
+    p_state_config_iv, p_state_config_tag, p_expires_at
+  );
+end;
+$$;
+
+-- The caller's own unexpired pending sign-in for this state, or nothing.
+create or replace function public.google_oauth_state(
+  p_user_id uuid,
+  p_provider text,
+  p_state_hash text
+)
+returns table (
+  user_id uuid,
+  org_id uuid,
+  provider text,
+  encrypted_state_config text,
+  state_config_iv text,
+  state_config_tag text,
+  expires_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  return query
+  select s.user_id, s.org_id, s.provider, s.encrypted_state_config,
+         s.state_config_iv, s.state_config_tag, s.expires_at
+  from public.google_workspace_oauth_states s
+  where s.state_hash = p_state_hash
+    and s.user_id = p_user_id
+    and s.provider = p_provider
+    and s.expires_at > now();
+end;
+$$;
+
+create or replace function public.cancel_google_oauth_state(
+  p_user_id uuid,
+  p_org_id uuid,
+  p_provider text,
+  p_state_hash text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform authz.assert_actor(p_user_id);
+  delete from public.google_workspace_oauth_states s
+  where s.user_id = p_user_id
+    and s.org_id is not distinct from p_org_id
+    and s.provider = p_provider
+    and s.state_hash = p_state_hash;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Google sign-in completion and disconnect (existing functions, hardened)
+-- ---------------------------------------------------------------------------
+--
+-- Completion runs in the signed-in finish request (the provider's callback
+-- only relays to it). A signed-in caller completes only a state they started,
+-- in a workspace they still belong to; tokens are stored for the user the
+-- state names, never one named by a parameter. A refused state is left
+-- untouched and reads as "expired or cancelled".
+
+-- A person disconnects only their own connection. Nobody else, an
+-- organization's admins included, may: connections are private to their
+-- person (docs/connectors.md). Returns the removed row without its secrets.
+-- ---------------------------------------------------------------------------
+-- Execute grants: signed-in users (through the gate) and the worker only
+-- ---------------------------------------------------------------------------
+
+revoke all on function
+  public.sync_user_mcp_connector_tools(uuid, uuid, jsonb),
+  public.record_user_mcp_tool_call(uuid, uuid, uuid, text, text, text, text, integer, integer),
+  public.user_mcp_oauth_tokens_for(uuid[]),
+  public.save_user_mcp_oauth_token(uuid, jsonb, boolean),
+  public.delete_user_mcp_oauth_token(uuid),
+  public.create_user_mcp_oauth_state(uuid, uuid, text, text, text, text, timestamptz),
+  public.user_mcp_oauth_state(uuid, text),
+  public.delete_user_mcp_oauth_state(uuid, text),
+  public.google_drive_grant(uuid, uuid, boolean),
+  public.update_google_drive_grant(uuid, uuid, jsonb, jsonb),
+  public.delete_google_drive_grant(uuid, uuid, jsonb),
+  public.google_workspace_grant(uuid, uuid, text, boolean),
+  public.update_google_workspace_grant(uuid, uuid, text, jsonb, jsonb),
+  public.delete_google_workspace_grant(uuid, uuid, text, uuid),
+  public.create_google_oauth_state(uuid, uuid, text, text, text, text, text, timestamptz),
+  public.google_oauth_state(uuid, text, text),
+  public.cancel_google_oauth_state(uuid, uuid, text, text),
+  public.complete_google_drive_oauth(text, jsonb),
+  public.complete_google_workspace_oauth(text, text, jsonb),
+  public.disconnect_google_drive(uuid, uuid),
+  public.disconnect_google_workspace(uuid, text, uuid)
+from public, anon;
+
+grant execute on function
+  public.sync_user_mcp_connector_tools(uuid, uuid, jsonb),
+  public.record_user_mcp_tool_call(uuid, uuid, uuid, text, text, text, text, integer, integer),
+  public.user_mcp_oauth_tokens_for(uuid[]),
+  public.save_user_mcp_oauth_token(uuid, jsonb, boolean),
+  public.delete_user_mcp_oauth_token(uuid),
+  public.create_user_mcp_oauth_state(uuid, uuid, text, text, text, text, timestamptz),
+  public.user_mcp_oauth_state(uuid, text),
+  public.delete_user_mcp_oauth_state(uuid, text),
+  public.google_drive_grant(uuid, uuid, boolean),
+  public.update_google_drive_grant(uuid, uuid, jsonb, jsonb),
+  public.delete_google_drive_grant(uuid, uuid, jsonb),
+  public.google_workspace_grant(uuid, uuid, text, boolean),
+  public.update_google_workspace_grant(uuid, uuid, text, jsonb, jsonb),
+  public.delete_google_workspace_grant(uuid, uuid, text, uuid),
+  public.create_google_oauth_state(uuid, uuid, text, text, text, text, text, timestamptz),
+  public.google_oauth_state(uuid, text, text),
+  public.cancel_google_oauth_state(uuid, uuid, text, text),
+  public.complete_google_drive_oauth(text, jsonb),
+  public.complete_google_workspace_oauth(text, text, jsonb),
+  public.disconnect_google_drive(uuid, uuid),
+  public.disconnect_google_workspace(uuid, text, uuid)
+to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_19_storage_object_access.sql ----
+--
+-- Who may do what with a stored object, for the storage broker.
+--
+-- The storage broker (backend/src/storageBroker.ts) holds the bucket keys.
+-- Before every operation it asks, as the signed-in user (publishable key, the
+-- user's token, the gate header), what that user may do with one object key:
+--
+--   public.storage_object_access(key)       'write' | 'read' | null
+--   public.storage_objects_access(keys[])   the same for many keys (listings)
+--   public.storage_object_deletable(key)    boolean
+--
+-- The answer comes from the row that owns the key, through the same verdict
+-- helpers the row policies use (authz.document_role, the playbook role), so a
+-- file and its row cannot disagree. A key no row owns is allowed only in the
+-- exact forms the backend builds for a new object, inside the caller's own
+-- namespace (or a document or playbook the caller may edit). Every other key
+-- is refused.
+--
+-- Rules, in order:
+--   1. The key must be well formed: 1..1024 characters, no control character
+--      or backslash, no empty, "." or ".." segment.
+--   2. Owned keys. If any row owns the key, the row decides and nothing else:
+--        document_versions.storage_path / pdf_storage_path (live version):
+--          read for any role on the document; never write (versions are
+--          immutable: every rewrite uploads a fresh key and swaps the column).
+--        document_versions of the document the key names, soft-deleted:
+--          owned, grants nothing.
+--        extracted-text/<version id>.txt: read for any role on the version's
+--          document; written only by the worker.
+--        upload_session_files.staging_storage_path: the session's creator
+--          reads; writes while the file awaits upload and the session is
+--          open; may delete.
+--        upload_session_files.sealed_storage_path: the creator reads; writes
+--          while the file is being sealed ('verifying'); may delete.
+--        playbooks.source_storage_key, playbook_sources.storage_key: read for
+--          any role on the playbook (authz.playbook_role; refused while that
+--          helper does not exist).
+--        mike_skill_assets.storage_path: read for every signed-in user when
+--          the catalog add-on is active (the add-on routes serve them to all).
+--        db_jobs export artifacts (exports/<user>/<job id>-<name>): read by
+--          the user who requested the finished export (an organisation audit
+--          export also needs admin rights in that organisation).
+--   3. New objects (no owning row), written by the API for the caller:
+--        documents/<me>/<doc>/source.<ext> | versions/<slug>.<ext> |
+--          edits/<name>.docx, converted-pdfs/<me>/<doc>.pdf |
+--          converted-pdfs/<me>/<doc>/<slug>.pdf:
+--          write when the document does not exist yet, or the caller is its
+--          owner or editor.
+--        generated/<me>/<hex>/generated.<ext>: write.
+--        playbooks/<me>/imports/<uuid>.(docx|pdf),
+--        playbooks/<me>/source-uploads/<uuid>.(docx|pdf): write.
+--        playbooks/<owner>/<playbook>/sources/<uuid>.(docx|pdf),
+--        playbooks/<owner>/<playbook>/source-<id>.(docx|pdf): write when
+--          <owner> is the playbook's creator and the caller its owner or
+--          editor, or, with no such playbook yet, when <owner> is the caller.
+--      A new object the caller may write, the caller may also delete
+--      (rollback of a failed operation).
+--   4. courtlistener/opinions/by-cluster/<n>/<name>.json: public court
+--      opinions; read for every signed-in user.
+--   5. Anything else: refused.
+
+create or replace function authz.storage_key_is_well_formed(p_key text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select p_key is not null
+    and length(p_key) between 1 and 1024
+    and p_key !~ '[[:cntrl:]\\]'
+    and not exists (
+      select 1
+      from unnest(string_to_array(p_key, '/')) as segment
+      where segment in ('', '.', '..')
+    );
+$$;
+
+-- The caller's role on a playbook. authz.playbook_role is written by the
+-- playbooks migration; until it exists every playbook object is refused.
+create or replace function authz.storage_playbook_role(p_playbook_id uuid)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_role text;
+begin
+  if to_regprocedure('authz.playbook_role(uuid)') is null then
+    return null;
+  end if;
+  execute 'select authz.playbook_role($1)' into v_role using p_playbook_id;
+  return v_role;
+end;
+$$;
+
+create or replace function authz.storage_object_verdict(p_key text)
+returns table (access text, deletable boolean)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  c_uuid constant text := '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+  v_uid uuid := authz.uid();
+  v_me text;
+  s text[];
+  n integer;
+  v_owned boolean := false;
+  v_read boolean := false;
+  v_write boolean := false;
+  v_delete boolean := false;
+  v_doc uuid;
+  v_pb uuid;
+  v_role text;
+  r record;
+begin
+  if v_uid is null or not authz.storage_key_is_well_formed(p_key) then
+    return query select null::text, false;
+    return;
+  end if;
+  v_me := v_uid::text;
+  s := string_to_array(p_key, '/');
+  n := cardinality(s);
+
+  -- 2a. Live document versions that store the key.
+  for r in
+    select v.document_id from public.document_versions v
+    where v.deleted_at is null and v.storage_path = p_key
+    union
+    select v.document_id from public.document_versions v
+    where v.deleted_at is null and v.pdf_storage_path = p_key
+  loop
+    v_owned := true;
+    if authz.document_role(r.document_id) is not null then
+      v_read := true;
+    end if;
+  end loop;
+
+  -- 2b. Soft-deleted versions of the document the key's path names
+  -- (generated/<user>/<document id without dashes>/... for generated files).
+  if s[1] in ('documents', 'generated', 'converted-pdfs') and n >= 3 then
+    if s[3] ~ ('^' || c_uuid || '$') then
+      v_doc := s[3]::uuid;
+    elsif s[1] = 'generated' and s[3] ~ '^[0-9a-f]{32}$' then
+      v_doc := s[3]::uuid;
+    elsif s[1] = 'converted-pdfs' and n = 3 and s[3] ~ ('^' || c_uuid || '\.pdf$') then
+      v_doc := left(s[3], 36)::uuid;
+    end if;
+    if v_doc is not null and exists (
+      select 1 from public.document_versions v
+      where v.document_id = v_doc
+        and v.deleted_at is not null
+        and (v.storage_path = p_key or v.pdf_storage_path = p_key)
+    ) then
+      v_owned := true;
+    end if;
+  end if;
+
+  -- 2c. Extracted text cached per version.
+  if s[1] = 'extracted-text' then
+    v_owned := true;
+    if n = 2 and s[2] ~ ('^' || c_uuid || '\.txt$') then
+      select v.document_id into v_doc
+      from public.document_versions v
+      where v.id = left(s[2], 36)::uuid and v.deleted_at is null;
+      if v_doc is not null and authz.document_role(v_doc) is not null then
+        v_read := true;
+      end if;
+    end if;
+  end if;
+
+  -- 2d. Upload session objects.
+  for r in
+    select f.status as file_status, f.staging_storage_path = p_key as staging,
+           u.user_id, u.status as session_status, u.expires_at,
+           u.cancelled_at, u.cleaned_at
+    from public.upload_session_files f
+    join public.upload_sessions u on u.id = f.session_id
+    where f.staging_storage_path = p_key
+    union all
+    select f.status, false, u.user_id, u.status, u.expires_at,
+           u.cancelled_at, u.cleaned_at
+    from public.upload_session_files f
+    join public.upload_sessions u on u.id = f.session_id
+    where f.sealed_storage_path = p_key
+  loop
+    v_owned := true;
+    if r.user_id = v_uid then
+      v_read := true;
+      v_delete := true;
+      if r.cancelled_at is null and r.cleaned_at is null
+        and r.session_status not in ('cancelled', 'expired', 'completed', 'error')
+      then
+        if r.staging and r.file_status = 'pending_upload' and r.expires_at > now() then
+          v_write := true;
+        elsif not r.staging and r.file_status = 'verifying' then
+          v_write := true;
+        end if;
+      end if;
+    end if;
+  end loop;
+
+  -- 2e. Playbook sources: playbooks/<creator then>/<playbook>/..., found by
+  -- the playbook id and the exact stored key. The creator segment is not
+  -- compared: a playbook handed over to a successor keeps its first
+  -- creator's keys.
+  if s[1] = 'playbooks' and n >= 4 and s[3] ~ ('^' || c_uuid || '$') then
+    for r in
+      select p.id from public.playbooks p
+      where p.id = s[3]::uuid and p.source_storage_key = p_key
+      union
+      select ps.playbook_id from public.playbook_sources ps
+      where ps.playbook_id = s[3]::uuid and ps.storage_key = p_key
+    loop
+      v_owned := true;
+      if authz.storage_playbook_role(r.id) is not null then
+        v_read := true;
+      end if;
+    end loop;
+  end if;
+
+  -- 2f. Catalog add-on assets.
+  if s[1] = 'mike-workflows' and n >= 4 then
+    for r in
+      select k.active, k.distribution, k.type
+      from public.mike_skill_assets a
+      join public.mike_skills k on k.id = a.mike_skill_id
+      where k.skill_key = s[2] and a.content_hash = s[3] and a.storage_path = p_key
+    loop
+      v_owned := true;
+      if r.active and r.distribution = 'addon' and r.type = 'assistant' then
+        v_read := true;
+      end if;
+    end loop;
+  end if;
+
+  -- 2g. Export artifacts.
+  if s[1] = 'exports' and n = 3 and s[3] ~ ('^' || c_uuid || '-') then
+    for r in
+      select j.status, j.payload, j.result
+      from public.db_jobs j
+      where j.id = left(s[3], 36)::uuid
+        and j.kind = 'export.build'
+        and (
+          j.result ->> 'storage_path' = p_key
+          -- An "Export everything" archive too large for one file is
+          -- stored in parts, each named in result.parts.
+          or (
+            jsonb_typeof(j.result -> 'parts') = 'array'
+            and exists (
+              select 1 from jsonb_array_elements(j.result -> 'parts') part
+              where part ->> 'storage_path' = p_key
+            )
+          )
+        )
+    loop
+      v_owned := true;
+      if r.status = 'done'
+        and r.payload ->> 'userId' = v_me
+        and s[2] = v_me
+        and (
+          r.payload #>> '{query,orgId}' is null
+          or (
+            r.payload #>> '{query,orgId}' ~ ('^' || c_uuid || '$')
+            and authz.is_org_admin((r.payload #>> '{query,orgId}')::uuid)
+          )
+        )
+      then
+        v_read := true;
+      end if;
+    end loop;
+  end if;
+
+  if v_owned then
+    return query select
+      case when v_write then 'write' when v_read then 'read' else null end,
+      v_delete;
+    return;
+  end if;
+
+  -- 3. New objects no row owns yet.
+  if s[1] in ('documents', 'converted-pdfs') and n >= 3 and s[2] = v_me then
+    v_doc := null;
+    if s[1] = 'documents' and s[3] ~ ('^' || c_uuid || '$') and (
+      (n = 4 and s[4] ~ '^source\.[a-z0-9]{1,16}$')
+      or (n = 5 and s[4] = 'versions' and s[5] ~ '^[A-Za-z0-9_-]{1,128}\.[a-z0-9]{1,16}$')
+      or (n = 5 and s[4] = 'edits' and s[5] ~ '^[A-Za-z0-9_-]{1,128}\.docx$')
+    ) then
+      v_doc := s[3]::uuid;
+    elsif s[1] = 'converted-pdfs' and n = 3 and s[3] ~ ('^' || c_uuid || '\.pdf$') then
+      v_doc := left(s[3], 36)::uuid;
+    elsif s[1] = 'converted-pdfs' and n = 4 and s[3] ~ ('^' || c_uuid || '$')
+      and s[4] ~ '^[A-Za-z0-9_-]{1,128}\.pdf$' then
+      v_doc := s[3]::uuid;
+    end if;
+    if v_doc is not null then
+      if not exists (select 1 from public.documents d where d.id = v_doc) then
+        v_write := true;
+      else
+        v_role := authz.document_role(v_doc);
+        v_write := v_role in ('owner', 'editor');
+      end if;
+    end if;
+  elsif s[1] = 'generated' and n = 4 and s[2] = v_me
+    and s[3] ~ '^[0-9a-f]{8,64}$'
+    and s[4] ~ '^generated\.[a-z0-9]{1,16}$' then
+    v_write := true;
+  elsif s[1] = 'playbooks' and n = 4 and s[2] = v_me
+    and s[3] in ('imports', 'source-uploads')
+    and s[4] ~ ('^' || c_uuid || '\.(docx|pdf)$') then
+    v_write := true;
+  elsif s[1] = 'playbooks' and s[2] ~ ('^' || c_uuid || '$')
+    and s[3] ~ ('^' || c_uuid || '$') and (
+      (n = 5 and s[4] = 'sources' and s[5] ~ ('^' || c_uuid || '\.(docx|pdf)$'))
+      or (n = 4 and s[4] ~ '^source-[A-Za-z0-9_-]{1,128}\.(docx|pdf)$')
+    ) then
+    v_pb := s[3]::uuid;
+    select p.user_id::text into v_role from public.playbooks p where p.id = v_pb;
+    if v_role is null then
+      v_write := s[2] = v_me;
+    elsif v_role = s[2] then
+      v_write := authz.storage_playbook_role(v_pb) in ('owner', 'editor');
+    end if;
+  elsif s[1] = 'courtlistener' and n = 5 and s[2] = 'opinions' and s[3] = 'by-cluster'
+    and s[4] ~ '^[0-9]{1,18}$' and s[5] ~ '^[A-Za-z0-9_.-]{1,200}\.json$' then
+    return query select 'read'::text, false;
+    return;
+  end if;
+
+  return query select case when v_write then 'write' else null end, v_write;
+end;
+$$;
+
+create or replace function public.storage_object_access(p_key text)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select v.access from authz.storage_object_verdict(p_key) v;
+$$;
+
+create or replace function public.storage_object_deletable(p_key text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce((select v.deletable from authz.storage_object_verdict(p_key) v), false);
+$$;
+
+create or replace function public.storage_objects_access(p_keys text[])
+returns table (key text, access text)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if cardinality(p_keys) > 1000 then
+    raise exception 'at most 1000 keys per call' using errcode = '22023';
+  end if;
+  return query
+    select k.key, v.access
+    from unnest(p_keys) as k(key)
+    cross join lateral authz.storage_object_verdict(k.key) v;
+end;
+$$;
+
+revoke all on function authz.storage_key_is_well_formed(text) from public, anon, authenticated;
+revoke all on function authz.storage_playbook_role(uuid) from public, anon, authenticated;
+revoke all on function authz.storage_object_verdict(text) from public, anon, authenticated;
+
+revoke all on function public.storage_object_access(text) from public, anon;
+revoke all on function public.storage_object_deletable(text) from public, anon;
+revoke all on function public.storage_objects_access(text[]) from public, anon;
+grant execute on function public.storage_object_access(text) to authenticated, service_role;
+grant execute on function public.storage_object_deletable(text) to authenticated, service_role;
+grant execute on function public.storage_objects_access(text[]) to authenticated, service_role;
+
+-- ---- 20261216_20_authz_finalize.sql ----
+--
+-- Closes what the per-domain migrations (20261216_03 to _19) leave to the
+-- shared foundation:
+--
+--   1. The helpers in schema authz were created executable by PUBLIC. They
+--      answer only about the caller, but nothing outside the signed-in role
+--      and the secret key has a reason to call them.
+--   2. Sign-in rules the backend enforces on every request are enforced by
+--      the request gate too: an account whose deletion was requested, and
+--      "require two-factor at sign-in" for a session that has not used its
+--      second factor. Without this they bind only requests that pass
+--      through the backend's own middleware.
+--   3. authz.project_ids() uses the set-based project list
+--      (authz.accessible_projects, 20261216_12), which returns the same ids
+--      as project_list_access at a fraction of the cost.
+--
+-- Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- 1. authz helpers: no PUBLIC or anon execute.
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  f record;
+begin
+  for f in
+    select p.oid::regprocedure as signature
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'authz'
+  loop
+    execute format('revoke execute on function %s from public, anon', f.signature);
+  end loop;
+end
+$$;
+
+-- The gate runs as the request's own role before every data API request.
+grant execute on function authz.check_request() to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- 2. Session state for the backend's sign-in checks, and the gate rules.
+-- ---------------------------------------------------------------------------
+
+-- The one call the gate lets a signed-in session make before it has met the
+-- sign-in rules: it reports what those rules need. It copies the caller's
+-- address into their profile on the way, as sync_own_profile_email does, so
+-- the backend's per-request checks stay one round trip.
+create or replace function public.auth_session_state()
+returns table (
+  account_deletion_requested_at timestamptz,
+  mfa_on_login boolean
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := authz.uid();
+begin
+  if v_uid is null then
+    raise exception 'auth_session_state needs a signed-in caller'
+      using errcode = '42501';
+  end if;
+  perform public.sync_own_profile_email();
+  return query
+    select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
+    from public.user_profiles p
+    where p.user_id = v_uid;
+end;
+$$;
+
+revoke all on function public.auth_session_state() from public, anon;
+grant execute on function public.auth_session_state() to authenticated, service_role;
+
+revoke all on function authz.check_request() from public, anon;
+grant execute on function authz.check_request() to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- 3. Project ids from the set-based list.
+-- ---------------------------------------------------------------------------
+create or replace function authz.project_ids()
+returns setof uuid
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select authz.accessible_project_ids();
+$$;
+
+revoke all on function authz.project_ids() from public, anon;
+grant execute on function authz.project_ids() to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_21_authz_review_fixes.sql ----
+--
+-- Fixes from the adversarial review of 20261216_01 to _20. Each function
+-- below is its earlier definition with the marked change; nothing else in it
+-- differs.
+--
+--   1. Background jobs must not do for a user what the database refuses them
+--      directly: extraction only on rows the caller may edit (a row is
+--      hidden when the caller cannot read one of its source documents), a
+--      playbook review that writes a new version only for an editor of the
+--      document, and chat-turn audit events held to record_audit_event's
+--      own limits.
+--   2. The second-factor check the backend applies to destructive and
+--      key-changing routes (requireMfaIfEnrolled) is applied by the
+--      functions those routes call, so it binds a session that never passes
+--      through the backend.
+--   3. Organization audit events: an invitation lets its holder record only
+--      the answer to it, and events about administration are recorded only
+--      by an owner or admin.
+--   4. The anonymous role has no use for schema authz.
+--
+-- Safe to re-run.
+
+-- ---------------------------------------------------------------------------
+-- 1. Job validators
+-- ---------------------------------------------------------------------------
+-- ---------------------------------------------------------------------------
+-- 2. Second-factor check in the functions behind step-up routes
+-- ---------------------------------------------------------------------------
+-- ---------------------------------------------------------------------------
+-- 3. Organization audit events
+-- ---------------------------------------------------------------------------
+-- ---------------------------------------------------------------------------
+-- 4. Schema authz is not for the anonymous role
+-- ---------------------------------------------------------------------------
+revoke usage on schema authz from anon;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_22_org_purge_functions.sql ----
+--
+-- An organization owner purges every member's chats, tabular reviews or
+-- projects, including work that is private to its author and so invisible to
+-- the owner's own session. As the signed-in user (DB_ACCESS_MODE=user) a
+-- table delete would remove only what the owner can see, so each purge is an
+-- owner-only function, like purge_org_playbooks and wipe_org_memories.
+--
+-- Each call deletes a bounded batch and returns how many rows it removed;
+-- the caller repeats until it returns 0, so no single statement holds locks
+-- across a large organization.
+--
+--   purge_org_chats            now also removes the chats attached to the
+--                              organization's tabular reviews, as the
+--                              backend's own purge does
+--   purge_org_tabular_reviews  new
+--   purge_org_projects         new
+
+revoke all on function public.purge_org_chats(uuid, uuid) from public, anon;
+grant execute on function public.purge_org_chats(uuid, uuid) to authenticated, service_role;
+
+create or replace function public.purge_org_tabular_reviews(p_org_id uuid, p_actor_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
+  perform authz.assert_mfa_if_enrolled();
+  perform authz.assert_actor(p_actor_id);
+  if not authz.is_trusted_caller() and not authz.is_org_owner(p_org_id) then
+    raise exception 'only an organization owner can delete its tabular reviews' using errcode = '42501';
+  end if;
+  delete from public.tabular_reviews r
+  where r.id in (
+    select r2.id from public.tabular_reviews r2 where r2.org_id = p_org_id limit 200
+  );
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+revoke all on function public.purge_org_tabular_reviews(uuid, uuid) from public, anon;
+grant execute on function public.purge_org_tabular_reviews(uuid, uuid) to authenticated, service_role;
+
+create or replace function public.purge_org_projects(p_org_id uuid, p_actor_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
+  perform authz.assert_mfa_if_enrolled();
+  perform authz.assert_actor(p_actor_id);
+  if not authz.is_trusted_caller() and not authz.is_org_owner(p_org_id) then
+    raise exception 'only an organization owner can delete its projects' using errcode = '42501';
+  end if;
+  delete from public.projects p
+  where p.id in (
+    select p2.id from public.projects p2 where p2.org_id = p_org_id limit 50
+  );
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+revoke all on function public.purge_org_projects(uuid, uuid) from public, anon;
+grant execute on function public.purge_org_projects(uuid, uuid) to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- ---- 20261216_23_sign_in_profile_read.sql ----
+--
+-- A session that still owes its second factor (multi-factor on sign-in is
+-- on, the account has a verified factor, the session is not aal2) is refused
+-- by the request gate. The app, though, reads the signed-in user's profile
+-- before it can show the code prompt, and the backend allows that one read
+-- (requireAuth, isLoginMfaBootstrapRoute). In DB_ACCESS_MODE=user the gate
+-- refused it, so the profile failed to load and the prompt never appeared.
+--
+-- The gate now lets such a session make the profile read's own requests and
+-- nothing else: its own profile row and router model list (row-level
+-- security keeps both to the caller), the due-credit reset, and which
+-- providers it has a key for. That last one is a new function that returns
+-- no key material; the functions that return ciphertext stay refused until
+-- the code is entered. An account pending deletion is refused as before.
+
+-- Which providers the caller has stored a key for, and whether each is
+-- switched on: what the key status needs, without the keys. source is 'key'
+-- for a provider key and 'courtlistener' for the caller's personal
+-- CourtListener connection (has_secret: a token is stored).
+create or replace function public.own_api_key_status()
+returns table (
+  source text,
+  provider text,
+  settings jsonb,
+  enabled boolean,
+  has_secret boolean
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select 'key'::text, k.provider, k.settings, k.enabled,
+         k.encrypted_key is not null
+  from public.user_api_keys k
+  where k.user_id = (select authz.uid())
+  union all
+  select 'courtlistener'::text, 'courtlistener'::text, null::jsonb, c.enabled,
+         c.encrypted_key is not null and c.iv is not null and c.auth_tag is not null
+  from public.user_courtlistener_connections c
+  where c.user_id = (select authz.uid())
+    and c.org_id is null;
+$$;
+
+revoke all on function public.own_api_key_status() from public, anon;
+grant execute on function public.own_api_key_status() to authenticated, service_role;
+
+-- The requests a session that owes its second factor may still make: the
+-- ones the profile read is made of. Reads only, apart from the credit reset,
+-- which changes nothing but the caller's own due counter.
+create or replace function authz.is_sign_in_profile_read(p_method text, p_path text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select coalesce(
+    (p_method in ('GET', 'HEAD') and p_path in ('/user_profiles', '/user_router_models'))
+    or (p_method = 'POST' and p_path in (
+      '/rpc/own_api_key_status', '/rpc/reset_own_message_credits')),
+    false);
+$$;
+
+revoke all on function authz.is_sign_in_profile_read(text, text) from public, anon;
+grant execute on function authz.is_sign_in_profile_read(text, text) to authenticated, service_role;
+
+revoke all on function authz.check_request() from public, anon;
+grant execute on function authz.check_request() to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- Keeping a long run's access (20261217_01_run_token_renewal.sql)
+-- ---------------------------------------------------------------------------
+-- A server-owned run (an assistant turn, a tabular generation or review
+-- chat) can outlive the access token of the request that started it. In
+-- user mode the backend keeps such a run's access by exchanging its token,
+-- while still valid, for a short-lived one with the same claims
+-- (lib/runTokens.ts). This function is the database's say in that exchange,
+-- asked as the user: the session the token belongs to must still exist, so
+-- signing out ends the run's access. The request gate has already refused an
+-- account pending deletion and a session that owes its second factor. What
+-- the run may still touch is decided on each write, as for any request; the
+-- backend stops asking when the run ends.
+
+create or replace function public.run_token_renewable()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select authz.uid() is not null
+    and exists (
+      select 1
+      from auth.sessions s
+      where s.id = nullif(auth.jwt() ->> 'session_id', '')::uuid
+        and s.user_id = authz.uid()
+        and (s.not_after is null or s.not_after > now())
+    );
+$$;
+
+revoke all on function public.run_token_renewable() from public, anon;
+grant execute on function public.run_token_renewable() to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- 20261218_13_privacy_data_every_feature.sql
+-- Migration date: 2026-12-18
+--
+-- Privacy & Data for every feature (user-db-access): playbook import
+-- deletes and the organization library and skills purges. The new export
+-- types are in authz.job_export_build above.
+
+grant delete on public.playbook_imports to authenticated;
+
+drop policy if exists playbook_imports_delete_importer on public.playbook_imports;
+create policy playbook_imports_delete_importer on public.playbook_imports
+  for delete to authenticated
+  using (user_id = (select authz.uid()));
+
+-- The organization's library: every member's files and templates outside
+-- any project and skill, then, once none is left, its folders (a folder
+-- delete cascades to the folders inside it).
+create or replace function public.purge_org_library(p_org_id uuid, p_actor_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
+  perform authz.assert_mfa_if_enrolled();
+  perform authz.assert_actor(p_actor_id);
+  if not authz.is_trusted_caller() and not authz.is_org_owner(p_org_id) then
+    raise exception 'only an organization owner can delete its library' using errcode = '42501';
+  end if;
+  delete from public.documents d
+  where d.id in (
+    select d2.id from public.documents d2
+    where d2.org_id = p_org_id
+      and d2.project_id is null
+      and d2.skill_id is null
+      and d2.library_kind in ('file', 'template')
+    limit 200
+  );
+  get diagnostics v_count = row_count;
+  if v_count > 0 then
+    return v_count;
+  end if;
+  delete from public.library_folders f where f.org_id = p_org_id;
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+revoke all on function public.purge_org_library(uuid, uuid) from public, anon;
+grant execute on function public.purge_org_library(uuid, uuid) to authenticated, service_role;
+
+-- Every skill the organization owns; its asset documents, shares, quick
+-- actions and installations cascade with it.
+create or replace function public.purge_org_skills(p_org_id uuid, p_actor_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_count integer;
+begin
+  perform authz.assert_mfa_if_enrolled();
+  perform authz.assert_actor(p_actor_id);
+  if not authz.is_trusted_caller() and not authz.is_org_owner(p_org_id) then
+    raise exception 'only an organization owner can delete its skills' using errcode = '42501';
+  end if;
+  delete from public.skills s
+  where s.id in (
+    select s2.id from public.skills s2 where s2.org_id = p_org_id limit 50
+  );
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+revoke all on function public.purge_org_skills(uuid, uuid) from public, anon;
+grant execute on function public.purge_org_skills(uuid, uuid) to authenticated, service_role;
+
+notify pgrst, 'reload schema';
+
+-- 20261218_24_privacy_data_export_everything.sql
+-- Migration date: 2026-12-18
+--
+-- "Export everything" (everything-zip in authz.job_export_build, archive
+-- parts in authz.storage_object_verdict), export files deleted with the data
+-- they copy, running playbook work canceled before its delete (and in
+-- purge_org_playbooks above), and unused Word document links deletable.
+
+create or replace function public.delete_own_exports(
+  p_actor_id uuid,
+  p_org_id uuid,
+  p_types text[]
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path to ''
+as $$
+declare
+  r record;
+  v_keys jsonb := '[]'::jsonb;
+  v_count integer := 0;
+begin
+  perform authz.assert_mfa_if_enrolled();
+  perform authz.assert_actor(p_actor_id);
+  -- The workspace rule of exportInWorkspace (application/exports/
+  -- exportArtifacts.ts): a Settings export of the workspace, an audit log
+  -- export of it, and any documents ZIP, which has no workspace of its own.
+  for r in
+    select j.id, j.status, j.result
+      from public.db_jobs j
+     where j.kind = 'export.build'
+       and j.payload ->> 'userId' = p_actor_id::text
+       and (p_types is null or j.payload ->> 'type' = any(p_types))
+       and (
+         j.payload ->> 'type' = 'documents-zip'
+         or (j.payload ->> 'type' = 'audit-csv'
+             and nullif(j.payload #>> '{query,orgId}', '') is not distinct from p_org_id::text)
+         or (j.payload ->> 'type' in ('account', 'chats', 'tabular-reviews', 'projects',
+                                      'library', 'playbooks', 'skills', 'memory-zip',
+                                      'everything-zip')
+             and nullif(j.payload ->> 'orgId', '') is not distinct from p_org_id::text)
+       )
+     for update
+  loop
+    v_count := v_count + 1;
+    if r.status = 'running' then
+      update public.db_jobs
+         set payload = payload || jsonb_build_object('canceled', true)
+       where id = r.id;
+    else
+      v_keys := v_keys || coalesce((
+        select jsonb_agg(distinct k.key)
+          from (
+            select r.result ->> 'storage_path' as key
+            union all
+            select part ->> 'storage_path'
+              from jsonb_array_elements(
+                case when jsonb_typeof(r.result -> 'parts') = 'array'
+                     then r.result -> 'parts' else '[]'::jsonb end
+              ) part
+          ) k
+         where k.key is not null and k.key <> ''
+      ), '[]'::jsonb);
+      delete from public.db_jobs where id = r.id;
+    end if;
+  end loop;
+  if jsonb_array_length(v_keys) > 0 then
+    insert into public.db_jobs(kind, payload, max_attempts)
+      values ('storage.cleanup', jsonb_build_object('keys', v_keys), 8);
+  end if;
+  return jsonb_build_object('deleted', v_count, 'kept', 0);
+end;
+$$;
+
+revoke all on function public.delete_own_exports(uuid, uuid, text[]) from public, anon;
+grant execute on function public.delete_own_exports(uuid, uuid, text[])
+  to authenticated, service_role;
+
+create or replace function public.cancel_playbook_work(
+  p_actor_id uuid,
+  p_run_ids uuid[],
+  p_import_ids uuid[],
+  p_playbook_ids uuid[] default '{}'
+)
+returns integer
+language plpgsql
+security definer
+set search_path to ''
+as $$
+begin
+  perform authz.assert_mfa_if_enrolled();
+  perform authz.assert_actor(p_actor_id);
+  -- Only work the caller may delete: their own runs and imports, and the
+  -- runs of a playbook they own (deletePlaybook cascades to those).
+  return public.cancel_db_jobs(array(
+    select 'playbook.review:' || r.id::text
+      from public.playbook_runs r
+     where r.status = 'running'
+       and (
+         (r.id = any(coalesce(p_run_ids, '{}')) and r.user_id = p_actor_id)
+         or (r.playbook_id = any(coalesce(p_playbook_ids, '{}'))
+             and authz.playbook_role(r.playbook_id) = 'owner')
+       )
+    union all
+    select 'playbook.import:' || i.id::text
+      from public.playbook_imports i
+     where i.status = 'running'
+       and i.id = any(coalesce(p_import_ids, '{}'))
+       and i.user_id = p_actor_id
+  ));
+end;
+$$;
+
+revoke all on function public.cancel_playbook_work(uuid, uuid[], uuid[], uuid[]) from public, anon;
+grant execute on function public.cancel_playbook_work(uuid, uuid[], uuid[], uuid[])
+  to authenticated, service_role;
+
+-- Whether a Word document link has no chat left in any workspace, including
+-- one the caller can no longer reach (its chats are not visible to them).
+create or replace function authz.word_document_unused(p_word_document_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path to ''
+as $$
+  select not exists (
+    select 1 from public.word_chats c where c.word_document_id = p_word_document_id
+  );
+$$;
+
+revoke all on function authz.word_document_unused(uuid) from public, anon;
+grant execute on function authz.word_document_unused(uuid) to authenticated, service_role;
+
+grant delete on public.word_documents to authenticated;
+
+drop policy if exists word_documents_delete_unused on public.word_documents;
+create policy word_documents_delete_unused on public.word_documents
+  for delete to authenticated
+  using (user_id = (select authz.uid()) and authz.word_document_unused(id));
+
+notify pgrst, 'reload schema';
+
+-- <<< User-scoped database access
 
 insert into public.schema_migrations (filename) values
   ('20260419_tabular_chat_jsonb.sql'),
@@ -12885,5 +25428,26 @@ insert into public.schema_migrations (filename) values
   ('20261215_01_clear_unconfirmed_signup_passwords.sql'),
   ('20261215_02_upload_claim_skips_capped_users.sql'),
   ('20261215_03_enable_rls_backend_only_tables.sql'),
-  ('20261215_07_stored_credential_last_used.sql')
+  ('20261215_07_stored_credential_last_used.sql'),
+  ('20261216_01_authz_foundation.sql'),
+  ('20261216_02_authz_verdicts.sql'),
+  ('20261216_03_jobs_enqueue.sql'),
+  ('20261216_10_rls_accounts.sql'),
+  ('20261216_11_rls_orgs.sql'),
+  ('20261216_12_rls_projects.sql'),
+  ('20261216_13_rls_documents.sql'),
+  ('20261216_14_rls_chats.sql'),
+  ('20261216_15_rls_skills.sql'),
+  ('20261216_16_rls_playbooks.sql'),
+  ('20261216_17_rls_tabular.sql'),
+  ('20261216_18_rls_connectors.sql'),
+  ('20261216_19_storage_object_access.sql'),
+  ('20261216_20_authz_finalize.sql'),
+  ('20261216_21_authz_review_fixes.sql'),
+  ('20261216_22_org_purge_functions.sql'),
+  ('20261216_23_sign_in_profile_read.sql'),
+  ('20261217_01_run_token_renewal.sql'),
+  ('20261218_08_gate_session_check.sql'),
+  ('20261218_13_privacy_data_every_feature.sql'),
+  ('20261218_24_privacy_data_export_everything.sql')
 on conflict (filename) do nothing;

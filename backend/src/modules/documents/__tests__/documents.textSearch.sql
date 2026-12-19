@@ -7,7 +7,7 @@ declare
   owner_id uuid:=gen_random_uuid(); reader_id uuid:=gen_random_uuid();
   project uuid:=gen_random_uuid(); org uuid:=gen_random_uuid();
   doc uuid:=gen_random_uuid(); template uuid:=gen_random_uuid(); library_doc uuid:=gen_random_uuid();
-  v1 uuid; v2 uuid; tv uuid; lv uuid; revision uuid; old_revision uuid; r jsonb; match jsonb;
+  v1 uuid; v2 uuid; tv uuid; lv uuid; revision uuid; old_revision uuid; r jsonb; match jsonb; n bigint; owner_n bigint;
 begin
   insert into auth.users(id,email) values(owner_id,owner_id||'@example.test'),(reader_id,reader_id||'@example.test');
   insert into public.organizations(id,name,created_by,kind) values(org,'Search test',owner_id,'team');
@@ -76,8 +76,39 @@ begin
   update document_versions set deleted_at=now() where id=v1;
   perform pg_temp.assert_true(not exists(select 1 from document_version_texts where version_id=v1),'soft deletion removes stored text');
   perform pg_temp.assert_true(not public.publish_document_text(v1,old_revision,'deleted bytes','hash',0),'deleted version cannot be repopulated');
-  perform pg_temp.assert_true(not has_table_privilege('authenticated','public.document_version_texts','select'),'text table is server-only');
-  perform pg_temp.assert_true(not has_function_privilege('authenticated','public.find_document_text(text,text,text,text,text,uuid,uuid,uuid,integer,integer)','execute'),'caller cannot spoof server actor');
+  -- The text table is readable by signed-in users only through the
+  -- document's own access rule: the denied reader sees none of the owner's
+  -- text rows (project, template, library), the owner sees them.
+  perform set_config('role','authenticated',true);
+  perform set_config('request.jwt.claims',json_build_object('sub',reader_id,'role','authenticated')::text,true);
+  select count(*) into n from document_version_texts where version_id in (v2,tv,lv);
+  perform set_config('request.jwt.claims',json_build_object('sub',owner_id,'role','authenticated')::text,true);
+  select count(*) into owner_n from document_version_texts where version_id in (v2,tv,lv);
+  perform set_config('role','none',true);
+  perform set_config('request.jwt.claims','',true);
+  perform pg_temp.assert_true(n=0,'text table is server-only: another user reads no text rows');
+  perform pg_temp.assert_true(owner_n=3,'text table: the owner still reads their own text rows');
+  -- The search and read functions bind the actor parameters to the caller.
+  begin
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',reader_id,'role','authenticated')::text,true);
+    perform public.find_document_text(owner_id::text,'','personal','templates','consent');
+    raise exception 'caller cannot spoof server actor: find_document_text ran as another user';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',reader_id,'role','authenticated')::text,true);
+    perform public.read_document_text(owner_id::text,'',template,tv);
+    raise exception 'caller cannot spoof server actor: read_document_text ran as another user';
+  exception when insufficient_privilege then null;
+  end;
+  perform set_config('role','authenticated',true);
+  perform set_config('request.jwt.claims',json_build_object('sub',owner_id,'role','authenticated')::text,true);
+  r:=public.find_document_text(owner_id::text,'','personal','templates','consent');
+  perform set_config('role','none',true);
+  perform set_config('request.jwt.claims','',true);
+  perform pg_temp.assert_true(jsonb_array_length(r->'matches')=1,'the signed-in owner searches as themselves');
 end;
 $$;
 rollback;

@@ -11,17 +11,11 @@ vi.mock("../../../../lib/storage", async (importOriginal) => {
         ...actual,
         downloadFile: (...args: unknown[]) => downloadFile(...args),
         uploadFile: (...args: unknown[]) => uploadFile(...args),
-    };
-});
-
-vi.mock("../../../../lib/downloadTokens", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("../../../../lib/downloadTokens")>();
-    return {
-        ...actual,
-        buildDownloadUrl: (_storagePath: string, filename: string) =>
+        createDownloadUrl: async (_storagePath: string, filename: string) =>
             `/download/${encodeURIComponent(filename)}`,
     };
 });
+
 
 import { scriptedDb } from "../../../../__tests__/helpers/scriptedDb";
 import { runToolCalls } from "../tools/toolDispatcher";

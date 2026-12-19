@@ -7,6 +7,7 @@
 
 import { getUserApiKeyStatus } from "../../lib/providerCredentials/index";
 import { type Db } from "./user.shared";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { ensureProfileRow, loadProfile } from "./user.profile";
 
 async function userHasVerifiedTotpFactor(db: Db, userId: string) {
@@ -33,6 +34,26 @@ export async function setMfaOnLogin(
     userId: string,
     enabled: boolean,
 ): Promise<SetMfaOnLoginResult> {
+    if (requestsActAsUser()) {
+        // The preference is server-owned: the function checks the verified
+        // TOTP factor in auth.mfa_factors (no Auth admin API, no secret key)
+        // and, when the caller has a factor, that this session used it.
+        const { data: saved, error } = await db.rpc("set_own_mfa_on_login", {
+            p_user_id: userId,
+            p_enabled: enabled,
+        });
+        if (error) return { ok: false, kind: "db_error", error };
+        if (saved === false)
+            return {
+                ok: false,
+                kind: "no_factor",
+                detail: "Set up an authenticator app before requiring verification on login.",
+            };
+        const apiKeyStatus = await getUserApiKeyStatus(userId, db);
+        const { data, error: loadError } = await loadProfile(db, userId, { apiKeyStatus });
+        if (loadError) return { ok: false, kind: "db_error", error: loadError };
+        return { ok: true, body: { ...data, apiKeyStatus } };
+    }
     if (enabled) {
         const factorCheck = await userHasVerifiedTotpFactor(db, userId);
         if (!factorCheck.ok) {

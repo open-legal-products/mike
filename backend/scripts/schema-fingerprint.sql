@@ -149,3 +149,63 @@ join pg_namespace n on n.oid = d.defaclnamespace
 cross join lateral aclexplode(d.defaclacl) acl
 where n.nspname = 'public'
 order by 1;
+
+-- The request gate and the access helpers live in schema `authz`
+-- (migrations 20261216_*). They decide what a signed-in user may reach, so a
+-- difference there is a difference in security even when `public` matches.
+-- Names carry the schema so they cannot be mistaken for a public object.
+\echo === authz: relations ===
+select 'authz-table|' || c.relname || '|kind=' || c.relkind::text
+    || '|rls=' || c.relrowsecurity
+    || '|columns=' || coalesce((
+         select string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
+                           || case when a.attnotnull then ' not null' else '' end,
+                           ', ' order by a.attname)
+         from pg_attribute a
+         where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped), '-')
+from pg_class c
+join pg_namespace n on n.oid = c.relnamespace
+where n.nspname = 'authz' and c.relkind in ('r', 'p', 'v', 'm')
+order by 1;
+
+\echo === authz: functions ===
+select 'authz-function|' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+    || E'\n' || pg_get_functiondef(p.oid)
+from pg_proc p
+join pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'authz' and p.prokind = 'f'
+order by 1;
+
+\echo === authz: privileges ===
+select 'authz-acl|schema|grantee='
+    || case when acl.grantee = 0 then 'PUBLIC' else pg_get_userbyid(acl.grantee) end
+    || '|' || acl.privilege_type
+from pg_namespace n
+cross join lateral aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) acl
+where n.nspname = 'authz'
+union all
+select 'authz-acl|' || c.relname || '|grantee='
+    || case when acl.grantee = 0 then 'PUBLIC' else pg_get_userbyid(acl.grantee) end
+    || '|' || acl.privilege_type
+from pg_class c
+join pg_namespace n on n.oid = c.relnamespace
+cross join lateral aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
+where n.nspname = 'authz' and c.relkind in ('r', 'p', 'v', 'm')
+union all
+select 'authz-facl|' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
+    || '|grantee=' || case when acl.grantee = 0 then 'PUBLIC' else pg_get_userbyid(acl.grantee) end
+    || '|' || acl.privilege_type
+from pg_proc p
+join pg_namespace n on n.oid = p.pronamespace
+cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+where n.nspname = 'authz'
+order by 1;
+
+\echo === request gate ===
+-- The function PostgREST runs before every request. Unset, nothing checks
+-- that a request came through the backend.
+select 'pre-request|' || r.rolname || '|' || setting
+from pg_roles r
+cross join lateral unnest(coalesce(r.rolconfig, '{}')) setting
+where r.rolname = 'authenticator' and setting like 'pgrst.db_pre_request=%'
+order by 1;

@@ -115,7 +115,9 @@ export function handoverRpcResult(
     }
     if (name === "org_member_sole_owned_items")
         return { data: soleOwnedItems(tables, orgId, args?.p_user_id), error: null };
-    if (name === "org_members_departure_items")
+    // The guarded entry point request paths call; the stack tests pin its
+    // authorization, so here it answers like the internal function.
+    if (name === "org_members_departure_items" || name === "org_member_departure_preview")
         return { data: departureItems(tables, orgId, args?.p_user_ids as unknown[]), error: null };
     if (name === "org_member_private_standalone")
         return {

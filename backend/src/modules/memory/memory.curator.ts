@@ -602,7 +602,7 @@ export async function loadConversation(
       projectId !== null &&
       review.user_id === state.actor_user_id &&
       !review.org_id &&
-      !(await hasDirectContentGrants(db, "tabular_review", review.id as string));
+      !(await hasDirectContentGrants(db, "tabular_review", review.id as string, state.actor_user_id));
     if (projectId) {
       const projectAccess = await checkProjectAccess(
         projectId,

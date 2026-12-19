@@ -84,30 +84,37 @@ describe("document version persistence boundary", () => {
     },
   );
 
-  it("replacement repeats the document boundary and excludes tombstones", async () => {
+  it("replaces a version through the database function that scopes it to the document", async () => {
     const fake = scriptedDb([
-      { table: "document_versions", op: "update", data: { id: "v" } },
+      { rpc: "update_document_version_file", data: { id: "v" } },
     ]);
-    await updateDocumentVersion(fake.db, "doc", "v", {
+    const result = await updateDocumentVersion(fake.db, "doc", "v", {
       storage_path: "new/key",
       pdf_storage_path: null,
     });
-    expect(fake.calls[0].filters).toEqual([
-      ["eq", "id", "v"],
-      ["eq", "document_id", "doc"],
-      ["is", "deleted_at", null],
-    ]);
+    expect(result.data).toEqual({ id: "v" });
+    expect(fake.calls[0].args).toEqual({
+      p_document_id: "doc",
+      p_version_id: "v",
+      p_patch: { storage_path: "new/key", pdf_storage_path: null },
+      p_expected_storage_path: null,
+      p_check_content_sha256: false,
+      p_expected_content_sha256: null,
+    });
     fake.done();
   });
 
   it.each([null, "original-hash"])("atomically guards editor saves against intervening writes (%s)", async (hash) => {
-    const fake = scriptedDb([{ table: "document_versions", op: "update", data: null }]);
+    const fake = scriptedDb([{ rpc: "update_document_version_file", data: null }]);
     const result = await updateDocumentVersion(fake.db, "doc", "v", { storage_path: "new/key" }, {
       expectedStoragePath: "old/key", expectedContentSha256: hash,
     });
     expect(result.data).toBeNull();
-    expect(fake.calls[0].filters).toContainEqual(["eq", "storage_path", "old/key"]);
-    expect(fake.calls[0].filters).toContainEqual([hash === null ? "is" : "eq", "content_sha256", hash]);
+    expect(fake.calls[0].args).toMatchObject({
+      p_expected_storage_path: "old/key",
+      p_check_content_sha256: true,
+      p_expected_content_sha256: hash,
+    });
     fake.done();
   });
 });
@@ -136,7 +143,7 @@ it("cleans replaced bytes and cache inline with workers disabled while retaining
         content_sha256: "old-hash",
       },
     },
-    { table: "document_versions", op: "update", data: { id: "v" } },
+    { rpc: "update_document_version_file", data: { id: "v" } },
     { rpc: "document_cache_writer_active", data: false },
     { rpc: "document_cleanup_referenced_keys", data: [{ key: "shared" }] },
     { table: "db_jobs", data: [] },
@@ -163,7 +170,7 @@ it.each([{ data: null }, { error: { message: "write failed" } }])(
     vi.stubEnv("DB_JOBS_ENABLED", "false");
     const fake = scriptedDb([
       { table: "document_versions", data: { storage_path: "old" } },
-      { table: "document_versions", op: "update", ...result },
+      { rpc: "update_document_version_file", ...result },
     ]);
     await updateDocumentVersion(fake.db, "doc", "v", { storage_path: "new" });
     expect(storage.deleteFile).not.toHaveBeenCalled();
@@ -173,7 +180,7 @@ it.each([{ data: null }, { error: { message: "write failed" } }])(
 it("preserves cached text when only the filename changes", async () => {
   vi.stubEnv("DB_JOBS_ENABLED", "false");
   const fake = scriptedDb([
-    { table: "document_versions", op: "update", data: { id: "v" } },
+    { rpc: "update_document_version_file", data: { id: "v" } },
   ]);
   await updateDocumentVersion(fake.db, "doc", "v", {
     filename: "renamed.docx",

@@ -6,7 +6,7 @@ import { Router, type Request, type Response } from "express";
 import type { ParamsFlatDictionary } from "express-serve-static-core";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
-import { createServerSupabase } from "../../lib/supabase";
+import { requestDb } from "../../lib/userDb";
 import { parsePaginationQuery } from "../../lib/pagination";
 import { normalizeSearchTerm } from "../../lib/search";
 import {
@@ -117,7 +117,7 @@ skillsRouter.get("/", requireAuth, asyncRoute(async (req, res) => {
   const userId = res.locals.userId as string;
   const userEmail = res.locals.userEmail as string | undefined;
   const { type } = req.query as { type?: string };
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const skillType = typeof type === "string" && type ? type : null;
 
   if (!(await ensureDefaultsForRequest(db, userId, res))) return;
@@ -162,7 +162,7 @@ skillsRouter.get("/system", requireAuth, asyncRoute(async (req, res) => {
     req.query.type === "assistant" || req.query.type === "tabular"
       ? req.query.type
       : null;
-  const db = createServerSupabase();
+  const db = requestDb(res);
   res.json(await listSystemSkills(db, skillType));
 }));
 
@@ -175,7 +175,7 @@ skillsRouter.get("/filter-options", requireAuth, asyncRoute(async (req, res) => 
       ? req.query.type
       : null;
   const scope = parseSkillScope(req.query.scope);
-  const db = createServerSupabase();
+  const db = requestDb(res);
   if (!(await ensureDefaultsForRequest(db, userId, res))) return;
 
   const workspace = await resolveWorkspaceFilter(
@@ -200,7 +200,7 @@ skillsRouter.get("/filter-options", requireAuth, asyncRoute(async (req, res) => 
 skillsRouter.get("/ids", requireAuth, asyncRoute(async (req, res) => {
   const userId = res.locals.userId as string;
   const userEmail = res.locals.userEmail as string | undefined;
-  const db = createServerSupabase();
+  const db = requestDb(res);
   if (!(await ensureDefaultsForRequest(db, userId, res))) return;
 
   const skillType =
@@ -254,7 +254,7 @@ skillsRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
       .status(400)
       .json({ detail: "metadata.type must be 'assistant' or 'tabular'" });
 
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const result = await createSkill(db, {
     userId,
     title,
@@ -280,7 +280,7 @@ async function handleSkillUpdate(
   const userId = res.locals.userId as string;
   const userEmail = res.locals.userEmail as string | undefined;
   const { skillId } = req.params;
-  const db = createServerSupabase();
+  const db = requestDb(res);
 
   const result = await updateSkill(db, {
     skillId,
@@ -308,7 +308,7 @@ skillsRouter.delete("/:skillId", requireAuth, asyncRoute(async (req, res) => {
   const userId = res.locals.userId as string;
   const userEmail = res.locals.userEmail as string | undefined;
   const { skillId } = req.params;
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const systemSkill = await findSystemSkill(db, skillId);
   if (systemSkill) {
     return void res.json(withSystemSkillAccess(systemSkill));
@@ -336,7 +336,7 @@ skillsRouter.post("/:skillId/open-source", requireAuth, asyncRoute(async (req, r
     contributor_mode?: unknown;
     contributor?: unknown;
   };
-  const db = createServerSupabase();
+  const db = requestDb(res);
 
   const result = await submitOpenSourceSkill(db, {
     skillId,
@@ -363,7 +363,7 @@ skillsRouter.post("/:skillId/open-source", requireAuth, asyncRoute(async (req, r
 skillsRouter.get("/:skillId/assets", requireAuth, asyncRoute(async (req, res) => {
   const userId = res.locals.userId as string;
   const userEmail = res.locals.userEmail as string | undefined;
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const result = await listSkillAssets(db, {
     skillId: req.params.skillId,
     userId,
@@ -389,7 +389,7 @@ skillsRouter.post(
 
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await copyDocumentsToSkillAssets(db, {
       skillId: req.params.skillId,
       userId,
@@ -408,7 +408,7 @@ skillsRouter.delete(
   asyncRoute(async (req, res) => {
     const userId = res.locals.userId as string;
     const userEmail = res.locals.userEmail as string | undefined;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await deleteSkillAsset(db, {
       skillId: req.params.skillId,
       assetId: req.params.assetId,
@@ -425,7 +425,7 @@ skillsRouter.get("/:skillId", requireAuth, asyncRoute(async (req, res) => {
   const userId = res.locals.userId as string;
   const userEmail = res.locals.userEmail as string | undefined;
   const { skillId } = req.params;
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const systemSkill = await findSystemSkill(db, skillId);
   if (systemSkill) {
     return void res.json(withSystemSkillAccess(systemSkill));
@@ -442,7 +442,7 @@ skillsRouter.get("/:skillId/people", requireAuth, asyncRoute(async (req, res) =>
   const userId = res.locals.userId as string;
   const userEmail = res.locals.userEmail as string | undefined;
   const { skillId } = req.params;
-  const db = createServerSupabase();
+  const db = requestDb(res);
 
   const result = await listSkillPeople(db, { skillId, userId, userEmail });
   if (!result.ok) {
@@ -459,7 +459,7 @@ skillsRouter.get("/:skillId/shares", requireAuth, asyncRoute(async (req, res) =>
   const userId = res.locals.userId as string;
   const userEmail = res.locals.userEmail as string | undefined;
   const { skillId } = req.params;
-  const db = createServerSupabase();
+  const db = requestDb(res);
 
   const result = await listSkillShares(db, { skillId, userId, userEmail });
   if (!result.ok) {
@@ -476,7 +476,7 @@ skillsRouter.delete("/:skillId/shares/:shareId", requireAuth, asyncRoute(async (
   const userId = res.locals.userId as string;
   const userEmail = res.locals.userEmail as string | undefined;
   const { skillId, shareId } = req.params;
-  const db = createServerSupabase();
+  const db = requestDb(res);
 
   const result = await deleteSkillShare(db, {
     skillId,
@@ -503,7 +503,7 @@ skillsRouter.post("/:skillId/share", requireAuth, asyncRoute(async (req, res) =>
 
   if (!emails?.length) return void res.status(400).json({ detail: "emails is required" });
 
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const result = await shareSkill(db, {
     skillId,
     userId,

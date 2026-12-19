@@ -1,6 +1,11 @@
 import { Request, Response, NextFunction } from "express";
 import type { ParamsFlatDictionary } from "express-serve-static-core";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServerSupabase, type Db } from "../lib/supabase";
+import {
+  createTokenVerifier,
+  createUserSupabase,
+} from "../lib/userDb";
 import { syncProfileEmail } from "../lib/userLookup";
 import { sendInternalError, sendUpstreamUnavailable } from "../lib/httpError";
 import { authErrorShape, isAuthUpstreamFailure } from "../lib/authUpstream";
@@ -10,6 +15,10 @@ import { reportSchemaOutOfDateOnce } from "../lib/schemaOutOfDate";
 import { requestOriginIsTrusted } from "../lib/origins";
 import { devLog, isDev } from "../lib/log";
 import { AppError } from "../lib/appError";
+import { runWithRequestContext } from "../lib/requestContext";
+import { tokenLastingForRuns } from "../lib/runAccessToken";
+import { streamRunDeadlines } from "../lib/runtimeConfig";
+import { requestsActAsUser, resolveRequestAccessMode } from "../lib/requestAccessMode";
 import {
   reportError,
   requestRoutePattern,
@@ -83,16 +92,22 @@ function reportLoginMfaColumnMissing(error: { code?: string }) {
 async function enforceLoginMfaIfEnabled(
   req: Request,
   res: Response,
-  admin: Db,
+  db: Db,
+  verifier: SupabaseClient,
   token: string,
+  // Already read (auth_session_state, user mode): skips the lookup.
+  knownPreference?: boolean,
 ) {
   if (isLoginMfaBootstrapRoute(req)) return true;
 
-  const { data, error } = await admin
-    .from("user_profiles")
-    .select("mfa_on_login")
-    .eq("user_id", res.locals.userId)
-    .maybeSingle();
+  const { data, error } =
+    knownPreference === undefined
+      ? await db
+          .from("user_profiles")
+          .select("mfa_on_login")
+          .eq("user_id", res.locals.userId)
+          .maybeSingle()
+      : { data: { mfa_on_login: knownPreference }, error: null };
 
   if (error) {
     devLog("[auth/mfa] login preference lookup failed", {
@@ -119,7 +134,7 @@ async function enforceLoginMfaIfEnabled(
   if (profile?.mfa_on_login !== true) return true;
 
   const { data: assurance, error: assuranceError } =
-    await admin.auth.mfa.getAuthenticatorAssuranceLevel(token);
+    await verifier.auth.mfa.getAuthenticatorAssuranceLevel(token);
 
   if (assuranceError) {
     devLog("[auth/mfa] login assurance lookup failed", {
@@ -155,9 +170,27 @@ async function enforceLoginMfaIfEnabled(
   return true;
 }
 
-function getAdminClient(res: Response) {
+/**
+ * The client that verifies the request's token. With DB_ACCESS_MODE=user, or
+ * inside a request that acts as its user, it is built from the publishable
+ * key, so authenticating a request needs no secret key; otherwise it is the
+ * secret-key client, as before.
+ */
+// The request gate's answer to a secret it does not know. Every signed-in
+// request in user mode then fails while /health still answers, so it gets an
+// error code of its own that names the fix.
+function isGateRefusal(error: { code?: string; message: string }) {
+  return (
+    error.code === "42501" &&
+    error.message === "direct access to the database API is not allowed"
+  );
+}
+
+function getAdminClient(res: Response): SupabaseClient | null {
   try {
-    return createServerSupabase();
+    return requestsActAsUser()
+      ? createTokenVerifier()
+      : createServerSupabase();
   } catch (error) {
     // No admin client means no request can authenticate: report the
     // configuration failure once, with the route it refused.
@@ -283,12 +316,89 @@ export async function requireAuth(
     return;
   }
 
-  const { data: deletionProfile, error: deletionError } = await admin
-    .from("user_profiles")
-    .select("account_deletion_requested_at")
-    .eq("user_id", user.id)
-    .maybeSingle();
+  // Decided once, here, and carried in the request context: everything the
+  // request runs asks requestsActAsUser() and gets this answer.
+  let actsAsUser: boolean;
+  try {
+    actsAsUser = (await resolveRequestAccessMode(user.id)) === "user";
+  } catch (error) {
+    sendInternalError(
+      res,
+      new AppError("auth.access_mode_failed", "the request's database access mode could not be decided", {
+        cause: error,
+      }),
+    );
+    return;
+  }
+  // The handle every query for this request goes through. In user mode it is
+  // the user's own client (row-level security applies) and is published for
+  // the handlers; in service mode it is the secret-key client and handlers
+  // keep obtaining their own.
+  let db: Db;
+  if (actsAsUser) {
+    // The run this request may start acts with this token until it ends.
+    if (res.locals.authSource === "cookie" && res.locals.authClient) {
+      token = await tokenLastingForRuns(
+        res.locals.authClient as SupabaseClient,
+        token,
+        user.id,
+        streamRunDeadlines().maxMs,
+      );
+    }
+    try {
+      db = createUserSupabase(token);
+    } catch (error) {
+      sendInternalError(
+        res,
+        new AppError("auth.supabase_unavailable", "User database access is not configured", {
+          cause: error,
+        }),
+      );
+      return;
+    }
+    res.locals.db = db;
+  } else {
+    db = admin;
+  }
+
+  // In user mode one database function reports both sign-in rules and
+  // copies the address into the profile. It is the only call the database's
+  // request gate lets a session make before it has met those rules
+  // (authz.check_request), so nothing else may precede it.
+  let deletionProfile: { account_deletion_requested_at?: string | null } | null;
+  let deletionError: { message: string; code?: string } | null;
+  let loginMfaPreference: boolean | undefined;
+  if (actsAsUser) {
+    const state = await db.rpc("auth_session_state");
+    const row = (Array.isArray(state.data) ? state.data[0] : state.data) as {
+      account_deletion_requested_at?: string | null;
+      mfa_on_login?: boolean;
+    } | null;
+    deletionProfile = row ?? null;
+    deletionError = state.error;
+    loginMfaPreference = row?.mfa_on_login === true;
+  } else {
+    ({ data: deletionProfile, error: deletionError } = await db
+      .from("user_profiles")
+      .select("account_deletion_requested_at")
+      .eq("user_id", user.id)
+      .maybeSingle());
+  }
   if (deletionError) {
+    if (actsAsUser && isGateRefusal(deletionError)) {
+      // An install problem, not this request's: one issue for every route.
+      sendInternalError(
+        res,
+        new AppError(
+          "auth.gate_secret_rejected",
+          "the database refused SUPABASE_GATE_SECRET: register it with `scripts/migrate.sh gate` (docs/deployment.md)",
+          { cause: deletionError },
+        ),
+        503,
+        { operation: "auth.gate", fingerprint: ["auth.gate_secret_rejected"] },
+      );
+      return;
+    }
     sendInternalError(
       res,
       new AppError("db.query_failed", "account deletion state lookup failed", {
@@ -315,11 +425,12 @@ export async function requireAuth(
   res.locals.token = token;
   // Id only — enough for "how many users are affected", never the email.
   setCurrentUser(user.id);
-  const syncError = await syncProfileEmail(
-    admin,
-    user.id,
-    user.email,
-  );
+  // The address is an authorization input, so a user may not write it: in
+  // user mode auth_session_state above already copied it from auth.users.
+  const syncError =
+    actsAsUser
+      ? null
+      : await syncProfileEmail(db, user.id, user.email);
   if (syncError) {
     devLog("[auth/profile-email] sync failed", {
       method: req.method,
@@ -328,10 +439,14 @@ export async function requireAuth(
       error: syncError.message,
     });
   }
-  if (!(await enforceLoginMfaIfEnabled(req, res, admin, token))) {
+  if (
+    !(await enforceLoginMfaIfEnabled(req, res, db, admin, token, loginMfaPreference))
+  ) {
     return;
   }
-  next();
+  // The rest of the request runs with the user's token in context, so that
+  // storage calls reach the storage broker as this user (lib/requestContext).
+  runWithRequestContext({ accessToken: token, actsAsUser }, () => next());
 }
 
 export async function requireMfaIfEnrolled(
