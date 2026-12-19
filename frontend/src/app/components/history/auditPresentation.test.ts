@@ -149,6 +149,17 @@ describe("audit event presentation", () => {
     );
   });
 
+  it.each([
+    ["export.projects", "Projects exported", "Projects export", "Projects"],
+    ["export.library", "Library exported", "Library export", "Library"],
+    ["export.playbooks", "Playbooks exported", "Playbooks export", "Playbooks"],
+    ["export.skills", "Skills exported", "Skills export", "Skills"],
+  ])("labels a %s job, whether it finished or not", (action, done, operation, type) => {
+    const exported = { ...event, action, title: null, surface: "account", detail: { format: "json" } };
+    expect(auditAction(exported)).toBe(done);
+    expect(auditAction({ ...exported, status: "failed" })).toBe(operation);
+    expect(auditSubject(exported).type).toBe(type);
+  });
   it("keeps failed actions from reading as successful changes", () => {
     const failed = { ...event, action: "document.uploaded", status: "failed" };
     expect(auditAction(failed)).toBe("Document upload");

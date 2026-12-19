@@ -633,6 +633,35 @@ export async function deleteAllMemories(workspace?: string): Promise<void> {
     });
 }
 
+export async function deleteAllLibrary(workspace?: string): Promise<void> {
+    return apiRequest<void>("documents.directory", workspacePath("/user/library", workspace), {
+        method: "DELETE",
+    });
+}
+
+export async function deleteAllPlaybooks(workspace?: string): Promise<void> {
+    return apiRequest<void>("playbooks.save", workspacePath("/user/playbooks", workspace), {
+        method: "DELETE",
+    });
+}
+
+export async function deleteAllSkills(workspace?: string): Promise<void> {
+    return apiRequest<void>("skills.run", workspacePath("/user/skills", workspace), {
+        method: "DELETE",
+    });
+}
+
+/**
+ * Everything each "Delete all" above reaches, in one request. The account,
+ * its settings and memberships stay.
+ */
+export async function deleteAllData(workspace?: string): Promise<void> {
+    await apiRequest<void>("account.clear", workspacePath("/user/data", workspace), {
+        method: "DELETE",
+    });
+    notifyProjectsChanged();
+}
+
 export type MemoryStatus = "idle" | "scheduled" | "processing" | "failed";
 
 export interface MemoryCurrent {
@@ -753,6 +782,10 @@ export type UserExportType =
     | "account"
     | "chats"
     | "tabular-reviews"
+    | "projects"
+    | "library"
+    | "playbooks"
+    | "skills"
     | "audit-csv"
     | "documents-zip"
     | "memory-zip";
@@ -1951,8 +1984,10 @@ export type OrgDataKind =
     | "chats"
     | "tabular-reviews"
     | "projects"
-    | "memories"
-    | "playbooks";
+    | "library"
+    | "playbooks"
+    | "skills"
+    | "memories";
 
 /** Permanently deletes one kind of content across an organization. Owner only. */
 export async function deleteOrgData(

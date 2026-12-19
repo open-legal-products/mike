@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { makeExportDb } from "../../application/exports/__tests__/exportDb.fixture";
 import type { Db } from "../../lib/supabase";
 import type { AuditEventInput } from "../../lib/audit";
 
@@ -484,6 +485,29 @@ describe("handleExportBuild", () => {
         expect(recordAudit).toHaveBeenCalledWith(
             expect.anything(),
             expect.objectContaining({ action: "export.account" }),
+        );
+    });
+
+    it.each([
+        ["projects", "export.projects"],
+        ["library", "export.library"],
+        ["playbooks", "export.playbooks"],
+        ["skills", "export.skills"],
+    ])("builds and audits the %s export as JSON", async (type, action) => {
+        // The real builder, over empty tables.
+        const out = await handleExportBuild(
+            makeExportDb({}).db,
+            JOB("export.build", { userId: "u1", type }),
+        );
+        const [path, body, contentType] = uploadFile.mock.calls[0];
+        expect(path).toMatch(new RegExp(`^exports/u1/job-1-mike-${type}-export-`));
+        expect(contentType).toBe("application/json");
+        const parsed = JSON.parse(Buffer.from(body as ArrayBuffer).toString("utf8"));
+        expect(parsed.workspace).toEqual({ personal: true });
+        expect(out.filename).toMatch(new RegExp(`^mike-${type}-export-.*\\.json$`));
+        expect(recordAudit).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ action }),
         );
     });
 

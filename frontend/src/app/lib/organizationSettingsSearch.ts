@@ -113,8 +113,8 @@ export function organizationSettingsSearchEntries(
             tabId: "privacy-data",
             tab: "Privacy & Data",
             title: "Delete data",
-            description: "Delete all of the organization's chats, reviews, projects, playbooks or memory.",
-            keywords: ["delete", "erase", "purge", "wipe", "clear", "chats", "tabular reviews", "projects", "playbooks", "memory", "retention"],
+            description: "Delete all of the organization's chats, projects, library, reviews, playbooks, skills or memory.",
+            keywords: ["delete", "erase", "purge", "wipe", "clear", "chats", "tabular reviews", "projects", "library", "files", "playbooks", "skills", "memory", "retention"],
             href: `${root}/privacy-data#org-privacy-delete`,
         },
     ];

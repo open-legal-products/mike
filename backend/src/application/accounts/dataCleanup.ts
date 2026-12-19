@@ -4,8 +4,13 @@ import {
     completeInlineDocumentCleanup,
 } from "../../modules/documents/documents.service";
 import { type Db } from "../../lib/supabase";
-import { assertStorageConfigured, deleteFile, deleteFileBestEffort, listFiles } from "../../lib/storage";
-import { NonRetryableJobError } from "../../lib/dbq/runner";
+import {
+    assertStorageConfigured,
+    deleteFile,
+    deleteFileBestEffort,
+    listFiles,
+} from "../../lib/storage";
+import { dbJobsEnabled, NonRetryableJobError } from "../../lib/dbq/runner";
 import { removeGrantsForEmail } from "../../lib/projectAccess";
 import { removeContentGrantsForEmail } from "../../lib/contentAccess";
 import { chunkArray } from "../../lib/arrays";
@@ -821,6 +826,212 @@ export async function deleteAllUserTabularReviews(
     await deleteByIds(db, "tabular_reviews", reviewIds);
 
     return reviewIds.length;
+}
+
+/** Narrow a builder to one workspace: an organization, or Personal (null). */
+function inWorkspace<Q>(query: Q, orgId: string | null): Q {
+    // The query builders' own types are too deep to thread through a
+    // generic constraint; these are the two filters PostgREST takes.
+    const narrowable = query as unknown as {
+        eq(column: string, value: string): Q;
+        is(column: string, value: null): Q;
+    };
+    return orgId ? narrowable.eq("org_id", orgId) : narrowable.is("org_id", null);
+}
+
+/**
+ * The library a user keeps in one workspace (`orgId` null is Personal):
+ * every file and template they filed there, and the folders. Project
+ * documents and skill assets are not the library's and stay.
+ */
+export async function deleteAllUserLibrary(
+    db: Db,
+    userId: string,
+    orgId: string | null,
+) {
+    const rows = await selectEveryRow<{
+        id: string | null;
+        skill_id?: string | null;
+        library_kind?: string | null;
+    }>("Failed to load library documents", () =>
+        inWorkspace(
+            db
+                .from("documents")
+                .select("id, skill_id, library_kind")
+                .eq("user_id", userId)
+                .is("project_id", null),
+            orgId,
+        ),
+    );
+    const documentIds = uniqueIds(
+        rows
+            .filter(
+                (row) =>
+                    !row.skill_id &&
+                    (row.library_kind == null ||
+                        row.library_kind === "file" ||
+                        row.library_kind === "template"),
+            )
+            .map((row) => row.id),
+    );
+
+    for (const batch of chunkArray(documentIds, DELETE_BATCH_SIZE)) {
+        // With workers disabled, keep an inline cleanup snapshot; otherwise
+        // the version trigger queues durable cleanup with the delete.
+        const keys = await captureInlineDocumentCleanup(db, { documentIds: batch });
+        const { error } = await db
+            .from("documents")
+            .delete()
+            .eq("user_id", userId)
+            .in("id", batch);
+        await throwIfError(error, "Failed to delete library documents");
+        await completeInlineDocumentCleanup(db, keys);
+    }
+
+    // A folder delete cascades to the folders inside it.
+    const { error: folderError } = await inWorkspace(
+        db.from("library_folders").delete().eq("user_id", userId),
+        orgId,
+    );
+    await throwIfError(folderError, "Failed to delete library folders");
+
+    return documentIds.length;
+}
+
+/**
+ * The skills a user created in one workspace (`orgId` null is Personal),
+ * with the asset documents attached to them. In an organization this is
+ * what deleting each one would do: its creator is its owner. Shares, quick
+ * actions and default installations of a skill cascade with it.
+ */
+export async function deleteAllUserSkills(
+    db: Db,
+    userId: string,
+    orgId: string | null,
+) {
+    const skills = await selectEveryRow<{ id: string | null }>(
+        "Failed to load skills",
+        () => inWorkspace(db.from("skills").select("id").eq("user_id", userId), orgId),
+    );
+    const skillIds = uniqueIds(skills.map((row) => row.id));
+
+    for (const batch of chunkArray(skillIds, DELETE_BATCH_SIZE)) {
+        const keys = await captureInlineDocumentCleanup(db, { skillIds: batch });
+        const { error } = await db
+            .from("skills")
+            .delete()
+            .eq("user_id", userId)
+            .in("id", batch);
+        await throwIfError(error, "Failed to delete skills");
+        await completeInlineDocumentCleanup(db, keys);
+    }
+    return skillIds.length;
+}
+
+/**
+ * The files a batch of playbooks owns: each imported guide and every
+ * supplementary document. Read only when DB jobs are disabled; otherwise the
+ * playbook storage triggers queue their durable cleanup with the delete.
+ */
+async function inlinePlaybookStorageKeys(
+    db: Db,
+    playbookIds: string[],
+): Promise<string[]> {
+    if (dbJobsEnabled()) return [];
+    const [playbooks, sources] = await Promise.all([
+        db.from("playbooks").select("source_storage_key").in("id", playbookIds),
+        db.from("playbook_sources").select("storage_key").in("playbook_id", playbookIds),
+    ]);
+    await throwIfError(playbooks.error, "Failed to load playbook files");
+    await throwIfError(sources.error, "Failed to load playbook source files");
+    return [
+        ...((playbooks.data ?? []) as { source_storage_key?: unknown }[]).map(
+            (row) => row.source_storage_key,
+        ),
+        ...((sources.data ?? []) as { storage_key?: unknown }[]).map(
+            (row) => row.storage_key,
+        ),
+    ].filter((key): key is string => typeof key === "string" && key.length > 0);
+}
+
+/**
+ * A user's playbooks in one workspace (`orgId` null is Personal): the ones
+ * they created, with their review history, supplementary documents and
+ * shares; the reviews they ran with anyone else's playbook there; and their
+ * finished imports. An import still compiling keeps its record so its own
+ * progress updates have a row to land on.
+ */
+export async function deleteAllUserPlaybooks(
+    db: Db,
+    userId: string,
+    orgId: string | null,
+) {
+    const playbooks = await selectEveryRow<{ id: string | null }>(
+        "Failed to load playbooks",
+        () =>
+            inWorkspace(db.from("playbooks").select("id").eq("user_id", userId), orgId),
+    );
+    const playbookIds = uniqueIds(playbooks.map((row) => row.id));
+
+    for (const batch of chunkArray(playbookIds, DELETE_BATCH_SIZE)) {
+        const keys = await inlinePlaybookStorageKeys(db, batch);
+        // Runs, sources, shares and overrides cascade in this statement.
+        const { error } = await db
+            .from("playbooks")
+            .delete()
+            .eq("user_id", userId)
+            .in("id", batch);
+        await throwIfError(error, "Failed to delete playbooks");
+        await Promise.all(
+            keys.map((key) => deleteFileBestEffort(key, "user-playbook-purge")),
+        );
+    }
+
+    // A run has no workspace of its own; it is in its playbook's.
+    const runs = await selectEveryRow<{
+        id: string | null;
+        playbook_id: string | null;
+    }>("Failed to load playbook runs", () =>
+        db.from("playbook_runs").select("id, playbook_id").eq("user_id", userId),
+    );
+    const playbooksInWorkspace = new Set<string>();
+    for (const batch of chunkArray(
+        uniqueIds(runs.map((row) => row.playbook_id)),
+        DELETE_BATCH_SIZE,
+    )) {
+        const { data, error } = await inWorkspace(
+            db.from("playbooks").select("id").in("id", batch),
+            orgId,
+        );
+        await throwIfError(error, "Failed to load run playbooks");
+        for (const row of (data ?? []) as { id: string | null }[]) {
+            if (row.id) playbooksInWorkspace.add(row.id);
+        }
+    }
+    await deleteByIds(
+        db,
+        "playbook_runs",
+        uniqueIds(
+            runs
+                .filter(
+                    (row) =>
+                        !!row.playbook_id && playbooksInWorkspace.has(row.playbook_id),
+                )
+                .map((row) => row.id),
+        ),
+    );
+
+    const { error: importError } = await inWorkspace(
+        db
+            .from("playbook_imports")
+            .delete()
+            .eq("user_id", userId)
+            .neq("status", "running"),
+        orgId,
+    );
+    await throwIfError(importError, "Failed to delete playbook imports");
+
+    return playbookIds.length;
 }
 
 /**

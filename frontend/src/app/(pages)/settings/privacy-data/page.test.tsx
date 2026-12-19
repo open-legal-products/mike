@@ -3,7 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     deleteAllChats,
+    deleteAllData,
+    deleteAllLibrary,
     deleteAllMemories,
+    deleteAllPlaybooks,
+    deleteAllProjects,
+    deleteAllSkills,
+    deleteAllTabularReviews,
     downloadUserExport,
     getUserExportStatus,
     startUserExport,
@@ -17,8 +23,12 @@ import { ToastViewportUI, clearToasts } from "@mike/ui";
 
 vi.mock("@/app/lib/mikeApi", () => ({
     deleteAllChats: vi.fn(),
+    deleteAllData: vi.fn(),
+    deleteAllLibrary: vi.fn(),
     deleteAllMemories: vi.fn(),
+    deleteAllPlaybooks: vi.fn(),
     deleteAllProjects: vi.fn(),
+    deleteAllSkills: vi.fn(),
     deleteAllTabularReviews: vi.fn(),
     startUserExport: vi.fn(),
     getUserExportStatus: vi.fn(),
@@ -26,11 +36,13 @@ vi.mock("@/app/lib/mikeApi", () => ({
     isMfaRequiredError: () => false,
 }));
 
+const chatHistory = vi.hoisted(() => ({
+    loadChats: vi.fn(),
+    setCurrentChatId: vi.fn(),
+}));
+
 vi.mock("@/app/contexts/ChatHistoryContext", () => ({
-    useChatHistoryContext: () => ({
-        loadChats: vi.fn(),
-        setCurrentChatId: vi.fn(),
-    }),
+    useChatHistoryContext: () => chatHistory,
 }));
 
 // The active workspace, which every "Delete all" is limited to. Null is the
@@ -96,12 +108,9 @@ describe("privacy-data async exports", () => {
         globalThis.URL.revokeObjectURL = vi.fn();
 
         render(<PrivacyDataPage />);
-        // All three export buttons are labeled "Export"; render order is
-        // chats, tabular reviews, account (see the page's Export data section).
-        const exportButtons = screen.getAllByRole("button", {
-            name: "Export",
-        });
-        await userEvent.click(exportButtons[2]);
+        await userEvent.click(
+            screen.getByRole("button", { name: "Export all data" }),
+        );
 
         await waitFor(() =>
             expect(mockedDownload).toHaveBeenCalledWith("job-9"),
@@ -127,10 +136,9 @@ describe("privacy-data async exports", () => {
                 <ToastViewportUI />
             </>,
         );
-        const exportButtons = screen.getAllByRole("button", {
-            name: "Export",
-        });
-        await userEvent.click(exportButtons[0]);
+        await userEvent.click(
+            screen.getByRole("button", { name: "Export chats" }),
+        );
 
         const toast = await screen.findByRole("alert");
         expect(toast).toHaveTextContent("Couldn't export your chats");
@@ -238,7 +246,7 @@ describe("privacy-data async exports", () => {
         ).not.toBeInTheDocument();
 
         await userEvent.click(
-            screen.getAllByRole("button", { name: "Delete" })[0],
+            screen.getByRole("button", { name: "Delete all chats" }),
         );
         expect(screen.getByText("Delete all chats in Acme LLP?")).toBeVisible();
         expect(screen.queryByText(/other workspaces/)).toBeNull();
@@ -302,7 +310,7 @@ describe("privacy-data async exports", () => {
         expect(screen.queryByText("Delete data")).toBeNull();
 
         await userEvent.click(
-            screen.getAllByRole("button", { name: "Export" })[0],
+            screen.getByRole("button", { name: "Export chats" }),
         );
         await waitFor(() =>
             expect(mockedStart).toHaveBeenCalledWith("chats", {
@@ -323,8 +331,8 @@ describe("privacy-data async exports", () => {
         render(<PrivacyDataPage />);
 
         expect(screen.getByText("Managed by your organization")).toBeVisible();
-        expect(screen.queryByRole("button", { name: "Export" })).toBeNull();
-        expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+        expect(screen.queryByRole("button", { name: /^Export/ })).toBeNull();
+        expect(screen.queryByRole("button", { name: /^Delete/ })).toBeNull();
     });
 
     it("offers an organization's owners everything", async () => {
@@ -340,5 +348,144 @@ describe("privacy-data async exports", () => {
 
         expect(screen.getByText("Export data")).toBeVisible();
         expect(screen.getByText("Delete data")).toBeVisible();
+    });
+
+    it("lists every export and deletion, with all data first and last", () => {
+        render(<PrivacyDataPage />);
+
+        const exports = screen
+            .getAllByRole("button", { name: /^Export / })
+            .map((button) => button.getAttribute("aria-label"));
+        expect(exports).toEqual([
+            "Export all data",
+            "Export chats",
+            "Export projects",
+            "Export library",
+            "Export tabular reviews",
+            "Export playbooks",
+            "Export skills",
+            "Export memory",
+        ]);
+        const deletes = screen
+            .getAllByRole("button", { name: /^Delete all / })
+            .map((button) => button.getAttribute("aria-label"));
+        expect(deletes).toEqual([
+            "Delete all chats",
+            "Delete all projects",
+            "Delete all library files",
+            "Delete all tabular reviews",
+            "Delete all playbooks",
+            "Delete all skills",
+            "Delete all memory",
+            "Delete all data",
+        ]);
+    });
+
+    it.each([
+        ["Export projects", "projects"],
+        ["Export library", "library"],
+        ["Export playbooks", "playbooks"],
+        ["Export skills", "skills"],
+    ] as const)("%s schedules the %s export", async (name, type) => {
+        mockedStart.mockResolvedValue({ export_id: `job-${type}` });
+        mockedStatus.mockResolvedValue({
+            status: "done",
+            filename: `mike-${type}-export.json`,
+        });
+        mockedDownload.mockResolvedValue({
+            blob: new Blob(["{}"], { type: "application/json" }),
+            filename: `mike-${type}-export.json`,
+        });
+        globalThis.URL.createObjectURL = vi.fn(() => "blob:mock");
+        globalThis.URL.revokeObjectURL = vi.fn();
+
+        render(<PrivacyDataPage />);
+        await userEvent.click(screen.getByRole("button", { name }));
+
+        await waitFor(() =>
+            expect(mockedDownload).toHaveBeenCalledWith(`job-${type}`),
+        );
+        expect(mockedStart).toHaveBeenCalledWith(type, {
+            workspace: "personal",
+        });
+    });
+
+    it.each([
+        ["Delete all projects", "Delete all projects?", deleteAllProjects],
+        ["Delete all library files", "Delete all library files?", deleteAllLibrary],
+        [
+            "Delete all tabular reviews",
+            "Delete all tabular reviews?",
+            deleteAllTabularReviews,
+        ],
+        ["Delete all playbooks", "Delete all playbooks?", deleteAllPlaybooks],
+        ["Delete all skills", "Delete all skills?", deleteAllSkills],
+    ] as const)(
+        "%s confirms, then deletes in the active workspace",
+        async (name, title, remove) => {
+            vi.mocked(remove).mockResolvedValue();
+
+            render(<PrivacyDataPage />);
+            await userEvent.click(screen.getByRole("button", { name }));
+            expect(screen.getByText(title)).toBeVisible();
+            expect(remove).not.toHaveBeenCalled();
+            await userEvent.click(
+                screen.getByRole("button", { name: "Delete" }),
+            );
+
+            await waitFor(() =>
+                expect(remove).toHaveBeenCalledWith("personal"),
+            );
+        },
+    );
+
+    it("deletes all data in one request, then reloads the chat list", async () => {
+        vi.mocked(deleteAllData).mockResolvedValue();
+
+        render(<PrivacyDataPage />);
+        await userEvent.click(
+            screen.getByRole("button", { name: "Delete all data" }),
+        );
+        expect(screen.getByText("Delete all data?")).toBeVisible();
+        // Once in the row, once in the confirmation.
+        expect(
+            screen.getAllByText(/Your account and its settings stay/),
+        ).toHaveLength(2);
+        await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+        await waitFor(() =>
+            expect(deleteAllData).toHaveBeenCalledWith("personal"),
+        );
+        expect(deleteAllChats).not.toHaveBeenCalled();
+        expect(deleteAllProjects).not.toHaveBeenCalled();
+        await waitFor(() => expect(chatHistory.loadChats).toHaveBeenCalled());
+        expect(chatHistory.setCurrentChatId).toHaveBeenCalledWith(null);
+    });
+
+    it("warns that colleagues lose shared skills when deleting in an organization", async () => {
+        workspaceState.workspaceId = "org-1";
+        workspaceState.activeOrganization = {
+            id: "org-1",
+            name: "Acme LLP",
+            role: "owner",
+        };
+        workspaceState.organizations = [workspaceState.activeOrganization];
+        vi.mocked(deleteAllSkills).mockResolvedValue();
+
+        render(<PrivacyDataPage />);
+        await userEvent.click(
+            screen.getByRole("button", { name: "Delete all skills" }),
+        );
+        expect(screen.getByText("Delete all skills in Acme LLP?")).toBeVisible();
+        expect(
+            screen.getByText(/Colleagues lose the ones you shared/),
+        ).toBeVisible();
+        await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+        await waitFor(() =>
+            expect(deleteAllSkills).toHaveBeenCalledWith("org-1"),
+        );
+        // Deleting skills leaves chats alone, so the list is not reloaded.
+        expect(chatHistory.loadChats).not.toHaveBeenCalled();
     });
 });

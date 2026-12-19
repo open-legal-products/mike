@@ -93,6 +93,10 @@ export const ACTION_LABELS: Record<string, string> = {
   "export.account": "Account data exported",
   "export.tabular": "Review exported",
   "export.memory": "Memory exported",
+  "export.projects": "Projects exported",
+  "export.library": "Library exported",
+  "export.playbooks": "Playbooks exported",
+  "export.skills": "Skills exported",
 };
 
 export const SURFACE_LABELS: Record<string, string> = {
@@ -134,6 +138,10 @@ export function auditAction(event: AuditEvent): string {
     "export.account": "Account export",
     "export.tabular": "Review export",
     "export.memory": "Memory export",
+    "export.projects": "Projects export",
+    "export.library": "Library export",
+    "export.playbooks": "Playbooks export",
+    "export.skills": "Skills export",
   };
   return operations[event.action] ?? label;
 }
@@ -185,6 +193,10 @@ export function auditSubject(event: AuditEvent) {
   else if (action === "export.chats") type = "Chats";
   else if (action === "export.account") type = "Account";
   else if (action === "export.memory") type = "Memory";
+  else if (action === "export.projects") type = "Projects";
+  else if (action === "export.library") type = "Library";
+  else if (action === "export.playbooks") type = "Playbooks";
+  else if (action === "export.skills") type = "Skills";
 
   const title = event.title?.trim();
   // Some older member events stored a UUID in title. Keep identifiers in

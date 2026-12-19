@@ -93,13 +93,22 @@ const confirmDelete = async (
 describe("who may use it", () => {
   it("offers an owner every delete", () => {
     render(<OrganizationPrivacyData />);
-    for (const label of [
+    const labels = [
       "Delete all chats",
-      "Delete all tabular reviews",
       "Delete all projects",
+      "Delete all library files",
+      "Delete all tabular reviews",
       "Delete all playbooks",
+      "Delete all skills",
       "Delete all memory",
-    ]) {
+    ];
+    // In the same order as a person's own Privacy & Data page.
+    expect(
+      screen
+        .getAllByRole("button", { name: /^Delete all / })
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(labels);
+    for (const label of labels) {
       expect(screen.getByRole("button", { name: label })).toBeEnabled();
     }
   });
@@ -149,7 +158,9 @@ describe("deleting organization data", () => {
     ["Delete all chats", "chats"],
     ["Delete all tabular reviews", "tabular-reviews"],
     ["Delete all projects", "projects"],
+    ["Delete all library files", "library"],
     ["Delete all playbooks", "playbooks"],
+    ["Delete all skills", "skills"],
     ["Delete all memory", "memories"],
   ])("%s deletes that kind once confirmed", async (label, kind) => {
     const user = userEvent.setup();

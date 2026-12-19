@@ -3,6 +3,10 @@ import { recordAudit } from "../../lib/audit";
 import {
     buildUserAccountExport,
     buildUserChatsExport,
+    buildUserLibraryExport,
+    buildUserPlaybooksExport,
+    buildUserProjectsExport,
+    buildUserSkillsExport,
     buildUserTabularReviewsExport,
     userExportFilename,
 } from "./buildJsonExport";
@@ -36,7 +40,30 @@ const JSON_EXPORT_AUDIT_ACTIONS: Record<JsonExportType, string> = {
     account: "export.account",
     chats: "export.chats",
     "tabular-reviews": "export.tabular",
+    projects: "export.projects",
+    library: "export.library",
+    playbooks: "export.playbooks",
+    skills: "export.skills",
 };
+/** The builder for each JSON export, looked up when a job runs. */
+function jsonExportBuilder(type: JsonExportType) {
+    switch (type) {
+        case "account":
+            return buildUserAccountExport;
+        case "chats":
+            return buildUserChatsExport;
+        case "tabular-reviews":
+            return buildUserTabularReviewsExport;
+        case "projects":
+            return buildUserProjectsExport;
+        case "library":
+            return buildUserLibraryExport;
+        case "playbooks":
+            return buildUserPlaybooksExport;
+        case "skills":
+            return buildUserSkillsExport;
+    }
+}
 async function buildJsonExport(
     db: Db,
     userId: string,
@@ -44,12 +71,7 @@ async function buildJsonExport(
     type: JsonExportType,
     orgId: string | null,
 ): Promise<ExportArtifact> {
-    const data =
-        type === "account"
-            ? await buildUserAccountExport(db, userId, userEmail, orgId)
-            : type === "chats"
-              ? await buildUserChatsExport(db, userId, userEmail, orgId)
-              : await buildUserTabularReviewsExport(db, userId, userEmail, orgId);
+    const data = await jsonExportBuilder(type)(db, userId, userEmail, orgId);
     return {
         body: Buffer.from(JSON.stringify(data, null, 2), "utf8"),
         filename: userExportFilename(type, userId, orgId),

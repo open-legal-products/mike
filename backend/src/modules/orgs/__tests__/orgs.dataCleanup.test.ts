@@ -15,7 +15,12 @@ vi.mock("../../../lib/dbq/enqueue", async (original) => ({
 
 import { deleteFile, deleteFilesBestEffort } from "../../../lib/storage";
 import { tableDb } from "../../../__tests__/helpers/tableDb";
-import { deleteOrgMemories, deleteOrgPlaybooks, deleteOrgSkills } from "../orgs.dataCleanup";
+import {
+    deleteOrgLibrary,
+    deleteOrgMemories,
+    deleteOrgPlaybooks,
+    deleteOrgSkills,
+} from "../orgs.dataCleanup";
 
 type Row = Record<string, unknown>;
 
@@ -45,6 +50,10 @@ function makeDb(initial: Record<string, Row[]>) {
             },
             in: (col: string, vals: unknown[]) => {
                 filters.push((row) => vals.includes(row[col]));
+                return builder;
+            },
+            is: (col: string, val: unknown) => {
+                filters.push((row) => (row[col] ?? null) === val);
                 return builder;
             },
             then: (resolve: (value: unknown) => unknown) => {
@@ -156,4 +165,40 @@ it("hands every skill attachment to inline cleanup and finishes when storage ref
     // 3-row response cap, including after the refused one.
     expect(attempted.filter((key) => key.endsWith(".docx")).sort()).toEqual(documents.map((doc) => `${doc.id}.docx`).sort());
     expect(attempted.filter((key) => key.startsWith("extracted-text/"))).toHaveLength(6);
+});
+
+describe("deleteOrgLibrary", () => {
+    it("deletes every member's library files, templates and folders, and nothing filed elsewhere", async () => {
+        const doc = (id: string, fields: Row) => ({
+            id,
+            org_id: "org-1",
+            project_id: null,
+            skill_id: null,
+            library_kind: "file",
+            ...fields,
+        });
+        const { db, tables } = makeDb({
+            documents: [
+                doc("file-a", { user_id: "u1" }),
+                doc("template-b", { user_id: "u2", library_kind: "template" }),
+                doc("project-doc", { project_id: "project-1" }),
+                doc("skill-asset", { skill_id: "skill-1", library_kind: "skill_asset" }),
+                doc("other-org-file", { org_id: "org-2" }),
+                doc("personal-file", { org_id: null }),
+            ],
+            library_folders: [
+                { id: "folder-a", org_id: "org-1", user_id: "u1" },
+                { id: "folder-other", org_id: "org-2", user_id: "u1" },
+            ],
+        });
+
+        expect(await deleteOrgLibrary(db, "org-1")).toBe(2);
+        expect(tables.documents.map((row) => row.id)).toEqual([
+            "project-doc",
+            "skill-asset",
+            "other-org-file",
+            "personal-file",
+        ]);
+        expect(tables.library_folders.map((row) => row.id)).toEqual(["folder-other"]);
+    });
 });

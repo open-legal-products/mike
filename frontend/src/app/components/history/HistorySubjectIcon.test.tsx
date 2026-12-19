@@ -1,6 +1,11 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { PlaybookSkeuoIcon } from "@/app/components/shared/AppSidebarSkeuoIcons";
+import {
+  LibrarySkeuoIcon,
+  PlaybookSkeuoIcon,
+  SkillSkeuoIcon,
+} from "@/app/components/shared/AppSidebarSkeuoIcons";
+import { ClosedProjectSvgIcon } from "@/app/components/shared/FolderSvgIcon";
 import {
   AccountSkeuoIcon,
   KeysSkeuoIcon,
@@ -29,6 +34,7 @@ describe("HistorySubjectIcon", () => {
     ["a deleted run", event("playbook.run.deleted")],
     ["a departed member's playbook", event("org.departure.item.reassigned", { kind: "playbook" })],
     ["a departed member's run", event("org.departure.item.reassigned", { kind: "playbook_run" })],
+    ["a playbooks export", event("export.playbooks")],
   ])("draws %s with the sidebar's Playbooks icon", (_, subject) => {
     const { container } = render(<HistorySubjectIcon event={subject} />);
     expect(container.innerHTML).toBe(playbookIcon);
@@ -39,6 +45,17 @@ describe("HistorySubjectIcon", () => {
     ["a provider key", "org.api_key.created", KeysSkeuoIcon],
     ["a memory export", "export.memory", MemorySkeuoIcon],
   ])("draws %s with its settings page's icon", (_, action, Icon) => {
+    const { container } = render(<HistorySubjectIcon event={event(action)} />);
+    expect(container.innerHTML).toBe(
+      render(<Icon className="h-4 w-4 shrink-0" />).container.innerHTML,
+    );
+  });
+
+  it.each([
+    ["a projects export", "export.projects", ClosedProjectSvgIcon],
+    ["a library export", "export.library", LibrarySkeuoIcon],
+    ["a skills export", "export.skills", SkillSkeuoIcon],
+  ])("draws %s with the sidebar's icon for that feature", (_, action, Icon) => {
     const { container } = render(<HistorySubjectIcon event={event(action)} />);
     expect(container.innerHTML).toBe(
       render(<Icon className="h-4 w-4 shrink-0" />).container.innerHTML,

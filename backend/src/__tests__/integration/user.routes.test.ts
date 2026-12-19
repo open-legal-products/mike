@@ -32,6 +32,9 @@ const {
     normalizeApiKeyProvider,
     deleteAllUserChats,
     deleteAllUserTabularReviews,
+    deleteAllUserLibrary,
+    deleteAllUserPlaybooks,
+    deleteAllUserSkills,
     deleteUserPrivateMemories,
     deleteUserAccountData,
     deleteUserProjects,
@@ -52,6 +55,9 @@ const {
     normalizeApiKeyProvider: vi.fn(),
     deleteAllUserChats: vi.fn(),
     deleteAllUserTabularReviews: vi.fn(),
+    deleteAllUserLibrary: vi.fn(),
+    deleteAllUserPlaybooks: vi.fn(),
+    deleteAllUserSkills: vi.fn(),
     deleteUserPrivateMemories: vi.fn(),
     deleteUserAccountData: vi.fn(),
     deleteUserProjects: vi.fn(),
@@ -287,6 +293,10 @@ vi.mock("../../application/accounts/dataCleanup", () => ({
     deleteAllUserChats: (...args: unknown[]) => deleteAllUserChats(...args),
     deleteAllUserTabularReviews: (...args: unknown[]) =>
         deleteAllUserTabularReviews(...args),
+    deleteAllUserLibrary: (...args: unknown[]) => deleteAllUserLibrary(...args),
+    deleteAllUserPlaybooks: (...args: unknown[]) =>
+        deleteAllUserPlaybooks(...args),
+    deleteAllUserSkills: (...args: unknown[]) => deleteAllUserSkills(...args),
     deleteUserAccountData: (...args: unknown[]) =>
         deleteUserAccountData(...args),
     deleteUserProjects: (...args: unknown[]) => deleteUserProjects(...args),
@@ -401,6 +411,9 @@ describe("user.routes", () => {
         );
         deleteAllUserChats.mockResolvedValue(undefined);
         deleteAllUserTabularReviews.mockResolvedValue(undefined);
+        deleteAllUserLibrary.mockResolvedValue(undefined);
+        deleteAllUserPlaybooks.mockResolvedValue(undefined);
+        deleteAllUserSkills.mockResolvedValue(undefined);
         deleteUserPrivateMemories.mockResolvedValue(undefined);
         deleteUserAccountData.mockResolvedValue(undefined);
         deleteUserProjects.mockResolvedValue(undefined);
@@ -1844,6 +1857,56 @@ describe("user.routes", () => {
             );
         });
 
+        it.each([
+            ["/user/library", () => deleteAllUserLibrary],
+            ["/user/playbooks", () => deleteAllUserPlaybooks],
+            ["/user/skills", () => deleteAllUserSkills],
+        ] as const)("DELETE %s deletes in Personal when no workspace is named", async (path, helper) => {
+            const res = await request(app).delete(path).set(...AUTH);
+
+            expect(res.status).toBe(204);
+            expect(helper()).toHaveBeenCalledWith(expect.anything(), "u1", null);
+        });
+
+        it("DELETE /user/data deletes every kind of content in the workspace, in order", async () => {
+            const order: string[] = [];
+            const track = (name: string) => async () => void order.push(name);
+            deleteUserProjects.mockImplementation(track("projects"));
+            deleteAllUserChats.mockImplementation(track("chats"));
+            deleteAllUserTabularReviews.mockImplementation(track("tabular-reviews"));
+            deleteAllUserLibrary.mockImplementation(track("library"));
+            deleteAllUserPlaybooks.mockImplementation(track("playbooks"));
+            deleteAllUserSkills.mockImplementation(track("skills"));
+            deleteUserPrivateMemories.mockImplementation(track("memory"));
+
+            const res = await request(app).delete("/user/data").set(...AUTH);
+
+            expect(res.status).toBe(204);
+            // Projects first: their chats, reviews and documents go with them.
+            expect(order).toEqual([
+                "projects",
+                "chats",
+                "tabular-reviews",
+                "library",
+                "playbooks",
+                "skills",
+                "memory",
+            ]);
+            for (const helper of [deleteUserProjects, deleteAllUserSkills, deleteUserPrivateMemories])
+                expect(helper).toHaveBeenCalledWith(expect.anything(), "u1", null);
+        });
+
+        it("DELETE /user/data stops at the first failure and answers an opaque 500", async () => {
+            vi.spyOn(console, "error").mockImplementation(() => {});
+            deleteAllUserLibrary.mockRejectedValue(new Error("library delete failed: secret detail"));
+
+            const res = await request(app).delete("/user/data").set(...AUTH);
+
+            expect(res.status).toBe(500);
+            expect(res.text).not.toContain("secret detail");
+            expect(deleteAllUserPlaybooks).not.toHaveBeenCalled();
+        });
+
         it("DELETE /user/memories wipes app and private-project memory", async () => {
             const res = await request(app)
                 .delete("/user/memories")
@@ -1861,7 +1924,11 @@ describe("user.routes", () => {
             ["/user/chats", () => deleteAllUserChats],
             ["/user/projects", () => deleteUserProjects],
             ["/user/tabular-reviews", () => deleteAllUserTabularReviews],
+            ["/user/library", () => deleteAllUserLibrary],
+            ["/user/playbooks", () => deleteAllUserPlaybooks],
+            ["/user/skills", () => deleteAllUserSkills],
             ["/user/memories", () => deleteUserPrivateMemories],
+            ["/user/data", () => deleteUserProjects],
         ] as const)("DELETE %s deletes in the organization workspace named", async (path, helper) => {
             // A member, in an organization whose owners allow bulk deletes.
             supabaseState.tables.org_members = {
@@ -1885,7 +1952,11 @@ describe("user.routes", () => {
             ["/user/chats", () => deleteAllUserChats],
             ["/user/projects", () => deleteUserProjects],
             ["/user/tabular-reviews", () => deleteAllUserTabularReviews],
+            ["/user/library", () => deleteAllUserLibrary],
+            ["/user/playbooks", () => deleteAllUserPlaybooks],
+            ["/user/skills", () => deleteAllUserSkills],
             ["/user/memories", () => deleteUserPrivateMemories],
+            ["/user/data", () => deleteUserProjects],
         ] as const)("DELETE %s refuses a member when the organization has not allowed it", async (path, helper) => {
             supabaseState.tables.org_members = {
                 data: { org_id: ORG_ID, role: "admin" },
@@ -1927,7 +1998,11 @@ describe("user.routes", () => {
             ["/user/chats", () => deleteAllUserChats],
             ["/user/projects", () => deleteUserProjects],
             ["/user/tabular-reviews", () => deleteAllUserTabularReviews],
+            ["/user/library", () => deleteAllUserLibrary],
+            ["/user/playbooks", () => deleteAllUserPlaybooks],
+            ["/user/skills", () => deleteAllUserSkills],
             ["/user/memories", () => deleteUserPrivateMemories],
+            ["/user/data", () => deleteUserProjects],
         ] as const)("DELETE %s deletes nothing in a workspace the caller is not in", async (path, helper) => {
             supabaseState.tables.org_members = { data: null, error: null };
 
@@ -2105,6 +2180,20 @@ describe("user.routes", () => {
             expect(res.status).toBe(403);
             expect(res.body.code).toBe("mfa_verification_required");
             expect(deleteUserAccountData).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["/user/library", () => deleteAllUserLibrary],
+            ["/user/playbooks", () => deleteAllUserPlaybooks],
+            ["/user/skills", () => deleteAllUserSkills],
+        ] as const)("DELETE %s is rejected when MFA is unsatisfied", async (path, helper) => {
+            requireMfaIfEnrolled.mockImplementation(rejectMfa);
+
+            const res = await request(app).delete(path).set(...AUTH);
+
+            expect(res.status).toBe(403);
+            expect(res.body.code).toBe("mfa_verification_required");
+            expect(helper()).not.toHaveBeenCalled();
         });
 
         it("DELETE /user/memories is rejected when MFA is unsatisfied", async () => {
