@@ -62,7 +62,7 @@ playbooks passes to an owner of that organization (the successor that receives
 the rest of their organization work), with its runs by other members and its
 files. Their private and personal playbooks, the reviews and imports they ran,
 and shares addressed to them are deleted with the account. In
-**Settings > Privacy & Data**, **Export playbooks** (and **Export all data**)
+**Settings > Privacy & Data**, **Export playbooks** (and **Export everything**)
 includes the playbooks they created and can still open, who those playbooks
 are shared with, the reviews they ran on playbooks they can still open, the
 supplementary documents' details, and their import records. **Delete all

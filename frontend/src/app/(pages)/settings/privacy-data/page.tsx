@@ -36,8 +36,15 @@ import {
   getUserExportStatus,
   isMfaRequiredError,
   startUserExport,
+  type BulkDeleteOutcome,
   type UserExportType,
+  type WorkspaceDataOutcome,
 } from "@/app/lib/mikeApi";
+import { showToast } from "@mike/client";
+import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
+import { notifyPlaybookRunsChanged } from "@/app/lib/playbookRunActivity";
+import { notifyProjectsChanged } from "@/app/lib/projectChanges";
+import { runUserExportParts } from "@/app/lib/asyncExport";
 import { UserVisibleError, notifyError } from "@/app/lib/userFacingError";
 
 type DeleteDataAction =
@@ -51,7 +58,6 @@ type DeleteDataAction =
   | "all";
 type ExportDataType = Extract<
   UserExportType,
-  | "account"
   | "chats"
   | "projects"
   | "library"
@@ -62,6 +68,8 @@ type ExportDataType = Extract<
 >;
 type MfaRetryAction =
   | { kind: "export"; type: ExportDataType }
+  /** "Export all": one archive the backend builds. */
+  | { kind: "export-all" }
   | { kind: "delete"; action: DeleteDataAction };
 
 const isDev = process.env.NODE_ENV !== "production";
@@ -81,19 +89,9 @@ type ExportRow = {
   fallbackFilename: string;
 };
 
-// "Export all data" first: one file with everything the rows below it
-// carry, which is what most people who come here want.
+// One row per feature. "Export everything", in a card of its own below
+// them, takes everything at once.
 const EXPORT_ROWS: ExportRow[] = [
-  {
-    type: "account",
-    label: "Export all data",
-    description: ({ personal }) =>
-      personal
-        ? "Download your account settings and everything below in one JSON file, including document details and version history but not the files themselves."
-        : "Download everything below from this workspace in one JSON file, including document details and version history but not the files themselves.",
-    action: "export all your data",
-    fallbackFilename: "mike-account-export.json",
-  },
   {
     type: "chats",
     label: "Export chats",
@@ -162,7 +160,7 @@ type DeleteRow = {
   failure: string;
 };
 
-// "Delete all data" last: it is everything above it at once.
+// "Delete everything" last, in a card of its own: it is every row above at once.
 const DELETE_ROWS: DeleteRow[] = [
   {
     action: "chats",
@@ -219,7 +217,7 @@ const DELETE_ROWS: DeleteRow[] = [
   },
   {
     action: "all",
-    label: "Delete all data",
+    label: "Delete everything",
     description: ({ personal }) =>
       personal
         ? "Permanently delete everything above at once. Your account and its settings stay."
@@ -228,9 +226,11 @@ const DELETE_ROWS: DeleteRow[] = [
   },
 ];
 
+const DELETE_ALL_ROW = DELETE_ROWS.find((row) => row.action === "all")!;
+
 const DELETE_FUNCTIONS: Record<
   DeleteDataAction,
-  (workspace: string) => Promise<void>
+  (workspace: string) => Promise<unknown>
 > = {
   chats: deleteAllChats,
   projects: deleteAllProjects,
@@ -244,6 +244,85 @@ const DELETE_FUNCTIONS: Record<
 
 /** The deletions after which the open chat may be gone. */
 const CLEARS_CHATS = new Set<DeleteDataAction>(["chats", "projects", "all"]);
+/** The deletions after which an open list of tabular reviews may be stale. */
+const CLEARS_REVIEWS = new Set<DeleteDataAction>([
+  "tabular-reviews",
+  "projects",
+  "all",
+]);
+/** The deletions after which the sidebar may list playbook reviews that are gone. */
+const CLEARS_PLAYBOOK_RUNS = new Set<DeleteDataAction>(["playbooks", "all"]);
+
+function plural(count: number, noun: string, nouns = `${noun}s`): string {
+  return `${count} ${count === 1 ? noun : nouns}`;
+}
+
+type KeptOutcomes = {
+  chats?: BulkDeleteOutcome;
+  reviews?: BulkDeleteOutcome;
+  playbooks?: BulkDeleteOutcome;
+  skills?: BulkDeleteOutcome;
+};
+
+const wasWere = (count: number) => (count === 1 ? "was" : "were");
+
+/**
+ * "Delete all" deletes only what the person could delete one at a time. When
+ * it left some behind, say how many and why, so a list that still shows them
+ * is not mistaken for a failed delete. Library files and projects are always
+ * the person's own to delete, so nothing of theirs is ever kept.
+ */
+function notifyKept(outcomes: KeptOutcomes): void {
+  const notices: string[] = [];
+  const { chats, reviews, playbooks, skills } = outcomes;
+  if (chats && chats.kept > 0)
+    notices.push(
+      `Deleted ${plural(chats.deleted, "chat")}. ${chats.kept} ${wasWere(chats.kept)} kept because you're a viewer in ${chats.kept === 1 ? "that project" : "those projects"}, or no longer have access.`,
+    );
+  if (reviews && reviews.kept > 0)
+    notices.push(
+      `Deleted ${plural(reviews.deleted, "tabular review")}. ${reviews.kept} ${wasWere(reviews.kept)} kept because only a project's owner can delete its reviews.`,
+    );
+  if (playbooks && playbooks.kept > 0)
+    notices.push(
+      `Deleted ${plural(playbooks.deleted, "playbook or review", "playbooks and reviews")}. ${playbooks.kept} ${wasWere(playbooks.kept)} kept because you're no longer the playbook's owner.`,
+    );
+  if (skills && skills.kept > 0)
+    notices.push(
+      `Deleted ${plural(skills.deleted, "skill")}. ${skills.kept} ${wasWere(skills.kept)} kept because you're no longer ${skills.kept === 1 ? "its owner" : "their owner"}, or no longer have access.`,
+    );
+  if (notices.length === 0) return;
+  showToast({
+    tone: "info",
+    title: "Some items were kept",
+    message: notices.join(" "),
+    durationMs: 10_000,
+  });
+}
+
+/** What a finished "Delete all" left behind, by the action that ran. */
+function reportKept(action: DeleteDataAction, result: unknown): void {
+  const outcome = result as BulkDeleteOutcome;
+  switch (action) {
+    case "chats":
+      return notifyKept({ chats: outcome });
+    case "tabular-reviews":
+      return notifyKept({ reviews: outcome });
+    case "playbooks":
+      return notifyKept({ playbooks: outcome });
+    case "skills":
+      return notifyKept({ skills: outcome });
+    case "all": {
+      const all = result as WorkspaceDataOutcome;
+      return notifyKept({
+        chats: all.chats,
+        reviews: all.tabular_reviews,
+        playbooks: all.playbooks,
+        skills: all.skills,
+      });
+    }
+  }
+}
 
 /**
  * The confirmation for deleting data in one workspace. Each "Delete all"
@@ -375,6 +454,7 @@ function PrivacyData({
       else next.delete(type);
       return next;
     });
+  const [isExportingAll, setIsExportingAll] = useState(false);
 
   const downloadBlob = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
@@ -447,6 +527,47 @@ function PrivacyData({
     }
   };
 
+  // Everything the person owns here: one archive the backend builds (every
+  // export, their memory and all their files), split into numbered parts
+  // only when it is very large.
+  const handleExportAll = async () => {
+    devLog("[privacy-data/mfa] export all requested");
+    setIsExportingAll(true);
+    try {
+      if (await needsMfaVerification()) {
+        setPendingMfaAction({ kind: "export-all" });
+        return;
+      }
+      await runUserExportParts(
+        "everything-zip",
+        { workspace },
+        ({ blob, filename, part, parts }) =>
+          downloadBlob(
+            blob,
+            filename ??
+              (parts > 1
+                ? `mike-export-everything-part-${part}-of-${parts}.zip`
+                : "mike-export-everything.zip"),
+          ),
+      );
+    } catch (error) {
+      devLog("[privacy-data/mfa] export all failed", {
+        isMfaRequired: isMfaRequiredError(error),
+        error,
+      });
+      if (isMfaRequiredError(error)) {
+        setPendingMfaAction({ kind: "export-all" });
+        return;
+      }
+      notifyError(error, {
+        action: "export all your data",
+        onRetry: () => void handleExportAll(),
+      });
+    } finally {
+      setIsExportingAll(false);
+    }
+  };
+
   const handleDeleteData = async (action: DeleteDataAction) => {
     devLog("[privacy-data/mfa] delete requested", { action });
     setDeletingAction(action);
@@ -456,12 +577,15 @@ function PrivacyData({
         setPendingMfaAction({ kind: "delete", action });
         return;
       }
-      await DELETE_FUNCTIONS[action](workspace);
+      const result = await DELETE_FUNCTIONS[action](workspace);
       if (CLEARS_CHATS.has(action)) {
         // The chat this tab had open may be one of those just deleted.
         setCurrentChatId(null);
         await loadChats();
       }
+      if (CLEARS_REVIEWS.has(action)) notifyTabularReviewsChanged();
+      if (CLEARS_PLAYBOOK_RUNS.has(action)) notifyPlaybookRunsChanged();
+      reportKept(action, result);
       setPendingDeleteAction(null);
     } catch (error) {
       devLog("[privacy-data/mfa] delete failed", {
@@ -474,6 +598,15 @@ function PrivacyData({
         setPendingMfaAction({ kind: "delete", action });
         return;
       }
+      // A delete of several kinds may have finished some before it failed:
+      // reload what may have changed, so no list shows what is gone.
+      if (CLEARS_CHATS.has(action)) {
+        setCurrentChatId(null);
+        void loadChats();
+      }
+      if (CLEARS_REVIEWS.has(action)) notifyTabularReviewsChanged();
+      if (CLEARS_PLAYBOOK_RUNS.has(action)) notifyPlaybookRunsChanged();
+      if (action === "projects" || action === "all") notifyProjectsChanged();
       const row = DELETE_ROWS.find((candidate) => candidate.action === action);
       notifyError(error, {
         action: row?.failure ?? "delete your data",
@@ -496,6 +629,8 @@ function PrivacyData({
     if (pending.kind === "export") {
       const row = EXPORT_ROWS.find((candidate) => candidate.type === pending.type);
       if (row) await handleExport(row);
+    } else if (pending.kind === "export-all") {
+      await handleExportAll();
     } else {
       await handleDeleteData(pending.action);
     }
@@ -539,6 +674,30 @@ function PrivacyData({
               );
             })}
           </GlassCardUI>
+          <GlassCardUI>
+            <SettingsRow>
+              <div className="space-y-1">
+                <SettingsLabel>Export everything</SettingsLabel>
+                <SettingsDescription>
+                  {personal
+                    ? "Download everything you own in one ZIP archive: your account, every feature above, your memory and all your files. Mike builds it for you, which can take a few minutes."
+                    : "Download everything you own in this workspace in one ZIP archive: every feature above, your memory and all your files. Mike builds it for you, which can take a few minutes."}
+                </SettingsDescription>
+              </div>
+              <PillButtonUI
+                tone="black"
+                size="sm"
+                aria-label="Export everything"
+                onClick={() => void handleExportAll()}
+                disabled={isExportingAll}
+                loading={isExportingAll}
+                className="shrink-0"
+              >
+                <Download className="h-4 w-4 shrink-0" />
+                {isExportingAll ? "Exporting..." : "Export all"}
+              </PillButtonUI>
+            </SettingsRow>
+          </GlassCardUI>
         </section>
       )}
 
@@ -546,7 +705,7 @@ function PrivacyData({
         <section className="space-y-3">
           <SettingsHeading id="delete-data">Delete data</SettingsHeading>
           <GlassCardUI>
-            {DELETE_ROWS.map((row) => (
+            {DELETE_ROWS.filter((row) => row.action !== "all").map((row) => (
               <SettingsRow key={row.action}>
                 <div className="space-y-1">
                   <SettingsLabel>{row.label}</SettingsLabel>
@@ -568,6 +727,28 @@ function PrivacyData({
                 </PillButtonUI>
               </SettingsRow>
             ))}
+          </GlassCardUI>
+          <GlassCardUI>
+            <SettingsRow>
+              <div className="space-y-1">
+                <SettingsLabel>{DELETE_ALL_ROW.label}</SettingsLabel>
+                <SettingsDescription>
+                  {DELETE_ALL_ROW.description(context)}
+                </SettingsDescription>
+              </div>
+              <PillButtonUI
+                tone="danger"
+                size="sm"
+                aria-label={DELETE_ALL_ROW.label}
+                onClick={() => setPendingDeleteAction("all")}
+                disabled={!!deletingAction}
+                loading={deletingAction === "all"}
+                className="w-full shrink-0 sm:w-auto"
+              >
+                <Trash2 className="h-4 w-4 shrink-0" />
+                Delete all
+              </PillButtonUI>
+            </SettingsRow>
           </GlassCardUI>
         </section>
       )}

@@ -58,6 +58,7 @@ import {
 } from "../documents/documents.service";
 import { loadCreatorProfiles, type CreatorProfile } from "../../lib/userLookup";
 import { createServerSupabase } from "../../lib/supabase";
+import { playbookImportJobKey, playbookReviewJobKey } from "./playbooks.jobKeys";
 import { loadWorkspacePreferences } from "../../lib/orgPreferences";
 import {
   getEffectiveRouterModels,
@@ -536,6 +537,16 @@ async function availablePlaybookModels(
 }
 
 /** Whether this write landed: false once another claim finished the attempt. */
+async function importAttemptExists(db: Db, attemptId: string): Promise<boolean> {
+  const { data, error } = await db
+    .from("playbook_imports")
+    .select("id")
+    .eq("id", attemptId)
+    .maybeSingle();
+  if (error) throw error;
+  return Boolean(data);
+}
+
 async function updateImportAttempt(
   db: Db,
   attemptId: string,
@@ -1013,14 +1024,53 @@ const PLAYBOOK_SILENT_MS = 2 * 60_000;
  */
 const PLAYBOOK_MAX_ATTENDED_MS = 60 * 60_000;
 
-/** The db_jobs dedupe key of the job that runs a review. */
-export function playbookReviewJobKey(runId: string): string {
-  return `playbook.review:${runId}`;
+export { playbookImportJobKey, playbookReviewJobKey };
+
+/** Work stopped because its row was deleted while it ran. */
+export class PlaybookWorkStoppedError extends PlaybookRequestError {
+  constructor() {
+    super("This work was stopped because it was deleted.", 409);
+    this.name = "PlaybookWorkStoppedError";
+  }
 }
 
-/** The db_jobs dedupe key of the job that compiles an import. */
-export function playbookImportJobKey(importId: string): string {
-  return `playbook.import:${importId}`;
+/**
+ * Stop the jobs of work about to be deleted: the reviews and imports named,
+ * and every review running with the playbooks named. A job still waiting is
+ * removed, and one running is marked canceled. Deleting the rows then stops
+ * the work itself: its heartbeat finds the row gone and aborts the model
+ * call, which releases what it had reserved of the spending lease, and every
+ * outcome it could still write is guarded on the row running, so it writes
+ * nothing. Callers cancel only work the caller may delete: their own runs
+ * and imports, and the runs of a playbook they own.
+ */
+export async function cancelPlaybookWork(
+  db: Db,
+  userId: string,
+  work: { runIds?: string[]; importIds?: string[]; playbookIds?: string[] },
+): Promise<void> {
+  const runIds = work.runIds ?? [];
+  const importIds = work.importIds ?? [];
+  const playbookIds = work.playbookIds ?? [];
+  if (!runIds.length && !importIds.length && !playbookIds.length) return;
+  const running = playbookIds.length
+    ? await db
+        .from("playbook_runs")
+        .select("id")
+        .in("playbook_id", playbookIds)
+        .eq("status", "running")
+    : { data: [], error: null };
+  if (running.error) throw running.error;
+  const keys = [
+    ...new Set([
+      ...runIds,
+      ...((running.data ?? []) as { id: string }[]).map((run) => run.id),
+    ]),
+  ].map(playbookReviewJobKey);
+  const { error } = await db.rpc("cancel_db_jobs", {
+    p_dedupe_keys: [...keys, ...importIds.map(playbookImportJobKey)],
+  });
+  if (error) throw error;
 }
 
 /**
@@ -1063,21 +1113,33 @@ async function interruptedPlaybookWork(
   return new Set(silent.filter((id) => !live.has(jobKey(id))));
 }
 
-/** Bump a running row's heartbeat until the returned stop is called. */
+/**
+ * Bump a running row's heartbeat until the returned stop is called. When a
+ * beat finds the row gone or no longer running (it was deleted, or another
+ * claim finished it), `onStopped` is called once, so the work can stop
+ * instead of spending model time on an outcome nobody will record.
+ */
 function keepPlaybookWorkAttended(
   db: Db,
   table: "playbook_runs" | "playbook_imports",
   id: string,
+  onStopped?: () => void,
 ): () => void {
   // One report per piece of work: a database that is down fails every beat.
   let reported = false;
+  let stopped = false;
   const heartbeat = setInterval(() => {
     void db
       .from(table)
       .update({ updated_at: new Date().toISOString() })
       .eq("id", id)
       .eq("status", "running")
-      .then(({ error }) => {
+      .select("id")
+      .then(({ data, error }) => {
+        if (!error && !(data as unknown[] | null)?.length && !stopped) {
+          stopped = true;
+          onStopped?.();
+        }
         if (!error) return;
         if (!reported) {
           reported = true;
@@ -1437,11 +1499,30 @@ export async function compilePlaybookImport(
   const compilationTimeoutMs = playbookCompilationTimeoutMs();
   let stage: PlaybookImportStage = enterImportStage("validating_file");
   let uploadedStorageKey: string | null = null;
+  let attemptDeleted = false;
   const stopHeartbeat = keepPlaybookWorkAttended(
     db,
     "playbook_imports",
     attemptId,
+    () => {
+      attemptDeleted = true;
+    },
   );
+  /**
+   * Move to the next stage, unless the heartbeat found the attempt deleted
+   * (cancel, then delete): then stop here and store nothing. An attempt
+   * deleted between beats is caught when the save records nothing (below).
+   */
+  const continueAt = async (next: PlaybookImportStage) => {
+    if (attemptDeleted) throw new PlaybookWorkStoppedError();
+    // A stage that lands on no row: deleted since the last beat, so stop
+    // before anything more is stored (another claim's finish is not this).
+    if (
+      !(await updateImportAttempt(db, attemptId, { stage: next })) &&
+      !(await importAttemptExists(db, attemptId))
+    )
+      throw new PlaybookWorkStoppedError();
+  };
   try {
     const buffer = typeof file === "function" ? await file() : file;
     const fileType = playbookImportFileType(work.filename);
@@ -1538,7 +1619,7 @@ export async function compilePlaybookImport(
       : null;
 
     stage = enterImportStage("storing_source");
-    await updateImportAttempt(db, attemptId, { stage });
+    await continueAt(stage);
     await uploadFile(
       storageKey,
       buffer.buffer.slice(
@@ -1550,7 +1631,7 @@ export async function compilePlaybookImport(
     uploadedStorageKey = storageKey;
 
     stage = enterImportStage("saving_playbook");
-    await updateImportAttempt(db, attemptId, { stage });
+    await continueAt(stage);
     // Review runs retain their own content snapshot when the source changes.
     const { data: replaced, error } = replacing
       ? await replacePlaybookContent(db, id, work.targetUpdatedAt, {
@@ -1618,6 +1699,15 @@ export async function compilePlaybookImport(
       playbook_id: id,
       completed_at: new Date().toISOString(),
     });
+    // The attempt was deleted between the stage check and the save: the
+    // person asked for it gone, so the playbook it just created goes too
+    // (its source file with it, through the storage trigger). A replacement
+    // keeps the playbook, which existed before.
+    if (!recorded && !replacing && !(await importAttemptExists(db, attemptId))) {
+      const { error: undoError } = await db.from("playbooks").delete().eq("id", id).eq("user_id", userId);
+      if (undoError) throw undoError;
+      throw new PlaybookWorkStoppedError();
+    }
     const playbook = await getPlaybook(userId, id, db, work.userEmail);
     // Only the claim whose write landed records the import in the audit log.
     if (recorded) await recordPlaybookImportAudit(db, work, { playbook });
@@ -2254,10 +2344,20 @@ export async function runPlaybookReview(
   work: PlaybookReviewWork,
   apiKeys?: UserApiKeys,
   /** The asking chat turn's; see PlaybookReviewRequest.signal. */
-  signal?: AbortSignal,
+  callerSignal?: AbortSignal,
 ) {
   const { runId } = work;
-  const stopHeartbeat = keepPlaybookWorkAttended(db, "playbook_runs", runId);
+  // A run deleted while it is reviewed stops at its next check (Settings'
+  // bulk delete and the single delete cancel, then delete).
+  const deleted = new AbortController();
+  // A chat turn's review stops with the turn; a queued one (no turn) when
+  // its run is deleted. Its outcome is guarded on the run either way.
+  const signal = callerSignal
+    ? AbortSignal.any([callerSignal, deleted.signal])
+    : deleted.signal;
+  const stopHeartbeat = keepPlaybookWorkAttended(db, "playbook_runs", runId, () =>
+    deleted.abort(new PlaybookWorkStoppedError()),
+  );
   let stage: PlaybookReportStage = "review.model";
   markStage(stage);
   try {
@@ -2689,9 +2789,10 @@ export async function listPlaybookRunHistory(
 }
 
 /**
- * Deletes one of the caller's runs. A review still running is refused: it
- * would write its findings to a run that no longer exists. Tracked changes it
- * made stay on the document, which keeps its own versions.
+ * Deletes one of the caller's runs. A review still running is stopped first
+ * (cancelPlaybookWork), so it writes nothing to the document or the run
+ * afterwards. Tracked changes a finished review made stay on the document,
+ * which keeps its own versions.
  */
 export async function deletePlaybookRun(
   userId: string,
@@ -2708,12 +2809,10 @@ export async function deletePlaybookRun(
   if (error) throw error;
   if (!data) throw new PlaybookRequestError("Run not found.", 404);
   const row = data as Record<string, unknown>;
-  // A run whose job is still queued or claimed will write to this row.
+  // A run whose job is still queued or claimed would write to this row:
+  // stop it first.
   if (runState(row, await interruptedRuns(db, [row])).status === "running")
-    throw new PlaybookRequestError(
-      "This review is still running. Delete it once it has finished.",
-      409,
-    );
+    await cancelPlaybookWork(db, userId, { runIds: [runId] });
   const deleted = await db
     .from("playbook_runs")
     .delete()
@@ -2794,6 +2893,9 @@ export async function deletePlaybook(
   if (error) throw error;
   if (!data) throw new PlaybookRequestError("Playbook not found.", 404);
   const sources = await listPlaybookSourceRows(db, id);
+  // Reviews still running with it stop first, or they would spend model
+  // time on runs the cascade below deletes.
+  await cancelPlaybookWork(db, userId, { playbookIds: [id] });
   // Runs and source rows cascade in this same statement. Deleting runs first
   // would lose review history if the playbook delete then failed.
   const deleted = await db.from("playbooks").delete().eq("id", id);

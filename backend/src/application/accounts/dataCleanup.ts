@@ -1,17 +1,31 @@
 import { deleteProjectsByIds } from "../../modules/projects/projects.service";
 import {
+    cancelPlaybookWork,
+    deletePlaybook,
+    deletePlaybookRun,
+    PlaybookRequestError,
+} from "../../modules/playbooks/playbooks.service";
+import {
     captureInlineDocumentCleanup,
     completeInlineDocumentCleanup,
+    deleteCollectionDocuments,
 } from "../../modules/documents/documents.service";
 import { type Db } from "../../lib/supabase";
-import {
-    assertStorageConfigured,
-    deleteFile,
-    deleteFileBestEffort,
-    listFiles,
-} from "../../lib/storage";
-import { dbJobsEnabled, NonRetryableJobError } from "../../lib/dbq/runner";
+import { assertStorageConfigured, deleteFile, deleteFileBestEffort, listFiles } from "../../lib/storage";
+import { NonRetryableJobError } from "../../lib/dbq/runner";
 import { removeGrantsForEmail } from "../../lib/projectAccess";
+import {
+    checkSkillAccess,
+    createSharedRowAccessChecker,
+    creatorScopedAllowed,
+} from "../../lib/access";
+import {
+    canDeleteChat,
+    canDeleteSkill,
+    canDeleteTabularReview,
+    type ProjectRole,
+} from "../../lib/permissions";
+import { mapWithConcurrency } from "../../lib/concurrency";
 import { removeContentGrantsForEmail } from "../../lib/contentAccess";
 import { chunkArray } from "../../lib/arrays";
 import { wipeMemoryFiles } from "../../lib/memory/files";
@@ -729,48 +743,126 @@ export async function deleteUserOrganizations(
     }
 }
 
+/** What a Settings "Delete all" did: rows deleted, and rows it left alone. */
+export type BulkDeleteOutcome = { deleted: number; kept: number };
+
+type SharedRow = {
+    id: string;
+    user_id: string | null;
+    project_id: string | null;
+    org_id?: string | null;
+};
+
+/** Distinct projects (and organizations) checked at once, not rows. */
+const ACCESS_CHECK_CONCURRENCY = 8;
+
+/**
+ * Split rows into the ones the caller may delete one at a time and the rest,
+ * using the same access derivation as the single-item routes. The checker
+ * resolves each project's verdict once, and the caller's own standalone rows
+ * once per organization, so the cost follows the containers, not the rows.
+ * A row the caller can no longer reach at all is kept, as its single delete
+ * would answer 404.
+ */
+async function partitionDeletable(
+    rows: SharedRow[],
+    check: ReturnType<typeof createSharedRowAccessChecker>,
+    allowed: (access: { isCreator: boolean; projectRole: ProjectRole }) => boolean,
+): Promise<{ deletable: string[]; kept: number }> {
+    const verdicts = await mapWithConcurrency(
+        rows,
+        ACCESS_CHECK_CONCURRENCY,
+        async (row) => {
+            const access = await check(row);
+            return access.ok && allowed(access);
+        },
+    );
+    const deletable = rows.filter((_, index) => verdicts[index]).map((row) => row.id);
+    return { deletable, kept: rows.length - deletable.length };
+}
+
+/** Narrow a query to one workspace, matching public.workspace_matches. */
+function inWorkspace<Q>(query: Q, orgId: string | null): Q {
+    const filter = query as unknown as {
+        eq(column: string, value: string): Q;
+        is(column: string, value: null): Q;
+    };
+    return orgId ? filter.eq("org_id", orgId) : filter.is("org_id", null);
+}
+
 /**
  * The chats a user started in one workspace: an organization's (`orgId`), or
  * Personal's (`orgId` null), matching public.workspace_matches. Settings'
  * "Delete all" works on the active workspace only, so clearing Personal
  * history never reaches a firm's, nor one firm's another's.
+ *
+ * It deletes exactly what DELETE /chat/:chatId would let the caller delete
+ * (canDeleteChat): a chat they started in a project where they are now a
+ * Viewer, or can no longer open, stays and is counted as kept.
  */
 export async function deleteAllUserChats(
     db: Db,
     userId: string,
     orgId: string | null,
-) {
+    userEmail: string | null | undefined,
+): Promise<BulkDeleteOutcome> {
     // Conversation BEFORE DELETE triggers fence in-flight curator promotion
     // in the same transaction, including Word chats removed by document
-    // cascades. An assistant chat carries its workspace (a project chat its
-    // project's), so it is deleted by filter, with no pre-enumeration for a
-    // new one to slip past. A Word chat carries its workspace too, so it is
-    // deleted the same way; the document rows stay, since one document can
-    // hold chats in several workspaces.
-    const assistantChats = db.from("chats").delete().eq("user_id", userId);
-    const wordChats = db.from("word_chats").delete().eq("user_id", userId);
-    const [assistantResult, wordResult] = await Promise.all([
-        orgId
-            ? assistantChats.eq("org_id", orgId)
-            : assistantChats.is("org_id", null),
-        orgId ? wordChats.eq("org_id", orgId) : wordChats.is("org_id", null),
-    ]);
+    // cascades. A Word chat belongs to its author alone (no project, no
+    // grants), so it is deleted by filter; the document rows stay, since one
+    // document can hold chats in several workspaces.
+    const assistantChats = await selectEveryRow<SharedRow>(
+        "Failed to load assistant chats",
+        () =>
+            inWorkspace(
+                db
+                    .from("chats")
+                    .select("id, user_id, project_id, org_id")
+                    .eq("user_id", userId),
+                orgId,
+            ),
+    );
+    const assistant = await partitionDeletable(
+        assistantChats,
+        createSharedRowAccessChecker("chat", userId, userEmail, db),
+        canDeleteChat,
+    );
+    for (const batch of chunkArray(assistant.deletable, DELETE_BATCH_SIZE)) {
+        const { error } = await db.from("chats").delete().in("id", batch);
+        await throwIfError(error, "Failed to delete assistant chats");
+    }
 
-    await throwIfError(assistantResult.error, "Failed to delete assistant chats");
+    const wordResult = await inWorkspace(
+        db.from("word_chats").delete().eq("user_id", userId),
+        orgId,
+    ).select("id");
     await throwIfError(wordResult.error, "Failed to delete Word chats");
-    await deleteUserTabularReviewChats(db, userId, orgId);
+    const wordDeleted = (wordResult.data ?? []).length;
+
+    const reviewChats = await deleteUserTabularReviewChats(
+        db,
+        userId,
+        orgId,
+        userEmail,
+    );
+    return {
+        deleted: assistant.deletable.length + wordDeleted + reviewChats.deleted,
+        kept: assistant.kept + reviewChats.kept,
+    };
 }
 
 /**
  * A tabular review chat has no workspace of its own; it is in its review's.
- * The user's chats on other people's reviews count too, as in the
- * unscoped delete this replaced.
+ * The user's chats on other people's reviews count too. Its single delete
+ * (ensureReviewChatWriteAccess) needs access to the review and authorship of
+ * the chat, so a chat on a review the caller can no longer open is kept.
  */
 async function deleteUserTabularReviewChats(
     db: Db,
     userId: string,
     orgId: string | null,
-) {
+    userEmail: string | null | undefined,
+): Promise<BulkDeleteOutcome> {
     const rows = await selectEveryRow<{
         id: string | null;
         review_id: string | null;
@@ -778,77 +870,93 @@ async function deleteUserTabularReviewChats(
         db.from("tabular_review_chats").select("id, review_id").eq("user_id", userId),
     );
 
-    const reviewsInWorkspace = new Set<string>();
-    for (const batch of chunkArray(
+    const reviews = await selectEveryRowIn<SharedRow>(
+        "Failed to load tabular reviews",
         uniqueIds(rows.map((row) => row.review_id)),
-        DELETE_BATCH_SIZE,
-    )) {
-        const reviews = db.from("tabular_reviews").select("id").in("id", batch);
-        const { data, error } = await (orgId
-            ? reviews.eq("org_id", orgId)
-            : reviews.is("org_id", null));
-        await throwIfError(error, "Failed to load tabular reviews");
-        for (const row of (data ?? []) as { id: string | null }[]) {
-            if (row.id) reviewsInWorkspace.add(row.id);
-        }
-    }
-
-    await deleteByIds(
-        db,
-        "tabular_review_chats",
-        uniqueIds(
-            rows
-                .filter((row) => !!row.review_id && reviewsInWorkspace.has(row.review_id))
-                .map((row) => row.id),
-        ),
+        (batch) =>
+            inWorkspace(
+                db
+                    .from("tabular_reviews")
+                    .select("id, user_id, project_id, org_id")
+                    .in("id", batch),
+                orgId,
+            ),
     );
+    const reachable = await partitionDeletable(
+        reviews,
+        createSharedRowAccessChecker("tabular_review", userId, userEmail, db),
+        // Every chat here is the caller's own, so the creator rule passes
+        // whenever the review can be opened at all.
+        (access) => creatorScopedAllowed({ ...access, isCreator: true }, userId),
+    );
+    const reachableReviews = new Set(reachable.deletable);
+    const inWorkspaceReviews = new Set(reviews.map((review) => review.id));
+
+    const chatsInWorkspace = rows.filter(
+        (row) => !!row.id && !!row.review_id && inWorkspaceReviews.has(row.review_id),
+    );
+    const deletable = uniqueIds(
+        chatsInWorkspace
+            .filter((row) => reachableReviews.has(row.review_id as string))
+            .map((row) => row.id),
+    );
+    await deleteByIds(db, "tabular_review_chats", deletable);
+    return { deleted: deletable.length, kept: chatsInWorkspace.length - deletable.length };
 }
 
-/** The tabular reviews a user owns in one workspace (`orgId` null is Personal). */
+/**
+ * The tabular reviews a user created in one workspace (`orgId` null is
+ * Personal) that they may delete one at a time (canDeleteTabularReview): their
+ * standalone reviews, and the reviews in projects they own. A review in a
+ * project where they are an Editor or Viewer stays and is counted as kept.
+ */
 export async function deleteAllUserTabularReviews(
     db: Db,
     userId: string,
     orgId: string | null,
-) {
-    const reviews = await selectEveryRow<{ id: string | null }>(
+    userEmail: string | null | undefined,
+): Promise<BulkDeleteOutcome> {
+    const reviews = await selectEveryRow<SharedRow>(
         "Failed to load tabular reviews",
-        () => {
-            const owned = db.from("tabular_reviews").select("id").eq("user_id", userId);
-            return orgId ? owned.eq("org_id", orgId) : owned.is("org_id", null);
-        },
+        () =>
+            inWorkspace(
+                db
+                    .from("tabular_reviews")
+                    .select("id, user_id, project_id, org_id")
+                    .eq("user_id", userId),
+                orgId,
+            ),
     );
+    if (reviews.length === 0) return { deleted: 0, kept: 0 };
 
-    const reviewIds = uniqueIds(reviews.map((row) => row.id));
-    if (reviewIds.length === 0) return 0;
+    const { deletable, kept } = await partitionDeletable(
+        reviews,
+        createSharedRowAccessChecker("tabular_review", userId, userEmail, db),
+        (access) => canDeleteTabularReview(access.projectRole),
+    );
 
     // The parent delete is atomic. Its FK cascades fire the conversation
     // fence trigger for every child chat, including one created concurrently.
-    await deleteByIds(db, "tabular_reviews", reviewIds);
+    await deleteByIds(db, "tabular_reviews", deletable);
 
-    return reviewIds.length;
-}
-
-/** Narrow a builder to one workspace: an organization, or Personal (null). */
-function inWorkspace<Q>(query: Q, orgId: string | null): Q {
-    // The query builders' own types are too deep to thread through a
-    // generic constraint; these are the two filters PostgREST takes.
-    const narrowable = query as unknown as {
-        eq(column: string, value: string): Q;
-        is(column: string, value: null): Q;
-    };
-    return orgId ? narrowable.eq("org_id", orgId) : narrowable.is("org_id", null);
+    return { deleted: deletable.length, kept };
 }
 
 /**
  * The library a user keeps in one workspace (`orgId` null is Personal):
  * every file and template they filed there, and the folders. Project
  * documents and skill assets are not the library's and stay.
+ *
+ * A library item belongs to its creator alone, and its single delete
+ * (POST /library/:kind/documents/bulk-delete, DELETE
+ * /library/:kind/folders/:folderId) asks only that, so nothing is ever
+ * kept here.
  */
 export async function deleteAllUserLibrary(
     db: Db,
     userId: string,
     orgId: string | null,
-) {
+): Promise<BulkDeleteOutcome> {
     const rows = await selectEveryRow<{
         id: string | null;
         skill_id?: string | null;
@@ -863,29 +971,36 @@ export async function deleteAllUserLibrary(
             orgId,
         ),
     );
-    const documentIds = uniqueIds(
-        rows
-            .filter(
-                (row) =>
-                    !row.skill_id &&
-                    (row.library_kind == null ||
-                        row.library_kind === "file" ||
-                        row.library_kind === "template"),
-            )
-            .map((row) => row.id),
-    );
+    // Skill assets belong to their skill, so the skills delete owns them.
+    const library = rows.filter((row) => !row.skill_id);
+    const idsOf = (kind: "file" | "template") =>
+        uniqueIds(
+            library
+                .filter((row) =>
+                    kind === "file"
+                        ? row.library_kind == null || row.library_kind === "file"
+                        : row.library_kind === "template",
+                )
+                .map((row) => row.id),
+        );
 
-    for (const batch of chunkArray(documentIds, DELETE_BATCH_SIZE)) {
-        // With workers disabled, keep an inline cleanup snapshot; otherwise
-        // the version trigger queues durable cleanup with the delete.
-        const keys = await captureInlineDocumentCleanup(db, { documentIds: batch });
-        const { error } = await db
-            .from("documents")
-            .delete()
-            .eq("user_id", userId)
-            .in("id", batch);
-        await throwIfError(error, "Failed to delete library documents");
-        await completeInlineDocumentCleanup(db, keys);
+    // The same delete as the library's own bulk delete, so both follow one
+    // rule for eligibility and storage cleanup.
+    let deleted = 0;
+    for (const kind of ["file", "template"] as const) {
+        for (const batch of chunkArray(idsOf(kind), DELETE_BATCH_SIZE)) {
+            const result = await deleteCollectionDocuments(
+                db,
+                { kind: "library", userId, libraryKind: kind },
+                batch,
+            );
+            if (!result.ok) {
+                throw new Error("Failed to delete library documents", {
+                    cause: result.kind === "error" ? result.error : result.detail,
+                });
+            }
+            deleted += result.data.deletedIds.length;
+        }
     }
 
     // A folder delete cascades to the folders inside it.
@@ -895,27 +1010,39 @@ export async function deleteAllUserLibrary(
     );
     await throwIfError(folderError, "Failed to delete library folders");
 
-    return documentIds.length;
+    return { deleted, kept: 0 };
 }
 
 /**
- * The skills a user created in one workspace (`orgId` null is Personal),
- * with the asset documents attached to them. In an organization this is
- * what deleting each one would do: its creator is its owner. Shares, quick
- * actions and default installations of a skill cascade with it.
+ * The skills a user created in one workspace (`orgId` null is Personal)
+ * that they may delete one at a time (canDeleteSkill, as DELETE
+ * /skills/:skillId asks it): those they are still an Owner of. One an
+ * override has taken them off, or one they can no longer open, stays and is
+ * counted as kept. Shares, quick actions and default installations of a
+ * skill cascade with it, and its asset documents go with it.
  */
 export async function deleteAllUserSkills(
     db: Db,
     userId: string,
     orgId: string | null,
-) {
+    userEmail: string | null | undefined,
+): Promise<BulkDeleteOutcome> {
     const skills = await selectEveryRow<{ id: string | null }>(
         "Failed to load skills",
         () => inWorkspace(db.from("skills").select("id").eq("user_id", userId), orgId),
     );
     const skillIds = uniqueIds(skills.map((row) => row.id));
+    const verdicts = await mapWithConcurrency(
+        skillIds,
+        ACCESS_CHECK_CONCURRENCY,
+        async (skillId) => {
+            const access = await checkSkillAccess(skillId, userId, userEmail, db);
+            return access.ok && canDeleteSkill(access.projectRole);
+        },
+    );
+    const deletable = skillIds.filter((_, index) => verdicts[index]);
 
-    for (const batch of chunkArray(skillIds, DELETE_BATCH_SIZE)) {
+    for (const batch of chunkArray(deletable, DELETE_BATCH_SIZE)) {
         const keys = await captureInlineDocumentCleanup(db, { skillIds: batch });
         const { error } = await db
             .from("skills")
@@ -925,69 +1052,62 @@ export async function deleteAllUserSkills(
         await throwIfError(error, "Failed to delete skills");
         await completeInlineDocumentCleanup(db, keys);
     }
-    return skillIds.length;
+    return { deleted: deletable.length, kept: skillIds.length - deletable.length };
 }
 
+/** Single playbook deletes running at once: each reads, deletes and audits. */
+const PLAYBOOK_DELETE_CONCURRENCY = 4;
+
 /**
- * The files a batch of playbooks owns: each imported guide and every
- * supplementary document. Read only when DB jobs are disabled; otherwise the
- * playbook storage triggers queue their durable cleanup with the delete.
+ * Runs one single-item playbook delete and says whether it happened. The
+ * refusals the single route answers with a 403, 404 or 409 (not an owner,
+ * no longer reachable, a conflict) mean the item is kept; anything else is
+ * a failure and throws. Running work is no refusal: the single deletes stop
+ * it first.
  */
-async function inlinePlaybookStorageKeys(
-    db: Db,
-    playbookIds: string[],
-): Promise<string[]> {
-    if (dbJobsEnabled()) return [];
-    const [playbooks, sources] = await Promise.all([
-        db.from("playbooks").select("source_storage_key").in("id", playbookIds),
-        db.from("playbook_sources").select("storage_key").in("playbook_id", playbookIds),
-    ]);
-    await throwIfError(playbooks.error, "Failed to load playbook files");
-    await throwIfError(sources.error, "Failed to load playbook source files");
-    return [
-        ...((playbooks.data ?? []) as { source_storage_key?: unknown }[]).map(
-            (row) => row.source_storage_key,
-        ),
-        ...((sources.data ?? []) as { storage_key?: unknown }[]).map(
-            (row) => row.storage_key,
-        ),
-    ].filter((key): key is string => typeof key === "string" && key.length > 0);
+async function deletedUnlessRefused(remove: () => Promise<unknown>): Promise<boolean> {
+    try {
+        await remove();
+        return true;
+    } catch (error) {
+        if (error instanceof PlaybookRequestError && error.status !== 400) return false;
+        throw error;
+    }
 }
 
 /**
  * A user's playbooks in one workspace (`orgId` null is Personal): the ones
  * they created, with their review history, supplementary documents and
  * shares; the reviews they ran with anyone else's playbook there; and their
- * finished imports. An import still compiling keeps its record so its own
- * progress updates have a row to land on.
+ * imports. A review still running or an import still compiling is stopped,
+ * then deleted (cancelPlaybookWork): it writes nothing afterwards.
+ *
+ * Each playbook and each review goes through its own single delete
+ * (deletePlaybook, deletePlaybookRun), so it deletes exactly what the
+ * person could delete one at a time and records the same audit events. A
+ * playbook they are no longer an Owner of stays and is counted as kept.
  */
 export async function deleteAllUserPlaybooks(
     db: Db,
     userId: string,
     orgId: string | null,
-) {
+    userEmail: string | null | undefined,
+): Promise<BulkDeleteOutcome> {
     const playbooks = await selectEveryRow<{ id: string | null }>(
         "Failed to load playbooks",
         () =>
             inWorkspace(db.from("playbooks").select("id").eq("user_id", userId), orgId),
     );
     const playbookIds = uniqueIds(playbooks.map((row) => row.id));
+    const playbookResults = await mapWithConcurrency(
+        playbookIds,
+        PLAYBOOK_DELETE_CONCURRENCY,
+        (playbookId) =>
+            deletedUnlessRefused(() => deletePlaybook(userId, playbookId, db, userEmail)),
+    );
 
-    for (const batch of chunkArray(playbookIds, DELETE_BATCH_SIZE)) {
-        const keys = await inlinePlaybookStorageKeys(db, batch);
-        // Runs, sources, shares and overrides cascade in this statement.
-        const { error } = await db
-            .from("playbooks")
-            .delete()
-            .eq("user_id", userId)
-            .in("id", batch);
-        await throwIfError(error, "Failed to delete playbooks");
-        await Promise.all(
-            keys.map((key) => deleteFileBestEffort(key, "user-playbook-purge")),
-        );
-    }
-
-    // A run has no workspace of its own; it is in its playbook's.
+    // A run has no workspace of its own; it is in its playbook's. Runs of a
+    // deleted playbook went with it.
     const runs = await selectEveryRow<{
         id: string | null;
         playbook_id: string | null;
@@ -1008,30 +1128,43 @@ export async function deleteAllUserPlaybooks(
             if (row.id) playbooksInWorkspace.add(row.id);
         }
     }
-    await deleteByIds(
-        db,
-        "playbook_runs",
-        uniqueIds(
-            runs
-                .filter(
-                    (row) =>
-                        !!row.playbook_id && playbooksInWorkspace.has(row.playbook_id),
-                )
-                .map((row) => row.id),
-        ),
+    const runIds = uniqueIds(
+        runs
+            .filter((row) => !!row.playbook_id && playbooksInWorkspace.has(row.playbook_id))
+            .map((row) => row.id),
+    );
+    const runResults = await mapWithConcurrency(
+        runIds,
+        PLAYBOOK_DELETE_CONCURRENCY,
+        (runId) => deletedUnlessRefused(() => deletePlaybookRun(userId, runId, db, userEmail)),
     );
 
+    // An import still compiling is stopped first, then deleted with the
+    // rest: it stores nothing once its row is gone.
+    const runningImports = await selectEveryRow<{ id: string | null }>(
+        "Failed to load playbook imports",
+        () =>
+            inWorkspace(
+                db
+                    .from("playbook_imports")
+                    .select("id")
+                    .eq("user_id", userId)
+                    .eq("status", "running"),
+                orgId,
+            ),
+    );
+    await cancelPlaybookWork(db, userId, {
+        importIds: uniqueIds(runningImports.map((row) => row.id)),
+    });
     const { error: importError } = await inWorkspace(
-        db
-            .from("playbook_imports")
-            .delete()
-            .eq("user_id", userId)
-            .neq("status", "running"),
+        db.from("playbook_imports").delete().eq("user_id", userId),
         orgId,
     );
     await throwIfError(importError, "Failed to delete playbook imports");
 
-    return playbookIds.length;
+    const results = [...playbookResults, ...runResults];
+    const deleted = results.filter(Boolean).length;
+    return { deleted, kept: results.length - deleted };
 }
 
 /**

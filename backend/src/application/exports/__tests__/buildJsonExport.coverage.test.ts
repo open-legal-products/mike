@@ -1,4 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Which review rows the user may read is the access suite's question (and
+// the grid's rule, filterReadableReviewRows); here every row is readable.
+vi.mock("../../../modules/tabular/tabular.service", () => ({
+    loadReviewRows: async (db: any, reviewId: string) =>
+        (await db.from("tabular_review_rows").select("*").eq("review_id", reviewId)).data ?? [],
+    filterReadableReviewRows: async (_db: unknown, rows: unknown[]) => ({
+        rows,
+        readableDocumentIds: new Set<string>(),
+    }),
+}));
 import {
     buildUserAccountExport,
     buildUserChatsExport,
@@ -8,137 +19,14 @@ import {
     buildUserSkillsExport,
     buildUserTabularReviewsExport,
 } from "../buildJsonExport";
-import { makeExportDb, type Row } from "./exportDb.fixture";
+import { makeExportDb } from "./exportDb.fixture";
 
 // What each export carries. Access rules are the access suite's; here the
 // user is a member of one organization and every row is their own, so the
 // question is only whether each kind of content reaches the file at all,
 // in the workspace it belongs to and no other.
 
-const userId = "u1";
-const email = "u1@example.test";
-const org = "firm";
-const ids = (rows: Row[] | undefined) => (rows ?? []).map((row) => row.id);
-const own = (id: string, fields: Row = {}): Row => ({
-    id,
-    user_id: userId,
-    project_id: null,
-    org_id: null,
-    archived_at: null,
-    created_at: id,
-    ...fields,
-});
-
-/** One of everything, in Personal and in the organization. */
-function workspaceTables(): Record<string, Row[]> {
-    return {
-        organizations: [{ id: org, kind: "team" }],
-        org_members: [{ id: "membership", org_id: org, user_id: userId, role: "member" }],
-        projects: [own("project-personal"), own("project-firm", { org_id: org, visibility: "organization" })],
-        project_subfolders: [
-            { id: "folder-personal", project_id: "project-personal" },
-            { id: "folder-firm", project_id: "project-firm" },
-        ],
-        project_access_grants: [
-            { id: "grant-personal", project_id: "project-personal", email: "colleague@example.test", role: "viewer" },
-        ],
-        library_folders: [
-            own("library-folder-personal", { library_kind: "file" }),
-            own("library-folder-firm", { library_kind: "template", org_id: org }),
-        ],
-        documents: [
-            own("library-file", { library_kind: "file", library_folder_id: "library-folder-personal" }),
-            own("library-template-firm", { library_kind: "template", org_id: org }),
-            own("legacy-library-file", { library_kind: null }),
-            own("project-document", { project_id: "project-personal" }),
-            own("skill-asset", { library_kind: "skill_asset", skill_id: "skill-personal" }),
-        ],
-        document_versions: [
-            { id: "version-library-file", document_id: "library-file" },
-            { id: "version-project-document", document_id: "project-document" },
-            { id: "version-skill-asset", document_id: "skill-asset" },
-        ],
-        document_edits: [{ id: "edit-library-file", document_id: "library-file" }],
-        skills: [own("skill-personal"), own("skill-firm", { org_id: org })],
-        skill_shares: [
-            { id: "skill-share", skill_id: "skill-personal", shared_by_user_id: userId, shared_with_email: "colleague@example.test" },
-            { id: "skill-share-with-me", skill_id: "skill-elsewhere", shared_by_user_id: "colleague", shared_with_email: email },
-        ],
-        quick_actions: [{ id: "quick-action", user_id: userId, skill_id: "skill-personal", sort_order: 0 }],
-        default_skill_installations: [{ id: "installation", user_id: userId, installed_at: "1" }],
-        hidden_skills: [{ id: "hidden", user_id: userId }],
-        chats: [own("chat-personal"), own("chat-firm", { org_id: org })],
-        chat_messages: [
-            { id: "message-personal", chat_id: "chat-personal" },
-            { id: "message-firm", chat_id: "chat-firm" },
-        ],
-        chat_subagent_runs: [
-            { id: "subagent-personal", chat_id: "chat-personal", message_id: "message-personal", transcript: [] },
-            { id: "subagent-firm", chat_id: "chat-firm", message_id: "message-firm", transcript: [] },
-        ],
-        chat_access_grants: [{ id: "chat-grant", chat_id: "chat-personal", email: "colleague@example.test" }],
-        word_documents: [own("word-document")],
-        word_chats: [own("word-chat", { word_document_id: "word-document" })],
-        word_chat_messages: [{ id: "word-message", chat_id: "word-chat" }],
-        word_document_edits: [{ id: "word-edit", word_chat_message_id: "word-message" }],
-        tabular_reviews: [own("review-personal"), own("review-firm", { org_id: org })],
-        tabular_cells: [{ id: "cell-personal", review_id: "review-personal" }],
-        tabular_review_rows: [
-            { id: "row-personal", review_id: "review-personal", sort_index: 0 },
-            { id: "row-firm", review_id: "review-firm", sort_index: 0 },
-        ],
-        tabular_review_row_sources: [
-            { row_id: "row-personal", document_id: "library-file", sort_index: 0 },
-            { row_id: "row-personal", document_id: "legacy-library-file", sort_index: 1 },
-            { row_id: "row-firm", document_id: "library-template-firm", sort_index: 0 },
-        ],
-        tabular_review_access_grants: [
-            { id: "review-grant", tabular_review_id: "review-personal", email: "colleague@example.test" },
-        ],
-        playbooks: [
-            own("playbook-personal", { visibility: "private", content_json: {} }),
-            own("playbook-firm", { org_id: org, visibility: "organization", content_json: {} }),
-        ],
-        playbook_shares: [
-            { id: "playbook-share", playbook_id: "playbook-personal", shared_with_email: "colleague@example.test" },
-            { id: "playbook-share-with-me", playbook_id: "playbook-elsewhere", shared_with_email: email },
-        ],
-        playbook_sources: [
-            { id: "playbook-source", playbook_id: "playbook-personal", filename: "guide.docx", extracted_text: "The confidential guidance" },
-        ],
-        user_mcp_connectors: [
-            own("connector-personal", {
-                name: "Matters",
-                server_url: "https://mcp.example.test",
-                encrypted_auth_config: "SECRET-CONFIG",
-                auth_config_iv: "SECRET-IV",
-                auth_config_tag: "SECRET-TAG",
-            }),
-            own("connector-firm", { org_id: org, name: "Firm DMS" }),
-        ],
-        user_mcp_connector_tools: [
-            { id: "connector-tool", connector_id: "connector-personal", tool_name: "search", openai_tool_name: "mcp_search" },
-        ],
-        user_mcp_tool_audit_logs: [
-            { id: "tool-call", user_id: userId, connector_id: "connector-personal", tool_name: "search", status: "error", error_message: "upstream said: SECRET-UPSTREAM" },
-        ],
-        user_google_workspace_tokens: [
-            own("gmail", {
-                provider: "gmail",
-                account_email: email,
-                encrypted_access_token: "SECRET-ACCESS",
-                encrypted_refresh_token: "SECRET-REFRESH",
-            }),
-        ],
-        user_courtlistener_connections: [
-            own("courtlistener", { enabled: true, encrypted_key: "SECRET-KEY", iv: "SECRET-KEY-IV", auth_tag: "SECRET-KEY-TAG" }),
-        ],
-        api_key_usage_daily: [
-            own("usage-personal", { day: "2026-12-01", model: "m", surface: "chat", requests: 3 }),
-            own("usage-firm", { org_id: org, day: "2026-12-01", model: "m", surface: "chat", requests: 5 }),
-        ],
-    };
-}
+import { email, ids, org, userId, workspaceTables } from "./workspaceTables.fixture";
 
 describe("per-feature exports", () => {
     it("exports the projects a user created, their folders, sharing and documents", async () => {
@@ -247,7 +135,18 @@ describe("per-feature exports", () => {
 
 describe("account export", () => {
     it("carries everything the per-feature exports carry", async () => {
-        const { db } = makeExportDb(workspaceTables());
+        const tables = workspaceTables();
+        // A co-editor added this asset to the user's skill: the skills
+        // export has it, so the account export does too.
+        tables.documents.push({
+            id: "skill-asset-by-colleague",
+            user_id: "colleague",
+            org_id: null,
+            project_id: null,
+            library_kind: "skill_asset",
+            skill_id: "skill-personal",
+        });
+        const { db } = makeExportDb(tables);
         const account = await buildUserAccountExport(db, userId, email, null);
 
         expect(ids(account.projects)).toEqual(["project-personal"]);
@@ -258,6 +157,7 @@ describe("account export", () => {
             "library-file",
             "skill-asset",
             "project-document",
+            "skill-asset-by-colleague",
         ]);
         expect(ids(account.skills)).toEqual(["skill-personal"]);
         expect(ids(account.chats.subagent_runs)).toEqual(["subagent-personal"]);
@@ -275,6 +175,7 @@ describe("account export", () => {
         expect(ids(account.connectors.mcp_connector_tools)).toEqual(["connector-tool"]);
         expect(ids(account.connectors.mcp_tool_calls)).toEqual(["tool-call"]);
         expect(ids(account.connectors.google_workspace)).toEqual(["gmail"]);
+        expect(ids(account.connectors.google_drive)).toEqual(["drive"]);
         expect(account.connectors.courtlistener).toMatchObject([{ id: "courtlistener", has_key: true }]);
     });
 
@@ -289,6 +190,7 @@ describe("account export", () => {
         expect(ids(firm.playbooks)).toEqual(["playbook-firm"]);
         expect(ids(firm.connectors.mcp_connectors)).toEqual(["connector-firm"]);
         expect(firm.connectors.google_workspace).toEqual([]);
+        expect(firm.connectors.google_drive).toEqual([]);
         expect(ids(firm.api_key_usage)).toEqual(["usage-firm"]);
         expect(firm).not.toHaveProperty("playbook_shares_with_user");
     });

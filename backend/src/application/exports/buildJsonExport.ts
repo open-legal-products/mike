@@ -20,6 +20,10 @@ import {
     resolvePlaybookRoles,
     type PlaybookAccessRow,
 } from "../../modules/playbooks/playbooks.service";
+import {
+    filterReadableReviewRows,
+    loadReviewRows,
+} from "../../modules/tabular/tabular.service";
 
 
 function nowStamp() {
@@ -339,7 +343,7 @@ async function loadUserPlaybooks(
     );
     const playbooks = created.filter((row) => inScope.has(row.id as string));
     const sources = await selectByIds(db, "playbook_sources", "playbook_id", idsFrom(playbooks), {
-        columns: "id, playbook_id, filename, file_type, size_bytes, text_length, created_at",
+        columns: "id, playbook_id, filename, file_type, storage_key, size_bytes, text_length, created_at",
     });
 
     return {
@@ -662,26 +666,36 @@ async function loadSkillSharesByUser(db: Db, userId: string, skills: Row[]) {
 /**
  * What a set of exported tabular reviews is made of: the cells, the rows
  * and the documents each row draws on, and who each review is shared with.
+ * A review can hold rows a co-editor built from documents the exporter
+ * cannot open; the grid hides those rows (filterReadableReviewRows), so
+ * their cells, rows and sources stay out of the export too.
  */
-async function loadReviewStructure(db: Db, reviews: Row[]) {
+async function loadReviewStructure(
+    db: Db,
+    reviews: Row[],
+    userId: string,
+    userEmail: string | null | undefined,
+) {
     const reviewIds = idsFrom(reviews);
-    const [cells, rows, grants] = await Promise.all([
+    const [readableRowIds, cells, rows, grants] = await Promise.all([
+        loadReadableReviewRowIds(db, reviewIds, userId, userEmail),
         selectByIds(db, "tabular_cells", "review_id", reviewIds),
         selectByIds(db, "tabular_review_rows", "review_id", reviewIds, {
             order: ["review_id", "sort_index"],
         }),
         selectByIds(db, "tabular_review_access_grants", "tabular_review_id", reviewIds),
     ]);
+    const readableRows = rows.filter((row) => readableRowIds.has(row.id as string));
     const rowSources = await selectLinksByIds(
         db,
         "tabular_review_row_sources",
         "row_id",
-        idsFrom(rows),
+        idsFrom(readableRows),
         ["row_id", "document_id"],
     );
     return {
-        tabular_cells: cells,
-        tabular_review_rows: rows,
+        tabular_cells: cells.filter((cell) => readableRowIds.has(cell.row_id as string)),
+        tabular_review_rows: readableRows,
         tabular_review_row_sources: rowSources,
         tabular_review_access_grants: grants,
     };
@@ -700,7 +714,7 @@ async function loadConnectorSettings(
 ) {
     const workspaceRows = (query: any) =>
         inWorkspace(query.eq("user_id", userId), orgId);
-    const [connectors, googleWorkspace, courtListener, courtListenerKeys] =
+    const [connectors, googleWorkspace, googleDrive, courtListener, courtListenerKeys] =
         await Promise.all([
             selectAll(db, "user_mcp_connectors", {
                 filter: workspaceRows,
@@ -713,6 +727,12 @@ async function loadConnectorSettings(
                 columns:
                     "id, org_id, provider, account_email, scope, write_enabled, enabled, require_write_approval, read_only, disabled_tools, last_used_at, updated_at",
                 order: ["provider"],
+            }),
+            selectAll(db, "user_google_drive_tokens", {
+                filter: workspaceRows,
+                columns:
+                    "id, org_id, account_email, scope, enabled, require_write_approval, read_only, disabled_tools, last_used_at, created_at, updated_at",
+                order: ["created_at"],
             }),
             selectAll(db, "user_courtlistener_connections", {
                 filter: workspaceRows,
@@ -745,6 +765,7 @@ async function loadConnectorSettings(
         mcp_connector_tools: tools,
         mcp_tool_calls: toolCalls,
         google_workspace: googleWorkspace,
+        google_drive: googleDrive,
         courtlistener: courtListener.map((row) => ({
             ...row,
             has_key: keyed.has(row.id as string),
@@ -828,6 +849,27 @@ export async function buildUserChatsExport(
     };
 }
 
+/**
+ * The rows of a user's reviews that the user may read: every source
+ * document of the row is one they can open (filterReadableReviewRows, the
+ * rule the grid applies).
+ */
+async function loadReadableReviewRowIds(
+    db: Db,
+    reviewIds: string[],
+    userId: string,
+    userEmail: string | null | undefined,
+): Promise<Set<string>> {
+    if (reviewIds.length === 0) return new Set();
+    const rows = (
+        await mapWithConcurrency(reviewIds, 4, (reviewId) =>
+            loadReviewRows(db, reviewId),
+        )
+    ).flat();
+    const readable = await filterReadableReviewRows(db, rows, [], userId, userEmail);
+    return new Set(readable.rows.map((row) => row.id));
+}
+
 export async function buildUserTabularReviewsExport(
     db: Db,
     userId: string,
@@ -838,7 +880,7 @@ export async function buildUserTabularReviewsExport(
     const reviewIds = idsFrom(tabularReviews);
 
     const [structure, chats] = await Promise.all([
-        loadReviewStructure(db, tabularReviews),
+        loadReviewStructure(db, tabularReviews, userId, userEmail),
         selectByIds(db, "tabular_review_chats", "review_id", reviewIds),
     ]);
     const chatIds = idsFrom(chats);
@@ -1069,6 +1111,7 @@ export async function buildUserAccountExport(
         projectDocuments,
         chatGrants,
         reviewStructure,
+        skillAssets,
     ] = await Promise.all([
         personalOnly(orgId, () => selectByIds(db, "organizations", "id", orgIds), []),
         normalizedEmail
@@ -1088,13 +1131,19 @@ export async function buildUserAccountExport(
         selectByIds(db, "project_access_grants", "project_id", projectIds),
         selectByIds(db, "documents", "project_id", projectIds),
         selectByIds(db, "chat_access_grants", "chat_id", idsFrom(assistantChats.chats)),
-        loadReviewStructure(db, tabularReviews),
+        loadReviewStructure(db, tabularReviews, userId, userEmail),
+        // A co-editor's asset on the user's skill is the skill's, as the
+        // skills export has it, though its user_id is the co-editor's.
+        selectByIds(db, "documents", "skill_id", idsFrom(skills)),
     ]);
 
-    // Library files and templates, skill assets and project documents alike.
+    // Library files and templates, skill assets and project documents alike,
+    // each once.
+    const candidates = new Map<string, Row>();
+    for (const row of [...standaloneDocuments, ...projectDocuments, ...skillAssets])
+        candidates.set(row.id as string, row);
     const documents = await loadDocumentRecords(db, userId, userEmail, [
-        ...standaloneDocuments,
-        ...projectDocuments,
+        ...candidates.values(),
     ]);
 
     return {

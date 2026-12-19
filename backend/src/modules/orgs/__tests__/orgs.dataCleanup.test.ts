@@ -82,7 +82,7 @@ afterEach(() => {
 });
 
 describe("deleteOrgPlaybooks", () => {
-    it("deletes the organization's playbooks, their files and finished imports", async () => {
+    it("deletes the organization's playbooks, their files and imports, stopping running work first", async () => {
         vi.stubEnv("DB_JOBS_ENABLED", "false");
         const { db, tables } = makeDb({
             playbooks: [
@@ -93,21 +93,29 @@ describe("deleteOrgPlaybooks", () => {
             playbook_sources: [
                 { id: "src", playbook_id: "pb-private", storage_key: "playbooks/u2/pb-private/sources/src.pdf" },
             ],
+            playbook_runs: [
+                { id: "run-busy", playbook_id: "pb-public", status: "running" },
+                { id: "run-done", playbook_id: "pb-public", status: "completed" },
+            ],
             playbook_imports: [
                 { id: "import-done", org_id: "org-1", status: "completed" },
                 { id: "import-running", org_id: "org-1", status: "running" },
                 { id: "import-elsewhere", org_id: "org-2", status: "failed" },
             ],
         });
+        const canceled: string[] = [];
+        (db as unknown as { rpc: unknown }).rpc = async (name: string, args: { p_dedupe_keys: string[] }) => {
+            expect(name).toBe("cancel_db_jobs");
+            canceled.push(...args.p_dedupe_keys);
+            return { data: args.p_dedupe_keys.length, error: null };
+        };
 
         await expect(deleteOrgPlaybooks(db, "org-1")).resolves.toBe(2);
 
         expect(tables.playbooks.map((row) => row.id)).toEqual(["pb-elsewhere"]);
         expect(tables.playbook_sources).toEqual([]);
-        expect(tables.playbook_imports.map((row) => row.id)).toEqual([
-            "import-running",
-            "import-elsewhere",
-        ]);
+        expect(tables.playbook_imports.map((row) => row.id)).toEqual(["import-elsewhere"]);
+        expect(canceled).toEqual(["playbook.review:run-busy", "playbook.import:import-running"]);
         const keys = vi.mocked(deleteFilesBestEffort).mock.calls.flatMap(
             ([batch]) => [...batch],
         );

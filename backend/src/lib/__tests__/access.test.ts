@@ -4,6 +4,7 @@ import {
     canManageOrgRole,
     checkProjectAccess,
     checkSkillAccess,
+    createSharedRowAccessChecker,
     creatorScopedAllowed,
     ensureChatAccess,
     ensureDocAccess,
@@ -21,6 +22,7 @@ import {
     strongerOrgRole,
 } from "../access";
 import { ownerlessRpcResult } from "../../__tests__/helpers/ownerlessRpc";
+import { canDeleteChat, canDeleteTabularReview } from "../permissions";
 
 type Row = Record<string, unknown>;
 
@@ -2191,4 +2193,61 @@ it("shares only an uploader's organisation-membership verdict within one documen
     expect(await filterAccessibleDocumentIds(docs.map(d => d.id), "reader", null, db)).toEqual(docs.map(d => d.id));
     expect(from.mock.calls.filter(([table]) => table === "organizations")).toHaveLength(1);
     expect(from.mock.calls.filter(([table]) => table === "org_members")).toHaveLength(1);
+});
+
+// Settings' "Delete all" runs this checker over a user's whole workspace, so
+// it must reach the single routes' verdicts while reading each project once.
+describe("createSharedRowAccessChecker for bulk deletes", () => {
+    const tables = {
+        projects: [
+            { id: "p-own", user_id: "u1", org_id: null },
+            { id: "p-edit", user_id: "u2", org_id: null },
+            { id: "p-view", user_id: "u2", org_id: null },
+        ],
+        project_access_grants: [
+            { project_id: "p-edit", email: "u1@example.com", role: "editor" },
+            { project_id: "p-view", email: "u1@example.com", role: "viewer" },
+        ],
+    };
+    const rows = [
+        ...["p-own", "p-edit", "p-view"].flatMap((project) =>
+            [1, 2, 3].map((n) => ({
+                id: `${project}-${n}`,
+                user_id: "u1",
+                project_id: project,
+                org_id: null,
+            })),
+        ),
+        { id: "standalone", user_id: "u1", project_id: null, org_id: null },
+    ];
+
+    it("lets an owner or editor-creator delete a chat, never a viewer-creator", async () => {
+        const db = makeDb(tables);
+        const check = createSharedRowAccessChecker("chat", "u1", "u1@example.com", db);
+        const verdicts: Record<string, boolean> = {};
+        for (const row of rows) {
+            const access = await check(row);
+            verdicts[row.id] = access.ok && canDeleteChat(access);
+        }
+        expect(verdicts).toMatchObject({
+            "p-own-1": true,
+            "p-edit-1": true,
+            "p-view-1": false,
+            "p-view-3": false,
+            standalone: true,
+        });
+    });
+
+    it("lets only an owner delete a review, and reads each project once", async () => {
+        const db = makeDb(tables);
+        const from = vi.spyOn(db, "from");
+        const check = createSharedRowAccessChecker("tabular_review", "u1", "u1@example.com", db);
+        const deletable: string[] = [];
+        for (const row of rows) {
+            const access = await check(row);
+            if (access.ok && canDeleteTabularReview(access.projectRole)) deletable.push(row.id);
+        }
+        expect(deletable).toEqual(["p-own-1", "p-own-2", "p-own-3", "standalone"]);
+        expect(from.mock.calls.filter(([table]) => table === "projects")).toHaveLength(3);
+    });
 });

@@ -25,7 +25,7 @@ import {
     DOCUMENT_WORKSPACE_MISMATCH_DETAIL,
     findDocumentsOutsideWorkspace,
 } from "../../lib/documentWorkspace";
-import { can, type ProjectRole } from "../../lib/permissions";
+import { can, canDeleteTabularReview, type ProjectRole } from "../../lib/permissions";
 import { loadCreatorProfiles, loadProfileUsersByEmail } from "../../lib/userLookup";
 import { type WorkspaceFilter } from "../../lib/workspace";
 import {
@@ -1458,7 +1458,7 @@ export async function deleteTabularReview(
     if (reviewError || !review) return failure("not_found", "Review not found");
     const access = await ensureReviewAccess(review, userId, userEmail, db);
     if (!access.ok) return failure("not_found", "Review not found");
-    if (!can(access.projectRole, "container.delete"))
+    if (!canDeleteTabularReview(access.projectRole))
         return failure(
             "forbidden",
             "You do not have permission to delete this review",

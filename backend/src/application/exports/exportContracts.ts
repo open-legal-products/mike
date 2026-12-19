@@ -11,6 +11,7 @@ export const EXPORT_TYPES = [
     "audit-csv",
     "documents-zip",
     "memory-zip",
+    "everything-zip",
 ] as const;
 export type ExportType = (typeof EXPORT_TYPES)[number];
 /**
@@ -27,6 +28,7 @@ const WORKSPACE_EXPORT_TYPES = [
     "playbooks",
     "skills",
     "memory-zip",
+    "everything-zip",
 ] as const satisfies readonly ExportType[];
 export function isWorkspaceExportType(type: ExportType): boolean {
     return (WORKSPACE_EXPORT_TYPES as readonly ExportType[]).includes(type);

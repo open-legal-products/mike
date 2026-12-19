@@ -221,6 +221,10 @@ function makeDb(selectData: unknown[] = []) {
                 state.filters[c] = v;
                 return b;
             },
+            // The export build's own job row, read as it ends: not canceled.
+            async maybeSingle() {
+                return { data: { payload: {} }, error: null };
+            },
             then(onF: (v: unknown) => unknown) {
                 if (state.op === "delete") {
                     deletes.push({ ...state.filters });
@@ -494,9 +498,9 @@ describe("handleExportBuild", () => {
         ["playbooks", "export.playbooks"],
         ["skills", "export.skills"],
     ])("builds and audits the %s export as JSON", async (type, action) => {
-        // The real builder, over empty tables.
+        // The real builder, over empty tables (and the job's own row).
         const out = await handleExportBuild(
-            makeExportDb({}).db,
+            makeExportDb({ db_jobs: [{ id: "job-1", payload: {} }] }).db,
             JOB("export.build", { userId: "u1", type }),
         );
         const [path, body, contentType] = uploadFile.mock.calls[0];
@@ -566,6 +570,11 @@ describe("handleExportBuild", () => {
         expect(memberDataActionAllowed).toHaveBeenCalledWith(db, "u1", "org-1", "export");
         expect(buildMemoryArchive).toHaveBeenCalledWith(db, "u1", "u@x.test", "org-1");
         expect(out.filename).toBe("mike-memory-export-org-1.zip");
+        // Activity history files the export under the organization exported.
+        expect(recordAudit).toHaveBeenCalledWith(
+            db,
+            expect.objectContaining({ action: "export.memory", orgId: "org-1" }),
+        );
     });
 
     it("fails an organization's export, without retrying, once its owners turn exports off", async () => {
