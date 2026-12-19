@@ -42,6 +42,7 @@ import {
 } from "@/app/lib/mikeApi";
 import { showToast } from "@mike/client";
 import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
+import { notifyPlaybookRunsChanged } from "@/app/lib/playbookRunActivity";
 import { notifyProjectsChanged } from "@/app/lib/projectChanges";
 import { runUserExportParts } from "@/app/lib/asyncExport";
 import { UserVisibleError, notifyError } from "@/app/lib/userFacingError";
@@ -249,6 +250,8 @@ const CLEARS_REVIEWS = new Set<DeleteDataAction>([
   "projects",
   "all",
 ]);
+/** The deletions after which the sidebar may list playbook reviews that are gone. */
+const CLEARS_PLAYBOOK_RUNS = new Set<DeleteDataAction>(["playbooks", "all"]);
 
 function plural(count: number, noun: string, nouns = `${noun}s`): string {
   return `${count} ${count === 1 ? noun : nouns}`;
@@ -581,6 +584,7 @@ function PrivacyData({
         await loadChats();
       }
       if (CLEARS_REVIEWS.has(action)) notifyTabularReviewsChanged();
+      if (CLEARS_PLAYBOOK_RUNS.has(action)) notifyPlaybookRunsChanged();
       reportKept(action, result);
       setPendingDeleteAction(null);
     } catch (error) {
@@ -601,6 +605,7 @@ function PrivacyData({
         void loadChats();
       }
       if (CLEARS_REVIEWS.has(action)) notifyTabularReviewsChanged();
+      if (CLEARS_PLAYBOOK_RUNS.has(action)) notifyPlaybookRunsChanged();
       if (action === "projects" || action === "all") notifyProjectsChanged();
       const row = DELETE_ROWS.find((candidate) => candidate.action === action);
       notifyError(error, {

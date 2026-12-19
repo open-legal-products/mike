@@ -16,6 +16,7 @@ import {
     getUserExportStatus,
     startUserExport,
 } from "@/app/lib/mikeApi";
+import { subscribePlaybookRunChanges } from "@/app/lib/playbookRunActivity";
 import PrivacyDataPage from "./page";
 import { subscribeProjectChanges } from "@/app/lib/projectChanges";
 import { subscribeTabularReviewChanges } from "@/app/lib/tabularReviewChanges";
@@ -616,6 +617,52 @@ describe("privacy-data async exports", () => {
         expect(deleteAllProjects).not.toHaveBeenCalled();
         await waitFor(() => expect(chatHistory.loadChats).toHaveBeenCalled());
         expect(chatHistory.setCurrentChatId).toHaveBeenCalledWith(null);
+    });
+
+    it.each([
+        ["Delete all playbooks", deleteAllPlaybooks],
+        ["Delete everything", deleteAllData],
+    ] as const)("%s refreshes the sidebar's playbook reviews", async (name, remove) => {
+        vi.mocked(remove).mockResolvedValue(NOTHING_KEPT as never);
+        const runsChanged = vi.fn();
+        const unsubscribe = subscribePlaybookRunChanges(runsChanged);
+        try {
+            render(<PrivacyDataPage />);
+            await userEvent.click(screen.getByRole("button", { name }));
+            await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+            await waitFor(() => expect(runsChanged).toHaveBeenCalledOnce());
+        } finally {
+            unsubscribe();
+        }
+    });
+
+    it("leaves the sidebar's playbook reviews alone after deleting skills", async () => {
+        vi.mocked(deleteAllSkills).mockResolvedValue(NONE);
+        const runsChanged = vi.fn();
+        const unsubscribe = subscribePlaybookRunChanges(runsChanged);
+        try {
+            render(<PrivacyDataPage />);
+            await userEvent.click(screen.getByRole("button", { name: "Delete all skills" }));
+            await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+            await waitFor(() => expect(deleteAllSkills).toHaveBeenCalled());
+            expect(runsChanged).not.toHaveBeenCalled();
+        } finally {
+            unsubscribe();
+        }
+    });
+
+    it("refreshes the sidebar's playbook reviews when a delete of everything partly fails", async () => {
+        vi.mocked(deleteAllData).mockRejectedValue(new Error("partial"));
+        const runsChanged = vi.fn();
+        const unsubscribe = subscribePlaybookRunChanges(runsChanged);
+        try {
+            render(<PrivacyDataPage />);
+            await userEvent.click(screen.getByRole("button", { name: "Delete everything" }));
+            await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+            await waitFor(() => expect(runsChanged).toHaveBeenCalledOnce());
+        } finally {
+            unsubscribe();
+        }
     });
 
     it("warns that colleagues lose shared skills when deleting in an organization", async () => {
