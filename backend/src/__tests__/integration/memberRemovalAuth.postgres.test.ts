@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { AUTH_SCHEMA_STUB } from "../helpers/authSchemaStub";
 
 // Removing an organization member as the backend does it: as service_role,
 // with auth.users owned by the auth service and readable by service_role
@@ -40,6 +41,7 @@ describe.skipIf(!container)("removing an organization member on Supabase's grant
             create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb default '{}',created_at timestamptz default now());
             reset role;
             grant all on auth.users to postgres;`);
+        sql(AUTH_SCHEMA_STUB);
         sql(readFileSync(resolve(process.cwd(), "schema.sql"), "utf8"));
     }, 120_000);
     afterAll(() => {
@@ -70,7 +72,12 @@ describe.skipIf(!container)("removing an organization member on Supabase's grant
 
     it("is what the migration makes of a database that ran the cleanup as the caller, and re-runs safely", () => {
         sql("alter function public.cleanup_removed_org_member_overrides() security invoker;");
-        expect(removeMember).toThrow(/permission denied for table users/);
+        // remove_org_member is a definer function now, so the trigger would
+        // run as its owner: delete the membership as service_role directly,
+        // as the backend once did.
+        expect(() => sql(`set role service_role;
+            delete from public.org_members where org_id=${q(10)} and user_id=${q(2)};`))
+            .toThrow(/permission denied for table users/);
         sql(migration());
         sql(migration());
         expect(sql(`select prosecdef from pg_proc

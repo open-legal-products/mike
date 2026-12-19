@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { shippedMigration } from "../helpers/shippedMigration";
+import { AUTH_SCHEMA_STUB } from "../helpers/authSchemaStub";
 
 // Opt in with MIKE_TEST_POSTGRES_CONTAINER=supabase_db_backend. All writes
 // target a disposable database; the container's application DB is untouched.
@@ -30,6 +31,7 @@ describe.skipIf(!container)("member departures in PostgreSQL", () => {
         sql(`create schema auth;
             create table auth.users (id uuid primary key, email text,
                 raw_user_meta_data jsonb default '{}', created_at timestamptz default now());`);
+        sql(AUTH_SCHEMA_STUB);
         sql(readFileSync(resolve(process.cwd(), "schema.sql"), "utf8"));
 
         // Exercise the actual upgrade from the previous function definitions,

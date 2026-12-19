@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { shippedMigration } from "../helpers/shippedMigration";
+import { AUTH_SCHEMA_STUB } from "../helpers/authSchemaStub";
 
 // Real PostgreSQL semantics in a disposable database. PGlite is an optional
 // local alternative, not an application dependency; CI can use the same
@@ -82,6 +83,7 @@ describe.skipIf(!container && !pgliteModule)(
             await execute(
                 "create schema auth; create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb default '{}',created_at timestamptz default now());",
             );
+            await execute(AUTH_SCHEMA_STUB);
             await execute(readFileSync(resolve("schema.sql"), "utf8"));
             // Replay the complete chain: older migrations must not overwrite
             // the access rules exercised by these regression tests.

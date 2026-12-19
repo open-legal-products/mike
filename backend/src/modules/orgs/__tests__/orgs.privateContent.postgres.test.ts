@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
 import { shippedMigration } from "../../../__tests__/helpers/shippedMigration";
+import { AUTH_SCHEMA_STUB } from "../../../__tests__/helpers/authSchemaStub";
 
 // Opt in with MIKE_TEST_POSTGRES_CONTAINER=supabase_db_backend. The existing
 // application database is never touched: this suite owns a disposable DB.
@@ -19,6 +20,7 @@ describe.skipIf(!container)("private organization content in PostgreSQL", () => 
         execFileSync("docker", ["exec", container!, "createdb", "-U", "postgres", database]);
         created = true;
         sql("create schema auth; create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb default '{}',created_at timestamptz default now());");
+        sql(AUTH_SCHEMA_STUB);
         sql(readFileSync(resolve(process.cwd(), "schema.sql"), "utf8"));
     }, 60_000);
     afterAll(() => {
@@ -39,6 +41,10 @@ describe.skipIf(!container)("private organization content in PostgreSQL", () => 
         sql(auditMigration);
         sql(paginationMigration);
         sql(paginationMigration);
+        // The replayed 2026-10-14 files close these functions to signed-in
+        // users again; the migration that opens them, with the caller checks
+        // asserted below, comes later in the chain.
+        sql(shippedMigration("20261216_11_rls_orgs.sql"));
         sql(assertions);
         sql(auditAssertions);
         sql(paginationAssertions);
