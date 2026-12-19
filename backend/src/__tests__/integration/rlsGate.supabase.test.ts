@@ -60,6 +60,8 @@ maybeDescribe("request gate: sign-in rules", () => {
     let user: RlsUser;
     let leaving: RlsUser;
     let bystander: RlsUser;
+    let signedOut: RlsUser;
+    let expired: RlsUser;
 
     // An ordinary read of the caller's own content. (The profile itself is
     // the one thing a session owing its second factor may still read:
@@ -76,6 +78,8 @@ maybeDescribe("request gate: sign-in rules", () => {
         user = await stack.createUser("gate-mfa");
         leaving = await stack.createUser("gate-leaving");
         bystander = await stack.createUser("gate-bystander");
+        signedOut = await stack.createUser("gate-signed-out");
+        expired = await stack.createUser("gate-expired");
         // Profiles exist once the session-state call has run.
         for (const who of [user, leaving, bystander]) {
             expect((await who.db.rpc("auth_session_state")).error).toBeNull();
@@ -161,5 +165,29 @@ maybeDescribe("request gate: sign-in rules", () => {
         // The secret key, which the deletion job uses, is unaffected.
         const admin = await stack.admin.from("user_profiles").select("user_id").eq("user_id", leaving.id);
         expect(admin.data).toEqual([{ user_id: leaving.id }]);
+    });
+
+    it("refuses a token whose session has ended, however long the token has left", async () => {
+        const sessionOf = (who: RlsUser) =>
+            JSON.parse(Buffer.from(who.token.split(".")[1], "base64url").toString()).session_id as string;
+        expect((await ownProfile(signedOut)).error).toBeNull();
+        expect((await ownProfile(expired)).error).toBeNull();
+
+        // Signing out deletes the session; the token itself is still unexpired.
+        sql(`delete from auth.sessions where id = '${sessionOf(signedOut)}'`);
+        const read = await ownProfile(signedOut);
+        expect(read.data).toBeNull();
+        expect(read.error?.code).toBe("42501");
+        expect(read.error?.message).toBe("session_not_found");
+        expect((await signedOut.db.rpc("authz_ping")).error?.message).toBe("session_not_found");
+
+        // A session past its not_after (time-boxed sessions) is over too.
+        sql(`update auth.sessions set not_after = now() - interval '1 minute' where id = '${sessionOf(expired)}'`);
+        expect((await ownProfile(expired)).error?.message).toBe("session_not_found");
+
+        // Another account's live session, and the secret key, are unaffected.
+        expect((await ownProfile(bystander)).error).toBeNull();
+        const admin = await stack.admin.from("user_profiles").select("user_id").eq("user_id", signedOut.id);
+        expect(admin.error).toBeNull();
     });
 });

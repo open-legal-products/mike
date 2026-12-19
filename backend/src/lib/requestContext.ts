@@ -10,13 +10,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * may do, never a user id held here.
  */
 export type RequestContext = {
-  /**
-   * The signed-in user's access token for this request: the newest one when
-   * a run keeps it fresh (lib/sessionToken.ts).
-   */
+  /** The signed-in user's access token for this request. */
   readonly accessToken: string;
-  /** Keeps the token usable for a run that may outlive it, until `done()`. */
-  readonly keepTokenFresh?: (done: () => boolean) => void;
   /**
    * Whether this request reaches the database as its user. requireAuth
    * decides it once per request (lib/requestAccessMode.ts); left out, the
