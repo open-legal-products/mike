@@ -14,6 +14,20 @@ vi.mock("../../observability/sentry", async (importOriginal) => {
     return { ...actual, reportError };
 });
 
+// Redis is off unless a test turns it on; its delivery is a stub.
+const redis = vi.hoisted(() => ({
+    enabled: false,
+    deliver: vi.fn(async (_id: string, _opts?: unknown) => {}),
+}));
+vi.mock("../driver", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../driver")>()),
+    redisEnabled: () => redis.enabled,
+}));
+vi.mock("../../queue/appJobsQueue", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../../queue/appJobsQueue")>()),
+    enqueueAppJobDelivery: (id: string, opts?: unknown) => redis.deliver(id, opts),
+}));
+
 import { diagnosticErrorTags } from "../../observability/sentryPrivacy";
 import {
     enqueueDbJob,
@@ -45,9 +59,40 @@ const queued = (id: string, deduped = false) => ({
 beforeEach(() => {
     deleteFile.mockClear();
     reportError.mockClear();
+    redis.enabled = false;
+    redis.deliver.mockReset();
 });
 
 describe("enqueueDbJob", () => {
+    it("keeps the queued row when Redis refuses its delivery, and reports one named warning", async () => {
+        redis.enabled = true;
+        redis.deliver.mockRejectedValueOnce(
+            Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+        );
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+        try {
+            const db = makeDb({ rpcResult: queued("j-redis") });
+            const out = await enqueueDbJob(db as never, {
+                kind: "conversion.convert",
+                payload: { documentId: "d" },
+                dedupeKey: "convert_v_k",
+            });
+            // The row is the job: the poll backstop runs it.
+            expect(out).toEqual({ id: "j-redis", deduped: false });
+            expect(redis.deliver).toHaveBeenCalledTimes(1);
+            expect(redis.deliver.mock.calls[0][0]).toBe("j-redis");
+            expect(reportError).toHaveBeenCalledTimes(1);
+            const [error, context] = reportError.mock.calls[0];
+            expect(diagnosticErrorTags(error).error_kind).toBe("queue.enqueue_failed");
+            expect(context).toEqual({
+                level: "warning",
+                tags: { component: "dbq", stage: "delivery", job_kind: "conversion.convert" },
+            });
+        } finally {
+            consoleError.mockRestore();
+        }
+    });
+
     it("queues through enqueue_job and returns the new job's id", async () => {
         const db = makeDb({ rpcResult: queued("j1") });
         const out = await enqueueDbJob(db as never, {

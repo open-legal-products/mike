@@ -555,6 +555,43 @@ maybeDescribe("documents, library and uploads under row-level security", () => {
         expect((await adminRow("document_versions", v.shared2))?.storage_path).toBe(next);
     });
 
+    it("never replaces a deleted version's file, or a version through another document", async () => {
+        const tombstoned = (await must(
+            admin().rpc("create_document_version", {
+                p_document_id: d.shared,
+                p_version: version(d.shared, key(u.alice, d.shared, `versions/${hex32()}.pdf`)),
+                p_activate: false,
+            }),
+        )) as { id: string };
+        try {
+            await must(admin().from("document_versions").update({ deleted_at: new Date().toISOString() }).eq("id", tombstoned.id).select("id"));
+            const kept = (await adminRow("document_versions", tombstoned.id)) as Row;
+            const deleted = await u.editorG.db.rpc("update_document_version_file", {
+                p_document_id: d.shared,
+                p_version_id: tombstoned.id,
+                p_patch: { filename: "revived.pdf" },
+                p_expected_storage_path: null,
+            });
+            expect(deleted.error).toBeNull();
+            expect(deleted.data).toBeNull();
+            expect((await adminRow("document_versions", tombstoned.id))?.filename).toBe(kept.filename);
+
+            // The version belongs to d.shared; naming another document matches
+            // nothing, even for the secret key.
+            const before = (await adminRow("document_versions", v.shared2)) as Row;
+            const elsewhere = await admin().rpc("update_document_version_file", {
+                p_document_id: d.aliceLib,
+                p_version_id: v.shared2,
+                p_patch: { filename: "moved.pdf" },
+                p_expected_storage_path: null,
+            });
+            expect(elsewhere.data ?? null).toBeNull();
+            expect((await adminRow("document_versions", v.shared2))?.filename).toBe(before.filename);
+        } finally {
+            await admin().from("document_versions").delete().eq("id", tombstoned.id);
+        }
+    });
+
     it("lets editors rename versions and only managers delete them", async () => {
         expect((await outcome(u.editorG.db.from("document_versions").update({ filename: "Renamed.pdf" }).eq("id", v.shared).select("id"))).rows).toBe(1);
         expect((await outcome(u.viewerG.db.from("document_versions").update({ filename: "Nope.pdf" }).eq("id", v.shared).select("id"))).rows).toBe(0);
