@@ -45,6 +45,40 @@ describe("dropdown", () => {
         expect(screen.getByRole("button", { name: "Options" })).toHaveFocus();
     });
 
+    it("returns focus to the trigger on close unless the reader has moved it elsewhere", async () => {
+        render(
+            <>
+                <Dropdown defaultOpen>
+                    <DropdownTrigger>Options</DropdownTrigger>
+                    <DropdownContent>
+                        <DropdownItem>First option</DropdownItem>
+                    </DropdownContent>
+                </Dropdown>
+                <textarea aria-label="Message" />
+            </>,
+        );
+        const settle = () =>
+            act(async () => {
+                await new Promise((resolve) => setTimeout(resolve, 10));
+            });
+        await settle();
+
+        fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+        // Focus moves before Radix's delayed close autofocus runs.
+        screen.getByRole("textbox", { name: "Message" }).focus();
+        await settle();
+        expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+        expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
+
+        fireEvent.keyDown(screen.getByRole("button", { name: "Options" }), {
+            key: "Enter",
+        });
+        await settle();
+        fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+        await settle();
+        expect(screen.getByRole("button", { name: "Options" })).toHaveFocus();
+    });
+
     it("uses the floating liquid-glass material for its open menu", () => {
         render(
             <Dropdown open>
