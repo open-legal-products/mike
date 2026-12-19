@@ -148,6 +148,10 @@ describe("deleteExportArtifacts", () => {
         expect(EXPORTS_DELETED_WITH.chats).toContain("tabular-reviews");
     });
 
+    it("takes the memory archives with the projects, as they copy project memory", () => {
+        expect(EXPORTS_DELETED_WITH.projects).toContain("memory-zip");
+    });
+
     it("takes only the exports that copy what a feature delete removes", async () => {
         const { db, deleted } = fakeDb(jobs());
         expect(await deleteExportArtifacts(db, "u1", null, EXPORTS_DELETED_WITH.chats)).toEqual({ deleted: 5, kept: 0 });

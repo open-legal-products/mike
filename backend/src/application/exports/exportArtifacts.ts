@@ -24,7 +24,7 @@ export const EXPORTS_DELETED_WITH: Record<
     ExportType[] | null
 > = {
     chats: ["chats", "tabular-reviews", "account", "everything-zip"],
-    projects: ["projects", "account", "everything-zip", "documents-zip"],
+    projects: ["projects", "account", "everything-zip", "documents-zip", "memory-zip"],
     library: ["library", "account", "everything-zip", "documents-zip"],
     "tabular-reviews": ["tabular-reviews", "chats", "account", "everything-zip"],
     playbooks: ["playbooks", "account", "everything-zip"],
