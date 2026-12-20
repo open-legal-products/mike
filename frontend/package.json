@@ -102,7 +102,18 @@
         "ws@8.21.0": "8.23.1",
         "@ladle/react": {
             "vite": "6.4.6"
-        }
+        },
+        "archiver": "^8.0.0",
+        "archiver-utils": "^5.0.2",
+        "glob": "^15.0.3",
+        "jszip": "^3.10.2",
+        "katex": "^0.19.1",
+        "minimatch": "^11.0.12",
+        "semver": "^7.8.6",
+        "terser": "^5.51.4",
+        "unzipper": "^0.12.5",
+        "uuid": "^11.1.1",
+        "zip-stream": "^7.0.5"
     },
     "license": "MIT"
 }
