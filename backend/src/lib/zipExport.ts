@@ -22,8 +22,16 @@ export function zipExportLimitDetail(
 // `usedNames` holds these folded keys, while the entry keeps the document's
 // own spelling. NFC, not NFKC: neither disk equates compatibility forms such
 // as "ﬁ" and "fi".
+// Windows drops trailing dots and ASCII spaces when creating files on disk,
+// so "Notes.txt." and "Notes.txt ." extract onto "Notes.txt". Trim with a
+// linear backward scan rather than a trailing-character regex.
 function archiveNameKey(name: string): string {
-  return name.normalize("NFC").toLowerCase();
+  const folded = name.normalize("NFC").toLowerCase();
+  let end = folded.length;
+  while (end > 0 && (folded[end - 1] === "." || folded[end - 1] === " ")) {
+    end -= 1;
+  }
+  return folded.slice(0, end);
 }
 
 export function uniqueArchiveFilename(

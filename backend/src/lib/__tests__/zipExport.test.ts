@@ -88,6 +88,8 @@ describe("ZIP export limits", () => {
   it.each([
     ["case", "Agreement.pdf", "agreement.pdf", "agreement (2).pdf"],
     ["Unicode normalisation", "Résumé.pdf", "Résumé.pdf", "Résumé (2).pdf"],
+    ["Windows trailing dot", "Notes.txt", "Notes.txt.", "Notes.txt (2)."],
+    ["Windows trailing space and dot", "Notes.txt", "Notes.txt .", "Notes.txt  (2)."],
   ])("suffixes names that differ only by %s, which extract to one file", async (_, first, second, suffixed) => {
     const usedNames = new Set<string>();
     const zip = new JSZip();
