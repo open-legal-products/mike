@@ -59,3 +59,20 @@ it("accepts a package whose entries use Windows backslash separators", async () 
   expect(Object.keys((await JSZip.loadAsync(archive)).files)).toContain("word\\document.xml");
   await expect(validateDocxPackage(archive.slice().buffer)).resolves.toBe(true);
 });
+
+it("rejects XML parts containing <!ENTITY declarations or archives exceeding 2,500 ZIP entries", async () => {
+  const bytes = await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph("Safe body")] }] }));
+
+  const entityZip = await JSZip.loadAsync(bytes);
+  const docXml = await entityZip.file("word/document.xml")!.async("string");
+  entityZip.file("word/document.xml", `<!ENTITY xxe "boom">${docXml}`);
+  const entityArchive = await entityZip.generateAsync({ type: "uint8array" });
+  await expect(validateDocxPackage(entityArchive.slice().buffer)).resolves.toBe(false);
+
+  const manyEntriesZip = await JSZip.loadAsync(bytes);
+  for (let i = 0; i < 2_505; i += 1) {
+    manyEntriesZip.file(`word/media/pad-${i}.bin`, "");
+  }
+  const manyEntriesArchive = await manyEntriesZip.generateAsync({ type: "uint8array" });
+  await expect(validateDocxPackage(manyEntriesArchive.slice().buffer)).resolves.toBe(false);
+});

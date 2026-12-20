@@ -26,7 +26,7 @@ type XmlElement = Record<string, unknown>;
 
 function parseDocxXml(xml: string): XmlElement {
   // Package XML must not define entities or depend on an external DTD.
-  if (/<!DOCTYPE\b/i.test(xml) || XMLValidator.validate(xml) !== true) {
+  if (/<!DOCTYPE\b|<!ENTITY\b/i.test(xml) || XMLValidator.validate(xml) !== true) {
     throw new InvalidDocxPackageError();
   }
   return docxXmlParser.parse(xml) as XmlElement;
@@ -192,6 +192,9 @@ export async function validateDocxPackage(bytes: ArrayBuffer): Promise<boolean> 
   if (bytes.byteLength > DOCX_MAX_BYTES) return false;
   try {
     const zip = await JSZip.loadAsync(bytes);
+    if (zip.files && Object.keys(zip.files).length > 2_500) {
+      throw new InvalidDocxPackageError();
+    }
     // Older Windows writers store "\" separators; accept them as "/" the way
     // normalizeDocxZipPaths (lib/convert.ts) does before conversion.
     const part = (name: string) => zip.file(name) ?? zip.file(name.replaceAll("/", "\\"));
