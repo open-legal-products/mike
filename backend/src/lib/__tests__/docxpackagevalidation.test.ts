@@ -73,7 +73,6 @@ it("rejects <!DOCTYPE and <!ENTITY declarations (including non-space delimiters 
     '<w:body><!ENTITY/x "boom">',
     '<w:body><!DOCTYPE/x>',
     '<w:body><?x <!-- ?><!DOCTYPE d><!-- -->',
-    '<w:body><?p a="?> <!--"?><!DOCTYPE d><!-- -->',
     '<w:body><w:p note="<!--"><!DOCTYPE d><!-- --></w:p>',
   ]) {
     const mutatedZip = await JSZip.loadAsync(baseBytes);
@@ -87,14 +86,16 @@ it("rejects <!DOCTYPE and <!ENTITY declarations (including non-space delimiters 
     );
   }
 
-  // Literal <!ENTITY ...> inside an XML comment, CDATA section, or processing instruction remains valid.
+  // Literal <!ENTITY ...> inside an XML comment, CDATA section, or processing
+  // instruction — as well as PIs with unmatched apostrophes like `don't` — remain valid.
   const literalZip = await JSZip.loadAsync(baseBytes);
   literalZip.file(
     "word/document.xml",
     originalDocXml
       .replace(
         "<w:body>",
-        '<w:body><?app note="<!ENTITY x>"?><!-- <!ENTITY x "comment"> -->',
+        `<w:body><?p don't?><?p don't?><?app note="<!ENTITY x>"?>` +
+          '<!-- <!ENTITY x "comment"> -->',
       )
       .replace("</w:t>", '<![CDATA[<!ENTITY x "cdata">]]></w:t>'),
   );
@@ -224,6 +225,59 @@ it("enforces the 2,500 raw central-directory record cap before JSZip.loadAsync, 
   await expect(validateDocxPackage(zip64OverLimit.slice().buffer)).resolves.toBe(
     false,
   );
+  expect(loadSpy).not.toHaveBeenCalled();
+
+  // Prepended byte before a valid 2,500-record ZIP64 archive -> locator fallback still accepts it,
+  // while a 2,501-record prepended ZIP64 archive is still rejected BEFORE JSZip.loadAsync
+  const zip64AtLimit = buildZipWithTotalRawRecords(minimalBytes, 2_500, {
+    zip64: true,
+  });
+  const prependedZip64AtLimit = Buffer.concat([
+    Buffer.from([0x58]),
+    Buffer.from(zip64AtLimit),
+  ]);
+  await expect(
+    validateDocxPackage(
+      prependedZip64AtLimit.buffer.slice(
+        prependedZip64AtLimit.byteOffset,
+        prependedZip64AtLimit.byteOffset + prependedZip64AtLimit.byteLength,
+      ),
+    ),
+  ).resolves.toBe(true);
+  loadSpy.mockClear();
+
+  // 2^32-wrapped ZIP64 locator + decoy ZIP64 EOCD in ZIP comment -> rejected BEFORE JSZip.loadAsync
+  const realZip64Offset = zip64OverLimit.byteLength - 22 - 20 - 56;
+  const decoyZip64Eocd = Buffer.alloc(56);
+  decoyZip64Eocd.writeUInt32LE(0x06064b50, 0);
+  decoyZip64Eocd.writeBigUInt64LE(44n, 4);
+  decoyZip64Eocd.writeBigUInt64LE(1n, 24);
+  decoyZip64Eocd.writeBigUInt64LE(1n, 32);
+  decoyZip64Eocd.writeBigUInt64LE(0n, 40);
+  decoyZip64Eocd.writeBigUInt64LE(0n, 48);
+
+  const wrappedLocator = Buffer.alloc(20);
+  wrappedLocator.writeUInt32LE(0x07064b50, 0);
+  wrappedLocator.writeBigUInt64LE((1n << 32n) + BigInt(realZip64Offset), 8);
+  wrappedLocator.writeUInt32LE(1, 16);
+
+  const commentPayload = Buffer.concat([decoyZip64Eocd, wrappedLocator]);
+  const wrappedArchive = Buffer.concat([
+    Buffer.from(zip64OverLimit),
+    commentPayload,
+  ]);
+  wrappedArchive.writeUInt16LE(
+    commentPayload.length,
+    zip64OverLimit.byteLength - 2,
+  );
+  await expect(
+    validateDocxPackage(
+      wrappedArchive.buffer.slice(
+        wrappedArchive.byteOffset,
+        wrappedArchive.byteOffset + wrappedArchive.byteLength,
+      ),
+    ),
+  ).resolves.toBe(false);
   expect(loadSpy).not.toHaveBeenCalled();
 
   // Trailing byte appended after EOCD on a 2,501-record archive -> still rejected BEFORE JSZip.loadAsync

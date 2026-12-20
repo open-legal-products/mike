@@ -26,59 +26,59 @@ const docxXmlParser = new XMLParser({
 type XmlElement = Record<string, unknown>;
 
 /**
- * Single-pass O(N) XML declaration guard matching XML 1.0 tokenization:
- * - Skips processing instructions (`<? ... ?>`), XML comments (`<!-- ... -->`),
- *   and CDATA sections (`<![CDATA[ ... ]]>`) as atomic spans so literal text
- *   inside them neither triggers false positives nor spoofs comment openers.
- * - Rejects any other `<!` markup declaration (`<!DOCTYPE`, `<!ENTITY`,
- *   `<!ATTLIST`, `<!ELEMENT`, conditional `<![...`, or malformed delimiter
- *   variants such as `<!DOCTYPE/x>` or `<!ENTITY%x>`).
- * - Walks element tags past closing `>` while respecting quoted attributes and
- *   rejecting raw `<` inside tags/attribute values (XML 1.0 §3.1).
+ * Validates `xml` with `XMLValidator.validate` and strips ignored `<?...?>`
+ * processing instructions and `<!--...-->` comments in a single O(N) pass
+ * matching `XMLValidator`'s exact boundaries before `docxXmlParser.parse` runs:
+ * - Valid PIs such as `<?p don't?><?p don't?>` or `<?app note="<!ENTITY x>"?>`
+ *   and comments such as `<!-- <!ENTITY x> -->` are preserved as valid package
+ *   XML while never reaching `OrderedObjParser`'s quote-skipping PI reader.
+ * - CDATA sections (`<![CDATA[ ... ]]>`) remain intact.
+ * - Every other `<!` markup declaration (`<!DOCTYPE`, `<!ENTITY`, `<!ATTLIST`,
+ *   `<!ELEMENT`, conditional `<![...`, or non-space delimiter variants like
+ *   `<!DOCTYPE/x>` / `<!ENTITY/x>`) and any raw `<` inside tag attributes are
+ *   rejected.
  */
-function hasForbiddenXmlMarkupDeclaration(xml: string): boolean {
+function sanitizeDocxXmlForParse(xml: string): string {
+  if (XMLValidator.validate(xml) !== true) {
+    throw new InvalidDocxPackageError();
+  }
+
   const length = xml.length;
   let index = 0;
+  let keepStart = 0;
+  const segments: string[] = [];
+
   while (index < length) {
     const lt = xml.indexOf("<", index);
-    if (lt === -1) return false;
-    if (lt + 1 >= length) return true;
+    if (lt === -1) break;
+    if (lt + 1 >= length) throw new InvalidDocxPackageError();
     const next = xml.charCodeAt(lt + 1);
 
     if (next === 0x3f /* ? */) {
       const endPi = xml.indexOf("?>", lt + 2);
-      if (endPi === -1) return true;
-      // XMLValidator stops at the first `?>` while OrderedObjParser skips
-      // quoted strings when searching for `?>`; reject any PI whose quotes do
-      // not close before `endPi` so the two parsers never desynchronize.
-      let piQuote = 0;
-      for (let p = lt + 2; p < endPi; p += 1) {
-        const ch = xml.charCodeAt(p);
-        if (piQuote !== 0) {
-          if (ch === piQuote) piQuote = 0;
-        } else if (ch === 0x22 /* " */ || ch === 0x27 /* ' */) {
-          piQuote = ch;
-        }
-      }
-      if (piQuote !== 0) return true;
+      if (endPi === -1) throw new InvalidDocxPackageError();
+      if (lt > keepStart) segments.push(xml.slice(keepStart, lt));
       index = endPi + 2;
+      keepStart = index;
       continue;
     }
 
     if (next === 0x21 /* ! */) {
       if (xml.startsWith("<!--", lt)) {
         const endComment = xml.indexOf("-->", lt + 4);
-        if (endComment === -1) return true;
+        if (endComment === -1) throw new InvalidDocxPackageError();
+        if (lt > keepStart) segments.push(xml.slice(keepStart, lt));
         index = endComment + 3;
+        keepStart = index;
         continue;
       }
       if (xml.startsWith("<![CDATA[", lt)) {
         const endCdata = xml.indexOf("]]>", lt + 9);
-        if (endCdata === -1) return true;
+        if (endCdata === -1) throw new InvalidDocxPackageError();
         index = endCdata + 3;
         continue;
       }
-      return true;
+      throw new InvalidDocxPackageError();
     }
 
     let cursor = lt + 1;
@@ -86,33 +86,28 @@ function hasForbiddenXmlMarkupDeclaration(xml: string): boolean {
     while (cursor < length) {
       const ch = xml.charCodeAt(cursor);
       if (quote !== 0) {
-        if (ch === 0x3c /* < */) return true;
+        if (ch === 0x3c /* < */) throw new InvalidDocxPackageError();
         if (ch === quote) quote = 0;
       } else if (ch === 0x22 /* " */ || ch === 0x27 /* ' */) {
         quote = ch;
       } else if (ch === 0x3e /* > */) {
         break;
       } else if (ch === 0x3c /* < */) {
-        return true;
+        throw new InvalidDocxPackageError();
       }
       cursor += 1;
     }
-    if (cursor >= length) return true;
+    if (cursor >= length) throw new InvalidDocxPackageError();
     index = cursor + 1;
   }
-  return false;
+
+  if (segments.length === 0 && keepStart === 0) return xml;
+  if (keepStart < length) segments.push(xml.slice(keepStart));
+  return segments.join("");
 }
 
 function parseDocxXml(xml: string): XmlElement {
-  // Package XML must not define entities or depend on an external DTD;
-  // literal text inside XML comments, CDATA sections, or PIs is ignored.
-  if (
-    hasForbiddenXmlMarkupDeclaration(xml) ||
-    XMLValidator.validate(xml) !== true
-  ) {
-    throw new InvalidDocxPackageError();
-  }
-  return docxXmlParser.parse(xml) as XmlElement;
+  return docxXmlParser.parse(sanitizeDocxXmlForParse(xml)) as XmlElement;
 }
 
 function xmlChildren(
@@ -333,7 +328,16 @@ function exceedsZipCentralDirectoryRecordLimit(
     if (locatorOffset === -1 || locatorOffset + 20 > totalLength) {
       return false;
     }
+    const locatorDisksCount = view.getUint32(locatorOffset + 16, true);
+    if (locatorDisksCount > 1) return false;
     const relOffsetBig = view.getBigUint64(locatorOffset + 8, true);
+    // JSZip 3.10.x reads 8-byte fields with bitwise 32-bit shifts, discarding
+    // the upper 32 bits; reject any locator offset outside the archive buffer
+    // before fallback so a 2^32-wrapped locator cannot steer JSZip and this
+    // precheck to different ZIP64 EOCD records.
+    if (relOffsetBig > BigInt(totalLength)) {
+      return true;
+    }
     let zip64Offset = -1;
     if (
       relOffsetBig <= BigInt(totalLength - 4) &&
