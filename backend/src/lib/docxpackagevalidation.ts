@@ -4,6 +4,7 @@ import { isAllocationFailure } from "./extraction/limits";
 
 // Same 100 MiB upload ceiling; parser-only code must not import uploads.
 const DOCX_MAX_BYTES = 100 * 1024 * 1024;
+const DOCX_MAX_ZIP_RECORDS = 2_500;
 class InvalidDocxPackageError extends Error {}
 
 const DOCX_MAIN_DOCUMENT_CONTENT_TYPE =
@@ -24,9 +25,44 @@ const docxXmlParser = new XMLParser({
 
 type XmlElement = Record<string, unknown>;
 
+function hasXmlDoctypeOrEntityDeclaration(xml: string): boolean {
+  let index = 0;
+  const length = xml.length;
+  while (index < length) {
+    const lt = xml.indexOf("<", index);
+    if (lt === -1 || lt + 2 >= length) return false;
+    if (xml.charCodeAt(lt + 1) !== 0x21 /* ! */) {
+      index = lt + 1;
+      continue;
+    }
+    if (xml.startsWith("<!--", lt)) {
+      const endComment = xml.indexOf("-->", lt + 4);
+      if (endComment === -1) return true;
+      index = endComment + 3;
+      continue;
+    }
+    if (xml.startsWith("<![CDATA[", lt)) {
+      const endCdata = xml.indexOf("]]>", lt + 9);
+      if (endCdata === -1) return true;
+      index = endCdata + 3;
+      continue;
+    }
+    const candidate = xml.slice(lt + 2, lt + 10);
+    if (/^(?:DOCTYPE|ENTITY)(?:[\s[>]|$)/i.test(candidate)) {
+      return true;
+    }
+    index = lt + 2;
+  }
+  return false;
+}
+
 function parseDocxXml(xml: string): XmlElement {
-  // Package XML must not define entities or depend on an external DTD.
-  if (/<!DOCTYPE\b|<!ENTITY\b/i.test(xml) || XMLValidator.validate(xml) !== true) {
+  // Package XML must not define entities or depend on an external DTD;
+  // literal text inside XML comments or CDATA sections is ignored.
+  if (
+    hasXmlDoctypeOrEntityDeclaration(xml) ||
+    XMLValidator.validate(xml) !== true
+  ) {
     throw new InvalidDocxPackageError();
   }
   return docxXmlParser.parse(xml) as XmlElement;
@@ -185,14 +221,105 @@ function hasDocxMainDocumentOverride(contentTypes: string): boolean {
   );
 }
 
+const ZIP_EOCD_SIGNATURE = 0x06054b50;
+const ZIP64_EOCD_LOCATOR_SIGNATURE = 0x07064b50;
+const ZIP64_EOCD_SIGNATURE = 0x06064b50;
+const ZIP_CENTRAL_DIR_FILE_SIGNATURE = 0x02014b50;
+const ZIP_EOCD_MIN_BYTES = 22;
+const ZIP_MAX_COMMENT_BYTES = 0xffff;
+
+/**
+ * Counts raw central-directory file records directly from the ZIP / ZIP64
+ * directory before `JSZip.loadAsync` allocates entry objects or collapses
+ * duplicate filenames into `zip.files`. Returns `false` when no valid EOCD is
+ * present so `JSZip.loadAsync` classifies malformed/mocked inputs as before.
+ */
+function exceedsZipCentralDirectoryRecordLimit(
+  bytes: ArrayBuffer,
+  maxRecords: number,
+): boolean {
+  const totalLength = bytes.byteLength;
+  if (totalLength < ZIP_EOCD_MIN_BYTES) return false;
+  const view = new DataView(bytes);
+  const minEocdOffset = Math.max(
+    0,
+    totalLength - ZIP_EOCD_MIN_BYTES - ZIP_MAX_COMMENT_BYTES,
+  );
+
+  let eocdOffset = -1;
+  for (
+    let pos = totalLength - ZIP_EOCD_MIN_BYTES;
+    pos >= minEocdOffset;
+    pos -= 1
+  ) {
+    if (view.getUint32(pos, true) !== ZIP_EOCD_SIGNATURE) continue;
+    const commentLength = view.getUint16(pos + 20, true);
+    if (pos + ZIP_EOCD_MIN_BYTES + commentLength === totalLength) {
+      eocdOffset = pos;
+      break;
+    }
+  }
+  if (eocdOffset === -1) return false;
+
+  let declaredEntries = view.getUint16(eocdOffset + 10, true);
+  let cdSize = view.getUint32(eocdOffset + 12, true);
+  let cdOffset = view.getUint32(eocdOffset + 16, true);
+
+  if (
+    eocdOffset >= 20 &&
+    view.getUint32(eocdOffset - 20, true) === ZIP64_EOCD_LOCATOR_SIGNATURE
+  ) {
+    const zip64EocdOffsetBig = view.getBigUint64(eocdOffset - 12, true);
+    if (zip64EocdOffsetBig > BigInt(totalLength - 56)) return false;
+    const zip64Offset = Number(zip64EocdOffsetBig);
+    if (view.getUint32(zip64Offset, true) === ZIP64_EOCD_SIGNATURE) {
+      const entriesBig = view.getBigUint64(zip64Offset + 32, true);
+      if (entriesBig > BigInt(maxRecords)) return true;
+      declaredEntries = Number(entriesBig);
+      const cdSizeBig = view.getBigUint64(zip64Offset + 40, true);
+      const cdOffsetBig = view.getBigUint64(zip64Offset + 48, true);
+      if (
+        cdOffsetBig > BigInt(totalLength) ||
+        cdSizeBig > BigInt(totalLength) - cdOffsetBig
+      ) {
+        return false;
+      }
+      cdSize = Number(cdSizeBig);
+      cdOffset = Number(cdOffsetBig);
+    }
+  }
+
+  if (declaredEntries > maxRecords) return true;
+  if (cdOffset > totalLength || cdSize > totalLength - cdOffset) return false;
+
+  let walkedRecords = 0;
+  let cursor = cdOffset;
+  const cdEnd = cdOffset + cdSize;
+  while (cursor + 46 <= cdEnd) {
+    if (view.getUint32(cursor, true) !== ZIP_CENTRAL_DIR_FILE_SIGNATURE) {
+      break;
+    }
+    walkedRecords += 1;
+    if (walkedRecords > maxRecords) return true;
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+  return false;
+}
+
 /** Full-tree validation belongs in the existing parser process, not uploads.
  * Off-mode callers deliberately retain in-process behavior without containment.
  */
 export async function validateDocxPackage(bytes: ArrayBuffer): Promise<boolean> {
   if (bytes.byteLength > DOCX_MAX_BYTES) return false;
+  if (exceedsZipCentralDirectoryRecordLimit(bytes, DOCX_MAX_ZIP_RECORDS)) {
+    return false;
+  }
   try {
     const zip = await JSZip.loadAsync(bytes);
-    if (zip.files && Object.keys(zip.files).length > 2_500) {
+    if (zip.files && Object.keys(zip.files).length > DOCX_MAX_ZIP_RECORDS) {
       throw new InvalidDocxPackageError();
     }
     // Older Windows writers store "\" separators; accept them as "/" the way

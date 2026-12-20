@@ -60,19 +60,154 @@ it("accepts a package whose entries use Windows backslash separators", async () 
   await expect(validateDocxPackage(archive.slice().buffer)).resolves.toBe(true);
 });
 
-it("rejects XML parts containing <!ENTITY declarations or archives exceeding 2,500 ZIP entries", async () => {
-  const bytes = await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph("Safe body")] }] }));
+it("rejects <!ENTITY declarations inside XML markup while allowing literal text in comments and CDATA", async () => {
+  const baseBytes = await Packer.toBuffer(
+    new Document({ sections: [{ children: [new Paragraph("Clause body")] }] }),
+  );
 
-  const entityZip = await JSZip.loadAsync(bytes);
-  const docXml = await entityZip.file("word/document.xml")!.async("string");
-  entityZip.file("word/document.xml", `<!ENTITY xxe "boom">${docXml}`);
-  const entityArchive = await entityZip.generateAsync({ type: "uint8array" });
+  // Inject <!ENTITY ...> inside <w:body> (which fast-xml-parser XMLValidator
+  // otherwise accepts without the entity-declaration guard).
+  const withEntityZip = await JSZip.loadAsync(baseBytes);
+  const originalDocXml = await withEntityZip.file("word/document.xml")!.async("string");
+  expect(originalDocXml).toContain("<w:body>");
+  withEntityZip.file(
+    "word/document.xml",
+    originalDocXml.replace("<w:body>", '<w:body><!ENTITY x "boom">'),
+  );
+  const entityArchive = await withEntityZip.generateAsync({ type: "uint8array" });
   await expect(validateDocxPackage(entityArchive.slice().buffer)).resolves.toBe(false);
 
-  const manyEntriesZip = await JSZip.loadAsync(bytes);
-  for (let i = 0; i < 2_505; i += 1) {
-    manyEntriesZip.file(`word/media/pad-${i}.bin`, "");
+  // Literal <!ENTITY ...> inside an XML comment or CDATA section remains valid.
+  const withCommentAndCdataZip = await JSZip.loadAsync(baseBytes);
+  withCommentAndCdataZip.file(
+    "word/document.xml",
+    originalDocXml
+      .replace("<w:body>", '<w:body><!-- <!ENTITY x "comment"> -->')
+      .replace("</w:t>", '<![CDATA[<!ENTITY x "cdata">]]></w:t>'),
+  );
+  const literalArchive = await withCommentAndCdataZip.generateAsync({ type: "uint8array" });
+  await expect(validateDocxPackage(literalArchive.slice().buffer)).resolves.toBe(true);
+});
+
+function buildZipWithTotalRawRecords(
+  validZipBytes: Uint8Array,
+  targetTotalRecords: number,
+  options?: { duplicateName?: string; zip64?: boolean },
+): Uint8Array {
+  const duplicateName = options?.duplicateName ?? "pad.bin";
+  const view = new DataView(
+    validZipBytes.buffer,
+    validZipBytes.byteOffset,
+    validZipBytes.byteLength,
+  );
+  let eocdOffset = -1;
+  for (let pos = validZipBytes.byteLength - 22; pos >= 0; pos -= 1) {
+    if (view.getUint32(pos, true) === 0x06054b50) {
+      eocdOffset = pos;
+      break;
+    }
   }
-  const manyEntriesArchive = await manyEntriesZip.generateAsync({ type: "uint8array" });
-  await expect(validateDocxPackage(manyEntriesArchive.slice().buffer)).resolves.toBe(false);
+  if (eocdOffset === -1) throw new Error("EOCD not found");
+
+  const existingEntries = view.getUint16(eocdOffset + 10, true);
+  const extraDuplicateRecords = Math.max(0, targetTotalRecords - existingEntries);
+  const existingCdSize = view.getUint32(eocdOffset + 12, true);
+  const existingCdOffset = view.getUint32(eocdOffset + 16, true);
+  const nameBytes = Buffer.from(duplicateName, "utf8");
+
+  // Local file header for an empty stored entry (30 + nameLen bytes) at offset existingCdOffset
+  const localHeader = Buffer.alloc(30 + nameBytes.length);
+  localHeader.writeUInt32LE(0x04034b50, 0);
+  localHeader.writeUInt16LE(20, 4);
+  localHeader.writeUInt16LE(nameBytes.length, 26);
+  nameBytes.copy(localHeader, 30);
+
+  // One central-directory record template pointing to that local header
+  const cdRecord = Buffer.alloc(46 + nameBytes.length);
+  cdRecord.writeUInt32LE(0x02014b50, 0);
+  cdRecord.writeUInt16LE(20, 4);
+  cdRecord.writeUInt16LE(20, 6);
+  cdRecord.writeUInt16LE(nameBytes.length, 28);
+  cdRecord.writeUInt32LE(existingCdOffset, 42);
+  nameBytes.copy(cdRecord, 46);
+
+  const extraCd = Buffer.concat(
+    Array.from({ length: extraDuplicateRecords }, () => cdRecord),
+  );
+  const newCdOffset = existingCdOffset + localHeader.length;
+  const newCdSize = existingCdSize + extraCd.length;
+  const totalEntries = existingEntries + extraDuplicateRecords;
+
+  const zip64Trailers: Buffer[] = [];
+  if (options?.zip64) {
+    const zip64EocdOffset = newCdOffset + newCdSize;
+    const zip64Eocd = Buffer.alloc(56);
+    zip64Eocd.writeUInt32LE(0x06064b50, 0);
+    zip64Eocd.writeBigUInt64LE(44n, 4);
+    zip64Eocd.writeUInt16LE(45, 12);
+    zip64Eocd.writeUInt16LE(45, 14);
+    zip64Eocd.writeBigUInt64LE(BigInt(totalEntries), 24);
+    zip64Eocd.writeBigUInt64LE(BigInt(totalEntries), 32);
+    zip64Eocd.writeBigUInt64LE(BigInt(newCdSize), 40);
+    zip64Eocd.writeBigUInt64LE(BigInt(newCdOffset), 48);
+
+    const zip64Locator = Buffer.alloc(20);
+    zip64Locator.writeUInt32LE(0x07064b50, 0);
+    zip64Locator.writeBigUInt64LE(BigInt(zip64EocdOffset), 8);
+    zip64Locator.writeUInt32LE(1, 16);
+    zip64Trailers.push(zip64Eocd, zip64Locator);
+  }
+
+  const newEocd = Buffer.alloc(22);
+  newEocd.writeUInt32LE(0x06054b50, 0);
+  const eocdEntries = options?.zip64 ? 0xffff : Math.min(totalEntries, 0xffff);
+  newEocd.writeUInt16LE(eocdEntries, 8);
+  newEocd.writeUInt16LE(eocdEntries, 10);
+  newEocd.writeUInt32LE(options?.zip64 ? 0xffffffff : newCdSize, 12);
+  newEocd.writeUInt32LE(options?.zip64 ? 0xffffffff : newCdOffset, 16);
+
+  return new Uint8Array(
+    Buffer.concat([
+      Buffer.from(validZipBytes.subarray(0, existingCdOffset)),
+      localHeader,
+      Buffer.from(
+        validZipBytes.subarray(existingCdOffset, existingCdOffset + existingCdSize),
+      ),
+      extraCd,
+      ...zip64Trailers,
+      newEocd,
+    ]),
+  );
+}
+
+it("enforces the 2,500 raw central-directory record cap before JSZip.loadAsync, including duplicate names and ZIP64", async () => {
+  const baseBytes = await Packer.toBuffer(
+    new Document({ sections: [{ children: [new Paragraph("Entry cap check")] }] }),
+  );
+  const baseZip = await JSZip.loadAsync(baseBytes);
+  const minimal = new JSZip();
+  for (const required of ["[Content_Types].xml", "_rels/.rels", "word/document.xml"]) {
+    minimal.file(required, await baseZip.file(required)!.async("nodebuffer"));
+  }
+  const minimalBytes = await minimal.generateAsync({ type: "uint8array" });
+
+  // Exactly 2,500 raw central-directory records (duplicate "pad.bin" entries) -> accepted
+  const atLimit = buildZipWithTotalRawRecords(minimalBytes, 2_500);
+  await expect(validateDocxPackage(atLimit.slice().buffer)).resolves.toBe(true);
+
+  // 2,501 raw central-directory records with duplicate "pad.bin" names
+  // (collapses to only 6 unique keys in JSZip!) -> rejected BEFORE JSZip.loadAsync
+  const overLimit = buildZipWithTotalRawRecords(minimalBytes, 2_501);
+  const loadSpy = vi.spyOn(JSZip, "loadAsync");
+  await expect(validateDocxPackage(overLimit.slice().buffer)).resolves.toBe(false);
+  expect(loadSpy).not.toHaveBeenCalled();
+
+  // ZIP64 EOCD declaring 2,501 raw records -> rejected BEFORE JSZip.loadAsync
+  const zip64OverLimit = buildZipWithTotalRawRecords(minimalBytes, 2_501, {
+    zip64: true,
+  });
+  await expect(validateDocxPackage(zip64OverLimit.slice().buffer)).resolves.toBe(
+    false,
+  );
+  expect(loadSpy).not.toHaveBeenCalled();
 });
