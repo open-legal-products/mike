@@ -25,42 +25,89 @@ const docxXmlParser = new XMLParser({
 
 type XmlElement = Record<string, unknown>;
 
-function hasXmlDoctypeOrEntityDeclaration(xml: string): boolean {
-  let index = 0;
+/**
+ * Single-pass O(N) XML declaration guard matching XML 1.0 tokenization:
+ * - Skips processing instructions (`<? ... ?>`), XML comments (`<!-- ... -->`),
+ *   and CDATA sections (`<![CDATA[ ... ]]>`) as atomic spans so literal text
+ *   inside them neither triggers false positives nor spoofs comment openers.
+ * - Rejects any other `<!` markup declaration (`<!DOCTYPE`, `<!ENTITY`,
+ *   `<!ATTLIST`, `<!ELEMENT`, conditional `<![...`, or malformed delimiter
+ *   variants such as `<!DOCTYPE/x>` or `<!ENTITY%x>`).
+ * - Walks element tags past closing `>` while respecting quoted attributes and
+ *   rejecting raw `<` inside tags/attribute values (XML 1.0 §3.1).
+ */
+function hasForbiddenXmlMarkupDeclaration(xml: string): boolean {
   const length = xml.length;
+  let index = 0;
   while (index < length) {
     const lt = xml.indexOf("<", index);
-    if (lt === -1 || lt + 2 >= length) return false;
-    if (xml.charCodeAt(lt + 1) !== 0x21 /* ! */) {
-      index = lt + 1;
+    if (lt === -1) return false;
+    if (lt + 1 >= length) return true;
+    const next = xml.charCodeAt(lt + 1);
+
+    if (next === 0x3f /* ? */) {
+      const endPi = xml.indexOf("?>", lt + 2);
+      if (endPi === -1) return true;
+      // XMLValidator stops at the first `?>` while OrderedObjParser skips
+      // quoted strings when searching for `?>`; reject any PI whose quotes do
+      // not close before `endPi` so the two parsers never desynchronize.
+      let piQuote = 0;
+      for (let p = lt + 2; p < endPi; p += 1) {
+        const ch = xml.charCodeAt(p);
+        if (piQuote !== 0) {
+          if (ch === piQuote) piQuote = 0;
+        } else if (ch === 0x22 /* " */ || ch === 0x27 /* ' */) {
+          piQuote = ch;
+        }
+      }
+      if (piQuote !== 0) return true;
+      index = endPi + 2;
       continue;
     }
-    if (xml.startsWith("<!--", lt)) {
-      const endComment = xml.indexOf("-->", lt + 4);
-      if (endComment === -1) return true;
-      index = endComment + 3;
-      continue;
-    }
-    if (xml.startsWith("<![CDATA[", lt)) {
-      const endCdata = xml.indexOf("]]>", lt + 9);
-      if (endCdata === -1) return true;
-      index = endCdata + 3;
-      continue;
-    }
-    const candidate = xml.slice(lt + 2, lt + 10);
-    if (/^(?:DOCTYPE|ENTITY)(?:[\s[>]|$)/i.test(candidate)) {
+
+    if (next === 0x21 /* ! */) {
+      if (xml.startsWith("<!--", lt)) {
+        const endComment = xml.indexOf("-->", lt + 4);
+        if (endComment === -1) return true;
+        index = endComment + 3;
+        continue;
+      }
+      if (xml.startsWith("<![CDATA[", lt)) {
+        const endCdata = xml.indexOf("]]>", lt + 9);
+        if (endCdata === -1) return true;
+        index = endCdata + 3;
+        continue;
+      }
       return true;
     }
-    index = lt + 2;
+
+    let cursor = lt + 1;
+    let quote = 0;
+    while (cursor < length) {
+      const ch = xml.charCodeAt(cursor);
+      if (quote !== 0) {
+        if (ch === 0x3c /* < */) return true;
+        if (ch === quote) quote = 0;
+      } else if (ch === 0x22 /* " */ || ch === 0x27 /* ' */) {
+        quote = ch;
+      } else if (ch === 0x3e /* > */) {
+        break;
+      } else if (ch === 0x3c /* < */) {
+        return true;
+      }
+      cursor += 1;
+    }
+    if (cursor >= length) return true;
+    index = cursor + 1;
   }
   return false;
 }
 
 function parseDocxXml(xml: string): XmlElement {
   // Package XML must not define entities or depend on an external DTD;
-  // literal text inside XML comments or CDATA sections is ignored.
+  // literal text inside XML comments, CDATA sections, or PIs is ignored.
   if (
-    hasXmlDoctypeOrEntityDeclaration(xml) ||
+    hasForbiddenXmlMarkupDeclaration(xml) ||
     XMLValidator.validate(xml) !== true
   ) {
     throw new InvalidDocxPackageError();
@@ -226,13 +273,24 @@ const ZIP64_EOCD_LOCATOR_SIGNATURE = 0x07064b50;
 const ZIP64_EOCD_SIGNATURE = 0x06064b50;
 const ZIP_CENTRAL_DIR_FILE_SIGNATURE = 0x02014b50;
 const ZIP_EOCD_MIN_BYTES = 22;
-const ZIP_MAX_COMMENT_BYTES = 0xffff;
+
+function lastIndexOfZipSignature(view: DataView, signature: number): number {
+  for (let pos = view.byteLength - 4; pos >= 0; pos -= 1) {
+    if (view.getUint32(pos, true) === signature) {
+      return pos;
+    }
+  }
+  return -1;
+}
 
 /**
- * Counts raw central-directory file records directly from the ZIP / ZIP64
- * directory before `JSZip.loadAsync` allocates entry objects or collapses
- * duplicate filenames into `zip.files`. Returns `false` when no valid EOCD is
- * present so `JSZip.loadAsync` classifies malformed/mocked inputs as before.
+ * Counts the exact raw central-directory file records `JSZip.loadAsync` will
+ * parse — matching JSZip 3.10.x's `lastIndexOfSignature` EOCD lookup (even when
+ * trailing bytes follow EOCD), ZIP64 EOCD resolution, and `reader.zero`
+ * archive-origin adjustment when bytes precede the archive — before `JSZip`
+ * allocates entry objects or collapses duplicate filenames into `zip.files`.
+ * Returns `false` when no valid EOCD exists so `JSZip.loadAsync` classifies
+ * malformed/mocked inputs as before.
  */
 function exceedsZipCentralDirectoryRecordLimit(
   bytes: ArrayBuffer,
@@ -241,61 +299,93 @@ function exceedsZipCentralDirectoryRecordLimit(
   const totalLength = bytes.byteLength;
   if (totalLength < ZIP_EOCD_MIN_BYTES) return false;
   const view = new DataView(bytes);
-  const minEocdOffset = Math.max(
-    0,
-    totalLength - ZIP_EOCD_MIN_BYTES - ZIP_MAX_COMMENT_BYTES,
-  );
 
-  let eocdOffset = -1;
-  for (
-    let pos = totalLength - ZIP_EOCD_MIN_BYTES;
-    pos >= minEocdOffset;
-    pos -= 1
-  ) {
-    if (view.getUint32(pos, true) !== ZIP_EOCD_SIGNATURE) continue;
-    const commentLength = view.getUint16(pos + 20, true);
-    if (pos + ZIP_EOCD_MIN_BYTES + commentLength === totalLength) {
-      eocdOffset = pos;
-      break;
-    }
+  const eocdOffset = lastIndexOfZipSignature(view, ZIP_EOCD_SIGNATURE);
+  if (eocdOffset === -1 || eocdOffset + ZIP_EOCD_MIN_BYTES > totalLength) {
+    return false;
   }
-  if (eocdOffset === -1) return false;
+  const zipCommentLength = view.getUint16(eocdOffset + 20, true);
+  if (eocdOffset + ZIP_EOCD_MIN_BYTES + zipCommentLength > totalLength) {
+    return false;
+  }
 
+  const diskNumber = view.getUint16(eocdOffset + 4, true);
+  const diskWithCentralDirStart = view.getUint16(eocdOffset + 6, true);
+  const recordsOnDisk = view.getUint16(eocdOffset + 8, true);
   let declaredEntries = view.getUint16(eocdOffset + 10, true);
   let cdSize = view.getUint32(eocdOffset + 12, true);
   let cdOffset = view.getUint32(eocdOffset + 16, true);
+  let zip64EndOfCentralSize = 0;
 
-  if (
-    eocdOffset >= 20 &&
-    view.getUint32(eocdOffset - 20, true) === ZIP64_EOCD_LOCATOR_SIGNATURE
-  ) {
-    const zip64EocdOffsetBig = view.getBigUint64(eocdOffset - 12, true);
-    if (zip64EocdOffsetBig > BigInt(totalLength - 56)) return false;
-    const zip64Offset = Number(zip64EocdOffsetBig);
-    if (view.getUint32(zip64Offset, true) === ZIP64_EOCD_SIGNATURE) {
-      const entriesBig = view.getBigUint64(zip64Offset + 32, true);
-      if (entriesBig > BigInt(maxRecords)) return true;
-      declaredEntries = Number(entriesBig);
-      const cdSizeBig = view.getBigUint64(zip64Offset + 40, true);
-      const cdOffsetBig = view.getBigUint64(zip64Offset + 48, true);
-      if (
-        cdOffsetBig > BigInt(totalLength) ||
-        cdSizeBig > BigInt(totalLength) - cdOffsetBig
-      ) {
-        return false;
-      }
-      cdSize = Number(cdSizeBig);
-      cdOffset = Number(cdOffsetBig);
+  const isZip64 =
+    diskNumber === 0xffff ||
+    diskWithCentralDirStart === 0xffff ||
+    recordsOnDisk === 0xffff ||
+    declaredEntries === 0xffff ||
+    cdSize === 0xffffffff ||
+    cdOffset === 0xffffffff;
+
+  if (isZip64) {
+    const locatorOffset = lastIndexOfZipSignature(
+      view,
+      ZIP64_EOCD_LOCATOR_SIGNATURE,
+    );
+    if (locatorOffset === -1 || locatorOffset + 20 > totalLength) {
+      return false;
     }
+    const relOffsetBig = view.getBigUint64(locatorOffset + 8, true);
+    let zip64Offset = -1;
+    if (
+      relOffsetBig <= BigInt(totalLength - 4) &&
+      view.getUint32(Number(relOffsetBig), true) === ZIP64_EOCD_SIGNATURE
+    ) {
+      zip64Offset = Number(relOffsetBig);
+    } else {
+      zip64Offset = lastIndexOfZipSignature(view, ZIP64_EOCD_SIGNATURE);
+    }
+    if (zip64Offset === -1 || zip64Offset + 56 > totalLength) {
+      return false;
+    }
+
+    const zip64SizeBig = view.getBigUint64(zip64Offset + 4, true);
+    const recordsOnDiskBig = view.getBigUint64(zip64Offset + 24, true);
+    const entriesBig = view.getBigUint64(zip64Offset + 32, true);
+    const cdSizeBig = view.getBigUint64(zip64Offset + 40, true);
+    const cdOffsetBig = view.getBigUint64(zip64Offset + 48, true);
+    if (
+      entriesBig > BigInt(maxRecords) ||
+      recordsOnDiskBig > BigInt(maxRecords) ||
+      zip64SizeBig > BigInt(totalLength) ||
+      cdSizeBig > BigInt(totalLength) ||
+      cdOffsetBig > BigInt(totalLength)
+    ) {
+      return true;
+    }
+    zip64EndOfCentralSize = Number(zip64SizeBig);
+    declaredEntries = Number(entriesBig);
+    cdSize = Number(cdSizeBig);
+    cdOffset = Number(cdOffsetBig);
   }
 
   if (declaredEntries > maxRecords) return true;
-  if (cdOffset > totalLength || cdSize > totalLength - cdOffset) return false;
+
+  let expectedEocdOffset = cdOffset + cdSize;
+  if (isZip64) {
+    expectedEocdOffset += 20 + 12 + zip64EndOfCentralSize;
+  }
+  const extraBytes = eocdOffset - expectedEocdOffset;
+  if (extraBytes < 0) return false;
+  const zero =
+    extraBytes > 0 &&
+    view.getUint32(eocdOffset, true) !== ZIP_CENTRAL_DIR_FILE_SIGNATURE
+      ? extraBytes
+      : 0;
+
+  let cursor = zero + cdOffset;
+  if (cursor < 0 || cursor > totalLength) return false;
 
   let walkedRecords = 0;
-  let cursor = cdOffset;
-  const cdEnd = cdOffset + cdSize;
-  while (cursor + 46 <= cdEnd) {
+  while (cursor + 46 <= totalLength) {
     if (view.getUint32(cursor, true) !== ZIP_CENTRAL_DIR_FILE_SIGNATURE) {
       break;
     }

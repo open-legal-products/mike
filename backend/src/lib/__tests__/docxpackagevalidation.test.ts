@@ -60,33 +60,48 @@ it("accepts a package whose entries use Windows backslash separators", async () 
   await expect(validateDocxPackage(archive.slice().buffer)).resolves.toBe(true);
 });
 
-it("rejects <!ENTITY declarations inside XML markup while allowing literal text in comments and CDATA", async () => {
+it("rejects <!DOCTYPE and <!ENTITY declarations (including non-space delimiters and PI-comment spoofing) while allowing literal text in comments, CDATA, and PIs", async () => {
   const baseBytes = await Packer.toBuffer(
     new Document({ sections: [{ children: [new Paragraph("Clause body")] }] }),
   );
-
-  // Inject <!ENTITY ...> inside <w:body> (which fast-xml-parser XMLValidator
-  // otherwise accepts without the entity-declaration guard).
-  const withEntityZip = await JSZip.loadAsync(baseBytes);
-  const originalDocXml = await withEntityZip.file("word/document.xml")!.async("string");
+  const baseZip = await JSZip.loadAsync(baseBytes);
+  const originalDocXml = await baseZip.file("word/document.xml")!.async("string");
   expect(originalDocXml).toContain("<w:body>");
-  withEntityZip.file(
-    "word/document.xml",
-    originalDocXml.replace("<w:body>", '<w:body><!ENTITY x "boom">'),
-  );
-  const entityArchive = await withEntityZip.generateAsync({ type: "uint8array" });
-  await expect(validateDocxPackage(entityArchive.slice().buffer)).resolves.toBe(false);
 
-  // Literal <!ENTITY ...> inside an XML comment or CDATA section remains valid.
-  const withCommentAndCdataZip = await JSZip.loadAsync(baseBytes);
-  withCommentAndCdataZip.file(
+  for (const forbiddenPayload of [
+    '<w:body><!ENTITY x "boom">',
+    '<w:body><!ENTITY/x "boom">',
+    '<w:body><!DOCTYPE/x>',
+    '<w:body><?x <!-- ?><!DOCTYPE d><!-- -->',
+    '<w:body><?p a="?> <!--"?><!DOCTYPE d><!-- -->',
+    '<w:body><w:p note="<!--"><!DOCTYPE d><!-- --></w:p>',
+  ]) {
+    const mutatedZip = await JSZip.loadAsync(baseBytes);
+    mutatedZip.file(
+      "word/document.xml",
+      originalDocXml.replace("<w:body>", forbiddenPayload),
+    );
+    const archive = await mutatedZip.generateAsync({ type: "uint8array" });
+    await expect(validateDocxPackage(archive.slice().buffer)).resolves.toBe(
+      false,
+    );
+  }
+
+  // Literal <!ENTITY ...> inside an XML comment, CDATA section, or processing instruction remains valid.
+  const literalZip = await JSZip.loadAsync(baseBytes);
+  literalZip.file(
     "word/document.xml",
     originalDocXml
-      .replace("<w:body>", '<w:body><!-- <!ENTITY x "comment"> -->')
+      .replace(
+        "<w:body>",
+        '<w:body><?app note="<!ENTITY x>"?><!-- <!ENTITY x "comment"> -->',
+      )
       .replace("</w:t>", '<![CDATA[<!ENTITY x "cdata">]]></w:t>'),
   );
-  const literalArchive = await withCommentAndCdataZip.generateAsync({ type: "uint8array" });
-  await expect(validateDocxPackage(literalArchive.slice().buffer)).resolves.toBe(true);
+  const literalArchive = await literalZip.generateAsync({ type: "uint8array" });
+  await expect(validateDocxPackage(literalArchive.slice().buffer)).resolves.toBe(
+    true,
+  );
 });
 
 function buildZipWithTotalRawRecords(
@@ -209,5 +224,36 @@ it("enforces the 2,500 raw central-directory record cap before JSZip.loadAsync, 
   await expect(validateDocxPackage(zip64OverLimit.slice().buffer)).resolves.toBe(
     false,
   );
+  expect(loadSpy).not.toHaveBeenCalled();
+
+  // Trailing byte appended after EOCD on a 2,501-record archive -> still rejected BEFORE JSZip.loadAsync
+  const withTrailingByte = Buffer.concat([
+    Buffer.from(overLimit),
+    Buffer.from([0x00]),
+  ]);
+  await expect(
+    validateDocxPackage(
+      withTrailingByte.buffer.slice(
+        withTrailingByte.byteOffset,
+        withTrailingByte.byteOffset + withTrailingByte.byteLength,
+      ),
+    ),
+  ).resolves.toBe(false);
+  expect(loadSpy).not.toHaveBeenCalled();
+
+  // Prepended byte before a 2,501-record archive whose EOCD count lies and claims 4 ->
+  // origin-adjusted directory walk still counts all 2,501 records and rejects BEFORE JSZip.loadAsync
+  const spoofedEocd = Buffer.from(overLimit);
+  spoofedEocd.writeUInt16LE(4, spoofedEocd.length - 22 + 8);
+  spoofedEocd.writeUInt16LE(4, spoofedEocd.length - 22 + 10);
+  const withPrependedByte = Buffer.concat([Buffer.from([0x58]), spoofedEocd]);
+  await expect(
+    validateDocxPackage(
+      withPrependedByte.buffer.slice(
+        withPrependedByte.byteOffset,
+        withPrependedByte.byteOffset + withPrependedByte.byteLength,
+      ),
+    ),
+  ).resolves.toBe(false);
   expect(loadSpy).not.toHaveBeenCalled();
 });
