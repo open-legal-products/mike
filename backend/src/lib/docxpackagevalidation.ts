@@ -306,7 +306,7 @@ function exceedsZipCentralDirectoryRecordLimit(
 
   const diskNumber = view.getUint16(eocdOffset + 4, true);
   const diskWithCentralDirStart = view.getUint16(eocdOffset + 6, true);
-  const recordsOnDisk = view.getUint16(eocdOffset + 8, true);
+  let recordsOnDisk = view.getUint16(eocdOffset + 8, true);
   let declaredEntries = view.getUint16(eocdOffset + 10, true);
   let cdSize = view.getUint32(eocdOffset + 12, true);
   let cdOffset = view.getUint32(eocdOffset + 16, true);
@@ -329,20 +329,17 @@ function exceedsZipCentralDirectoryRecordLimit(
       return false;
     }
     const locatorDisksCount = view.getUint32(locatorOffset + 16, true);
-    if (locatorDisksCount > 1) return false;
+    if (locatorDisksCount > 1) return true;
     const relOffsetBig = view.getBigUint64(locatorOffset + 8, true);
     // JSZip 3.10.x reads 8-byte fields with bitwise 32-bit shifts, discarding
     // the upper 32 bits; reject any locator offset outside the archive buffer
     // before fallback so a 2^32-wrapped locator cannot steer JSZip and this
     // precheck to different ZIP64 EOCD records.
-    if (relOffsetBig > BigInt(totalLength)) {
+    if (relOffsetBig + 4n > BigInt(totalLength)) {
       return true;
     }
     let zip64Offset = -1;
-    if (
-      relOffsetBig <= BigInt(totalLength - 4) &&
-      view.getUint32(Number(relOffsetBig), true) === ZIP64_EOCD_SIGNATURE
-    ) {
+    if (view.getUint32(Number(relOffsetBig), true) === ZIP64_EOCD_SIGNATURE) {
       zip64Offset = Number(relOffsetBig);
     } else {
       zip64Offset = lastIndexOfZipSignature(view, ZIP64_EOCD_SIGNATURE);
@@ -366,12 +363,16 @@ function exceedsZipCentralDirectoryRecordLimit(
       return true;
     }
     zip64EndOfCentralSize = Number(zip64SizeBig);
+    recordsOnDisk = Number(recordsOnDiskBig);
     declaredEntries = Number(entriesBig);
     cdSize = Number(cdSizeBig);
     cdOffset = Number(cdOffsetBig);
   }
 
-  if (declaredEntries > maxRecords) return true;
+  if (declaredEntries > maxRecords || recordsOnDisk > maxRecords) return true;
+  if (!isZip64 && (cdSize > totalLength || cdOffset > totalLength)) {
+    return true;
+  }
 
   let expectedEocdOffset = cdOffset + cdSize;
   if (isZip64) {

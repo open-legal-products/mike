@@ -280,6 +280,49 @@ it("enforces the 2,500 raw central-directory record cap before JSZip.loadAsync, 
   ).resolves.toBe(false);
   expect(loadSpy).not.toHaveBeenCalled();
 
+  // ZIP64 locator disksCount values > 1 (including 0x80000000..0xFFFFFFFF, which JSZip reads as negative signed int32) -> rejected BEFORE JSZip.loadAsync
+  for (const badDisksCount of [2, 0x80000000, 0xffffffff]) {
+    const zip64BadDisks = Buffer.from(zip64OverLimit);
+    const locatorPos = zip64BadDisks.length - 22 - 20;
+    zip64BadDisks.writeUInt32LE(badDisksCount, locatorPos + 16);
+    await expect(
+      validateDocxPackage(
+        zip64BadDisks.buffer.slice(
+          zip64BadDisks.byteOffset,
+          zip64BadDisks.byteOffset + zip64BadDisks.byteLength,
+        ),
+      ),
+    ).resolves.toBe(false);
+    expect(loadSpy).not.toHaveBeenCalled();
+  }
+
+  // Non-ZIP64 EOCD with signed-negative 32-bit cdSize (0xffffff00 -> -256 in JSZip) and 2,501 central-directory records placed after EOCD -> rejected BEFORE JSZip.loadAsync
+  const overLimitBuf = Buffer.from(overLimit);
+  const overEocdPos = overLimitBuf.length - 22;
+  const overCdSize = overLimitBuf.readUInt32LE(overEocdPos + 12);
+  const overCdOffset = overLimitBuf.readUInt32LE(overEocdPos + 16);
+  const localSection = overLimitBuf.subarray(0, overCdOffset);
+  const cdSection = overLimitBuf.subarray(overCdOffset, overCdOffset + overCdSize);
+  const earlyEocdOffset = localSection.length;
+  const postEocdCdOffset = earlyEocdOffset + 256; // postEocdCdOffset + (-256) === earlyEocdOffset in JSZip
+  const postEocdArchive = Buffer.alloc(postEocdCdOffset + cdSection.length + 4);
+  localSection.copy(postEocdArchive, 0);
+  postEocdArchive.writeUInt32LE(0x06054b50, earlyEocdOffset);
+  postEocdArchive.writeUInt16LE(1, earlyEocdOffset + 8);
+  postEocdArchive.writeUInt16LE(1, earlyEocdOffset + 10);
+  postEocdArchive.writeUInt32LE(0xffffff00, earlyEocdOffset + 12);
+  postEocdArchive.writeUInt32LE(postEocdCdOffset, earlyEocdOffset + 16);
+  cdSection.copy(postEocdArchive, postEocdCdOffset);
+  await expect(
+    validateDocxPackage(
+      postEocdArchive.buffer.slice(
+        postEocdArchive.byteOffset,
+        postEocdArchive.byteOffset + postEocdArchive.byteLength,
+      ),
+    ),
+  ).resolves.toBe(false);
+  expect(loadSpy).not.toHaveBeenCalled();
+
   // Trailing byte appended after EOCD on a 2,501-record archive -> still rejected BEFORE JSZip.loadAsync
   const withTrailingByte = Buffer.concat([
     Buffer.from(overLimit),
