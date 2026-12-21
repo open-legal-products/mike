@@ -11,6 +11,7 @@ import {
   reviewWithPlaybook,
 } from "../../../playbooks/playbooks.service";
 import { catalogKeyFromSkillId, findCatalogSkill } from "../../../../lib/skillCatalog";
+import { rankSkills, skillSummary } from "../../../../lib/skillSearch";
 import { teamOrgIdOf } from "../../../../lib/personalOrgs";
 import type { ConnectorOwner } from "../../../../lib/connectorOwner";
 import {
@@ -1217,14 +1218,32 @@ export async function runToolCalls(
         }
       }
     } else if (tc.function.name === "list_skills") {
-      const list = skillStore
-        ? Array.from(skillStore.entries())
-            .filter(([, skill]) => skill.listed !== false)
-            .map(([id, w]) => ({
-              id,
-              title: spotlightFilename(w.title, nonce),
-            }))
+      const listed = skillStore
+        ? Array.from(skillStore.entries()).filter(([, skill]) => skill.listed !== false)
         : [];
+      const query = typeof args.query === "string" ? args.query.trim() : "";
+      let list: { id: string; title: string; description?: string }[];
+      if (query) {
+        const searchable = listed.map(([id, s]) => ({
+          id,
+          title: s.title,
+          summary: skillSummary(s.skill_md),
+        }));
+        const byId = new Map(searchable.map((skill) => [skill.id, skill]));
+        list = rankSkills(query, searchable, 5).map(({ id }) => {
+          const match = byId.get(id)!;
+          return {
+            id,
+            title: spotlightFilename(match.title, nonce),
+            description: nonce ? spotlight(match.summary, nonce) : match.summary,
+          };
+        });
+      } else {
+        list = listed.map(([id, s]) => ({
+          id,
+          title: spotlightFilename(s.title, nonce),
+        }));
+      }
       toolResults.push({
         role: "tool",
         tool_call_id: tc.id,

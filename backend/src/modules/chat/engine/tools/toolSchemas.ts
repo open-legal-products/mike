@@ -112,8 +112,17 @@ export const SKILL_TOOLS = [
     function: {
       name: "list_skills",
       description:
-        "List all skills available to the user. Returns each skill's ID and title. Call this when the user asks to run a skill, apply a template, or you need to discover what skills exist.",
-      parameters: { type: "object", properties: {} },
+        "List skills available to the user. Without query, returns every skill's ID and title. With query, returns up to 5 skills that best match it by keyword, each with a short description; an empty list means none matched, so answer without a skill or call again without query. Call this when the user asks to run a skill, apply a template, or you need to discover what skills exist.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description:
+              "Optional. The user's task in a few plain words, such as 'review commercial lease' or 'GDPR data subject access request'.",
+          },
+        },
+      },
     },
   },
   {
