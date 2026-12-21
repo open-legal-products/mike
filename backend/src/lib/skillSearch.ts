@@ -33,7 +33,7 @@ export function tokenize(text: string): string[] {
  */
 export function skillSummary(skillMd: string, title?: string): string {
   let body = skillMd;
-  const heading = skillMd.match(/^\s*(#+)\s*([^\r\n]*?)\s*(?:\r?\n|$)/);
+  const heading = skillMd.match(/^\s*(#+)[ \t]*([^\r\n]*?)(?:[ \t]+#+)?[ \t]*(?:\r?\n|$)/);
   if (heading) {
     const normalizedHeading = heading[2].replace(/\s+/g, " ").toLowerCase();
     const isDuplicateTitle =

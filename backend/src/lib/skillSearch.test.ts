@@ -23,6 +23,12 @@ describe("skillSummary", () => {
     expect(skillSummary("# Review NDA\n\nCheck the\n  confidentiality terms.", "Review NDA")).toBe("Check the confidentiality terms.");
   });
 
+  it("drops a duplicate title heading that ends with closing hashes", () => {
+    expect(skillSummary("# Review NDA #\n\nCheck the confidentiality terms.", "Review NDA")).toBe(
+      "Check the confidentiality terms.",
+    );
+  });
+
   it("preserves leading ## section headings that do not duplicate the title", () => {
     expect(skillSummary("## Indemnity\nCheck the provision for one-sided risk.", "Contract checks")).toBe(
       "## Indemnity Check the provision for one-sided risk.",
