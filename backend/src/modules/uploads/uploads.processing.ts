@@ -1078,7 +1078,7 @@ export async function processUploadJob(
   const checkLease = () => {
     if (!active()) throw leaseLost();
   };
-  const renew = async () => {
+  const renewOnce = async () => {
     checkLease();
     const sentAt = Date.now();
     try {
@@ -1091,6 +1091,14 @@ export async function processUploadJob(
     }
     checkLease();
     expiresAt = Math.max(expiresAt, sentAt + leaseMs);
+  };
+  // One renewal at a time. If two overlapped, the older could commit last and
+  // leave the database with an earlier expiry than the one checked here.
+  let lastRenewal: Promise<void> = Promise.resolve();
+  const renew = () => {
+    const next = lastRenewal.then(renewOnce);
+    lastRenewal = next.catch(() => {});
+    return next;
   };
   const heartbeat: NodeJS.Timeout = setInterval(() => {
     if (!active()) {
@@ -1223,6 +1231,12 @@ export async function processUploadJob(
         await deleteFileBestEffort(file.sealed_storage_path, "sealed-source-after-process");
         await renew();
       }
+    } else if (file.status === "completed") {
+      // An earlier claim can save the result and lose its lease before
+      // deleting the source. Session cleanup skips completed files.
+      checkLease();
+      markStage("sealed-source-after-process");
+      await deleteFileBestEffort(file.sealed_storage_path, "sealed-source-after-process");
     }
   } finally {
     clearInterval(heartbeat);

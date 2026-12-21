@@ -2013,6 +2013,62 @@ describe("upload processing", () => {
     },
   );
 
+  it("waits for a slow heartbeat before sending the next renewal", async () => {
+    const job = { id: "job-1", session_id: baseSession.id, file_id: baseFile.id, attempts: 1 };
+    const bytes = Buffer.from("legacy word document");
+    const file = { ...baseFile, filename: "draft.doc", file_type: "doc", expected_size_bytes: bytes.length };
+    let finishHeartbeat!: (result: QueryResult) => void;
+    const slowHeartbeat = new Promise<QueryResult>((resolve) => { finishHeartbeat = resolve; });
+    const db = fakeDb({
+      upload_processing_jobs: [
+        { data: job }, { data: job },
+        slowHeartbeat as unknown as QueryResult,
+        ...Array.from({ length: 5 }, () => ({ data: job })),
+      ],
+      upload_sessions: [{ data: baseSession }],
+      upload_session_files: [{ data: file }],
+      documents: [{ data: { id: file.resource_id, user_id: baseSession.user_id } }],
+    });
+    const renewals = () => db.calls.filter((call) =>
+      call.table === "upload_processing_jobs" && !!(call.payload as { locked_at?: string }).locked_at,
+    ).length;
+    mocks.createFileReadStream.mockImplementation(() => Readable.from([bytes]));
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    mocks.officeFileToPdf.mockImplementationOnce(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+      return "/tmp/converted.pdf";
+    });
+    try {
+      const running = processUploadJob(db as never, job.id, "worker-1");
+      await vi.waitFor(() => expect(mocks.recordAudit).toHaveBeenCalledOnce());
+      // Let the finished conversion reach its own renewal.
+      for (let tick = 0; tick < 20; tick += 1) await new Promise((resolve) => setImmediate(resolve));
+      expect(renewals()).toBe(2);
+      expect(mocks.deleteFile).not.toHaveBeenCalled();
+
+      finishHeartbeat({ data: job });
+      await running;
+      expect(renewals()).toBe(4);
+      expect(mocks.deleteFile).toHaveBeenCalledWith(file.sealed_storage_path);
+    } finally {
+      finishHeartbeat({ data: job });
+      vi.useRealTimers();
+    }
+  });
+
+  it("deletes the sealed source a previous claim left after saving the result", async () => {
+    const job = { id: "job-1", session_id: baseSession.id, file_id: baseFile.id, attempts: 2 };
+    const db = fakeDb({
+      upload_processing_jobs: [{ data: job }, { data: job }],
+      upload_sessions: [{ data: baseSession }],
+      upload_session_files: [{ data: { ...baseFile, status: "completed" } }],
+    });
+    await processUploadJob(db as never, job.id, "worker-2");
+    expect(mocks.deleteFile).toHaveBeenCalledExactlyOnceWith(baseFile.sealed_storage_path);
+    expect(mocks.createFileReadStream).not.toHaveBeenCalled();
+    expect(db.calls.some((call) => call.table === "upload_session_files")).toBe(false);
+  });
+
   it("claims for the whole pool from one loop, with the per-user cap", async () => {
     vi.useFakeTimers();
     const db = fakeDb();
