@@ -60,6 +60,7 @@ type StreamChatCall = {
   callbacks?: {
     onToolCallStart?: (call: ReturnType<typeof delegate> & { invalid?: true }) => void;
     onContentDelta?: (text: string) => void;
+    onStopNotice?: (notice: string) => void;
     onUsage?: (
       usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number },
       finishReason: string,
@@ -303,6 +304,25 @@ describe("runLLMStream delegation", () => {
 
     expect(subagentRuns).toBe(1);
     expect(delegationsIn(result.events)).toMatchObject([{ status: "completed" }]);
+  });
+
+  it("marks a provider cutoff as incomplete for the parent and the saved transcript even without usage", async () => {
+    const params = baseParams();
+    const parentResults = parentDelegates([delegate("d1")], async (child) => {
+      child.callbacks?.onContentDelta?.("Reviewed the first clause.");
+      child.callbacks?.onStopNotice?.(" Output limit reached.");
+      return { fullText: "Reviewed the first clause. Output limit reached." };
+    });
+
+    const result = await runLLMStream(params);
+    const [task] = delegationsIn(result.events);
+    expect(task.status).toBe("incomplete");
+    expect(parentResults[0][0].content).toContain("brief is partial");
+    expect(parentResults[0][0].content).toContain("Reviewed the first clause.");
+    expect(params.subagentRuns.save).toHaveBeenCalledWith(
+      task.delegation_id, "incomplete", expect.anything(),
+    );
+    expect(result.fullText).toBe("Answer");
   });
 
   it("returns a partial brief when a subagent runs out of budget, and the answer goes on", async () => {
