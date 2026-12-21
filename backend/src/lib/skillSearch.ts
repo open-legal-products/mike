@@ -27,12 +27,23 @@ export function tokenize(text: string): string[] {
 }
 
 /**
- * The opening of a skill's instructions, without its leading `# Title`
- * heading, as a short description. Installed skills store only the
- * instruction body, not the SKILL.md `description`.
+ * The opening of a skill's instructions, stripping a leading heading only
+ * when it duplicates the skill title, as a short description. Installed
+ * skills store only the instruction body, not the SKILL.md `description`.
  */
-export function skillSummary(skillMd: string): string {
-  const body = skillMd.replace(/^\s*#[^\n]*\n/, "");
+export function skillSummary(skillMd: string, title?: string): string {
+  let body = skillMd;
+  const heading = skillMd.match(/^\s*(#+)\s*([^\r\n]*?)\s*(?:\r?\n|$)/);
+  if (heading) {
+    const normalizedHeading = heading[2].replace(/\s+/g, " ").toLowerCase();
+    const isDuplicateTitle =
+      title !== undefined
+        ? normalizedHeading === title.trim().replace(/\s+/g, " ").toLowerCase()
+        : heading[1] === "#";
+    if (isDuplicateTitle) {
+      body = skillMd.slice(heading[0].length);
+    }
+  }
   return body.replace(/\s+/g, " ").trim().slice(0, SUMMARY_CHARS);
 }
 

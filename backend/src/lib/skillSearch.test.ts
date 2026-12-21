@@ -19,8 +19,20 @@ describe("tokenize", () => {
 });
 
 describe("skillSummary", () => {
-  it("drops the title heading and collapses whitespace", () => {
-    expect(skillSummary("# Review NDA\n\nCheck the\n  confidentiality terms.")).toBe("Check the confidentiality terms.");
+  it("drops the leading heading when it duplicates the title and collapses whitespace", () => {
+    expect(skillSummary("# Review NDA\n\nCheck the\n  confidentiality terms.", "Review NDA")).toBe("Check the confidentiality terms.");
+  });
+
+  it("preserves leading ## section headings that do not duplicate the title", () => {
+    expect(skillSummary("## Indemnity\nCheck the provision for one-sided risk.", "Contract checks")).toBe(
+      "## Indemnity Check the provision for one-sided risk.",
+    );
+  });
+
+  it("preserves leading # headings that do not duplicate the title", () => {
+    expect(skillSummary("# Indemnity\nCheck the provision for one-sided risk.", "Contract checks")).toBe(
+      "# Indemnity Check the provision for one-sided risk.",
+    );
   });
 
   it("caps the summary length", () => {
@@ -56,6 +68,17 @@ describe("rankSkills", () => {
       { id: "c", title: "Merger", summary: "" },
     ];
     expect(rankSkills("merger", twins, 2).map((result) => result.id)).toEqual(["a", "b"]);
+  });
+
+  it("matches keywords in preserved section headings", () => {
+    const withSectionHeading: SearchableSkill[] = [
+      {
+        id: "contract-checks",
+        title: "Contract checks",
+        summary: skillSummary("## Indemnity\nCheck the provision for one-sided risk.", "Contract checks"),
+      },
+    ];
+    expect(rankSkills("indemnity", withSectionHeading).map((result) => result.id)).toEqual(["contract-checks"]);
   });
 
   it("is deterministic", () => {

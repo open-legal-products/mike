@@ -1227,7 +1227,7 @@ export async function runToolCalls(
         const searchable = listed.map(([id, s]) => ({
           id,
           title: s.title,
-          summary: skillSummary(s.skill_md),
+          summary: skillSummary(s.skill_md, s.title),
         }));
         const byId = new Map(searchable.map((skill) => [skill.id, skill]));
         list = rankSkills(query, searchable, 5).map(({ id }) => {
