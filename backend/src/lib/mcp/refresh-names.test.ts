@@ -7,6 +7,7 @@ vi.mock("@modelcontextprotocol/sdk/client/index.js", () => ({ Client: class {
 vi.mock("@modelcontextprotocol/sdk/client/streamableHttp.js", () => ({ StreamableHTTPClientTransport: class {} }));
 vi.mock("./client", async (original) => ({ ...(await original<typeof import("./client")>()), validateRemoteMcpUrl: async (url: string) => url }));
 vi.mock("./oauth", async (original) => ({ ...(await original<typeof import("./oauth")>()), completeMcpConnectorOAuthAuthorization: mocks.completeOAuth, discoverOAuthMetadata: async () => { throw new Error("not OAuth"); } }));
+import { McpOAuthRequiredError } from "./oauth";
 import { openaiToolName } from "./client";
 import { McpRefreshSupersededError } from "./errors";
 import { completeUserMcpConnectorOAuth, buildUserMcpTools, executeMcpToolCall, executeMcpToolOnServer, executeApprovedMcpToolCall, getUserMcpConnector, listUserMcpConnectors, planMcpToolCall, setUserMcpToolEnabled, refreshUserMcpConnectorTools } from "./servers";
@@ -17,7 +18,7 @@ import type { ConnectorRow, Db, ToolCacheRow } from "./types";
 // connector/raw-name conflict target of schema.sql. Optional limits model
 // PostgREST's response cap (after filtering/ordering) and gateway ID limits.
 // This is NOT a live DB test.
-function fixture(names = ["get-status"], limits: { responseCap?: number; idLimit?: number; pageErrorAfter?: string; pageError?: Error; beforeUpsert?: () => Promise<void>; beforeToolUpdate?: () => Promise<void> } = {}) {
+function fixture(names = ["get-status"], limits: { lookupError?: Error; responseCap?: number; idLimit?: number; pageErrorAfter?: string; pageError?: Error; beforeUpsert?: () => Promise<void>; beforeToolUpdate?: () => Promise<void> } = {}) {
     const connector: ConnectorRow = {
         id: "c1", user_id: "u1", name: "Account", transport: "streamable_http",
         server_url: "https://example.com/mcp", auth_type: "none", enabled: true,
@@ -112,7 +113,7 @@ function fixture(names = ["get-status"], limits: { responseCap?: number; idLimit
                 if (update && table === "user_mcp_connector_tools") await limits.beforeToolUpdate?.();
                 return resolve(result());
             },
-            single: async () => ({ data: table === "user_mcp_connectors" ? { ...connector } : result().data[0] ?? null, error: null }),
+            single: async () => limits.lookupError ? { data: null, error: limits.lookupError } : ({ data: table === "user_mcp_connectors" ? { ...connector } : result().data[0] ?? null, error: null }),
             maybeSingle: async () => ({ data: null, error: null }),
             insert: async () => ({ error: null }),
             upsert: async (incoming: Record<string, unknown>[], options: { onConflict: string }) => {
@@ -139,6 +140,13 @@ beforeEach(() => {
     mocks.connect.mockResolvedValue(undefined);
     mocks.callTool.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
 });
+it("keeps the OAuth prompt when checking the failed discovery also fails", async () => {
+    const { connector, db } = fixture([], { lookupError: new Error("Lookup unavailable") });
+    const required = new McpOAuthRequiredError();
+    mocks.listTools.mockRejectedValueOnce(required);
+    await expect(refreshUserMcpConnectorTools("u1", connector.id, db)).rejects.toBe(required);
+});
+
 function listed(names: string[]) {
     mocks.listTools.mockResolvedValue({ tools: names.map(name => ({ name, inputSchema: { type: "object" }, annotations: { readOnlyHint: true } })) });
 }

@@ -392,8 +392,10 @@ export async function refreshUserMcpConnectorTools(
     ).catch(async (error: unknown) => {
         // Registration must not clean up a connector refreshed by another caller,
         // including when this superseded caller's discovery itself failed.
-        const current = await loadConnector(userId, connectorId, db);
-        if (current.refresh_generation !== generation) throw new McpRefreshSupersededError();
+        const current = await loadConnector(userId, connectorId, db).catch(() => null);
+        // The cleanup write checks its reservation independently. A failed
+        // read here must not turn an OAuth prompt into a failed registration.
+        if (current && current.refresh_generation !== generation) throw new McpRefreshSupersededError();
         throw error;
     });
 

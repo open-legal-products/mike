@@ -27,8 +27,10 @@ begin
   if tg_op <> 'UPDATE' then
     update public.user_mcp_connectors set refresh_generation = gen_random_uuid()
       where id = case when tg_op = 'DELETE' then old.connector_id else new.connector_id end;
-  elsif row(new.connector_id, new.grant_id, new.authorization_server, new.token_endpoint, new.client_id, new.resource)
-     is distinct from row(old.connector_id, old.grant_id, old.authorization_server, old.token_endpoint, old.client_id, old.resource) then
+  elsif row(new.connector_id, new.grant_id, coalesce(new.authorization_server, ''),
+            new.token_endpoint, new.client_id, coalesce(new.resource, ''))
+     is distinct from row(old.connector_id, old.grant_id, coalesce(old.authorization_server, ''),
+            old.token_endpoint, old.client_id, coalesce(old.resource, '')) then
     -- Reassignment invalidates both discoveries; acquire both parents in a
     -- stable order before changing either fence.
     perform id from public.user_mcp_connectors

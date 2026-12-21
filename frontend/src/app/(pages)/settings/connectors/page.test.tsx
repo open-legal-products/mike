@@ -523,7 +523,8 @@ describe("ConnectorsPage OAuth poll cancellation", () => {
         ).toBeTruthy();
     });
 
-    it("reloads Installed when backend cleanup leaves a connector behind", async () => {
+    it.each(["connector_cleanup_failed", "mcp_refresh_superseded"])(
+      "reloads Installed when creation retains the connector (%s)", async (code) => {
         const connector = makeSummary({
             name: "Retained connector",
             serverUrl: "https://retained.example/mcp",
@@ -536,7 +537,7 @@ describe("ConnectorsPage OAuth poll cancellation", () => {
                 message:
                     "Connector validation failed, and the incomplete connector could not be removed. Remove it from Installed before trying again.",
                 status: 409,
-                code: "connector_cleanup_failed",
+                code,
             }),
         );
 
@@ -561,6 +562,10 @@ describe("ConnectorsPage OAuth poll cancellation", () => {
         });
 
         expect(listMcpConnectors).toHaveBeenCalledTimes(2);
+        if (code === "mcp_refresh_superseded") {
+            expect(screen.getByText("Connector setup changed")).toBeTruthy();
+            expect(deleteMcpConnector).not.toHaveBeenCalled();
+        }
         expect(
             screen.getByRole("switch", { name: "Retained connector connector" }),
         ).toBeTruthy();
@@ -768,7 +773,7 @@ describe("ConnectorsPage suggested connectors", () => {
         );
         expect(startMcpConnectorOAuth).toHaveBeenCalledWith("notion-1");
         expect(refreshMcpConnectorTools).toHaveBeenCalledTimes(1);
-        expect(screen.queryByText("Connector added")).toBeNull();
+        expect(screen.queryByText("Connector setup changed")).toBeNull();
         // Once installed, the preset leaves Discover.
         expect(
             screen.queryByRole("button", { name: "Add Notion connector" }),

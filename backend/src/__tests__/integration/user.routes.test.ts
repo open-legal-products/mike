@@ -4,6 +4,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // per-workspace cases alone make more requests than its default allows.
 vi.hoisted(() => { process.env.RATE_LIMIT_DATA_DELETE_MAX = "1000"; });
 import request from "supertest";
+import * as mcpConnectors from "../../lib/mcpConnectors";
+import { McpOAuthCatalogueError } from "../../lib/mcp/errors";
 import { AppError } from "../../lib/appError";
 
 // Every unexpected 5xx these routes answer is ONE Sentry event, reported by
@@ -2155,6 +2157,21 @@ describe("user.routes", () => {
 
     // ── GET /user/mcp-connectors/oauth/finish (popup hand-off page) ───────
     describe("GET /user/mcp-connectors/oauth/finish", () => {
+        it("shows saved authorization when only the tool refresh failed", async () => {
+            const finish = vi.spyOn(mcpConnectors, "completeUserMcpConnectorOAuth")
+                .mockRejectedValueOnce(new McpOAuthCatalogueError("connector-1", new Error("Refresh interrupted")));
+            try {
+                const res = await request(app)
+                    .get("/user/mcp-connectors/oauth/finish?state=s&code=c")
+                    .set(...AUTH);
+                expect(res.text).toContain("<h1>Authorization saved</h1>");
+                expect(res.text).toContain("refresh the connector from Installed");
+                expect(res.text).not.toContain("Authorization failed");
+            } finally {
+                finish.mockRestore();
+            }
+        });
+
         // The 400 path (missing state/code) renders the same popup HTML via
         // the same header helper as the success path, without needing any
         // real OAuth machinery — so it is the regression probe for both.

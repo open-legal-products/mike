@@ -176,6 +176,11 @@ function mcpOAuthPopupHtml(payload: {
 }, nonce: string) {
     const targetOrigin = new URL(frontendUrl()).origin;
     const targetUrl = frontendUrl();
+    const saved = payload.authorizationSaved && payload.catalogueRefreshed === false;
+    const heading = saved ? "Authorization saved" : payload.success ? "Authorization complete" : "Authorization failed";
+    const instruction = saved
+        ? "Return to Mike and refresh the connector from Installed. You’re already authorized."
+        : payload.success ? "You can return to Mike." : "Return to Mike and try connecting again.";
     // `detail` carries the attacker-controllable ?error= query value into this
     // inline script. JSON.stringify does not escape "<", so a payload of
     // "</script><script>…" would break out of the script element; escaping
@@ -201,8 +206,8 @@ function mcpOAuthPopupHtml(payload: {
   </head>
   <body>
     <main>
-      <h1>${payload.success ? "Authorization complete" : "Authorization failed"}</h1>
-      <p>${payload.success ? "You can return to Mike." : "Return to Mike and try connecting again."}</p>
+      <h1>${heading}</h1>
+      <p>${instruction}</p>
     </main>
     <script nonce="${nonce}">
       const message = ${message};

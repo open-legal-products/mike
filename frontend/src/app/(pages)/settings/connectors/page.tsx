@@ -1027,6 +1027,15 @@ function WorkspaceConnectors({
           setAddStep("success");
         }
       } catch (err) {
+        if (err instanceof MikeApiError && err.code === "mcp_refresh_superseded") {
+          closeAddModal();
+          await loadConnectors();
+          setError({
+            title: "Connector setup changed",
+            message: "Another update interrupted setup. Check Installed and refresh the connector there.",
+          });
+          return;
+        }
         if (err instanceof McpOAuthCatalogueNotRefreshedError) {
           createdConnector = null;
           closeAddModal();
