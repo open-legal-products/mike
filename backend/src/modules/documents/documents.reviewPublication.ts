@@ -7,6 +7,7 @@ import { applyDocxEdits } from "../../lib/docxEditEngine";
 import type { EditInput } from "../../lib/docxTrackedChanges";
 import { contentSha256 } from "../../lib/documentVersions";
 import { deleteFileBestEffort, downloadFile, uploadFile } from "../../lib/storage";
+import { strictAccessReads } from "../../lib/strictAccessReads";
 import type { Db } from "../../lib/supabase";
 import { profileAttributionName } from "../../lib/userLookup";
 import { processDocumentTextInline } from "./documents.indexing";
@@ -43,30 +44,6 @@ export type PreparedReviewEdits = {
     context_before: string; context_after: string; reason?: string;
   }[];
 };
-
-/**
- * Access helpers intentionally fail closed on some query errors. A review
- * needs to distinguish that outage from a genuine reader-only document, or
- * it would permanently record a misleading text-only result. Restrict this
- * throwing read view to authorization; keep the same permission ladder and
- * authenticated-email grants, without changing other callers' behavior.
- */
-function strictAccessReads(db: Db): Db {
-  type ReadBuilder = { throwOnError(): unknown };
-  const client = db as unknown as {
-    from(table: string): { select(...args: unknown[]): ReadBuilder };
-    rpc(...args: unknown[]): ReadBuilder;
-  };
-  return Object.assign(Object.create(db), {
-    from(table: string) {
-      const query = client.from(table);
-      const select = query.select.bind(query);
-      query.select = (...args) => select(...args).throwOnError() as ReadBuilder;
-      return query;
-    },
-    rpc: (...args: unknown[]) => client.rpc(...args).throwOnError(),
-  }) as Db;
-}
 
 /**
  * Null means a real access/source/matching refusal, never an IO failure. An

@@ -131,8 +131,13 @@ function fakeDb(
 ) {
   const calls: Array<{ table: string; operation: string; payload?: unknown; options?: unknown }> = [];
   class Query {
+    private throws = false;
     constructor(private readonly table: string) {}
     select() {
+      return this;
+    }
+    throwOnError() {
+      this.throws = true;
       return this;
     }
     insert() {
@@ -175,9 +180,8 @@ function fakeDb(
       return this;
     }
     single() {
-      return Promise.resolve(
-        singleResults[this.table]?.shift() ?? { data: null, error: null },
-      );
+      const result = singleResults[this.table]?.shift() ?? { data: null, error: null };
+      return this.throws && result.error ? Promise.reject(result.error) : Promise.resolve(result);
     }
     maybeSingle() {
       return this.single();
@@ -1552,7 +1556,7 @@ describe("upload processing", () => {
   });
 
   it("resumes an unfinished document without writing its original placement again", async () => {
-    const document = { id: createdFile.resource_id, user_id: baseSession.user_id, folder_id: "moved" };
+    const document = { id: createdFile.resource_id, user_id: baseSession.user_id, project_id: "project-1", folder_id: "moved" };
     const db = fakeDb({
       documents: [
         { data: { ...document, status: "processing" } },
@@ -1579,6 +1583,43 @@ describe("upload processing", () => {
       .rejects.toThrow("upload_destination_changed");
     expect(db.from).not.toHaveBeenCalledWith("document_versions");
     expect(mocks.copyFile).not.toHaveBeenCalled();
+  });
+
+  it("returns the library folder a standalone document was moved to while processing", async () => {
+    const document = {
+      id: createdFile.resource_id, user_id: baseSession.user_id,
+      project_id: null, folder_id: null, library_folder_id: "library-folder",
+    };
+    const db = fakeDb({
+      documents: [
+        { data: { ...document, status: "processing" } },
+        { data: { ...document, status: "ready" } },
+      ],
+    });
+    await expect(processUploadFile(db as never, baseSession, createdFile))
+      .resolves.toMatchObject({ folder_id: "library-folder", status: "ready" });
+  });
+
+  it("retries instead of refusing when the access lookup for a ready document fails", async () => {
+    const job = { id: "job-1", session_id: baseSession.id, file_id: createdFile.id, attempts: 2, locked_by: "worker-2" };
+    const db = fakeDb({
+      upload_processing_jobs: Array.from({ length: 5 }, () => ({ data: job })),
+      upload_sessions: [{ data: baseSession }],
+      upload_session_files: [{ data: { ...createdFile, status: "processing" } }],
+      documents: [{ data: {
+        id: createdFile.resource_id, user_id: baseSession.user_id, status: "ready",
+        current_version_id: "v2", project_id: "project-1",
+      } }],
+      projects: [{ error: new Error("project lookup unavailable") }],
+    });
+    await processUploadJob(db as never, job.id, job.locked_by);
+    expect(db.calls).toContainEqual(expect.objectContaining({
+      table: "upload_processing_jobs", payload: expect.objectContaining({ status: "queued" }),
+    }));
+    expect(db.calls).not.toContainEqual(expect.objectContaining({
+      payload: expect.objectContaining({ error_code: "upload_destination_changed" }),
+    }));
+    expect(mocks.deleteFile).not.toHaveBeenCalled();
   });
 
   it("leaves a ready document alone when the active version lookup fails", async () => {

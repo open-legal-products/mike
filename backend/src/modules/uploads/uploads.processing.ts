@@ -49,6 +49,7 @@ import {
   uploadFileFromPath,
   versionStorageKey,
 } from "../../lib/storage";
+import { strictAccessReads } from "../../lib/strictAccessReads";
 import { createServerSupabase, type Db } from "../../lib/supabase";
 import { ExtractionBusyError, ExtractionLimitError, withBackgroundExtraction } from "../../lib/extraction/isolated";
 import { isAllocationFailure } from "../../lib/extraction/limits";
@@ -529,6 +530,16 @@ async function requireSealedFile(
   }
 }
 
+// The user can move a document while it is processing, so its folder comes
+// from the current row, not from the scope the upload started in.
+function currentFolderId(document: {
+  project_id?: string | null;
+  folder_id?: string | null;
+  library_folder_id?: string | null;
+}): string | null {
+  return (document.project_id ? document.folder_id : document.library_folder_id) ?? null;
+}
+
 // A worker can finish the document and lose its lease before saving the
 // upload result. Read the current version before touching the sealed source,
 // which the earlier worker may already have removed.
@@ -548,8 +559,9 @@ async function resumeCreatedDocument(db: Db, session: UploadSessionRow, file: Up
     throw new UploadDestinationChangedError();
   if (document.status !== "ready") return null;
 
-  // The document may now belong to a different project or workspace.
-  const access = await ensureDocAccess(document, session.user_id, session.user_email, db);
+  // The document may now belong to a different project or workspace. A failed
+  // lookup throws, so the job retries instead of recording a refusal.
+  const access = await ensureDocAccess(document, session.user_id, session.user_email, strictAccessReads(db));
   if (!access.ok) throw new UploadDestinationChangedError();
   const { data: version, error: versionError } = await db
     .from("document_versions")
@@ -567,7 +579,7 @@ async function resumeCreatedDocument(db: Db, session: UploadSessionRow, file: Up
     ...version,
     owner_email: null,
     owner_display_name: uploader?.display_name ?? null,
-    folder_id: document.project_id ? document.folder_id : document.library_folder_id ?? null,
+    folder_id: currentFolderId(document),
   };
 }
 
@@ -705,10 +717,7 @@ async function processCreatedDocument(
     owner_email: null,
     owner_display_name: uploader?.display_name ?? null,
     filename: file.filename,
-    folder_id:
-      scope === "library"
-        ? ((document.library_folder_id as string | null | undefined) ?? null)
-        : ((document.folder_id as string | null | undefined) ?? null),
+    folder_id: currentFolderId(document),
     active_version_number: 1,
   };
 }
