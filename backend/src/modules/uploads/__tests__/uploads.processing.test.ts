@@ -150,7 +150,8 @@ function fakeDb(
       calls.push({ table: this.table, operation: "delete" });
       return this;
     }
-    eq() {
+    eq(column: string, value: unknown) {
+      if (column === "locked_by") leaseFilters.push(value);
       return this;
     }
     is() {
@@ -187,8 +188,10 @@ function fakeDb(
     }
   }
 
+  const leaseFilters: unknown[] = [];
   return {
     calls,
+    leaseFilters,
     from: vi.fn((table: string) => new Query(table)),
     rpc: vi.fn(async (name: string, args: { p_version?: Record<string, unknown> }): Promise<QueryResult> => name === "create_document_version"
       ? { data: { ...args.p_version, version_number: args.p_version?.version_number ?? 3 }, error: null }
@@ -1929,6 +1932,86 @@ describe("upload processing", () => {
 
     expect(await readdir(processingTempRoot)).toEqual([]);
   });
+
+  it("keeps two claims of the same job in one pool distinct through completion", async () => {
+    vi.useFakeTimers();
+    const job = { id: "job-1", session_id: baseSession.id, file_id: baseFile.id };
+    const db = fakeDb({
+      upload_processing_jobs: Array.from({ length: 4 }, () => ({ data: job })),
+      upload_sessions: [{ data: baseSession }, { data: baseSession }],
+      upload_session_files: Array.from({ length: 2 }, () => ({ data: { ...baseFile, status: "completed" } })),
+    });
+    const claims: string[] = [];
+    db.rpc.mockImplementation(async (name, args) => {
+      if (name !== "claim_upload_processing_job" || claims.length === 2) return { data: null };
+      claims.push((args as { target_worker_id: string }).target_worker_id);
+      return { data: job.id };
+    });
+    mocks.createServerSupabase.mockReturnValue(db);
+    const stop = startUploadProcessingWorkers({ concurrency: 2, maxRunningPerUser: 2 });
+    try {
+      await withInstantTempSweep(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(new Set(claims).size).toBe(2);
+        // Both the initial read and the final update must use the claim's own token.
+        expect(db.leaseFilters.sort()).toEqual([...claims, ...claims].sort());
+      });
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["deadline", "missed renewals", "lost lease", "renewed after a transient error"])(
+    "checks ownership before publishing a slow conversion (%s)",
+    async (reason) => {
+      const job = { id: "job-1", session_id: baseSession.id, file_id: baseFile.id, attempts: 1 };
+      const bytes = Buffer.from("legacy word document");
+      const file = { ...baseFile, filename: "draft.doc", file_type: "doc", expected_size_bytes: bytes.length };
+      const db = fakeDb({
+        upload_processing_jobs: [
+          { data: job }, { data: job },
+          reason === "renewed after a transient error"
+            ? { error: new Error("temporary database interruption") }
+            : { data: reason === "lost lease" ? null : job },
+          ...Array.from({ length: 9 }, () => ({ data: job })),
+        ],
+        upload_sessions: [{ data: baseSession }],
+        upload_session_files: [{ data: file }],
+        documents: [{ data: { id: file.resource_id, user_id: baseSession.user_id } }],
+      });
+      mocks.createFileReadStream.mockImplementation(() => Readable.from([bytes]));
+      vi.stubEnv("UPLOAD_JOB_WALL_CLOCK_MS", reason === "deadline" ? "60000" : "900000");
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      mocks.officeFileToPdf.mockImplementationOnce(async () => {
+        if (reason === "renewed after a transient error") await vi.advanceTimersByTimeAsync(360_000);
+        else if (reason === "lost lease") await vi.advanceTimersByTimeAsync(60_000);
+        else vi.setSystemTime(Date.now() + (reason === "deadline" ? 60_000 : 300_000));
+        return "/tmp/converted.pdf";
+      });
+      try {
+        if (reason === "renewed after a transient error") {
+          await processUploadJob(db as never, job.id, "worker-1");
+          expect(mocks.uploadFileFromPath).toHaveBeenCalledOnce();
+          expect(mocks.recordAudit).toHaveBeenCalledOnce();
+          expect(mocks.deleteFile).toHaveBeenCalledWith(file.sealed_storage_path);
+          expect(vi.getTimerCount()).toBe(0);
+          return;
+        }
+        await expect(processUploadJob(db as never, job.id, "worker-1"))
+          .rejects.toThrow("upload_job_lease_lost");
+        expect(mocks.officeFileToPdf).toHaveBeenCalledOnce();
+        expect(mocks.uploadFileFromPath).not.toHaveBeenCalled();
+        expect(db.rpc).not.toHaveBeenCalledWith("create_document_version", expect.anything());
+        expect(mocks.recordAudit).not.toHaveBeenCalled();
+        expect(mocks.deleteFile).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("claims for the whole pool from one loop, with the per-user cap", async () => {
     vi.useFakeTimers();

@@ -22,13 +22,13 @@
 
 import type { PollFailureGate, PollFailureVerdict } from "../../lib/observability/pollFailureGate";
 
-export type ClaimLoopOptions = {
+export type ClaimLoopOptions<Claim = string> = {
   /** Jobs allowed to run at once. */
   concurrency: number;
   /** Claim the next job, or null when none is ready. */
-  claim: () => Promise<string | null>;
+  claim: () => Promise<Claim | null>;
   /** Process one claimed job. */
-  run: (jobId: string) => Promise<void>;
+  run: (claim: Claim) => Promise<void>;
   /** First interval between claims of an empty queue. */
   idleDelayMs: number;
   /** Ceiling the idle interval doubles up to. */
@@ -45,7 +45,7 @@ export type ClaimLoop = {
   stop(): void;
 };
 
-export function startClaimLoop(options: ClaimLoopOptions): ClaimLoop {
+export function startClaimLoop<Claim>(options: ClaimLoopOptions<Claim>): ClaimLoop {
   const concurrency = Math.max(1, Math.floor(options.concurrency));
   const baseIdleDelayMs = Math.max(1, options.idleDelayMs);
   const maxIdleDelayMs = Math.max(baseIdleDelayMs, options.maxIdleDelayMs);
@@ -95,10 +95,10 @@ export function startClaimLoop(options: ClaimLoopOptions): ClaimLoop {
     try {
       while (!stopped && running < concurrency) {
         recheck = false;
-        const jobId = await options.claim();
+        const claim = await options.claim();
         failures.success();
         if (stopped) break;
-        if (!jobId) {
+        if (claim === null) {
           if (recheck) continue;
           nextDelayMs = idleDelayMs;
           idleDelayMs = Math.min(idleDelayMs * 2, maxIdleDelayMs);
@@ -106,7 +106,7 @@ export function startClaimLoop(options: ClaimLoopOptions): ClaimLoop {
         }
         idleDelayMs = baseIdleDelayMs;
         running += 1;
-        void options.run(jobId).then(
+        void options.run(claim).then(
           () => settle(),
           (error: unknown) => settle({ error }),
         );
