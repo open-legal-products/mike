@@ -75,6 +75,7 @@ vi.mock("node:fs/promises", async (original) => {
     readFile: vi.fn(actual.readFile),
     mkdir: vi.fn(actual.mkdir),
     readdir: vi.fn(actual.readdir),
+    rm: vi.fn(actual.rm),
   };
 });
 vi.mock("../uploads.manifest", async (original) => ({
@@ -1913,7 +1914,7 @@ describe("upload processing", () => {
 
     it("does not reopen a completed file even if access has since changed", async () => {
       const db = scriptedDb([
-        { data: job }, { data: session }, { data: { ...baseFile, status: "completed" } }, { data: job },
+        { data: job }, { data: session }, { data: { ...baseFile, status: "completed" } }, { data: job }, { data: job },
       ]);
       await processUploadJob(db as never, job.id, job.locked_by);
       expect(db.from).not.toHaveBeenCalledWith("documents");
@@ -1937,7 +1938,7 @@ describe("upload processing", () => {
     vi.useFakeTimers();
     const job = { id: "job-1", session_id: baseSession.id, file_id: baseFile.id };
     const db = fakeDb({
-      upload_processing_jobs: Array.from({ length: 4 }, () => ({ data: job })),
+      upload_processing_jobs: Array.from({ length: 6 }, () => ({ data: job })),
       upload_sessions: [{ data: baseSession }, { data: baseSession }],
       upload_session_files: Array.from({ length: 2 }, () => ({ data: { ...baseFile, status: "completed" } })),
     });
@@ -1953,8 +1954,8 @@ describe("upload processing", () => {
       await withInstantTempSweep(async () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(new Set(claims).size).toBe(2);
-        // Both the initial read and the final update must use the claim's own token.
-        expect(db.leaseFilters.sort()).toEqual([...claims, ...claims].sort());
+        // The initial read, renewal and final update must use the claim's own token.
+        expect(db.leaseFilters.sort()).toEqual([...claims, ...claims, ...claims].sort());
       });
     } finally {
       stop();
@@ -2038,11 +2039,19 @@ describe("upload processing", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       return "/tmp/converted.pdf";
     });
+    // Removing the temporary files is the last I/O before the next renewal.
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    let artifactRemoved!: () => void;
+    const removal = new Promise<void>((resolve) => { artifactRemoved = resolve; });
+    vi.mocked(rm).mockImplementationOnce(async (...args) => {
+      await actual.rm(...args);
+      artifactRemoved();
+    });
     try {
       const running = processUploadJob(db as never, job.id, "worker-1");
-      await vi.waitFor(() => expect(mocks.recordAudit).toHaveBeenCalledOnce());
-      // Let the finished conversion reach its own renewal.
-      for (let tick = 0; tick < 20; tick += 1) await new Promise((resolve) => setImmediate(resolve));
+      await removal;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mocks.recordAudit).toHaveBeenCalledOnce();
       expect(renewals()).toBe(2);
       expect(mocks.deleteFile).not.toHaveBeenCalled();
 
@@ -2059,7 +2068,7 @@ describe("upload processing", () => {
   it("deletes the sealed source a previous claim left after saving the result", async () => {
     const job = { id: "job-1", session_id: baseSession.id, file_id: baseFile.id, attempts: 2 };
     const db = fakeDb({
-      upload_processing_jobs: [{ data: job }, { data: job }],
+      upload_processing_jobs: [{ data: job }, { data: job }, { data: job }],
       upload_sessions: [{ data: baseSession }],
       upload_session_files: [{ data: { ...baseFile, status: "completed" } }],
     });
@@ -2067,6 +2076,19 @@ describe("upload processing", () => {
     expect(mocks.deleteFile).toHaveBeenCalledExactlyOnceWith(baseFile.sealed_storage_path);
     expect(mocks.createFileReadStream).not.toHaveBeenCalled();
     expect(db.calls.some((call) => call.table === "upload_session_files")).toBe(false);
+  });
+
+  it("leaves a completed file's source alone when another claim holds the job", async () => {
+    const job = { id: "job-1", session_id: baseSession.id, file_id: baseFile.id, attempts: 2 };
+    const db = fakeDb({
+      // The renewal matches no row: the job was reclaimed after the first read.
+      upload_processing_jobs: [{ data: job }, { data: null }],
+      upload_sessions: [{ data: baseSession }],
+      upload_session_files: [{ data: { ...baseFile, status: "completed" } }],
+    });
+    await expect(processUploadJob(db as never, job.id, "worker-2"))
+      .rejects.toThrow("upload_job_lease_lost");
+    expect(mocks.deleteFile).not.toHaveBeenCalled();
   });
 
   it("claims for the whole pool from one loop, with the per-user cap", async () => {

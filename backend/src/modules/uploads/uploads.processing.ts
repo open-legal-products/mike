@@ -1234,7 +1234,7 @@ export async function processUploadJob(
     } else if (file.status === "completed") {
       // An earlier claim can save the result and lose its lease before
       // deleting the source. Session cleanup skips completed files.
-      checkLease();
+      await renew();
       markStage("sealed-source-after-process");
       await deleteFileBestEffort(file.sealed_storage_path, "sealed-source-after-process");
     }
