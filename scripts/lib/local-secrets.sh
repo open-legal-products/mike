@@ -218,6 +218,63 @@ generate_storage_credentials() {
     done
 }
 
+# The bundled Supabase's JWT secret and the two keys signed with it, which
+# docker-compose.yml reads from the compose-root .env. Postgres, Auth and
+# PostgREST accept any token signed with the secret, so each install needs
+# its own: Supabase's published demo secret and the demo keys signed with it
+# count as unset and are replaced. A key already set to anything else is left
+# alone (docker/supabase-guard.mjs checks at start that the secret signed
+# it). No secret is generated under keys that are already set, because
+# they would stop working: the operator is told to supply the one that
+# signed them. Keys are signed by supabase-keys.mjs with Node, which receives
+# the secret in its environment, never on its command line.
+SUPABASE_DEMO_JWT_SECRET=super-secret-jwt-token-with-at-least-32-characters-long
+# KEY=role=the published demo key for that role.
+SUPABASE_DEMO_KEYS=(
+    "SUPABASE_PUBLISHABLE_KEY=anon=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0"
+    "SUPABASE_SECRET_KEY=service_role=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU"
+)
+SUPABASE_KEYS_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/supabase-keys.mjs"
+
+generate_supabase_keys() {
+    local file=$1
+    local entry key rest role demo secret value set_keys=""
+    for entry in "${SUPABASE_DEMO_KEYS[@]}"; do
+        key=${entry%%=*}
+        rest=${entry#*=}
+        secret_unset "$file" "$key" "${rest#*=}" || set_keys="$set_keys $key"
+    done
+    if secret_unset "$file" SUPABASE_JWT_SECRET "$SUPABASE_DEMO_JWT_SECRET"; then
+        if [ -n "$set_keys" ]; then
+            echo "SUPABASE_JWT_SECRET: not generated, because${set_keys} is already set and would stop working. Set SUPABASE_JWT_SECRET in $file to the secret that signed it (docs/deployment.md, \"The bundled Supabase's JWT secret\")." >&2
+            return 1
+        fi
+        value=$(openssl rand -hex 32) || return 1
+        set_kv "$file" SUPABASE_JWT_SECRET "$value"
+        echo "SUPABASE_JWT_SECRET: generated"
+    else
+        echo "SUPABASE_JWT_SECRET: already set, left alone"
+    fi
+    secret=$(env_value "$file" SUPABASE_JWT_SECRET)
+    for entry in "${SUPABASE_DEMO_KEYS[@]}"; do
+        key=${entry%%=*}
+        rest=${entry#*=}
+        role=${rest%%=*}
+        demo=${rest#*=}
+        if ! secret_unset "$file" "$key" "$demo"; then
+            echo "$key: already set, left alone"
+            continue
+        fi
+        if ! command -v node >/dev/null 2>&1; then
+            echo "Node.js is required to sign $key" >&2
+            return 1
+        fi
+        value=$(SUPABASE_JWT_SECRET=$secret node "$SUPABASE_KEYS_SCRIPT" "$role") || return 1
+        set_kv "$file" "$key" "$value"
+        echo "$key: generated"
+    done
+}
+
 generate_secrets() {
     local file=$1
     local pair key value
