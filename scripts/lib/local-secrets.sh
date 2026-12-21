@@ -236,6 +236,24 @@ SUPABASE_DEMO_KEYS=(
 )
 SUPABASE_KEYS_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/supabase-keys.mjs"
 
+# Whether FILE assigns SUPABASE_JWT_SECRET so that Compose and env_value read
+# the same value: on one line, unquoted or plainly quoted, of characters
+# neither treats specially. Compose keeps a `#` with no blank before it,
+# expands `$`, and decodes escapes in double quotes; dotenv does none of
+# that, and a key signed with what dotenv reads would fail the guard.
+supabase_secret_plain() {
+    local file=$1 found first last kind line re
+    local safe='[A-Za-z0-9._~+/=:@%-]+'
+    found=$(dotenv_assignment "$file" SUPABASE_JWT_SECRET)
+    [ -n "$found" ] || return 1
+    IFS=$'\t' read -r first last _ kind _ <<<"$found"
+    { [ "$first" = "$last" ] && [ "$kind" = single ]; } || return 1
+    line=$(sed -n "${first}p" "$file")
+    line=${line%$'\r'}
+    re="^[[:space:]]*(export[[:space:]]+)?SUPABASE_JWT_SECRET=('${safe}'|\"${safe}\"|${safe})[[:space:]]*\$"
+    [[ $line =~ $re ]]
+}
+
 generate_supabase_keys() {
     local file=$1
     local entry key rest role demo secret value set_keys=""
@@ -267,6 +285,10 @@ generate_supabase_keys() {
         fi
         if ! command -v node >/dev/null 2>&1; then
             echo "Node.js is required to sign $key" >&2
+            return 1
+        fi
+        if ! supabase_secret_plain "$file"; then
+            echo "$key: not generated, because Compose may read SUPABASE_JWT_SECRET in $file differently from this script. Write it on one line as SUPABASE_JWT_SECRET=<value>, using only letters, digits and . _ ~ + / = : @ % - (openssl rand -hex 32 prints one), then run this again." >&2
             return 1
         fi
         value=$(SUPABASE_JWT_SECRET=$secret node "$SUPABASE_KEYS_SCRIPT" "$role") || return 1

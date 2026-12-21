@@ -771,7 +771,9 @@ missing, empty, or one of Supabase's published demo values, and never
 changes a secret that is already set. Two cases differ:
 
 - If you set your own `SUPABASE_JWT_SECRET`, it signs any missing key with
-  that secret.
+  that secret. Write it on one line, unquoted or in plain quotes, using only
+  letters, digits and `._~+/=:@%-`. Compose reads `#`, `$` and escapes
+  differently from the script, so it refuses to sign with any other value.
 - If a key is set to a non-demo value and there is no secret, it changes
   nothing and stops with a message naming `SUPABASE_JWT_SECRET`. Set it to
   the secret that signed the key, or delete both keys to start over.
