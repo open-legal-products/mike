@@ -347,6 +347,9 @@ choose their transport and whether a missing rendition is optional or fatal.
 - `createDocumentVersion` atomically allocates the version number, inserts the
   row, and activates it. Stable upload IDs are idempotent: a retry neither
   overwrites metadata nor reactivates an older version.
+- An upload retry leaves an existing document in its current folder. If the
+  document is ready, the worker checks access and uses its active version to
+  finish the upload session without copying the original file again.
 - `createDocumentVersions` commits a copy batch's versions and pointers together.
 - `activateDocumentVersion` validates that the version is live and belongs to the
   document. Use deferred activation when dependent edit rows must be saved first.
