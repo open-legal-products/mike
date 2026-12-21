@@ -4,6 +4,8 @@ import { localModelToleranceMiddleware } from "../llm/localModelMiddleware";
 
 const TOOL = "mcp_search_trademarks";
 const STOP = { unified: "stop", raw: "stop" } as const;
+const LENGTH = { unified: "length", raw: "max_tokens" } as const;
+const PARTIAL = '<tool_call>{"name":"generate_docx","arguments":{"sections":[{"content":"Fees capped at 50';
 const USAGE = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -38,7 +40,7 @@ function reasoningParts(parts: AnyPart[]): string {
         .join("");
 }
 
-async function runStream(deltas: string[], params: AnyPart = {}) {
+async function runStream(deltas: string[], finishReason: typeof STOP | typeof LENGTH = STOP) {
     const middleware = localModelToleranceMiddleware();
     const doStream = vi.fn().mockResolvedValue({
         stream: streamOf([
@@ -50,18 +52,78 @@ async function runStream(deltas: string[], params: AnyPart = {}) {
                 delta,
             })),
             { type: "text-end", id: "t1" },
-            { type: "finish", usage: USAGE, finishReason: STOP },
+            { type: "finish", usage: USAGE, finishReason },
         ]),
     });
     const doGenerate = vi.fn();
     const result = await middleware.wrapStream!({
         doStream,
         doGenerate,
-        params,
+        params: {},
         model: {} as AnyPart,
     } as AnyPart);
     return { parts: await collect(result.stream), doStream, doGenerate };
 }
+
+describe("local model output limits", () => {
+    const generated = {
+        content: [{ type: "text", text: "Drafting. " + PARTIAL }],
+        finishReason: LENGTH,
+        usage: USAGE,
+        warnings: [],
+    };
+
+    it("keeps the cutoff when generating directly", async () => {
+        const result = await localModelToleranceMiddleware().wrapGenerate!({
+            doGenerate: async () => generated,
+        } as AnyPart);
+        expect(result.content).toEqual([{ type: "text", text: "Drafting. " }]);
+        expect(result.finishReason).toEqual(LENGTH);
+    });
+
+    it("does not replay a partial document as a tool call", async () => {
+        const result = await localModelToleranceMiddleware().wrapStream!({
+            doGenerate: async () => generated,
+            params: { tools: [{ type: "function", name: "generate_docx" }] },
+        } as AnyPart);
+        const parts = await collect(result.stream);
+        expect(textParts(parts)).toBe("Drafting. ");
+        expect(parts.some((p) => p.type === "tool-call" || p.type === "error")).toBe(false);
+        expect(parts.at(-1)).toMatchObject({ finishReason: LENGTH, usage: USAGE });
+    });
+
+    it("preserves a provider's structured call and its cutoff reason on replay", async () => {
+        const call = {
+            type: "tool-call",
+            toolCallId: "real-1",
+            toolName: TOOL,
+            input: '{"query":"MIKE"}',
+        };
+        const result = await localModelToleranceMiddleware().wrapStream!({
+            doGenerate: async () => ({ ...generated, content: [call] }),
+            params: { tools: [{ type: "function", name: TOOL }] },
+        } as AnyPart);
+        const parts = await collect(result.stream);
+        expect(parts.filter((p) => p.type === "tool-call")).toEqual([call]);
+        expect(parts.at(-1)).toMatchObject({ finishReason: LENGTH });
+    });
+
+    it("still repairs the same missing closing syntax on an ordinary stop", async () => {
+        const { parts } = await runStream([PARTIAL]);
+        expect(parts).toContainEqual(expect.objectContaining({
+            type: "tool-call",
+            toolName: "generate_docx",
+        }));
+        expect(parts.at(-1)).toMatchObject({ finishReason: { unified: "tool-calls" } });
+    });
+
+    it("checks the final stream reason before repairing split markup", async () => {
+        const { parts } = await runStream(["Drafting. <tool", PARTIAL.slice(5)], LENGTH);
+        expect(textParts(parts)).toBe("Drafting. ");
+        expect(parts.some((p) => p.type === "tool-call" || p.type === "error")).toBe(false);
+        expect(parts.at(-1)).toMatchObject({ finishReason: LENGTH });
+    });
+});
 
 describe("localModelToleranceMiddleware — streaming", () => {
     it("passes an ordinary answer through untouched", async () => {

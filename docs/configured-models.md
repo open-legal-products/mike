@@ -101,6 +101,11 @@ wrapped in a middleware that:
   `<function=name>` blocks, DeepSeek DSML invocations, and single-key maps —
   into real tool calls, repairing malformed JSON where it can.
 
+If the provider reports that the reply reached its output limit (`length`),
+Mike skips tool calls described in that reply's text. Otherwise, repairing
+an unfinished argument could turn part of a document ID into a different ID.
+This rule does not discard structured calls supplied by the provider.
+
 A tolerant model answering a request that declares tools is served through the
 endpoint's non-streaming path, because these models interleave markup with
 prose in a way a partial stream cannot be reassembled from.
