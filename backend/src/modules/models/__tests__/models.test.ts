@@ -664,6 +664,34 @@ describe("GET /models/bedrock", () => {
         expect(JSON.stringify(response.body)).not.toMatch(/123456789012|a1b2c3d4e5f6|Acme/);
     });
 
+    it("signs catalog requests with the deployment's access key and hides its own profiles", async () => {
+        vi.stubEnv("AWS_BEARER_TOKEN_BEDROCK", "");
+        vi.stubEnv("BEDROCK_AWS_ACCESS_KEY_ID", "AKIABEDROCK");
+        vi.stubEnv("BEDROCK_AWS_SECRET_ACCESS_KEY", "bedrock-secret");
+        vi.stubEnv("BEDROCK_AWS_REGION", "us-east-1");
+        getUserApiKeys.mockResolvedValue({
+            bedrock: "AKIABEDROCK",
+            providerSettings: { bedrock: { region: "us-east-1" } },
+            keySources: { bedrock: "env" },
+        });
+        const operatorArn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4e5f6";
+        fetchMock.mockResolvedValueOnce(Response.json({ modelSummaries: [
+            { modelId: "test.chat-v1", modelArn: arn, modelName: "Chat", outputModalities: ["TEXT"], inferenceTypesSupported: ["ON_DEMAND"] },
+        ] })).mockResolvedValueOnce(Response.json({ inferenceProfileSummaries: [
+            { inferenceProfileId: "a1b2c3d4e5f6", inferenceProfileArn: operatorArn, inferenceProfileName: "Acme litigation team", type: "APPLICATION", status: "ACTIVE", models: [{ modelArn: arn }] },
+        ] }));
+        const response = await request(app).get("/models/bedrock");
+        vi.unstubAllEnvs();
+        expect(response.status).toBe(200);
+        expect(response.body.models).toEqual([{ id: "test.chat-v1", label: "Chat" }]);
+        const headers = new Headers(fetchMock.mock.calls[0][1].headers);
+        expect(headers.get("authorization")).toMatch(
+            /^AWS4-HMAC-SHA256 Credential=AKIABEDROCK\/\d{8}\/us-east-1\/bedrock\/aws4_request, /,
+        );
+        expect(headers.get("x-amz-date")).toMatch(/^\d{8}T\d{6}Z$/);
+        expect(JSON.stringify(response.body)).not.toMatch(/bedrock-secret|AKIABEDROCK|Acme/);
+    });
+
     it("still lists a user's own application profiles on their own key", async () => {
         const ownArn = "arn:aws:bedrock:us-east-1:210987654321:application-inference-profile/own";
         fetchMock.mockResolvedValueOnce(Response.json({ modelSummaries: [

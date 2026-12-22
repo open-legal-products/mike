@@ -68,6 +68,9 @@ const AMBIENT = [
   "GOOGLE_VERTEX_LOCATION",
   "AWS_BEARER_TOKEN_BEDROCK",
   "BEDROCK_AWS_REGION",
+  "BEDROCK_AWS_ACCESS_KEY_ID",
+  "BEDROCK_AWS_SECRET_ACCESS_KEY",
+  "BEDROCK_AWS_SESSION_TOKEN",
   "AWS_REGION",
   "AWS_DEFAULT_REGION",
   "AWS_PROFILE",
@@ -484,6 +487,18 @@ describe("Amazon Bedrock", () => {
     await expect(
       completePiText({ model: "bedrock/us.anthropic.claude-sonnet-5-5", user: "u", apiKeys: {} }),
     ).rejects.toThrow(message);
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("refuses the deployment's access key, which Pi cannot sign with, before connecting", async () => {
+    vi.stubEnv("BEDROCK_AWS_ACCESS_KEY_ID", "AKIABEDROCK");
+    vi.stubEnv("BEDROCK_AWS_SECRET_ACCESS_KEY", "bedrock-secret");
+    vi.stubEnv("BEDROCK_AWS_REGION", "eu-central-1");
+    const connect = vi.spyOn(http2, "connect");
+
+    await expect(streamPi(turn("bedrock/us.anthropic.claude-sonnet-5-5", {}))).rejects.toThrow(
+      "Amazon Bedrock models need a Bedrock API key in the desktop app",
+    );
     expect(connect).not.toHaveBeenCalled();
   });
 

@@ -133,6 +133,106 @@ describe("Amazon Bedrock adapter", () => {
     expect(headers.get("authorization")).toBe("Bearer env-key");
   });
 
+  describe("with the deployment's access key", () => {
+    function stubAccessKey() {
+      vi.stubEnv("AWS_BEARER_TOKEN_BEDROCK", "");
+      vi.stubEnv("BEDROCK_AWS_ACCESS_KEY_ID", "AKIABEDROCK");
+      vi.stubEnv("BEDROCK_AWS_SECRET_ACCESS_KEY", "bedrock-secret");
+      vi.stubEnv("BEDROCK_AWS_SESSION_TOKEN", "bedrock-session");
+      vi.stubEnv("BEDROCK_AWS_REGION", "eu-central-1");
+      // Ambient credentials, e.g. for S3, must never sign a model call.
+      vi.stubEnv("AWS_ACCESS_KEY_ID", "AKIAAMBIENT");
+      vi.stubEnv("AWS_SECRET_ACCESS_KEY", "ambient-secret");
+      vi.stubEnv("AWS_SESSION_TOKEN", "ambient-session");
+    }
+
+    it("signs Converse with SigV4 for the configured region, never with ambient keys", async () => {
+      stubAccessKey();
+      const fetchMock = vi.fn().mockResolvedValue(bedrockConverseResponse());
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        completeWithProvider({ model: "bedrock/amazon.nova-pro-v1:0", user: "x" }),
+      ).resolves.toBe("Review title");
+
+      const { url, headers } = requestOf(fetchMock);
+      expect(url).toBe(
+        "https://bedrock-runtime.eu-central-1.amazonaws.com/model/amazon.nova-pro-v1%3A0/converse",
+      );
+      expect(headers.get("authorization")).toMatch(
+        /^AWS4-HMAC-SHA256 Credential=AKIABEDROCK\/\d{8}\/eu-central-1\/bedrock\/aws4_request, /,
+      );
+      expect(headers.get("x-amz-security-token")).toBe("bedrock-session");
+    });
+
+    it("reads the key again for the store's environment entry, which holds only its id", async () => {
+      stubAccessKey();
+      const fetchMock = vi.fn().mockResolvedValue(bedrockConverseResponse());
+      vi.stubGlobal("fetch", fetchMock);
+
+      await completeWithProvider({
+        model: "bedrock/amazon.nova-pro-v1:0",
+        user: "x",
+        apiKeys: {
+          bedrock: "AKIABEDROCK",
+          providerSettings: { bedrock: { region: "eu-central-1" } },
+          keySources: { bedrock: "env" },
+        },
+      });
+
+      expect(requestOf(fetchMock).headers.get("authorization")).toMatch(
+        /^AWS4-HMAC-SHA256 Credential=AKIABEDROCK\//,
+      );
+    });
+
+    it("still sends a user's own API key as a bearer token", async () => {
+      stubAccessKey();
+      const fetchMock = vi.fn().mockResolvedValue(bedrockConverseResponse());
+      vi.stubGlobal("fetch", fetchMock);
+
+      await completeWithProvider({
+        model: "bedrock/amazon.nova-pro-v1:0",
+        user: "x",
+        apiKeys: {
+          bedrock: "user-bedrock-key",
+          providerSettings: { bedrock: { region: "eu-west-2" } },
+          keySources: { bedrock: "user" },
+        },
+      });
+
+      const { url, headers } = requestOf(fetchMock);
+      expect(url).toContain("bedrock-runtime.eu-west-2.amazonaws.com");
+      expect(headers.get("authorization")).toBe("Bearer user-bedrock-key");
+    });
+
+    it("prefers the deployment's API key when both are set", async () => {
+      stubAccessKey();
+      vi.stubEnv("AWS_BEARER_TOKEN_BEDROCK", "env-key");
+      const fetchMock = vi.fn().mockResolvedValue(bedrockConverseResponse());
+      vi.stubGlobal("fetch", fetchMock);
+
+      await completeWithProvider({ model: "bedrock/amazon.nova-pro-v1:0", user: "x" });
+
+      expect(requestOf(fetchMock).headers.get("authorization")).toBe("Bearer env-key");
+    });
+
+    it("is not configured by the standard AWS variables alone", async () => {
+      vi.stubEnv("AWS_BEARER_TOKEN_BEDROCK", "");
+      vi.stubEnv("BEDROCK_AWS_ACCESS_KEY_ID", "");
+      vi.stubEnv("BEDROCK_AWS_SECRET_ACCESS_KEY", "");
+      vi.stubEnv("BEDROCK_AWS_REGION", "eu-central-1");
+      vi.stubEnv("AWS_ACCESS_KEY_ID", "AKIAAMBIENT");
+      vi.stubEnv("AWS_SECRET_ACCESS_KEY", "ambient-secret");
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        completeWithProvider({ model: "bedrock/amazon.nova-pro-v1:0", user: "x" }),
+      ).rejects.toThrow(/Amazon Bedrock API key is not configured/);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
   // PR #608 regression: @ai-sdk/amazon-bedrock only sends
   // inferenceConfig.maxTokens when it is given one, so Bedrock's small
   // server-side default capped every Claude answer (thinking included),

@@ -1,8 +1,12 @@
+import { AwsV4Signer } from "aws4fetch";
+
 import type { Db } from "../../lib/supabase";
 import {
     bedrockCredentials,
     bedrockServiceUrl,
     envBedrockCredentials,
+    sameBedrockCredentials,
+    type BedrockCredentials,
 } from "../../lib/llm/cloudProviders";
 import { getEffectiveApiKeys } from "../../lib/providerCredentials/index";
 import { catalogFailureReason } from "./models.compatible";
@@ -10,6 +14,29 @@ import type { CatalogModel, CatalogResult } from "./models.types";
 
 function modelId(value: unknown): value is string {
     return typeof value === "string" && value.length > 0 && value.length <= 200 && !/\s/.test(value);
+}
+
+/**
+ * The headers that authenticate a catalog GET: the API key as a bearer
+ * token, or the access key's SigV4 signature for the "bedrock" service.
+ */
+async function catalogAuthHeaders(
+    url: string,
+    credentials: BedrockCredentials,
+): Promise<Record<string, string>> {
+    if ("apiKey" in credentials) {
+        return { Authorization: `Bearer ${credentials.apiKey}` };
+    }
+    const signed = await new AwsV4Signer({
+        url,
+        method: "GET",
+        service: "bedrock",
+        region: credentials.region,
+        accessKeyId: credentials.accessKeyId,
+        secretAccessKey: credentials.secretAccessKey,
+        sessionToken: credentials.sessionToken,
+    }).sign();
+    return Object.fromEntries(signed.headers);
 }
 
 /** Regional foundation models and account-visible inference profiles. No keys leave the backend. */
@@ -32,16 +59,17 @@ export async function listBedrockModels(
         ok: false, kind: "missing_api_key", code: "missing_api_key",
         detail: "An Amazon Bedrock API key and AWS region are required to list models.",
     };
-    const { apiKey, region } = credentials;
+    const auth = credentials;
     try {
         // Operator application profiles contain private account identifiers.
         const env = envBedrockCredentials();
-        const operatorAccount = !!env && env.apiKey === apiKey;
-        const base = bedrockServiceUrl("bedrock", region);
+        const operatorAccount = !!env && sameBedrockCredentials(env, auth);
+        const base = bedrockServiceUrl("bedrock", auth.region);
         const signal = AbortSignal.timeout(15_000);
         const read = async (path: string): Promise<Record<string, unknown>> => {
-            const response = await fetch(`${base}${path}`, {
-                headers: { Authorization: `Bearer ${apiKey}` },
+            const url = `${base}${path}`;
+            const response = await fetch(url, {
+                headers: await catalogAuthHeaders(url, auth),
                 redirect: "error", signal,
             });
             // Do not retain provider response bodies: they may contain account or credential details.

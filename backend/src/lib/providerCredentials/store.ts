@@ -152,8 +152,16 @@ function envApiKey(provider: ApiKeyProvider): string | null {
             return process.env.OPENCODE_API_KEY?.trim() || null;
         // A cloud key without its region/endpoint cannot be used, so the
         // environment only counts as configured when both halves are set.
-        case "bedrock":
-            return envBedrockCredentials()?.apiKey ?? null;
+        // An access key has no single string to hold: its id marks the
+        // provider as configured, and bedrockCredentials reads the whole
+        // key from the environment again (keySources says "env").
+        case "bedrock": {
+            const credentials = envBedrockCredentials();
+            if (!credentials) return null;
+            return "apiKey" in credentials
+                ? credentials.apiKey
+                : credentials.accessKeyId;
+        }
         case "azure":
             return envAzureCredentials()?.apiKey ?? null;
         case "azure-foundry":

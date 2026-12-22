@@ -178,6 +178,8 @@ describe("cloud-platform keys", () => {
     const envVars = [
         "AWS_BEARER_TOKEN_BEDROCK",
         "BEDROCK_AWS_REGION",
+        "BEDROCK_AWS_ACCESS_KEY_ID",
+        "BEDROCK_AWS_SECRET_ACCESS_KEY",
         "AWS_REGION",
         "AZURE_API_KEY",
         "AZURE_OPENAI_ENDPOINT",
@@ -243,6 +245,28 @@ describe("cloud-platform keys", () => {
         process.env.AZURE_RESOURCE_NAME = "contoso-openai";
         expect(hasEnvApiKey("bedrock")).toBe(true);
         expect(hasEnvApiKey("azure")).toBe(true);
+    });
+
+    it("counts the deployment's Bedrock access key, with its region, as the environment's key", async () => {
+        process.env.BEDROCK_AWS_ACCESS_KEY_ID = "AKIABEDROCK";
+        expect(hasEnvApiKey("bedrock")).toBe(false);
+        process.env.BEDROCK_AWS_SECRET_ACCESS_KEY = "bedrock-secret";
+        expect(hasEnvApiKey("bedrock")).toBe(false);
+        process.env.BEDROCK_AWS_REGION = "eu-central-1";
+        expect(hasEnvApiKey("bedrock")).toBe(true);
+
+        const keys = await getUserApiKeys("user-1", memoryDb().db);
+        expect(keys).toMatchObject({
+            bedrock: "AKIABEDROCK",
+            providerSettings: { bedrock: { region: "eu-central-1" } },
+            keySources: { bedrock: "env" },
+        });
+        expect(JSON.stringify(keys)).not.toContain("bedrock-secret");
+        expect(bedrockCredentials(keys)).toEqual({
+            accessKeyId: "AKIABEDROCK",
+            secretAccessKey: "bedrock-secret",
+            region: "eu-central-1",
+        });
     });
 
     it("saves the setting with the key and replaces the environment's pair", async () => {

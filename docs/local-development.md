@@ -45,6 +45,64 @@ Open [http://localhost:3000](http://localhost:3000) and sign up.
 `npm run stack:up -- --build` does the same thing but first sweeps stacks left
 behind by earlier checkouts, worktrees, and reviews (see "Stop and clean up").
 
+## Run with Aspire
+
+The Aspire AppHost in `aspire-apphost/apphost.mts` runs the same
+infrastructure as Compose (Supabase Postgres, Auth, data API and gateway,
+RustFS, Redis, Mailpit) as containers, and the backend and frontend from
+source as `npm run dev` processes with hot reload. The Aspire dashboard shows
+every resource's state, logs and environment in one place.
+
+Prerequisites: the [Aspire CLI](https://aspire.dev) 17 or newer, Node.js, and
+a Docker or Podman runtime.
+
+1. Install the AppHost's packages and set your secrets as
+   [aspire-apphost/README.md](../aspire-apphost/README.md) shows. The AppHost
+   runs `npm install` for the backend and frontend on every start. Secrets
+   live in Aspire's secret store: the backend's signing and encryption secrets
+   and the object store's credentials are generated on the first run, and you
+   add at least one model provider key. `.env` and `backend/.env` are optional: the AppHost still
+   reads non-secret settings (URLs, `GOTRUE_*` switches) from the root `.env`
+   as Compose does, and the backend still loads `backend/.env`, but a value
+   from the secret store always wins.
+2. Start everything from the repository root:
+
+   ```bash
+   aspire run
+   ```
+
+   With Podman instead of Docker, set the runtime first:
+   `export ASPIRE_CONTAINER_RUNTIME=podman`.
+
+`aspire run` prints the dashboard URL (with a login token), for example
+`https://localhost:17143/login?t=...`. Mike is at
+[http://localhost:3000](http://localhost:3000) once the frontend is running;
+the other host ports match the table in "Local service endpoints". Stop with
+Ctrl-C: Aspire removes the containers and keeps the data in the
+`mike-aspire-db-data`, `mike-aspire-storage-data` and `mike-aspire-redis-data`
+volumes. Delete those volumes to start from an empty database.
+
+How it differs from Compose:
+
+- The backend and frontend run on the host from source instead of from the
+  published images. The backend reaches the Supabase gateway's internal
+  listener (8001) through a loopback port Aspire assigns, and storage and
+  Redis through their published host ports.
+- `db-init` runs Compose's schema and migration script with the Postgres
+  image's `psql` against the checkout's `backend/schema.sql`,
+  `backend/migrations/` and scripts, rather than from the backend image.
+- The bucket CORS policy is computed by the same script
+  (`docker/storage-cors.mjs`) on the host when the AppHost starts. The
+  storage guard (`docker/storage-guard.mjs`) runs only for a storage secret
+  you set yourself: a generated one is never RustFS's published default.
+- The containers join Aspire's default network, a session network Aspire
+  creates on start and removes on stop; the AppHost defines none of its own.
+- `skill-sync` imports the skill catalog before the backend starts, as in
+  Compose, and also installs the backend's packages, so the backend has no
+  installer of its own.
+- Its containers and volumes are separate from the Compose stack's, but they
+  use the same host ports, so stop one stack before starting the other.
+
 ## Stop and clean up
 
 Ctrl-C, `docker compose stop`, and `docker stop` leave containers in `Exited`
@@ -114,7 +172,7 @@ stack; Studio is then at `http://localhost:54323`.
 | Mike | `http://localhost:3000` | Main application |
 | Supabase API | `http://localhost:54321` | Auth and data API gateway |
 | Postgres | `localhost:54322` | Host access for database tools |
-| RustFS console | `http://localhost:9001` | `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` from `.env` (`rustfsadmin` / `rustfsadmin` when unset) |
+| RustFS console | `http://localhost:9001` | `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` from `.env` (`rustfsadmin` / `rustfsadmin` when unset); with Aspire, `Parameters:storage-access-key` / `Parameters:storage-secret-key` from `aspire secret list` |
 | Mailpit | `http://localhost:8025` | Captured local auth email |
 
 Every address above is bound to `127.0.0.1` except Mike's own ports. The
