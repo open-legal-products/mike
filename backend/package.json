@@ -87,6 +87,7 @@
     "vitest": "^5.0.0"
   },
   "overrides": {
+    "htmlparser2": "^11.0.0",
     "proxy-addr": "2.0.8",
     "source-map-js": "1.2.2",
     "vite": "~8.3.8"

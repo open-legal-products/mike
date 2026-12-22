@@ -41,5 +41,8 @@
   },
   "dependencies": {
     "pg": "^8.23.0"
+  },
+  "overrides": {
+    "plist": "^5.0.1"
   }
 }
