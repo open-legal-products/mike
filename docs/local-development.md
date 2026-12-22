@@ -60,7 +60,10 @@ installed on the host. Without it uploads are still stored, but previews and
 text extraction of legacy Office files fail. The backend finds `soffice` on
 `PATH` and in the usual install locations, including the macOS app bundle;
 anywhere else, set `SOFFICE_BINARY_PATH` (or `LIBREOFFICE_BINARY_PATH`) in
-`backend/.env` to the executable.
+`backend/.env` to the executable. On Windows that setting is always needed:
+the backend neither finds `soffice.exe` on `PATH` nor looks in the install
+folder, so set it to the full path, for example
+`C:\Program Files\LibreOffice\program\soffice.exe`.
 
 1. Install the AppHost's packages and set your secrets as
    [aspire-apphost/README.md](../aspire-apphost/README.md) shows. The AppHost
