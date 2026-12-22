@@ -28,8 +28,7 @@ describe("MarkdownContent maths without a DOM", () => {
     it("shows the source of maths containing consecutive low surrogates", () => {
         const html = renderWithoutDom("Before $$x\uDC00\uDC00y$$ after");
 
-        expect(html).toContain('class="katex-error"');
-        expect(html).toContain("Before ");
-        expect(html).toContain(" after");
+        expect(html).toContain('Before <span class="katex-error"');
+        expect(html).toContain(">x\uDC00\uDC00y</span> after");
     });
 });
