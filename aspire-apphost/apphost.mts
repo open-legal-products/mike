@@ -14,6 +14,7 @@
 // demo values Compose uses: fine for localhost, never for an exposed host.
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { resolve } from "node:path";
@@ -27,6 +28,12 @@ import {
 
 const repo = resolve(import.meta.dirname, "..");
 const fromRepo = (path: string) => resolve(repo, path);
+
+// Data volumes are named per checkout, like the secret store (which belongs to
+// the checkout's path): a database written with one checkout's generated
+// encryption secret is never opened with another's. The same checkout keeps
+// its volumes across restarts.
+const volumePrefix = `mike-aspire-${createHash("sha256").update(repo).digest("hex").slice(0, 8)}`;
 
 // Compose interpolates ${NAME:-default} from the shell and the compose-root
 // .env. Non-secret settings (URLs, GOTRUE_* switches) are read from the same
@@ -61,15 +68,21 @@ const supabasePublicUrl = setting("SUPABASE_PUBLIC_URL", `http://localhost:${GAT
 const nodeEnv = setting("NODE_ENV", "development");
 const storagePublicUrl = setting("R2_PUBLIC_ENDPOINT_URL", `http://localhost:${STORAGE_PORT}`);
 
+// Extra browser origins (the Word add-in, other clients) set in the shell or
+// the root .env. Both the backend's CORS and the bucket's need them, so they
+// are passed to the backend below as well; when unset, backend/.env still
+// supplies them.
+const originOverrides: Record<string, string> = {};
+for (const name of ["WORD_ADDIN_URL", "ALLOWED_ORIGINS"]) {
+    const value = (process.env[name] ?? rootEnv[name])?.trim();
+    if (value) originOverrides[name] = value;
+}
+
 // storage-cors: the bucket CORS policy for direct browser uploads, computed by
 // the backend's own origin parser from the backend's env (backend/.env plus
 // the overrides the backend gets below). The script never fails; it falls
 // back to the loopback origins and says why on stderr.
-const corsOverrides: Record<string, string> = { FRONTEND_URL: frontendUrl, NODE_ENV: nodeEnv };
-for (const name of ["WORD_ADDIN_URL", "ALLOWED_ORIGINS"]) {
-    const value = process.env[name] ?? rootEnv[name];
-    if (value) corsOverrides[name] = value;
-}
+const corsOverrides: Record<string, string> = { FRONTEND_URL: frontendUrl, NODE_ENV: nodeEnv, ...originOverrides };
 const storageCorsPolicy = execFileSync(
     process.execPath,
     ["--env-file-if-exists=backend/.env", "docker/storage-cors.mjs"],
@@ -173,7 +186,7 @@ const db = await builder
     .withEnvironment("POSTGRES_DB", "postgres")
     .withEnvironment("JWT_SECRET", JWT_SECRET)
     .withEnvironment("JWT_EXP", "3600")
-    .withVolume("/var/lib/postgresql/data", { name: "mike-aspire-db-data" })
+    .withVolume("/var/lib/postgresql/data", { name: `${volumePrefix}-db-data` })
     .withBindMount(fromRepo("docker/db-init/roles.sql"), "/docker-entrypoint-initdb.d/zz-roles.sql", { isReadOnly: true })
     .withHealthCheck("db-ready");
 
@@ -306,7 +319,7 @@ const storage = await builder
     .withEnvironment("RUSTFS_CONSOLE_ENABLE", "true")
     .withEnvironment("RUSTFS_ACCESS_KEY", storageAccessKey)
     .withEnvironment("RUSTFS_SECRET_KEY", storageSecretKey)
-    .withVolume("/data", { name: "mike-aspire-storage-data" });
+    .withVolume("/data", { name: `${volumePrefix}-storage-data` });
 
 // --- One-shot: create the bucket and install the CORS policy computed above.
 const createBucketScript = String.raw`
@@ -330,7 +343,7 @@ const redis = await builder
     .addContainer("redis", "redis:7-alpine")
     .withArgs(["redis-server", "--appendonly", "yes"])
     .withEndpoint({ name: "tcp", port: REDIS_PORT, targetPort: 6379, isProxied: false })
-    .withVolume("/data", { name: "mike-aspire-redis-data" })
+    .withVolume("/data", { name: `${volumePrefix}-redis-data` })
     .withHealthCheck("redis-ready");
 
 // Topology shared by the backend and the skill sync: Compose's
@@ -378,6 +391,7 @@ let backendBuilder = builder
     .withEnvironment("ASYNC_TABULAR_EXTRACTION", setting("ASYNC_TABULAR_EXTRACTION", "true"))
     .withEnvironment("WORKERS_MODE", setting("WORKERS_MODE", "thread"));
 for (const [name, value] of Object.entries(storageEnv)) backendBuilder = backendBuilder.withEnvironment(name, value);
+for (const [name, value] of Object.entries(originOverrides)) backendBuilder = backendBuilder.withEnvironment(name, value);
 backendBuilder = backendBuilder
     .withEnvironment("DOWNLOAD_SIGNING_SECRET", downloadSigningSecret)
     .withEnvironment("USER_API_KEYS_ENCRYPTION_SECRET", userApiKeysEncryptionSecret);

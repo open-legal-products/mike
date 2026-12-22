@@ -83,7 +83,9 @@ aspire secret set Parameters:storage-access-key <value>
 aspire secret set Parameters:storage-secret-key <value>
 ```
 
-Check with `aspire secret list`, which prints the values. Restart the AppHost after a change. The store belongs to the checkout's path, so every checkout or worktree has its own.
+Check with `aspire secret list`, which prints the values. Restart the AppHost after a change. The store belongs to the checkout's path, so every checkout or worktree has its own, and so do the data volumes.
+
+The backend still loads `backend/.env`, and a variable left unset in the secret store is not overridden there. For Bedrock this matters: an API key takes precedence over access keys, so an `AWS_BEARER_TOKEN_BEDROCK` in `backend/.env` or your shell is used even when `bedrock-api-key` is unset here. To use access keys, remove `AWS_BEARER_TOKEN_BEDROCK` from both.
 
 ## Run
 

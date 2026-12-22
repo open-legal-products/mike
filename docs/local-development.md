@@ -54,7 +54,13 @@ source as `npm run dev` processes with hot reload. The Aspire dashboard shows
 every resource's state, logs and environment in one place.
 
 Prerequisites: the [Aspire CLI](https://aspire.dev) 17 or newer, Node.js, and
-a Docker or Podman runtime.
+a Docker or Podman runtime. The backend runs on the host, not in its image, so
+converting Office documents to PDF also needs [LibreOffice](https://www.libreoffice.org)
+installed on the host. Without it uploads are still stored, but previews and
+text extraction of legacy Office files fail. The backend finds `soffice` on
+`PATH` and in the usual install locations, including the macOS app bundle;
+anywhere else, set `SOFFICE_BINARY_PATH` (or `LIBREOFFICE_BINARY_PATH`) in
+`backend/.env` to the executable.
 
 1. Install the AppHost's packages and set your secrets as
    [aspire-apphost/README.md](../aspire-apphost/README.md) shows. The AppHost
@@ -79,8 +85,12 @@ a Docker or Podman runtime.
 [http://localhost:3000](http://localhost:3000) once the frontend is running;
 the other host ports match the table in "Local service endpoints". Stop with
 Ctrl-C: Aspire removes the containers and keeps the data in the
-`mike-aspire-db-data`, `mike-aspire-storage-data` and `mike-aspire-redis-data`
-volumes. Delete those volumes to start from an empty database.
+`mike-aspire-<hash>-db-data`, `mike-aspire-<hash>-storage-data` and
+`mike-aspire-<hash>-redis-data` volumes, where `<hash>` identifies the
+checkout's path. Each checkout or worktree has its own volumes, as it has its
+own secret store, so a database is never opened with another checkout's
+encryption secret. Delete those volumes to start from an empty database
+(`docker volume ls --filter name=mike-aspire-` lists them).
 
 How it differs from Compose:
 

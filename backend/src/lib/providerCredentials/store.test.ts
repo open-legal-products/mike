@@ -180,6 +180,7 @@ describe("cloud-platform keys", () => {
         "BEDROCK_AWS_REGION",
         "BEDROCK_AWS_ACCESS_KEY_ID",
         "BEDROCK_AWS_SECRET_ACCESS_KEY",
+        "BEDROCK_AWS_SESSION_TOKEN",
         "AWS_REGION",
         "AZURE_API_KEY",
         "AZURE_OPENAI_ENDPOINT",
