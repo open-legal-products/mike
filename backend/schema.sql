@@ -254,6 +254,12 @@ declare
   old_email text := lower(btrim(coalesce(old.email, '')));
   new_email text := lower(btrim(coalesce(new.email, '')));
 begin
+  -- This runs as its owner, so only for a row of auth.users: anyone allowed to
+  -- attach it to a table of their own could have it act on a row they made up.
+  if tg_table_schema <> 'auth' or tg_table_name <> 'users' then
+    raise exception 'this function only runs as a trigger of auth.users' using errcode = '42501';
+  end if;
+
   update public.user_profiles
   set email = lower(new.email),
       updated_at = now()
@@ -265,7 +271,11 @@ begin
   -- whoever later registers the old address (a reassigned mailbox) inherits
   -- them, Owner grants included. A grant already held by the new address is
   -- kept at the stronger of the two roles.
-  if old_email = '' or old_email = new_email then
+  --
+  -- Only an address the account had confirmed was its own to begin with. One
+  -- it merely signed up with, or was given, may be somebody else's: the grants
+  -- made out to that address are theirs, and stay for them.
+  if old_email = '' or old_email = new_email or old.email_confirmed_at is null then
     return new;
   end if;
 
@@ -274,6 +284,7 @@ begin
     delete from public.chat_access_grants where email = old_email;
     delete from public.tabular_review_access_grants where email = old_email;
     delete from public.skill_shares where shared_with_email = old_email;
+    delete from public.playbook_shares where shared_with_email = old_email;
     return new;
   end if;
 
@@ -350,6 +361,25 @@ begin
           and kept.shared_with_email = new_email
      );
   update public.skill_shares
+     set shared_with_email = new_email
+   where shared_with_email = old_email;
+
+  update public.playbook_shares as kept
+     set role = moved.role
+    from public.playbook_shares as moved
+   where moved.shared_with_email = old_email
+     and kept.shared_with_email = new_email
+     and kept.playbook_id = moved.playbook_id
+     and (case moved.role when 'owner' then 2 when 'editor' then 1 else 0 end)
+       > (case kept.role when 'owner' then 2 when 'editor' then 1 else 0 end);
+  delete from public.playbook_shares as moved
+   where moved.shared_with_email = old_email
+     and exists (
+       select 1 from public.playbook_shares as kept
+        where kept.playbook_id = moved.playbook_id
+          and kept.shared_with_email = new_email
+     );
+  update public.playbook_shares
      set shared_with_email = new_email
    where shared_with_email = old_email;
 
@@ -12898,5 +12928,6 @@ insert into public.schema_migrations (filename) values
   ('20261215_02_upload_claim_skips_capped_users.sql'),
   ('20261215_03_enable_rls_backend_only_tables.sql'),
   ('20261215_07_stored_credential_last_used.sql'),
+  ('20261221_01_email_change_requires_confirmed_address.sql'),
   ('20261222_01_retain_audit_actor.sql')
 on conflict (filename) do nothing;
