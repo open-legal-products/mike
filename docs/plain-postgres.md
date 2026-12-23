@@ -38,8 +38,8 @@ MIKE_DATABASE_URL=postgres://mike_app:password@host:5432/mike
 Sign-in still goes through GoTrue, so `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`
 and `SUPABASE_SECRET_KEY` stay required. A worker process needs the first and the
 last, and stops before it claims a job if `SUPABASE_URL` is missing or not a URL.
-Leave `DB_DRIVER` unset to go back to Supabase; nothing in the database
-differs between the two.
+To go back to Supabase, set `DB_DRIVER=supabase`, or remove both settings; nothing
+in the database differs between the two.
 
 At startup the backend checks the role it connected as and stops, saying what to
 do, if the role:
