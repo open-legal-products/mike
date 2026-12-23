@@ -194,3 +194,17 @@ those names (`backend/src/lib/roleSecrets.ts`).
 
 `bash scripts/pg-direct-stack.test.sh` proves the setup end to end on a throwaway
 data directory in about half a minute.
+
+## Prove the backend on it
+
+Each of these starts a stack of its own and deletes it. They need the backend
+built first (`npm run build --prefix backend`), except the first, and every one
+runs both drivers or takes `-- --driver=supabase` for comparison.
+
+| Command | What it runs |
+| --- | --- |
+| `npm run test:pg-direct:stack --prefix backend` | Every database-backed suite |
+| `npm run test:pg-direct:worker --prefix backend` | Two worker processes: retries, a killed worker, a database outage, deleting an account |
+| `npm run test:pg-direct:api --prefix backend` | Every route of the API, comparing the two drivers' answers |
+| `npm run test:e2e:pg-direct` | The Playwright suite, against the built web app |
+| `npm run bench:pg-direct --prefix backend` | Response times on both drivers |

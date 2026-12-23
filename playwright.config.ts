@@ -84,8 +84,11 @@ export default defineConfig({
        The backend command first runs the local-stack setup (Docker check,
        supabase start, schema + migrations + grants, env wiring) so a plain
        `npm run test:e2e` works against a ready local Supabase — see
-       scripts/e2e-local-stack.sh. Idempotent: a few seconds when already up. */
-    webServer: process.env.CI
+       scripts/e2e-local-stack.sh. Idempotent: a few seconds when already up.
+       PLAYWRIGHT_EXTERNAL_STACK=1 says that the caller has started both, as
+       scripts/e2e-pg-direct.mjs does, and passed what e2e/users.ts needs to
+       create accounts: SUPABASE_URL and SUPABASE_SECRET_KEY. */
+    webServer: process.env.CI || process.env.PLAYWRIGHT_EXTERNAL_STACK === "1"
         ? undefined
         : [
               {
