@@ -79,7 +79,7 @@ export const USER_DATA_INVENTORY: InventoryEntry[] = [
     {
         table: "public.audit_events",
         exported: { in: ["account"] },
-        deleted: { kept: "the audit trail: organizations and security reviews rely on it; erased with the account" },
+        deleted: { kept: "the audit trail: organizations and security reviews rely on it; deleting the account erases personal history and keeps an organization's events with their actor" },
     },
     // Model and connector settings
     {
