@@ -352,6 +352,7 @@ async function buildPdfRendition(args: {
   documentId: string;
   versionSlug?: string;
   sourceStoragePath: string;
+  checkLease: () => void;
 }): Promise<string | null> {
   if (args.fileType === "pdf") return args.sourceStoragePath;
   if (!shouldConvertToPdf(args.fileType)) return null;
@@ -366,9 +367,11 @@ async function buildPdfRendition(args: {
       args.documentId,
       args.versionSlug,
     );
+    args.checkLease();
     await uploadFileFromPath(key, pdfPath, "application/pdf");
     return key;
   } catch (error) {
+    args.checkLease();
     // Non-fatal for the upload (the original stays usable) but a conversion
     // that fails is either a LibreOffice regression or a malformed file we
     // should know about — grouped by file type so a format-wide break is one
@@ -400,6 +403,7 @@ async function prepareVersionFiles(
     session: UploadSessionRow;
     file: UploadFileRow;
     artifact: SealedFileArtifact;
+    checkLease: () => void;
     documentId: string;
     skillId?: string | null;
   },
@@ -411,7 +415,9 @@ async function prepareVersionFiles(
   const sourcePath = versionSlug
     ? versionStorageKey(session.user_id, documentId, versionSlug, file.filename)
     : storageKey(session.user_id, documentId, file.filename);
+  args.checkLease();
   await copyFile(file.sealed_storage_path, sourcePath);
+  args.checkLease();
   // Editor saves may skip conversion. An uploaded PDF is its own rendition.
   const skipPdf = session.purpose === "document_version_replace" &&
     session.destination.generate_pdf === false && file.file_type !== "pdf";
@@ -423,6 +429,7 @@ async function prepareVersionFiles(
     documentId,
     versionSlug,
     sourceStoragePath: sourcePath,
+    checkLease: args.checkLease,
   });
   const pageCount =
     file.file_type === "pdf" ? await countPdfPages(artifact.filePath) : null;
@@ -534,6 +541,7 @@ async function processCreatedDocument(
   session: UploadSessionRow,
   file: UploadFileRow,
   artifact: SealedFileArtifact,
+  checkLease: () => void,
 ) {
   const destination = session.destination;
   const scope = destination.scope as
@@ -576,6 +584,7 @@ async function processCreatedDocument(
   if (scope === "skill") {
     orgId = (await recheckDestination(db, session, file)).skillOrgId ?? null;
   }
+  checkLease();
   if (!orgId && (scope === "standalone" || scope === "library")) {
     // Uploaded on its own: the workspace the session named, which was
     // checked against the uploader's memberships when it was opened.
@@ -634,9 +643,10 @@ async function processCreatedDocument(
   }
 
   const { metadata, keys } = await prepareVersionFiles(db, {
-    session, file, artifact, documentId, skillId,
+    session, file, artifact, checkLease, documentId, skillId,
   });
 
+  checkLease();
   const { error: versionError } = await createDocumentVersion(db, {
     id: versionId,
     document_id: documentId,
@@ -652,6 +662,7 @@ async function processCreatedDocument(
     throw new DeletedDocumentError(documentId, keys);
   if (versionError) throw versionError;
 
+  checkLease();
   const { data: document, error: updateError } = await db
     .from("documents")
     .update({
@@ -666,6 +677,7 @@ async function processCreatedDocument(
     throw updateError ?? new Error("document_update_returned_no_data");
   }
 
+  checkLease();
   await recordAudit(db, {
     userId: session.user_id,
     userEmail: session.user_email,
@@ -699,6 +711,7 @@ async function processNewDocumentVersion(
   session: UploadSessionRow,
   file: UploadFileRow,
   artifact: SealedFileArtifact,
+  checkLease: () => void,
 ) {
   const access = await recheckDestination(db, session, file);
   const documentId = uploadedDocumentId(session, file);
@@ -708,9 +721,10 @@ async function processNewDocumentVersion(
     (session.destination.filename as string | undefined)?.trim() ||
     file.filename;
   const { metadata, keys } = await prepareVersionFiles(db, {
-    session, file, artifact, documentId, skillId: access.skillId,
+    session, file, artifact, checkLease, documentId, skillId: access.skillId,
   });
 
+  checkLease();
   const { data: version, error } = await createDocumentVersion(db, {
     id: versionId,
     document_id: documentId,
@@ -755,6 +769,7 @@ async function processReplacementDocumentVersion(
   session: UploadSessionRow,
   file: UploadFileRow,
   artifact: SealedFileArtifact,
+  checkLease: () => void,
 ) {
   const documentId = session.destination.document_id as string;
   const versionId = session.destination.version_id as string;
@@ -795,9 +810,10 @@ async function processReplacementDocumentVersion(
 
   const access = await recheckDestination(db, session, file);
   const { metadata, keys } = await prepareVersionFiles(db, {
-    session, file, artifact, documentId, skillId: access.skillId,
+    session, file, artifact, checkLease, documentId, skillId: access.skillId,
   });
 
+  checkLease();
   const { data: updated, error } = await updateDocumentVersion(
     db,
     documentId,
@@ -840,25 +856,29 @@ export async function processUploadFile(
   db: Db,
   session: UploadSessionRow,
   file: UploadFileRow,
+  checkLease: () => void = () => {},
 ) {
   const artifact = await requireSealedFile(file);
   try {
+    checkLease();
     if (file.file_type === "pdf") await validatePdfFile(artifact.filePath);
     if (file.file_type === "docx") await validateDocxFile(artifact);
+    checkLease();
     switch (session.purpose) {
       case "document_create":
-        return await processCreatedDocument(db, session, file, artifact);
+        return await processCreatedDocument(db, session, file, artifact, checkLease);
       case "document_version_create":
       case "skill_reference_replace":
         // A legacy replacement is retained as a new version. Keep its
         // original skill and reference IDs for the access check.
-        return await processNewDocumentVersion(db, session, file, artifact);
+        return await processNewDocumentVersion(db, session, file, artifact, checkLease);
       case "document_version_replace":
         return await processReplacementDocumentVersion(
           db,
           session,
           file,
           artifact,
+          checkLease,
         );
       case "skill_reference_create":
         // Complete upload sessions created by the previous release using the
@@ -875,6 +895,7 @@ export async function processUploadFile(
           },
           file,
           artifact,
+          checkLease,
         );
     }
   } finally {
@@ -1047,17 +1068,44 @@ export async function processUploadJob(
     !!file.error_code &&
     TERMINAL_UPLOAD_ERROR_CODES.has(file.error_code);
 
+  // Check elapsed time at write boundaries too. A stalled event loop can
+  // resume a conversion before the overdue heartbeat timer gets to run.
   const startedAt = Date.now();
-  const wallClockMs = uploadJobWallClockMs();
+  const deadline = startedAt + uploadJobWallClockMs();
+  const leaseMs = UPLOAD_JOB_LEASE_SECONDS * 1000;
+  let expiresAt = startedAt + leaseMs;
+  const active = () => Date.now() < Math.min(deadline, expiresAt);
+  const checkLease = () => {
+    if (!active()) throw leaseLost();
+  };
+  const renewOnce = async () => {
+    checkLease();
+    const sentAt = Date.now();
+    try {
+      await heartbeatJob(db, jobId, workerId);
+    } catch (error) {
+      // A missing row proves loss immediately. A transient database error
+      // leaves the previous successful renewal's expiry in force.
+      if (error instanceof AppError && error.kind === "upload.lease_lost") expiresAt = 0;
+      throw error;
+    }
+    checkLease();
+    expiresAt = Math.max(expiresAt, sentAt + leaseMs);
+  };
+  // One renewal at a time. If two overlapped, the older could commit last and
+  // leave the database with an earlier expiry than the one checked here.
+  let lastRenewal: Promise<void> = Promise.resolve();
+  const renew = () => {
+    const next = lastRenewal.then(renewOnce);
+    lastRenewal = next.catch(() => {});
+    return next;
+  };
   const heartbeat: NodeJS.Timeout = setInterval(() => {
-    // Past the wall-clock budget, stop renewing the lease. A wedged job then
-    // ages out and claim_upload_processing_job can steal it for a retry
-    // instead of the slot being held forever.
-    if (Date.now() - startedAt >= wallClockMs) {
+    if (!active()) {
       clearInterval(heartbeat);
       return;
     }
-    void heartbeatJob(db, jobId, workerId).catch((error) => {
+    void renew().catch((error) => {
       reportError(error, {
         level: "warning",
         tags: { component: "upload-worker", stage: "heartbeat" },
@@ -1072,7 +1120,7 @@ export async function processUploadJob(
   let terminalProcessingFailure = false;
   try {
     if (file.status !== "completed" && !terminalUploadFailure) {
-      await heartbeatJob(db, jobId, workerId);
+      await renew();
       const { error: statusError } = await db
         .from("upload_session_files")
         .update({
@@ -1083,15 +1131,16 @@ export async function processUploadJob(
         .eq("id", file.id)
         .eq("session_id", typedSession.id);
       if (statusError) throw statusError;
+      checkLease();
 
       let result: unknown;
       try {
         markStage("process-file");
-        result = await processUploadFile(db, typedSession, file);
+        result = await processUploadFile(db, typedSession, file, checkLease);
       } catch (error) {
         // A failed timer heartbeat makes ownership uncertain. Re-prove the
         // lease before recording even a failure result.
-        await heartbeatJob(db, jobId, workerId);
+        await renew();
         if (error instanceof ExtractionBusyError) {
           // Other files held the parser for the whole wait. Nothing is wrong
           // with this one: requeue it, give back the attempt the claim
@@ -1149,6 +1198,7 @@ export async function processUploadJob(
           .eq("id", file.id)
           .eq("session_id", typedSession.id);
         if (updateError) throw updateError;
+        checkLease();
         if (error instanceof DeletedDocumentError || error instanceof ChangedDocumentError) {
           // Durable, best-effort: these objects have no row pointing at them
           // any more, so this job is the last place that knows their keys.
@@ -1156,14 +1206,15 @@ export async function processUploadJob(
         } else {
           await cleanupStagedFiles(db, error);
         }
+        checkLease();
         await markCreatedDocumentFailed(db, typedSession, file);
-        await heartbeatJob(db, jobId, workerId);
+        await renew();
       }
 
       if (!failed) {
         // Long conversions may outlive a lease heartbeat. Re-prove ownership
         // before publishing the result or deleting the sealed source object.
-        await heartbeatJob(db, jobId, workerId);
+        await renew();
         const { error } = await db
           .from("upload_session_files")
           .update({
@@ -1175,10 +1226,17 @@ export async function processUploadJob(
           .eq("id", file.id)
           .eq("session_id", typedSession.id);
         if (error) throw error;
+        checkLease();
         markStage("sealed-source-after-process");
         await deleteFileBestEffort(file.sealed_storage_path, "sealed-source-after-process");
-        await heartbeatJob(db, jobId, workerId);
+        await renew();
       }
+    } else if (file.status === "completed") {
+      // An earlier claim can save the result and lose its lease before
+      // deleting the source. Session cleanup skips completed files.
+      await renew();
+      markStage("sealed-source-after-process");
+      await deleteFileBestEffort(file.sealed_storage_path, "sealed-source-after-process");
     }
   } finally {
     clearInterval(heartbeat);
@@ -1237,6 +1295,7 @@ export async function processUploadJob(
       .eq("status", "error");
     markStage("failed-file-sealed");
     for (const failedFile of failedFiles ?? []) {
+      checkLease();
       if (failedFile.sealed_storage_path) {
         await deleteFileBestEffort(failedFile.sealed_storage_path, "failed-file-sealed");
       }
@@ -1412,8 +1471,11 @@ async function claimNextUploadJob(
   workerId: string,
   maxRunningPerUser: number,
 ) {
+  // Slots in this process can reclaim the same job. The RPC accepts at most
+  // 200 characters, so keep the UUID intact even with a long hostname.
+  const leaseId = `${workerId.slice(0, 163)}:${randomUUID()}`;
   const { data, error, status } = await db.rpc("claim_upload_processing_job", {
-    target_worker_id: workerId,
+    target_worker_id: leaseId,
     target_lease_seconds: UPLOAD_JOB_LEASE_SECONDS,
     target_max_running_per_user: maxRunningPerUser,
   });
@@ -1421,7 +1483,7 @@ async function claimNextUploadJob(
   // `code` (PGRST202 = RPC missing, i.e. migrations not applied) on the
   // cause chain, where the Sentry boundary reads it into failure_code.
   if (error) throw asReportableError(withResponseStatus(error, status), claimNextUploadJob);
-  return typeof data === "string" && data ? data : null;
+  return typeof data === "string" && data ? { jobId: data, leaseId } : null;
 }
 
 export function startUploadProcessingWorkers(options: {
@@ -1439,7 +1501,7 @@ export function startUploadProcessingWorkers(options: {
     1,
     Math.min(concurrency, Math.floor(options.maxRunningPerUser)),
   );
-  const workerId = `${hostname()}:${process.pid}:${randomUUID()}`;
+  const workerId = `${hostname()}:${process.pid}`;
   // One report per failure class per PROCESS, quiet repeats, backed-off
   // polling: a broken RPC fails every claim, and reporting each one filed an
   // event per tick for hours (MIKE-BACKEND-K: 2,451 events from one worker
@@ -1476,8 +1538,8 @@ export function startUploadProcessingWorkers(options: {
     // Each job in its own Sentry isolation scope: several run in this
     // process at once, and the operation/stages one job records must not
     // land on another's failure.
-    run: (jobId) =>
-      runIsolated(() => processUploadJob(createServerSupabase(), jobId, workerId)),
+    run: ({ jobId, leaseId }) =>
+      runIsolated(() => processUploadJob(createServerSupabase(), jobId, leaseId)),
     onFailure: (thrown, verdict) => {
       // Nothing above this loop: an error here means claiming or the job
       // wrapper itself broke, and without a report the worker just polls on.
