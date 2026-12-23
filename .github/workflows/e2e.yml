@@ -421,16 +421,21 @@ jobs:
       # Onboarding and dynamic routes are warmed too: with parallel workers on
       # a throttled CPU, a route's first `next dev` compile overran a 15 s
       # navigation wait (/projects/[id] in one run; /onboarding/profile while
-      # three workers signed in at once in another), and stress runs have zero
-      # retries. A placeholder id is enough to compile a dynamic route; its
-      # status code doesn't matter here.
+      # three workers signed in at once in another; /onboarding/models, the
+      # last onboarding step, took 14.2 s in a third), and stress runs have
+      # zero retries. Every route a spec opens belongs here: one left out
+      # compiles during the tests instead. A placeholder id is enough to
+      # compile a dynamic route; its status code doesn't matter here.
       - name: Warm development routes
         if: matrix.renderer == 'development'
         run: |
-          for route in login onboarding/profile onboarding/practice assistant projects tabular-reviews skills settings; do
+          for route in login onboarding/profile onboarding/practice onboarding/invitations \
+            onboarding/models assistant projects tabular-reviews skills settings \
+            settings/byok settings/connectors; do
             curl --fail --silent --max-time 120 "http://localhost:3000/$route" > /dev/null
           done
-          for route in assistant/chat/warm projects/warm projects/warm/assistant/chat/warm \
+          for route in assistant/chat/warm projects/warm projects/warm/assistant \
+            projects/warm/assistant/chat projects/warm/assistant/chat/warm \
             projects/warm/folders/warm projects/warm/tabular-reviews/warm tabular-reviews/warm \
             skills/assistant/warm skills/tabular-review/warm; do
             curl --silent --max-time 180 --output /dev/null "http://localhost:3000/$route" &
