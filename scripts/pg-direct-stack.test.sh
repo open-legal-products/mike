@@ -277,7 +277,7 @@ is "with a login the backend starts with" "$(refusals)" ""
 # every migration run, for PostgREST; and the way back in docs/plain-postgres.md.
 sql "$DATABASE_URL" "grant all privileges on all tables in schema public to service_role; grant all privileges on all sequences in schema public to service_role" >/dev/null
 has "which it does not after Compose's blanket grants" "$(refusals)" "it has TRIGGER, TRUNCATE or REFERENCES on"
-REVOKE="$(sed -n '/^revoke trigger, truncate, references on all tables/,/;$/p; /^revoke all on public.schema_migrations/p' "$ROOT/docs/plain-postgres.md")"
+REVOKE="$(sed -n '/^revoke trigger, truncate, references on all tables/,/;$/p; /^revoke all on public.schema_migrations/p; /^revoke update on all sequences/p' "$ROOT/docs/plain-postgres.md")"
 sql "$DATABASE_URL" "$REVOKE" >/dev/null
 is "and does again after the revoke in docs/plain-postgres.md" "$(refusals)" ""
 has "which closes the ledger as well" "$(sql "$MIKE_DATABASE_URL" 'select * from public.schema_migrations')" "permission denied for table schema_migrations"
