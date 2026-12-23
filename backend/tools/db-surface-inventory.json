@@ -1,24 +1,24 @@
 {
   "generatedBy": "backend/tools/db-surface-inventory.mjs",
   "handleMembers": {
-    "from": 739,
+    "from": 741,
     "rpc": 104
   },
   "builderMethods": {
     "verbs": {
       "delete": 99,
       "insert": 50,
-      "select": 530,
+      "select": 532,
       "update": 140,
       "upsert": 21
     },
     "filters": {
-      "eq": 923,
+      "eq": 924,
       "filter": 26,
       "gt": 12,
       "gte": 3,
       "ilike": 1,
-      "in": 169,
+      "in": 171,
       "is": 74,
       "lt": 23,
       "lte": 7,
@@ -97,7 +97,7 @@
     "org_departure_archives": 2,
     "org_invitations": 14,
     "org_logos": 3,
-    "org_members": 27,
+    "org_members": 28,
     "org_router_models": 1,
     "organizations": 22,
     "playbook_imports": 15,
@@ -134,7 +134,7 @@
     "user_mcp_oauth_states": 6,
     "user_mcp_oauth_tokens": 9,
     "user_mcp_tool_audit_logs": 2,
-    "user_profiles": 49,
+    "user_profiles": 50,
     "user_router_models": 2,
     "word_chat_messages": 14,
     "word_chats": 10,
@@ -1922,7 +1922,7 @@
     "code": 59,
     "details": 1,
     "hint": 1,
-    "message": 116,
+    "message": 115,
     "name": 4,
     "status": 2
   },
