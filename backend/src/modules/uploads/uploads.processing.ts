@@ -22,7 +22,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 
-import { resolveContentOrgId } from "../../lib/access";
+import { ensureDocAccess, resolveContentOrgId } from "../../lib/access";
 import { AppError } from "../../lib/appError";
 import { recordAudit } from "../../lib/audit";
 import { loadCreatorProfiles } from "../../lib/userLookup";
@@ -49,6 +49,7 @@ import {
   uploadFileFromPath,
   versionStorageKey,
 } from "../../lib/storage";
+import { strictAccessReads } from "../../lib/strictAccessReads";
 import { createServerSupabase, type Db } from "../../lib/supabase";
 import { ExtractionBusyError, ExtractionLimitError, withBackgroundExtraction } from "../../lib/extraction/isolated";
 import { isAllocationFailure } from "../../lib/extraction/limits";
@@ -529,6 +530,59 @@ async function requireSealedFile(
   }
 }
 
+// The user can move a document while it is processing, so its folder comes
+// from the current row, not from the scope the upload started in.
+function currentFolderId(document: {
+  project_id?: string | null;
+  folder_id?: string | null;
+  library_folder_id?: string | null;
+}): string | null {
+  return (document.project_id ? document.folder_id : document.library_folder_id) ?? null;
+}
+
+// A worker can finish the document and lose its lease before saving the
+// upload result. Read the current version before touching the sealed source,
+// which the earlier worker may already have removed.
+async function resumeCreatedDocument(db: Db, session: UploadSessionRow, file: UploadFileRow) {
+  const { data: document, error } = await db
+    .from("documents")
+    .select("*")
+    .eq("id", file.resource_id)
+    .maybeSingle();
+  if (error) throw error;
+  if (!document)
+    throw new DeletedDocumentError(file.resource_id, [
+      storageKey(session.user_id, file.resource_id, file.filename),
+      convertedPdfKey(session.user_id, file.resource_id),
+    ]);
+  if (document.user_id !== session.user_id || document.archived_at)
+    throw new UploadDestinationChangedError();
+  if (document.status !== "ready") return null;
+
+  // The document may now belong to a different project or workspace. A failed
+  // lookup throws, so the job retries instead of recording a refusal.
+  const access = await ensureDocAccess(document, session.user_id, session.user_email, strictAccessReads(db));
+  if (!access.ok) throw new UploadDestinationChangedError();
+  const { data: version, error: versionError } = await db
+    .from("document_versions")
+    .select("filename, storage_path, pdf_storage_path, file_type, size_bytes, page_count, textless_page_count, active_version_number:version_number")
+    .eq("document_id", document.id)
+    .eq("id", document.current_version_id)
+    .is("deleted_at", null)
+    .single();
+  if (versionError || !version)
+    throw versionError ?? new Error("upload_active_version_missing");
+
+  const uploader = (await loadCreatorProfiles(db, [document])).get(session.user_id);
+  return {
+    ...document,
+    ...version,
+    owner_email: null,
+    owner_display_name: uploader?.display_name ?? null,
+    folder_id: currentFolderId(document),
+  };
+}
+
 async function processCreatedDocument(
   db: Db,
   session: UploadSessionRow,
@@ -582,48 +636,25 @@ async function processCreatedDocument(
     orgId = (destination.org_id as string | null | undefined) ?? null;
   }
 
-  // The upsert below is what makes a retry idempotent — and, on a retry, what
-  // would silently RESURRECT a document the user deleted while this job was
-  // running. Only a row this job already wrote can have been deleted: the
-  // marker on the file row is set right after a successful upsert, so
-  // "marker set, row missing" means removed, while "marker unset, row
-  // missing" means an earlier attempt failed before it got this far (a
-  // storage read, the org lookup, the upsert itself) and the row is still
-  // ours to create. The attempt counter cannot tell those two apart.
-  if (file.document_created_at) {
-    const { data: existing, error: existingError } = await db
-      .from("documents")
-      .select("id")
-      .eq("id", documentId)
-      .maybeSingle();
-    if (existingError) throw existingError;
-    if (!existing)
-      throw new DeletedDocumentError(documentId, [
-        storageKey(session.user_id, documentId, file.filename),
-        convertedPdfKey(session.user_id, documentId),
-      ]);
-  }
-
-  const { error: documentError } = await db.from("documents").upsert(
-    {
-      id: documentId,
-      project_id: projectId,
-      user_id: session.user_id,
-      status: "processing",
-      org_id: orgId,
-      folder_id: folderId,
-      library_kind: libraryKind,
-      library_folder_id: libraryFolderId,
-      skill_id: skillId,
-    },
-    { onConflict: "id" },
-  );
-  if (documentError) throw documentError;
-
-  // Remember that the row now exists before writing anything else, so a
-  // retry after any later failure checks for deletion instead of recreating.
-  // (Re-stamping on a retry that had the marker already is harmless.)
+  // A retry must never replay the original folder, ownership or processing
+  // status. Even an unmarked file can have a row if the marker write failed.
   if (!file.document_created_at) {
+    const { error: documentError } = await db.from("documents").upsert(
+      {
+        id: documentId,
+        project_id: projectId,
+        user_id: session.user_id,
+        status: "processing",
+        org_id: orgId,
+        folder_id: folderId,
+        library_kind: libraryKind,
+        library_folder_id: libraryFolderId,
+        skill_id: skillId,
+      },
+      { onConflict: "id", ignoreDuplicates: true },
+    );
+    if (documentError) throw documentError;
+
     const stampedAt = new Date().toISOString();
     const { error: markerError } = await db
       .from("upload_session_files")
@@ -686,10 +717,7 @@ async function processCreatedDocument(
     owner_email: null,
     owner_display_name: uploader?.display_name ?? null,
     filename: file.filename,
-    folder_id:
-      scope === "library"
-        ? ((document.library_folder_id as string | null | undefined) ?? null)
-        : ((document.folder_id as string | null | undefined) ?? null),
+    folder_id: currentFolderId(document),
     active_version_number: 1,
   };
 }
@@ -841,6 +869,13 @@ export async function processUploadFile(
   session: UploadSessionRow,
   file: UploadFileRow,
 ) {
+  if (
+    file.document_created_at &&
+    (session.purpose === "document_create" || session.purpose === "skill_reference_create")
+  ) {
+    const ready = await resumeCreatedDocument(db, session, file);
+    if (ready) return ready;
+  }
   const artifact = await requireSealedFile(file);
   try {
     if (file.file_type === "pdf") await validatePdfFile(artifact.filePath);

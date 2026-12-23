@@ -129,10 +129,15 @@ function fakeDb(
   singleResults: Record<string, QueryResult[]> = {},
   rows: Record<string, unknown[]> = {},
 ) {
-  const calls: Array<{ table: string; operation: string; payload?: unknown }> = [];
+  const calls: Array<{ table: string; operation: string; payload?: unknown; options?: unknown }> = [];
   class Query {
+    private throws = false;
     constructor(private readonly table: string) {}
     select() {
+      return this;
+    }
+    throwOnError() {
+      this.throws = true;
       return this;
     }
     insert() {
@@ -142,8 +147,8 @@ function fakeDb(
       calls.push({ table: this.table, operation: "update", payload });
       return this;
     }
-    upsert(payload: unknown) {
-      calls.push({ table: this.table, operation: "upsert", payload });
+    upsert(payload: unknown, options?: unknown) {
+      calls.push({ table: this.table, operation: "upsert", payload, options });
       return this;
     }
     delete() {
@@ -175,9 +180,8 @@ function fakeDb(
       return this;
     }
     single() {
-      return Promise.resolve(
-        singleResults[this.table]?.shift() ?? { data: null, error: null },
-      );
+      const result = singleResults[this.table]?.shift() ?? { data: null, error: null };
+      return this.throws && result.error ? Promise.reject(result.error) : Promise.resolve(result);
     }
     maybeSingle() {
       return this.single();
@@ -712,7 +716,10 @@ describe("upload processing", () => {
       upload_sessions: [{ data: baseSession }],
       upload_session_files: [{ data: file }],
       // The row has no version yet, so the guarded delete removes it.
-      documents: [{ data: { id: file.resource_id } }],
+      documents: [
+        { data: { id: file.resource_id, user_id: baseSession.user_id, status: "processing" } },
+        { data: { id: file.resource_id } },
+      ],
     });
     try {
       await processUploadJob(db as never, job.id, "worker-1");
@@ -749,7 +756,10 @@ describe("upload processing", () => {
       upload_sessions: [{ data: baseSession }],
       upload_session_files: [{ data: file }],
       // current_version_id is set, so the guarded delete matches no row.
-      documents: [{ data: null }],
+      documents: [
+        { data: { id: file.resource_id, user_id: baseSession.user_id, status: "processing", current_version_id: file.id } },
+        { data: null },
+      ],
     });
     try {
       await processUploadJob(db as never, job.id, "worker-1");
@@ -1509,9 +1519,122 @@ describe("upload processing", () => {
     expect(mocks.createFileReadStream).toHaveBeenCalledWith("old/key");
   });
 
-  // The upsert that makes a retry idempotent is also what brings a document
-  // the user deleted mid-processing back from the dead. Only a row this
-  // upload already wrote (marker set) can have been deleted.
+  it("finishes a reclaimed upload from the moved document and its latest version", async () => {
+    const job = {
+      id: "job-1", session_id: baseSession.id, file_id: createdFile.id, attempts: 2, locked_by: "worker-2",
+    };
+    const document = {
+      id: createdFile.resource_id, user_id: baseSession.user_id, status: "ready",
+      current_version_id: "v2", library_folder_id: "new-folder", project_id: null,
+    };
+    const db = fakeDb({
+      upload_processing_jobs: Array.from({ length: 5 }, () => ({ data: job })),
+      upload_sessions: [{ data: { ...baseSession, destination: { scope: "library", folder_id: "old-folder" } } }],
+      upload_session_files: [{ data: { ...createdFile, status: "processing" } }],
+      documents: [{ data: document }],
+      document_versions: [{ data: {
+        filename: "Revised terms.pdf", active_version_number: 2, storage_path: "revised.pdf",
+      } }],
+    });
+    await processUploadJob(db as never, job.id, job.locked_by);
+
+    expect(db.calls).toContainEqual(expect.objectContaining({
+      table: "upload_session_files",
+      payload: expect.objectContaining({
+        status: "completed",
+        result: expect.objectContaining({
+          id: document.id, status: "ready", folder_id: "new-folder",
+          filename: "Revised terms.pdf", active_version_number: 2, storage_path: "revised.pdf",
+        }),
+      }),
+    }));
+    expect(db.calls.filter((call) => call.table === "documents")).toEqual([]);
+    expect(db.rpc).not.toHaveBeenCalledWith("create_document_version", expect.anything());
+    expect(mocks.createFileReadStream).not.toHaveBeenCalled();
+    expect(mocks.copyFile).not.toHaveBeenCalled();
+    expect(mocks.recordAudit).not.toHaveBeenCalled();
+  });
+
+  it("resumes an unfinished document without writing its original placement again", async () => {
+    const document = { id: createdFile.resource_id, user_id: baseSession.user_id, project_id: "project-1", folder_id: "moved" };
+    const db = fakeDb({
+      documents: [
+        { data: { ...document, status: "processing" } },
+        { data: { ...document, status: "ready" } },
+      ],
+    });
+    const result = await processUploadFile(db as never, baseSession, createdFile);
+    expect(result).toMatchObject({ folder_id: "moved", status: "ready" });
+    expect(db.calls.some((call) => call.operation === "upsert")).toBe(false);
+    expect(mocks.copyFile).toHaveBeenCalledOnce();
+    expect(mocks.recordAudit).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { user_id: "another-user" },
+    { archived_at: "2026-10-01" },
+    { project_id: "inaccessible-project" },
+  ])("does not return an inaccessible ready document (%j)", async (change) => {
+    const db = fakeDb({ documents: [{ data: {
+      id: createdFile.resource_id, user_id: baseSession.user_id, status: "ready",
+      current_version_id: "v2", ...change,
+    } }] });
+    await expect(processUploadFile(db as never, baseSession, createdFile))
+      .rejects.toThrow("upload_destination_changed");
+    expect(db.from).not.toHaveBeenCalledWith("document_versions");
+    expect(mocks.copyFile).not.toHaveBeenCalled();
+  });
+
+  it("returns the library folder a standalone document was moved to while processing", async () => {
+    const document = {
+      id: createdFile.resource_id, user_id: baseSession.user_id,
+      project_id: null, folder_id: null, library_folder_id: "library-folder",
+    };
+    const db = fakeDb({
+      documents: [
+        { data: { ...document, status: "processing" } },
+        { data: { ...document, status: "ready" } },
+      ],
+    });
+    await expect(processUploadFile(db as never, baseSession, createdFile))
+      .resolves.toMatchObject({ folder_id: "library-folder", status: "ready" });
+  });
+
+  it("retries instead of refusing when the access lookup for a ready document fails", async () => {
+    const job = { id: "job-1", session_id: baseSession.id, file_id: createdFile.id, attempts: 2, locked_by: "worker-2" };
+    const db = fakeDb({
+      upload_processing_jobs: Array.from({ length: 5 }, () => ({ data: job })),
+      upload_sessions: [{ data: baseSession }],
+      upload_session_files: [{ data: { ...createdFile, status: "processing" } }],
+      documents: [{ data: {
+        id: createdFile.resource_id, user_id: baseSession.user_id, status: "ready",
+        current_version_id: "v2", project_id: "project-1",
+      } }],
+      projects: [{ error: new Error("project lookup unavailable") }],
+    });
+    await processUploadJob(db as never, job.id, job.locked_by);
+    expect(db.calls).toContainEqual(expect.objectContaining({
+      table: "upload_processing_jobs", payload: expect.objectContaining({ status: "queued" }),
+    }));
+    expect(db.calls).not.toContainEqual(expect.objectContaining({
+      payload: expect.objectContaining({ error_code: "upload_destination_changed" }),
+    }));
+    expect(mocks.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it("leaves a ready document alone when the active version lookup fails", async () => {
+    const error = new Error("version lookup unavailable");
+    const db = fakeDb({
+      documents: [{ data: {
+        id: createdFile.resource_id, user_id: baseSession.user_id, status: "ready", current_version_id: "v2",
+      } }],
+      document_versions: [{ error }],
+    });
+    await expect(processUploadFile(db as never, baseSession, createdFile)).rejects.toBe(error);
+    expect(db.calls).toEqual([]);
+    expect(mocks.copyFile).not.toHaveBeenCalled();
+  });
+
   it("refuses to recreate a document deleted while the upload was processing", async () => {
     const db = scriptedDb([{ data: null, error: null }]);
 
@@ -1563,6 +1686,10 @@ describe("upload processing", () => {
     });
 
     expect(result).toMatchObject({ id: baseFile.resource_id });
+    // A worker can also lose its lease between inserting the row and stamping the marker.
+    expect(db.calls).toContainEqual(expect.objectContaining({
+      table: "documents", operation: "upsert", options: { onConflict: "id", ignoreDuplicates: true },
+    }));
     // The row was written, and the marker recorded so the NEXT retry checks
     // for deletion instead of recreating.
     expect(db.from).toHaveBeenCalledWith("documents");
