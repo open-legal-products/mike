@@ -12976,8 +12976,8 @@ insert into public.schema_migrations (filename) values
   ('20261215_02_upload_claim_skips_capped_users.sql'),
   ('20261215_03_enable_rls_backend_only_tables.sql'),
   ('20261215_07_stored_credential_last_used.sql'),
-  ('20261221_01_email_change_requires_confirmed_address.sql'),
   ('20261222_01_retain_audit_actor.sql'),
   ('20261222_02_owner_rights_triggers.sql'),
-  ('20261222_03_confirmed_sharing_recipients.sql')
+  ('20261222_03_confirmed_sharing_recipients.sql'),
+  ('20261222_04_email_change_requires_confirmed_address.sql')
 on conflict (filename) do nothing;

@@ -95,7 +95,7 @@ begin
 end;
 $$;
 
--- handle_user_email_updated has the same check, from 20261221_01.
+-- handle_user_email_updated has the same check, from 20261222_04.
 
 revoke all on function
   public.handle_new_user(),

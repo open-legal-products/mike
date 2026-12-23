@@ -1,4 +1,4 @@
--- Migration date: 2026-12-21
+-- Migration date: 2026-12-22
 --
 -- Move an account's grants with its email address only when it had confirmed
 -- the old one, and move personal playbook shares too.
