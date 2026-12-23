@@ -304,6 +304,12 @@ message reservation and persistence belong to the chat module.
 query-builder methods this backend uses, so that something other than
 `supabase-js` can stand behind it.
 
+`backend/tools/db-surface-inventory.md` (and `.json`) lists every method, table,
+embedded select, filter string, database function and error code the backend
+uses, which is what a driver has to support. It is generated: after changing a
+query, run `npm run inventory:db --prefix backend` and commit the result;
+`dbSurfaceInventory.test.ts` fails while it is out of date.
+
 Sign-in is Supabase Auth (GoTrue), reached through seams of its own:
 
 | Call | Gives | Used by |

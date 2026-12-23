@@ -19,7 +19,8 @@
     "test:stack": "bash scripts/test-stack.sh",
     "test:coverage": "vitest run --coverage",
     "test:mutation": "stryker run",
-    "backfill:document-text": "node dist/jobs/backfillDocumentText.js"
+    "backfill:document-text": "node dist/jobs/backfillDocumentText.js",
+    "inventory:db": "node tools/db-surface-inventory.mjs"
   },
   "dependencies": {
     "@ai-sdk/amazon-bedrock": "^5.0.142",
