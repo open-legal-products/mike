@@ -79,3 +79,29 @@ and the matching lockfile together. For example, the sharp/librsvg advisory
 [GHSA-wq5f-xc86-pv6w](https://github.com/advisories/GHSA-wq5f-xc86-pv6w)
 requires sharp 0.35.5 or later. Validate native image decoding as well as the
 audit; a version-only assertion does not establish that the binary loads.
+
+## GitHub Actions
+
+Every action a workflow or composite action runs is referenced by its full
+commit SHA, with the release it corresponds to in a trailing comment:
+
+```yaml
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+```
+
+A tag such as `v7` can be moved by whoever controls the action's repository,
+and the moved code would run on the next workflow run without a pull request.
+A commit cannot be moved. Dependabot reads the comment and proposes updates as
+pull requests, a week after a release at the earliest, so a change to what CI
+runs is reviewed like any other change. To add an action, pin the commit its
+release tag points at; `gh api repos/<owner>/<repo>/commits/<tag> -q .sha`
+prints it.
+
+Workflows default to read-only permissions and grant a write permission to
+the job that uses it, not to the whole workflow. This matters most for
+`.github/workflows/publish-images.yml`, which pushes the official images.
+`backend/src/__tests__/workflowActions.test.ts` enforces both rules.
+
+The published images are not yet signed or attested, so a deployment cannot
+verify where an image was built. Pin `MIKE_IMAGE_TAG` to a release version,
+not a floating tag.
