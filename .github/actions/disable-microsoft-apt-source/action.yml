@@ -1,0 +1,18 @@
+# Turn off the runner image's Microsoft package source.
+#
+# `playwright install --with-deps` runs `apt-get update` over every source on
+# the machine. GitHub's Ubuntu image adds packages.microsoft.com, and when it
+# answers 403 the whole update fails, although Playwright's system libraries
+# come from Ubuntu's own archive. Run this before installing browsers.
+name: Disable Microsoft apt source
+description: Keep a packages.microsoft.com outage from failing apt-get update.
+
+runs:
+  using: composite
+  steps:
+    - name: Disable packages.microsoft.com
+      shell: bash
+      # apt only reads .list and .sources files, so a renamed one is ignored.
+      run: |
+        { grep -rlZ --include='*.list' --include='*.sources' 'packages\.microsoft\.com' /etc/apt/sources.list.d || true; } |
+          xargs -0 -r -I{} sudo mv -v {} {}.disabled
