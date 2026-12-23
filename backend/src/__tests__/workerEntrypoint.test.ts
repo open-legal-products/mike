@@ -36,6 +36,9 @@ describe("standalone worker entrypoint", () => {
                     ...process.env,
                     QUEUE_DRIVER: "postgres",
                     DB_JOBS_POLL_MS: "60000",
+                    // Not the database a developer's shell or backend/.env names.
+                    DB_DRIVER: "supabase",
+                    MIKE_DATABASE_URL: "",
                     SUPABASE_URL: "http://127.0.0.1:9",
                     SUPABASE_SECRET_KEY: "not-a-real-key",
                 },
@@ -86,6 +89,8 @@ describe("standalone worker entrypoint", () => {
         delete env.SUPABASE_SECRET_KEY;
         delete env.QUEUE_DRIVER;
         delete env.REDIS_URL;
+        delete env.DB_DRIVER;
+        delete env.MIKE_DATABASE_URL;
 
         const child = spawn(
             process.execPath,
