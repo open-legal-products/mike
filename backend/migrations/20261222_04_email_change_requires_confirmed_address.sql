@@ -12,7 +12,13 @@
 --
 -- With Supabase Auth, change an unconfirmed account's address and confirm it in
 -- two calls. Its admin API, asked for both at once, first confirms the address
--- the account has, which then counts as its own.
+-- the account has, which then counts as its own, and its shares move along.
+--
+-- What it goes by is old.email_confirmed_at, and it takes for granted that an
+-- account with a confirmed address keeps having one. Supabase Auth leaves an
+-- account confirmed when its address is changed. SQL that changes the address
+-- and clears email_confirmed_at with it, by hand, moves the shares to an
+-- address nobody has checked; changing that once more leaves them there.
 --
 -- It also checks that it is auth.users it runs on, as the other functions there
 -- do from 20261222_02, which says why.

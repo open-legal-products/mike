@@ -94,9 +94,21 @@ const SHARES = [
     // Somebody had shared all of it with the third address too, for less.
     const third = address("ada-third");
     await share(third, "viewer");
-    ownerSql(`update auth.users set email_confirmed_at = now() where id = ${literal(id)}`);
     await changeAddress(id, third);
     expect(await rolesOf(to, third)).toEqual({ [to]: {}, [third]: everywhere("editor") });
+  });
+
+  it("goes on with it when the new address is corrected, and is not left at the one in between", async () => {
+    // GoTrue leaves an account confirmed when an administrator changes its
+    // address, so nothing is ever moved to an address and then stuck there.
+    const [from, mistyped, right] = [address("eve"), address("eve-mistyped"), address("eve-right")];
+    const id = await account(from, true);
+    await share(from, "owner");
+    await changeAddress(id, mistyped);
+    expect(ownerSql(`select email_confirmed_at is not null from auth.users where id = ${literal(id)}`)).toEqual([["t"]]);
+    await changeAddress(id, right);
+    await account(mistyped, true);
+    expect(await rolesOf(from, mistyped, right)).toEqual({ [from]: {}, [mistyped]: {}, [right]: everywhere("owner") });
   });
 
   it("stays with the address when the account only claimed it", async () => {
