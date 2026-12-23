@@ -296,7 +296,7 @@ supabase_key_unset() {
 
 generate_supabase_keys() {
     local file=$1
-    local entry key rest role demo secret value set_keys=""
+    local entry key rest role demo secret value set_keys="" name unchecked=""
     if ! command -v node >/dev/null 2>&1; then
         echo "Node.js is required to check and sign the bundled Supabase's keys in $file" >&2
         return 1
@@ -338,10 +338,27 @@ generate_supabase_keys() {
     # A value kept above may still fail the guard: a key that has expired, is
     # of the other role or was signed with another secret, or a short secret.
     # Run the guard on what Compose will give it, so setup fails now with the
-    # fix rather than succeeding and leaving docker compose up to fail. Only a
-    # plain secret reads the same here as in Compose; any other is left to the
-    # guard at start.
-    supabase_secret_plain "$file" || return 0
+    # fix rather than succeeding and leaving docker compose up to fail. Compose
+    # reads a value this script cannot: one set in this shell, which it takes
+    # before the file's, a secret that is not plain, or a key with a `$`
+    # reference, which it resolves. Such values are left to the guard at
+    # start, and the output says so.
+    for name in SUPABASE_JWT_SECRET SUPABASE_SECRET_KEY SUPABASE_PUBLISHABLE_KEY; do
+        if [ -n "${!name+x}" ] && [ "${!name}" != "$(env_value "$file" "$name")" ]; then
+            unchecked="$name is set in this shell to another value, which docker compose uses instead of the one in $file"
+            break
+        fi
+    done
+    if [ -z "$unchecked" ] && ! supabase_secret_plain "$file"; then
+        unchecked="Compose may read SUPABASE_JWT_SECRET in $file differently from this script"
+    fi
+    case "$(env_value "$file" SUPABASE_SECRET_KEY)$(env_value "$file" SUPABASE_PUBLISHABLE_KEY)" in
+        *'$'*) [ -n "$unchecked" ] || unchecked="Compose resolves the \$ references in the keys in $file, which this script does not" ;;
+    esac
+    if [ -n "$unchecked" ]; then
+        echo "Supabase keys: not checked, because $unchecked. supabase-guard checks them at docker compose up."
+        return 0
+    fi
     SUPABASE_JWT_SECRET=$secret \
         SUPABASE_SECRET_KEY=$(env_value "$file" SUPABASE_SECRET_KEY) \
         SUPABASE_PUBLISHABLE_KEY=$(env_value "$file" SUPABASE_PUBLISHABLE_KEY) \

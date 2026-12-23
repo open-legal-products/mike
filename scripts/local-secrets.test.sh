@@ -399,6 +399,33 @@ if command -v node >/dev/null 2>&1; then
         guard_accepts || fail "supabase-guard refused the keys after the fix ($problem): $(cat "$WORK/guard.err")"
     done
 
+    # A value Compose reads and this script cannot is left to the guard at
+    # start, and the output says so. Compose resolves a `$` reference in the
+    # file, takes a name set in the shell before the file, and reads a secret
+    # that is not plain in its own way.
+    svc=$(jwt_of '{"iss":"supabase","role":"service_role"}' "$KEEP")
+    anon=$(jwt_of '{"iss":"supabase","role":"anon"}' "$KEEP")
+    printf 'SUPABASE_JWT_SECRET=%s\nREAL_SERVICE_KEY=%s\nSUPABASE_SECRET_KEY=${REAL_SERVICE_KEY}\nSUPABASE_PUBLISHABLE_KEY=%s\n' \
+        "$KEEP" "$svc" "$anon" >"$WORK/.env"
+    out=$(generate_supabase_keys "$WORK/.env") || fail "setup failed on a key Compose resolves from a reference"
+    case "$out" in *"not checked, because Compose resolves"*) ;; *) fail "setup did not say it left a referenced key to the guard" ;; esac
+    compose_guard_accepts || fail "Compose does not resolve the referenced key to one the guard accepts: $(cat "$WORK/guard.err")"
+
+    printf 'SUPABASE_JWT_SECRET=%s\nSUPABASE_SECRET_KEY=%s\nSUPABASE_PUBLISHABLE_KEY=%s\n' "$KEEP" "$svc" "$anon" >"$WORK/.env"
+    before=$(cat "$WORK/.env")
+    out=$(SUPABASE_SECRET_KEY=stale-export generate_supabase_keys "$WORK/.env") || fail "setup failed beside a shell value it cannot check"
+    case "$out" in *"SUPABASE_SECRET_KEY is set in this shell to another value"*) ;; *) fail "setup did not say a shell value overrides the file" ;; esac
+    [ "$(cat "$WORK/.env")" = "$before" ] || fail "a shell value changed the env file"
+    out=$(SUPABASE_SECRET_KEY=$svc generate_supabase_keys "$WORK/.env") || fail "setup refused a shell value equal to the file's"
+    case "$out" in *"not checked"*) fail "a shell value equal to the file's was not checked" ;; esac
+
+    printf 'SUPABASE_JWT_SECRET=%s#tail\nSUPABASE_SECRET_KEY=%s\nSUPABASE_PUBLISHABLE_KEY=%s\n' "$KEEP" \
+        "$(jwt_of '{"iss":"supabase","role":"service_role"}' "$KEEP#tail")" \
+        "$(jwt_of '{"iss":"supabase","role":"anon"}' "$KEEP#tail")" >"$WORK/.env"
+    out=$(generate_supabase_keys "$WORK/.env") || fail "setup failed beside a secret it cannot read as Compose does"
+    case "$out" in *"not checked, because Compose may read SUPABASE_JWT_SECRET"*) ;; *) fail "setup did not say it left the keys to the guard" ;; esac
+    compose_guard_accepts || fail "Compose does not read the secret that signed the keys: $(cat "$WORK/guard.err")"
+
     # An operator's own secret signs the missing keys and is kept.
     printf 'SUPABASE_JWT_SECRET=%s\nSUPABASE_SECRET_KEY=\n' "$KEEP" >"$WORK/.env"
     generate_supabase_keys "$WORK/.env" >/dev/null
