@@ -170,6 +170,14 @@ describe("Compose wiring", () => {
     expect(ports.some((port) => port.includes("8001"))).toBe(false);
   });
 
+  // Like the database, storage and Redis ports: reachable from this machine
+  // (and a reverse proxy on it), not from the network, unless the operator
+  // sets GATEWAY_BIND_ADDRESS.
+  it("binds the public listener to loopback by default", () => {
+    const ports = compose.services.gateway.ports ?? [];
+    expect(ports).toEqual(["${GATEWAY_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PORT:-54321}:8000"]);
+  });
+
   it("gives the gateway the njs module and the handler file its configuration imports", () => {
     const service = compose.services.gateway as { image?: string; command?: string[]; volumes?: string[] };
     expect(service.command?.join(" ")).toContain("load_module modules/ngx_http_js_module.so;");
