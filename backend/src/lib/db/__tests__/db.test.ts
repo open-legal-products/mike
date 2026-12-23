@@ -8,6 +8,13 @@ const pg = vi.hoisted(() => ({ loaded: 0, pools: [] as { settings: any; ended: b
 vi.mock("pg", () => {
   pg.loaded += 1;
   return {
+    Query: class {
+      readonly text: string;
+      constructor(statement: { text: string }, readonly callback: (error: unknown, results?: unknown) => void) {
+        this.text = statement.text;
+      }
+      submit() {}
+    },
     Pool: class {
       private readonly state: (typeof pg.pools)[number];
       constructor(settings: unknown) {
@@ -25,6 +32,21 @@ const URL_WITH_PASSWORD = "postgres://mike_app:hunter2@db.internal:5432/mike";
 const refusing = (code: string) => async () => {
   throw Object.assign(new Error(`connect ${code} db.internal:5432`), { code });
 };
+
+type Sent = { text: string; callback?: (error: unknown, results?: unknown) => void };
+/** A connection that answers each statement with what `rows` returns, or fails as that throws. */
+const connection = (rows: (text: string) => object[]) => ({
+  on() {},
+  off() {},
+  release: vi.fn(),
+  getTransactionStatus: () => "I",
+  query({ text, callback }: Sent) {
+    const answer = (async () => ({ rows: rows(text) }))();
+    if (!callback) return answer;
+    // A read and the BEGIN sent with it, as one query with two results.
+    void answer.then((result) => callback(null, [{ rows: [] }, result]), callback);
+  },
+});
 
 // Closing is for good, so each test has a process of its own.
 type Seam = typeof import("../index");
@@ -117,25 +139,22 @@ describe("a connection that turns out to be closed", () => {
   it.each(["ECONNRESET", "EPIPE"])("has a read repeated once on another, and nothing else: %s", async (code) => {
     const { Connections } = await import("../postgres/pool.js");
     const sent: string[] = [];
-    const released: boolean[] = [];
+    const opened: ReturnType<typeof connection>[] = [];
     let lost = 1;
     pg.connect = async () => {
       const closed = lost-- > 0;
-      return {
-        on() {},
-        off() {},
-        query: async ({ text }: { text: string }) => {
-          sent.push(text);
-          if (closed) throw Object.assign(new Error(`write ${code}`), { code });
-          return { rows: [{ one: "1" }] };
-        },
-        release: (broken: boolean) => void released.push(broken),
-      };
+      const client = connection((text) => {
+        sent.push(text);
+        if (closed) throw Object.assign(new Error(`write ${code}`), { code });
+        return [{ one: "1" }];
+      });
+      opened.push(client);
+      return client;
     };
     const connections = new Connections({ connectionString: URL_WITH_PASSWORD });
     expect(await connections.read("select 1 as one")).toEqual([{ one: "1" }]);
     expect(sent.filter((text) => text === "select 1 as one")).toHaveLength(2);
-    expect(released).toEqual([true, false]);
+    expect(opened.map(({ release }) => release.mock.calls)).toEqual([[[true]], [[false]]]);
 
     lost = 2;
     await expect(connections.read("select 2")).rejects.toMatchObject({ code, status: 503 });
@@ -199,7 +218,7 @@ describe("startup with the direct driver", () => {
     vi.stubEnv("DB_DRIVER", "postgres");
     vi.stubEnv("MIKE_DATABASE_URL", URL_WITH_PASSWORD);
     const role = { name: "app", login: "app", superuser: "f", bypasses: "f", timezone: "UTC", resolves_public: "t", tables: "79", hidden: "79" };
-    const client = { on() {}, off() {}, release: vi.fn(), query: vi.fn(async () => ({ rows: [role] })) };
+    const client = connection(() => [role]);
     pg.connect = async () => client;
     const wait = vi.fn();
     await expect(verifyDatabase(wait)).rejects.toMatchObject({

@@ -1,4 +1,4 @@
-import type { Pool, PoolClient, QueryConfig } from "pg";
+import type { Connection, Pool, PoolClient, QueryConfig, QueryResult } from "pg";
 import { logEvent } from "../../log";
 import { connectFailure, statementFailure, Unreachable } from "./errors";
 
@@ -25,7 +25,8 @@ export type PostgresSettings = {
 
 /** A result row, every value as Postgres printed it. */
 export type TextRow = Record<string, string | null>;
-type Run = (text: string, values?: readonly string[]) => Promise<TextRow[]>;
+type Run = (text: string, values?: readonly string[], begin?: "BEGIN READ ONLY") => Promise<TextRow[]>;
+type Statement = QueryConfig & { queryMode: "extended" };
 
 /** A Date would round a timestamp to milliseconds, so nothing is parsed here. */
 const AS_TEXT = { getTypeParser: () => (value: string) => value } as unknown as QueryConfig["types"];
@@ -54,22 +55,45 @@ function timeouts(settings: PostgresSettings): { connectionString: string; state
 const LOST = new Set(["ECONNRESET", "EPIPE"]);
 
 /**
+ * Send a statement right behind the BEGIN READ ONLY it is to run in, as one
+ * query of two results. Postgres skips whatever follows a failure until the
+ * next Sync, and here there is one only at the end: if BEGIN fails the
+ * statement does not run. As two queries, with a Sync each, it would go on
+ * outside the transaction, free to write.
+ */
+function sendReadOnly({ Query }: typeof import("pg"), client: PoolClient, statement: Statement): Promise<TextRow[]> {
+  return new Promise((resolve, reject) => {
+    const query = new Query(statement, (error: unknown, results: unknown) =>
+      error ? reject(error) : resolve((results as [QueryResult, QueryResult<TextRow>])[1].rows),
+    );
+    const submit = query.submit;
+    query.submit = (connection: Connection) => {
+      connection.parse({ text: "BEGIN READ ONLY", name: "", types: [] }, true);
+      connection.bind({}, true);
+      connection.execute(null, true);
+      return submit.call(query, connection);
+    };
+    client.query(query);
+  });
+}
+
+/**
  * The connections of this process (a worker thread has its own). Opened by the
  * first statement, so a process that never reads the database never connects,
  * and `pg` itself is loaded only then: a Supabase deployment does not load it.
  */
 export class Connections {
-  private pool: Promise<Pool> | null = null;
+  private pool: Promise<{ pool: Pool; pg: typeof import("pg") }> | null = null;
   /** Work under way, from before its first statement until after its last. */
   private readonly admitted = new Set<Promise<unknown>>();
   private closing: Promise<void> | null = null;
 
   constructor(private readonly settings: PostgresSettings) {}
 
-  private async open(): Promise<Pool> {
-    const { Pool } = await import("pg");
+  private async open() {
+    const pg = await import("pg");
     const { connectionString, statementMs, answerMs } = timeouts(this.settings);
-    const pool = new Pool({
+    const pool = new pg.Pool({
       connectionString,
       max: this.settings.poolMax ?? POOL_MAX,
       connectionTimeoutMillis: this.settings.acquireTimeoutMs ?? ACQUIRE_TIMEOUT_MS,
@@ -78,7 +102,7 @@ export class Connections {
       application_name: "mike-backend",
       ...(statementMs > 0 ? { statement_timeout: statementMs } : {}),
       query_timeout: answerMs,
-      // Lets read() send its three statements without waiting in between.
+      // Lets read() send its statement and COMMIT without waiting in between.
       pipeline: true,
       // One-shot jobs end when their work does; the server and the worker hold
       // the event loop open themselves.
@@ -89,14 +113,20 @@ export class Connections {
     pool.on("error", (error) => {
       logEvent("warn", "db", "an idle database connection was lost", { code: connectFailure(error).code });
     });
-    return pool;
+    return { pool, pg };
   }
 
-  /** Run `work` on one connection. A connection that failed is closed, not reused. */
+  /**
+   * Run `work` on one connection. One that failed is closed, not reused, and so
+   * is one still in a transaction: whoever had it next would be in there too.
+   */
   private async using<T>(work: (run: Run) => Promise<T>): Promise<T> {
     let client: PoolClient;
+    let pg: typeof import("pg");
     try {
-      client = await (await (this.pool ??= this.open())).connect();
+      const opened = await (this.pool ??= this.open());
+      pg = opened.pg;
+      client = await opened.pool.connect();
     } catch (error) {
       throw connectFailure(error);
     }
@@ -105,8 +135,8 @@ export class Connections {
     const ignore = () => {};
     client.on("error", ignore);
     let broken = false;
-    const run: Run = async (text, values) => {
-      const query: QueryConfig & { queryMode: "extended" } = {
+    const run: Run = async (text, values, begin) => {
+      const statement: Statement = {
         text,
         values: values ? [...values] : undefined,
         types: AS_TEXT,
@@ -115,7 +145,7 @@ export class Connections {
         queryMode: "extended",
       };
       try {
-        return (await client.query<TextRow>(query)).rows;
+        return begin ? await sendReadOnly(pg, client, statement) : (await client.query<TextRow>(statement)).rows;
       } catch (error) {
         const failure = statementFailure(error);
         broken ||= failure instanceof Unreachable;
@@ -126,7 +156,7 @@ export class Connections {
       return await work(run);
     } finally {
       client.off("error", ignore);
-      client.release(broken);
+      client.release(broken || client.getTransactionStatus() !== "I");
     }
   }
 
@@ -154,10 +184,10 @@ export class Connections {
     return this.using(async (run) => {
       // Sent together, so the transaction costs no round trip of its own.
       // COMMIT ends a failed transaction too, by rolling it back.
-      const answers = await Promise.allSettled([run("BEGIN READ ONLY"), run(text, values), run("COMMIT")]);
-      const failed = answers.find((answer) => answer.status === "rejected");
-      if (failed) throw failed.reason;
-      return (answers[1] as PromiseFulfilledResult<TextRow[]>).value;
+      const [read, end] = await Promise.allSettled([run(text, values, "BEGIN READ ONLY"), run("COMMIT")]);
+      if (read.status === "rejected") throw read.reason;
+      if (end.status === "rejected") throw end.reason;
+      return read.value;
     });
   }
 
@@ -169,8 +199,8 @@ export class Connections {
       try {
         accepted = accept(await run(text, values));
       } catch (error) {
-        // Closing a lost connection undoes its transaction. A failed rollback
-        // marks the connection broken, which closes it.
+        // Closing a connection undoes its transaction: a lost one, and also one
+        // where the rollback failed.
         if (!(error instanceof Unreachable)) await run("ROLLBACK").catch(() => {});
         throw error;
       }
@@ -197,6 +227,6 @@ export class Connections {
 
   /** Admit nothing more, wait for what was admitted, then close every connection. For good. */
   close(): Promise<void> {
-    return (this.closing ??= Promise.allSettled(this.admitted).then(async () => (await this.pool)?.end()));
+    return (this.closing ??= Promise.allSettled(this.admitted).then(async () => (await this.pool)?.pool.end()));
   }
 }

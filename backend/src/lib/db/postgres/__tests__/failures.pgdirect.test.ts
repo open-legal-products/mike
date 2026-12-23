@@ -191,6 +191,39 @@ describeStack("the direct driver when the database fails", () => {
     expect(await slept(db)).toEqual([]);
   });
 
+  describe("a transaction that Postgres did not begin or end", () => {
+    const called = async () =>
+      (await stack.owners.direct.query("select from public.zz_nokey where b = 'called'")).rowCount;
+    afterEach(() => {
+      proxy.garble = null;
+    });
+
+    it("does not run a read outside its read-only transaction", async () => {
+      const { db } = open({ connectionString: proxy.through(stack.directUrl) });
+      // This view writes, so on its own it would.
+      expect((await db.from("zz_writing").select("called")).error?.code).toBe("25006");
+      proxy.garble = "BEGIN READ ONLY";
+      expect((await db.from("zz_writing").select("called")).error?.code).toBe("42601");
+      expect(await called()).toBe(0);
+      proxy.garble = null;
+      expect((await count(db)).error).toBeNull();
+    });
+
+    it.each<[string, string, (db: Db) => PromiseLike<{ error: { code: string } | null }>, string]>([
+      ["a read that did not end", "COMMIT", (db) => count(db), "42601"],
+      ["a write that was not committed", "COMMIT", (db) => db.from("zz_nokey").insert({ a: 5, b: "half" }).select("a").single(), "42601"],
+      ["a write that was not undone", "ROLLBACK", (db) => db.from("zz_nokey").update({ b: "half" }).eq("a", 404).select("a").single(), "PGRST116"],
+    ])("leaves nothing of %s to whoever has the connection next", async (_, garble, work, code) => {
+      const { db } = open({ connectionString: proxy.through(stack.directUrl), poolMax: 1 });
+      await count(db);
+      proxy.garble = garble;
+      expect((await work(db)).error?.code).toBe(code);
+      proxy.garble = null;
+      expect(await db.from("zz_nokey").insert({ a: 6, b: "next" }).select("b")).toMatchObject({ data: [{ b: "next" }], error: null });
+      expect((await stack.owners.direct.query("delete from public.zz_nokey where b in ('half', 'next') returning b")).rows).toEqual([{ b: "next" }]);
+    });
+  });
+
   it("says the pool is busy, and serves the next caller once it is not", async () => {
     const { db } = open({ poolMax: 1, acquireTimeoutMs: 100 });
     const holding = db.rpc("zz_sleep", { p_seconds: 0.5 }).then((answer) => answer);

@@ -356,7 +356,8 @@ Rules to keep when changing it:
   described and does nothing if that is no longer the one. A statement Postgres
   disagrees with is compiled again from a new copy.
 - **A read is read-only.** `Connections.read` is for what Postgres does not let
-  write, because it repeats a statement whose connection was lost.
+  write, because it repeats a statement whose connection was lost. Its statement
+  shares a Sync with `BEGIN READ ONLY`, so it cannot run if that fails.
 - **Refuse what is not supported.** An unknown option or select syntax is an
   error, not something to ignore.
 - **Only `pool.ts` loads `pg`,** and only when a statement runs, so a Supabase
