@@ -79,6 +79,42 @@ const run = (db: Parameters<typeof resolveEdit>[5]) =>
   resolveEdit("accept", "doc-1", "edit-1", "user-1", "u@example.test", db);
 
 describe("resolving a tracked edit", () => {
+  it("checks access before refusing a pending empty-ID card", async () => {
+    arrange();
+    access.ensureDocAccess.mockResolvedValueOnce({ ok: false });
+    const fake = scriptedDb([
+      { table: "document_edits", data: { ...PENDING_EDIT, del_w_id: null, ins_w_id: null } },
+      { table: "documents", data: DOC },
+    ]);
+    expect(await run(fake.db)).toEqual({ ok: false, detail: "Document not found" });
+    expect(storage.downloadFile).not.toHaveBeenCalled();
+    expect(storage.uploadFile).not.toHaveBeenCalled();
+    fake.done();
+  });
+  it("keeps the recorded outcome of an already-resolved empty-ID card", async () => {
+    arrange();
+    const fake = scriptedDb([
+      { table: "document_edits", data: { ...PENDING_EDIT, del_w_id: null, ins_w_id: null, status: "accepted" } },
+      { table: "documents", data: DOC },
+    ]);
+    expect(await run(fake.db)).toMatchObject({ ok: true, body: { already_resolved: true, status: "accepted" } });
+    expect(storage.uploadFile).not.toHaveBeenCalled();
+    expect(docx.resolveTrackedChange).not.toHaveBeenCalled();
+    fake.done();
+  });
+  it.each(["accept", "reject"] as const)("refuses a pending empty-ID %s without recording a decision", async (mode) => {
+    arrange();
+    docx.resolveTrackedChange.mockResolvedValue({ bytes: new Uint8Array([1]), found: false });
+    const fake = scriptedDb([
+      { table: "document_edits", data: { ...PENDING_EDIT, del_w_id: null, ins_w_id: "" } },
+      { table: "documents", data: DOC },
+    ]);
+    expect(await resolveEdit(mode, "doc-1", "edit-1", "user-1", undefined, fake.db)).toMatchObject({ ok: false, status: 409 });
+    expect(storage.uploadFile).not.toHaveBeenCalled();
+    expect(docx.resolveTrackedChange).not.toHaveBeenCalled();
+    expect(fake.calls.some(call => call.op === "update")).toBe(false);
+    fake.done();
+  });
   it("publishes new immutable bytes and their hash in a single conditional update", async () => {
     arrange();
     const fake = scriptedDb([

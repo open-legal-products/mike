@@ -1160,6 +1160,35 @@ function paragraphContainers(store: CoreStore, bytes: Uint8Array, count: number)
     return ids.map((id) => id.slice(0, id.lastIndexOf(".")));
 }
 
+/**
+ * Ordinary boundary insertions may only change which neighbour they copy when
+ * both originally had identical, uniform properties. The automation look omits
+ * some properties and conflates inherited and mixed values, so it cannot prove
+ * this. Compare the existing parsed property nodes instead; unknown structures
+ * and mixed runs are conservatively left for a later, independent call.
+ */
+function insertionCopyLooks(store: CoreStore, bytes: Buffer, count: number): (string | null)[] {
+    const opened = store.openHeadlessDocument(new Uint8Array(bytes));
+    if (!opened.ok) return [];
+    const root = store.bodyStoryRoot(opened.view.part());
+    if (!root) return [];
+    const paragraphs = store.storyParagraphs(root);
+    if (paragraphs.length !== count) return [];
+    const properties = (value: unknown) => JSON.stringify(value, (key, item) => key === "id" ? undefined : item);
+    return paragraphs.map((paragraph) => {
+        if (!("children" in paragraph)) return null;
+        if (paragraph.children.some((node) => node.kind !== "run" && node.kind !== "paragraphProperties")) return null;
+        const runs = paragraph.children.filter((node) => node.kind === "run" && "children" in node);
+        if (!runs.length) return null;
+        const fonts = runs.map((run) => properties("children" in run ? run.children.find((node) => node.kind === "runProperties") ?? null : null));
+        if (fonts.some((font) => font !== fonts[0])) return null;
+        const format = paragraph.children.find((node) => node.kind === "paragraphProperties");
+        // List membership/level have an explicit attach/detach operation in restyle.
+        const nonList = format && "children" in format ? format.children.filter((node) => !("localName" in node) || node.localName !== "numPr") : [];
+        return properties([nonList, fonts[0]]);
+    });
+}
+
 function sideOf(item: ReviewItem): "ins" | "del" | "format" | null {
     if (item.revisionKind === "insert") return "ins";
     if (item.revisionKind === "delete") return "del";
@@ -1242,6 +1271,7 @@ export async function applyDocxEdits(
     try {
         const startedAt = new Date(Date.now() - 1000).toISOString();
         const { planned, errors } = plan(views, edits);
+        const originalLengths = views.map((view) => view.length);
         const handles = [...session.paragraphs()];
         const done: Done[] = [];
         const record = (item: Planned, outcome: Done | string) => {
@@ -1279,10 +1309,42 @@ export async function applyDocxEdits(
         const inserts = planned.filter(
             (item): item is Extract<Planned, { op: "insert_paragraph" }> => item.op === "insert_paragraph",
         );
-        const containers = inserts.some((item) => item.like !== null)
+        // Inserting after an edited paragraph can merge its revision with the
+        // paragraph mark. Use the existing before-next/copy-look path instead.
+        const touchedEnds = new Set(done.filter(({ planned: item }) =>
+            item.op === "delete_paragraph" ||
+            ((item.op === "replace" || item.op === "format") && item.end === originalLengths[item.para]),
+        ).map(({ planned: item }) => item.para));
+        const containers = inserts.some((item) => item.like !== null || touchedEnds.has(item.para))
             ? paragraphContainers(core.store, new Uint8Array(bytes), handles.length)
             : null;
-        for (const { item, beside, where, like } of placeInserts(inserts, handles.length, containers)) {
+        const copyLooks = inserts.some((item) => item.like === null && item.edit.position === "after" && touchedEnds.has(item.para))
+            ? insertionCopyLooks(core.store, bytes, handles.length) : [];
+        const safeInserts = inserts.flatMap((item) => {
+            if (item.edit.position !== "after" || !touchedEnds.has(item.para)) return [item];
+            if (!containers || item.para + 1 >= handles.length || containers[item.para] !== containers[item.para + 1]) {
+                errors.push({ index: item.index, reason: "This paragraph insertion touches another edit. Apply it in a later call after reviewing that edit." });
+                return [];
+            }
+            const partialFont = done.some(({ planned: edit }) => edit.op === "format" && edit.para === item.para &&
+                (edit.start !== 0 || edit.end !== originalLengths[edit.para]));
+            // Original looks do not describe a neighbour formatted in this call.
+            // Only identical whole-paragraph writes preserve their equivalence;
+            // partial or differing writes cannot prove the current copy faithful.
+            const formats = done.flatMap(({ planned: edit }) => edit.op === "format" ? [edit] : []);
+            const changedCopy = formats.some((edit) => edit.para === item.para + 1 &&
+                (edit.start !== 0 || edit.end !== originalLengths[edit.para] || !formats.some((anchor) =>
+                    anchor.para === item.para && anchor.start === 0 && anchor.end === originalLengths[anchor.para] &&
+                    Object.keys(anchor.edit.font).length === Object.keys(edit.edit.font).length &&
+                    Object.entries(anchor.edit.font).every(([key, value]) =>
+                        edit.edit.font[key as keyof FontChange] === value))));
+            if (item.like === null && (partialFont || changedCopy || !copyLooks[item.para] || copyLooks[item.para] !== copyLooks[item.para + 1])) {
+                errors.push({ index: item.index, reason: "This paragraph insertion cannot safely preserve its anchor's formatting beside another edit. Apply it in a later call after reviewing that edit." });
+                return [];
+            }
+            return [{ ...item, like: item.like ?? item.para }];
+        });
+        for (const { item, beside, where, like } of placeInserts(safeInserts, handles.length, containers)) {
             record(
                 item,
                 applyInsertParagraph(session, item, handles[beside], where, like === null ? null : handles[like]),
@@ -1381,6 +1443,18 @@ export async function applyDocxEdits(
                 ...(item.planned.op === "format" ? { font: item.planned.font } : {}),
             };
         });
+        // A card must own a real, independent decision. Do not publish the
+        // saved bytes (or fall back to substitutions) if ownership is unclear.
+        const ids = changes.flatMap((change) => change.wIds);
+        if (changes.some((change) => !change.wIds.length) || new Set(ids).size !== ids.length) {
+            return {
+                bytes, changes: [], replay: null,
+                errors: [...errors, ...planned.filter((item) => !errors.some((error) => error.index === item.index)).map((item) => ({
+                    index: item.index,
+                    reason: "These edits could not be kept as independent tracked changes. Apply them separately after reviewing the earlier change.",
+                }))].sort((a, b) => a.index - b.index),
+            };
+        }
         changes.sort((a, b) => a.index - b.index);
         return {
             bytes: Buffer.from(saved.bytes),

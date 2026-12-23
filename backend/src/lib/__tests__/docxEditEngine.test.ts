@@ -13,6 +13,9 @@ import {
     Packer,
     Paragraph,
     Tab,
+    Table,
+    TableCell,
+    TableRow,
     TextRun,
 } from "docx";
 import {
@@ -75,7 +78,7 @@ async function paragraphsXml(bytes: Buffer): Promise<string[]> {
  * Runs a replay log against a fresh engine session over the source bytes, the
  * way the web editor does against its live one, and answers the text digest.
  */
-async function replayDigest(source: Buffer, replay: DocxEditReplay): Promise<string> {
+async function replayDigest(source: Buffer, replay: DocxEditReplay, inspect?: (bytes: Buffer) => Promise<void>): Promise<string> {
     const { createServerAutomationHost } = await import("@docx-editor.dev/core/automation");
     const opened = createServerAutomationHost(new Uint8Array(source));
     if (!opened.ok) throw new Error("fixture refused");
@@ -170,6 +173,11 @@ async function replayDigest(source: Buffer, replay: DocxEditReplay): Promise<str
         run([{ op: "setChangeTrackingMode", mode: "Off" }]);
     }
     const [text] = run([{ op: "getText", target: body.handle, projection: "allMarkup" }]);
+    if (inspect) {
+        const saved = host.save();
+        if (!saved.ok) throw new Error("replay save refused");
+        await inspect(Buffer.from(saved.bytes));
+    }
     host.dispose();
     return createHash("sha256").update(text?.kind === "text" ? text.text : "", "utf8").digest("hex");
 }
@@ -199,6 +207,290 @@ describe("alignViewToModel", () => {
 });
 
 describe("applyDocxEdits", () => {
+    describe("independent paragraph-boundary decisions", () => {
+        const anchor = "The Supplier shall deliver the goods.";
+        const addition = "The Supplier shall maintain insurance.";
+        const cases: { name: string; edits: DocxEdit[]; accepted: string }[] = [
+            { name: "format", edits: [{ type: "format", find: anchor, context_before: "", context_after: "", font: { bold: true } }], accepted: anchor },
+            { name: "inline insertion", edits: [{ find: anchor, replace: anchor + " Promptly.", context_before: "", context_after: "" }], accepted: anchor + " Promptly." },
+            { name: "replacement ending at the mark", edits: [{ find: "goods.", replace: "services!", context_before: "", context_after: "" }], accepted: "The Supplier shall deliver the services!" },
+            { name: "paragraph deletion", edits: [{ type: "delete_paragraph", anchor }], accepted: "" },
+            { name: "consecutive deletions", edits: [{ type: "delete_paragraph", anchor }, { type: "delete_paragraph", anchor: "Delivery is to the premises." }], accepted: "" },
+        ];
+        for (const entry of cases) for (const reverse of [false, true]) {
+            it(`${entry.name}, ${reverse ? "insertion requested first" : "insertion requested last"}`, async () => {
+                const source = await agreement();
+                const insert: DocxEdit = { type: "insert_paragraph", anchor: entry.edits.length === 2 ? "Delivery is to the premises." : anchor, position: "after", text: addition };
+                const made = await applyDocxEdits(source, reverse ? [insert, ...entry.edits] : [...entry.edits, insert], { author: AUTHOR });
+                if (!made.changes.length) {
+                    // A deletion run can still merge with the adjacent mark;
+                    // that whole call must fail closed, not leave ghost edits.
+                    expect(entry.name).toBe("consecutive deletions");
+                    expect(made.bytes).toBe(source);
+                    expect(made.replay).toBeNull();
+                    expect(made.errors.map((error) => error.index).sort()).toEqual(entry.edits.length === 2 ? [0, 1, 2] : [0, 1]);
+                    return;
+                }
+                expect(made.errors).toEqual([]);
+                expect(made.changes).toHaveLength(2);
+                const first = made.changes.find((c) => c.op !== "insert_paragraph")!;
+                const second = made.changes.find((c) => c.op === "insert_paragraph")!;
+                expect(first.wIds.length).toBeGreaterThan(0);
+                expect(second.wIds.length).toBeGreaterThan(0);
+                expect(first.wIds.some((id) => second.wIds.includes(id))).toBe(false);
+                await expect(replayDigest(source, made.replay!)).resolves.toBe(made.replay!.textDigest);
+                const insertedXml = (await paragraphsXml(made.bytes)).find((xml) => xml.includes(addition))!;
+                expect(insertedXml).toContain('<w:numId');
+                expect(insertedXml).toContain('<w:ilvl w:val="0"/>');
+                expect(insertedXml).toContain('<w:sz w:val="22"/>');
+                for (const mode of ["accept", "reject"] as const) for (const insertMode of ["accept", "reject"] as const) for (const insertionFirst of [false, true]) {
+                    let bytes = made.bytes;
+                    const decisions = insertionFirst ? [[second, insertMode], [first, mode]] as const : [[first, mode], [second, insertMode]] as const;
+                    for (const [change, decision] of decisions) {
+                        const ids = [change.delId, change.insId].filter((id): id is string => !!id);
+                        const resolved = await resolveDocxRevisions(bytes, ids, decision);
+                        expect(resolved.found).toBe(true);
+                        bytes = resolved.bytes;
+                    }
+                    const text = await extractDocxBodyText(bytes);
+                    expect(text.includes(addition)).toBe(insertMode === "accept");
+                    if (mode === "reject") expect(text).toContain(anchor);
+                    else if (entry.accepted) expect(text).toContain(entry.accepted);
+                    else expect(text).not.toContain(anchor);
+                    if (entry.name === "format") {
+                        const xml = (await paragraphsXml(bytes)).find((p) => p.includes(anchor))!;
+                        expect(xml.includes('<w:b/>')).toBe(mode === "accept");
+                    }
+                    expect(await bodyXml(bytes)).not.toMatch(/<w:(?:ins|del|rPrChange|pPrChange)\b/);
+                }
+            });
+        }
+        it("refuses inherited anchor look against an explicit neighbour without ghost content", async () => {
+            const source = await docxOf([
+                new Paragraph(anchor),
+                new Paragraph({ spacing: { after: 480 }, children: [new TextRun({ text: "Next clause.", font: "Times New Roman", size: 36 })] }),
+            ]);
+            const sourceXml = await paragraphsXml(source);
+            expect(sourceXml[0]).not.toMatch(/w:rFonts|w:sz|w:spacing/);
+            expect(sourceXml[1]).toContain('w:after="480"');
+            const made = await applyDocxEdits(source, [
+                { type: "format", find: anchor, context_before: "", context_after: "", font: { bold: true } },
+                { type: "insert_paragraph", anchor, position: "after", text: addition },
+            ], { author: AUTHOR });
+            expect(made.errors).toEqual([expect.objectContaining({ index: 1, reason: expect.stringContaining("formatting") })]);
+            expect(made.changes).toHaveLength(1);
+            expect(made.changes[0].op).toBe("format");
+            expect(await bodyXml(made.bytes)).not.toContain(addition);
+            expect(made.replay).not.toBeNull();
+            expect(made.replay!.steps.some((step) => step.op === "insert_paragraph")).toBe(false);
+            await expect(replayDigest(source, made.replay!)).resolves.toBe(made.replay!.textDigest);
+            for (const mode of ["accept", "reject"] as const) {
+                const resolved = await resolveDocxRevisions(made.bytes, made.changes[0].wIds, mode);
+                expect(resolved.found).toBe(true);
+                const xml = (await paragraphsXml(resolved.bytes))[0];
+                expect(xml.includes("<w:b/>")).toBe(mode === "accept");
+                expect(xml).not.toMatch(/w:rFonts|w:sz|w:spacing/);
+            }
+        });
+        for (const variant of ["family", "size", "spacing", "indent", "mixed", "colour"] as const) for (const reverse of [false, true]) {
+            it(`refuses unprovable ${variant} boundary copying, reverse requests: ${reverse}`, async () => {
+                const first = variant === "mixed"
+                    ? new Paragraph({ children: [new TextRun({ text: anchor.slice(0, 10), font: "Arial", size: 22 }), new TextRun({ text: anchor.slice(10), font: "Courier New", size: 28 })] })
+                    : new Paragraph(anchor);
+                const next = new Paragraph({
+                    ...(variant === "spacing" ? { spacing: { after: 480 } } : {}),
+                    ...(variant === "indent" ? { indent: { left: 720, firstLine: 360 } } : {}),
+                    children: [new TextRun({ text: "Next clause.",
+                        ...(variant === "family" || variant === "mixed" ? { font: "Times New Roman" } : {}),
+                        ...(variant === "size" ? { size: 36 } : {}),
+                        ...(variant === "colour" ? { color: "CC0000" } : {}),
+                    })],
+                });
+                const source = await docxOf([first, next]);
+                const format: DocxEdit = { type: "format", find: anchor, context_before: "", context_after: "", font: { bold: true } };
+                const insert: DocxEdit = { type: "insert_paragraph", anchor, position: "after", text: addition };
+                const made = await applyDocxEdits(source, reverse ? [insert, format] : [format, insert], { author: AUTHOR });
+                expect(made.errors).toEqual([expect.objectContaining({ index: reverse ? 0 : 1, reason: expect.stringContaining("formatting") })]);
+                expect(made.changes.map((change) => change.op)).toEqual(["format"]);
+                expect(made.changes[0].wIds.length).toBeGreaterThan(0);
+                expect(made.replay).not.toBeNull();
+                expect(made.replay!.steps.some((step) => step.op === "insert_paragraph")).toBe(false);
+                const inspect = async (bytes: Buffer) => {
+                    const xml = await bodyXml(bytes);
+                    expect(xml).not.toContain(addition);
+                    expect((await paragraphsXml(bytes))[0]).toContain("<w:b/>");
+                };
+                await inspect(made.bytes);
+                await expect(replayDigest(source, made.replay!, inspect)).resolves.toBe(made.replay!.textDigest);
+            });
+        }
+        it.each([false, true])("preserves matching inherited looks, reverse requests: %s", async (reverse) => {
+            const source = await docxOf([new Paragraph(anchor), new Paragraph("Next clause.")]);
+            const format: DocxEdit = { type: "format", find: anchor, context_before: "", context_after: "", font: { bold: true } };
+            const insert: DocxEdit = { type: "insert_paragraph", anchor, position: "after", text: addition };
+            const made = await applyDocxEdits(source, reverse ? [insert, format] : [format, insert], { author: AUTHOR });
+            expect(made.errors).toEqual([]);
+            expect(made.changes).toHaveLength(2);
+            const inspect = async (bytes: Buffer) => {
+                const xml = (await paragraphsXml(bytes)).find((p) => p.includes(addition))!;
+                expect(xml).toContain("<w:b/>");
+                expect(xml).not.toMatch(/w:rFonts|w:sz|w:spacing|w:ind\b/);
+            };
+            await inspect(made.bytes);
+            await expect(replayDigest(source, made.replay!, inspect)).resolves.toBe(made.replay!.textDigest);
+        });
+        for (const partial of [false, true]) for (const reverse of [false, true]) {
+            it(`refuses same-call copy-neighbour formatting, partial: ${partial}, reverse: ${reverse}`, async () => {
+                const source = await docxOf([new Paragraph(anchor), new Paragraph("Next clause.")]);
+                const formats: DocxEdit[] = [
+                    { type: "format", find: anchor, context_before: "", context_after: "", font: { bold: true } },
+                    { type: "format", find: partial ? "Next" : "Next clause.", context_before: "", context_after: "", font: { family: "Times New Roman", size: 36 } },
+                ];
+                const insert: DocxEdit = { type: "insert_paragraph", anchor, position: "after", text: addition };
+                const made = await applyDocxEdits(source, reverse ? [insert, ...formats] : [...formats, insert], { author: AUTHOR });
+                expect(made.errors).toEqual([expect.objectContaining({ index: reverse ? 0 : 2, reason: expect.stringContaining("formatting") })]);
+                expect(made.changes.map((c) => c.op)).toEqual(["format", "format"]);
+                expect(made.changes.every((c) => c.wIds.length > 0)).toBe(true);
+                expect(made.replay).not.toBeNull();
+                expect(made.replay!.steps.some((s) => s.op === "insert_paragraph")).toBe(false);
+                const inspect = async (bytes: Buffer) => {
+                    const xml = await paragraphsXml(bytes);
+                    expect(xml.join("")).not.toContain(addition);
+                    expect(xml[0]).toContain("<w:b/>");
+                    expect(xml[0]).not.toMatch(/w:rFonts|w:sz/);
+                    expect(xml[1]).toContain("Times New Roman");
+                    expect(xml[1]).toContain('w:val="72"');
+                };
+                await inspect(made.bytes);
+                await expect(replayDigest(source, made.replay!, inspect)).resolves.toBe(made.replay!.textDigest);
+            });
+        }
+        it.each([false, true])("allows equivalent whole-neighbour formatting, reverse: %s", async (reverse) => {
+            const source = await docxOf([new Paragraph(anchor), new Paragraph("Next clause.")]);
+            const formats: DocxEdit[] = [anchor, "Next clause."].map((find) => ({ type: "format", find, context_before: "", context_after: "", font: { bold: true } }));
+            const insert: DocxEdit = { type: "insert_paragraph", anchor, position: "after", text: addition };
+            const made = await applyDocxEdits(source, reverse ? [insert, ...formats] : [...formats, insert], { author: AUTHOR });
+            expect(made.errors).toEqual([]);
+            expect(made.changes).toHaveLength(3);
+            const inspect = async (bytes: Buffer) => {
+                const xml = (await paragraphsXml(bytes)).find((p) => p.includes(addition))!;
+                expect(xml).toContain("<w:b/>");
+                expect(xml).not.toMatch(/w:rFonts|w:sz/);
+            };
+            await inspect(made.bytes);
+            expect(made.replay).not.toBeNull();
+            await expect(replayDigest(source, made.replay!, inspect)).resolves.toBe(made.replay!.textDigest);
+        });
+        it("refuses a look made mixed by a partial end-format edit", async () => {
+            const source = await docxOf([clause(anchor), clause("Next clause.")]);
+            const made = await applyDocxEdits(source, [
+                { type: "format", find: "goods.", context_before: "", context_after: "", font: { family: "Courier New" } },
+                { type: "insert_paragraph", anchor, position: "after", text: addition },
+            ], { author: AUTHOR });
+            expect(made.errors).toEqual([expect.objectContaining({ index: 1, reason: expect.stringContaining("formatting") })]);
+            expect(made.changes.map((change) => change.op)).toEqual(["format"]);
+            expect(await bodyXml(made.bytes)).not.toContain(addition);
+            expect(made.replay!.steps.some((step) => step.op === "insert_paragraph")).toBe(false);
+            await expect(replayDigest(source, made.replay!, async (bytes) => {
+                expect(await bodyXml(bytes)).not.toContain(addition);
+                expect(await bodyXml(bytes)).toContain("Courier New");
+            })).resolves.toBe(made.replay!.textDigest);
+        });
+        it("keeps ordinary standalone insertion faithful beside heterogeneous neighbours", async () => {
+            const source = await docxOf([new Paragraph(anchor), new Paragraph({ spacing: { after: 480 }, children: [new TextRun({ text: "Next clause.", font: "Times New Roman", size: 36 })] })]);
+            const made = await applyDocxEdits(source, [{ type: "insert_paragraph", anchor, position: "after", text: addition }], { author: AUTHOR });
+            expect(made.errors).toEqual([]);
+            const inspect = async (bytes: Buffer) => {
+                const xml = (await paragraphsXml(bytes)).find((p) => p.includes(addition))!;
+                expect(xml).not.toMatch(/w:rFonts|w:sz|w:spacing/);
+            };
+            await inspect(made.bytes);
+            await expect(replayDigest(source, made.replay!, inspect)).resolves.toBe(made.replay!.textDigest);
+        });
+        it("retains explicit format_like semantics with heterogeneous neighbours", async () => {
+            const source = await docxOf([new Paragraph(anchor), new Paragraph({ spacing: { after: 480 }, children: [new TextRun({ text: "Next clause.", font: "Times New Roman", size: 36 })] })]);
+            const made = await applyDocxEdits(source, [
+                { type: "format", find: anchor, context_before: "", context_after: "", font: { bold: true } },
+                { type: "insert_paragraph", anchor, position: "after", text: addition, format_like: "Next clause." },
+            ], { author: AUTHOR });
+            expect(made.errors).toEqual([]);
+            const inspect = async (bytes: Buffer) => {
+                const xml = (await paragraphsXml(bytes)).find((p) => p.includes(addition))!;
+                expect(xml).toContain("Times New Roman");
+                expect(xml).toContain('w:val="36"');
+                expect(xml).toContain('w:after="480"');
+            };
+            await inspect(made.bytes);
+            await expect(replayDigest(source, made.replay!, inspect)).resolves.toBe(made.replay!.textDigest);
+        });
+        it.each([false, true])("keeps a table insertion inside its container (cell edge: %s)", async (edge) => {
+            const children = edge ? [clause(anchor)] : [clause(anchor), clause("Next inside this cell.")];
+            const source = await Packer.toBuffer(new Document({ sections: [{ children: [
+                new Table({ rows: [new TableRow({ children: [new TableCell({ children }), new TableCell({ children: [new Paragraph("Other cell.")] })] })] }),
+                new Paragraph("Outside the table."),
+            ] }] }));
+            const made = await applyDocxEdits(source, [
+                { type: "format", find: anchor, context_before: "", context_after: "", font: { bold: true } },
+                { type: "insert_paragraph", anchor, position: "after", text: addition },
+            ], { author: AUTHOR });
+            if (edge) {
+                expect(made.errors.some((error) => error.index === 1)).toBe(true);
+                expect(await extractDocxBodyText(made.bytes)).not.toContain(addition);
+                expect(made.replay?.steps.some((step) => step.op === "insert_paragraph")).not.toBe(true);
+            } else {
+                expect(made.errors).toEqual([]);
+                expect(made.changes).toHaveLength(2);
+                const zip = await JSZip.loadAsync(made.bytes);
+                const cells = (await zip.file("word/document.xml")!.async("string")).split(/<w:tc[ >]/);
+                expect(cells.find((cell) => cell.includes(anchor))).toContain(addition);
+                const rejected = await resolveDocxRevisions(made.bytes, [made.changes[0].insId!], "reject");
+                expect(rejected.found).toBe(true);
+                expect(await extractDocxBodyText(rejected.bytes)).toContain(addition);
+            }
+            if (made.replay) await expect(replayDigest(source, made.replay)).resolves.toBe(made.replay.textDigest);
+        });
+        it("refuses an unsafe insertion after the last edited paragraph without ghost content", async () => {
+            const source = await agreement();
+            const last = "Governing law is England.";
+            const result = await applyDocxEdits(source, [
+                { type: "format", find: last, context_before: "", context_after: "", font: { bold: true } },
+                { type: "insert_paragraph", anchor: last, position: "after", text: addition },
+            ], { author: AUTHOR });
+            expect(result.changes).toHaveLength(1);
+            expect(result.errors).toEqual([expect.objectContaining({ index: 1, reason: expect.stringContaining("touches") })]);
+            expect(await extractDocxBodyText(result.bytes)).not.toContain(addition);
+            expect(result.replay?.steps.some((step) => step.op === "insert_paragraph")).toBe(false);
+            await expect(replayDigest(source, result.replay!)).resolves.toBe(result.replay!.textDigest);
+        });
+    });
+    it("does not publish a change whose formatting produced no revision identity", async () => {
+        const source = await agreement();
+        const result = await applyDocxEdits(source, [
+            { type: "format", find: "The Supplier shall deliver the goods.", context_before: "", context_after: "", font: { family: "Arial" } },
+            { find: "England", replace: "France", context_before: "", context_after: "" },
+        ], { author: AUTHOR });
+        expect(result.changes).toEqual([]);
+        expect(result.bytes).toBe(source);
+        expect(result.replay).toBeNull();
+        expect(result.errors.map((error) => error.index)).toEqual([0, 1]);
+        expect(await extractDocxBodyText(result.bytes)).toContain("Governing law is England.");
+    });
+    it("rejects paragraph formatting without rejecting the following inserted clause", async () => {
+        const source = await agreement();
+        const result = await applyDocxEdits(source, [
+            { type: "format", find: "The Supplier shall deliver the goods.", context_before: "", context_after: "", font: { bold: true } },
+            { type: "insert_paragraph", anchor: "The Supplier shall deliver the goods.", position: "after", text: "The Supplier shall maintain insurance." },
+        ], { author: AUTHOR });
+        expect(result.errors).toEqual([]);
+        expect(result.changes).toHaveLength(2);
+        const [format, insertion] = result.changes;
+        const rejected = await resolveDocxRevisions(result.bytes, [format.insId!], "reject");
+        expect(rejected.found).toBe(true);
+        expect(await extractDocxBodyText(rejected.bytes)).toContain("The Supplier shall maintain insurance.");
+        expect(format.wIds.length).toBeGreaterThan(0);
+        expect(format.wIds.some((id) => insertion.wIds.includes(id))).toBe(false);
+        await expect(replayDigest(source, result.replay!)).resolves.toBe(result.replay!.textDigest);
+    });
     it("records a substitution as a tracked change with the ids the file carries", async () => {
         const source = await agreement();
         const result = await applyDocxEdits(source, [{
