@@ -17,7 +17,8 @@ const CATALOG_REFRESH_MS = 1_000;
  * How old the catalog may get when nothing objects to it. Postgres itself
  * settles what a statement stores and which function it calls (./compile.ts);
  * this bounds the rest, which it would not object to: the primary key an
- * upsert falls back on, and the foreign key an embed follows.
+ * upsert falls back on, the foreign key an embed follows, and a second function
+ * that makes a call ambiguous beside the one it has been calling.
  */
 const CATALOG_MAX_AGE_MS = 60_000;
 /** What Postgres says when a name or type it was given is not what it has. */

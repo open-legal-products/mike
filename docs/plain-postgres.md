@@ -90,8 +90,11 @@ can lose that setting, so behind one also run
   as on Supabase; both carry on when it is back, without a restart.
 - **Migrations while it runs.** No restart is needed. Postgres converts what is
   written to the types the columns have at that moment, and a function that was
-  replaced is not called until the backend has read its new signature. A new
-  primary or foreign key can take a minute to be noticed.
+  replaced is not called until the backend has read its new signature. What
+  Postgres does not object to can take a minute to be noticed: a new primary or
+  foreign key, or a second function with the name and argument names of the
+  first. Until then the first one is still called. After that the call is refused
+  as ambiguous, as PostgREST refuses it once it has reloaded its schema.
 - **Reads.** They run in a read-only transaction, as PostgREST runs them. A read
   whose connection is lost is repeated once; a write never is.
 - **Poolers.** A request is one statement, or one transaction, so a transaction
