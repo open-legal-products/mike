@@ -17,6 +17,12 @@ export interface DbJob {
     dedupe_key: string | null;
     result: Record<string, unknown> | null;
     created_at: string;
+    /**
+     * The signed-in user whose request queued the job (enqueue_job stamps
+     * it; null for the secret key and for rows written before the column).
+     * Optional: tests and inline dispatchers build jobs without it.
+     */
+    requested_by?: string | null;
 }
 
 /** A domain handler can defer a claimed job without consuming retry budget. */

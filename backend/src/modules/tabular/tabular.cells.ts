@@ -130,6 +130,7 @@ export async function clearTabularReviewCells(
                     rowIds,
                     columnIndexes,
                     review.active_generation_id,
+                    db,
                 );
             } catch (err) {
                 log.error("[tabular/clear-cells] queue cancellation failed", err);
@@ -332,7 +333,7 @@ export async function regenerateTabularCell(
                     rowId: row.id,
                     columnIndex,
                     generationId,
-                });
+                }, db);
                 leaseHandedOff = true;
             } catch (err) {
                 // Nothing will ever run this cell, so we still own both the

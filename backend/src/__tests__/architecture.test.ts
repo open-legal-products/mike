@@ -235,7 +235,12 @@ describe("backend architecture", () => {
   it("rule 9: object storage is reached only through lib/storage.ts", () => {
     const offenders: string[] = [];
     for (const file of PRODUCTION_FILES) {
-      const inTransport = file.startsWith("lib/storage/");
+      // The storage broker is the far side of the facade: the process that
+      // holds the bucket keys for the API, so it builds the transports itself.
+      const inTransport =
+        file.startsWith("lib/storage/") ||
+        file.startsWith("lib/storageBroker/") ||
+        file === "storageBroker.ts";
       for (const spec of importsOf(file)) {
         if (spec.startsWith("@aws-sdk/") && file !== "lib/storage/s3.ts") {
           offenders.push(`${file} -> ${spec}`);

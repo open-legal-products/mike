@@ -570,3 +570,91 @@ describe("explicit failure hooks", () => {
         expect(receiptPurge?.["lt:created_at"]).toEqual(expect.any(String));
     });
 });
+
+describe("processClaimedJob claim renewal", () => {
+    // Redis deliveries and the poller claim with a 600 s stale threshold. A
+    // handler that runs longer (a long extraction row) must renew its claim,
+    // or a poller reclaims the row and runs it a second time.
+    function renewingDb() {
+        const writes: { payload: Record<string, unknown>; filters: Record<string, unknown> }[] = [];
+        let renewals = 0;
+        return {
+            writes,
+            from() {
+                const filters: Record<string, unknown> = {};
+                let payload: Record<string, unknown> = {};
+                let selected = false;
+                const b: Record<string, unknown> = {
+                    update(p: Record<string, unknown>) {
+                        payload = p;
+                        return b;
+                    },
+                    eq(col: string, val: unknown) {
+                        filters[col] = val;
+                        return b;
+                    },
+                    select() {
+                        selected = true;
+                        return b;
+                    },
+                    then(onF: (v: unknown) => unknown) {
+                        writes.push({ payload, filters: { ...filters } });
+                        const renewed = selected && "claimed_at" in payload
+                            ? [{ claimed_at: `renewed-${++renewals}` }]
+                            : null;
+                        return Promise.resolve({ data: renewed, error: null }).then(onF);
+                    },
+                };
+                return b;
+            },
+            rpc: async () => ({ data: [], error: null }),
+        };
+    }
+
+    it("renews the claim while a long handler runs, and fences the final write with the renewed claim", async () => {
+        vi.useFakeTimers();
+        try {
+            const db = renewingDb();
+            let finish!: () => void;
+            const running = processClaimedJob(
+                db as never,
+                { "test.kind": () => new Promise<undefined>((resolve) => { finish = () => resolve(undefined); }) },
+                JOB(),
+            );
+            await vi.advanceTimersByTimeAsync(11 * 60 * 1000);
+            const renewals = db.writes.filter((w) => "claimed_at" in w.payload);
+            expect(renewals.length).toBeGreaterThanOrEqual(4);
+            expect(renewals[0].filters).toMatchObject({ id: "job-1", status: "running", attempts: 1, claimed_at: "2026-08-21T00:00:01Z" });
+            expect(renewals[1].filters.claimed_at).toBe("renewed-1");
+            finish();
+            await running;
+            const done = db.writes.at(-1)!;
+            expect(done.payload.status).toBe("done");
+            expect(done.filters.claimed_at).toBe(`renewed-${renewals.length}`);
+            // Stopped with the handler.
+            const count = db.writes.length;
+            await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+            expect(db.writes.length).toBe(count);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("stops renewing a handler that runs past the renewal ceiling, so a wedged job ages out", async () => {
+        vi.useFakeTimers();
+        try {
+            const db = renewingDb();
+            void processClaimedJob(
+                db as never,
+                { "test.kind": () => new Promise<undefined>(() => {}) },
+                JOB(),
+            );
+            await vi.advanceTimersByTimeAsync(61 * 60 * 1000);
+            const count = db.writes.length;
+            await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+            expect(db.writes.length).toBe(count);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});

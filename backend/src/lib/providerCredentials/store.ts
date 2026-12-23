@@ -9,6 +9,7 @@ export type {
 import crypto from "crypto";
 import { createServerSupabase } from "../supabase";
 import type { Db } from "../supabase";
+import { requestsActAsUser } from "../requestAccessMode";
 import { logError } from "../log";
 import { AppError } from "../appError";
 import { reportError } from "../observability/sentry";
@@ -38,6 +39,37 @@ const OWNER_TABLE = {
     user: { table: "user_api_keys", column: "user_id" },
     org: { table: "org_api_keys", column: "org_id" },
 } as const;
+
+/**
+ * A person's own keys and CourtListener token are closed tables in
+ * DB_ACCESS_MODE=user: the request reaches them through functions that hand
+ * a user only their own ciphertext (20261216_10_rls_accounts.sql). With the
+ * secret key the tables are read and written as before.
+ */
+export function personalCredentialsViaFunctions(owner: { kind: string }): boolean {
+    return owner.kind === "user" && requestsActAsUser();
+}
+
+/**
+ * An organization's keys are a closed table in DB_ACCESS_MODE=user as well:
+ * members read them, and its owners and admins change them, through the
+ * functions in 20261216_11_rls_orgs.sql.
+ */
+export function orgCredentialsViaFunctions(owner: { kind: string }): boolean {
+    return owner.kind === "org" && requestsActAsUser();
+}
+
+async function orgKeyRows(orgId: string, db: Db): Promise<EncryptedKeyRow[]> {
+    const { data, error } = await db.rpc("org_api_key_secrets", { p_org_id: orgId });
+    if (error) throw error;
+    return (data ?? []) as EncryptedKeyRow[];
+}
+
+async function personalKeyRows(userId: string, db: Db): Promise<EncryptedKeyRow[]> {
+    const { data, error } = await db.rpc("user_api_key_rows", { p_user_id: userId });
+    if (error) throw error;
+    return (data ?? []) as EncryptedKeyRow[];
+}
 
 export const userKeyOwner = (userId: string): ApiKeyOwner => ({
     kind: "user",
@@ -268,6 +300,16 @@ export async function getApiKeyStatusFor(
     db: Db = createServerSupabase(),
 ): Promise<ApiKeyStatus> {
     const status = envApiKeyStatus();
+    if (personalCredentialsViaFunctions(owner)) {
+        const rows = await ownKeyStatusRows(db);
+        overlayStatusRows(status, rows.filter((row) => row.source === "key"), owner.kind);
+        const courtListener = rows.find((row) => row.source === "courtlistener");
+        overlayCourtListenerStatus(status, {
+            enabled: courtListener ? courtListener.enabled !== false : true,
+            token: courtListener?.has_secret ? STORED_SECRET : null,
+        });
+        return status;
+    }
     overlayStatusRows(status, await loadStatusRows(owner, db), owner.kind);
     if (owner.kind === "user")
         overlayCourtListenerStatus(
@@ -275,6 +317,23 @@ export async function getApiKeyStatusFor(
             await readCourtListenerConnection(personalConnectorOwner(owner.id), db),
         );
     return status;
+}
+
+/** Stands for a stored token in a status that never reads the token. */
+const STORED_SECRET = "stored";
+
+type OwnStatusRow = StatusRow & { source: unknown; has_secret: unknown };
+
+/**
+ * The signed-in user's own key status, from a function that returns no key
+ * material (20261216_23). A session that still owes its second factor may
+ * call it, which the functions returning ciphertext refuse, so the profile
+ * loads before the code is entered.
+ */
+async function ownKeyStatusRows(db: Db): Promise<OwnStatusRow[]> {
+    const { data, error } = await db.rpc("own_api_key_status");
+    if (error) throw error;
+    return (data ?? []) as OwnStatusRow[];
 }
 
 /**
@@ -306,6 +365,17 @@ export async function getEffectiveApiKeyStatus(
 type StatusRow = { provider: unknown; settings: unknown; enabled: unknown };
 
 async function loadStatusRows(owner: ApiKeyOwner, db: Db): Promise<StatusRow[]> {
+    if (personalCredentialsViaFunctions(owner))
+        return (await personalKeyRows(owner.id, db)).map(({ provider, settings, enabled }) => ({
+            provider,
+            settings,
+            enabled,
+        }));
+    if (orgCredentialsViaFunctions(owner)) {
+        const { data, error } = await db.rpc("org_api_key_status", { p_org_id: owner.id });
+        if (error) throw error;
+        return (data ?? []) as StatusRow[];
+    }
     const { table, column } = OWNER_TABLE[owner.kind];
     const { data, error } = await db
         .from(table)
@@ -452,6 +522,8 @@ async function loadKeyRows(
     owner: ApiKeyOwner,
     db: Db,
 ): Promise<EncryptedKeyRow[]> {
+    if (personalCredentialsViaFunctions(owner)) return personalKeyRows(owner.id, db);
+    if (orgCredentialsViaFunctions(owner)) return orgKeyRows(owner.id, db);
     const { table, column } = OWNER_TABLE[owner.kind];
     const { data, error } = await db
         .from(table)
@@ -678,6 +750,49 @@ export async function saveApiKeyFor(
 ): Promise<void> {
     const { table, column } = OWNER_TABLE[owner.kind];
     const normalized = value?.trim() || null;
+    if (personalCredentialsViaFunctions(owner)) {
+        const sealed = normalized ? encrypt(normalized) : null;
+        const { error } = sealed
+            ? await db.rpc("save_user_api_key", {
+                  p_user_id: owner.id,
+                  p_provider: provider,
+                  p_encrypted_key: sealed.encrypted_key,
+                  p_iv: sealed.iv,
+                  p_auth_tag: sealed.auth_tag,
+                  p_settings: isSettingsApiKeyProvider(provider)
+                      ? (settings[provider] ?? null)
+                      : null,
+              })
+            : await db.rpc("delete_user_api_key", {
+                  p_user_id: owner.id,
+                  p_provider: provider,
+              });
+        if (error) throw error;
+        return;
+    }
+    if (orgCredentialsViaFunctions(owner)) {
+        // The functions check that the caller administers the organization,
+        // and record the caller as the key's last saver.
+        const sealed = normalized ? encrypt(normalized) : null;
+        const { error } = sealed
+            ? await db.rpc("save_org_api_key", {
+                  p_org_id: owner.id,
+                  p_provider: provider,
+                  p_encrypted_key: sealed.encrypted_key,
+                  p_iv: sealed.iv,
+                  p_auth_tag: sealed.auth_tag,
+                  p_settings: isSettingsApiKeyProvider(provider)
+                      ? (settings[provider] ?? null)
+                      : null,
+                  p_saved_by: savedBy ?? null,
+              })
+            : await db.rpc("delete_org_api_key", {
+                  p_org_id: owner.id,
+                  p_provider: provider,
+              });
+        if (error) throw error;
+        return;
+    }
     if (!normalized) {
         const { error } = await db
             .from(table)
@@ -718,6 +833,20 @@ export async function getSavedApiKeySettings(
     provider: SettingsApiKeyProvider,
     db: Db = createServerSupabase(),
 ): Promise<{ settings: unknown } | null> {
+    if (personalCredentialsViaFunctions(owner)) {
+        const row = (await personalKeyRows(owner.id, db)).find(
+            (candidate) => candidate.provider === provider,
+        );
+        return row ? { settings: row.settings } : null;
+    }
+    if (orgCredentialsViaFunctions(owner)) {
+        const { data, error } = await db.rpc("org_api_key_status", { p_org_id: owner.id });
+        if (error) throw error;
+        const row = ((data ?? []) as StatusRow[]).find(
+            (candidate) => candidate.provider === provider,
+        );
+        return row ? { settings: row.settings } : null;
+    }
     const { table, column } = OWNER_TABLE[owner.kind];
     const { data, error } = await db
         .from(table)
@@ -743,6 +872,24 @@ export async function updateApiKeySettings(
     const { table, column } = OWNER_TABLE[owner.kind];
     const value = settings[provider];
     if (!value) throw new Error(`Missing ${provider} settings`);
+    if (personalCredentialsViaFunctions(owner)) {
+        const { data, error } = await db.rpc("update_user_api_key_settings", {
+            p_user_id: owner.id,
+            p_provider: provider,
+            p_settings: value,
+        });
+        if (error) throw error;
+        return data === true;
+    }
+    if (orgCredentialsViaFunctions(owner)) {
+        const { data, error } = await db.rpc("update_org_api_key_settings", {
+            p_org_id: owner.id,
+            p_provider: provider,
+            p_settings: value,
+        });
+        if (error) throw error;
+        return data === true;
+    }
     const { data, error } = await db
         .from(table)
         .update({ settings: value, updated_at: new Date().toISOString() })
@@ -789,12 +936,19 @@ async function readCourtListenerConnection(
     owner: ConnectorOwner,
     db: Db,
 ): Promise<(CourtListenerConnection & { id?: string }) | "unmigrated"> {
-    const { data, error } = await db
-        .from("user_courtlistener_connections")
-        .select("id, enabled, encrypted_key, iv, auth_tag")
-        .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner))
-        .maybeSingle();
+    const { data, error } = personalCredentialsViaFunctions({ kind: "user" })
+        ? await db
+              .rpc("courtlistener_connection_row", {
+                  p_user_id: owner.userId,
+                  p_org_id: owner.orgId,
+              })
+              .maybeSingle()
+        : await db
+              .from("user_courtlistener_connections")
+              .select("id, enabled, encrypted_key, iv, auth_tag")
+              .eq("user_id", owner.userId)
+              .filter(...workspaceFilter(owner))
+              .maybeSingle();
     if (error) {
         if (isMissingOrgKeySchema(error)) return "unmigrated";
         throw error;
@@ -835,6 +989,22 @@ export async function saveCourtListenerConnection(
     patch: { enabled?: boolean; token?: string | null },
     db: Db = createServerSupabase(),
 ): Promise<void> {
+    if (personalCredentialsViaFunctions({ kind: "user" })) {
+        const token =
+            patch.token === undefined ? undefined : patch.token?.trim() || null;
+        const encrypted = token ? encrypt(token) : null;
+        const { error } = await db.rpc("save_courtlistener_connection", {
+            p_user_id: owner.userId,
+            p_org_id: owner.orgId,
+            p_enabled: typeof patch.enabled === "boolean" ? patch.enabled : null,
+            p_set_token: token !== undefined,
+            p_encrypted_key: encrypted?.encrypted_key ?? null,
+            p_iv: encrypted?.iv ?? null,
+            p_auth_tag: encrypted?.auth_tag ?? null,
+        });
+        if (error) throw error;
+        return;
+    }
     const row: Record<string, unknown> = {
         user_id: owner.userId,
         org_id: owner.orgId,

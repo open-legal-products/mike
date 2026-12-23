@@ -374,9 +374,9 @@ describe("Google Drive OAuth lifecycle", () => {
             "Google Drive call failed. Please try again.",
         );
     });
-    it("reports missing OAuth state table as schema not ready", async () => {
+    it("reports a missing Drive table as schema not ready", async () => {
         const store = driveDb();
-        store.failures.set("google_workspace_oauth_states:select", {
+        store.failures.set("user_google_drive_tokens:select", {
             code: "PGRST205",
         });
         expect((await getGoogleDriveStatus(personalConnectorOwner("u1"), store.db)).schemaReady).toBe(

@@ -65,9 +65,61 @@ begin
   assert exists(select 1 from public.db_jobs where kind = 'document.cleanup'
     and payload->>'versionId' = v1::text
     and payload->'keys' @> jsonb_build_array('test/replacement.pdf', 'extracted-text/' || v1 || '.txt')), 'cascade cleanup';
-  assert not has_function_privilege('authenticated', 'public.create_document_version(uuid,jsonb,boolean)', 'EXECUTE'), 'create privilege';
   assert not has_function_privilege('anon', 'public.delete_document_version(uuid,uuid,uuid)', 'EXECUTE'), 'delete privilege';
   assert has_function_privilege('service_role', 'public.create_document_version(uuid,jsonb,boolean)', 'EXECUTE'), 'service privilege';
+end;
+$$;
+
+-- Create privilege: a signed-in user may call create_document_version, but
+-- only for a document they can edit and only with storage keys the backend
+-- computes for them and that document; anything else is refused (42501).
+do $$
+declare
+  owner_id uuid := gen_random_uuid();
+  stranger uuid := gen_random_uuid();
+  project uuid := gen_random_uuid();
+  doc uuid := gen_random_uuid();
+  result jsonb;
+begin
+  insert into auth.users(id, email) values
+    (owner_id, owner_id || '@example.invalid'), (stranger, stranger || '@example.invalid');
+  insert into public.projects(id, user_id, name) values(project, owner_id, 'Create privilege test');
+  insert into public.documents(id, user_id, project_id) values(doc, owner_id, project);
+  begin
+    perform set_config('role', 'authenticated', true);
+    perform set_config('request.jwt.claims', json_build_object('sub', stranger, 'role', 'authenticated')::text, true);
+    perform public.create_document_version(doc, jsonb_build_object(
+      'storage_path', 'documents/' || stranger || '/' || doc || '/source.pdf'));
+    raise exception 'create privilege: a stranger added a version to another user''s document';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform set_config('role', 'authenticated', true);
+    perform set_config('request.jwt.claims', json_build_object('sub', owner_id, 'role', 'authenticated')::text, true);
+    perform public.create_document_version(doc, jsonb_build_object(
+      'storage_path', 'documents/' || stranger || '/' || gen_random_uuid() || '/source.pdf'));
+    raise exception 'create privilege: an editor pointed a version at another user''s storage key';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform set_config('role', 'authenticated', true);
+    perform set_config('request.jwt.claims', json_build_object('sub', owner_id, 'role', 'authenticated')::text, true);
+    perform public.create_document_version(doc, jsonb_build_object(
+      'storage_path', 'documents/' || owner_id || '/' || doc || '/source.pdf',
+      'pdf_storage_path', 'test/shared.pdf'));
+    raise exception 'create privilege: an editor set a rendition key outside their own prefix';
+  exception when insufficient_privilege then null;
+  end;
+  perform set_config('role', 'authenticated', true);
+  perform set_config('request.jwt.claims', json_build_object('sub', owner_id, 'role', 'authenticated')::text, true);
+  result := public.create_document_version(doc, jsonb_build_object(
+    'storage_path', 'documents/' || owner_id || '/' || doc || '/source.pdf'));
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+  assert (select current_version_id = (result->>'id')::uuid from public.documents where id = doc),
+    'create privilege: the editor''s own correctly keyed version is accepted';
+  assert (select count(*) = 1 from public.document_versions where document_id = doc),
+    'create privilege: refused calls left no version behind';
 end;
 $$;
 

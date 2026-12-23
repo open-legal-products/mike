@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { AUTH_SCHEMA_STUB } from "../helpers/authSchemaStub";
 
 // Opt in with MIKE_TEST_POSTGRES_CONTAINER=supabase_db_backend. Only writes
 // to disposable databases, never the container's application database.
@@ -27,12 +28,15 @@ describe.skipIf(!container).each(["fresh", "upgraded"])("review activity in Post
         sql(`create schema auth;
             create table auth.users (id uuid primary key, email text,
                 raw_user_meta_data jsonb default '{}', created_at timestamptz default now());`);
+        sql(AUTH_SCHEMA_STUB);
         sql(readFileSync(resolve("schema.sql"), "utf8"));
         if (mode === "upgraded") {
             sql(readFileSync(resolve("migrations/20260822_01_tabular_generation_lease.sql"), "utf8"));
             const migration = readFileSync(resolve("migrations/20261016_01_tabular_review_generation_activity.sql"), "utf8");
             sql(migration);
             sql(migration);
+            // Then the one that opens the lease to a review's editors.
+            sql(readFileSync(resolve("migrations/20261216_17_rls_tabular.sql"), "utf8"));
         }
     }, 60_000);
 
@@ -78,15 +82,17 @@ describe.skipIf(!container).each(["fresh", "upgraded"])("review activity in Post
         expect(stamp()).toBe(finished);
     });
 
-    it("keeps lease RPCs restricted to the backend role", () => {
+    // A request that acts as its user holds the lease itself; the functions
+    // require an editor of the review (rlsTabular.supabase.test.ts).
+    it("keeps lease RPCs from anonymous callers", () => {
         for (const signature of [
             "begin_tabular_review_generation(uuid,timestamptz,uuid,integer)",
             "finish_tabular_review_generation(uuid,uuid)",
         ]) {
-            for (const role of ["anon", "authenticated"]) {
-                expect(sql(`select has_function_privilege('${role}', 'public.${signature}', 'execute')`)).toBe("f");
+            expect(sql(`select has_function_privilege('anon', 'public.${signature}', 'execute')`)).toBe("f");
+            for (const role of ["authenticated", "service_role"]) {
+                expect(sql(`select has_function_privilege('${role}', 'public.${signature}', 'execute')`)).toBe("t");
             }
-            expect(sql(`select has_function_privilege('service_role', 'public.${signature}', 'execute')`)).toBe("t");
         }
     });
 });

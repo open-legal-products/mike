@@ -233,6 +233,8 @@ export function issueWordHandoff(args: {
   requestId: string;
   origin: string;
   session: Session;
+  /** Acts as the user the session belongs to (DB_ACCESS_MODE=user). */
+  db?: Db;
 }) {
   return issueAuthHandoff(args);
 }
@@ -408,9 +410,14 @@ export type SignInOptions = {
   signup: boolean;
 };
 
-/** Which sign-in routes the login page should offer, and whether this instance still needs its first account. */
+/**
+ * Which sign-in routes the login page should offer, and whether this
+ * instance still needs its first account. `db` is a getter: only first-run
+ * setup reads Auth's user list, which needs the secret key, so a deployment
+ * without first-run setup never builds that client here.
+ */
 export async function signInOptions(
-  db: Db,
+  db: Db | (() => Db),
   fetchImpl: typeof fetch = fetch,
 ): Promise<SignInOptions> {
   const [google, setupRequired] = await Promise.all([
@@ -426,9 +433,9 @@ export async function signInOptions(
 }
 
 /** True while first-run setup is enabled and nobody has an account yet. */
-export async function instanceSetupAvailable(db: Db): Promise<boolean> {
+export async function instanceSetupAvailable(db: Db | (() => Db)): Promise<boolean> {
   if (!firstRunSetupEnabled()) return false;
-  return !(await instanceHasAccounts(db));
+  return !(await instanceHasAccounts(typeof db === "function" ? db() : db));
 }
 
 /** Asks GoTrue for at most one user: any answer at all means setup is done. */

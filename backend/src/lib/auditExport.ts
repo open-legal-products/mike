@@ -8,8 +8,9 @@
 import { getOrgRole, isOrgAdmin } from "./access";
 import { chunkArray } from "./arrays";
 import { mapWithConcurrency } from "./concurrency";
-import { normalizeDisplayName, normalizeEmail } from "./userLookup";
+import { loadProfilesByEmails, loadProfilesByIds, normalizeDisplayName, normalizeEmail } from "./userLookup";
 import type { Db } from "./supabase";
+import { requestsActAsUser } from "./requestAccessMode";
 import { PERSONAL_WORKSPACE } from "./workspace";
 
 /** One CSV export is a single flat page; this caps the artifact size. */
@@ -204,9 +205,16 @@ async function affectedUserNames(db: Db, events: AuditRow[]) {
         for (const batch of chunkArray(values, ID_FILTER_CHUNK)) {
             // Fetch names only, scoped to affected people on the final authorized
             // page. An ID never falls back to email, which may have changed owners.
-            const { data, error } = await db.from("user_profiles")
-                .select("user_id, email, display_name")
-                .in(column, batch);
+            // A signed-in user reads other people's names through the exact
+            // lookup functions.
+            const { data, error } = requestsActAsUser()
+                ? await (column === "email"
+                      ? loadProfilesByEmails(db, batch)
+                      : loadProfilesByIds(db, batch)
+                  ).then((rows) => ({ data: rows, error: null }), (error: unknown) => ({ data: null, error }))
+                : await db.from("user_profiles")
+                      .select("user_id, email, display_name")
+                      .in(column, batch);
             if (error) continue; // The recorded identity remains the fallback.
             for (const profile of data ?? []) {
                 const name = normalizeDisplayName(profile.display_name);
@@ -226,15 +234,21 @@ async function affectedUserNames(db: Db, events: AuditRow[]) {
  * acted there, so the name is theirs to see even after they left. A missing
  * name (a purged organization, or a failed read) leaves the row unnamed.
  */
-async function organizationNames(db: Db, events: AuditRow[]) {
+async function organizationNames(db: Db, userId: string, events: AuditRow[]) {
     const ids = [...new Set(events
         .map((event) => event.org_id)
         .filter((id): id is string => typeof id === "string" && Boolean(id)))];
     const names = new Map<string, string>();
     for (const batch of chunkArray(ids, ID_FILTER_CHUNK)) {
-        const { data, error } = await db.from("organizations")
-            .select("id, name")
-            .in("id", batch);
+        // A signed-in user reads only organizations they belong to; one they
+        // have left is still named on their own events, which
+        // audit_organization_names answers for (the ids here are all from
+        // the caller's own page).
+        const { data, error } = requestsActAsUser()
+            ? await db.rpc("audit_organization_names", { p_org_ids: batch, p_actor_id: userId })
+            : await db.from("organizations")
+                .select("id, name")
+                .in("id", batch);
         if (error) continue;
         for (const org of data ?? []) {
             const name = typeof org.name === "string" ? org.name.trim() : "";
@@ -470,10 +484,15 @@ export async function queryEvents(
         // Photos belong only to actors on this authorized organization page.
         // Personal activity omits identities, and CSV exports skip this lookup.
         const profilesQuery = db.from("user_profiles");
-        const { data: profiles, error: profileError } = await (q.orgId
-            ? profilesQuery.select("user_id, display_name, profile_photo")
-            : profilesQuery.select("user_id, display_name")
-        ).in("user_id", userIds);
+        const { data: profiles, error: profileError } = requestsActAsUser()
+            ? await loadProfilesByIds(db, userIds).then(
+                  (rows) => ({ data: rows, error: null }),
+                  (error: unknown) => ({ data: null, error }),
+              )
+            : await (q.orgId
+                  ? profilesQuery.select("user_id, display_name, profile_photo")
+                  : profilesQuery.select("user_id, display_name")
+              ).in("user_id", userIds);
         if (!profileError) {
             for (const profile of profiles ?? []) {
                 displayNameByUserId.set(
@@ -495,7 +514,7 @@ export async function queryEvents(
         : new Map<string, string>();
     // Personal activity spans workspaces, so its rows (and its CSV) name
     // theirs. An organization's own log is a single workspace.
-    const orgNames = q.orgId ? null : await organizationNames(db, result.data);
+    const orgNames = q.orgId ? null : await organizationNames(db, userId, result.data);
 
     return {
         ...result,

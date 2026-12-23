@@ -8,8 +8,7 @@ import type { DocEditReplay, EditAnnotation } from "@mike/contracts";
 import { can, ensureDocAccess } from "../../lib/access";
 import { applyDocxEdits, type DocxEdit } from "../../lib/docxEditEngine";
 import { contentSha256, loadActiveVersion } from "../../lib/documentVersions";
-import { buildDownloadUrl } from "../../lib/downloadTokens";
-import { deleteFileBestEffort, downloadFile, uploadFile } from "../../lib/storage";
+import { createDownloadUrl, deleteFileBestEffort, downloadFile, uploadFile } from "../../lib/storage";
 import { reportError } from "../../lib/observability/sentry";
 import type { Db } from "../../lib/supabase";
 import { profileAttributionName } from "../../lib/userLookup";
@@ -306,7 +305,7 @@ export async function applyTrackedEditsToDocument(params: {
   // Persistent, non-expiring permalink. The backend streams fresh bytes
   // on each request, so this URL stays valid as long as the file exists.
   const resolvedFilename = versionFilename.trim() || "Untitled document.docx";
-  const permalink = buildDownloadUrl(newPath, resolvedFilename);
+  const permalink = await createDownloadUrl(newPath, resolvedFilename);
 
   return {
     ok: true,

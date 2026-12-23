@@ -13,6 +13,8 @@ const service = vi.hoisted(() => ({
     finalizeCell: vi.fn(),
     finishGenerationIfIdle: vi.fn(),
     loadReviewRow: vi.fn(),
+    filterAccessibleDocumentIds: vi.fn(),
+    loadConfirmedEmail: vi.fn(),
     renewGeneration: vi.fn(),
     validateSelectedModel: vi.fn(),
 }));
@@ -21,6 +23,12 @@ vi.mock("../tabular.extractRow", () => ({
     finalizeCell: service.finalizeCell,
 }));
 vi.mock("../tabular.rows", () => ({ loadReviewRow: service.loadReviewRow }));
+vi.mock("../../../lib/access", () => ({
+    filterAccessibleDocumentIds: service.filterAccessibleDocumentIds,
+}));
+vi.mock("../../../lib/userLookup", () => ({
+    loadConfirmedEmail: service.loadConfirmedEmail,
+}));
 vi.mock("../tabular.shared", () => ({
     finishGenerationIfIdle: service.finishGenerationIfIdle,
     renewGeneration: service.renewGeneration,
@@ -97,6 +105,8 @@ beforeEach(() => {
     vi.clearAllMocks();
     consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     service.loadReviewRow.mockResolvedValue(ROW);
+    service.filterAccessibleDocumentIds.mockImplementation(async (ids: string[]) => ids);
+    service.loadConfirmedEmail.mockResolvedValue("user-1@example.test");
     service.validateSelectedModel.mockResolvedValue({
         ok: true,
         model: "m",
@@ -274,4 +284,26 @@ it("returns a deterministic source rejection to the worker without wrapping it a
     service.extractRowColumns.mockResolvedValue({ processed: [COLUMN], received: new Set(), missing: [0], error });
     await expect(run(reviewDb().db)).rejects.toBe(error);
     expect(reportError).not.toHaveBeenCalled();
+});
+
+describe("runExtractionJob: the requester's document access", () => {
+    it("extracts nothing from a row whose source the requester cannot read", async () => {
+        service.loadReviewRow.mockResolvedValue({
+            ...ROW,
+            source_document_ids: ["doc-1", "doc-private"],
+        });
+        service.filterAccessibleDocumentIds.mockResolvedValue(["doc-1"]);
+        const { db } = reviewDb();
+        await expect(run(db)).rejects.toMatchObject({
+            message: "The requester cannot read every source document of this row",
+        });
+        expect(service.extractRowColumns).not.toHaveBeenCalled();
+        // Checked for the job's user, with the account's confirmed address.
+        expect(service.filterAccessibleDocumentIds).toHaveBeenCalledWith(
+            ["doc-1", "doc-private"],
+            "user-1",
+            "user-1@example.test",
+            db,
+        );
+    });
 });

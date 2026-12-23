@@ -64,16 +64,18 @@ function makeDb(auditRows: Record<string, unknown>[]): Db {
         single: async () => ({ data: row, error: null }),
     };
     return {
-        from(table: string) {
-            if (table === "user_mcp_tool_audit_logs") {
-                return {
-                    insert: async (value: Record<string, unknown>) => {
-                        auditRows.push(value);
-                        return { error: null };
-                    },
-                };
-            }
+        from() {
             return chain;
+        },
+        // The audit ledger is written through record_user_mcp_tool_call.
+        async rpc(name: string, args: Record<string, unknown>) {
+            if (name === "record_user_mcp_tool_call")
+                auditRows.push(
+                    Object.fromEntries(
+                        Object.entries(args).map(([key, value]) => [key.replace(/^p_/, ""), value]),
+                    ),
+                );
+            return { data: null, error: null };
         },
     } as unknown as Db;
 }

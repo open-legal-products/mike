@@ -300,7 +300,7 @@ export async function createVersionFromDocument(
             fileType: suffix,
             pdfKey: convertedPdfKey(userId, documentId, versionSlug),
             finalizeDocumentStatus: false,
-        });
+        }, db);
     }
 
     if (willDeleteSource) {

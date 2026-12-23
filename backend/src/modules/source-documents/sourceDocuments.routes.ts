@@ -13,7 +13,7 @@
 import { Router } from "express";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
-import { createServerSupabase } from "../../lib/supabase";
+import { requestDb } from "../../lib/userDb";
 import { sendInternalError } from "../../lib/httpError";
 import {
   PERSONAL_WORKSPACE,
@@ -28,7 +28,7 @@ sourceDocumentsRouter.use(requireAuth);
 
 sourceDocumentsRouter.get("/:documentId", asyncRoute(async (req, res) => {
   try {
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const userId = String(res.locals.userId ?? "");
     const workspace = await resolveWorkspaceFilter(db, userId, req.query.workspace);
     if (!workspace.ok) return sendWorkspaceFailure(res, workspace);

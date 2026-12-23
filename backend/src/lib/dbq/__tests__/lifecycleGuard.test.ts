@@ -140,6 +140,30 @@ describe("document lifecycle boot guard", () => {
     expect(exit).not.toHaveBeenCalled();
   });
 
+  it("leaves the check to the worker in the split deployment's API, which holds no secret key", async () => {
+    vi.stubEnv("DB_ACCESS_MODE", "user");
+    vi.stubEnv("WORKERS_MODE", "none");
+    vi.stubEnv("SUPABASE_SECRET_KEY", "");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.fn();
+    await expect(
+      enforceDocumentLifecycleMigration(undefined, exit as never),
+    ).resolves.toEqual({ status: "ok" });
+    expect(exit).not.toHaveBeenCalled();
+  });
+
+  it("still probes in user mode when the process holds the secret key", async () => {
+    vi.stubEnv("DB_ACCESS_MODE", "user");
+    vi.stubEnv("WORKERS_MODE", "none");
+    vi.stubEnv("SUPABASE_SECRET_KEY", "worker-secret");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const exit = vi.fn();
+    // The mocked secret-key client has no rpc, so the probe it makes is
+    // inconclusive: the point is that it is made rather than skipped.
+    await enforceDocumentLifecycleMigration(undefined, exit as never, { attempts: 1 });
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
   it("treats a thrown client error as inconclusive", async () => {
     const db = {
       rpc: vi.fn(async () => {

@@ -14,7 +14,7 @@ import type { ParamsFlatDictionary } from "express-serve-static-core";
 import { sendInternalError } from "../../lib/httpError";
 import { setOperation } from "../../lib/observability/sentry";
 import type { Capability } from "../../lib/permissions";
-import { createServerSupabase } from "../../lib/supabase";
+import { requestDb } from "../../lib/userDb";
 import {
   PERSONAL_WORKSPACE,
   resolveWorkspaceFilter,
@@ -59,7 +59,7 @@ async function userContext(
   req: Request<ParamsFlatDictionary>,
   res: Response,
 ): Promise<MemoryContext | null> {
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const userId = res.locals.userId as string;
   const workspace = await resolveWorkspaceFilter(db, userId, req.query.workspace);
   if (!workspace.ok) {
@@ -77,7 +77,7 @@ async function userContext(
 
 function projectContext(required: Capability): ContextResolver {
   return async (req, res) => {
-    const result = await resolveProjectMemoryContext(createServerSupabase(), {
+    const result = await resolveProjectMemoryContext(requestDb(res), {
       projectId: req.params.projectId,
       userId: res.locals.userId as string,
       userEmail: res.locals.userEmail as string | undefined,
@@ -105,7 +105,7 @@ async function sendMemoryError(
   if (error instanceof MemoryRevisionConflictError && ctx) {
     let current;
     try {
-      current = await currentMemory(createServerSupabase(), ctx);
+      current = await currentMemory(requestDb(res), ctx);
     } catch {
       current = undefined;
     }
@@ -144,7 +144,7 @@ function installMemoryRoutes(
     try {
       const ctx = await readContext(req, res);
       if (!ctx) return;
-      res.json(await currentMemory(createServerSupabase(), ctx));
+      res.json(await currentMemory(requestDb(res), ctx));
     } catch (error) {
       await sendMemoryError(res, error);
     }
@@ -162,7 +162,7 @@ function installMemoryRoutes(
       }
       ctx = await writeContext(req, res);
       if (!ctx) return;
-      const current = await saveMemory(createServerSupabase(), {
+      const current = await saveMemory(requestDb(res), {
         ctx,
         content: req.body.content,
         expectedRevision: parsedVersion,
@@ -183,7 +183,7 @@ function installMemoryRoutes(
       }
       const ctx = await settingsContext(req, res);
       if (!ctx) return;
-      const current = await setMemoryEnabled(createServerSupabase(), {
+      const current = await setMemoryEnabled(requestDb(res), {
         ctx,
         enabled: req.body.enabled,
         updatedBy: res.locals.userId as string,
@@ -200,7 +200,7 @@ function installMemoryRoutes(
         const ctx = await wipeContext(req, res);
         if (!ctx) return;
         res.json(
-          await wipeMemory(createServerSupabase(), {
+          await wipeMemory(requestDb(res), {
             ctx,
             updatedBy: res.locals.userId as string,
           }),

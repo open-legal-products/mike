@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { Router, type Response } from "express";
 import { requireAuth } from "../../middleware/auth";
+import { requestDb } from "../../lib/userDb";
 import { sendInternalError } from "../../lib/httpError";
 import { pipeToResponse } from "../../lib/pipeToResponse";
 import { setOperation } from "../../lib/observability/sentry";
@@ -94,7 +95,7 @@ playbooksRouter.get("/configuration", async (req, res) => {
     res.json(
       await playbookConfiguration(
         res.locals.userId as string,
-        undefined,
+        requestDb(res),
         req.query.workspace,
       ),
     );
@@ -106,7 +107,7 @@ playbooksRouter.get("/configuration", async (req, res) => {
 playbooksRouter.get("/", async (req, res) => {
   try {
     res.json(
-      await listPlaybooks(res.locals.userId as string, undefined, {
+      await listPlaybooks(res.locals.userId as string, requestDb(res), {
         workspace: req.query.workspace,
         email: res.locals.userEmail,
       }),
@@ -127,7 +128,7 @@ playbooksRouter.get("/runs/history", async (req, res) => {
         ? req.query.before
         : undefined;
     res.json(
-      await listPlaybookRunHistory(res.locals.userId as string, undefined, {
+      await listPlaybookRunHistory(res.locals.userId as string, requestDb(res), {
         workspace: req.query.workspace,
         email: res.locals.userEmail,
         limit: Number.isInteger(limit) ? limit : undefined,
@@ -154,9 +155,11 @@ playbooksRouter.get("/runs/status", async (req, res) => {
         .json({ detail: "Provide between 1 and 100 valid run ids." });
     }
     res.json(
-      await playbookRunStatuses(res.locals.userId as string, [
-        ...new Set(ids),
-      ]),
+      await playbookRunStatuses(
+        res.locals.userId as string,
+        [...new Set(ids)],
+        requestDb(res),
+      ),
     );
   } catch (error) {
     sendError(res, error);
@@ -171,7 +174,7 @@ playbooksRouter.delete("/runs/:runId", async (req, res) => {
     await deletePlaybookRun(
       res.locals.userId as string,
       req.params.runId,
-      undefined,
+      requestDb(res),
       res.locals.userEmail,
     );
     res.status(204).send();
@@ -187,7 +190,7 @@ playbooksRouter.get("/imports", async (req, res) => {
     res.json(
       await listRunningPlaybookImports(
         res.locals.userId as string,
-        undefined,
+        requestDb(res),
         req.query.workspace,
       ),
     );
@@ -202,7 +205,11 @@ playbooksRouter.get("/imports/:importId", async (req, res) => {
       return void res.status(404).json({ detail: "Import not found." });
     }
     res.json(
-      await getPlaybookImport(res.locals.userId as string, req.params.importId),
+      await getPlaybookImport(
+        res.locals.userId as string,
+        req.params.importId,
+        requestDb(res),
+      ),
     );
   } catch (error) {
     sendError(res, error);
@@ -212,7 +219,7 @@ playbooksRouter.get("/imports/:importId", async (req, res) => {
 playbooksRouter.get("/runs", async (req, res) => {
   try {
     res.json(
-      await listAllPlaybookRuns(res.locals.userId as string, undefined, {
+      await listAllPlaybookRuns(res.locals.userId as string, requestDb(res), {
         workspace: req.query.workspace,
         email: res.locals.userEmail,
       }),
@@ -241,7 +248,7 @@ playbooksRouter.post("/", async (req, res) => {
           documentTypes: body.documentTypes,
           jurisdictions: body.jurisdictions,
         },
-        undefined,
+        requestDb(res),
         body.workspace,
         body.visibility,
         res.locals.userEmail,
@@ -356,6 +363,7 @@ playbooksRouter.post("/import", async (req, res) => {
         model,
         playbookId,
         workspace: req.body?.workspace,
+        db: requestDb(res),
       });
       // Compiling runs as a job; its row records how it ended.
       return void res.status(202).json(attempt);
@@ -402,6 +410,7 @@ playbooksRouter.post("/import", async (req, res) => {
       model,
       playbookId,
       workspace: req.body?.workspace,
+      db: requestDb(res),
     });
     // The job reads the staged object, and removes it once it has an outcome.
     staged = false;
@@ -421,7 +430,7 @@ playbooksRouter.get("/:playbookId", async (req, res) => {
       await getPlaybook(
         res.locals.userId as string,
         req.params.playbookId,
-        undefined,
+        requestDb(res),
         res.locals.userEmail,
       ),
     );
@@ -438,7 +447,7 @@ playbooksRouter.get("/:playbookId/source", async (req, res) => {
     const source = await getPlaybookSource(
       res.locals.userId as string,
       req.params.playbookId,
-      undefined,
+      requestDb(res),
       res.locals.userEmail,
     );
     const stat = source ? await headFile(source.storageKey) : null;
@@ -478,6 +487,7 @@ playbooksRouter.get("/:playbookId/people", async (req, res) => {
         res.locals.userId as string,
         res.locals.userEmail,
         req.params.playbookId,
+        requestDb(res),
       ),
     );
   } catch (error) {
@@ -492,6 +502,7 @@ playbooksRouter.get("/:playbookId/shares", async (req, res) => {
         res.locals.userId as string,
         res.locals.userEmail,
         req.params.playbookId,
+        requestDb(res),
       ),
     );
   } catch (error) {
@@ -508,6 +519,7 @@ playbooksRouter.post(
         res.locals.userEmail,
         req.params.playbookId,
         { emails: req.body?.emails, role: req.body?.role },
+        requestDb(res),
       );
       res.status(204).send();
     } catch (error) {
@@ -525,6 +537,7 @@ playbooksRouter.delete(
         res.locals.userEmail,
         req.params.playbookId,
         req.params.shareId,
+        requestDb(res),
       );
       res.status(204).send();
     } catch (error) {
@@ -539,7 +552,7 @@ playbooksRouter.get("/:playbookId/sources", async (req, res) => {
       await listPlaybookSources(
         res.locals.userId as string,
         req.params.playbookId,
-        undefined,
+        requestDb(res),
         res.locals.userEmail,
       ),
     );
@@ -632,6 +645,7 @@ playbooksRouter.post(
               res.locals.userEmail,
               req.params.playbookId,
               documentId,
+              requestDb(res),
             ),
           );
       }
@@ -650,6 +664,7 @@ playbooksRouter.post(
             filename:
               typeof req.body?.filename === "string" ? req.body.filename : "",
           },
+          requestDb(res),
         ),
       );
     } catch (error) {
@@ -671,7 +686,7 @@ playbooksRouter.get("/:playbookId/sources/:sourceId/file", async (req, res) => {
       res.locals.userId as string,
       req.params.playbookId,
       req.params.sourceId,
-      undefined,
+      requestDb(res),
       res.locals.userEmail,
     );
     const stat = source ? await headFile(source.storageKey) : null;
@@ -707,6 +722,7 @@ playbooksRouter.delete(
         res.locals.userEmail,
         req.params.playbookId,
         req.params.sourceId,
+        requestDb(res),
       );
       res.status(204).send();
     } catch (error) {
@@ -723,7 +739,7 @@ playbooksRouter.put("/:playbookId", async (req, res) => {
         res.locals.userId as string,
         req.params.playbookId,
         req.body?.content ?? req.body,
-        undefined,
+        requestDb(res),
         // Sharing has its own routes below; only visibility rides along.
         { visibility: req.body?.visibility },
         res.locals.userEmail,
@@ -777,6 +793,7 @@ playbooksRouter.post("/:playbookId/review", async (req, res) => {
       model,
       reviewMode,
       reviewScope,
+      db: requestDb(res),
     });
     // The review runs as a job and records its own outcome on the run.
     res.status(202).json(run);
@@ -791,7 +808,7 @@ playbooksRouter.get("/:playbookId/runs", async (req, res) => {
       await listPlaybookRuns(
         res.locals.userId as string,
         req.params.playbookId,
-        undefined,
+        requestDb(res),
         res.locals.userEmail,
       ),
     );
@@ -807,7 +824,7 @@ playbooksRouter.delete(
       await deletePlaybook(
         res.locals.userId as string,
         req.params.playbookId,
-        undefined,
+        requestDb(res),
         res.locals.userEmail,
       );
       res.status(204).send();

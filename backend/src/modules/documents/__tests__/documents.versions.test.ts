@@ -255,6 +255,7 @@ describe("version copy caller policy", () => {
         fileType: "doc",
         finalizeDocumentStatus: false,
       }),
+      fake.db,
     );
   });
   it.each(["docx", "pptx"])(

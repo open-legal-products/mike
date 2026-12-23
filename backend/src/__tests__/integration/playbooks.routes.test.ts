@@ -36,7 +36,23 @@ vi.mock("../../lib/supabase", () => ({
       table === "playbook_org_access_overrides"
         ? queryReturning([])
         : from(table),
-    rpc,
+    // Job liveness: the keys among the live rows the test's db_jobs holds.
+    rpc: async (
+      fn: string,
+      args: Record<string, unknown> & { p_dedupe_keys?: string[] },
+    ) => {
+      if (fn !== "live_db_job_keys") return rpc(fn, args);
+      const { data } = (await from("db_jobs")) as {
+        data: { dedupe_key?: string }[] | null;
+      };
+      const keys = args.p_dedupe_keys ?? [];
+      return {
+        data: (data ?? [])
+          .map((row) => row.dedupe_key)
+          .filter((key): key is string => !!key && keys.includes(key)),
+        error: null,
+      };
+    },
   }),
 }));
 

@@ -25,6 +25,7 @@ const ENTRY_POINTS: Partial<Record<BackendRole, readonly string[]>> = {
   "skill-sync": ["jobs/syncSkills.ts"],
   // docker/storage-cors.mjs loads exactly this module.
   "storage-cors": ["lib/origins.ts"],
+  "storage-broker": ["storageBroker.ts"],
 };
 
 /** Deployment scripts stand in for an entry point for the bootstrap role. */
@@ -63,8 +64,14 @@ const UNCALLED_READERS: ReadonlyArray<{
   functions: readonly string[];
 }> = [
   // The worker loads runtimeConfig for its own settings. Sessions and the
-  // sign-in handoff are read there only by these three, which the API calls.
-  ...["SUPABASE_PUBLISHABLE_KEY", "SUPABASE_ANON_KEY", "AUTH_HANDOFF_ENCRYPTION_SECRET"].map(
+  // sign-in handoff and the request gate are read there only by these three,
+  // which the API calls.
+  ...[
+    "SUPABASE_PUBLISHABLE_KEY",
+    "SUPABASE_ANON_KEY",
+    "AUTH_HANDOFF_ENCRYPTION_SECRET",
+    "SUPABASE_GATE_SECRET",
+  ].map(
     (secret) => ({
       secret,
       role: "worker" as const,

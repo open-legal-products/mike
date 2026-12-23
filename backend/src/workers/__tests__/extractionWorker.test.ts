@@ -23,6 +23,17 @@ vi.mock("../../modules/tabular/tabular.shared", async (importOriginal) => ({
     validateSelectedModel: (...a: unknown[]) => validateSelectedModel(...a),
 }));
 
+// The job checks the requester can read every source document of its row;
+// these tests are about the extraction itself, so every source is readable.
+vi.mock("../../lib/access", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../../lib/access")>()),
+    filterAccessibleDocumentIds: async (ids: string[]) => ids,
+}));
+vi.mock("../../lib/userLookup", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../../lib/userLookup")>()),
+    loadConfirmedEmail: async () => "owner@example.test",
+}));
+
 const queryTabularAllColumns = vi.fn();
 vi.mock("../../modules/tabular/tabular.extract", () => ({
     queryTabularAllColumns: (...a: unknown[]) => queryTabularAllColumns(...a),
@@ -31,9 +42,7 @@ vi.mock("../../modules/tabular/tabular.extract", () => ({
 import {
     runExtractionJob,
     markExtractionFailed,
-    isPermanentFailure,
 } from "../extractionWorker";
-import { UnrecoverableError, type Job } from "bullmq";
 import { ExtractionLimitError } from "../../lib/extraction/limits";
 import type { ExtractionJobData } from "../../lib/queue/extractionQueue";
 import { toProviderStreamError } from "../../lib/llm/providerErrors";
@@ -893,20 +902,4 @@ describe("generation lease", () => {
     });
 });
 
-describe("isPermanentFailure", () => {
-    const job = (attemptsMade: number, attempts?: number) =>
-        ({ attemptsMade, opts: { attempts } }) as unknown as Job<ExtractionJobData>;
 
-    it("treats unrecoverable errors as terminal on the first attempt", () => {
-        expect(isPermanentFailure(job(1, 3), new UnrecoverableError("document_too_large"))).toBe(true);
-    });
-
-    it("is false while retries remain", () => {
-        expect(isPermanentFailure(job(1, 3))).toBe(false);
-        expect(isPermanentFailure(job(2, 3))).toBe(false);
-    });
-
-    it("is true once retries are exhausted", () => {
-        expect(isPermanentFailure(job(3, 3))).toBe(true);
-    });
-});

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { enqueuedJobResult, enqueuedJobRow } from "../helpers/enqueueJobRpc";
 import request from "supertest";
 import { isReported } from "../../lib/observability/sentry";
 
@@ -145,6 +146,16 @@ function makeQuery(table: string) {
 function mockSupabase() {
   return {
     from: vi.fn((table: string) => makeQuery(table)),
+    rpc: vi.fn(async (name: string, args: unknown) => {
+      if (name !== "enqueue_job") return { data: null, error: null };
+      recordedQueries.push({
+        table: "db_jobs",
+        filters: [],
+        op: "insert",
+        payload: enqueuedJobRow(args),
+      });
+      return enqueuedJobResult();
+    }),
     auth: {
       getUser: () =>
         Promise.resolve({ data: { user: { id: "u1" } }, error: null }),

@@ -23,7 +23,7 @@ import {
 } from "express";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
-import { createServerSupabase } from "../../lib/supabase";
+import { requestDb } from "../../lib/userDb";
 import { sendInternalError } from "../../lib/httpError";
 import { parsePaginationQuery } from "../../lib/pagination";
 import { normalizeSearchTerm } from "../../lib/search";
@@ -67,7 +67,7 @@ function resolveLibraryWorkspace(
     return next();
   }
   resolveWorkspaceFilter(
-    createServerSupabase(),
+    requestDb(res),
     res.locals.userId as string,
     req.query.workspace,
   ).then((workspace) => {
@@ -130,7 +130,7 @@ libraryRouter.get("/:kind", requireLibraryAuth, asyncRoute(async (req, res) => {
   const kind = normalizeLibraryKind(req.params.kind);
   if (!kind) return void res.status(404).json({ detail: "Library not found" });
 
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const pagination = parsePaginationQuery(req.query as Record<string, unknown>);
   if (req.query.view === "search") {
     const searchTerm = normalizeSearchTerm(req.query.search);
@@ -197,7 +197,7 @@ libraryRouter.post("/:kind/levels", requireLibraryAuth, asyncRoute(async (req, r
     return void res.status(400).json({ detail: "1 to 100 levels are required" });
   }
 
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const result = await getLibraryLevels(
     db,
     userId,
@@ -216,7 +216,7 @@ libraryRouter.get("/:kind/filter-options", requireLibraryAuth, asyncRoute(async 
   const kind = normalizeLibraryKind(req.params.kind);
   if (!kind) return void res.status(404).json({ detail: "Library not found" });
 
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const result = await getLibraryFilterOptions(
     db,
     userId,
@@ -235,7 +235,7 @@ libraryRouter.get("/:kind/ids", requireLibraryAuth, asyncRoute(async (req, res) 
   const kind = normalizeLibraryKind(req.params.kind);
   if (!kind) return void res.status(404).json({ detail: "Library not found" });
 
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const searchTerm = normalizeSearchTerm(req.query.search);
   const fileType =
     normalizeSearchTerm(req.query.file_type)?.toLowerCase() ?? null;
@@ -270,7 +270,7 @@ libraryRouter.post(
     );
     if (ids.length === 0) return void res.json({ deletedIds: [] });
 
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await bulkDeleteLibraryDocuments(db, userId, kind, ids);
     if (!result.ok)
       return void sendServiceError(res, result);
@@ -284,7 +284,7 @@ libraryRouter.get("/:kind/folders/:folderId", requireLibraryAuth, asyncRoute(asy
   const kind = normalizeLibraryKind(req.params.kind);
   if (!kind) return void res.status(404).json({ detail: "Library not found" });
 
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const result = await getLibraryFolderPath(
     db,
     userId,
@@ -313,7 +313,7 @@ libraryRouter.post(
       segments?: unknown;
       conflict_resolution?: unknown;
     };
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await resolveLibraryFolderPath(
       db,
       userId,
@@ -333,7 +333,7 @@ libraryRouter.post("/:kind/folders", requireLibraryAuth, asyncRoute(async (req, 
   if (!kind) return void res.status(404).json({ detail: "Library not found" });
 
   const body = req.body as { name?: string; parent_folder_id?: string | null };
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const result = await createLibraryFolder(
     db,
     userId,
@@ -354,7 +354,7 @@ libraryRouter.patch("/:kind/folders/:folderId", requireLibraryAuth, asyncRoute(a
 
   const { folderId } = req.params;
   const body = req.body as { name?: string; parent_folder_id?: string | null };
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const result = await updateLibraryFolder(
     db,
     userId,
@@ -375,7 +375,7 @@ libraryRouter.delete("/:kind/folders/:folderId", requireLibraryAuth, asyncRoute(
   if (!kind) return void res.status(404).json({ detail: "Library not found" });
 
   const { folderId } = req.params;
-  const db = createServerSupabase();
+  const db = requestDb(res);
   const result = await deleteLibraryFolder(
     db,
     userId,
@@ -399,7 +399,7 @@ libraryRouter.patch(
 
     const { documentId } = req.params;
     const { folder_id } = req.body as { folder_id: string | null };
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await moveLibraryDocument(
       db,
       userId,
@@ -424,7 +424,7 @@ libraryRouter.patch(
     if (!kind) return void res.status(404).json({ detail: "Library not found" });
 
     const { documentId } = req.params;
-    const db = createServerSupabase();
+    const db = requestDb(res);
     const result = await renameLibraryDocument(
       db,
       userId,

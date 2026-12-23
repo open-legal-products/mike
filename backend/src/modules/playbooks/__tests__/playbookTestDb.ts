@@ -1,10 +1,17 @@
 // An in-memory stand-in for the Supabase client that executes filters as
 // well as recording writes, shared by the playbook module tests.
 import type { Db } from "../../../lib/supabase";
+import { dbJobsRpc } from "../../../__tests__/helpers/enqueueJobRpc";
 
 export const ORG = "11111111-1111-4111-8111-111111111111";
 export const OTHER = "22222222-2222-4222-8222-222222222222";
 export type Row = Record<string, unknown>;
+
+/** Nullable columns the module's inserts leave to the database. */
+const OMITTED_ON_INSERT: Record<string, string[]> = {
+  playbook_runs: ["edited_version_id", "summary", "error", "completed_at"],
+  playbook_imports: ["error", "completed_at"],
+};
 
 /** Execute filters as well as record writes, to exercise tenant isolation. */
 export function database(
@@ -51,6 +58,9 @@ export function database(
       if (op !== "select") {
         writes.push({ table, op, payload });
         if (op === "insert") {
+          // Columns an insert leaves out read back as their default, null.
+          for (const column of OMITTED_ON_INSERT[table] ?? [])
+            if (!(column in payload)) payload[column] = null;
           (tables[table] ??= []).push(payload);
           result = [payload];
         }
@@ -161,22 +171,10 @@ export function publicationRpc(
   tables: Record<string, Row[]>,
   writes: { table: string; op: string; payload: Row }[] = [],
 ) {
+  const jobs = dbJobsRpc(tables);
   return async (name: string, args: Row) => {
-    if (name === "cancel_db_jobs") {
-      // A waiting job is removed; a running one is told to stop.
-      const keys = (args.p_dedupe_keys as string[]) ?? [];
-      const jobs = (tables.db_jobs ??= []);
-      let count = 0;
-      for (let i = jobs.length - 1; i >= 0; i--) {
-        const job = jobs[i];
-        if (!keys.includes(job.dedupe_key as string)) continue;
-        if (job.status === "pending") jobs.splice(i, 1);
-        else if (job.status === "running") job.payload = { ...(job.payload as Row), canceled: true };
-        else continue;
-        count++;
-      }
-      return { data: count, error: null };
-    }
+    const queued = jobs(name, args);
+    if (queued) return queued;
     if (name !== "publish_playbook_review") throw new Error(`Unexpected RPC: ${name}`);
     const run = tables.playbook_runs.find((row) => row.id === args.p_run_id && row.user_id === args.p_user_id);
     if (!run) return { data: { disposition: "missing" }, error: null };
