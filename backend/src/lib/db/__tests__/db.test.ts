@@ -232,6 +232,36 @@ describe("startup with the direct driver", () => {
     await expect(verifyDatabase(wait)).resolves.toBeUndefined();
     expect(client.release).toHaveBeenCalledWith(false);
   });
+
+  it("asks what the role may do before the first statement, whether or not the process did", async () => {
+    vi.stubEnv("DB_DRIVER", "postgres");
+    vi.stubEnv("MIKE_DATABASE_URL", URL_WITH_PASSWORD);
+    const role = { name: "owner", login: "owner", superuser: "t", bypasses: "t", timezone: "UTC", resolves_public: "t", tables: "79", hidden: "0" };
+    const sent: string[] = [];
+    pg.connect = async () => connection((text) => {
+      if (text === "COMMIT") return [];
+      sent.push(text);
+      if (text.includes("rolsuper")) return [role];
+      throw Object.assign(new Error("no catalog here"), { severity: "ERROR", code: "XX000" });
+    });
+    const statement = () => createDb().rpc("backfill_document_text", { p_limit: 500 });
+    const audits = () => sent.filter((text) => text.includes("rolsuper")).length;
+    await expect(statement()).rejects.toMatchObject({ code: "configuration_invalid", message: expect.stringContaining("superuser") });
+    await expect(createDb().from("projects").delete().eq("id", "1")).rejects.toMatchObject({ code: "configuration_invalid" });
+    expect(sent).toHaveLength(audits());
+
+    // Once accepted, a statement does not ask again. The boot check always does.
+    role.superuser = "f";
+    const refused = audits();
+    expect((await statement()).error?.code).toBe("XX000");
+    await statement();
+    expect(audits()).toBe(refused + 1);
+    await verifyDatabase();
+    await statement();
+    expect(audits()).toBe(refused + 2);
+    role.superuser = "t";
+    await expect(verifyDatabase()).rejects.toMatchObject({ code: "configuration_invalid" });
+  });
 });
 
 // Checked by `npm run typecheck:test`; nothing here runs a query. The driver

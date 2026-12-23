@@ -503,9 +503,10 @@ describeStack("the direct driver when the database fails", () => {
         expect((failure as Error).message).toContain("alter role \"zz_limited\" bypassrls");
         expect((failure as Error).message).toContain("search_path does not include public");
         expect((failure as Error).message).toContain("Europe/Paris, not UTC");
-        // Were it used all the same, it would be told.
-        expect(await open({ connectionString }).db.rpc("zz_scalars", { n: 1 })).toMatchObject({ data: [1] });
-        expect(await open({ connectionString }).db.from("projects").select("id")).toMatchObject({ data: null, error: { code: "42501" } });
+        // Nor is a statement sent for whoever does not check first.
+        const { db } = open({ connectionString });
+        await expect(db.rpc("zz_count_calls")).rejects.toMatchObject({ code: "configuration_invalid" });
+        await expect(db.from("projects").select("id")).rejects.toMatchObject({ code: "configuration_invalid" });
       } finally {
         await drop("zz_limited");
       }
@@ -520,12 +521,10 @@ describeStack("the direct driver when the database fails", () => {
       await stack.owners.direct.query("alter role mike_app nobypassrls");
       try {
         await terminate();
-        for (const { db } of [pg, open()]) {
-          expect(await db.from("projects").select("id")).toMatchObject({
-            data: null, error: { code: "42501", message: expect.stringContaining("row-level security") },
-          });
-          expect((await db.from("projects").update({ name: "x" }).eq("id", id("projects", 1))).error?.code).toBe("42501");
-        }
+        expect(await pg.db.from("projects").select("id")).toMatchObject({
+          data: null, error: { code: "42501", message: expect.stringContaining("row-level security") },
+        });
+        expect((await pg.db.from("projects").update({ name: "x" }).eq("id", id("projects", 1))).error?.code).toBe("42501");
       } finally {
         await stack.owners.direct.query("alter role mike_app bypassrls");
       }

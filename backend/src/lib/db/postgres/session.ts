@@ -71,7 +71,11 @@ export class Session {
   /** When the catalog was read that last had nothing new for a statement. */
   private confirmedAt = 0;
 
-  constructor(private readonly connections: Connections) {}
+  constructor(
+    private readonly connections: Connections,
+    /** Rejects while the connected role is one the backend must not run as. */
+    private readonly accept: () => Promise<void>,
+  ) {}
 
   private load(): Promise<Catalog> {
     this.loadedAt = Date.now();
@@ -139,8 +143,12 @@ export class Session {
     throw new StatementError({ code: "42703", message: `column ${unknownColumn} does not exist` }, 400);
   }
 
+  private admit(work: () => Promise<Response>): Promise<Response> {
+    return this.connections.admit(() => this.accept().then(work));
+  }
+
   run(statement: Statement): Promise<Response> {
-    return this.connections.admit(() => (statement.verb === "select" ? this.select(statement) : this.write(statement)));
+    return this.admit(() => (statement.verb === "select" ? this.select(statement) : this.write(statement)));
   }
 
   private async select(statement: Extract<Statement, { verb: "select" }>): Promise<Response> {
@@ -182,7 +190,7 @@ export class Session {
   }
 
   call(call: Call): Promise<Response> {
-    return this.connections.admit(() =>
+    return this.admit(() =>
       this.execute(
         (catalog) => compileCall(catalog, call),
         async ({ text, values, returns }) => {

@@ -39,6 +39,6 @@ export function fakeDb(...replies: Reply[]) {
     queryIf: async <T>(text: string, values: readonly string[], accept: (rows: TextRow[]) => T) =>
       accept(await respond("queryIf", text, values)),
   } as unknown as Connections;
-  const db: Db = createBuilder(new Session(connections));
+  const db: Db = createBuilder(new Session(connections, async () => {}));
   return { db, sent, state };
 }

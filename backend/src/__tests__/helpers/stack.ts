@@ -69,7 +69,7 @@ export function stackAsUser(token: string | null): Db {
   if (direct) {
     const url = new URL(testSetting("SUPABASE_TEST_DB_URL"));
     url.searchParams.set("options", `-c role=${token ? "authenticated" : "anon"}`);
-    return openPostgresDb({ connectionString: url.toString(), poolMax: 2 }).db;
+    return openPostgresDb({ connectionString: url.toString(), poolMax: 2 }, "unchecked").db;
   }
   const client = createClient(testSetting("SUPABASE_TEST_URL"), testSetting("SUPABASE_TEST_ANON_KEY"), {
     auth: { persistSession: false, autoRefreshToken: false },

@@ -67,11 +67,13 @@ a privilege is what is wrong, `migrate.sh up` takes back what Mike's schema once
 granted; what someone granted by hand has to be revoked by hand. Compose and
 Vercel deployments [grant such privileges themselves](#compose-and-vercel).
 
-This check is of one connection, at startup. A privilege given to the role later is
-noticed at the next start. `BYPASSRLS` taken from it is noticed at once: every
-connection has `row_security` off, which has Postgres refuse a query (`42501`)
-that it would otherwise answer without the rows. A transaction pooler can lose
-that setting, so behind one also run `alter role mike_app set row_security = off`.
+A script that does not check at startup is stopped the same way before its first
+statement. The check is of one connection, once: a privilege given to the role
+later is noticed at the next start. `BYPASSRLS` taken from it is noticed at once.
+Every connection has `row_security` off, which has Postgres refuse a query
+(`42501`) that it would otherwise answer without the rows. A transaction pooler
+can lose that setting, so behind one also run
+`alter role mike_app set row_security = off`.
 
 - **Connections.** Each process and each worker thread opens up to 10, when it
   first needs them. The default setup is one process with two worker threads, so

@@ -337,7 +337,7 @@ through these files in order:
 | `compile.ts` | Writes one SQL statement. A name must pass the grammar and be in the catalog, and is quoted; everything else is a bind parameter |
 | `session.ts` | Runs it and words the answer: status, count, row-count refusals |
 | `pool.ts`, `errors.ts` | Connections, and every failure in the codes callers already branch on |
-| `role.ts` | The startup check of the database role |
+| `role.ts` | The check of the database role, made at startup and in any case before the first statement |
 
 Rules to keep when changing it:
 
