@@ -262,6 +262,9 @@ describeStack("the direct driver when the database fails", () => {
   describe("closing", () => {
     const sessions = async () =>
       (await stack.owners.direct.query("select 1 from pg_stat_activity where application_name = 'mike-backend'")).rowCount;
+    // close() says goodbye on each connection. When Postgres has acted on it is
+    // up to Postgres, a moment later on a busy machine.
+    const allGone = () => vi.waitFor(async () => expect(await sessions()).toBe(0), 5000);
 
     it.each([
       ["before the catalog was ever read", async () => {}],
@@ -275,9 +278,9 @@ describeStack("the direct driver when the database fails", () => {
       ];
       const asked = [...queries.map((query) => query.then(({ error }) => error?.code ?? "answered")), pg.verify().then(() => "verified")];
       await pg.close();
-      expect(await sessions()).toBe(0);
+      await allGone();
       expect(await Promise.all(asked)).toEqual(["answered", "answered", "PGRST205", "verified"]);
-      expect(await sessions()).toBe(0);
+      await allGone();
     });
 
     it("opens nothing for what is asked afterwards", async () => {
@@ -287,7 +290,7 @@ describeStack("the direct driver when the database fails", () => {
       for (const { error, status } of [await count(pg.db), await pg.db.from("projects").delete().eq("id", id("projects", 1)), await pg.db.rpc("version")]) {
         expect({ message: error?.message, status }).toEqual({ message: "Could not connect to the database (ECONNRESET)", status: 503 });
       }
-      expect(await sessions()).toBe(0);
+      await allGone();
     });
   });
 
