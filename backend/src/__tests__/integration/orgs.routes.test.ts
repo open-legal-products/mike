@@ -288,6 +288,8 @@ vi.mock("../../lib/supabase", () => ({
             // ... and so is what a departing member alone owns.
             const handover = handoverRpcResult(tables, name ?? "", args);
             if (handover) return Promise.resolve(handover);
+            if (name === "org_members_by_email" && writeErrors.org_members_by_email)
+                return Promise.resolve({ data: null, error: writeErrors.org_members_by_email });
             const members = membersByEmailRpcResult(tables, name ?? "", args);
             if (members) return Promise.resolve(members);
             // The one function these routes rely on for its effect: replace
@@ -1274,6 +1276,31 @@ describe("project organization overrides over HTTP", () => {
             .delete("/projects/proj-1/access/member%40firm.example")
             .set(...AUTH);
         expect(gone.status).toBe(204);
+    });
+
+    it("before the lookup's migration is applied, says so when sharing and still takes access away", async () => {
+        const share = (role: string) =>
+            request(app)
+                .post("/projects/proj-1/access")
+                .set(...AUTH)
+                .send({ email: "member@firm.example", role });
+        expect((await share("viewer")).status).toBe(201);
+
+        // What PostgREST answers for a function the database does not have.
+        writeErrors.org_members_by_email = {
+            code: "PGRST202",
+            message: "Could not find the function public.org_members_by_email in the schema cache",
+        };
+        const refused = await share("editor");
+        expect(refused.status).toBe(503);
+        expect(refused.body).toMatchObject({ code: "schema_out_of_date" });
+
+        const gone = await request(app)
+            .delete("/projects/proj-1/access/member%40firm.example")
+            .set(...AUTH);
+        expect(gone.status).toBe(204);
+        expect(tables.project_org_access_overrides).toEqual([]);
+        expect((await share("deny")).status).toBe(201);
     });
 
     it("does not let a direct grant cross into an organization project", async () => {

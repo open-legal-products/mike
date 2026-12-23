@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { findAssignableOrgMember } from "../orgAccessOverrides";
+import { findAssignableOrgMember, findOrgMemberByEmail } from "../orgAccessOverrides";
 import { scriptedDb } from "../../__tests__/helpers/scriptedDb";
 
-/** The one call a lookup makes: which member has the address, and is it confirmed? */
+/** The one call it takes to give access: which member has the address, and is it confirmed? */
 function memberLookup(user_id: string, role: string, email: string, confirmed = true) {
   return [{ rpc: "org_members_by_email", data: [{ user_id, email, role, confirmed }] }];
 }
@@ -138,34 +138,48 @@ describe("organization override target shared by projects and skills", () => {
     ).toMatchObject({ ok: false, kind: "validation" });
     fake.done();
   });
-  it.each(["owner", "editor", "viewer", "deny"] as const)(
-    "gives no role to a member whose address is unconfirmed, and only walls them off (%s)",
+  it.each(["owner", "editor", "viewer"] as const)(
+    "gives no role to a member whose address is unconfirmed (%s)",
     async (role) => {
       const fake = scriptedDb(memberLookup("target", "member", "person@example.com", false));
       expect(
         await findAssignableOrgMember(fake.db, "org", "person@example.com", role, "creator", "private"),
-      ).toEqual(
-        role === "deny"
-          ? { ok: true, member: { userId: "target", email: "person@example.com", orgRole: "member" } }
-          : { ok: false, kind: "validation", detail: expect.stringContaining("hasn't confirmed their email address") },
-      );
+      ).toEqual({ ok: false, kind: "validation", detail: expect.stringContaining("hasn't confirmed their email address") });
       fake.done();
     },
   );
-  it("reports a database failure distinctly from an invalid target", async () => {
-    const fake = scriptedDb([
-      { rpc: "org_members_by_email", error: { message: "query failed" } },
-    ]);
+  it("walls anybody off, and finds whom to remove, without the function a pending migration adds", async () => {
+    const reads = [
+      { table: "user_profiles", data: [{ user_id: "target", email: "person@example.com" }] },
+      { table: "org_members", data: [{ user_id: "target", role: "member" }] },
+    ];
+    const member = { userId: "target", email: "person@example.com", orgRole: "member" };
+    const deny = scriptedDb(reads);
     expect(
-      await findAssignableOrgMember(
-        fake.db,
-        "org",
-        "person@example.com",
-        "viewer",
-        null,
-        "private",
-      ),
-    ).toEqual({ ok: false, kind: "db_error", error: "query failed" });
-    fake.done();
+      await findAssignableOrgMember(deny.db, "org", " Person@Example.com", "deny", "creator", "private"),
+    ).toEqual({ ok: true, member });
+    expect(deny.calls[1].filters).toContainEqual(["eq", "org_id", "org"]);
+    deny.done();
+
+    const remove = scriptedDb(reads);
+    expect(await findOrgMemberByEmail(remove.db, "org", "person@example.com")).toMatchObject({ ok: true, member });
+    remove.done();
+
+    const outsider = scriptedDb([reads[0], { table: "org_members", data: [] }]);
+    expect(await findOrgMemberByEmail(outsider.db, "org", "person@example.com")).toMatchObject({ ok: false, kind: "not_found" });
+    outsider.done();
+  });
+  it("hands on the database's own error, whose code tells a pending migration apart", async () => {
+    const missing = { code: "PGRST202", message: "Could not find the function" };
+    const share = scriptedDb([{ rpc: "org_members_by_email", error: missing }]);
+    const shared = await findAssignableOrgMember(share.db, "org", "person@example.com", "viewer", null, "private");
+    expect(shared).toEqual({ ok: false, kind: "db_error", error: missing });
+    share.done();
+
+    const down = { code: "57P01", message: "terminating connection" };
+    const remove = scriptedDb([{ table: "user_profiles", error: down }]);
+    const removed = await findOrgMemberByEmail(remove.db, "org", "person@example.com");
+    expect(removed).toEqual({ ok: false, kind: "db_error", error: down });
+    remove.done();
   });
 });

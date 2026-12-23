@@ -235,7 +235,7 @@ export async function revokeProjectAccess(
           kind: "not_found",
           detail: "Access override not found",
         };
-      return { ok: false, kind: "db_error", error: target.detail };
+      return target;
     }
     const result = await deleteOrgAccessOverride(db, {
       kind: "project",

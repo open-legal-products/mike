@@ -1,4 +1,5 @@
 import type { Db } from "./supabase";
+import { queryFailureCause, selectInBatches } from "./batchedQuery";
 import type { ProjectRole } from "./permissions";
 
 // Declared here rather than imported from ./access, which imports this file.
@@ -88,8 +89,10 @@ export type OrgAccessPerson = {
 
 type OrgMember = { userId: string; email: string; orgRole: OrgRole };
 type OrgMemberLookup =
-    | { ok: true; member: OrgMember & { confirmed: boolean } }
-    | { ok: false; kind: "not_found" | "db_error"; detail: string };
+    | { ok: true; member: OrgMember; confirmed: boolean }
+    | { ok: false; kind: "not_found"; detail: string }
+    | { ok: false; kind: "db_error"; error: unknown };
+type OrgMemberRow = { user_id: string; email: string; role: unknown; confirmed: boolean };
 
 const NOT_A_MEMBER = "Only current organization members can be assigned a role";
 const NOT_CONFIRMED =
@@ -106,14 +109,55 @@ export async function findOrgMemberByEmail(
 }
 
 /**
- * findOrgMemberByEmail for many addresses at once (share dialogs submit up
- * to 50), in one call. Results come back in input order, one per address.
+ * The members that addresses are shown for (share dialogs submit up to 50):
+ * one batched user_profiles read by lower-cased email and one batched
+ * org_members read. Results come back in input order, one per address.
  *
- * The address is the profile's, which has it from the moment it was entered.
- * Whether it is really the member's is `confirmed`, and nothing may be given
- * without it: see findAssignableOrgMembers.
+ * The address is the profile's, which has it from the moment it was entered,
+ * so this is only for taking access away: `confirmed` is never true here.
+ * It reads nothing newer than those two tables on purpose. Access must still
+ * be taken away on a deployment whose migrations are behind this build.
  */
 async function findOrgMembersByEmail(
+    db: Db,
+    orgId: string,
+    emailValues: string[],
+): Promise<OrgMemberLookup[]> {
+    const emails = emailValues.map((value) => value.trim().toLowerCase());
+    try {
+        const profiles = await selectInBatches<{ user_id: string; email: string }>(
+            "member profiles by email",
+            emails,
+            (batch) => db.from("user_profiles").select("user_id, email").in("email", batch),
+        );
+        const memberships = await selectInBatches<{ user_id: string; role: unknown }>(
+            "organization memberships",
+            profiles.map((profile) => profile.user_id),
+            (batch) =>
+                db
+                    .from("org_members")
+                    .select("user_id, role")
+                    .eq("org_id", orgId)
+                    .in("user_id", batch),
+        );
+        const roleByUser = new Map(memberships.map((member) => [member.user_id, member.role]));
+        return lookupResults(
+            emails,
+            profiles
+                .filter((profile) => roleByUser.has(profile.user_id))
+                .map((profile) => ({ ...profile, role: roleByUser.get(profile.user_id), confirmed: false })),
+        );
+    } catch (error) {
+        const cause = queryFailureCause(error);
+        return emails.map((): OrgMemberLookup => ({ ok: false, kind: "db_error", error: cause }));
+    }
+}
+
+/**
+ * The same members for giving them access, in one call, and whether the
+ * address is really theirs: nothing may be given to one who has not confirmed it.
+ */
+async function findOrgMembersToShareWith(
     db: Db,
     orgId: string,
     emailValues: string[],
@@ -123,15 +167,13 @@ async function findOrgMembersByEmail(
         p_org_id: orgId,
         p_emails: [...new Set(emails.filter(Boolean))],
     });
-    if (error) {
-        const detail = error.message ?? "Organization member lookup failed";
-        return emails.map((): OrgMemberLookup => ({ ok: false, kind: "db_error", detail }));
-    }
-    const memberByEmail = new Map(
-        ((data ?? []) as { email: string; user_id: string; role: unknown; confirmed: boolean }[]).map(
-            (member) => [member.email, member],
-        ),
-    );
+    // The error itself: its code is how a missing migration is told apart.
+    if (error) return emails.map((): OrgMemberLookup => ({ ok: false, kind: "db_error", error }));
+    return lookupResults(emails, (data ?? []) as OrgMemberRow[]);
+}
+
+function lookupResults(emails: string[], rows: OrgMemberRow[]): OrgMemberLookup[] {
+    const memberByEmail = new Map(rows.map((member) => [String(member.email).toLowerCase(), member]));
     return emails.map((email): OrgMemberLookup => {
         const member = memberByEmail.get(email);
         if (!member)
@@ -140,11 +182,12 @@ async function findOrgMembersByEmail(
             return {
                 ok: false,
                 kind: "db_error",
-                detail: "Organization membership has an invalid role",
+                error: "Organization membership has an invalid role",
             };
         return {
             ok: true,
-            member: { userId: member.user_id, email, orgRole: member.role, confirmed: member.confirmed === true },
+            member: { userId: member.user_id, email, orgRole: member.role },
+            confirmed: member.confirmed === true,
         };
     });
 }
@@ -196,11 +239,15 @@ export async function findAssignableOrgMembers(
     | Extract<AssignableMember, { ok: false }>
 > {
     const members: OrgMember[] = [];
-    for (const target of await findOrgMembersByEmail(db, orgId, emails)) {
+    const targets =
+        role === "deny"
+            ? await findOrgMembersByEmail(db, orgId, emails)
+            : await findOrgMembersToShareWith(db, orgId, emails);
+    for (const target of targets) {
         if (!target.ok) {
             if (target.kind === "not_found")
                 return { ok: false, kind: "validation", detail: target.detail };
-            return { ok: false, kind: "db_error", error: target.detail };
+            return target;
         }
         if (target.member.userId === creatorId)
             return {
@@ -214,10 +261,9 @@ export async function findAssignableOrgMembers(
                 kind: "validation",
                 detail: "Organization owners always own a public item",
             };
-        const { confirmed, ...member } = target.member;
-        if (!confirmed && role !== "deny")
+        if (!target.confirmed && role !== "deny")
             return { ok: false, kind: "validation", detail: NOT_CONFIRMED };
-        members.push(member);
+        members.push(target.member);
     }
     return { ok: true, members };
 }
