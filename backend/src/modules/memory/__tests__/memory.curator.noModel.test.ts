@@ -115,7 +115,7 @@ function fakeDb() {
     rpc,
     auth: {
       admin: {
-        getUserById: vi.fn(async () => ({ data: { user: { email: "u1@example.com" } }, error: null })),
+        getUserById: vi.fn(async () => ({ data: { user: { email: "u1@example.com", email_confirmed_at: "2026-01-01T00:00:00Z" } }, error: null })),
       },
     },
   };

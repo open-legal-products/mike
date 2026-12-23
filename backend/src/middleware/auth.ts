@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import type { ParamsFlatDictionary } from "express-serve-static-core";
+import { confirmedEmail } from "../lib/auth/confirmedEmail";
 import { createServerSupabase, type Db } from "../lib/supabase";
 import { syncProfileEmail } from "../lib/userLookup";
 import { sendInternalError, sendUpstreamUnavailable } from "../lib/httpError";
@@ -310,8 +311,7 @@ export async function requireAuth(
   // address (before they do) inherits whatever was shared or extended to it.
   // Such a session still authenticates; it only stops matching email-keyed
   // grants until the address is confirmed.
-  res.locals.userEmail =
-    user.email && user.email_confirmed_at ? user.email.toLowerCase() : "";
+  res.locals.userEmail = confirmedEmail(user) ?? "";
   res.locals.token = token;
   // Id only — enough for "how many users are affected", never the email.
   setCurrentUser(user.id);
