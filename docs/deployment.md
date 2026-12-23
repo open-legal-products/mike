@@ -824,10 +824,10 @@ that file.
 After writing, the command checks the values the way `supabase-guard` does.
 A key you set yourself that has expired, carries the wrong role or was
 signed with another secret makes it fail with the fix, rather than leaving
-`docker compose up` to fail. It leaves to `supabase-guard`, and says so, a
-value it cannot read the way Compose does: one set in your shell, which
-Compose uses instead of the file's, a `$` reference, or a secret that is not
-written plainly.
+`docker compose up` to fail. If one of the three is set in your shell to
+another value than the file's, Compose uses the shell's, so the command
+writes none of them and says so. It also leaves to `supabase-guard`, and
+says so, a `$` reference or a secret that is not written plainly.
 
 To rotate the secret, delete all three values, run `npm run setup:secrets`,
 then run `docker compose up -d`. That recreates every service that reads

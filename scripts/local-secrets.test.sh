@@ -416,6 +416,21 @@ if command -v node >/dev/null 2>&1; then
     out=$(SUPABASE_SECRET_KEY=stale-export generate_supabase_keys "$WORK/.env") || fail "setup failed beside a shell value it cannot check"
     case "$out" in *"SUPABASE_SECRET_KEY is set in this shell to another value"*) ;; *) fail "setup did not say a shell value overrides the file" ;; esac
     [ "$(cat "$WORK/.env")" = "$before" ] || fail "a shell value changed the env file"
+    # A secret set only in the shell: nothing is generated beside it, whether
+    # the file has keys signed with it or none, since Compose would verify
+    # with the shell's secret.
+    for file_keys in kept none; do
+        if [ "$file_keys" = kept ]; then
+            printf 'SUPABASE_SECRET_KEY=%s\nSUPABASE_PUBLISHABLE_KEY=%s\n' "$svc" "$anon" >"$WORK/.env"
+        else
+            cp "$ROOT/.env.example" "$WORK/.env"
+        fi
+        before=$(cat "$WORK/.env")
+        out=$(SUPABASE_JWT_SECRET=$KEEP generate_supabase_keys "$WORK/.env" 2>"$WORK/err") \
+            || fail "setup failed beside a secret set in the shell ($file_keys keys): $(cat "$WORK/err")"
+        [ "$(cat "$WORK/.env")" = "$before" ] || fail "setup wrote Supabase values beside a secret set in the shell ($file_keys keys)"
+        case "$out" in *"not generated or checked, because SUPABASE_JWT_SECRET is set in this shell"*) ;; *) fail "setup did not say why it wrote nothing ($file_keys keys)" ;; esac
+    done
     out=$(SUPABASE_SECRET_KEY=$svc generate_supabase_keys "$WORK/.env") || fail "setup refused a shell value equal to the file's"
     case "$out" in *"not checked"*) fail "a shell value equal to the file's was not checked" ;; esac
 
