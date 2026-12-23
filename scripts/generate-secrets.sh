@@ -23,7 +23,8 @@
 # spaces around `=`, CRLF, a later duplicate), is left alone (changing one
 # makes stored credentials and download links unreadable, docs/deployment.md).
 # Other lines and their order do not change. A file that every user of the
-# machine can read is closed to them; the owner's and the group's access stay
+# machine can read is closed to them before anything is written to it, and
+# the script stops if it cannot be; the owner's and the group's access stay
 # as they were. Values are written to the file and never printed.
 set -euo pipefail
 
@@ -44,12 +45,12 @@ if ! command -v openssl >/dev/null 2>&1; then
     echo "openssl is required to generate the secrets" >&2
     exit 1
 fi
-generate_secrets "$FILE"
 restrict_env_file "$FILE"
+generate_secrets "$FILE"
 if [ -f "$COMPOSE_ENV" ] && { [ $# -eq 0 ] || [ "$FILE" -ef "$COMPOSE_ENV" ]; }; then
+    restrict_env_file "$COMPOSE_ENV"
     generate_storage_credentials "$COMPOSE_ENV"
     generate_supabase_keys "$COMPOSE_ENV"
-    restrict_env_file "$COMPOSE_ENV"
 elif [ $# -eq 0 ]; then
     echo "No $COMPOSE_ENV, so nothing was generated for Docker Compose. To run the Compose stack, cp .env.example .env and run this again: it will not start without the bundled Supabase's JWT secret and keys."
 fi

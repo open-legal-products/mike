@@ -14,7 +14,10 @@
 // swapped: the stack would otherwise start and then fail every request.
 //
 // `npm run setup:secrets` (scripts/lib/local-secrets.sh) writes all three to
-// the compose-root .env. Self-contained on purpose, like storage-guard.mjs: a
+// the compose-root .env, and runs this to check a value it kept. It fills in
+// only a value that is missing or published, so each problem below names the
+// change that fixes it: a value of the operator's own has to be corrected or
+// deleted first. Self-contained on purpose, like storage-guard.mjs: a
 // compose file from this checkout may run a published backend image from an
 // earlier release. Never prints a value.
 
@@ -32,13 +35,15 @@ const MIN_SECRET_LENGTH = 32;
 
 const secret = process.env.SUPABASE_JWT_SECRET ?? "";
 
+const SETUP = "run npm run setup:secrets";
+
 function secretProblem() {
-  if (!secret.trim()) return "SUPABASE_JWT_SECRET is not set";
+  if (!secret.trim()) return `SUPABASE_JWT_SECRET is not set: ${SETUP}`;
   if (PUBLISHED_SECRETS.has(secret)) {
-    return "SUPABASE_JWT_SECRET is a demo secret Supabase publishes, so anyone could sign a service_role token";
+    return `SUPABASE_JWT_SECRET is a demo secret Supabase publishes, so anyone could sign a service_role token: ${SETUP}`;
   }
   if (secret.length < MIN_SECRET_LENGTH) {
-    return `SUPABASE_JWT_SECRET must contain at least ${MIN_SECRET_LENGTH} characters`;
+    return `SUPABASE_JWT_SECRET must contain at least ${MIN_SECRET_LENGTH} characters: delete it and both keys, then ${SETUP}`;
   }
   return null;
 }
@@ -49,28 +54,29 @@ function decode(part) {
 
 function keyProblem(name, role) {
   const token = process.env[name]?.trim() ?? "";
-  if (!token) return `${name} is not set`;
+  if (!token) return `${name} is not set: ${SETUP}`;
+  const replace = `delete it, then ${SETUP} to sign a new one`;
   const parts = token.split(".");
-  if (parts.length !== 3) return `${name} is not a JWT`;
+  if (parts.length !== 3) return `${name} is not a JWT: ${replace}`;
   let header;
   let payload;
   try {
     header = decode(parts[0]);
     payload = decode(parts[1]);
   } catch {
-    return `${name} is not a JWT`;
+    return `${name} is not a JWT: ${replace}`;
   }
-  if (header?.alg !== "HS256") return `${name} is not an HS256 JWT`;
+  if (header?.alg !== "HS256") return `${name} is not an HS256 JWT: ${replace}`;
   const expected = createHmac("sha256", secret)
     .update(`${parts[0]}.${parts[1]}`)
     .digest();
   const actual = Buffer.from(parts[2], "base64url");
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
-    return `${name} is not signed with SUPABASE_JWT_SECRET`;
+    return `${name} is not signed with SUPABASE_JWT_SECRET: set SUPABASE_JWT_SECRET to the secret that signed it, or ${replace}`;
   }
-  if (payload?.role !== role) return `${name} is not a ${role} key`;
+  if (payload?.role !== role) return `${name} is not a ${role} key: ${replace}`;
   if (typeof payload.exp === "number" && payload.exp * 1000 <= Date.now()) {
-    return `${name} has expired`;
+    return `${name} has expired: ${replace}`;
   }
   return null;
 }
@@ -85,10 +91,9 @@ const problems = secretIssue
 
 if (problems.length > 0) {
   console.error(
-    `supabase-guard: ${problems.join("; ")}. Run npm run setup:secrets, ` +
-      "which gives the bundled Supabase its own JWT secret and signs both " +
-      "keys with it in the compose-root .env, then run docker compose up " +
-      "again. See docs/deployment.md, \"The bundled Supabase's JWT secret\".",
+    `supabase-guard: ${problems.join("; ")}. The values are in the ` +
+      "compose-root .env; after changing them, run docker compose up again. " +
+      "See docs/deployment.md, \"The bundled Supabase's JWT secret\".",
   );
   process.exit(1);
 }

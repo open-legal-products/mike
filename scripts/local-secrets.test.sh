@@ -231,6 +231,20 @@ chmod 644 "$WORK/.env"
 out=$(bash "$ROOT/scripts/generate-secrets.sh" "$WORK/.env")
 [ "$(ls -l "$WORK/.env" | cut -c2-10)" = "rw-r-----" ] || fail "a 644 env file stayed readable by other users"
 case "$out" in *"closed to other users"*) ;; *) fail "closing the env file to other users was not reported" ;; esac
+# When it cannot be closed to them, as when the caller does not own it, the
+# script stops before writing any secret to it and says how to close it.
+SHIM="$WORK/shim"
+mkdir -p "$SHIM"
+printf '#!/bin/sh\n[ "$1" = o-rwx ] && exit 1\nexec %s "$@"\n' "$(command -v chmod)" >"$SHIM/chmod"
+chmod +x "$SHIM/chmod"
+cp "$ROOT/backend/.env.example" "$WORK/.env"
+chmod 644 "$WORK/.env"
+before=$(cat "$WORK/.env")
+if PATH="$SHIM:$PATH" bash "$ROOT/scripts/generate-secrets.sh" "$WORK/.env" >/dev/null 2>"$WORK/err"; then
+    fail "setup succeeded with an env file other users can still read"
+fi
+[ "$(cat "$WORK/.env")" = "$before" ] || fail "secrets were written to an env file other users can read"
+grep -q "chmod o-rwx" "$WORK/err" || fail "the refusal did not say how to close the env file"
 # A file set_kv creates is private, and so is every staged copy, whatever
 # the umask; none is left behind.
 (
@@ -343,6 +357,48 @@ if command -v node >/dev/null 2>&1; then
     [ "$(value_of SUPABASE_JWT_SECRET)" != "$template_secret" ] || fail "keys were signed with the self-hosting template's JWT secret"
     guard_accepts || fail "supabase-guard refused the keys made in place of the template secret: $(cat "$WORK/guard.err")"
 
+    # A JWT with any payload, signed with SECRET.
+    jwt_of() {
+        JWT_PAYLOAD=$1 JWT_SECRET=$2 node -e '
+            const { createHmac } = require("node:crypto");
+            const part = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+            const unsigned = `${part({ alg: "HS256", typ: "JWT" })}.${part(JSON.parse(process.env.JWT_PAYLOAD))}`;
+            console.log(`${unsigned}.${createHmac("sha256", process.env.JWT_SECRET).update(unsigned).digest("base64url")}`);
+        '
+    }
+
+    # Only the payload's own issuer marks a demo key: an operator's key with
+    # "supabase-demo" in a nested claim is kept.
+    custom=$(jwt_of '{"iss":"supabase","role":"anon","app_metadata":{"iss":"supabase-demo"}}' "$KEEP")
+    printf 'SUPABASE_JWT_SECRET=%s\nSUPABASE_PUBLISHABLE_KEY=%s\n' "$KEEP" "$custom" >"$WORK/.env"
+    generate_supabase_keys "$WORK/.env" >/dev/null || fail "setup failed beside a key with a nested supabase-demo claim"
+    [ "$(value_of SUPABASE_PUBLISHABLE_KEY)" = "$custom" ] || fail "a key with a nested supabase-demo claim was replaced"
+    guard_accepts || fail "supabase-guard refused an operator's key with a nested claim: $(cat "$WORK/guard.err")"
+
+    # A key of the operator's own that the guard would refuse is kept, and
+    # setup fails with the fix instead of leaving docker compose up to fail.
+    # Following the fix, deleting the key and running again, repairs it.
+    for problem in expired other-secret; do
+        case $problem in
+            expired)
+                key=$(jwt_of '{"iss":"supabase","role":"service_role","exp":1}' "$KEEP")
+                reason="SUPABASE_SECRET_KEY has expired: delete it" ;;
+            other-secret)
+                key=$(jwt_of '{"iss":"supabase","role":"service_role"}' "other-$KEEP")
+                reason="SUPABASE_SECRET_KEY is not signed with SUPABASE_JWT_SECRET: set SUPABASE_JWT_SECRET" ;;
+        esac
+        printf 'SUPABASE_JWT_SECRET=%s\nSUPABASE_SECRET_KEY=%s\n' "$KEEP" "$key" >"$WORK/.env"
+        if generate_supabase_keys "$WORK/.env" >/dev/null 2>"$WORK/err"; then
+            fail "setup succeeded with a SUPABASE_SECRET_KEY the guard refuses ($problem)"
+        fi
+        [ "$(value_of SUPABASE_SECRET_KEY)" = "$key" ] || fail "an operator's SUPABASE_SECRET_KEY was replaced ($problem)"
+        grep -qF "$reason" "$WORK/err" || fail "setup did not name the problem and its fix ($problem): $(cat "$WORK/err")"
+        if grep -qF -e "$KEEP" -e "eyJ" "$WORK/err"; then fail "the refusal printed a secret or key ($problem)"; fi
+        grep -v '^SUPABASE_SECRET_KEY=' "$WORK/.env" >"$WORK/.env.next" && mv "$WORK/.env.next" "$WORK/.env"
+        generate_supabase_keys "$WORK/.env" >/dev/null || fail "following the fix did not repair the keys ($problem): $(cat "$WORK/err")"
+        guard_accepts || fail "supabase-guard refused the keys after the fix ($problem): $(cat "$WORK/guard.err")"
+    done
+
     # An operator's own secret signs the missing keys and is kept.
     printf 'SUPABASE_JWT_SECRET=%s\nSUPABASE_SECRET_KEY=\n' "$KEEP" >"$WORK/.env"
     generate_supabase_keys "$WORK/.env" >/dev/null
@@ -389,9 +445,10 @@ if command -v node >/dev/null 2>&1; then
     #     written, and the output says how to get it.
     checkout() {
         rm -rf "$WORK/repo"
-        mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/backend"
+        mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/backend" "$WORK/repo/docker"
         cp "$ROOT/scripts/generate-secrets.sh" "$WORK/repo/scripts/"
         cp "$ROOT/scripts/lib/local-secrets.sh" "$ROOT/scripts/lib/supabase-keys.mjs" "$WORK/repo/scripts/lib/"
+        cp "$ROOT/docker/supabase-guard.mjs" "$WORK/repo/docker/"
     }
     in_repo() { env_value "$WORK/repo/$1" "$2"; }
     checkout
@@ -401,6 +458,19 @@ if command -v node >/dev/null 2>&1; then
     [[ "$(in_repo backend/.env DOWNLOAD_SIGNING_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "backend/.env did not get the backend's secrets"
     [[ "$(in_repo .env SUPABASE_JWT_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "the compose-root .env did not get the Supabase secret"
     [ -z "$(in_repo .env DOWNLOAD_SIGNING_SECRET)" ] || fail "the backend's secrets were also written to the compose-root .env"
+
+    # The compose-root .env is closed to other users before anything is
+    # written to it, so a setup that stops there leaves no secret readable.
+    checkout
+    cp "$ROOT/.env.example" "$WORK/repo/.env"
+    cp "$ROOT/backend/.env.example" "$WORK/repo/backend/.env"
+    chmod 600 "$WORK/repo/backend/.env"
+    chmod 644 "$WORK/repo/.env"
+    before=$(cat "$WORK/repo/.env")
+    if PATH="$SHIM:$PATH" bash "$WORK/repo/scripts/generate-secrets.sh" >/dev/null 2>"$WORK/err"; then
+        fail "setup succeeded with a compose-root .env other users can still read"
+    fi
+    [ "$(cat "$WORK/repo/.env")" = "$before" ] || fail "secrets were written to a compose-root .env other users can read"
 
     checkout
     cp "$ROOT/.env.example" "$WORK/repo/.env"

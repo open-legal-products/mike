@@ -76,19 +76,26 @@ describe("docker/supabase-guard.mjs", () => {
   });
 
   // null removes the variable, as an unset name in the compose-root .env does.
-  it.each<[string, Record<string, string | null>, string]>([
-    ["no secret", { SUPABASE_JWT_SECRET: null }, "SUPABASE_JWT_SECRET is not set"],
-    ["a blank secret", { SUPABASE_JWT_SECRET: "   " }, "SUPABASE_JWT_SECRET is not set"],
-    ["the demo secret", { SUPABASE_JWT_SECRET: DEMO_SECRET }, "demo secret Supabase publishes"],
-    ["the self-hosting template's secret", { SUPABASE_JWT_SECRET: `your-${DEMO_SECRET}` }, "demo secret Supabase publishes"],
-    ["a short secret", { SUPABASE_JWT_SECRET: "x".repeat(31) }, "at least 32 characters"],
-    ["no service key", { SUPABASE_SECRET_KEY: "" }, "SUPABASE_SECRET_KEY is not set"],
-    ["the demo service key", { SUPABASE_SECRET_KEY: DEMO_SERVICE_ROLE_KEY }, "SUPABASE_SECRET_KEY is not signed with SUPABASE_JWT_SECRET"],
-    ["a key from another install", { SUPABASE_PUBLISHABLE_KEY: jwt({ role: "anon" }, OTHER_SECRET) }, "SUPABASE_PUBLISHABLE_KEY is not signed"],
-    ["swapped keys", { SUPABASE_SECRET_KEY: jwt({ role: "anon" }) }, "SUPABASE_SECRET_KEY is not a service_role key"],
-    ["an expired key", { SUPABASE_PUBLISHABLE_KEY: jwt({ role: "anon", exp: 1 }) }, "SUPABASE_PUBLISHABLE_KEY has expired"],
-    ["not a JWT", { SUPABASE_SECRET_KEY: "service-role-key" }, "SUPABASE_SECRET_KEY is not a JWT"],
-  ])("refuses %s", (_name, overrides, reason) => {
+  // Each refusal names the change that fixes it. setup:secrets fills in only
+  // what is missing or published, so a value of the operator's own that it
+  // would keep has to be deleted first; telling them only to run it again
+  // would leave the stack refused.
+  const SETUP = "run npm run setup:secrets";
+  const REPLACE = `delete it, then ${SETUP} to sign a new one`;
+  const SIGNED_BY = `set SUPABASE_JWT_SECRET to the secret that signed it, or ${REPLACE}`;
+  it.each<[string, Record<string, string | null>, string, string]>([
+    ["no secret", { SUPABASE_JWT_SECRET: null }, "SUPABASE_JWT_SECRET is not set", SETUP],
+    ["a blank secret", { SUPABASE_JWT_SECRET: "   " }, "SUPABASE_JWT_SECRET is not set", SETUP],
+    ["the demo secret", { SUPABASE_JWT_SECRET: DEMO_SECRET }, "demo secret Supabase publishes, so anyone could sign a service_role token", SETUP],
+    ["the self-hosting template's secret", { SUPABASE_JWT_SECRET: `your-${DEMO_SECRET}` }, "demo secret Supabase publishes, so anyone could sign a service_role token", SETUP],
+    ["a short secret", { SUPABASE_JWT_SECRET: "x".repeat(31) }, "at least 32 characters", `delete it and both keys, then ${SETUP}`],
+    ["no service key", { SUPABASE_SECRET_KEY: "" }, "SUPABASE_SECRET_KEY is not set", SETUP],
+    ["the demo service key", { SUPABASE_SECRET_KEY: DEMO_SERVICE_ROLE_KEY }, "SUPABASE_SECRET_KEY is not signed with SUPABASE_JWT_SECRET", SIGNED_BY],
+    ["a key from another install", { SUPABASE_PUBLISHABLE_KEY: jwt({ role: "anon" }, OTHER_SECRET) }, "SUPABASE_PUBLISHABLE_KEY is not signed with SUPABASE_JWT_SECRET", SIGNED_BY],
+    ["swapped keys", { SUPABASE_SECRET_KEY: jwt({ role: "anon" }) }, "SUPABASE_SECRET_KEY is not a service_role key", REPLACE],
+    ["an expired key", { SUPABASE_PUBLISHABLE_KEY: jwt({ role: "anon", exp: 1 }) }, "SUPABASE_PUBLISHABLE_KEY has expired", REPLACE],
+    ["not a JWT", { SUPABASE_SECRET_KEY: "service-role-key" }, "SUPABASE_SECRET_KEY is not a JWT", REPLACE],
+  ])("refuses %s, naming the fix", (_name, overrides, reason, fix) => {
     const env: Record<string, string> = valid();
     for (const [key, value] of Object.entries(overrides)) {
       if (value === null) delete env[key];
@@ -96,8 +103,7 @@ describe("docker/supabase-guard.mjs", () => {
     }
     const result = guard(env);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(reason);
-    expect(result.stderr).toContain("npm run setup:secrets");
+    expect(result.stderr).toContain(`${reason}: ${fix}`);
     // Name the variable, never echo the credential.
     expect(result.stderr).not.toContain(SECRET);
     expect(result.stderr).not.toContain("eyJ");

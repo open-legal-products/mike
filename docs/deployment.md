@@ -759,10 +759,11 @@ JWTs:
 
 Anyone who knows the secret can sign a `service_role` token. The gateway
 passes `/rest/v1` and `/auth/v1` through to those services, so each install
-needs a secret nobody else has. The only services given it are the
-database, Auth, the data API and `supabase-guard`. No Mike service reads it,
-and `backend/scripts/run-role.sh` removes it from the API, the worker and
-the skill sync.
+needs a secret nobody else has. The database, Auth, the data API and
+`supabase-guard` use it. The `backend`, `skill-sync` and `storage-cors`
+containers receive it too, because Compose hands them the compose-root
+`.env`, but `backend/scripts/run-role.sh` starts their processes without it,
+so no Mike process can read it.
 
 `npm run setup:secrets` writes all three values to the compose-root `.env`:
 a random 64-character secret, and both keys signed with it (HS256, valid for
@@ -786,12 +787,12 @@ checks four things:
 - the secret is set;
 - it is at least 32 characters long;
 - it is not a demo secret Supabase publishes;
-- it signed both keys, each with its own role.
+- it signed both keys, each with its own role, and neither has expired.
 
 If a check fails, `docker compose up` stops with `service "supabase-guard"
 didn't complete successfully`, and `docker compose logs supabase-guard`
-names the variable at fault, never its value. Like `storage-guard`, the job
-runs without network access or `env_file`.
+names the variable at fault and the change that fixes it, never its value.
+Like `storage-guard`, the job runs without network access or `env_file`.
 
 An install that followed an earlier version of this guide has its own secret
 in `docker-compose.yml` and the keys in the compose-root `.env`. To upgrade
@@ -814,9 +815,16 @@ The keys stay valid. An install still on the demo values needs
 only `backend/.env` has no compose-root `.env` to write to: run
 `cp .env.example .env` first, then `npm run setup:secrets`.
 
-The command also closes each file it writes to users who are neither the
-file's owner nor in its group, because `cp .env.example .env` leaves the
-copy readable by everyone on the machine.
+Before it writes to a file, the command closes it to users who are neither
+the file's owner nor in its group, because `cp .env.example .env` leaves
+the copy readable by everyone on the machine. If it cannot, for example
+because you are not the file's owner, it stops without writing anything to
+that file.
+
+After writing, the command checks the values the way `supabase-guard` does.
+A key you set yourself that has expired, carries the wrong role or was
+signed with another secret makes it fail with the fix, rather than leaving
+`docker compose up` to fail.
 
 To rotate the secret, delete all three values, run `npm run setup:secrets`,
 then run `docker compose up -d`. That recreates every service that reads

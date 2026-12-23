@@ -242,6 +242,7 @@ SUPABASE_DEMO_KEYS=(
     "SUPABASE_SECRET_KEY=service_role=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU"
 )
 SUPABASE_KEYS_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/supabase-keys.mjs"
+SUPABASE_GUARD_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/docker/supabase-guard.mjs"
 
 # Whether FILE assigns SUPABASE_JWT_SECRET so that Compose and env_value read
 # the same value: on one line, unquoted or plainly quoted, of characters
@@ -272,17 +273,18 @@ supabase_secret_unset() {
 }
 
 # Succeeds when VALUE is a JWT issued as "supabase-demo", which every key
-# Supabase publishes is (runtimeConfig.ts reads them the same way).
+# Supabase publishes is. Only the payload's own `iss` counts, not one nested
+# in another claim, as in runtimeConfig.ts. The key reaches Node in its
+# environment, never on its command line.
 supabase_demo_jwt() {
-    local payload=${1#*.}
-    [ "$payload" != "$1" ] || return 1
-    payload=${payload%%.*}
-    case $((${#payload} % 4)) in
-        2) payload="$payload==" ;;
-        3) payload="$payload=" ;;
-    esac
-    printf '%s' "$payload" | tr '_-' '/+' | openssl base64 -d -A 2>/dev/null \
-        | grep -Eq '"iss"[[:space:]]*:[[:space:]]*"supabase-demo"'
+    SUPABASE_KEY=$1 node -e '
+        let iss;
+        try {
+            const payload = process.env.SUPABASE_KEY.trim().split(".")[1];
+            iss = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"))?.iss;
+        } catch {}
+        process.exit(iss === "supabase-demo" ? 0 : 1);
+    '
 }
 
 # Succeeds when KEY in FILE is missing, empty, DEMO or any other published
@@ -295,6 +297,10 @@ supabase_key_unset() {
 generate_supabase_keys() {
     local file=$1
     local entry key rest role demo secret value set_keys=""
+    if ! command -v node >/dev/null 2>&1; then
+        echo "Node.js is required to check and sign the bundled Supabase's keys in $file" >&2
+        return 1
+    fi
     for entry in "${SUPABASE_DEMO_KEYS[@]}"; do
         key=${entry%%=*}
         rest=${entry#*=}
@@ -321,10 +327,6 @@ generate_supabase_keys() {
             echo "$key: already set, left alone"
             continue
         fi
-        if ! command -v node >/dev/null 2>&1; then
-            echo "Node.js is required to sign $key" >&2
-            return 1
-        fi
         if ! supabase_secret_plain "$file"; then
             echo "$key: not generated, because Compose may read SUPABASE_JWT_SECRET in $file differently from this script. Write it on one line as SUPABASE_JWT_SECRET=<value>, using only letters, digits and . _ ~ + / = : @ % - (openssl rand -hex 32 prints one), then run this again." >&2
             return 1
@@ -333,11 +335,23 @@ generate_supabase_keys() {
         set_kv "$file" "$key" "$value"
         echo "$key: generated"
     done
+    # A value kept above may still fail the guard: a key that has expired, is
+    # of the other role or was signed with another secret, or a short secret.
+    # Run the guard on what Compose will give it, so setup fails now with the
+    # fix rather than succeeding and leaving docker compose up to fail. Only a
+    # plain secret reads the same here as in Compose; any other is left to the
+    # guard at start.
+    supabase_secret_plain "$file" || return 0
+    SUPABASE_JWT_SECRET=$secret \
+        SUPABASE_SECRET_KEY=$(env_value "$file" SUPABASE_SECRET_KEY) \
+        SUPABASE_PUBLISHABLE_KEY=$(env_value "$file" SUPABASE_PUBLISHABLE_KEY) \
+        node "$SUPABASE_GUARD_SCRIPT"
 }
 
-# Close FILE to users who are neither its owner nor in its group. It holds
-# secrets, and `cp .env.example .env` leaves it readable by everyone on the
-# machine. The owner's and the group's access stay as they were.
+# Close FILE to users who are neither its owner nor in its group, before any
+# secret is written to it: `cp .env.example .env` leaves it readable by
+# everyone on the machine. The owner's and the group's access stay as they
+# were. Fails when FILE stays open to them, so that nothing is written.
 restrict_env_file() {
     local file=$1
     case ${OSTYPE:-} in msys* | cygwin*) return 0 ;; esac
@@ -346,7 +360,8 @@ restrict_env_file() {
     if [ "$(ls -ldL "$file" | cut -c8-10)" = "---" ]; then
         echo "$file: closed to other users of this machine"
     else
-        echo "$file holds secrets and other users of this machine can read it; run chmod o-rwx on it" >&2
+        echo "$file: no secrets written, because other users of this machine can read it. Run chmod o-rwx on it as its owner, then run this again." >&2
+        return 1
     fi
 }
 
