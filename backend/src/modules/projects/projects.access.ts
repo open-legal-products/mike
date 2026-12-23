@@ -145,6 +145,7 @@ export async function grantProjectAccess(
       db,
       access.project.org_id,
       email,
+      role,
       access.project.user_id,
       access.project.visibility,
     );

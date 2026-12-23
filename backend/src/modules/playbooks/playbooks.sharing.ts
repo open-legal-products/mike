@@ -175,6 +175,7 @@ export async function sharePlaybook(
       db,
       playbook.orgId,
       emails,
+      role,
       playbook.userId,
       playbook.visibility,
     );

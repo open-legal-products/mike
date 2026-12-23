@@ -12714,6 +12714,30 @@ revoke all on function public.publish_playbook_review(uuid, uuid, text, jsonb, u
 grant execute on function public.publish_playbook_review(uuid, uuid, text, jsonb, uuid, uuid, text, jsonb, jsonb)
   to service_role;
 
+-- The members of an organization that have these addresses, and whether each has
+-- confirmed theirs. user_profiles has an address from the moment it is entered;
+-- auth.users, which the backend cannot read, settles whether it is theirs.
+create or replace function public.org_members_by_email(p_org_id uuid, p_emails text[])
+returns table (email text, user_id uuid, role text, confirmed boolean)
+language plpgsql stable security definer set search_path = ''
+as $$
+-- Not `language sql`, which Postgres would check against auth.users when this
+-- file is loaded: what that table has is the sign-in's business, not this one's.
+begin
+  return query
+  select p.email, m.user_id, m.role, u.email_confirmed_at is not null and lower(u.email) = p.email
+  from public.user_profiles p
+  join public.org_members m on m.user_id = p.user_id and m.org_id = p_org_id
+  join auth.users u on u.id = p.user_id
+  where p.email = any (p_emails);
+end;
+$$;
+
+revoke all on function public.org_members_by_email(uuid, text[])
+  from public, anon, authenticated;
+grant execute on function public.org_members_by_email(uuid, text[])
+  to service_role;
+
 -- Owner-rights trigger functions run from the triggers above and nowhere else.
 -- Firing one takes no EXECUTE; attaching it to another table does, and so
 -- nobody has it.
@@ -12954,5 +12978,6 @@ insert into public.schema_migrations (filename) values
   ('20261215_07_stored_credential_last_used.sql'),
   ('20261221_01_email_change_requires_confirmed_address.sql'),
   ('20261222_01_retain_audit_actor.sql'),
-  ('20261222_02_owner_rights_triggers.sql')
+  ('20261222_02_owner_rights_triggers.sql'),
+  ('20261222_03_confirmed_sharing_recipients.sql')
 on conflict (filename) do nothing;

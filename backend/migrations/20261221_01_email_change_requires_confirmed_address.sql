@@ -15,7 +15,7 @@
 -- the account has, which then counts as its own.
 --
 -- It also checks that it is auth.users it runs on, as the other functions there
--- do from 20261222_01, which says why.
+-- do from 20261222_02, which says why.
 --
 -- Grants already moved by the old function are not moved back: nothing records
 -- which they were. Safe to re-run: create or replace. The trigger that calls

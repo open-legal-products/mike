@@ -2,12 +2,9 @@ import { describe, expect, it } from "vitest";
 import { findAssignableOrgMember } from "../orgAccessOverrides";
 import { scriptedDb } from "../../__tests__/helpers/scriptedDb";
 
-/** The two reads a lookup makes: the profile by email, then the membership. */
-function memberLookup(user_id: string, role: string, email: string) {
-  return [
-    { table: "user_profiles", data: [{ user_id, email }] },
-    { table: "org_members", data: [{ user_id, role }] },
-  ];
+/** The one call a lookup makes: which member has the address, and is it confirmed? */
+function memberLookup(user_id: string, role: string, email: string, confirmed = true) {
+  return [{ rpc: "org_members_by_email", data: [{ user_id, email, role, confirmed }] }];
 }
 
 describe("organization override target shared by projects and skills", () => {
@@ -20,6 +17,7 @@ describe("organization override target shared by projects and skills", () => {
         fake.db,
         "org",
         " Person@Example.com ",
+        "viewer",
         "creator",
         "private",
       ),
@@ -31,13 +29,7 @@ describe("organization override target shared by projects and skills", () => {
         orgRole: "member",
       },
     });
-    expect(fake.calls[0].filters).toEqual([
-      ["in", "email", ["person@example.com"]],
-    ]);
-    expect(fake.calls[1].filters).toEqual([
-      ["eq", "org_id", "org"],
-      ["in", "user_id", ["target"]],
-    ]);
+    expect(fake.calls[0].args).toEqual({ p_org_id: "org", p_emails: ["person@example.com"] });
     fake.done();
   });
   it.each([
@@ -62,6 +54,7 @@ describe("organization override target shared by projects and skills", () => {
           fake.db,
           "org",
           "person@example.com",
+          "viewer",
           "creator",
           visibility,
         ),
@@ -80,6 +73,7 @@ describe("organization override target shared by projects and skills", () => {
         fake.db,
         "org",
         "principal@example.com",
+        "viewer",
         "creator",
         "private",
       ),
@@ -104,6 +98,7 @@ describe("organization override target shared by projects and skills", () => {
         fake.db,
         "org",
         "manager@example.com",
+        "viewer",
         "creator",
         "organization",
       ),
@@ -122,6 +117,7 @@ describe("organization override target shared by projects and skills", () => {
         fake.db,
         "org",
         "person@example.com",
+        "viewer",
         null,
         "private",
       ),
@@ -129,34 +125,47 @@ describe("organization override target shared by projects and skills", () => {
     fake.done();
   });
   it("rejects a user outside the resource's organization", async () => {
-    const fake = scriptedDb([
-      { table: "user_profiles", data: [{ user_id: "target", email: "person@example.com" }] },
-      { table: "org_members", data: [] },
-    ]);
+    const fake = scriptedDb([{ rpc: "org_members_by_email", data: [] }]);
     expect(
       await findAssignableOrgMember(
         fake.db,
         "org",
         "person@example.com",
+        "viewer",
         null,
         "private",
       ),
     ).toMatchObject({ ok: false, kind: "validation" });
     fake.done();
   });
+  it.each(["owner", "editor", "viewer", "deny"] as const)(
+    "gives no role to a member whose address is unconfirmed, and only walls them off (%s)",
+    async (role) => {
+      const fake = scriptedDb(memberLookup("target", "member", "person@example.com", false));
+      expect(
+        await findAssignableOrgMember(fake.db, "org", "person@example.com", role, "creator", "private"),
+      ).toEqual(
+        role === "deny"
+          ? { ok: true, member: { userId: "target", email: "person@example.com", orgRole: "member" } }
+          : { ok: false, kind: "validation", detail: expect.stringContaining("hasn't confirmed their email address") },
+      );
+      fake.done();
+    },
+  );
   it("reports a database failure distinctly from an invalid target", async () => {
     const fake = scriptedDb([
-      { table: "user_profiles", error: { message: "query failed" } },
+      { rpc: "org_members_by_email", error: { message: "query failed" } },
     ]);
     expect(
       await findAssignableOrgMember(
         fake.db,
         "org",
         "person@example.com",
+        "viewer",
         null,
         "private",
       ),
-    ).toEqual({ ok: false, kind: "db_error", error: "member profiles by email failed" });
+    ).toEqual({ ok: false, kind: "db_error", error: "query failed" });
     fake.done();
   });
 });

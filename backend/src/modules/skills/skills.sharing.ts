@@ -279,6 +279,7 @@ export async function shareSkill(
       db,
       orgId,
       normalizedEmails,
+      role,
       skill.user_id,
       skill.visibility,
     );
