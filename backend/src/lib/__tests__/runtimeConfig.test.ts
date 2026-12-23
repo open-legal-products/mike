@@ -12,6 +12,7 @@ import {
   uploadJobWallClockMs,
   uploadProcessingConfiguration,
   storagePublicEndpointWarnings,
+  trustProxyHops,
   uploadSessionRateLimitConfiguration,
   validateRuntimeConfiguration,
 } from "../runtimeConfig";
@@ -34,6 +35,17 @@ const SUPABASE_DEMO_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0";
 const SUPABASE_DEMO_SERVICE_ROLE_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU";
+
+describe("proxies in front of the API", () => {
+  it("counts none when told so, which used to be read as one", () => {
+    for (const value of ["0", "00", " 0 "]) expect(trustProxyHops({ TRUST_PROXY_HOPS: value }), value).toBe(0);
+    for (const value of ["1", "2", "10"]) expect(trustProxyHops({ TRUST_PROXY_HOPS: value }), value).toBe(Number(value));
+  });
+
+  it("assumes one when nothing usable is said, as before", () => {
+    for (const value of [undefined, "", " ", "-1", "two"]) expect(trustProxyHops({ TRUST_PROXY_HOPS: value }), String(value)).toBe(1);
+  });
+});
 
 describe("runtime authentication configuration", () => {
   it("accepts a complete production configuration", () => {
