@@ -154,8 +154,8 @@ async function findOrgMembersByEmail(
 }
 
 /**
- * The same members for giving them access, in one call, and whether the
- * address is really theirs: nothing may be given to one who has not confirmed it.
+ * The same members for giving them access, and whether the address is really
+ * theirs: nothing may be given to one who has not confirmed it.
  */
 async function findOrgMembersToShareWith(
     db: Db,
@@ -163,13 +163,18 @@ async function findOrgMembersToShareWith(
     emailValues: string[],
 ): Promise<OrgMemberLookup[]> {
     const emails = emailValues.map((value) => value.trim().toLowerCase());
-    const { data, error } = await db.rpc("org_members_by_email", {
-        p_org_id: orgId,
-        p_emails: [...new Set(emails.filter(Boolean))],
-    });
-    // The error itself: its code is how a missing migration is told apart.
-    if (error) return emails.map((): OrgMemberLookup => ({ ok: false, kind: "db_error", error }));
-    return lookupResults(emails, (data ?? []) as OrgMemberRow[]);
+    try {
+        return lookupResults(
+            emails,
+            await selectInBatches<OrgMemberRow>("organization members by email", emails, (batch) =>
+                db.rpc("org_members_by_email", { p_org_id: orgId, p_emails: batch }),
+            ),
+        );
+    } catch (error) {
+        // The database's own error: its code is how a missing migration is told apart.
+        const cause = queryFailureCause(error);
+        return emails.map((): OrgMemberLookup => ({ ok: false, kind: "db_error", error: cause }));
+    }
 }
 
 function lookupResults(emails: string[], rows: OrgMemberRow[]): OrgMemberLookup[] {

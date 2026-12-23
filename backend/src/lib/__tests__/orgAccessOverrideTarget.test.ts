@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findAssignableOrgMember, findOrgMemberByEmail } from "../orgAccessOverrides";
+import { findAssignableOrgMember, findAssignableOrgMembers, findOrgMemberByEmail } from "../orgAccessOverrides";
 import { scriptedDb } from "../../__tests__/helpers/scriptedDb";
 
 /** The one call it takes to give access: which member has the address, and is it confirmed? */
@@ -168,6 +168,18 @@ describe("organization override target shared by projects and skills", () => {
     const outsider = scriptedDb([reads[0], { table: "org_members", data: [] }]);
     expect(await findOrgMemberByEmail(outsider.db, "org", "person@example.com")).toMatchObject({ ok: false, kind: "not_found" });
     outsider.done();
+  });
+  it("finds more members than one answer from PostgREST may hold", async () => {
+    const MAX_ROWS = 1000; // supabase/config.toml: the rest is left out, without an error
+    const emails = Array.from({ length: MAX_ROWS + 1 }, (_, n) => `m${n}@example.com`);
+    const db = {
+      rpc: async (_name: string, { p_emails }: { p_emails: string[] }) => ({
+        data: p_emails.slice(0, MAX_ROWS).map((email) => ({ user_id: email, email, role: "member", confirmed: true })),
+        error: null,
+      }),
+    } as never;
+    const found = await findAssignableOrgMembers(db, "org", emails, "viewer", null, "private");
+    expect(found.ok && found.members.length).toBe(emails.length);
   });
   it("hands on the database's own error, whose code tells a pending migration apart", async () => {
     const missing = { code: "PGRST202", message: "Could not find the function" };
