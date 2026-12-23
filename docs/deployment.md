@@ -213,6 +213,16 @@ is affected as follows:
   when `FRONTEND_URL` or `API_PUBLIC_URL` is not a loopback address. The
   error is the same `<VARIABLE> is a published Supabase demo key`.
   Development on `localhost` and the Supabase CLI stack are unchanged.
+- The gateway's public listener now serves only named Auth paths: the ones a
+  browser opens itself (mailed links, the Google redirects, the SAML
+  endpoints) and the admin API, which needs the service-role key. It answers
+  `404` for the rest of `/auth/v1/`, including `/auth/v1/token`. Mike is
+  unaffected: its backend uses the internal listener, and scripts that call
+  the admin API at `SUPABASE_PUBLIC_URL` keep working. A tool of your own
+  that signed users in, or read `/auth/v1/user`, `/settings` or `/health`,
+  at `SUPABASE_PUBLIC_URL` must use the internal listener instead. `docker
+  compose up -d` recreates the gateway to pick this up. See "Bundled Docker
+  Compose Auth" under "Mailed codes and attempt limits".
 
 A Compose install whose `R2_PUBLIC_ENDPOINT_URL` is not loopback must also
 replace the object store's default credentials before upgrading: storage and
@@ -1076,18 +1086,41 @@ was shared with that address.
   them only when `GOTRUE_RATE_LIMIT_HEADER` names a header carrying the client
   address; the gateway overwrites `X-Mike-Client-IP` with the caller's
   address on every request.
-- Per-client nginx limits on `/auth/v1/verify` (10 a minute) and
-  `/auth/v1/token` (30 a minute), answering `429`.
+- A per-client nginx limit on `/auth/v1/verify` (10 a minute), answering
+  `429`.
 - Backoff on failed `/auth/v1/verify` attempts, described below.
-- GoTrue's own `/auth/v1/signup` is not served on the public gateway port.
-  Accounts are created through Mike (`POST /api/auth/signup`), which takes an
-  email address only: the password is chosen after opening the mailed link,
-  so an account never carries a password picked by someone without the
-  mailbox. The backend reaches Auth through the gateway's internal listener
-  (`http://gateway:8001`), which Compose does not publish.
-- Nor are Auth's other anonymous mail endpoints (`/auth/v1/otp`,
-  `/auth/v1/recover`, `/auth/v1/magiclink`, `/auth/v1/resend`); see
-  "Authentication mail budget" below. Mike's own screens never call them.
+- The public gateway port (`GATEWAY_PORT`, the address in
+  `SUPABASE_PUBLIC_URL`) serves only these Auth paths, and answers `404` for
+  everything else under `/auth/v1/`:
+
+  | Path | Who opens it |
+  |---|---|
+  | `/auth/v1/verify` | The link in a confirmation, email-change or password-reset message |
+  | `/auth/v1/authorize`, `/auth/v1/callback` | The browser, redirected to Google and back |
+  | `/auth/v1/sso/saml/acs`, `/auth/v1/sso/saml/metadata` | A SAML identity provider and its administrator |
+  | `/auth/v1/admin/...`, `/auth/v1/invite` | An operator's script holding the service-role key (Auth refuses these without it) |
+
+  The list names what is served, not what is refused, so an endpoint this
+  guide never mentions, or one a later Auth release adds, is closed until
+  someone adds it to `supabase/gateway.conf`.
+- Signing in with a password, refreshing a session and exchanging a sign-in
+  code (all `/auth/v1/token`) are therefore not served publicly. They go
+  through Mike (`POST /api/auth/login` and the session cookie), which
+  refuses further attempts on an account after 10 wrong passwords in 15
+  minutes, whatever addresses they come from
+  (`RATE_LIMIT_AUTH_ACCOUNT_MAX`). Auth's own limits count per client
+  address only.
+- Neither is GoTrue's own `/auth/v1/signup`. Accounts are created through
+  Mike (`POST /api/auth/signup`), which takes an email address only: the
+  password is chosen after opening the mailed link, so an account never
+  carries a password picked by someone without the mailbox.
+- Nor are Auth's anonymous mail endpoints (`/auth/v1/otp`,
+  `/auth/v1/recover`, `/auth/v1/magiclink`, `/auth/v1/resend`; see
+  "Authentication mail budget" below) or its second-factor check
+  (`/auth/v1/factors/<id>/verify`, which Mike counts per user).
+- The backend reaches all of Auth through the gateway's internal listener
+  (`http://gateway:8001`), which Compose does not publish. Keep it that way:
+  whoever can reach that port can call Auth past every limit above.
 
 **Backoff on failed attempts.** A flat limit alone lets one client keep
 trying a code at the limit's rate for as long as it likes. The gateway also
@@ -1158,17 +1191,36 @@ Existing Compose deployments get these settings only when the `auth` and
 up its new `SUPABASE_URL`:
 
 ```bash
-git pull   # or update docker-compose.yml, supabase/gateway.conf and supabase/verify_backoff.js
+git pull   # or check out the release tag: the whole checkout, not single files
 docker compose up -d --force-recreate auth gateway backend skill-sync
 ```
 
-If you copy the files instead of pulling, `supabase/verify_backoff.js` must
-sit next to `gateway.conf` before the gateway starts: without it nginx
-refuses the configuration and the gateway does not come up.
+`docker-compose.yml` mounts files from `supabase/` and `docker/` and they
+change together between releases, so update the whole checkout. A newer
+`docker-compose.yml` beside older copies of those files may not start:
+without `supabase/verify_backoff.js` nginx refuses the gateway's
+configuration, and without the scripts under `docker/` the checks that run
+before the database and Auth do not exist.
+
+The `gateway` service carries a `mike.gateway-config` label holding a digest
+of `supabase/gateway.conf` and `supabase/verify_backoff.js`, so a plain
+`docker compose up -d` also recreates the gateway whenever a release changes
+either file. nginx reads them only at start: if you edit them yourself,
+recreate the gateway (`docker compose up -d --force-recreate gateway`).
+After an upgrade, check that the public listener refuses a password:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -X POST \
+  "$SUPABASE_PUBLIC_URL/auth/v1/token?grant_type=password"   # expect 404
+```
 
 If you run the backend outside this Compose file but against its gateway,
 point its `SUPABASE_URL` at a gateway address it can reach on port 8001 (keep
-that port private), or sign-up will answer `404`. Links mailed before the
+that port private), or sign-in and sign-up will answer `404`. Also set its
+`SUPABASE_PUBLIC_URL` to the address browsers use for the public listener
+(the same value as in the compose-root `.env`): the backend sends browsers
+there to start Google sign-in, and without it they would be sent to the
+private address. Compose sets both for its own backend. Links mailed before the
 change keep their old length and expiry until they are used or expire.
 
 Accounts that signed up before this change and never confirmed their address
@@ -1381,9 +1433,10 @@ enterprise applications and Google Workspace custom SAML applications use the
 same service provider metadata; export their IdP metadata XML if they do not
 provide a publicly fetchable HTTPS metadata URL.
 
-Register the provider through GoTrue's admin API from a trusted administrative
-machine. Replace these placeholders; the bearer token must be an administrative
-`service_role` JWT, never a browser credential:
+Register the provider through GoTrue's admin API. Replace these placeholders;
+the bearer token must be an administrative `service_role` JWT
+(`SUPABASE_SECRET_KEY` in the compose-root `.env` on the bundled stack), never
+a browser credential:
 
 ```bash
 curl --fail-with-body --request POST \
@@ -1472,6 +1525,38 @@ MIKE_IMAGE_TAG=2.2.0
 docker compose pull
 docker compose up --no-build -d
 ```
+
+The images are only part of a release. `docker-compose.yml`,
+`supabase/gateway.conf` and `supabase/verify_backoff.js` are read from the
+checkout you run Compose in, and they hold the Auth gateway's rules, including
+its security fixes. Changing `MIKE_IMAGE_TAG` alone leaves them as they were:
+update the whole checkout to the same release first (`git pull`, or `git checkout
+v<version>`), then pull and start as above. Afterwards confirm the gateway is
+running the current rules; its public listener must refuse a password:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -X POST \
+  "$SUPABASE_PUBLIC_URL/auth/v1/token?grant_type=password"   # expect 404
+```
+
+The backend makes the same check each time it starts on the bundled stack
+(`SUPABASE_URL` is `http://gateway:8001`, or `http://gateway:8000` as in
+2.1.0): it asks the gateway's public listener, from inside the Compose
+network, for that path. If Auth answers, the gateway is on old rules, and the
+backend says so in its log at every start (`docker compose logs backend |
+grep "old rules"`). It still starts, so an upgrade that changed only the
+image tag keeps working as it did; it is not patched until the checkout is
+updated. `AUTH_GATEWAY_GUARD` changes that:
+
+| Value | A gateway on old rules |
+| --- | --- |
+| unset | is reported at every start; the backend runs |
+| `enforce` | stops the backend, at start or when a later check finds it |
+| `off` | is not checked for |
+
+An answer that is neither the gateway's 404 nor Auth's (a proxy's own 403, a
+gateway that is still starting) proves nothing: the backend warns, starts, and
+keeps asking until it gets one.
 
 What you get that a local build does not: Sentry source maps for exactly
 these bundles, so browser errors are readable, and the release

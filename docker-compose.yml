@@ -132,8 +132,9 @@ services:
     restart: unless-stopped
 
   # --- Supabase: gateway. The backend reaches Auth/PostgREST through its
-  # internal listener (8001, never published); browsers use 8000, which limits
-  # Auth requests per client and refuses GoTrue's own /signup.
+  # internal listener (8001, never published); browsers use 8000, which
+  # serves only the Auth paths a browser opens itself (mailed links, the
+  # Google redirects, SAML) and answers 404 for the rest, /token included.
   gateway:
     # Pinned to a release line: gateway.conf needs the njs module this image
     # ships (shared dictionaries with per-entry expiry, njs 0.8.5 or newer),
@@ -142,6 +143,14 @@ services:
     # njs is in the image but not loaded by its nginx.conf; load_module is
     # only valid at the top level, which a conf.d file is not.
     command: ["nginx", "-g", "load_module modules/ngx_http_js_module.so; daemon off;"]
+    labels:
+      # nginx reads the two mounted files below once, at start, and Compose
+      # recreates a container only when its own definition changes. Without
+      # this, `docker compose up -d` after an upgrade would leave the old
+      # gateway running on the old rules. The value is a digest of both files
+      # (backend/src/__tests__/authGatewayHardening.test.ts says how to
+      # compute it and fails when it is stale).
+      mike.gateway-config: "d381036266d46dd8"
     ports:
       # Loopback by default, like every other infrastructure port here.
       # Browsers open Auth's mailed confirmation links and the Google sign-in
@@ -423,6 +432,10 @@ services:
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
       - API_PUBLIC_URL=${API_PUBLIC_URL:-http://localhost:3000/api}
       - SUPABASE_URL=http://gateway:8001
+      # Where BROWSERS reach Auth (the gateway's public listener). The
+      # backend sends them there to start Google sign-in; gateway:8001 above
+      # resolves only inside this network.
+      - SUPABASE_PUBLIC_URL=${SUPABASE_PUBLIC_URL:-http://localhost:54321}
       - SUPABASE_PUBLISHABLE_KEY=${SUPABASE_PUBLISHABLE_KEY:-}
       - SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY:-}
       - R2_ENDPOINT_URL=http://storage:9000
