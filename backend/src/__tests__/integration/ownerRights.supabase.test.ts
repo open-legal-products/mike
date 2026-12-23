@@ -99,4 +99,29 @@ const fire = (name: string, role: string) => `
     // Nothing from the first query, so only the privileges on the three tables.
     expect(rows).toEqual(NARROWED.flatMap((table) => ["delete", "insert", "select", "update"].map((privilege) => [table, privilege])));
   });
+
+  it("keeps the functions out of reach of a deployment that grants every table privilege again", () => {
+    // Compose's db-init, backend/scripts/vercel-start.sh and the desktop app
+    // do this after the migrations, so there the three tables get TRIGGER back.
+    const { rows, code } = undone(`
+      grant all privileges on all tables in schema public to service_role;
+      grant all privileges on all sequences in schema public to service_role;
+      select has_table_privilege('service_role', 'public.${NARROWED[0]}', 'trigger');
+      ${EXECUTABLE}`);
+    expect({ rows, code }).toEqual({ rows: [["t"]], code: null });
+  });
+
+  it("stops the upgrade at a trigger somebody had attached before, which would go on running", () => {
+    const migration = readFileSync(MIGRATION, "utf8");
+    // Without EXECUTE none can be attached any more, but Postgres does not ask
+    // for it again when one fires.
+    const attached = (name: string) => `
+      create table public.zz_made_up (id uuid, document_id uuid, storage_path text);
+      create trigger zz after insert on public.zz_made_up for each row execute function public.${name}()`;
+    for (const name of ["document_text_changed", "touch_chat_from_message", "handle_new_user"]) {
+      expect(undone(`${attached(name)};\n${migration}`).code, name).toBe("55000");
+    }
+    // The schema's own are known to it, each of them.
+    expect(undone(migration).code).toBeNull();
+  });
 });

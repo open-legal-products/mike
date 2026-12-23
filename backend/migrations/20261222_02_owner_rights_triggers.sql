@@ -11,11 +11,15 @@
 -- moved one person's grants to another. Firing a trigger takes no EXECUTE, so
 -- nobody needs it: not the backend, and not Supabase Auth, whose inserts fire
 -- three of these. Those three now also check that it is auth.users they are on.
+-- A trigger attached before this would go on firing: this stops at one.
 --
 -- TRIGGER on a table such functions write is the same thing from the other
 -- side: code attached there runs as the owner. 20260805_01 took TRIGGER,
 -- TRUNCATE and REFERENCES from service_role on every table; three made since
--- were granted `all`.
+-- were granted `all`. That part lasts only where nothing grants more once the
+-- migrations have run. Compose's db-init, backend/scripts/vercel-start.sh and
+-- the desktop app give service_role every table privilege again after them, on
+-- all tables, these three included. The part about the functions holds there too.
 --
 -- Safe to re-run: create or replace, revoke and grant.
 
@@ -112,6 +116,44 @@ revoke all on function
   public.document_text_changed(),
   public.document_text_job_failed()
 from public, anon, authenticated, service_role;
+
+-- Firing a trigger does not ask for EXECUTE again, so one that somebody had
+-- attached would outlast the revoke. The schema never made it, and what it is
+-- for is not known here: name it and stop, rather than drop it or let it run.
+do $$
+declare
+  unknown text;
+begin
+  with put(name, on_table) as (values
+    ('handle_new_user', 'auth.users'),
+    ('handle_user_email_updated', 'auth.users'),
+    ('initialize_new_user_memory', 'auth.users'),
+    ('org_members_protect_last_owner', 'public.org_members'),
+    ('capture_upload_session_user_email', 'public.upload_sessions'),
+    ('touch_chat_from_message', 'public.chat_messages'),
+    ('fence_memory_conversation_delete', 'public.chats'),
+    ('fence_memory_conversation_delete', 'public.word_chats'),
+    ('fence_memory_conversation_delete', 'public.tabular_review_chats'),
+    ('cleanup_removed_org_member_overrides', 'public.org_members'),
+    ('queue_document_version_cleanup', 'public.document_versions'),
+    ('queue_playbook_storage_cleanup', 'public.playbooks'),
+    ('queue_playbook_storage_cleanup', 'public.playbook_sources'),
+    ('document_text_revision_changed', 'public.document_versions'),
+    ('document_text_changed', 'public.document_versions'),
+    ('document_text_job_failed', 'public.db_jobs')
+  )
+  select string_agg(format('%I on %s, which runs %s()', t.tgname, t.tgrelid::regclass, p.proname), '; ')
+  into unknown
+  from pg_trigger t
+  join pg_proc p on p.oid = t.tgfoid and p.pronamespace = 'public'::regnamespace
+  where not t.tgisinternal
+    and p.proname in (select name from put)
+    and not exists (select from put where put.name = p.proname and to_regclass(put.on_table) = t.tgrelid);
+  if unknown is not null then
+    raise exception 'a trigger this schema did not make runs as the owner of the database: %', unknown
+      using errcode = '55000', hint = 'Find out who made it, drop it, and run the migrations again.';
+  end if;
+end $$;
 
 revoke all on public.chat_subagent_runs, public.org_departure_archives, public.org_departure_events
   from service_role;
