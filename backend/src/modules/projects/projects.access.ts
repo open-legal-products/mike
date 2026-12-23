@@ -240,9 +240,11 @@ export async function revokeProjectAccess(
     const result = await deleteOrgAccessOverride(db, {
       kind: "project",
       resourceId: projectId,
+      orgId: access.project.org_id,
       userId: target.member.userId,
+      visibility: access.project.visibility,
     });
-    if (!result.ok) return { ok: false, kind: "db_error", error: result.detail };
+    if (!result.ok) return result;
     if (!result.removed)
       return {
         ok: false,

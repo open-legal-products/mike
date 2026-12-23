@@ -38,16 +38,23 @@ const CONFIG = {
     project: {
         table: "project_org_access_overrides",
         resourceColumn: "project_id",
+        /** Overrides that give less than every member has on a public item. */
+        belowPublic: ["deny", "viewer"],
     },
     skill: {
         table: "skill_org_access_overrides",
         resourceColumn: "skill_id",
+        belowPublic: ["deny", "viewer"],
     },
     playbook: {
         table: "playbook_org_access_overrides",
         resourceColumn: "playbook_id",
+        belowPublic: ["deny"],
     },
-} as const;
+} as const satisfies Record<
+    OrgResourceKind,
+    { table: string; resourceColumn: string; belowPublic: readonly OrgAccessOverrideRole[] }
+>;
 
 export function isOrgAssignableRole(value: unknown): value is OrgAssignableRole {
     return (
@@ -522,21 +529,56 @@ export async function setOrgAccessOverrides(
     return { ok: true };
 }
 
+/**
+ * Take back the role a member was given, which leaves them what every member
+ * has: nothing on a private item, and on a public one more than somebody who
+ * was walled off had. That is giving them access, so it takes a confirmed
+ * address like every other way of giving it. Taking access away does not.
+ */
 export async function deleteOrgAccessOverride(
     db: Db,
     params: {
         kind: OrgResourceKind;
         resourceId: string;
+        orgId: string;
         userId: string;
+        /** The item's visibility; anything but "organization" is private. */
+        visibility: unknown;
     },
-): Promise<{ ok: true; removed: boolean } | { ok: false; detail: string }> {
-    const config = CONFIG[params.kind];
+): Promise<
+    | { ok: true; removed: boolean }
+    | { ok: false; kind: "validation"; detail: string }
+    | { ok: false; kind: "db_error"; error: unknown }
+> {
+    const { kind, resourceId, orgId, userId, visibility } = params;
+    const config = CONFIG[kind];
+    const current = await getOrgAccessOverrideRole(db, kind, resourceId, orgId, userId);
+    if (!current.ok) return { ok: false, kind: "db_error", error: new Error(current.detail) };
+    const { role } = current;
+    if (!role) return { ok: true, removed: false };
+
+    if (visibility === "organization" && (config.belowPublic as readonly string[]).includes(role)) {
+        const { data: profile, error } = await db
+            .from("user_profiles")
+            .select("email")
+            .eq("user_id", userId)
+            .maybeSingle();
+        if (error) return { ok: false, kind: "db_error", error };
+        const email = (profile as { email?: string | null } | null)?.email ?? "";
+        const [target] = await findOrgMembersToShareWith(db, orgId, [email]);
+        if (!target.ok && target.kind === "db_error") return target;
+        if (!target.ok || !target.confirmed || target.member.userId !== userId)
+            return { ok: false, kind: "validation", detail: NOT_CONFIRMED };
+    }
+
+    // Only the role that was judged, in case somebody has just changed it.
     const { data, error } = await db
         .from(config.table)
         .delete()
-        .eq(config.resourceColumn, params.resourceId)
-        .eq("user_id", params.userId)
+        .eq(config.resourceColumn, resourceId)
+        .eq("user_id", userId)
+        .eq("role", role)
         .select("id");
-    if (error) return { ok: false, detail: error.message };
+    if (error) return { ok: false, kind: "db_error", error };
     return { ok: true, removed: ((data ?? []) as unknown[]).length > 0 };
 }

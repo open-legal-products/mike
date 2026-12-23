@@ -3,8 +3,8 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Db } from "../../lib/supabase";
 import { grantProjectAccess, revokeProjectAccess } from "../../modules/projects/projects.access";
-import { sharePlaybook } from "../../modules/playbooks/playbooks.sharing";
-import { shareSkill } from "../../modules/skills/skills.sharing";
+import { revokePlaybookShare, sharePlaybook } from "../../modules/playbooks/playbooks.sharing";
+import { deleteSkillShare, shareSkill } from "../../modules/skills/skills.sharing";
 import { literal, ownerSql } from "../helpers/ownerSql";
 
 // An organization's items are shared with members by address, and the share is
@@ -39,6 +39,15 @@ const ready = url && serviceKey && process.env.SUPABASE_TEST_DB_URL;
     const playbook = await sharePlaybook(owner.id, owner.email, items.playbook, { emails: [email], role }, db)
       .then(() => ({ ok: true as const }), (error: Error) => ({ ok: false as const, detail: error.message }));
     return [project, skill, playbook].map((result) => (result.ok ? "shared" : "detail" in result ? result.detail : result.kind));
+  };
+  /** The member's role on each taken back the way its route does it; what was wrong, if anything. */
+  const takeBack = async (email: string) => {
+    const by = { userId: owner.id, userEmail: owner.email };
+    const project = await revokeProjectAccess(db, { ...by, projectId: items.project, targetEmail: email });
+    const skill = await deleteSkillShare(db, { ...by, skillId: items.skill, shareId: member.id });
+    const playbook = await revokePlaybookShare(owner.id, owner.email, items.playbook, member.id, db)
+      .then(() => ({ ok: true as const }), (error: Error) => ({ ok: false as const, detail: error.message }));
+    return [project, skill, playbook].map((result) => (result.ok ? "removed" : "detail" in result ? result.detail : result.kind));
   };
   const rolesOf = (userId: string) =>
     Object.fromEntries(
@@ -88,12 +97,25 @@ const ready = url && serviceKey && process.env.SUPABASE_TEST_DB_URL;
     expect(rolesOf(member.id)).toEqual(allOf("viewer"));
 
     // Access can still be taken from them, by the address they are shown under.
-    expect(await revokeProjectAccess(db, { projectId: items.project, userId: owner.id, userEmail: owner.email, targetEmail: claimed })).toEqual({ ok: true });
-    expect(rolesOf(member.id)).toEqual({ ...allOf("viewer"), project: undefined });
+    expect(await takeBack(claimed)).toEqual(["removed", "removed", "removed"]);
+    expect(rolesOf(member.id)).toEqual(allOf(undefined));
     expect(await share(claimed, "deny")).toEqual(["shared", "shared", "shared"]);
     expect(rolesOf(member.id)).toEqual(allOf("deny"));
 
+    // But not where that would let them in: every member can open these now.
+    const open = (visibility: string) => {
+      for (const [table, id] of [["projects", items.project], ["skills", items.skill], ["playbooks", items.playbook]]) {
+        ownerSql(`update public.${table} set visibility = '${visibility}' where id = '${id}'`);
+      }
+    };
+    open("organization");
+    expect(await takeBack(claimed)).toEqual([refused, refused, refused]);
+    expect(rolesOf(member.id)).toEqual(allOf("deny"));
+
     ownerSql(`update auth.users set email_confirmed_at = now() where id = ${literal(member.id)}`);
+    expect(await takeBack(claimed)).toEqual(["removed", "removed", "removed"]);
+    expect(rolesOf(member.id)).toEqual(allOf(undefined));
+    open("private");
     expect(await share(claimed, "editor")).toEqual(["shared", "shared", "shared"]);
     expect(rolesOf(member.id)).toEqual(allOf("editor"));
   });
