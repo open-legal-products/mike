@@ -8,6 +8,7 @@ const pg = vi.hoisted(() => ({ loaded: 0, pools: [] as { settings: any; ended: b
 vi.mock("pg", () => {
   pg.loaded += 1;
   return {
+    Client: class {},
     Query: class {
       readonly text: string;
       constructor(statement: { text: string }, readonly callback: (error: unknown, results?: unknown) => void) {

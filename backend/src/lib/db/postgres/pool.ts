@@ -93,10 +93,16 @@ export class Connections {
   private async open() {
     const pg = await import("pg");
     const { connectionString, statementMs, answerMs } = timeouts(this.settings);
+    const acquireMs = this.settings.acquireTimeoutMs ?? ACQUIRE_TIMEOUT_MS;
     const pool = new pg.Pool({
       connectionString,
+      // pg-pool stops its clock when Postgres lets a new connection in, before
+      // onConnect. What that sends gets what is left.
+      Client: class extends pg.Client {
+        readonly openBy = Date.now() + acquireMs;
+      },
       max: this.settings.poolMax ?? POOL_MAX,
-      connectionTimeoutMillis: this.settings.acquireTimeoutMs ?? ACQUIRE_TIMEOUT_MS,
+      connectionTimeoutMillis: acquireMs,
       idleTimeoutMillis: IDLE_TIMEOUT_MS,
       keepAlive: true,
       application_name: "mike-backend",
@@ -108,7 +114,10 @@ export class Connections {
       // do can change under a running backend. If row-level security starts to
       // apply to it, Postgres is to say so. It would otherwise leave rows out,
       // and an account without rows is one that asks for no second factor.
-      onConnect: (client) => client.query("SET row_security = off") as unknown as void,
+      onConnect: (client) => {
+        const left = (client as unknown as { openBy: number }).openBy - Date.now();
+        return client.query({ text: "SET row_security = off", query_timeout: Math.max(1, left) } as QueryConfig) as unknown as void;
+      },
       // One-shot jobs end when their work does; the server and the worker hold
       // the event loop open themselves.
       allowExitOnIdle: true,
