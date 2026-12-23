@@ -79,7 +79,8 @@ describe("docker/supabase-guard.mjs", () => {
   it.each<[string, Record<string, string | null>, string]>([
     ["no secret", { SUPABASE_JWT_SECRET: null }, "SUPABASE_JWT_SECRET is not set"],
     ["a blank secret", { SUPABASE_JWT_SECRET: "   " }, "SUPABASE_JWT_SECRET is not set"],
-    ["the demo secret", { SUPABASE_JWT_SECRET: DEMO_SECRET }, "published demo secret"],
+    ["the demo secret", { SUPABASE_JWT_SECRET: DEMO_SECRET }, "demo secret Supabase publishes"],
+    ["the self-hosting template's secret", { SUPABASE_JWT_SECRET: `your-${DEMO_SECRET}` }, "demo secret Supabase publishes"],
     ["a short secret", { SUPABASE_JWT_SECRET: "x".repeat(31) }, "at least 32 characters"],
     ["no service key", { SUPABASE_SECRET_KEY: "" }, "SUPABASE_SECRET_KEY is not set"],
     ["the demo service key", { SUPABASE_SECRET_KEY: DEMO_SERVICE_ROLE_KEY }, "SUPABASE_SECRET_KEY is not signed with SUPABASE_JWT_SECRET"],

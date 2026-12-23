@@ -221,7 +221,7 @@ generate_storage_credentials() {
 # The bundled Supabase's JWT secret and the two keys signed with it, which
 # docker-compose.yml reads from the compose-root .env. Postgres, Auth and
 # PostgREST accept any token signed with the secret, so each install needs
-# its own: Supabase's published demo secret and the demo keys signed with it
+# its own: the secrets Supabase publishes and the demo keys signed with them
 # count as unset and are replaced. A key already set to anything else is left
 # alone (docker/supabase-guard.mjs checks at start that the secret signed
 # it). No secret is generated under keys that are already set, because
@@ -229,6 +229,13 @@ generate_storage_credentials() {
 # signed them. Keys are signed by supabase-keys.mjs with Node, which receives
 # the secret in its environment, never on its command line.
 SUPABASE_DEMO_JWT_SECRET=super-secret-jwt-token-with-at-least-32-characters-long
+# Every JWT secret Supabase publishes: the CLI's, which this stack once
+# hardcoded, and the one in its self-hosting template (docker/.env.example).
+# Keep in step with docker/supabase-guard.mjs.
+SUPABASE_PUBLISHED_JWT_SECRETS=(
+    "$SUPABASE_DEMO_JWT_SECRET"
+    your-super-secret-jwt-token-with-at-least-32-characters-long
+)
 # KEY=role=the published demo key for that role.
 SUPABASE_DEMO_KEYS=(
     "SUPABASE_PUBLISHABLE_KEY=anon=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0"
@@ -254,15 +261,46 @@ supabase_secret_plain() {
     [[ $line =~ $re ]]
 }
 
+# Succeeds when FILE has no SUPABASE_JWT_SECRET of its own: missing, empty or
+# one Supabase publishes.
+supabase_secret_unset() {
+    local file=$1 published
+    for published in "${SUPABASE_PUBLISHED_JWT_SECRETS[@]}"; do
+        secret_unset "$file" SUPABASE_JWT_SECRET "$published" && return 0
+    done
+    return 1
+}
+
+# Succeeds when VALUE is a JWT issued as "supabase-demo", which every key
+# Supabase publishes is (runtimeConfig.ts reads them the same way).
+supabase_demo_jwt() {
+    local payload=${1#*.}
+    [ "$payload" != "$1" ] || return 1
+    payload=${payload%%.*}
+    case $((${#payload} % 4)) in
+        2) payload="$payload==" ;;
+        3) payload="$payload=" ;;
+    esac
+    printf '%s' "$payload" | tr '_-' '/+' | openssl base64 -d -A 2>/dev/null \
+        | grep -Eq '"iss"[[:space:]]*:[[:space:]]*"supabase-demo"'
+}
+
+# Succeeds when KEY in FILE is missing, empty, DEMO or any other published
+# demo key.
+supabase_key_unset() {
+    local file=$1 key=$2 demo=$3
+    secret_unset "$file" "$key" "$demo" || supabase_demo_jwt "$(env_value "$file" "$key")"
+}
+
 generate_supabase_keys() {
     local file=$1
     local entry key rest role demo secret value set_keys=""
     for entry in "${SUPABASE_DEMO_KEYS[@]}"; do
         key=${entry%%=*}
         rest=${entry#*=}
-        secret_unset "$file" "$key" "${rest#*=}" || set_keys="$set_keys $key"
+        supabase_key_unset "$file" "$key" "${rest#*=}" || set_keys="$set_keys $key"
     done
-    if secret_unset "$file" SUPABASE_JWT_SECRET "$SUPABASE_DEMO_JWT_SECRET"; then
+    if supabase_secret_unset "$file"; then
         if [ -n "$set_keys" ]; then
             echo "SUPABASE_JWT_SECRET: not generated, because${set_keys} is already set and would stop working. Set SUPABASE_JWT_SECRET in $file to the secret that signed it (docs/deployment.md, \"The bundled Supabase's JWT secret\")." >&2
             return 1
@@ -279,7 +317,7 @@ generate_supabase_keys() {
         rest=${entry#*=}
         role=${rest%%=*}
         demo=${rest#*=}
-        if ! secret_unset "$file" "$key" "$demo"; then
+        if ! supabase_key_unset "$file" "$key" "$demo"; then
             echo "$key: already set, left alone"
             continue
         fi
@@ -295,6 +333,21 @@ generate_supabase_keys() {
         set_kv "$file" "$key" "$value"
         echo "$key: generated"
     done
+}
+
+# Close FILE to users who are neither its owner nor in its group. It holds
+# secrets, and `cp .env.example .env` leaves it readable by everyone on the
+# machine. The owner's and the group's access stay as they were.
+restrict_env_file() {
+    local file=$1
+    case ${OSTYPE:-} in msys* | cygwin*) return 0 ;; esac
+    [ "$(ls -ldL "$file" | cut -c8-10)" = "---" ] && return 0
+    chmod o-rwx "$file" 2>/dev/null || true
+    if [ "$(ls -ldL "$file" | cut -c8-10)" = "---" ]; then
+        echo "$file: closed to other users of this machine"
+    else
+        echo "$file holds secrets and other users of this machine can read it; run chmod o-rwx on it" >&2
+    fi
 }
 
 generate_secrets() {

@@ -224,6 +224,13 @@ for mode in 600 640; do
     [ "$(ls -l "$WORK/.env" | cut -c2-10)" = "$( [ "$mode" = 600 ] && echo 'rw-------' || echo 'rw-r-----')" ] \
         || fail "a $mode env file changed mode when a secret was appended"
 done
+# A file everyone on the machine can read, as `cp .env.example .env` leaves
+# it, is closed to them and keeps the owner's and the group's access.
+cp "$ROOT/backend/.env.example" "$WORK/.env"
+chmod 644 "$WORK/.env"
+out=$(bash "$ROOT/scripts/generate-secrets.sh" "$WORK/.env")
+[ "$(ls -l "$WORK/.env" | cut -c2-10)" = "rw-r-----" ] || fail "a 644 env file stayed readable by other users"
+case "$out" in *"closed to other users"*) ;; *) fail "closing the env file to other users was not reported" ;; esac
 # A file set_kv creates is private, and so is every staged copy, whatever
 # the umask; none is left behind.
 (
@@ -314,6 +321,28 @@ if command -v node >/dev/null 2>&1; then
     guard_accepts || fail "supabase-guard refused the keys that replaced the demo ones: $(cat "$WORK/guard.err")"
     compose_guard_accepts || fail "Compose loads a secret that did not sign the replacement keys: $(cat "$WORK/guard.err")"
 
+    # So are the secret and keys of Supabase's self-hosting template, which
+    # are published too. Its keys are other JWTs, told by their issuer.
+    template_secret=your-$SUPABASE_DEMO_JWT_SECRET
+    demo_jwt() {
+        node -e '
+            const { createHmac } = require("node:crypto");
+            const part = (value) => Buffer.from(JSON.stringify(value, null, 2)).toString("base64url");
+            const unsigned = `${part({ alg: "HS256", typ: "JWT" })}.${part({ role: process.argv[1], iss: "supabase-demo" })}`;
+            console.log(`${unsigned}.${createHmac("sha256", process.argv[2]).update(unsigned).digest("base64url")}`);
+        ' "$1" "$template_secret"
+    }
+    printf 'SUPABASE_JWT_SECRET=%s\nSUPABASE_PUBLISHABLE_KEY=%s\nSUPABASE_SECRET_KEY=%s\n' \
+        "$template_secret" "$(demo_jwt anon)" "$(demo_jwt service_role)" >"$WORK/.env"
+    generate_supabase_keys "$WORK/.env" >/dev/null || fail "the self-hosting template's values were not replaced"
+    [[ "$(value_of SUPABASE_JWT_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "the self-hosting template's JWT secret was kept"
+    guard_accepts || fail "supabase-guard refused the keys that replaced the template's: $(cat "$WORK/guard.err")"
+    # Left as the secret with no keys, it signs nothing.
+    printf 'SUPABASE_JWT_SECRET=%s\n' "$template_secret" >"$WORK/.env"
+    generate_supabase_keys "$WORK/.env" >/dev/null
+    [ "$(value_of SUPABASE_JWT_SECRET)" != "$template_secret" ] || fail "keys were signed with the self-hosting template's JWT secret"
+    guard_accepts || fail "supabase-guard refused the keys made in place of the template secret: $(cat "$WORK/guard.err")"
+
     # An operator's own secret signs the missing keys and is kept.
     printf 'SUPABASE_JWT_SECRET=%s\nSUPABASE_SECRET_KEY=\n' "$KEEP" >"$WORK/.env"
     generate_supabase_keys "$WORK/.env" >/dev/null
@@ -352,6 +381,46 @@ if command -v node >/dev/null 2>&1; then
     fi
     [ "$(cat "$WORK/.env")" = "$before" ] || fail "the env file changed under keys that are already set"
     grep -q "SUPABASE_JWT_SECRET: not generated" "$WORK/err" || fail "the refusal did not say what to set"
+
+    # 12. `npm run setup:secrets` (no path) serves every layout Compose
+    #     accepts. Both files: each gets its own values. Only the compose-root
+    #     .env: it gets the backend's secrets too, since Compose hands that
+    #     file to the backend. Only backend/.env: nothing for Compose is
+    #     written, and the output says how to get it.
+    checkout() {
+        rm -rf "$WORK/repo"
+        mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/backend"
+        cp "$ROOT/scripts/generate-secrets.sh" "$WORK/repo/scripts/"
+        cp "$ROOT/scripts/lib/local-secrets.sh" "$ROOT/scripts/lib/supabase-keys.mjs" "$WORK/repo/scripts/lib/"
+    }
+    in_repo() { env_value "$WORK/repo/$1" "$2"; }
+    checkout
+    cp "$ROOT/.env.example" "$WORK/repo/.env"
+    cp "$ROOT/backend/.env.example" "$WORK/repo/backend/.env"
+    bash "$WORK/repo/scripts/generate-secrets.sh" >/dev/null || fail "setup failed with both env files"
+    [[ "$(in_repo backend/.env DOWNLOAD_SIGNING_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "backend/.env did not get the backend's secrets"
+    [[ "$(in_repo .env SUPABASE_JWT_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "the compose-root .env did not get the Supabase secret"
+    [ -z "$(in_repo .env DOWNLOAD_SIGNING_SECRET)" ] || fail "the backend's secrets were also written to the compose-root .env"
+
+    checkout
+    cp "$ROOT/.env.example" "$WORK/repo/.env"
+    bash "$WORK/repo/scripts/generate-secrets.sh" >/dev/null || fail "setup failed with only the compose-root .env"
+    [[ "$(in_repo .env DOWNLOAD_SIGNING_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "a root-only install did not get the backend's secrets"
+    [[ "$(in_repo .env SUPABASE_JWT_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "a root-only install did not get the Supabase secret"
+    [ -n "$(in_repo .env SUPABASE_SECRET_KEY)" ] || fail "a root-only install did not get the Supabase keys"
+    [ ! -e "$WORK/repo/backend/.env" ] || fail "a root-only install was given a backend/.env"
+
+    checkout
+    cp "$ROOT/backend/.env.example" "$WORK/repo/backend/.env"
+    out=$(bash "$WORK/repo/scripts/generate-secrets.sh") || fail "setup failed with only backend/.env"
+    [ ! -e "$WORK/repo/.env" ] || fail "a compose-root .env was created unasked"
+    case "$out" in *"cp .env.example .env"*) ;; *) fail "setup did not say how to get the Compose values" ;; esac
+
+    checkout
+    if bash "$WORK/repo/scripts/generate-secrets.sh" >/dev/null 2>"$WORK/err"; then
+        fail "setup succeeded with no env file at all"
+    fi
+    grep -q "cp backend/.env.example backend/.env" "$WORK/err" || fail "setup did not say which file to create"
 else
     echo "local-secrets: SKIP Supabase key checks (node not found)"
 fi

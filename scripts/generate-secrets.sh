@@ -11,23 +11,31 @@
 #   npm run setup:secrets              # backend/.env, and .env if present
 #   bash scripts/generate-secrets.sh path/to/.env
 #
-# Given a path, only that file changes; the storage credentials and the
-# Supabase keys are written to it only when it is the compose-root .env.
+# A Compose install that keeps everything in the compose-root .env and has no
+# backend/.env gets the backend's two secrets there, where Compose hands them
+# to the backend. Given a path, only that file changes; the storage
+# credentials and the Supabase keys are written to it only when it is the
+# compose-root .env.
 #
 # Only a missing, empty or template-placeholder value is replaced, judged by
 # the value the backend's dotenv would load, so it is safe to run again: a
 # secret that is already set, in any form dotenv reads (`export`, quotes,
 # spaces around `=`, CRLF, a later duplicate), is left alone (changing one
 # makes stored credentials and download links unreadable, docs/deployment.md).
-# Other lines, their order and the file's permissions do not change. Values
-# are written to the file and never printed.
+# Other lines and their order do not change. A file that every user of the
+# machine can read is closed to them; the owner's and the group's access stay
+# as they were. Values are written to the file and never printed.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/local-secrets.sh
 . "$ROOT/scripts/lib/local-secrets.sh"
 
+COMPOSE_ENV="$ROOT/.env"
 FILE="${1:-$ROOT/backend/.env}"
+if [ $# -eq 0 ] && [ ! -f "$FILE" ] && [ -f "$COMPOSE_ENV" ]; then
+    FILE=$COMPOSE_ENV
+fi
 if [ ! -f "$FILE" ]; then
     echo "$FILE does not exist. Copy the template first: cp backend/.env.example backend/.env" >&2
     exit 1
@@ -37,7 +45,11 @@ if ! command -v openssl >/dev/null 2>&1; then
     exit 1
 fi
 generate_secrets "$FILE"
-if [ -f "$ROOT/.env" ] && { [ $# -eq 0 ] || [ "$FILE" -ef "$ROOT/.env" ]; }; then
-    generate_storage_credentials "$ROOT/.env"
-    generate_supabase_keys "$ROOT/.env"
+restrict_env_file "$FILE"
+if [ -f "$COMPOSE_ENV" ] && { [ $# -eq 0 ] || [ "$FILE" -ef "$COMPOSE_ENV" ]; }; then
+    generate_storage_credentials "$COMPOSE_ENV"
+    generate_supabase_keys "$COMPOSE_ENV"
+    restrict_env_file "$COMPOSE_ENV"
+elif [ $# -eq 0 ]; then
+    echo "No $COMPOSE_ENV, so nothing was generated for Docker Compose. To run the Compose stack, cp .env.example .env and run this again: it will not start without the bundled Supabase's JWT secret and keys."
 fi

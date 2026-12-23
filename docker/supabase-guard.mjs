@@ -6,8 +6,8 @@
 //   SUPABASE_SECRET_KEY       the service_role key the backend and skill-sync send
 //   SUPABASE_PUBLISHABLE_KEY  the anon key the backend sends
 //
-// PostgREST accepts any token signed with the secret. With Supabase's
-// published demo secret, which this stack once hardcoded, anyone who can reach
+// PostgREST accepts any token signed with the secret. With a secret
+// Supabase publishes, as this stack once hardcoded, anyone who can reach
 // the gateway signs a service_role token for themselves and reads and writes
 // every table, past row-level security. The key checks catch a key copied from
 // another install, a demo key left beside a new secret, or the two keys
@@ -20,7 +20,13 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-const DEMO_SECRET = "super-secret-jwt-token-with-at-least-32-characters-long";
+// The JWT secrets Supabase publishes: the CLI's, which this stack once
+// hardcoded, and the one in its self-hosting template (docker/.env.example).
+// Keep in step with scripts/lib/local-secrets.sh.
+const PUBLISHED_SECRETS = new Set([
+  "super-secret-jwt-token-with-at-least-32-characters-long",
+  "your-super-secret-jwt-token-with-at-least-32-characters-long",
+]);
 // PostgREST and Auth refuse a shorter HS256 secret.
 const MIN_SECRET_LENGTH = 32;
 
@@ -28,8 +34,8 @@ const secret = process.env.SUPABASE_JWT_SECRET ?? "";
 
 function secretProblem() {
   if (!secret.trim()) return "SUPABASE_JWT_SECRET is not set";
-  if (secret === DEMO_SECRET) {
-    return "SUPABASE_JWT_SECRET is Supabase's published demo secret, so anyone could sign a service_role token";
+  if (PUBLISHED_SECRETS.has(secret)) {
+    return "SUPABASE_JWT_SECRET is a demo secret Supabase publishes, so anyone could sign a service_role token";
   }
   if (secret.length < MIN_SECRET_LENGTH) {
     return `SUPABASE_JWT_SECRET must contain at least ${MIN_SECRET_LENGTH} characters`;

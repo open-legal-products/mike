@@ -768,7 +768,9 @@ the skill sync.
 a random 64-character secret, and both keys signed with it (HS256, valid for
 ten years). As with the other secrets, it fills in only values that are
 missing, empty, or one of Supabase's published demo values, and never
-changes a secret that is already set. Two cases differ:
+changes a secret that is already set. The published values are the ones the
+Supabase CLI uses and the ones in Supabase's self-hosting template. Two
+cases differ:
 
 - If you set your own `SUPABASE_JWT_SECRET`, it signs any missing key with
   that secret. Write it on one line, unquoted or in plain quotes, using only
@@ -783,7 +785,7 @@ checks four things:
 
 - the secret is set;
 - it is at least 32 characters long;
-- it is not Supabase's published demo secret;
+- it is not a demo secret Supabase publishes;
 - it signed both keys, each with its own role.
 
 If a check fails, `docker compose up` stops with `service "supabase-guard"
@@ -796,11 +798,25 @@ in `docker-compose.yml` and the keys in the compose-root `.env`. To upgrade
 it without signing anyone out:
 
 1. Copy the secret to `SUPABASE_JWT_SECRET` in that `.env`.
-2. Discard the local edits with `git checkout docker-compose.yml`.
+2. Take the secret out of `docker-compose.yml`. If it is the only change you
+   made to that file, run `git checkout docker-compose.yml`. If you made
+   others, such as the SAML settings below, keep them: run `git stash`
+   before updating and `git stash pop` after, and where the two disagree on
+   the three JWT secret lines, take the new file's.
 3. Update the checkout and run `docker compose up -d`.
 
 The keys stay valid. An install still on the demo values needs
 `npm run setup:secrets` and then `docker compose up -d`.
+
+`npm run setup:secrets` writes the Supabase values only to the compose-root
+`.env`. An install that keeps everything in that file and has no
+`backend/.env` gets the backend's two secrets there as well. An install with
+only `backend/.env` has no compose-root `.env` to write to: run
+`cp .env.example .env` first, then `npm run setup:secrets`.
+
+The command also closes each file it writes to users who are neither the
+file's owner nor in its group, because `cp .env.example .env` leaves the
+copy readable by everyone on the machine.
 
 To rotate the secret, delete all three values, run `npm run setup:secrets`,
 then run `docker compose up -d`. That recreates every service that reads
