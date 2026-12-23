@@ -678,9 +678,9 @@ source disagree.
 
 | Role | What runs | Secrets it holds |
 | --- | --- | --- |
-| `api` | `node dist/index.js` | Supabase keys, storage, Redis, model-provider and search keys, OAuth client secrets, the signing and encryption secrets, `AUTH_HANDOFF_ENCRYPTION_SECRET` |
+| `api` | `node dist/index.js` | Supabase keys, `MIKE_DATABASE_URL`, storage, Redis, model-provider and search keys, OAuth client secrets, the signing and encryption secrets, `AUTH_HANDOFF_ENCRYPTION_SECRET` |
 | `worker` | `node dist/worker.js`, or a thread of the API | The same, without `SUPABASE_PUBLISHABLE_KEY` and `AUTH_HANDOFF_ENCRYPTION_SECRET`: a job never authenticates a browser |
-| `skill-sync` | `npm run sync:skills` | `SUPABASE_SECRET_KEY`, storage, `DOWNLOAD_SIGNING_SECRET`, `MIKE_SKILLS_GITHUB_TOKEN` |
+| `skill-sync` | `npm run sync:skills` | `SUPABASE_SECRET_KEY`, `MIKE_DATABASE_URL`, storage, `DOWNLOAD_SIGNING_SECRET`, `MIKE_SKILLS_GITHUB_TOKEN` |
 | `storage-cors` | `docker/storage-cors.mjs` | None |
 | `bootstrap` | `scripts/migrate.sh`, first-account setup | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password) and the Supabase keys |
 
@@ -706,7 +706,9 @@ out of the process that runs jobs, run the worker separately
 
 The API and the worker keep variables this list does not name, because a
 model configuration may name any variable as its key
-(`MIKE_MODEL_CONFIG_JSON`). The other roles drop any unlisted variable whose
+(`MIKE_MODEL_CONFIG_JSON`). The exception is `SUPABASE_TEST_*`, which the test
+suites use and no role keeps: one of them is the schema owner's connection. The
+other roles drop any unlisted variable whose
 name looks like a secret (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`,
 database URLs).
 

@@ -31,6 +31,8 @@
 //  10. Data, request auth and admin auth are separate seams. Only the drivers
 //      behind them hold the Supabase client that can do all three, so no
 //      caller can depend on the database also being the auth provider.
+//  11. Only the direct driver talks to Postgres itself. SQL written anywhere
+//      else would run on one driver and not the other.
 //
 // Each rule has an explicit allowlist. Adding to an allowlist is a reviewable
 // decision with a comment explaining why; silently widening one is not.
@@ -271,5 +273,14 @@ describe("backend architecture", () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it("rule 11: only the direct driver loads pg, and only when it is used", () => {
+    const users = PRODUCTION_FILES.filter((file) => importsOf(file).includes("pg"));
+    expect(users).toEqual(["lib/db/postgres/pool.ts"]);
+    const pool = read(users[0]);
+    // `import type` is erased; the one that loads it waits for a statement.
+    expect(pool.match(/^import (?!type).*"pg"/m)).toBeNull();
+    expect(pool).toContain('await import("pg")');
   });
 });

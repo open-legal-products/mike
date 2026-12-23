@@ -299,10 +299,11 @@ message reservation and persistence belong to the chat module.
 
 ### The data and auth seams
 
-`createDb()` gives the data handle, `Db`; `createServerSupabase()` in
+`createDb()` picks the driver behind `Db` from `DB_DRIVER`: `supabase`, the
+default, or `postgres`, a prototype described below. `createServerSupabase()` in
 `lib/supabase.ts` is the older name of the same call. `Db` declares only the
-query-builder methods this backend uses, so that something other than
-`supabase-js` can stand behind it.
+query-builder methods this backend uses, so a method that is missing from it has
+to be added to every driver first.
 
 `backend/tools/db-surface-inventory.md` (and `.json`) lists every method, table,
 embedded select, filter string, database function and error code the backend
@@ -310,7 +311,8 @@ uses, which is what a driver has to support. It is generated: after changing a
 query, run `npm run inventory:db --prefix backend` and commit the result;
 `dbSurfaceInventory.test.ts` fails while it is out of date.
 
-Sign-in is Supabase Auth (GoTrue), reached through seams of its own:
+Sign-in is Supabase Auth (GoTrue) whichever driver is behind `Db`, reached
+through seams of its own:
 
 | Call | Gives | Used by |
 | --- | --- | --- |
@@ -321,6 +323,44 @@ Sign-in is Supabase Auth (GoTrue), reached through seams of its own:
 They are separate modules because the worker administers accounts but may not
 load the session keys (`roleSecrets.contract.test.ts`). `lib/auth/types.ts`
 declares only what the backend uses, in the shapes `supabase-js` answers with.
+
+### The Postgres driver
+
+`lib/db/postgres/` runs the same builder calls without PostgREST. A call passes
+through these files in order:
+
+| File | What it does |
+| --- | --- |
+| `builder.ts` | Collects the chain into a statement. A mistake in it becomes the `error` of the answer |
+| `grammar.ts` | Parses select lists, filter columns, operators and `or()` strings. Produces names and values, never SQL |
+| `catalog.ts` | What `public` holds: columns, keys, foreign keys, function signatures. Read once, again when a statement does not fit it, and at least every minute |
+| `compile.ts` | Writes one SQL statement. A name must pass the grammar and be in the catalog, and is quoted; everything else is a bind parameter |
+| `session.ts` | Runs it and words the answer: status, count, row-count refusals |
+| `pool.ts`, `errors.ts` | Connections, and every failure in the codes callers already branch on |
+| `role.ts` | The startup check of the database role |
+
+Rules to keep when changing it:
+
+- **PostgREST decides what is right.** The answers must be the ones
+  `supabase-js` gives, down to error codes and statuses. `npm run test:pg-direct`
+  runs each operation through both and compares; add a case there first, and see
+  what PostgREST answers. `differences.pgdirect.test.ts` holds the exceptions.
+- **Postgres does the converting.** It builds the JSON of an answer and reads the
+  JSON of a payload, as it does for PostgREST. A timestamp keeps its microseconds
+  because no JavaScript `Date` ever holds it.
+- **The catalog is a copy, and may be old.** A migration can run while every
+  process and worker thread holds one. So a statement never takes from it what
+  decides the value stored or the function called: a payload is read as a row of
+  its table (`json_populate_record(null::table, ...)`), typed by Postgres when
+  it plans the statement, and a call carries the oid of the function the catalog
+  described and does nothing if that is no longer the one. A statement Postgres
+  disagrees with is compiled again from a new copy.
+- **A read is read-only.** `Connections.read` is for what Postgres does not let
+  write, because it repeats a statement whose connection was lost.
+- **Refuse what is not supported.** An unknown option or select syntax is an
+  error, not something to ignore.
+- **Only `pool.ts` loads `pg`,** and only when a statement runs, so a Supabase
+  deployment does not load it (`architecture.test.ts`).
 
 ## Background jobs
 

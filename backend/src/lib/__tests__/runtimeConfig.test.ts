@@ -15,6 +15,7 @@ import {
   trustProxyHops,
   uploadSessionRateLimitConfiguration,
   validateRuntimeConfiguration,
+  validateWorkerConfiguration,
 } from "../runtimeConfig";
 
 const validProduction = {
@@ -329,6 +330,32 @@ describe("runtime authentication configuration", () => {
         SUPABASE_ANON_KEY: "legacy-anon-key",
       }),
     ).not.toThrow();
+  });
+});
+
+describe("worker configuration", () => {
+  it("accepts what the API has, and asks for nothing only the API uses", () => {
+    expect(() => validateWorkerConfiguration({ NODE_ENV: "production", SUPABASE_URL: "http://gateway:8000" })).not.toThrow();
+  });
+
+  it.each([
+    [undefined, "missing"],
+    ["  ", "missing"],
+    ["project.supabase.co", "malformed"],
+    ["ftp://project.supabase.co", "malformed"],
+  ])("rejects SUPABASE_URL %j as %s, without the value", (url, reason) => {
+    let thrown: any;
+    try {
+      validateWorkerConfiguration({ SUPABASE_URL: url });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({
+      code: "configuration_invalid",
+      configurationFields: ["SUPABASE_URL"],
+      configurationReasons: { SUPABASE_URL: reason },
+    });
+    if (url?.trim()) expect(thrown.message).not.toContain(url);
   });
 });
 

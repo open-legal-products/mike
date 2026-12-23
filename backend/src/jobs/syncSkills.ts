@@ -1,5 +1,6 @@
 import "../instrument";
 import { AppError } from "../lib/appError";
+import { verifyDatabase } from "../lib/db";
 import { assertRoleSecrets } from "../lib/roleSecrets";
 import { failBoot } from "../lib/processLifecycle";
 import { createServerSupabase } from "../lib/supabase";
@@ -28,10 +29,13 @@ async function main() {
   setOperation("skills.sync");
   // Say which secret is missing before the first call that needs it fails
   // with a storage or database error instead.
+  let stage = "role-secrets";
   try {
     assertRoleSecrets("skill-sync");
+    stage = "database-role";
+    await verifyDatabase();
   } catch (error) {
-    await failBoot(error, "role-secrets");
+    await failBoot(error, stage);
     return;
   }
   const sync = await syncSkillCatalogOrKeepExisting(createServerSupabase());
