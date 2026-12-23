@@ -24,6 +24,11 @@ export PG_DIRECT_DATA_DIR="$WORK/stack"
 export PG_DIRECT_PORT_BASE="${PG_DIRECT_TEST_PORT_BASE:-29810}"
 export SENTRY_DISABLED=true
 FAILED=0
+# What names another database in this shell: these win over the stack's own URL.
+unset MIKE_TEST_POSTGRES_CONTAINER MIKE_TEST_POSTGRES_DATABASE
+for name in ${!PG@}; do
+    case "$name" in PG_DIRECT_*) ;; *) unset "$name" ;; esac
+done
 
 cleanup() {
     local status=$?
@@ -61,15 +66,15 @@ without_postgrest() {
 # suites <label> <test files...>: run them, then print each file's result.
 RUN=0
 suites() {
-    local label=$1 report
+    local label=$1 report exited=0
     RUN=$((RUN + 1))
     report="$WORK/$RUN-$label.json"
     shift
     # One file at a time: they share the database.
     (cd "$BACKEND" && npx vitest run --no-file-parallelism --reporter=json --outputFile="$report" "$@") \
-        >"$report.log" 2>&1 || true
-    node - "$label" "$report" <<'JS' || { FAILED=1; tail -n 40 "$report.log" >&2; }
-const [label, file] = process.argv.slice(2);
+        >"$report.log" 2>&1 || exited=$?
+    node - "$label" "$report" "$exited" <<'JS' || { FAILED=1; tail -n 40 "$report.log" >&2; }
+const [label, file, exited] = process.argv.slice(2);
 const report = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
 let failed = report.testResults.length === 0;
 report.testResults.sort((a, b) => a.name.localeCompare(b.name));
@@ -84,7 +89,9 @@ for (const { name, assertionResults, message } of report.testResults) {
   console.log(`  ${ok ? "ok  " : "FAIL"} ${label.padEnd(9)} ${name.split("/src/")[1]} (${passed} passed, ${wrong} failed, ${skipped - allowed} skipped)`);
   for (const test of assertionResults) if (test.status === "failed") console.log(`         ${test.fullName}\n         ${test.failureMessages[0]?.split("\n")[0]}`);
 }
-process.exit(failed ? 1 : 0);
+// An error outside every test, for one.
+if (exited !== "0" && !failed) console.log(`  FAIL ${label.padEnd(9)} vitest exited ${exited}, though no test in its report failed`);
+process.exit(failed || exited !== "0" ? 1 : 0);
 JS
 }
 
