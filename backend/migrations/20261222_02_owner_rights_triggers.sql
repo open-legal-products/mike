@@ -11,7 +11,8 @@
 -- moved one person's grants to another. Firing a trigger takes no EXECUTE, so
 -- nobody needs it: not the backend, and not Supabase Auth, whose inserts fire
 -- three of these. Those three now also check that it is auth.users they are on.
--- A trigger attached before this would go on firing: this stops at one.
+-- A trigger attached before this would go on firing: this stops at one that is
+-- on a table the schema does not put it on.
 --
 -- TRIGGER on a table such functions write is the same thing from the other
 -- side: code attached there runs as the owner. 20260805_01 took TRIGGER,
@@ -120,6 +121,9 @@ from public, anon, authenticated, service_role;
 -- Firing a trigger does not ask for EXECUTE again, so one that somebody had
 -- attached would outlast the revoke. The schema never made it, and what it is
 -- for is not known here: name it and stop, rather than drop it or let it run.
+-- This goes by function and table alone. It does not look at a trigger's name,
+-- event, timing or condition, so a second one on a table that has the function
+-- by right is not noticed. Making one takes TRIGGER on that table.
 do $$
 declare
   unknown text;
