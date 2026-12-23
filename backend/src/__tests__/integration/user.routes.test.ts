@@ -75,7 +75,7 @@ const {
 // Configurable Supabase stub. The only route in this suite that reaches the
 // DB directly is GET /user/profile (via loadProfile → selectProfile). Tests
 // seed `supabaseState.tables.user_profiles`; terminal query ops resolve to the
-// per-table result and auth.admin methods are stubbed where routes call them.
+// per-table result and the admin auth methods are stubbed where routes call them.
 // ---------------------------------------------------------------------------
 type QueryResult = { data: unknown; error: unknown };
 
@@ -200,22 +200,24 @@ function mockSupabase() {
     return {
         from: vi.fn((table: string) => makeQuery(table)),
         rpc: (...args: unknown[]) => supabaseRpc(...args),
-        auth: {
-            getUser: () =>
-                Promise.resolve({ data: { user: { id: "u1" } }, error: null }),
-            admin: {
-                getUserById: vi.fn(() =>
-                    Promise.resolve(supabaseState.adminGetUserById),
-                ),
-                deleteUser: (...a: unknown[]) => adminDeleteUser(...a),
-                signOut: (...a: unknown[]) => adminSignOut(...a),
-            },
-        },
     };
 }
 
 vi.mock("../../lib/supabase", () => ({
     createServerSupabase: vi.fn(() => mockSupabase()),
+}));
+
+vi.mock("../../lib/auth/admin", () => ({
+    createAdminAuth: () => ({
+        getUserById: () => Promise.resolve(supabaseState.adminGetUserById),
+        deleteUser: (...a: unknown[]) => adminDeleteUser(...a),
+    }),
+}));
+
+vi.mock("../../lib/auth/request", () => ({
+    createRequestAuth: () => ({
+        endSessions: (...a: unknown[]) => adminSignOut(...a),
+    }),
 }));
 
 // The DB-queue runner's enabled flag is what the account-delete and export
@@ -2118,7 +2120,7 @@ describe("user.routes", () => {
             expect(adminDeleteUser).not.toHaveBeenCalled();
             // Sessions are revoked immediately all the same: the account is
             // unusable from the moment this returns.
-            expect(adminSignOut).toHaveBeenCalledWith("test-token", "global");
+            expect(adminSignOut).toHaveBeenCalledWith("test-token");
         });
 
         // SOLE-ADMIN REFUSAL. Deleting this account would either hand the

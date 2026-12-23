@@ -253,6 +253,10 @@ new code uses the shared one.
    and reach domains through their facades.
 10. **Source dependencies are acyclic, including erased type references.** Shared
     contracts belong below their consumers, not in the calling orchestrator.
+11. **Data and auth are separate seams.** `Db` (`lib/db/`) reaches tables and
+    database functions only; `RequestAuth` and `AdminAuth` (`lib/auth/`) verify
+    callers and manage accounts. Only the drivers behind them may import the
+    Supabase client that can do both. See "The data and auth seams" below.
 
 ## Enforcement
 
@@ -276,7 +280,7 @@ remaining inline queries per routes file and only ever goes down.
 
 `lib/` holds two kinds of code:
 
-- **Infrastructure:** `supabase`, `storage`, `queue/`, `dbq/` (durable jobs),
+- **Infrastructure:** `db/` and `auth/` (below), `supabase`, `storage`, `queue/`, `dbq/` (durable jobs),
   `llm/`, `mcp/`, `httpError`, `serviceResult`, `pagination`, `search`,
   `privateIp`, `origins`, `runtimeConfig`, `courtlistener` (an external API
   client), `webSearch/` (Mike's own web search and page reader), `convert`,
@@ -292,6 +296,25 @@ remaining inline queries per routes file and only ever goes down.
 The assistant engine lives in `modules/chat/engine/`. Other chat surfaces use
 named exports from `chat.service.ts`. HTTP framing lives in `lib/assistantSse.ts`;
 message reservation and persistence belong to the chat module.
+
+### The data and auth seams
+
+`createDb()` gives the data handle, `Db`; `createServerSupabase()` in
+`lib/supabase.ts` is the older name of the same call. `Db` declares only the
+query-builder methods this backend uses, so that something other than
+`supabase-js` can stand behind it.
+
+Sign-in is Supabase Auth (GoTrue), reached through seams of its own:
+
+| Call | Gives | Used by |
+| --- | --- | --- |
+| `createRequestAuth()` in `lib/auth/request.ts` | `RequestAuth`: who a bearer token or cookie belongs to, and ending all their sessions | `middleware/auth.ts`, account deletion |
+| `createRequestSupabase()` in `lib/authSession.ts` | `SessionClient`: login, logout, password and authenticators for the browser of this request | `modules/auth/` |
+| `createAdminAuth()` in `lib/auth/admin.ts` | `AdminAuth`: look up and delete accounts | Services take it next to `db` |
+
+They are separate modules because the worker administers accounts but may not
+load the session keys (`roleSecrets.contract.test.ts`). `lib/auth/types.ts`
+declares only what the backend uses, in the shapes `supabase-js` answers with.
 
 ## Background jobs
 

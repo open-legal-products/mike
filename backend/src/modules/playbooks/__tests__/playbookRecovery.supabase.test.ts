@@ -1,5 +1,5 @@
 // Opt-in, disposable loopback PostgreSQL/PostgREST only. Unlike the adjacent
-// unit regression, every DB query/RPC here uses the real Supabase client.
+// unit regression, every DB query/RPC here uses the real database driver.
 // Run this SAME test on the baseline and fixed source: it intercepts the
 // actual old activation or new publication response only after it committed.
 // Synthetic rows/objects are retained for inspection, not silently deleted.
@@ -7,7 +7,6 @@ import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createClient } from "@supabase/supabase-js";
 import { Document, Packer, Paragraph } from "docx";
 import JSZip from "jszip";
 import { expect, it, vi } from "vitest";
@@ -42,6 +41,7 @@ vi.mock("../../../lib/storage", async (original) => {
 import { handlePlaybookReview } from "../playbooks.jobs";
 import { blankPlaybookContent } from "../playbooks.operations";
 import { extractDocxBodyText } from "../../../lib/docxTrackedChanges";
+import { stackDb } from "../../../__tests__/helpers/stack";
 
 const enabled = process.env.PLAYBOOK_REAL_REVIEW === "1";
 const phase = process.env.PLAYBOOK_NATIVE_ATTEMPT;
@@ -63,10 +63,8 @@ function configuration() {
 }
 
 function client(): Db {
-  const { api } = configuration();
-  return createClient(api.href, process.env.SUPABASE_TEST_SERVICE_ROLE_KEY!, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  configuration();
+  return stackDb();
 }
 
 function sql(statement: string) {

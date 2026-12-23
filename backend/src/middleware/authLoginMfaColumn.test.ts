@@ -20,7 +20,15 @@ vi.mock("../lib/observability/sentry", async (importOriginal) => ({
 }));
 vi.mock("../lib/log", () => ({ devLog: vi.fn(), isDev: false }));
 vi.mock("../lib/supabase", () => ({
-  createServerSupabase: () => adminClient(),
+  createServerSupabase: () => profileDb(),
+}));
+vi.mock("../lib/supabaseServiceClient", () => ({
+  supabaseServiceClient: () => ({
+    auth: {
+      getUser: vi.fn().mockResolvedValue({ data: { user: USER }, error: null }),
+      mfa: { getAuthenticatorAssuranceLevel: vi.fn() },
+    },
+  }),
 }));
 
 import { requireAuth } from "./auth";
@@ -31,13 +39,9 @@ const COLUMN_MISSING = {
   message: 'column user_profiles.mfa_on_login does not exist',
 };
 
-/** The admin client as the middleware sees it: one `user_profiles` read per concern. */
-function adminClient() {
+/** The database as the middleware sees it: one `user_profiles` read per concern. */
+function profileDb() {
   return {
-    auth: {
-      getUser: vi.fn().mockResolvedValue({ data: { user: USER }, error: null }),
-      mfa: { getAuthenticatorAssuranceLevel: vi.fn() },
-    },
     from: (table: string) => {
       expect(table).toBe("user_profiles");
       return {

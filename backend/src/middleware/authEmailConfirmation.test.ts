@@ -6,9 +6,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // must not reach it.
 const mocks = vi.hoisted(() => ({ getUser: vi.fn() }));
 vi.mock("../lib/userLookup", () => ({ syncProfileEmail: async () => null }));
+vi.mock("../lib/supabaseServiceClient", () => ({
+  supabaseServiceClient: () => ({ auth: { getUser: mocks.getUser } }),
+}));
 vi.mock("../lib/supabase", () => ({
   createServerSupabase: () => ({
-    auth: { getUser: mocks.getUser },
     from: () => {
       const builder = {
         select: () => builder,

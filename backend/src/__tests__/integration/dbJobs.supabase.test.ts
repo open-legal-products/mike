@@ -1,5 +1,6 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Db } from "../../lib/supabase";
+import { stackDb } from "../helpers/stack";
 
 // Stack-level test for the DB queue's claim SQL. These are properties of the
 // Postgres functions themselves — FOR UPDATE SKIP LOCKED partitioning, stale
@@ -16,7 +17,7 @@ const STALE = 600;
 const STALE_AGO = new Date(Date.now() - (STALE + 60) * 1000).toISOString();
 
 maybeDescribe("db_jobs claim SQL", () => {
-    let db: SupabaseClient;
+    let db: Db;
     const created: string[] = [];
 
     const insertJob = async (row: Record<string, unknown>) => {
@@ -50,9 +51,7 @@ maybeDescribe("db_jobs claim SQL", () => {
     };
 
     beforeAll(() => {
-        db = createClient(url!, serviceKey!, {
-            auth: { persistSession: false, autoRefreshToken: false },
-        });
+        db = stackDb();
     });
 
     afterAll(async () => {

@@ -1,16 +1,16 @@
 // Business logic for the auth module.
 //
 // Service layer behind auth.routes.ts. This module owns the request-payload
-// schemas, the redirect-URL construction, and every GoTrue call the endpoints
-// make. It never touches req/res: the cookie-bearing Supabase client is
+// schemas, the redirect-URL construction, and every session call the endpoints
+// make. It never touches req/res: the cookie-bearing session client is
 // created by the route (that needs req/res to read and write cookies) and
 // handed in, and every function returns GoTrue's own `{ data, error }` shape
 // so the route keeps mapping failures exactly as it always has.
 //
 // Auth talks to Supabase GoTrue, not to the application database. First-run
-// setup uses the service-role client (`db: Db`) only for GoTrue's admin API.
-// The cookie/session primitives themselves stay in lib/authSession and
-// lib/authHandoff because middleware/auth depends on them.
+// setup uses GoTrue's admin half (`auth: AdminAuth`). The cookie/session
+// primitives themselves stay in lib/authSession and lib/authHandoff because
+// middleware/auth depends on them.
 
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -19,9 +19,8 @@ import {
   PASSWORD_MIN_LENGTH,
   PASSWORD_TOO_LONG_DETAIL,
 } from "./auth.messages";
-import type { Session, SupabaseClient, User } from "@supabase/supabase-js";
+import type { AdminAuth, SessionClient, SessionTokens, SessionUser } from "../../lib/auth/types";
 import { consumeAuthHandoff, issueAuthHandoff } from "../../lib/authHandoff";
-import type { Db } from "../../lib/supabase";
 import { supabaseSessionConfiguration } from "../../lib/runtimeConfig";
 import { ssoConfiguration } from "../../lib/ssoConfig";
 
@@ -164,11 +163,11 @@ export function buildCallbackUrl(
 }
 
 // ---------------------------------------------------------------------------
-// GoTrue calls
+// Session calls
 // ---------------------------------------------------------------------------
 
 export function signInWithPassword(
-  client: SupabaseClient,
+  client: SessionClient,
   credentials: Credentials,
 ) {
   return client.auth.signInWithPassword(credentials);
@@ -188,7 +187,7 @@ export const SIGNUP_PASSWORD_PATH = "/signup/password";
  * Until then no one can sign in to the account with a password.
  */
 export function signUpWithEmail(
-  client: SupabaseClient,
+  client: SessionClient,
   email: string,
   emailRedirectTo: string,
 ) {
@@ -200,7 +199,7 @@ export function signUpWithEmail(
   });
 }
 
-export function startGoogleOAuth(client: SupabaseClient, redirectTo: string) {
+export function startGoogleOAuth(client: SessionClient, redirectTo: string) {
   return client.auth.signInWithOAuth({
     provider: "google",
     options: { redirectTo, skipBrowserRedirect: true },
@@ -269,7 +268,7 @@ export const ssoRequestSchema = z.object({
 });
 
 export function startSsoSignIn(
-  client: SupabaseClient,
+  client: SessionClient,
   domain: string,
   redirectTo: string,
 ) {
@@ -279,7 +278,7 @@ export function startSsoSignIn(
   });
 }
 
-export function exchangeCodeForSession(client: SupabaseClient, code: string) {
+export function exchangeCodeForSession(client: SessionClient, code: string) {
   return client.auth.exchangeCodeForSession(code);
 }
 
@@ -288,7 +287,7 @@ export function issueWordHandoff(args: {
   userId: string;
   requestId: string;
   origin: string;
-  session: Session;
+  session: SessionTokens;
 }) {
   return issueAuthHandoff(args);
 }
@@ -303,7 +302,7 @@ export function consumeWordHandoff(args: {
 }
 
 export function applyHandoffSession(
-  client: SupabaseClient,
+  client: SessionClient,
   tokens: { accessToken: string; refreshToken: string },
 ) {
   return client.auth.setSession({
@@ -313,7 +312,7 @@ export function applyHandoffSession(
 }
 
 export function sendPasswordReset(
-  client: SupabaseClient,
+  client: SessionClient,
   email: string,
   redirectTo: string,
 ) {
@@ -321,66 +320,66 @@ export function sendPasswordReset(
 }
 
 export async function currentUser(
-  client: SupabaseClient,
-): Promise<{ user: User | null; error: unknown }> {
+  client: SessionClient,
+): Promise<{ user: SessionUser | null; error: unknown }> {
   const { data, error } = await client.auth.getUser();
   return { user: data.user, error };
 }
 
-export function signOut(client: SupabaseClient, scope: "global" | "local") {
+export function signOut(client: SessionClient, scope: "global" | "local") {
   return client.auth.signOut({ scope });
 }
 
 export function updateEmail(
-  client: SupabaseClient,
+  client: SessionClient,
   email: string,
   emailRedirectTo: string,
 ) {
   return client.auth.updateUser({ email }, { emailRedirectTo });
 }
 
-export function updatePassword(client: SupabaseClient, password: string) {
+export function updatePassword(client: SessionClient, password: string) {
   return client.auth.updateUser({ password, data: { password_pending: false } });
 }
 
-export function listMfaFactors(client: SupabaseClient) {
+export function listMfaFactors(client: SessionClient) {
   return client.auth.mfa.listFactors();
 }
 
-export function mfaAssuranceLevel(client: SupabaseClient) {
+export function mfaAssuranceLevel(client: SessionClient) {
   return client.auth.mfa.getAuthenticatorAssuranceLevel();
 }
 
 export function enrollMfaFactor(
-  client: SupabaseClient,
+  client: SessionClient,
   friendlyName: string,
 ) {
   return client.auth.mfa.enroll({ factorType: "totp", friendlyName });
 }
 
 export function challengeMfaFactor(
-  client: SupabaseClient,
+  client: SessionClient,
   args: { factorId: string },
 ) {
   return client.auth.mfa.challenge(args);
 }
 
 export function verifyMfaChallenge(
-  client: SupabaseClient,
+  client: SessionClient,
   args: { factorId: string; challengeId: string; code: string },
 ) {
   return client.auth.mfa.verify(args);
 }
 
 export function challengeAndVerifyMfa(
-  client: SupabaseClient,
+  client: SessionClient,
   args: { factorId: string; code: string },
 ) {
   return client.auth.mfa.challengeAndVerify(args);
 }
 
 export function unenrollMfaFactor(
-  client: SupabaseClient,
+  client: SessionClient,
   args: { factorId: string },
 ) {
   return client.auth.mfa.unenroll(args);
@@ -466,12 +465,12 @@ export type SignInOptions = {
 
 /** Which sign-in routes the login page should offer, and whether this instance still needs its first account. */
 export async function signInOptions(
-  db: Db,
+  auth: AdminAuth,
   fetchImpl: typeof fetch = fetch,
 ): Promise<SignInOptions> {
   const [google, setupRequired] = await Promise.all([
     googleSignInEnabled(fetchImpl),
-    instanceSetupAvailable(db),
+    instanceSetupAvailable(auth),
   ]);
   return {
     google,
@@ -482,14 +481,14 @@ export async function signInOptions(
 }
 
 /** True while first-run setup is enabled and nobody has an account yet. */
-export async function instanceSetupAvailable(db: Db): Promise<boolean> {
+export async function instanceSetupAvailable(auth: AdminAuth): Promise<boolean> {
   if (!firstRunSetupEnabled()) return false;
-  return !(await instanceHasAccounts(db));
+  return !(await instanceHasAccounts(auth));
 }
 
 /** Asks GoTrue for at most one user: any answer at all means setup is done. */
-async function instanceHasAccounts(db: Db): Promise<boolean> {
-  const { data, error } = await db.auth.admin.listUsers({ page: 1, perPage: 1 });
+async function instanceHasAccounts(auth: AdminAuth): Promise<boolean> {
+  const { data, error } = await auth.listUsers({ page: 1, perPage: 1 });
   if (error) throw error;
   return data.users.length > 0;
 }
@@ -512,13 +511,13 @@ export type FirstAccountResult =
  * every Mike deployment would carry for a one-time Vercel step.
  */
 export async function createFirstAccount(
-  db: Db,
+  auth: AdminAuth,
   credentials: Credentials,
 ): Promise<FirstAccountResult> {
   if (!firstRunSetupEnabled()) return { ok: false, reason: "unavailable" };
-  if (await instanceHasAccounts(db)) return { ok: false, reason: "taken" };
+  if (await instanceHasAccounts(auth)) return { ok: false, reason: "taken" };
 
-  const { error } = await db.auth.admin.createUser({
+  const { error } = await auth.createUser({
     email: credentials.email,
     password: credentials.password,
     email_confirm: true,

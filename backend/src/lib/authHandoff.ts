@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { Session } from "@supabase/supabase-js";
+import type { SessionTokens } from "./auth/types";
 import { createServerSupabase } from "./supabase";
 import { authHandoffEncryptionSecret } from "./runtimeConfig";
 import type { Db } from "./supabase";
@@ -52,7 +52,7 @@ function associatedData(
 }
 
 function encryptSession(
-  session: Pick<Session, "access_token" | "refresh_token">,
+  session: SessionTokens,
   context: Pick<
     StoredHandoff,
     "user_id" | "ticket_hash" | "request_id" | "origin"
@@ -123,7 +123,7 @@ export async function issueAuthHandoff(input: {
   userId: string;
   requestId: string;
   origin: string;
-  session: Session;
+  session: SessionTokens;
   db?: Db;
 }): Promise<string> {
   const db = input.db ?? createServerSupabase();

@@ -246,7 +246,7 @@ function makeDb(selectData: unknown[] = []) {
         selects,
         trace,
         from,
-        auth: { admin: { deleteUser: authDeleteUser } },
+        auth: { deleteUser: authDeleteUser },
     };
 }
 
@@ -323,11 +323,12 @@ describe("handleAccountDelete", () => {
             handleAccountDelete(
                 db as never,
                 JOB("account.delete", { userId: "u1", userEmail: "u@x.test" }),
+                db.auth as never,
             ),
         ).rejects.toThrow(NonRetryableJobError);
 
         expect(deleteUserAccountData).not.toHaveBeenCalled();
-        expect(db.auth.admin.deleteUser).not.toHaveBeenCalled();
+        expect(db.auth.deleteUser).not.toHaveBeenCalled();
         expect(db.deletes).toHaveLength(0);
     });
 
@@ -336,6 +337,7 @@ describe("handleAccountDelete", () => {
         await handleAccountDelete(
             db as never,
             JOB("account.delete", { userId: "u1", userEmail: "u@x.test" }),
+            db.auth as never,
         );
         expect(deleteUserAccountData).toHaveBeenCalledWith(db, "u1", "u@x.test");
         // Three purge deletes (direct user, audit base, and memory actor),
@@ -363,16 +365,17 @@ describe("handleAccountDelete", () => {
         await handleAccountDelete(
             db as never,
             JOB("account.delete", { userId: "u1", userEmail: "u@x.test" }),
+            db.auth as never,
         );
 
-        expect(db.auth.admin.deleteUser).toHaveBeenCalledWith("u1");
+        expect(db.auth.deleteUser).toHaveBeenCalledWith("u1");
         expect(db.trace[0]).toBe("cascade");
         expect(db.trace.at(-1)).toBe("auth.deleteUser");
     });
 
     it("treats an already-deleted auth user as success (a retry got this far)", async () => {
         const db = makeDb([]);
-        db.auth.admin.deleteUser.mockResolvedValue({
+        db.auth.deleteUser.mockResolvedValue({
             error: { message: "User not found" },
         });
 
@@ -380,13 +383,14 @@ describe("handleAccountDelete", () => {
             handleAccountDelete(
                 db as never,
                 JOB("account.delete", { userId: "u1" }),
+                db.auth as never,
             ),
         ).resolves.toBeUndefined();
     });
 
     it("throws when the auth user cannot be deleted, so the job retries", async () => {
         const db = makeDb([]);
-        db.auth.admin.deleteUser.mockResolvedValue({
+        db.auth.deleteUser.mockResolvedValue({
             error: { message: "gotrue unavailable" },
         });
 
@@ -394,6 +398,7 @@ describe("handleAccountDelete", () => {
             handleAccountDelete(
                 db as never,
                 JOB("account.delete", { userId: "u1" }),
+                db.auth as never,
             ),
         ).rejects.toThrow(/gotrue unavailable/);
     });
@@ -405,6 +410,7 @@ describe("handleAccountDelete", () => {
         await handleAccountDelete(
             db as never,
             JOB("account.delete", { userId: "u1" }),
+            db.auth as never,
         );
         expect(deleteFile).toHaveBeenCalledWith("exports/u1/e1.json");
     });
@@ -423,13 +429,14 @@ describe("handleAccountDelete", () => {
             handleAccountDelete(
                 db as never,
                 JOB("account.delete", { userId: "u1" }),
+                db.auth as never,
             ),
         ).rejects.toThrow(/export artifact/);
 
         // No db_jobs purge ran (rows keep pointing at the surviving file)
         // and the auth user survives, so the job stays retryable.
         expect(db.deletes).toHaveLength(0);
-        expect(db.auth.admin.deleteUser).not.toHaveBeenCalled();
+        expect(db.auth.deleteUser).not.toHaveBeenCalled();
     });
 
     it("deletes export artifacts BEFORE the row purge that erases their pointers", async () => {
@@ -443,6 +450,7 @@ describe("handleAccountDelete", () => {
         await handleAccountDelete(
             db as never,
             JOB("account.delete", { userId: "u1" }),
+            db.auth as never,
         );
 
         const fileAt = db.trace.indexOf("file:exports/u1/e1.json");

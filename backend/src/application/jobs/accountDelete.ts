@@ -3,6 +3,8 @@ import { deleteUserAccountData, listOrgsBlockingAccountDeletion, } from "../acco
 import { NonRetryableJobError } from "../../lib/dbq/runner";
 import { mapWithConcurrency } from "../../lib/concurrency";
 import { deleteFile } from "../../lib/storage";
+import { createAdminAuth } from "../../lib/auth/admin";
+import type { AdminAuth } from "../../lib/auth/types";
 import { exportArtifactPaths } from "../../lib/dbq/exportJob";
 import { DbJobDeferredError, type Db, type DbJob } from "../../lib/dbq/types";
 /** How long the deletion waits before looking again whether an export ended. */
@@ -52,7 +54,11 @@ async function endUnfinishedExports(db: Db, userId: string): Promise<void> {
     );
 }
 
-export async function handleAccountDelete(db: Db, job: DbJob): Promise<void> {
+export async function handleAccountDelete(
+    db: Db,
+    job: DbJob,
+    auth: AdminAuth = createAdminAuth(),
+): Promise<void> {
     const userId = job.payload.userId as string | undefined;
     if (!userId) return;
     const userEmail = (job.payload.userEmail as string | undefined) ?? null;
@@ -207,7 +213,7 @@ export async function handleAccountDelete(db: Db, job: DbJob): Promise<void> {
     // The data cascade removes personal content and detaches retained
     // organization content first. Version triggers preserve cleanup intent;
     // only after that work succeeds do we remove the authentication identity.
-    const { error } = await db.auth.admin.deleteUser(userId);
+    const { error } = await auth.deleteUser(userId);
     // "not found" is success: a previous attempt got this far before dying.
     if (error && !/not\s*found/i.test(error.message))
         throw new Error(`Failed to delete auth user: ${error.message}`);

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createClient } from "@supabase/supabase-js";
+import type { Db } from "../supabase";
 import {
     canManageOrgRole,
     checkProjectAccess,
@@ -502,7 +503,7 @@ describe("bounded document access lookups", () => {
                 docs.map((doc) => doc.id),
                 "reviewer",
                 "reviewer@example.com",
-                db,
+                db as unknown as Db,
             ),
         ).resolves.toEqual(docs.map((doc) => doc.id));
     });

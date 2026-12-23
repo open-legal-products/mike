@@ -5,13 +5,20 @@ import {
   serializeCookieHeader,
   type CookieOptions,
 } from "@supabase/ssr";
-import type { SupabaseClient, User } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SessionUser } from "./auth/types";
 import { requestOriginIsWordAddin } from "./origins";
 import { supabaseSessionConfiguration } from "./runtimeConfig";
 import { refreshKey, singleFlightRefreshFetch } from "./authRefresh";
 import { AppError } from "./appError";
 import { requestRoutePattern } from "./observability/sentry";
 import { log } from "./log";
+
+/**
+ * One request's GoTrue session: sign-in, MFA and account settings. It is not
+ * a data handle, although the client behind it is a full supabase-js one.
+ */
+export type GoTrueSessionClient = Pick<SupabaseClient, "auth">;
 
 const AUTH_COOKIE_BASE_NAME = "mike-session";
 const refreshFetch = singleFlightRefreshFetch();
@@ -118,14 +125,14 @@ function refreshFetchForVerifiedUser(res: Response, onRejected: () => void): typ
 }
 
 /**
- * Creates an isolated Supabase client for one HTTP request. Session and PKCE
+ * Creates an isolated GoTrue session client for one HTTP request. Session and PKCE
  * state are stored only in server-set HttpOnly cookies; no browser Supabase
  * client is involved.
  */
 export function createRequestSupabase(
   req: Request,
   res: Response,
-): SupabaseClient {
+): GoTrueSessionClient {
   const { url, key } = authConfiguration();
   const cookieOptions = requestCookieOptions(req);
   let sessionRejected = false;
@@ -192,7 +199,7 @@ export interface PublicAuthUser {
   passwordPending: boolean;
 }
 
-export function publicAuthUser(user: User): PublicAuthUser {
+export function publicAuthUser(user: SessionUser): PublicAuthUser {
   return {
     id: user.id,
     email: user.email ?? "",

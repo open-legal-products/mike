@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createRequestAuth } from "../../lib/auth/request";
+import type { Db } from "../../lib/supabase";
+import { stackAccounts, stackAsUser, stackDb, stackSignIn } from "../helpers/stack";
 
 // Stack-level integration test: exercises the REAL Supabase stack (GoTrue auth +
 // Postgres RLS) rather than mocks. This is the harness that makes pinning a fixed
@@ -67,32 +69,23 @@ maybeDescribe("Supabase stack — auth contract + RLS deny-all firewall", () => 
   const emailA = `stack-a-${Date.now()}@test.local`;
   const emailB = `stack-b-${Date.now()}@test.local`;
 
-  let admin: SupabaseClient; // service-role: BYPASSRLS, the app's data path
+  let admin: Db; // service-role: BYPASSRLS, the app's data path
   let userA = "";
   let userB = "";
   let tokenA = "";
   let projectId = "";
 
-  // A client acting as a signed-in end user (anon key + the user's JWT): this is
-  // the path RLS must fence off.
-  const asUser = (token: string) =>
-    createClient(url!, anonKey!, {
-      auth: { persistSession: false, autoRefreshToken: false },
-      global: { headers: { Authorization: `Bearer ${token}` } },
-    });
-
   beforeAll(async () => {
-    admin = createClient(url!, serviceKey!, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+    admin = stackDb();
+    const accounts = stackAccounts();
 
-    const a = await admin.auth.admin.createUser({
+    const a = await accounts.createUser({
       email: emailA,
       password,
       email_confirm: true,
       user_metadata: { full_name: "Google Stack User" },
     });
-    const b = await admin.auth.admin.createUser({
+    const b = await accounts.createUser({
       email: emailB,
       password,
       email_confirm: true,
@@ -104,13 +97,7 @@ maybeDescribe("Supabase stack — auth contract + RLS deny-all firewall", () => 
 
     // Sign in as A to get a real access token (the token the API middleware
     // validates via auth.getUser).
-    const signIn = await createClient(url!, anonKey!, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    }).auth.signInWithPassword({ email: emailA, password });
-    if (signIn.error || !signIn.data.session) {
-      throw signIn.error ?? new Error("no session for A");
-    }
-    tokenA = signIn.data.session.access_token;
+    tokenA = await stackSignIn(emailA, password);
 
     // Seed one row owned by A via the service role (the app's real write path).
     const proj = await admin
@@ -124,15 +111,15 @@ maybeDescribe("Supabase stack — auth contract + RLS deny-all firewall", () => 
 
   afterAll(async () => {
     if (projectId) await admin.from("projects").delete().eq("id", projectId);
-    if (userA) await admin.auth.admin.deleteUser(userA);
-    if (userB) await admin.auth.admin.deleteUser(userB);
+    if (userA) await stackAccounts().deleteUser(userA);
+    if (userB) await stackAccounts().deleteUser(userB);
   });
 
   it("auth contract: the access token resolves to its user (middleware path)", async () => {
-    const { data, error } = await admin.auth.getUser(tokenA);
+    const { user, error } = await createRequestAuth().verifyToken(tokenA);
     expect(error).toBeNull();
-    expect(data.user?.id).toBe(userA);
-    expect(data.user?.email).toBe(emailA);
+    expect(user?.id).toBe(userA);
+    expect(user?.email).toBe(emailA);
   });
 
   it("review history sorts updates and reports only authorized complete tables", async () => {
@@ -176,7 +163,7 @@ maybeDescribe("Supabase stack — auth contract + RLS deny-all firewall", () => 
       expect(denied.error).toBeNull();
       expect(denied.data).toEqual([]);
       // Knowing ids and passing someone else's identity cannot bypass the API.
-      const direct = await asUser(tokenA).rpc("get_tabular_review_history_status", statusArgs);
+      const direct = await stackAsUser(tokenA).rpc("get_tabular_review_history_status", statusArgs);
       expect(direct.error).not.toBeNull();
     } finally {
       await admin.from("tabular_reviews").delete().in("id", [oldId, recentId]);
@@ -201,14 +188,14 @@ maybeDescribe("Supabase stack — auth contract + RLS deny-all firewall", () => 
 
     // …but the owner, going through the user/anon path, sees zero rows —
     // deny-all RLS is the firewall; the app must use the service role.
-    const owner = await asUser(tokenA)
+    const owner = await stackAsUser(tokenA)
       .from("projects")
       .select("id")
       .eq("id", projectId);
     expect(owner.data ?? []).toHaveLength(0);
 
     // And the owner's profile (if any) is equally invisible to the user path.
-    const prof = await asUser(tokenA)
+    const prof = await stackAsUser(tokenA)
       .from("user_profiles")
       .select("user_id")
       .eq("user_id", userA);
@@ -216,12 +203,9 @@ maybeDescribe("Supabase stack — auth contract + RLS deny-all firewall", () => 
   });
 
   it("tenant isolation: user B cannot read user A's project via the user path", async () => {
-    const signInB = await createClient(url!, anonKey!, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    }).auth.signInWithPassword({ email: emailB, password });
-    const tokenB = signInB.data.session!.access_token;
+    const tokenB = await stackSignIn(emailB, password);
 
-    const cross = await asUser(tokenB)
+    const cross = await stackAsUser(tokenB)
       .from("projects")
       .select("id")
       .eq("id", projectId);
@@ -450,16 +434,10 @@ maybeDescribe("Supabase stack — auth contract + RLS deny-all firewall", () => 
         expect(stored.error).toBeNull();
         expect(stored.data).toMatchObject({ ...row, ...patch });
 
-        const signedInB = await createClient(url!, anonKey!, {
-          auth: { persistSession: false, autoRefreshToken: false },
-        }).auth.signInWithPassword({ email: emailB, password });
-        expect(signedInB.error).toBeNull();
         const clients = [
-          createClient(url!, anonKey!, {
-            auth: { persistSession: false, autoRefreshToken: false },
-          }),
-          asUser(tokenA),
-          asUser(signedInB.data.session!.access_token),
+          stackAsUser(null),
+          stackAsUser(tokenA),
+          stackAsUser(await stackSignIn(emailB, password)),
         ];
         for (const client of clients) {
           const read = await client.from(table).select("*").eq("id", rowId);
@@ -500,12 +478,17 @@ maybeDescribe("Supabase stack — auth contract + RLS deny-all firewall", () => 
   );
 
   it("leak sweep: no public table returns rows to the authenticated user path", async () => {
-    const client = asUser(tokenA);
+    const client = stackAsUser(tokenA);
     const leaks: string[] = [];
+    // Refusals only: a sweep that never reached the database proves nothing.
+    const refusals = new Set(["42501", "42P01", "PGRST205"]);
+    const unanswered: string[] = [];
     for (const table of PUBLIC_TABLES) {
-      const { data } = await client.from(table).select("*").limit(1);
+      const { data, error } = await client.from(table).select("*").limit(1);
       if ((data ?? []).length > 0) leaks.push(table);
+      if (error && !refusals.has(error.code)) unanswered.push(`${table}: ${error?.code}`);
     }
+    expect(unanswered).toEqual([]);
     // Any table returning rows to a normal user means RLS is missing or a
     // policy is permissive — the exact regression this guards against.
     expect(leaks).toEqual([]);

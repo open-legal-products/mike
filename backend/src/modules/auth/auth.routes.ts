@@ -1,13 +1,14 @@
 // HTTP layer for the auth module.
 //
 // Everything that genuinely needs req/res lives here: creating the
-// cookie-bearing Supabase client, clearing auth cookies, reading the request
+// cookie-bearing session client, clearing auth cookies, reading the request
 // origin, and rendering GoTrue's errors as safe responses. The payload
-// schemas, the redirect-URL construction, and the GoTrue calls themselves are
+// schemas, the redirect-URL construction, and the session calls themselves are
 // in auth.service.ts.
 
 import { Router, type Request, type Response } from "express";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { createAdminAuth } from "../../lib/auth/admin";
+import type { SessionClient } from "../../lib/auth/types";
 import {
   clearRequestAuthCookies,
   createRequestSupabase,
@@ -30,7 +31,6 @@ import {
 } from "../../lib/disposableEmail";
 import { reportError, setOperation } from "../../lib/observability/sentry";
 import { requestOriginIsWordAddin } from "../../lib/origins";
-import { createServerSupabase } from "../../lib/supabase";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
 import { requireTrustedOrigin } from "../../middleware/trustedOrigin";
@@ -187,8 +187,8 @@ function invalidBody(
   res.status(400).json(describeAuthValidationIssues(issues ?? []));
 }
 
-function cookieClient(req: Request, res: Response): SupabaseClient | null {
-  const client = res.locals.authClient as SupabaseClient | undefined;
+function cookieClient(req: Request, res: Response): SessionClient | null {
+  const client = res.locals.authClient as SessionClient | undefined;
   if (!client || res.locals.authSource !== "cookie") {
     res.status(401).json({
       code: "cookie_session_required",
@@ -256,7 +256,7 @@ authRouter.post("/signup", asyncRoute(async (req, res) => {
 authRouter.get("/options", asyncRoute(async (_req, res) => {
   setOperation("auth.options");
   try {
-    res.json(await signInOptions(createServerSupabase()));
+    res.json(await signInOptions(createAdminAuth()));
   } catch (error) {
     sendInternalError(
       res,
@@ -275,7 +275,7 @@ authRouter.post("/setup", asyncRoute(async (req, res) => {
 
   let result: Awaited<ReturnType<typeof createFirstAccount>>;
   try {
-    result = await createFirstAccount(createServerSupabase(), parsed.data);
+    result = await createFirstAccount(createAdminAuth(), parsed.data);
   } catch (error) {
     return sendInternalError(
       res,
