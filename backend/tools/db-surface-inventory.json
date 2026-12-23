@@ -1,19 +1,19 @@
 {
   "generatedBy": "backend/tools/db-surface-inventory.mjs",
   "handleMembers": {
-    "from": 741,
+    "from": 742,
     "rpc": 104
   },
   "builderMethods": {
     "verbs": {
       "delete": 99,
       "insert": 50,
-      "select": 532,
+      "select": 533,
       "update": 140,
       "upsert": 21
     },
     "filters": {
-      "eq": 924,
+      "eq": 926,
       "filter": 26,
       "gt": 12,
       "gte": 3,
@@ -28,7 +28,7 @@
     },
     "modifiers": {
       "limit": 36,
-      "maybeSingle": 158,
+      "maybeSingle": 159,
       "order": 70,
       "range": 12,
       "single": 88,
@@ -134,7 +134,7 @@
     "user_mcp_oauth_states": 6,
     "user_mcp_oauth_tokens": 9,
     "user_mcp_tool_audit_logs": 2,
-    "user_profiles": 50,
+    "user_profiles": 51,
     "user_router_models": 2,
     "word_chat_messages": 14,
     "word_chats": 10,
@@ -1922,7 +1922,7 @@
     "code": 59,
     "details": 1,
     "hint": 1,
-    "message": 115,
+    "message": 114,
     "name": 4,
     "status": 2
   },
