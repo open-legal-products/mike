@@ -408,7 +408,17 @@ const wordWorkspaceMigration = readFileSync(
   "utf8",
 );
 
+// The trigger that starts a new account's memory, redefined since as well.
+const triggerMigration = readFileSync(
+  resolve(backendRoot, "migrations/20261222_02_owner_rights_triggers.sql"),
+  "utf8",
+);
+
 describe("per-workspace memory SQL", () => {
+  it("a fresh install defines initialize_new_user_memory exactly as the trigger migration does", () => {
+    expect(functionBody(schemaSql, "initialize_new_user_memory")).toBe(functionBody(triggerMigration, "initialize_new_user_memory"));
+  });
+
   it.each(["memory_source_org_id", "memory_source_allows_app_memory"])(
     "a fresh install defines %s exactly as the Word workspace migration does",
     (name) => {
@@ -420,7 +430,6 @@ describe("per-workspace memory SQL", () => {
 
   it.each([
     "ensure_user_memory_file",
-    "initialize_new_user_memory",
     "write_memory_file",
     "schedule_memory_consolidation",
     "refresh_memory_file_status",
