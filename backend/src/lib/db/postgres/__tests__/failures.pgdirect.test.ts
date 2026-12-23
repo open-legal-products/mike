@@ -500,12 +500,70 @@ describeStack("the direct driver when the database fails", () => {
         expect((failure as Error).message).toContain("alter role \"zz_limited\" bypassrls");
         expect((failure as Error).message).toContain("search_path does not include public");
         expect((failure as Error).message).toContain("Europe/Paris, not UTC");
-        // What the check is for: no error, no rows.
+        // Were it used all the same, it would be told.
         expect(await open({ connectionString }).db.rpc("zz_scalars", { n: 1 })).toMatchObject({ data: [1] });
-        expect(await open({ connectionString }).db.from("projects").select("id")).toMatchObject({ data: [], error: null });
+        expect(await open({ connectionString }).db.from("projects").select("id")).toMatchObject({ data: null, error: { code: "42501" } });
       } finally {
         await drop("zz_limited");
       }
+    });
+
+    // The check above is of one connection, at startup. Rows that go missing
+    // later would read as "no such account, no second factor asked for".
+    it("has every later connection say so when row-level security starts to apply", async () => {
+      const pg = open();
+      await pg.verify();
+      expect((await pg.db.from("projects").select("id")).data).not.toEqual([]);
+      await stack.owners.direct.query("alter role mike_app nobypassrls");
+      try {
+        await terminate();
+        for (const { db } of [pg, open()]) {
+          expect(await db.from("projects").select("id")).toMatchObject({
+            data: null, error: { code: "42501", message: expect.stringContaining("row-level security") },
+          });
+          expect((await db.from("projects").update({ name: "x" }).eq("id", id("projects", 1))).error?.code).toBe("42501");
+        }
+      } finally {
+        await stack.owners.direct.query("alter role mike_app bypassrls");
+      }
+    });
+
+    it("refuses a login that can reach the migration ledger, reset a sequence or create in its search path", async () => {
+      const refusal = async (connectionString = stack.directUrl) =>
+        ((await open({ connectionString }).verify().catch((error: Error) => error)) as Error | undefined)?.message;
+      const { direct } = stack.owners;
+      const { rows: [{ name: sequence }] } = await direct.query(
+        "select oid::regclass::text as name from pg_class where relnamespace = 'public'::regnamespace and relkind = 'S' order by 1 limit 1");
+      const LEDGER = "it can reach schema_migrations";
+      for (const [privilege, reason] of [
+        ["select on public.schema_migrations", LEDGER],
+        ["insert on public.schema_migrations", LEDGER],
+        ["update (filename) on public.schema_migrations", LEDGER],
+        ["delete on public.schema_migrations", LEDGER],
+        [`update on sequence ${sequence}`, `it can set ${sequence}`],
+        ["create on schema public", "it can create objects in public"],
+      ]) {
+        for (const grantee of ["service_role", "mike_app", "public"]) {
+          await direct.query(`grant ${privilege} to ${grantee}`);
+          try {
+            expect((await refusal()) ?? "accepted", `${privilege} to ${grantee}`).toContain(reason);
+          } finally {
+            await direct.query(`revoke ${privilege} from ${grantee}`);
+          }
+        }
+      }
+      await direct.query("create schema zz_first; grant usage on schema zz_first to mike_app");
+      try {
+        const path = (schemas: string) => urlWith((url) => url.searchParams.set("options", `-c search_path=${schemas}`));
+        expect(await refusal(path("zz_first,public"))).toContain("its search_path finds zz_first before public");
+        // Behind public it hides nothing, as long as it cannot be filled.
+        expect(await refusal(path("public,zz_first"))).toBeUndefined();
+        await direct.query("grant create on schema zz_first to service_role");
+        expect(await refusal(path("public,zz_first"))).toContain("it can create objects in zz_first");
+      } finally {
+        await direct.query("drop schema zz_first");
+      }
+      expect(await refusal()).toBeUndefined();
     });
 
     it("reports an unreachable database as that", async () => {

@@ -55,10 +55,24 @@ select
      and exists (select from member_of r where pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE'))
      and exists (select from member_of r where pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE'))
   ) as owner_triggers,
+  exists (select from member_of r cross join pg_catalog.to_regclass('public.schema_migrations') ledger
+   where pg_catalog.has_table_privilege(r.oid, ledger, 'SELECT, INSERT, UPDATE, DELETE')
+     or pg_catalog.has_any_column_privilege(r.oid, ledger, 'SELECT, INSERT, UPDATE')) as reaches_ledger,
+  (select pg_catalog.string_agg(c.oid::pg_catalog.regclass::text, ', ' order by c.oid::pg_catalog.regclass::text)
+   from pg_catalog.pg_class c
+   where c.relnamespace = pg_catalog.to_regnamespace('public') and c.relkind = 'S'
+     and exists (select from member_of r where pg_catalog.has_sequence_privilege(r.oid, c.oid, 'UPDATE'))) as sets_sequences,
+  (select pg_catalog.string_agg(n.nspname, ', ' order by n.nspname) from pg_catalog.pg_namespace n
+   where n.nspname = any (pg_catalog.current_schemas(false) || 'public'::name)
+     and exists (select from member_of r where pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE'))) as creates_in,
   pg_catalog.pg_is_in_recovery() as standby,
   pg_catalog.current_setting('default_transaction_read_only') as read_only,
   pg_catalog.current_setting('TimeZone') as timezone,
   'public' = any (pg_catalog.current_schemas(false)) as resolves_public,
+  (select pg_catalog.string_agg(s.name, ', ' order by s.at)
+   from pg_catalog.unnest(pg_catalog.current_schemas(false)) with ordinality s (name, at)
+   where s.name <> 'pg_catalog'
+     and s.at < pg_catalog.array_position(pg_catalog.current_schemas(false), 'public'::name)) as before_public,
   (select count(*) from pg_catalog.pg_class c
    where c.relnamespace = pg_catalog.to_regnamespace('public') and c.relkind in ('r', 'p')) as tables,
   (select count(*) from pg_catalog.pg_class c
@@ -77,6 +91,9 @@ const RESTORE_GRANTS = "run backend/scripts/migrate.sh up, as the database's own
  * session's midnight, and database functions resolve table names through the
  * search path. The second would work, and hand whoever gets into the backend
  * the schema, the migration ledger and the server's other roles as well.
+ *
+ * This is one connection, once. That later ones do not lose rows unnoticed is
+ * seen to where they are opened (./pool.ts).
  *
  * Refuse a server that takes no writes, too. Everything read above looks the
  * same there, and the first login or job would be what finds out.
@@ -115,6 +132,21 @@ export async function verifyRole(connections: Connections): Promise<void> {
     if (role.owner_triggers) {
       problems.push(`it may attach ${role.owner_triggers} to a table of its own, and so act as the owner; ${RESTORE_GRANTS}`);
     }
+    if (role.reaches_ledger === "t") {
+      problems.push(
+        "it can reach schema_migrations, which says what migrate.sh has still to run; as the database's owner: revoke all on public.schema_migrations from service_role, or from whom else it has that",
+      );
+    }
+    if (role.sets_sequences) {
+      problems.push(
+        `it can set ${role.sets_sequences}, which could make new rows collide with old ones; as the database's owner: revoke update on all sequences in schema public from service_role`,
+      );
+    }
+    if (role.creates_in) {
+      problems.push(
+        `it can create objects in ${role.creates_in}, where the names in Mike's own functions are looked up; as the owner of each: revoke create on that schema from public, or from whom else it has that`,
+      );
+    }
     if (role.bypasses !== "t" && Number(role.hidden) > 0) {
       problems.push(
         `row-level security hides ${role.hidden} of ${role.tables} tables from it; run as a superuser: alter role ${name} bypassrls`,
@@ -130,6 +162,9 @@ export async function verifyRole(connections: Connections): Promise<void> {
   }
   if (role.resolves_public !== "t") {
     problems.push(`its search_path does not include public; run: alter role ${name} set search_path = public`);
+  }
+  if (role.before_public) {
+    problems.push(`its search_path finds ${role.before_public} before public; run: alter role ${name} set search_path = public`);
   }
   if (!UTC.has((role.timezone ?? "").toUpperCase())) {
     problems.push(`its time zone is ${role.timezone}, not UTC; run: alter role ${name} set timezone = 'UTC'`);

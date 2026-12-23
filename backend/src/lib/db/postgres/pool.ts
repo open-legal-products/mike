@@ -104,6 +104,11 @@ export class Connections {
       query_timeout: answerMs,
       // Lets read() send its statement and COMMIT without waiting in between.
       pipeline: true,
+      // The boot check looks at one connection (./role.ts), and what a role may
+      // do can change under a running backend. If row-level security starts to
+      // apply to it, Postgres is to say so. It would otherwise leave rows out,
+      // and an account without rows is one that asks for no second factor.
+      onConnect: (client) => client.query("SET row_security = off") as unknown as void,
       // One-shot jobs end when their work does; the server and the worker hold
       // the event loop open themselves.
       allowExitOnIdle: true,

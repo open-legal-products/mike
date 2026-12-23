@@ -53,8 +53,12 @@ do, if the role:
 - has `TRIGGER`, `TRUNCATE` or `REFERENCES` on any table, or may run a trigger
   function that acts as the owner: either way the role could have the owner run
   its code
+- can create objects in `public` or in another schema on its `search_path`, which
+  comes to the same
+- can read or change the migration ledger, `schema_migrations`, or set a sequence
 - would have rows hidden from it by row-level security
-- has another `search_path` or time zone than the prelude sets
+- has no `public` on its `search_path`, another schema ahead of it, or a time zone
+  other than UTC
 - cannot write: the server is a standby, or `default_transaction_read_only` is on
 
 It checks the role the connection logged in as, not only the one it acts as, so
@@ -62,6 +66,12 @@ an owner's login with `?options=-c role=mike_app` on the URL is refused too. Whe
 a privilege is what is wrong, `migrate.sh up` takes back what Mike's schema once
 granted; what someone granted by hand has to be revoked by hand. Compose and
 Vercel deployments [grant such privileges themselves](#compose-and-vercel).
+
+This check is of one connection, at startup. A privilege given to the role later is
+noticed at the next start. `BYPASSRLS` taken from it is noticed at once: every
+connection has `row_security` off, which has Postgres refuse a query (`42501`)
+that it would otherwise answer without the rows. A transaction pooler can lose
+that setting, so behind one also run `alter role mike_app set row_security = off`.
 
 - **Connections.** Each process and each worker thread opens up to 10, when it
   first needs them. The default setup is one process with two worker threads, so
@@ -146,8 +156,9 @@ they are made for Supabase's roles: `db-init` in `docker-compose.yml` and
 `backend/scripts/vercel-start.sh` run `grant all privileges on all tables in schema
 public to service_role` after the migrations, every time they start. `mike_app` is a
 member of `service_role`, so that gives it `TRIGGER`, `TRUNCATE` and `REFERENCES`
-and the migration ledger, undoes `20261222_02_owner_rights_triggers.sql`, and has a
-backend with `DB_DRIVER=postgres` refuse to start.
+and the migration ledger; the same grant on all sequences lets it set them. That
+undoes `20261222_02_owner_rights_triggers.sql`, and has a backend with
+`DB_DRIVER=postgres` refuse to start.
 
 So prepare and migrate a database for `DB_DRIVER=postgres` with those steps, not
 with these two scripts. On one they have touched, `migrate.sh up` does not
@@ -157,6 +168,7 @@ each time one of them has run:
 ```sql
 revoke trigger, truncate, references on all tables in schema public from service_role;
 revoke all on public.schema_migrations from service_role;
+revoke update on all sequences in schema public from service_role;
 ```
 
 ## Run the stack locally
