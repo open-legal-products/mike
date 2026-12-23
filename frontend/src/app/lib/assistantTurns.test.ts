@@ -285,6 +285,7 @@ describe("resuming a server-owned turn after a reload", () => {
         controller.enqueue(encoder.encode(`id: ${seq}\ndata: ${JSON.stringify(data)}\n\n`)),
       /** A comment line: wakes the reader without carrying a frame. */
       keepAlive: () => controller.enqueue(encoder.encode(": keep-alive\n\n")),
+      close: () => controller.close(),
       done: (seq: number) => {
         controller.enqueue(encoder.encode(`id: ${seq}\ndata: [DONE]\n\n`));
         controller.close();
@@ -325,6 +326,37 @@ describe("resuming a server-owned turn after a reload", () => {
       expect(hasAssistantTurn("a")).toBe(false);
     } finally {
       getChatMock.mockReset(); streamChatTurnMock.mockReset();
+    }
+  });
+
+  it("keeps a reload's turn live across clean EOF and resumes after its last frame", async () => {
+    vi.useFakeTimers();
+    const first = controllableStream();
+    const next = controllableStream();
+    streamChatTurnMock.mockResolvedValueOnce(first.response).mockResolvedValueOnce(next.response);
+    try {
+      resumeAssistantTurn("a", active);
+      const live = getAssistantTurn("a")!;
+      first.send(1, { type: "content_delta", text: "Partial" });
+      first.close();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(live.finished).toBe(false);
+      expect(text(live.assistant)).toBe("Partial");
+      await vi.advanceTimersByTimeAsync(400);
+      expect(streamChatTurnMock).toHaveBeenCalledTimes(2);
+      expect(streamChatTurnMock).toHaveBeenNthCalledWith(2, {
+        chatId: "a", turnId: "turn-1", from: 2, signal: expect.any(AbortSignal),
+      });
+      next.send(2, { type: "content_delta", text: " and the rest" });
+      next.done(3);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(text(live.assistant)).toBe("Partial and the rest");
+      expect(live.assistant.error).toBeUndefined();
+      expect(live.finished).toBe(true);
+      expect(hasAssistantTurn("a")).toBe(false);
+    } finally {
+      streamChatTurnMock.mockReset();
+      vi.useRealTimers();
     }
   });
 

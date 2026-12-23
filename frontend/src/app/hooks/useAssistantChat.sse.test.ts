@@ -468,6 +468,7 @@ describe("useAssistantChat SSE parsing", () => {
             'data: {"type":"chat_id","chatId":"c-42"}\n' +
                 'data: {"type":"content_delta","text":"A"}\n' +
                 'data: {"type":"content_delta","text":"B"}\n\n',
+            "data: [DONE]\n\n",
         ]);
 
         // The streamed chat id is surfaced as the handleChat return value...
@@ -483,6 +484,7 @@ describe("useAssistantChat SSE parsing", () => {
             'data: {"type":"chat_id","chatId":"c-42"}\n\n',
             'data: {"type":"chat_title","chatId":"c-42","title":"German Liquidity Review"}\n\n',
             'data: {"type":"content_delta","text":"Still streaming"}\n\n',
+            "data: [DONE]\n\n",
         ]);
 
         expect(updateChatTitleMock).toHaveBeenCalledWith(
@@ -495,6 +497,7 @@ describe("useAssistantChat SSE parsing", () => {
         const { assistant } = await sendAndGetAssistant([
             'data: {"type":"doc_find_start","filename":"agreement.pdf","document_id":"document-1","version_id":"version-2","version_number":2,"query":"termination"}\n\n',
             'data: {"type":"doc_find","filename":"agreement.pdf","document_id":"document-1","version_id":"version-2","version_number":2,"query":"termination","total_matches":2}\n\n',
+            "data: [DONE]\n\n",
         ]);
 
         expect(assistant?.events).toContainEqual({
@@ -514,6 +517,7 @@ describe("useAssistantChat SSE parsing", () => {
             'data: {"type":"reasoning_delta","text":"Let me "}\n\n',
             'data: {"type":"reasoning_delta","text":"think."}\n\n',
             'data: {"type":"content_delta","text":"Done."}\n\n',
+            "data: [DONE]\n\n",
         ]);
 
         expect(assistant?.events).toEqual([
@@ -559,7 +563,8 @@ describe("useAssistantChat SSE parsing", () => {
         expect(assistant?.error).toBe("Sorry, something went wrong.");
     });
 
-    it("parses a final event when the stream ends without a trailing newline", async () => {
+    it("retains a final unterminated event while surfacing the incomplete turn", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         const { assistant } = await sendAndGetAssistant([
             'data: {"type":"content_delta","text":"head "}\n\n',
             // EOF right after the JSON — no \n. The done-branch decoder flush
@@ -568,8 +573,10 @@ describe("useAssistantChat SSE parsing", () => {
         ]);
 
         expect(assistant?.events).toEqual([
-            { type: "content", text: "head tail", isStreaming: true },
+            { type: "content", text: "head tail" },
         ]);
+        expect(assistant?.error).toContain("may still be running");
+        warn.mockRestore();
     });
 
     it("ignores malformed JSON lines and keeps consuming the stream", async () => {
@@ -577,6 +584,7 @@ describe("useAssistantChat SSE parsing", () => {
         const { assistant } = await sendAndGetAssistant([
             "data: {not json}\n\n",
             'data: {"type":"content_delta","text":"still here"}\n\n',
+            "data: [DONE]\n\n",
         ]);
         warn.mockRestore();
 
@@ -589,6 +597,7 @@ describe("useAssistantChat SSE parsing", () => {
         const { assistant } = await sendAndGetAssistant([
             'data: {"type":"content_delta","text":"Cited."}\n\n',
             'data: {"type":"citations","status":"final","citations":[{"ref":1}]}\n\n',
+            "data: [DONE]\n\n",
         ]);
 
         expect(assistant?.citations).toEqual([{ ref: 1 }]);
