@@ -114,9 +114,16 @@ export class Connections {
       // do can change under a running backend. If row-level security starts to
       // apply to it, Postgres is to say so. It would otherwise leave rows out,
       // and an account without rows is one that asks for no second factor.
-      onConnect: (client) => {
-        const left = (client as unknown as { openBy: number }).openBy - Date.now();
-        return client.query({ text: "SET row_security = off", query_timeout: Math.max(1, left) } as QueryConfig) as unknown as void;
+      onConnect: async (client) => {
+        const { openBy, connection } = client as unknown as { openBy: number; connection: Connection };
+        try {
+          await client.query({ text: "SET row_security = off", query_timeout: Math.max(1, openBy - Date.now()) } as QueryConfig);
+        } catch (error) {
+          // pg-pool says that this failed only once the connection is gone, and
+          // for that it waits for the other side to close it as well.
+          connection.stream.destroy();
+          throw error;
+        }
       },
       // One-shot jobs end when their work does; the server and the worker hold
       // the event loop open themselves.
