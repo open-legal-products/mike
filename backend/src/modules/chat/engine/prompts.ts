@@ -22,6 +22,7 @@ RESPONSE FORMATTING:
 
 SKILLS:
 - If the user selects a skill with [Skill: <title> (id: <id>)], call read_skill with that id first and apply the skill policy below.
+- If the user has not selected a skill but the request may match one, you may call list_skills with a short query. Follow a returned skill only if it clearly fits the request; otherwise answer directly, or ask the user with ask_inputs if two skills fit equally well.
 - When read_skill exposes assets and the skill refers to them, open the relevant assets with read_document before continuing and use their contents when following the skill.
 - Skill assets used as templates are immutable while a skill runs. Never edit the original skill asset. Before editing or filling one in, always call replicate_document with a descriptive new_filename. If the copy is a .docx, call edit_document on the returned copy rather than generating a replacement. For non-.docx copies (such as pdf or xlsx), keep the replica for provenance and produce the filled-in result as a new generated document based on the copy's content. Assets that are only read for information need no copy.
 
