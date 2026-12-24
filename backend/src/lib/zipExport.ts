@@ -22,8 +22,20 @@ export function zipExportLimitDetail(
 // `usedNames` holds these folded keys, while the entry keeps the document's
 // own spelling. NFC, not NFKC: neither disk equates compatibility forms such
 // as "ﬁ" and "fi".
+// Windows also drops trailing dots and spaces, so "Contract." and
+// "Contract" unpack to one file there.
+function trimTrailingDotsAndSpaces(value: string): string {
+  let end = value.length;
+  while (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code !== 0x2e /* . */ && code !== 0x20 /* space */) break;
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 function archiveNameKey(name: string): string {
-  return name.normalize("NFC").toLowerCase();
+  return trimTrailingDotsAndSpaces(name.normalize("NFC").toLowerCase());
 }
 
 export function uniqueArchiveFilename(
@@ -40,9 +52,10 @@ export function uniqueArchiveFilename(
     return filename;
   }
 
-  const dot = filename.lastIndexOf(".");
-  const stem = dot > 0 ? filename.slice(0, dot) : filename;
-  const extension = dot > 0 ? filename.slice(dot) : "";
+  const baseName = trimTrailingDotsAndSpaces(filename) || "_";
+  const dot = baseName.lastIndexOf(".");
+  const stem = dot > 0 ? baseName.slice(0, dot) : baseName;
+  const extension = dot > 0 ? baseName.slice(dot) : "";
   let copyNumber = 2;
   let candidate = `${stem} (${copyNumber})${extension}`;
   while (usedNames.has(archiveNameKey(candidate))) {
