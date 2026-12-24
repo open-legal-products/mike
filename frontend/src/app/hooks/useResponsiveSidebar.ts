@@ -3,13 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /** Below this width the sidebar is a drawer, closed until it is opened. */
-export const SIDEBAR_DRAWER_BELOW = 768;
+const SIDEBAR_DRAWER_BELOW = 768;
 /**
  * From the drawer width up to this one the sidebar is collapsed to its icons,
  * leaving the page the room; at and above it the sidebar is as the person
  * last left it.
  */
-export const SIDEBAR_RAIL_BELOW = 1024;
+const SIDEBAR_RAIL_BELOW = 1024;
 
 export type SidebarWidthTier = "drawer" | "rail" | "full";
 
