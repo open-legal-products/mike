@@ -48,8 +48,9 @@ const altDocx = Object.values(deliverables).some(v => v === null);
 async function judgeOne(c) {
   const parts = c.deliverables.map(d => deliverables[d] === null ? null : `### ${d}\n${deliverables[d]}`);
   if (parts.some(p => p === null)) return { title: c.title, verdict: "fail", reasoning: "deliverable missing" };
-  const prompt = template.replace("{task_description}", task.title).replace("{agent_output}", parts.join("\n\n"))
-    .replace("{criterion_title}", c.title).replace("{match_criteria}", c.match_criteria).replace("{{", "{").replace("}}", "}");
+  // One pass, so inserted text is never read as a placeholder or as replacement syntax.
+  const values = { task_description: task.title, agent_output: parts.join("\n\n"), criterion_title: c.title, match_criteria: c.match_criteria };
+  const prompt = template.replace(/\{\{|\}\}|\{(task_description|agent_output|criterion_title|match_criteria)\}/g, (t, k) => k ? values[k] : t[0]);
   for (let attempt = 0; ; attempt++) {
     const r = await aws.fetch(`https://bedrock-runtime.${region}.amazonaws.com/model/${encodeURIComponent(judge)}/converse`, {
       method: "POST", headers: { "content-type": "application/json" },
@@ -57,9 +58,11 @@ async function judgeOne(c) {
     if (r.status === 429 || r.status >= 500) { if (attempt > 6) throw new Error(`judge ${r.status}`); await new Promise(s => setTimeout(s, 2000 * (attempt + 1))); continue; }
     if (!r.ok) throw new Error(`judge ${r.status} ${(await r.text()).slice(0, 300)}`);
     const out = (await r.json()).output.message.content.map(x => x.text ?? "").join("");
-    const m = out.match(/\{[\s\S]*\}/);
-    try { const j = JSON.parse(m[0]); return { title: c.title, verdict: String(j.verdict).toLowerCase(), reasoning: j.reasoning }; }
-    catch { return { title: c.title, verdict: /"verdict"\s*:\s*"pass"/i.test(out) ? "pass" : "fail", reasoning: out.slice(0, 500) }; }
+    // A malformed judge answer is retried, then fails the grading; it is never scored as the model's result.
+    let verdict, reasoning;
+    try { const j = JSON.parse(out.match(/\{[\s\S]*\}/)[0]); verdict = String(j.verdict).toLowerCase(); reasoning = j.reasoning; } catch {}
+    if (verdict === "pass" || verdict === "fail") return { title: c.title, verdict, reasoning };
+    if (attempt > 2) throw new Error(`judge gave no pass/fail verdict for "${c.title}": ${out.slice(0, 300)}`);
   }
 }
 

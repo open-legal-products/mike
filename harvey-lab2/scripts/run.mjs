@@ -1,6 +1,6 @@
 // Drive one LAB 2.0 sample task through Mike's HTTP API.
 // Usage: node run.mjs <task-id> <model> <run-label>   (stage the task first with stage.py)
-import { readFileSync, readdirSync, statSync, writeFileSync, mkdirSync, appendFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, writeFileSync, mkdirSync, appendFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,6 +8,8 @@ const LAB = join(dirname(fileURLToPath(import.meta.url)), ".."); // harvey-lab2/
 const REPO = join(LAB, "..");
 const [taskId, model, label] = process.argv.slice(2);
 const outDir = join(LAB, "results", `${taskId}__${label}`);
+// A rerun into an old directory would mix its deliverables and scores with the new run's.
+if (existsSync(outDir)) { console.error(`${outDir} exists: choose a new run label.`); process.exit(2); }
 mkdirSync(outDir, { recursive: true });
 const log = (...a) => { const l = `[${new Date().toISOString()}] ${a.join(" ")}`; console.log(l); appendFileSync(join(outDir, "run.log"), l + "\n"); };
 
@@ -75,7 +77,9 @@ for (let i = 0; i < files.length; i += 40) {
     const counts = {}; for (const f of st.files) counts[f.status] = (counts[f.status] ?? 0) + 1;
     log("session", sid.slice(0, 8), JSON.stringify(counts));
     if (st.files.every(f => ["completed", "error"].includes(f.status))) {
-      for (const f of st.files.filter(f => f.status === "error")) log("UPLOAD ERROR", f.filename ?? f.client_id, f.error_code);
+      const failed = st.files.filter(f => f.status === "error");
+      for (const f of failed) log("UPLOAD ERROR", f.filename ?? f.client_id, f.error_code);
+      if (failed.length) throw new Error(`${failed.length} matter file(s) failed processing`);
       break;
     }
     await sleep(3000);
@@ -86,7 +90,11 @@ for (;;) {
   const list = st.documents ?? st;
   const counts = {}; for (const d of list) counts[d.status] = (counts[d.status] ?? 0) + 1;
   log("documents", JSON.stringify(counts));
-  if (list.every(d => d.status !== "processing" && d.status !== "pending")) break;
+  if (list.length === docIds.length && list.every(d => d.status !== "processing" && d.status !== "pending")) {
+    if (list.some(d => d.status !== "ready")) throw new Error("some matter documents are not ready");
+    break;
+  }
+  if (list.length < docIds.length && list.every(d => d.status === "ready")) throw new Error(`${docIds.length - list.length} matter document(s) missing`);
   await sleep(3000);
 }
 
@@ -100,7 +108,7 @@ const res = await fetch(`${API}/projects/${projectId}/chat`, {
   body: JSON.stringify({ messages: [{ role: "user", content: prompt }], model }) });
 if (!res.ok) throw new Error(`chat -> ${res.status} ${await res.text()}`);
 const events = [];
-let text = "", buf = "";
+let text = "", buf = "", turnError = null;
 const dec = new TextDecoder();
 for await (const chunk of res.body) {
   buf += dec.decode(chunk, { stream: true });
@@ -112,6 +120,7 @@ for await (const chunk of res.body) {
     let ev; try { ev = JSON.parse(data); } catch { continue; }
     events.push({ t: Date.now() - t0, ...ev });
     if (ev.type === "content_delta") text += ev.text;
+    else if (ev.type === "error") { turnError = ev; log("event error", JSON.stringify(ev).slice(0, 300)); }
     else if (ev.type !== "reasoning_delta") log("event", ev.type, JSON.stringify(ev).slice(0, 300));
   }
 }
@@ -119,14 +128,23 @@ const secs = Math.round((Date.now() - t0) / 1000);
 writeFileSync(join(outDir, "events.json"), JSON.stringify(events));
 writeFileSync(join(outDir, "answer.md"), text);
 log("turn finished in", secs, "s;", events.filter(e => e.type === "tool_call_start").length, "tool calls");
+if (turnError) {
+  writeFileSync(join(outDir, "meta.json"), JSON.stringify({ taskId, model, label, projectId, secs, error: turnError }, null, 1));
+  console.error("The turn ended with an error; not downloading deliverables.");
+  process.exit(1);
+}
 
 // 4. download generated documents
 const created = events.filter(e => e.type === "doc_created");
+const savedNames = new Set();
 for (const ev of created) {
   const id = ev.document_id ?? ev.documentId ?? ev.doc?.document_id ?? ev.result?.document_id;
   if (!id) { log("doc_created without id", JSON.stringify(ev).slice(0, 300)); continue; }
   const r = await fetch(`${API}/single-documents/${id}/file`, { headers: auth() });
-  const name = ev.filename ?? ev.doc?.filename ?? `${id}.docx`;
+  if (!r.ok) throw new Error(`download ${id} -> ${r.status} ${(await r.text()).slice(0, 300)}`);
+  const base = ev.filename ?? ev.doc?.filename ?? `${id}.docx`;
+  const name = savedNames.has(base) ? `${id}-${base}` : base;
+  savedNames.add(name);
   writeFileSync(join(outDir, name), Buffer.from(await r.arrayBuffer()));
   log("downloaded", name, r.status);
 }
