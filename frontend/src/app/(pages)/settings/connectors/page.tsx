@@ -661,8 +661,15 @@ function WorkspaceConnectors({
     initializedDetailConnectorIdRef.current = selectedConnector.id;
     const baseline = savedDetailDraft(selectedConnector);
     detailOpeningRef.current = { id: selectedConnector.id, baseline };
-    setDetailDraft(baseline);
-    setClientCommitted(false);
+    // Reopened before a draft left at closing was saved: the form takes that
+    // draft back and its autosave sends it, so no queued copy can later
+    // replay over newer edits or saves.
+    const deferred = deferredCloseSaveRef.current;
+    const resumed =
+      deferred?.connector.id === selectedConnector.id ? deferred : null;
+    if (resumed) deferredCloseSaveRef.current = null;
+    setDetailDraft(resumed ? resumed.draft : baseline);
+    setClientCommitted(resumed ? resumed.includeClient : false);
     setDetailError(null);
     // detailSetupNotice is deliberately NOT reset here: the Add flow sets
     // it in the same batch that selects the new connector, and this
@@ -1311,7 +1318,28 @@ function WorkspaceConnectors({
     void saveSelectedConnectorRef.current({ ...deferred, connector });
   }, [busyKey, connectors]);
 
+  // A removal that succeeded also drops the removed text from a draft left
+  // at closing, so saving that draft later cannot store it again. Text typed
+  // after the removal started is kept.
+  const discardDeferredCredential = (
+    connectorId: string,
+    field: "bearerToken" | "clientSecret",
+    removed: string,
+  ) => {
+    const deferred = deferredCloseSaveRef.current;
+    if (
+      deferred?.connector.id !== connectorId ||
+      deferred.draft[field] !== removed
+    )
+      return;
+    deferredCloseSaveRef.current = {
+      ...deferred,
+      draft: { ...deferred.draft, [field]: "" },
+    };
+  };
+
   const handleClearBearerToken = async (connectorId: string) => {
+    const tokenAtStart = detailDraft.bearerToken;
     await runConnectorAction({ type: "clear-token", connectorId }, async () => {
       setBusyKey(`clear-token:${connectorId}`);
       setDetailError(null);
@@ -1326,6 +1354,7 @@ function WorkspaceConnectors({
           ...prev,
           bearerToken: "",
         }));
+        discardDeferredCredential(connectorId, "bearerToken", tokenAtStart);
         setClearedBearerTokenConnectorId(connectorId);
       } finally {
         setBusyKey(null);
@@ -1354,6 +1383,7 @@ function WorkspaceConnectors({
               ? { ...prev, clientSecret: "" }
               : prev,
           );
+          discardDeferredCredential(connectorId, "clientSecret", secretAtStart);
           setClearedClientSecretConnectorId(connectorId);
         } finally {
           setBusyKey(null);

@@ -481,14 +481,24 @@ export async function applyMcpOAuthClientChange(
     db: Db,
     connectorId: string,
     change: { clientChanged: boolean; clientId: string | null; clientSecret?: string | null },
+    options: {
+        /**
+         * Off for the sweep after the settings are saved: a pending sign-in
+         * may already be for the new settings, and one for the old settings
+         * is refused at its callback anyway.
+         */
+        pendingStates?: boolean;
+    } = {},
 ) {
     if (change.clientChanged) {
         // A sign-in started with the old settings must not finish either.
-        const { error: stateError } = await db
-            .from("user_mcp_oauth_states")
-            .delete()
-            .eq("connector_id", connectorId);
-        if (stateError) throw stateError;
+        if (options.pendingStates !== false) {
+            const { error: stateError } = await db
+                .from("user_mcp_oauth_states")
+                .delete()
+                .eq("connector_id", connectorId);
+            if (stateError) throw stateError;
+        }
         const { error } = await db
             .from("user_mcp_oauth_tokens")
             .delete()
@@ -521,8 +531,15 @@ function registrationUnavailable(serverUrl: string) {
     );
 }
 
+/**
+ * Stores a refreshed token over the grant it was refreshed from. An update,
+ * never an insert: a settings change that signed the connector out deleted
+ * the row, and a refresh that was in flight must not bring it back, nor
+ * overwrite a newer grant.
+ */
 async function storeOAuthToken(
     connectorId: string,
+    grantId: string | undefined,
     config: Omit<OAuthStateConfig, "codeVerifier" | "redirectUri">,
     token: Record<string, unknown>,
     db: Db,
@@ -560,10 +577,16 @@ async function storeOAuthToken(
         resource: config.resource,
         updated_at: new Date().toISOString(),
     };
-    const { error } = await db
+    let write = db
         .from("user_mcp_oauth_tokens")
-        .upsert(row, { onConflict: "connector_id" });
+        .update(row)
+        .eq("connector_id", connectorId);
+    if (grantId) write = write.eq("grant_id", grantId);
+    const { data: written, error } = await write.select("connector_id");
     if (error) throw error;
+    if (!written?.length) {
+        throw new McpOAuthRequiredError("OAuth reconnect is required for this MCP server.");
+    }
     // No updated_at: this runs only on a token refresh, which the background
     // job does with nobody using the connector, and the idle cleanup
     // (lib/storedCredentials.ts) reads the connector's updated_at as its
@@ -665,6 +688,7 @@ export async function refreshOAuthAccessToken(row: OAuthTokenRow, db: Db) {
     const token = (await response.json()) as Record<string, unknown>;
     await storeOAuthToken(
         row.connector_id,
+        row.grant_id,
         {
             authorizationServer: row.authorization_server ?? "",
             tokenEndpoint: row.token_endpoint,
@@ -868,8 +892,15 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
         if (this.consumeStateOnSave && grantId) {
             // A settings change between reading the state and this write has
             // already swept the tokens; it must not find this grant after it.
-            const current = await loadConnector(this.userId, this.connector.id, this.db);
-            if (oauthSettingsKey(current) !== oauthSettingsKey(this.connector)) {
+            let changed = true;
+            try {
+                const current = await loadConnector(this.userId, this.connector.id, this.db);
+                changed = oauthSettingsKey(current) !== oauthSettingsKey(this.connector);
+            } catch {
+                // Settings that cannot be read are not known to match: sign
+                // out rather than keep an unverified grant.
+            }
+            if (changed) {
                 const { error: sweepError } = await this.db
                     .from("user_mcp_oauth_tokens")
                     .delete()

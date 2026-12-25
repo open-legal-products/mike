@@ -325,6 +325,27 @@ describe("operator OAuth client credentials stay with the real provider", () => 
         ).not.toContainEqual(expect.any(String));
     });
 
+    it("removes its own grant when the settings cannot be read after saving it", async () => {
+        const serverUrl = "https://drivemcp.googleapis.com/mcp/v1";
+        serveDiscovery({
+            serverUrl,
+            authorizationServer: "https://accounts.google.com/",
+            asMetadata: GOOGLE_AS,
+        });
+        const { db, tables, table } = pendingAuthorization(serverUrl);
+        const answer = guardedFetchMock.getMockImplementation()!;
+        guardedFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+            // The connector row is unreadable when the callback re-checks it.
+            if (init?.method === "POST") tables.user_mcp_connectors = [];
+            return answer(input, init);
+        });
+
+        await expect(complete(db)).rejects.toThrow("OAuth state is invalid or expired.");
+        expect(
+            table("user_mcp_oauth_tokens").map((row) => row.encrypted_access_token ?? null),
+        ).not.toContainEqual(expect.any(String));
+    });
+
     it("refuses a callback for a sign-in started with other settings", async () => {
         const serverUrl = "https://drivemcp.googleapis.com/mcp/v1";
         const requests = serveDiscovery({

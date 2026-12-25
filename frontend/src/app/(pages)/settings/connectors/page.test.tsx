@@ -1190,6 +1190,113 @@ describe("ConnectorsPage details autosave", () => {
         );
     });
 
+    function pendingSave() {
+        const pending: { resolve: (connector: McpConnectorSummary) => void } = {
+            resolve: () => {},
+        };
+        vi.mocked(updateMcpConnector).mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    pending.resolve = resolve;
+                }),
+        );
+        return pending;
+    }
+
+    const labelValue = () =>
+        (screen.getByPlaceholderText("Connector label") as HTMLInputElement)
+            .value;
+
+    it("gives a draft left at closing back to the reopened details, so no queued copy rolls it back", async () => {
+        const first = pendingSave();
+        await openDetailsAndRename("First edit");
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+        });
+        fireEvent.change(screen.getByPlaceholderText("Connector label"), {
+            target: { value: "Newer edit" },
+        });
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        // Reopen, and close again without touching anything.
+        await act(async () => {
+            fireEvent.click(screen.getByText("Drive"));
+            await flushMicrotasks();
+        });
+        expect(labelValue()).toBe("Newer edit");
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByText("Drive"));
+            await flushMicrotasks();
+        });
+        expect(labelValue()).toBe("Newer edit");
+
+        vi.mocked(updateMcpConnector).mockResolvedValue(
+            makeSummary({ name: "Newer edit" }),
+        );
+        await act(async () => {
+            first.resolve(makeSummary({ name: "First edit" }));
+            await flushMicrotasks();
+        });
+        expect(labelValue()).toBe("Newer edit");
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+            await flushMicrotasks();
+        });
+        const names = vi
+            .mocked(updateMcpConnector)
+            .mock.calls.map(([, input]) => input.name);
+        expect(names).toEqual(["First edit", "Newer edit"]);
+        expect(labelValue()).toBe("Newer edit");
+    });
+
+    it("does not save a removed secret again from a draft left at closing", async () => {
+        const withClient = makeSummary({
+            oauthClientId: "mike",
+            hasOAuthClientSecret: true,
+        });
+        vi.mocked(listMcpConnectors).mockResolvedValue([withClient]);
+        vi.mocked(getMcpConnector).mockResolvedValue(withClient);
+        await openDrive();
+        const secret = screen.getByLabelText("Client secret");
+        fireEvent.change(secret, { target: { value: "replacement" } });
+        fireEvent.keyDown(secret, { key: "Enter" });
+        const removal = pendingSave();
+        await act(async () => {
+            fireEvent.click(
+                screen.getByRole("button", {
+                    name: "Remove the saved client secret",
+                }),
+            );
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            removal.resolve({ ...withClient, hasOAuthClientSecret: false });
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+            await flushMicrotasks();
+        });
+        const secrets = vi
+            .mocked(updateMcpConnector)
+            .mock.calls.map(([, input]) => input.oauthClientSecret);
+        expect(secrets).toEqual([null]);
+    });
+
     it("shows the saved scopes in details reopened while the close-time save was pending", async () => {
         let resolveSave!: (connector: McpConnectorSummary) => void;
         vi.mocked(updateMcpConnector).mockImplementationOnce(

@@ -11,7 +11,7 @@ vi.mock("../client", async (importOriginal) => {
 });
 
 import { decryptString, encryptString } from "../client";
-import { refreshOAuthAccessToken } from "../oauth";
+import { McpOAuthRequiredError, refreshOAuthAccessToken } from "../oauth";
 import type { OAuthTokenRow } from "../types";
 import { makeFakeOAuthDb } from "./fakeOAuthDb";
 
@@ -67,4 +67,47 @@ describe("refreshing an MCP connector's OAuth token", () => {
             last_used_at: LAST_CHANGED,
         });
     });
+
+    function grantRow(grantId: string) {
+        const refresh = encryptString("stored-refresh-token");
+        return {
+            connector_id: CONNECTOR_ID,
+            grant_id: grantId,
+            client_id: "client",
+            token_endpoint: "https://as.example.test/token",
+            encrypted_refresh_token: refresh.encrypted,
+            refresh_token_iv: refresh.iv,
+            refresh_token_tag: refresh.tag,
+            updated_at: LAST_CHANGED,
+        };
+    }
+
+    it.each([
+        ["signed the connector out", () => []],
+        ["was followed by a new sign-in", () => [grantRow("grant-new")]],
+    ])(
+        "does not store a refresh that was in flight when a settings change %s",
+        async (_name, afterChange) => {
+            const { db, tables } = makeFakeOAuthDb({
+                user_mcp_connectors: [{ id: CONNECTOR_ID, auth_type: "oauth", updated_at: LAST_CHANGED }],
+                user_mcp_oauth_tokens: [grantRow("grant-old")],
+            });
+            const refreshing = tables.user_mcp_oauth_tokens[0] as unknown as OAuthTokenRow;
+            guardedFetchMock.mockImplementation(async () => {
+                // The settings change sweeps the sign-in while the token
+                // endpoint answers.
+                tables.user_mcp_oauth_tokens = afterChange();
+                return new Response(JSON.stringify({ access_token: "old-settings-token", expires_in: 3600 }), {
+                    status: 200,
+                    headers: { "Content-Type": "application/json" },
+                });
+            });
+
+            await expect(refreshOAuthAccessToken(refreshing, db)).rejects.toBeInstanceOf(McpOAuthRequiredError);
+            expect(tables.user_mcp_oauth_tokens.map((row) => row.grant_id)).toEqual(
+                afterChange().map((row) => row.grant_id),
+            );
+            expect(tables.user_mcp_oauth_tokens.some((row) => row.encrypted_access_token)).toBe(false);
+        },
+    );
 });

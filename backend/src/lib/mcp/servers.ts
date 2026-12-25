@@ -444,7 +444,9 @@ export async function updateUserMcpConnector(
     // between the first sweep and the save would otherwise survive (one that
     // finishes later sees the new settings and removes its own grant).
     if (clientChange) {
-        await applyMcpOAuthClientChange(db, connectorId, clientChange);
+        await applyMcpOAuthClientChange(db, connectorId, clientChange, {
+            pendingStates: false,
+        });
     }
     return getUserMcpConnector(userId, connectorId, db).catch(() =>
         toConnectorSummary(data as ConnectorRow),

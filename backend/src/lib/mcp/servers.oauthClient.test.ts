@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { applyChange, loadConnectorMock } = vi.hoisted(() => ({
-    applyChange: vi.fn(async () => undefined),
+    applyChange: vi.fn(async (..._args: unknown[]) => undefined),
     loadConnectorMock: vi.fn(),
 }));
 
@@ -100,11 +100,14 @@ describe("updateUserMcpConnector with an entered OAuth client", () => {
     it("sweeps the sign-in before and after saving a change that signs out", async () => {
         const { db, updates } = recordingDb();
         const order: string[] = [];
-        applyChange.mockImplementation(async () => {
-            order.push(`sweep after ${updates.length} saves`);
+        applyChange.mockImplementation(async (...args: unknown[]) => {
+            const options = args[3] as { pendingStates?: boolean } | undefined;
+            order.push(`sweep after ${updates.length} saves${options?.pendingStates === false ? ", tokens only" : ""}`);
         });
         await updateUserMcpConnector("u1", "c1", { oauthScopes: "openid" }, db);
-        expect(order).toEqual(["sweep after 0 saves", "sweep after 1 saves"]);
+        // The second sweep keeps pending sign-ins: they may be for the new
+        // settings, and one for the old settings is refused at its callback.
+        expect(order).toEqual(["sweep after 0 saves", "sweep after 1 saves, tokens only"]);
         applyChange.mockImplementation(async () => undefined);
     });
 
@@ -114,11 +117,12 @@ describe("updateUserMcpConnector with an entered OAuth client", () => {
         expect(updates[0].oauth_client_id).toBe("mike");
         expect(updates[0].encrypted_oauth_client_secret).toEqual(expect.any(String));
         expect(updates[0].encrypted_oauth_client_secret).not.toBe("sealed");
-        expect(applyChange).toHaveBeenCalledWith(db, "c1", {
-            clientChanged: false,
-            clientId: "mike",
-            clientSecret: "n3w",
-        });
+        expect(applyChange).toHaveBeenCalledWith(
+            db,
+            "c1",
+            { clientChanged: false, clientId: "mike", clientSecret: "n3w" },
+            { pendingStates: false },
+        );
     });
 
     it("leaves the client alone when the update does not name it", async () => {
@@ -167,12 +171,12 @@ describe("updateUserMcpConnector with an entered OAuth client", () => {
         const same = recordingDb();
         await updateUserMcpConnector("u1", "c1", { oauthScopes: "openid lt.mcp3" }, same.db);
         expect(same.updates[0]).not.toHaveProperty("oauth_scopes");
-        expect(applyChange).toHaveBeenLastCalledWith(same.db, "c1", expect.objectContaining({ clientChanged: false }));
+        expect(applyChange).toHaveBeenLastCalledWith(same.db, "c1", expect.objectContaining({ clientChanged: false }), { pendingStates: false });
 
         const cleared = recordingDb();
         await updateUserMcpConnector("u1", "c1", { oauthScopes: "" }, cleared.db);
         expect(cleared.updates[0]).toMatchObject({ oauth_scopes: null });
-        expect(applyChange).toHaveBeenLastCalledWith(cleared.db, "c1", expect.objectContaining({ clientChanged: true }));
+        expect(applyChange).toHaveBeenLastCalledWith(cleared.db, "c1", expect.objectContaining({ clientChanged: true }), { pendingStates: false });
     });
 
     it("refuses a scope with a quote or a backslash", async () => {

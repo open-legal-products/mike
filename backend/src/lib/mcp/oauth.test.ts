@@ -913,6 +913,10 @@ describe("a client the person entered", () => {
         ]);
 
         calls.length = 0;
+        await applyMcpOAuthClientChange(db, "c", { clientChanged: true, clientId: "other" }, { pendingStates: false });
+        expect(calls).toEqual([{ op: "delete", filters: ["user_mcp_oauth_tokens", "connector_id=c"] }]);
+
+        calls.length = 0;
         await applyMcpOAuthClientChange(db, "c", { clientChanged: false, clientId: "mike", clientSecret: "n3w" });
         expect(calls).toHaveLength(1);
         expect(calls[0].op).toBe("update");
