@@ -24,6 +24,7 @@ import { releaseMemoryConversationTurn, scheduleMemoryConsolidation } from "../.
 import type { Db } from "../../lib/supabase";
 import { log } from "../../lib/log";
 import { assistantAnswerText, chatActivity } from "../../lib/agentRunChats";
+import { selectAllPages } from "../../lib/batchedQuery";
 import {
     AssistantStreamError,
     buildStoppedAssistantMessage,
@@ -56,13 +57,18 @@ export type UnattendedTurnOutcome =
  * message as its prose (assistantHistoryContent on the client).
  */
 export async function loadChatConversation(db: Db, chatId: string): Promise<ChatMessage[]> {
-    const { data, error } = await db
-        .from("chat_messages")
-        .select("role, content, files, skill, playbook")
-        .eq("chat_id", chatId)
-        .order("created_at", { ascending: true });
-    if (error) throw error;
-    return ((data ?? []) as Record<string, unknown>[]).flatMap((row): ChatMessage[] => {
+    // Paged: PostgREST cuts an unpaged read at max_rows, which would drop
+    // the newest messages of a long chat.
+    const data = await selectAllPages<Record<string, unknown>>("load chat conversation", (_after, limit, offset) =>
+        db
+            .from("chat_messages")
+            .select("role, content, files, skill, playbook")
+            .eq("chat_id", chatId)
+            .order("created_at", { ascending: true })
+            .order("id", { ascending: true })
+            .range(offset, offset + limit - 1),
+    );
+    return data.flatMap((row): ChatMessage[] => {
         if (row.role === "user") {
             return [
                 {

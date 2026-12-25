@@ -4,6 +4,7 @@ import {
     checkSkillAccess,
     createDocumentAccessChecker,
     createSharedRowAccessChecker,
+    readableChatIds,
     type OrgRole,
 } from "../../lib/access";
 import { mapWithConcurrency } from "../../lib/concurrency";
@@ -782,6 +783,7 @@ async function loadConnectorSettings(
 async function loadAutomationSettings(
     db: Db,
     userId: string,
+    userEmail: string | null | undefined,
     orgId: ExportWorkspace,
 ) {
     const workspaceRows = (query: any) =>
@@ -807,12 +809,21 @@ async function loadAutomationSettings(
             order: ["created_at"],
         }),
     ]);
+    // Runs' answers and remote agents' results were written from a chat:
+    // only those whose chat the user can still read are exported.
+    const readable = await readableChatIds(
+        db,
+        [...runs, ...remoteTasks].map((row) => row.chat_id as string | null),
+        userId,
+        userEmail,
+    );
+    const inReadableChat = (row: Row) => typeof row.chat_id === "string" && readable.has(row.chat_id);
     return {
         run_schedules: schedules,
-        runs,
+        runs: runs.filter(inReadableChat),
         incoming_agents: clients,
         remote_agents: agents,
-        remote_agent_tasks: remoteTasks,
+        remote_agent_tasks: remoteTasks.filter(inReadableChat),
     };
 }
 
@@ -1131,7 +1142,7 @@ export async function buildUserAccountExport(
         loadSharedProjects(db, userId, userEmail, orgId),
         loadSharedReviews(db, userId, userEmail, orgId),
         loadConnectorSettings(db, userId, orgId),
-        loadAutomationSettings(db, userId, orgId),
+        loadAutomationSettings(db, userId, userEmail, orgId),
         loadApiKeyUsage(db, userId, orgId),
         selectAll(db, "audit_events", {
             filter: (query) => inWorkspace(query.eq("user_id", userId), orgId),

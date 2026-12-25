@@ -75,19 +75,25 @@ export function parseCron(expression: string): CronParse {
             daysOfMonth: sets[2],
             months: sets[3],
             daysOfWeek,
-            domRestricted: parts[2] !== "*",
-            dowRestricted: parts[4] !== "*",
+            // As in classic cron, a field starting with `*` (also `*/n`) is
+            // not a restriction for the either-day rule.
+            domRestricted: !parts[2].startsWith("*"),
+            dowRestricted: !parts[4].startsWith("*"),
         },
     };
 }
 
 /**
- * The shortest time between two runs the minute field allows, in minutes.
- * Hours and days only ever lengthen it, so this bounds every schedule.
+ * The shortest time between two runs, in minutes: between two due minutes
+ * of one hour, or from an hour's last due minute to the next hour's first
+ * when two consecutive hours are due (23 and 0 count, as consecutive days
+ * may be). Days only ever lengthen it. A local hour repeated by a daylight
+ * saving change is not counted: it happens at most once a year.
  */
 export function minimumGapMinutes(schedule: CronSchedule): number {
     const minutes = [...schedule.minutes].sort((a, b) => a - b);
-    let gap = 60 - minutes[minutes.length - 1] + minutes[0];
+    const consecutiveHours = [...schedule.hours].some((hour) => schedule.hours.has((hour + 1) % 24));
+    let gap = consecutiveHours ? 60 - minutes[minutes.length - 1] + minutes[0] : Infinity;
     for (let i = 1; i < minutes.length; i++) gap = Math.min(gap, minutes[i] - minutes[i - 1]);
     return gap;
 }

@@ -25,7 +25,7 @@ vi.mock("../runs.wake", () => ({ wakeChatForRemoteResults: vi.fn(async () => "no
 
 import type { Db } from "../../../lib/supabase";
 import type { DbJob } from "../../../lib/dbq/types";
-import { handleAgentRun } from "../runs.execute";
+import { handleAgentRun, runAgentRunSweep } from "../runs.execute";
 import { startDueSchedules } from "../runs.schedules";
 
 type Query = {
@@ -52,6 +52,7 @@ function recordingDb(respond: (query: Query) => unknown) {
             builder.select = () => builder;
             builder.update = (values: Record<string, unknown>) => ((query.op = "update"), (query.values = values), builder);
             builder.insert = (values: Record<string, unknown>) => ((query.op = "insert"), (query.values = values), builder);
+            builder.delete = () => ((query.op = "delete"), builder);
             for (const method of ["eq", "lte", "lt", "gte", "is", "in", "order", "limit", "filter"])
                 builder[method] = (column: string, ...rest: unknown[]) => (query.filters.push([method, column, rest[0]]), builder);
             builder.maybeSingle = answer;
@@ -188,6 +189,29 @@ describe("handleAgentRun, a turn that takes remote agents' results in", () => {
         await expect(handleAgentRun(db, job("run-1"))).resolves.toEqual({ skipped: "no_results" });
         expect(finishOf(queries)?.values).toMatchObject({ status: "waiting_for_agents" });
         expect(turn.runUnattendedChatTurn).not.toHaveBeenCalled();
+    });
+});
+
+describe("runAgentRunSweep, results a failed run lost", () => {
+    const failedRuns = [
+        { id: "run-lost", chat_id: "chat-1", started_at: "2026-12-25T10:00:00Z" },
+        { id: "run-stored", chat_id: "chat-2", started_at: "2026-12-25T10:00:00Z" },
+    ];
+    it("gives back results a failed run never stored in its chat, and keeps those it stored", async () => {
+        const { db } = recordingDb((query) => {
+            if (query.table === "agent_runs" && query.op === "select" && has(query, "status", "failed")) return failedRuns;
+            if (query.table === "a2a_remote_tasks" && query.op === "select" && has(query, "status", "delivered"))
+                return [
+                    { id: "row-1", delivered_run_id: "run-lost" },
+                    { id: "row-2", delivered_run_id: "run-stored" },
+                ];
+            if (query.table === "chat_messages") return has(query, "chat_id", "chat-2") ? [{ id: "results" }] : [];
+            return [];
+        });
+        const counts = await runAgentRunSweep(db, new Date("2026-12-25T12:00:00Z"));
+        expect(remote.returnTakenRemoteResults).toHaveBeenCalledTimes(1);
+        expect(remote.returnTakenRemoteResults).toHaveBeenCalledWith(db, "run-lost", ["row-1"]);
+        expect(counts.recoveredResults).toBe(1);
     });
 });
 

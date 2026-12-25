@@ -11,6 +11,7 @@ import { checkSchedule } from "./runs.cron";
 import {
     ACTIVE_RUN_STATUSES,
     checkRunProject,
+    isLimitError,
     runOwnerEmail,
     startAgentRun,
     UUID_PATTERN,
@@ -157,7 +158,12 @@ export async function createSchedule(
         })
         .select("*")
         .single();
-    if (error) return { ok: false, kind: "error", error };
+    if (error) {
+        // Another creation that ran at the same time took the last place.
+        if (isLimitError(error, "schedule_limit_reached"))
+            return failure("conflict", `A workspace can have at most ${MAX_SCHEDULES_PER_WORKSPACE} schedules.`, "schedule_limit_reached");
+        return { ok: false, kind: "error", error };
+    }
     return ok(data as ScheduleRow);
 }
 

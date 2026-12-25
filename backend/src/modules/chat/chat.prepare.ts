@@ -14,7 +14,7 @@
 // route needs to run the stream; it does not stream.
 import { AppError } from "../../lib/appError";
 import { getActiveAssistantTurn } from "../../lib/assistantTurnRuns";
-import { checkRunChatTurn } from "../../lib/agentRunChats";
+import { checkRunChatTurn, closedRunFor } from "../../lib/agentRunChats";
 import { reportError } from "../../lib/observability/sentry";
 import { type Db } from "../../lib/supabase";
 import {
@@ -467,7 +467,16 @@ export async function prepareChatStream(
             return { ok: false, status: 500, detail: "Failed to save message" };
         }
         // The append above is the single-use claim; only now may an approved
-        // connector action run.
+        // connector action run, and not in a run cancelled or expired before
+        // the claim (checkRunChatTurn read the run before it).
+        if (forceConnectorApproval) {
+            try {
+                const closed = await closedRunFor(db, chatId, args.askInputsResponse.assistant_message_id);
+                if (closed) return closed;
+            } catch (error) {
+                return { ok: false, internal: true, error };
+            }
+        }
         approvalEvents = await runApprovedConnectorActions({
             db,
             chatId,

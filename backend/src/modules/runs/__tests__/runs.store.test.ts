@@ -8,15 +8,23 @@ const chat = vi.hoisted(() => ({
 const enqueue = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("../../chat/chat.service", () => chat);
 vi.mock("../../../lib/dbq/enqueue", () => ({ enqueueDbJob: enqueue }));
+const cancelTasks = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("../../../lib/a2a/agents", () => ({ cancelChatRemoteTasks: cancelTasks }));
+/** Chats the owner can no longer read; every other chat is readable. */
+const unreadable = vi.hoisted(() => new Set<string>());
+vi.mock("../../../lib/access", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../../../lib/access")>()),
+    readableChatIds: vi.fn(async (_db: unknown, ids: Iterable<string>) => new Set([...ids].filter((id) => !unreadable.has(id)))),
+}));
 
 import type { Db } from "../../../lib/supabase";
-import { listAgentRuns, startAgentRun, viewAgentRun } from "../runs.store";
+import { cancelAgentRun, listAgentRuns, startAgentRun, viewAgentRun } from "../runs.store";
 
 type Answers = {
     deletionRequested?: boolean;
     openForClient?: number;
     activeForUser?: number;
-    insertError?: { code: string } | null;
+    insertError?: { code: string; message?: string } | null;
 };
 
 function db(answers: Answers): Db {
@@ -60,7 +68,10 @@ const base = {
     projectId: null,
 };
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+    vi.clearAllMocks();
+    unreadable.clear();
+});
 
 describe("startAgentRun", () => {
     it("starts a run in a new chat and enqueues its job once", async () => {
@@ -78,6 +89,17 @@ describe("startAgentRun", () => {
     it("caps the unfinished runs of one incoming agent, waiting ones included", async () => {
         const started = await startAgentRun(db({ openForClient: 20 }), { ...base, source: "a2a", a2aClientId: "c-1" });
         expect(started).toMatchObject({ ok: false, code: "run_limit_reached" });
+    });
+
+    it("turns a limit a concurrent start reached first into run_limit_reached and removes the new chat", async () => {
+        const started = await startAgentRun(db({ insertError: { code: "23514", message: "run_limit_reached" } }), {
+            ...base,
+            source: "schedule",
+            scheduleId: "s-1",
+        });
+        expect(started).toMatchObject({ ok: false, kind: "conflict", code: "run_limit_reached" });
+        expect(chat.deleteChat).toHaveBeenCalledWith(expect.anything(), { chatId: "chat-new" });
+        expect(enqueue).not.toHaveBeenCalled();
     });
 
     it("turns a lost race for the open-run slot into a conflict and removes the new chat", async () => {
@@ -129,13 +151,15 @@ describe("listAgentRuns", () => {
                 const read: Read = { table, calls: [] };
                 reads.push(read);
                 const query: Record<string, unknown> = {};
-                for (const method of ["select", "eq", "neq", "in", "or", "filter", "order", "limit"])
+                for (const method of ["select", "eq", "neq", "in", "or", "filter", "order", "limit", "range"])
                     query[method] = (...args: unknown[]) => (read.calls.push([method, args]), query);
                 const called = (method: string, first?: unknown) =>
                     read.calls.some(([name, args]) => name === method && (first === undefined || args[0] === first));
                 query.then = (resolve: (value: unknown) => unknown) => {
-                    // The settle read (status in the waiting statuses) finds nothing to settle.
-                    const data = called("in", "status") ? [] : called("neq") ? page : waiting;
+                    // The settle read (status in the waiting statuses) finds nothing to settle;
+                    // the waiting runs are read in pages until an empty one.
+                    const offset = read.calls.find(([name]) => name === "range")?.[1][0] as number | undefined;
+                    const data = called("in", "status") ? [] : called("neq") ? page : offset ? [] : waiting;
                     return Promise.resolve({ data, error: null }).then(resolve);
                 };
                 return query;
@@ -155,6 +179,15 @@ describe("listAgentRuns", () => {
         ]);
         // Three came back for a page of two: another page follows from r-2.
         expect(result.ok && result.data.next).toEqual({ createdAt: "2026-12-24T08:00:00.123456+00:00", id: "r-2" });
+    });
+
+    it("leaves out runs whose chat the owner can no longer read, keeping the cursor on the rows read", async () => {
+        unreadable.add("chat-w-1");
+        unreadable.add("chat-r-2");
+        const { db } = pageDb([row("w-1", "waiting_for_user")], [row("r-1"), row("r-2"), row("r-3")]);
+        const result = await listAgentRuns(db, owner, { before: null, limit: 2 });
+        expect(result.ok && result.data.runs.map((run) => run.id)).toEqual(["r-1"]);
+        expect(result.ok && result.data.next).toMatchObject({ id: "r-2" });
     });
 
     it("ends without a next page when the rest fits", async () => {
@@ -227,8 +260,53 @@ describe("viewAgentRun", () => {
         expect(reads[0].some(([method]) => method === "filter")).toBe(true);
     });
 
+    it("answers not found for a run whose chat the owner can no longer read", async () => {
+        unreadable.add("chat-1");
+        const stored = { id: RUN_ID, chat_id: "chat-1", status: "completed", created_at: "2026-11-20T08:00:00Z", chats: null };
+        expect(await viewAgentRun(viewDb(stored).db, owner, RUN_ID)).toMatchObject({ ok: false, kind: "not_found" });
+    });
+
     it("answers not found for an id that is not a UUID or not the owner's", async () => {
         expect(await viewAgentRun(viewDb(null).db, owner, "run-1)")).toMatchObject({ ok: false, kind: "not_found" });
         expect(await viewAgentRun(viewDb(null).db, owner, RUN_ID)).toMatchObject({ ok: false, kind: "not_found" });
+    });
+});
+
+describe("cancelAgentRun", () => {
+    const RUN_ID = "4df573e3-1280-4738-a379-7e7529a767a0";
+    const owner = { userId: "user-1", orgId: null };
+
+    /** The run as stored; the cancel update matches only while it is open. */
+    function cancelDb(status: string): Db {
+        return {
+            from() {
+                const query: Record<string, unknown> = {};
+                let updating = false;
+                for (const method of ["select", "eq", "in", "filter"]) query[method] = () => query;
+                query.update = () => ((updating = true), query);
+                query.maybeSingle = async () => ({ data: { id: RUN_ID, chat_id: "chat-1", status }, error: null });
+                query.then = (resolve: (value: unknown) => unknown) =>
+                    Promise.resolve({
+                        data: updating && ["queued", "running", "waiting_for_user", "waiting_for_agents"].includes(status) ? [{ id: RUN_ID }] : [],
+                        error: null,
+                    }).then(resolve);
+                return query;
+            },
+        } as unknown as Db;
+    }
+
+    it("cancels an open run and its chat's remote tasks", async () => {
+        expect(await cancelAgentRun(cancelDb("waiting_for_agents"), owner, RUN_ID)).toEqual({ ok: true, data: { status: "canceled" } });
+        expect(cancelTasks).toHaveBeenCalledWith(expect.anything(), "chat-1");
+    });
+
+    it("finishes the remote-task step again when the run is already cancelled", async () => {
+        expect(await cancelAgentRun(cancelDb("canceled"), owner, RUN_ID)).toEqual({ ok: true, data: { status: "canceled" } });
+        expect(cancelTasks).toHaveBeenCalledWith(expect.anything(), "chat-1");
+    });
+
+    it("refuses a run that finished otherwise", async () => {
+        expect(await cancelAgentRun(cancelDb("completed"), owner, RUN_ID)).toMatchObject({ ok: false, code: "run_finished" });
+        expect(cancelTasks).not.toHaveBeenCalled();
     });
 });

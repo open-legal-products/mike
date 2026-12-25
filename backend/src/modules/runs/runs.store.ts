@@ -7,7 +7,10 @@
 // in that chat for them, and they continue it there. A run's status is
 // therefore partly read back from its chat: a run that waits for the person
 // or for remote agents is settled against the chat (lib/agentRunChats.ts).
-import { checkProjectAccess, resolveContentOrgId } from "../../lib/access";
+import { checkProjectAccess, readableChatIds, resolveContentOrgId } from "../../lib/access";
+import { chunkArray } from "../../lib/arrays";
+import { ID_FILTER_BATCH_SIZE, selectAllPages } from "../../lib/batchedQuery";
+import { mapWithConcurrency } from "../../lib/concurrency";
 import { cancelChatRemoteTasks } from "../../lib/a2a/agents";
 import { RUN_WAIT_TTL_MS, settleRunsForChat } from "../../lib/agentRunChats";
 import { workspaceFilter, type ConnectorOwner } from "../../lib/connectorOwner";
@@ -132,6 +135,15 @@ const now = () => new Date().toISOString();
 /** Postgres' unique_violation: here, a partial index allowing one open run. */
 const UNIQUE_VIOLATION = "23505";
 
+/**
+ * Whether an insert was refused by a limit trigger (check_violation with the
+ * trigger's static message, schema.sql enforce_agent_run_limits).
+ */
+export function isLimitError(error: unknown, message: "run_limit_reached" | "schedule_limit_reached"): boolean {
+    const { code, message: text } = (error ?? {}) as { code?: unknown; message?: unknown };
+    return code === "23514" && text === message;
+}
+
 function runTitle(label: string): string {
     const clean = label.replace(/\s+/g, " ").trim();
     return clean.length > 80 ? `${clean.slice(0, 79)}…` : clean;
@@ -211,8 +223,12 @@ export async function startAgentRun(
         .single();
     if (error) {
         if (createdChat) await deleteChat(db, { chatId });
-        // One open run per chat and per schedule (partial unique indexes):
-        // a concurrent start lost the race.
+        // The limits above, reached by a start that ran at the same time
+        // (enforce_agent_run_limits).
+        if (isLimitError(error, "run_limit_reached"))
+            return failure("conflict", "Too many runs have not finished yet. Try again when one has.", "run_limit_reached");
+        // One open run per chat, per schedule and per incoming agent's
+        // context (partial unique indexes): a concurrent start lost the race.
         if ((error as { code?: unknown }).code === UNIQUE_VIOLATION)
             return args.scheduleId
                 ? failure("conflict", "This schedule's last run has not finished yet.", "schedule_run_active")
@@ -336,84 +352,132 @@ export type RunPage = {
 /** Runs in a page unless the caller asks for fewer or more (up to the cap). */
 export const RUN_PAGE_SIZE = 50;
 export const MAX_RUN_PAGE_SIZE = 100;
-/** Runs that wait for the person, all of which the first page carries. */
-const MAX_WAITING_RUNS = 200;
+/** Waiting chats settled at once while a list is read. */
+const SETTLE_CONCURRENCY = 8;
+
+/**
+ * Bring waiting runs up to date before they are listed: those past their
+ * expiry expire in one update, and each chat that has others is settled once,
+ * a few chats at a time.
+ */
+export async function settleWaitingRuns(db: Db, runs: Pick<AgentRunRow, "id" | "chat_id" | "status" | "expires_at">[]): Promise<void> {
+    const now = Date.now();
+    const expired = runs.filter(
+        (run) => run.status === "waiting_for_user" && run.expires_at && Date.parse(run.expires_at) <= now,
+    );
+    const nowIso = new Date(now).toISOString();
+    for (const batch of chunkArray(expired.map((run) => run.id), ID_FILTER_BATCH_SIZE)) {
+        const { error } = await db
+            .from("agent_runs")
+            .update({ status: "expired", finished_at: nowIso, updated_at: nowIso })
+            .in("id", batch)
+            .eq("status", "waiting_for_user");
+        if (error) throw error;
+    }
+    const expiredIds = new Set(expired.map((run) => run.id));
+    const chats = [...new Set(runs.filter((run) => !expiredIds.has(run.id)).map((run) => run.chat_id))];
+    await mapWithConcurrency(chats, SETTLE_CONCURRENCY, (chatId) => settleRunsForChat(db, chatId));
+}
+
+/** Only runs whose chat the owner can still read: their answer comes from it. */
+async function readableRuns(db: Db, owner: RunViewer, runs: AgentRunView[]): Promise<AgentRunView[]> {
+    const readable = await readableChatIds(db, runs.map((run) => run.chat_id), owner.userId, owner.userEmail);
+    return runs.filter((run) => readable.has(run.chat_id));
+}
+
+/** Who reads runs: the owner, with their email for project grants by email. */
+export type RunViewer = RunOwner & { userEmail?: string | null };
 
 /**
  * A page of the owner's runs in the workspace. The first page (no cursor)
- * starts with every run that waits for the person, however old, so none
- * drops out of "Needs you"; the pages then go through the other runs newest
- * first, by (created_at, id).
+ * starts with every run that waits for the person, however old and however
+ * many, so none drops out of "Needs you"; the pages then go through the
+ * other runs newest first, by (created_at, id). Runs whose chat the owner
+ * can no longer read are left out.
  */
 export async function listAgentRuns(
     db: Db,
-    owner: RunOwner,
+    owner: RunViewer,
     page: { before: RunPageCursor | null; limit?: number } = { before: null },
 ): Promise<ServiceResult<RunPage>> {
     const limit = Math.min(Math.max(page.limit ?? RUN_PAGE_SIZE, 1), MAX_RUN_PAGE_SIZE);
     let needsYou: AgentRunView[] = [];
-    if (!page.before) {
-        // Settle waiting runs first, so a run whose approval was answered
-        // elsewhere does not still read as waiting.
-        const { data: waiting, error: waitingError } = await db.from("agent_runs").select("*").in("status", WAITING_STATUSES)
-            .eq("user_id", owner.userId)
-            .filter(...workspaceFilter(owner));
-        if (waitingError) return { ok: false, kind: "error", error: waitingError };
-        for (const run of (waiting ?? []) as AgentRunRow[]) await refreshAgentRun(db, run);
+    try {
+        if (!page.before) {
+            // Settle waiting runs first, so a run whose approval was answered
+            // elsewhere does not still read as waiting.
+            const { data: waiting, error: waitingError } = await db.from("agent_runs")
+                .select("id, chat_id, status, expires_at")
+                .in("status", WAITING_STATUSES)
+                .eq("user_id", owner.userId)
+                .filter(...workspaceFilter(owner));
+            if (waitingError) return { ok: false, kind: "error", error: waitingError };
+            await settleWaitingRuns(db, (waiting ?? []) as AgentRunRow[]);
 
-        const { data, error } = await db.from("agent_runs").select(RUN_VIEW_COLUMNS)
+            const rows = await selectAllPages<RunViewRow>("list waiting runs", (_after, pageSize, offset) =>
+                db.from("agent_runs").select(RUN_VIEW_COLUMNS)
+                    .eq("user_id", owner.userId)
+                    .filter(...workspaceFilter(owner))
+                    .eq("status", "waiting_for_user")
+                    .order("created_at", { ascending: false })
+                    .order("id", { ascending: false })
+                    .range(offset, offset + pageSize - 1) as unknown as PromiseLike<{ data: RunViewRow[] | null; error: unknown }>,
+            );
+            needsYou = await readableRuns(db, owner, rows.map(toView));
+        }
+
+        let query = db.from("agent_runs").select(RUN_VIEW_COLUMNS)
             .eq("user_id", owner.userId)
             .filter(...workspaceFilter(owner))
-            .eq("status", "waiting_for_user")
+            .neq("status", "waiting_for_user");
+        if (page.before) {
+            // The cursor's values were checked by the route (a timestamp and a
+            // UUID), so they are safe inside the quoted filter.
+            const { createdAt, id } = page.before;
+            query = query.or(`created_at.lt."${createdAt}",and(created_at.eq."${createdAt}",id.lt.${id})`);
+        }
+        // One more than the page, to know whether another follows.
+        const { data, error } = await query
             .order("created_at", { ascending: false })
             .order("id", { ascending: false })
-            .limit(MAX_WAITING_RUNS);
+            .limit(limit + 1);
         if (error) return { ok: false, kind: "error", error };
-        needsYou = ((data ?? []) as unknown as RunViewRow[]).map(toView);
+        const rows = ((data ?? []) as unknown as RunViewRow[]).map(toView);
+        const more = rows.length > limit;
+        const pageRows = more ? rows.slice(0, limit) : rows;
+        // The cursor follows the rows read, also when some are left out.
+        const last = pageRows.at(-1);
+        return ok({
+            runs: [...needsYou, ...(await readableRuns(db, owner, pageRows))],
+            next: more && last ? { createdAt: last.created_at, id: last.id } : null,
+        });
+    } catch (error) {
+        return { ok: false, kind: "error", error };
     }
-
-    let query = db.from("agent_runs").select(RUN_VIEW_COLUMNS)
-        .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner))
-        .neq("status", "waiting_for_user");
-    if (page.before) {
-        // The cursor's values were checked by the route (a timestamp and a
-        // UUID), so they are safe inside the quoted filter.
-        const { createdAt, id } = page.before;
-        query = query.or(`created_at.lt."${createdAt}",and(created_at.eq."${createdAt}",id.lt.${id})`);
-    }
-    // One more than the page, to know whether another follows.
-    const { data, error } = await query
-        .order("created_at", { ascending: false })
-        .order("id", { ascending: false })
-        .limit(limit + 1);
-    if (error) return { ok: false, kind: "error", error };
-    const rows = ((data ?? []) as unknown as RunViewRow[]).map(toView);
-    const more = rows.length > limit;
-    const runs = more ? rows.slice(0, limit) : rows;
-    const last = runs.at(-1);
-    return ok({
-        runs: [...needsYou, ...runs],
-        next: more && last ? { createdAt: last.created_at, id: last.id } : null,
-    });
 }
 
 /**
  * One of the owner's runs in the workspace, settled first when it waits, so
- * a link can open a run that is older than the pages loaded.
+ * a link can open a run that is older than the pages loaded. A run whose
+ * chat the owner can no longer read is not found.
  */
-export async function viewAgentRun(db: Db, owner: RunOwner, runId: string): Promise<ServiceResult<AgentRunView>> {
+export async function viewAgentRun(db: Db, owner: RunViewer, runId: string): Promise<ServiceResult<AgentRunView>> {
     if (!UUID_PATTERN.test(runId)) return failure("not_found", "Run not found");
     const { data: existing, error: readError } = await db.from("agent_runs").select("*").eq("id", runId)
         .eq("user_id", owner.userId)
         .filter(...workspaceFilter(owner)).maybeSingle();
     if (readError) return { ok: false, kind: "error", error: readError };
     if (!existing) return failure("not_found", "Run not found");
-    await refreshAgentRun(db, existing as AgentRunRow);
-    const { data, error } = await db.from("agent_runs").select(RUN_VIEW_COLUMNS).eq("id", runId).maybeSingle();
-    if (error) return { ok: false, kind: "error", error };
-    if (!data) return failure("not_found", "Run not found");
-    return ok(toView(data as unknown as RunViewRow));
+    try {
+        await refreshAgentRun(db, existing as AgentRunRow);
+        const { data, error } = await db.from("agent_runs").select(RUN_VIEW_COLUMNS).eq("id", runId).maybeSingle();
+        if (error) return { ok: false, kind: "error", error };
+        if (!data) return failure("not_found", "Run not found");
+        const [view] = await readableRuns(db, owner, [toView(data as unknown as RunViewRow)]);
+        return view ? ok(view) : failure("not_found", "Run not found");
+    } catch (error) {
+        return { ok: false, kind: "error", error };
+    }
 }
 
 /** How many of the owner's runs wait for them, in the workspace. */
@@ -443,7 +507,7 @@ export async function cancelAgentRun(
     runId: string,
 ): Promise<ServiceResult<{ status: AgentRunStatus }>> {
     if (!UUID_PATTERN.test(runId)) return failure("not_found", "Run not found");
-    const { data: existing, error: readError } = await db.from("agent_runs").select("id, chat_id").eq("id", runId)
+    const { data: existing, error: readError } = await db.from("agent_runs").select("id, chat_id, status").eq("id", runId)
         .eq("user_id", owner.userId)
         .filter(...workspaceFilter(owner)).maybeSingle();
     if (readError) return { ok: false, kind: "error", error: readError };
@@ -456,7 +520,10 @@ export async function cancelAgentRun(
         .in("status", ACTIVE_RUN_STATUSES)
         .select("id");
     if (error) return { ok: false, kind: "error", error };
-    if (!data?.length) return failure("conflict", "This run has already finished.", "run_finished");
+    // Cancelling again finishes a cancellation whose remote-task step
+    // failed: the run is cancelled already, its chat's tasks may not be.
+    if (!data?.length && existing.status !== "canceled")
+        return failure("conflict", "This run has already finished.", "run_finished");
     await cancelChatRemoteTasks(db, existing.chat_id as string);
     return ok({ status: "canceled" });
 }

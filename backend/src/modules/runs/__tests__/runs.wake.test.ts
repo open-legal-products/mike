@@ -192,6 +192,16 @@ describe("wakeChatForRemoteResults", () => {
         expect(store.startAgentRun).not.toHaveBeenCalled();
     });
 
+    it("puts the run back to waiting for the agents when its job cannot be queued", async () => {
+        const waiting = run();
+        const { db } = fakeDb([waiting]);
+        queue.enqueueDbJob.mockRejectedValueOnce(new Error("queue down"));
+
+        await expect(wakeChatForRemoteResults(db, "chat-1", NOW)).rejects.toThrow("queue down");
+
+        expect(waiting.status).toBe("waiting_for_agents");
+    });
+
     it("is busy when another caller re-queued the run first (compare-and-swap lost)", async () => {
         const waiting = run();
         const { db } = fakeDb([waiting], { beforeWrite: () => void (waiting.status = "queued") });

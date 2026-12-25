@@ -60,40 +60,52 @@ export async function checkRunChatTurn(
         };
     }
     if (options.answeringMessageId) {
-        // A question asked while a run that has since been cancelled or
-        // expired was open stays closed, also after later runs finished.
-        const { data: asked, error: askedError } = await db
-            .from("chat_messages")
-            .select("created_at")
-            .eq("id", options.answeringMessageId)
-            .eq("chat_id", chatId)
-            .maybeSingle();
-        if (askedError) throw askedError;
-        if (asked?.created_at) {
-            const { data: closed, error: closedError } = await db
-                .from("agent_runs")
-                .select("status")
-                .eq("chat_id", chatId)
-                .in("status", ["canceled", "expired"])
-                .lte("created_at", asked.created_at as string)
-                .gte("finished_at", asked.created_at as string)
-                .limit(1)
-                .maybeSingle();
-            if (closedError) throw closedError;
-            if (closed) {
-                return {
-                    ok: false,
-                    status: 409,
-                    code: "run_closed",
-                    detail:
-                        closed.status === "expired"
-                            ? "This run waited too long for an answer and has expired. Nothing in it will run."
-                            : "This run was cancelled. Nothing in it will run.",
-                };
-            }
-        }
+        const closed = await closedRunFor(db, chatId, options.answeringMessageId);
+        if (closed) return closed;
     }
     return { ok: true, forceConnectorApproval: true };
+}
+
+/**
+ * The refusal for answering a question asked while a run that has since been
+ * cancelled or expired was open, or null when it may be answered. Such a
+ * question stays closed, also after later runs finished. Callers check again
+ * after the answer's single-use claim (the append): a cancellation committed
+ * before the claim is then visible, and an approved action must not run.
+ */
+export async function closedRunFor(
+    db: Db,
+    chatId: string,
+    answeringMessageId: string,
+): Promise<Extract<RunChatTurnCheck, { ok: false }> | null> {
+    const { data: asked, error: askedError } = await db
+        .from("chat_messages")
+        .select("created_at")
+        .eq("id", answeringMessageId)
+        .eq("chat_id", chatId)
+        .maybeSingle();
+    if (askedError) throw askedError;
+    if (!asked?.created_at) return null;
+    const { data: closed, error: closedError } = await db
+        .from("agent_runs")
+        .select("status")
+        .eq("chat_id", chatId)
+        .in("status", ["canceled", "expired"])
+        .lte("created_at", asked.created_at as string)
+        .gte("finished_at", asked.created_at as string)
+        .limit(1)
+        .maybeSingle();
+    if (closedError) throw closedError;
+    if (!closed) return null;
+    return {
+        ok: false,
+        status: 409,
+        code: "run_closed",
+        detail:
+            closed.status === "expired"
+                ? "This run waited too long for an answer and has expired. Nothing in it will run."
+                : "This run was cancelled. Nothing in it will run.",
+    };
 }
 
 /** Where a chat's latest answer stands, read from its stored events. */
@@ -130,6 +142,19 @@ export function runChatStateOf(content: unknown, now: number = Date.now()): RunC
     if (last?.type !== "ask_inputs_response") return "settled";
     const recordedAt = typeof last.recorded_at === "string" ? Date.parse(last.recorded_at) : NaN;
     return Number.isNaN(recordedAt) || now - recordedAt < CONTINUATION_WINDOW_MS ? "continuing" : "settled";
+}
+
+/** Whether the person answered a question in these events after `since`. */
+function answeredSince(content: unknown, since: string | null): boolean {
+    if (!Array.isArray(content)) return false;
+    const sinceMs = since ? Date.parse(since) : NaN;
+    if (Number.isNaN(sinceMs)) return false;
+    return (content as { type?: unknown; recorded_at?: unknown }[]).some(
+        (event) =>
+            event?.type === "ask_inputs_response" &&
+            typeof event.recorded_at === "string" &&
+            Date.parse(event.recorded_at) > sinceMs,
+    );
 }
 
 /** The chat's latest stored assistant answer, or null when it has none. */
@@ -213,7 +238,7 @@ export async function chatActivity(db: Db, chatId: string, now: number = Date.no
 export async function settleRunsForChat(db: Db, chatId: string): Promise<number> {
     const { data: runs, error } = await db
         .from("agent_runs")
-        .select("id, status, assistant_message_id")
+        .select("id, status, assistant_message_id, waiting_since")
         .eq("chat_id", chatId)
         .in("status", ["waiting_for_user", "waiting_for_agents"])
         .limit(5);
@@ -230,7 +255,15 @@ export async function settleRunsForChat(db: Db, chatId: string): Promise<number>
         const now = new Date(nowMs).toISOString();
         let update: Record<string, unknown>;
         if (activity.state === "waiting") {
-            if (status === "waiting_for_user" && run.assistant_message_id === messageId) continue;
+            // Polling the same unanswered question keeps its deadline. A
+            // continuation appends its next question to the same message, so
+            // an answer given since the wait began means a new question.
+            if (
+                status === "waiting_for_user" &&
+                run.assistant_message_id === messageId &&
+                !answeredSince(activity.latest.content, run.waiting_since as string | null)
+            )
+                continue;
             // A new question restarts the wait for the person.
             update = {
                 status: "waiting_for_user",
@@ -314,7 +347,8 @@ export function answerExcerpt(content: unknown): string | null {
         .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
         .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
         .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, "")
-        .replace(/^\s*\|?\s*:?-{3,}.*$/gm, " ")
+        // Line-local whitespace only: \s here would span blank lines and backtrack.
+        .replace(/^[ \t]*\|?[ \t]*:?-{3,}.*$/gm, " ")
         .replace(/\|/g, " ")
         .replace(/[*~`]+/g, "")
         // Underscore emphasis, not the underscores inside names like get_case.

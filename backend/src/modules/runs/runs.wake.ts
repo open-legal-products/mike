@@ -73,12 +73,28 @@ export async function wakeChatForRemoteResults(db: Db, chatId: string, now: numb
         // One job per turn: the key names the requeue, since the job of the
         // run's previous turn may still be finishing and would swallow a key
         // naming only the run. The queued → running claim keeps it to one turn.
-        await enqueueDbJob(db, {
-            kind: AGENT_RUN_JOB,
-            payload: { runId: run.id },
-            dedupeKey: `agent.run:${run.id}:${now}`,
-            maxAttempts: 3,
-        });
+        try {
+            await enqueueDbJob(db, {
+                kind: AGENT_RUN_JOB,
+                payload: { runId: run.id },
+                dedupeKey: `agent.run:${run.id}:${now}`,
+                maxAttempts: 3,
+            });
+        } catch (enqueueError) {
+            // Without its job the run would hold the chat as queued: it waits
+            // for the agents again, unless something claimed it meanwhile.
+            await db
+                .from("agent_runs")
+                .update({ status: "waiting_for_agents", updated_at: new Date().toISOString() })
+                .eq("id", run.id)
+                .eq("status", "queued")
+                .eq("updated_at", now)
+                .then(
+                    () => undefined,
+                    () => undefined,
+                );
+            throw enqueueError;
+        }
         return "woken";
     }
 

@@ -13,6 +13,7 @@ import {
 } from "../../lib/a2a/remoteTasks";
 import { answerExcerptOf, settleRunsForChat } from "../../lib/agentRunChats";
 import { AppError } from "../../lib/appError";
+import { ID_FILTER_BATCH_SIZE } from "../../lib/batchedQuery";
 import type { DbJob } from "../../lib/dbq/types";
 import { log } from "../../lib/log";
 import { reportError } from "../../lib/observability/sentry";
@@ -202,6 +203,8 @@ export async function handleAgentRun(db: Db, job: DbJob): Promise<Record<string,
         reportError(failureError, { tags: { component: "agent-runs", stage: "turn" } });
         log.warn("runs", "run turn failed", { runId });
         // Taken results are returned unless the turn stored its message.
+        // When that cannot be read now, they stay delivered and the sweep
+        // returns them once it can (recoverResultsOfFailedRuns).
         if (taken.length && !(await resultsMessageStored(db, run.chat_id, startedAt).catch(() => true)))
             await giveBack().catch(() => log.warn("runs", "returning taken results failed", { runId }));
         await finishRun(db, runId, { status: "failed", error_code: "internal_error" });
@@ -214,6 +217,50 @@ export async function handleAgentRun(db: Db, job: DbJob): Promise<Record<string,
 
 /** Refusals that only mean another turn got to the chat first. */
 const BUSY_CODES: ReadonlySet<string> = new Set(["chat_busy", "turn_in_progress"]);
+
+/** How long after a run failed the sweep still looks for results it lost. */
+const RECOVER_RESULTS_WINDOW_MS = 24 * 60 * 60_000;
+
+/** Failures after which the run may hold results it never stored in its chat. */
+const UNCERTAIN_FAILURE_CODES = ["internal_error", "worker_lost"];
+
+/**
+ * Results a failed run took but never stored in its chat (its worker was
+ * lost, or its turn threw and the check whether it stored them failed too)
+ * go back for a later turn. Whether they were stored is read from the chat,
+ * so results that reached it are never taken in twice. Returns how many
+ * results went back.
+ */
+async function recoverResultsOfFailedRuns(db: Db, now: Date): Promise<number> {
+    const { data: runs, error } = await db
+        .from("agent_runs")
+        .select("id, chat_id, started_at")
+        .eq("status", "failed")
+        .in("error_code", UNCERTAIN_FAILURE_CODES)
+        .gte("finished_at", new Date(now.getTime() - RECOVER_RESULTS_WINDOW_MS).toISOString())
+        .order("finished_at", { ascending: false })
+        .limit(ID_FILTER_BATCH_SIZE);
+    if (error) throw error;
+    if (!runs?.length) return 0;
+    const { data: rows, error: rowsError } = await db
+        .from("a2a_remote_tasks")
+        .select("id, delivered_run_id")
+        .eq("status", "delivered")
+        .in(
+            "delivered_run_id",
+            runs.map((run) => run.id as string),
+        );
+    if (rowsError) throw rowsError;
+    let recovered = 0;
+    for (const run of runs) {
+        const ids = (rows ?? []).filter((row) => row.delivered_run_id === run.id).map((row) => row.id as string);
+        if (!ids.length || !run.started_at) continue;
+        if (await resultsMessageStored(db, run.chat_id as string, run.started_at as string)) continue;
+        await returnTakenRemoteResults(db, run.id as string, ids);
+        recovered += ids.length;
+    }
+    return recovered;
+}
 
 /** Whether a turn since `since` stored remote agents' results in the chat. */
 async function resultsMessageStored(db: Db, chatId: string, since: string): Promise<boolean> {
@@ -302,6 +349,7 @@ export async function runAgentRunSweep(db: Db, now: Date = new Date()): Promise<
     };
     const lostRunning = await stale("running", "started_at", STALE_RUNNING_MS, "worker_lost");
     const lostQueued = await stale("queued", "updated_at", STALE_QUEUED_MS, "job_lost");
+    const recoveredResults = await recoverResultsOfFailedRuns(db, now);
 
     return {
         schedulesStarted: schedules.started,
@@ -313,5 +361,6 @@ export async function runAgentRunSweep(db: Db, now: Date = new Date()): Promise<
         purgedRemoteTasks,
         lostRunning,
         lostQueued,
+        recoveredResults,
     };
 }

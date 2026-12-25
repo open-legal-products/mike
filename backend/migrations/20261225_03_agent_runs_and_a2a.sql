@@ -242,6 +242,83 @@ create unique index if not exists agent_runs_one_open_per_schedule
   where schedule_id is not null
     and status in ('queued', 'running', 'waiting_for_user', 'waiting_for_agents');
 
+-- One open run per incoming agent's context: two first messages in a new
+-- context that race each create a chat, so the per-chat index cannot catch
+-- them; the second is refused instead of splitting the conversation.
+create unique index if not exists agent_runs_one_open_per_a2a_context
+  on public.agent_runs(a2a_client_id, a2a_context_id)
+  where a2a_context_id is not null
+    and status in ('queued', 'running', 'waiting_for_user', 'waiting_for_agents');
+
+-- Limits concurrent starts must not exceed together (the backend checks them
+-- first, for a clear answer): 5 runs queued or running per person and 20
+-- unfinished runs per incoming agent. An advisory lock per owner makes the
+-- count and the insert one step; the backend maps the static messages.
+create or replace function public.enforce_agent_run_limits()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  if new.status in ('queued', 'running') then
+    perform pg_advisory_xact_lock(hashtextextended('agent_runs.user:' || new.user_id::text, 0));
+    if (
+      select count(*) from public.agent_runs
+      where user_id = new.user_id and status in ('queued', 'running')
+    ) >= 5 then
+      raise exception using errcode = '23514', message = 'run_limit_reached';
+    end if;
+  end if;
+  if new.a2a_client_id is not null then
+    perform pg_advisory_xact_lock(hashtextextended('agent_runs.a2a_client:' || new.a2a_client_id::text, 0));
+    if (
+      select count(*) from public.agent_runs
+      where a2a_client_id = new.a2a_client_id
+        and status in ('queued', 'running', 'waiting_for_user', 'waiting_for_agents')
+    ) >= 20 then
+      raise exception using errcode = '23514', message = 'run_limit_reached';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists agent_runs_enforce_limits on public.agent_runs;
+create trigger agent_runs_enforce_limits
+  before insert on public.agent_runs
+  for each row execute function public.enforce_agent_run_limits();
+
+revoke all on function public.enforce_agent_run_limits()
+  from public, anon, authenticated;
+
+-- At most 20 schedules per person and workspace, also for creations that race.
+create or replace function public.enforce_agent_run_schedule_limit()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  perform pg_advisory_xact_lock(
+    hashtextextended('agent_run_schedules:' || new.user_id::text || ':' || coalesce(new.org_id::text, ''), 0)
+  );
+  if (
+    select count(*) from public.agent_run_schedules
+    where user_id = new.user_id and org_id is not distinct from new.org_id
+  ) >= 20 then
+    raise exception using errcode = '23514', message = 'schedule_limit_reached';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists agent_run_schedules_enforce_limit on public.agent_run_schedules;
+create trigger agent_run_schedules_enforce_limit
+  before insert on public.agent_run_schedules
+  for each row execute function public.enforce_agent_run_schedule_limit();
+
+revoke all on function public.enforce_agent_run_schedule_limit()
+  from public, anon, authenticated;
+
 create table if not exists public.a2a_remote_tasks (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,

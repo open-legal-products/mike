@@ -35,6 +35,12 @@ describe("minimumGapMinutes", () => {
         ["0,5 * * * *", 5],
         ["50,10 * * * *", 20],
         ["* * * * *", 1],
+        // Only consecutive hours bring an hour's last run close to the next hour's first.
+        ["0,50 9 * * *", 50],
+        ["0,50 9,11 * * *", 50],
+        ["0,50 9,10 * * *", 10],
+        ["0,50 23,0 * * *", 10],
+        ["0 9 * * *", Infinity],
     ])("%s is at least %i minutes apart", (cron, gap) => {
         const parsed = parseCron(cron);
         expect(parsed.ok && minimumGapMinutes(parsed.schedule)).toBe(gap);
@@ -67,6 +73,12 @@ describe("nextCronRun", () => {
         expect(next("0 12 1 * 1", "UTC", "2026-12-22T13:00:00Z")).toBe("2026-12-28T12:00:00.000Z");
     });
 
+    it("treats a stepped wildcard day field like a wildcard", () => {
+        // Tuesday 2026-12-22: the next Monday is the 28th, whether day of month is `*` or `*/1`.
+        expect(next("0 9 * * 1", "UTC", "2026-12-22T00:00:00Z")).toBe("2026-12-28T09:00:00.000Z");
+        expect(next("0 9 */1 * 1", "UTC", "2026-12-22T00:00:00Z")).toBe("2026-12-28T09:00:00.000Z");
+    });
+
     it("returns null for a date that never comes", () => {
         expect(next("0 0 30 2 *", "UTC", "2026-12-22T00:00:00Z")).toBeNull();
     });
@@ -82,6 +94,11 @@ describe("checkSchedule", () => {
 
     it("refuses schedules closer than 15 minutes", () => {
         expect(checkSchedule("*/5 * * * *", "UTC", now)).toMatchObject({ ok: false });
+    });
+
+    it("accepts runs close within an hour only when they are far enough apart", () => {
+        expect(checkSchedule("0,50 9 * * *", "UTC", now)).toMatchObject({ ok: true });
+        expect(checkSchedule("0,5 * * * *", "UTC", now)).toMatchObject({ ok: false });
     });
 
     it("refuses an unknown zone", () => {

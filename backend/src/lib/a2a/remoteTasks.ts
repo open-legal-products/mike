@@ -365,19 +365,22 @@ export async function takeReadyRemoteResults(
     runId: string,
     userId: string,
 ): Promise<RemoteTaskRow[]> {
-    const taken: RemoteTaskRow[] = [];
-    for (const row of await readyRemoteResults(db, chatId, userId)) {
-        const now = iso(Date.now());
-        const { data, error } = await db
-            .from("a2a_remote_tasks")
-            .update({ status: "delivered", delivered_at: now, delivered_run_id: runId, updated_at: now })
-            .eq("id", row.id)
-            .eq("status", "ready")
-            .select("*");
-        if (error) throw error;
-        if (data?.[0]) taken.push(data[0] as RemoteTaskRow);
-    }
-    return taken;
+    const ready = await readyRemoteResults(db, chatId, userId);
+    if (!ready.length) return [];
+    // One statement: the rows are all taken, or (when it fails) none are.
+    const now = iso(Date.now());
+    const { data, error } = await db
+        .from("a2a_remote_tasks")
+        .update({ status: "delivered", delivered_at: now, delivered_run_id: runId, updated_at: now })
+        .in(
+            "id",
+            ready.map((row) => row.id),
+        )
+        .eq("status", "ready")
+        .select("*");
+    if (error) throw error;
+    const order = new Map(ready.map((row, index) => [row.id, index]));
+    return ((data ?? []) as RemoteTaskRow[]).sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
 }
 
 /** Remove delivered rows past their retention; returns how many went. */

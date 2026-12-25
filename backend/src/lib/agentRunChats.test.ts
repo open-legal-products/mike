@@ -156,6 +156,12 @@ describe("answerExcerpt", () => {
         expect(excerpt!.length).toBeLessThanOrEqual(241);
     });
 
+    it("stays fast on long runs of blank lines", () => {
+        const started = Date.now();
+        expect(answerExcerpt([{ type: "content", text: `Intro${"\n".repeat(5000)}Done` }])).toBe("Intro Done");
+        expect(Date.now() - started).toBeLessThan(200);
+    });
+
     it("is null without text", () => {
         expect(answerExcerpt([{ type: "ask_inputs", items: [] }])).toBeNull();
         expect(answerExcerpt(null)).toBeNull();
@@ -278,6 +284,23 @@ describe("settleRunsForChat", () => {
         expect(await settleRunsForChat(db, "chat")).toBe(1);
         expect(waiting).toMatchObject({ status: "waiting_for_user", assistant_message_id: "m-3", answer_excerpt: null });
         expect(typeof waiting.expires_at).toBe("string");
+    });
+
+    it("restarts the wait for a follow-up question appended to the same answer", async () => {
+        const waiting = { ...run("waiting_for_user"), waiting_since: at(60), expires_at: at(-60) };
+        const followUp = [
+            ask,
+            { type: "ask_inputs_response", ask_event_id: "ask-1", responses: [], recorded_at: at(5) },
+            { type: "ask_inputs", event_id: "ask-2", items: [] },
+        ];
+        const { db } = fakeDb({
+            agent_runs: [waiting],
+            chat_messages: [{ id: "m-1", chat_id: "chat", role: "assistant", content: followUp, created_at: at(20) }],
+        });
+        expect(await settleRunsForChat(db, "chat")).toBe(1);
+        expect(Date.parse(waiting.waiting_since as string)).toBeGreaterThan(Date.parse(at(1)));
+        // Polling the same unanswered question keeps its deadline.
+        expect(await settleRunsForChat(db, "chat")).toBe(0);
     });
 
     it("waits for remote agents while they hold tasks, then completes", async () => {
