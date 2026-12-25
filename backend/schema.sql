@@ -933,6 +933,10 @@ create table if not exists public.user_mcp_connectors (
   auth_type text not null default 'none'
     check (auth_type in ('none', 'bearer', 'oauth')),
   enabled boolean not null default true,
+  -- Unused since 20261225_02_unified_tool_permissions.sql (tool permissions
+  -- replaced it); kept for a previous backend during a rolling deployment and
+  -- to be dropped in a later release.
+  require_write_approval boolean not null default true,
   read_only boolean not null default false,
   tool_policy jsonb not null default '{}'::jsonb,
   encrypted_auth_config text,
@@ -7791,6 +7795,10 @@ CREATE TABLE IF NOT EXISTS public.user_google_drive_tokens (
   expires_at timestamptz,
   enabled boolean NOT NULL DEFAULT true,
   grant_id uuid NOT NULL DEFAULT gen_random_uuid(),
+  -- Unused since 20261225_02_unified_tool_permissions.sql (tool permissions
+  -- replaced it); kept for a previous backend during a rolling deployment and
+  -- to be dropped in a later release.
+  require_write_approval boolean NOT NULL DEFAULT true,
   read_only boolean NOT NULL DEFAULT false,
   disabled_tools text[] NOT NULL DEFAULT '{}',
   -- A tool's name to 'allow' or 'ask'; a tool not in it waits when it writes
@@ -7905,6 +7913,10 @@ create table if not exists public.user_google_workspace_tokens (
   scope text not null, expires_at timestamptz not null,
   write_enabled boolean not null default false,
   enabled boolean not null default true,
+  -- Unused since 20261225_02_unified_tool_permissions.sql (tool permissions
+  -- replaced it); kept for a previous backend during a rolling deployment and
+  -- to be dropped in a later release.
+  require_write_approval boolean not null default true,
   read_only boolean not null default false,
   disabled_tools text[] not null default '{}',
   -- A tool's name to 'allow' or 'ask'; a tool not in it waits when it writes

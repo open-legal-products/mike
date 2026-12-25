@@ -13,13 +13,11 @@
 -- follows the default.
 --
 -- The connector-wide "ask before writing" switch (require_write_approval) is
--- gone. Where someone had switched it off, their connector's write tools that
--- had no choice of their own become "Always allow", so those writes keep
--- running without a prompt.
---
--- The previous backend reads and writes require_write_approval, so stop it
--- before applying this migration and start the new backend afterwards (see
--- "Per-tool connector permissions" in docs/deployment.md).
+-- no longer used. Where someone had switched it off, their connector's write
+-- tools that had no choice of their own become "Always allow", so those
+-- writes keep running without a prompt. The columns stay until a later
+-- release so a previous backend still running during a rolling deployment
+-- keeps working; this backend neither reads nor writes them.
 
 alter table public.user_mcp_connector_tools
   add column if not exists permission text;
@@ -46,8 +44,11 @@ alter table public.user_google_workspace_tokens
   add constraint user_google_workspace_tokens_tool_permissions_check
   check (jsonb_typeof(tool_permissions) = 'object');
 
--- The backfill runs only while the old switch still exists, so a second run
--- (after the columns below were dropped) changes nothing.
+-- Each backfill sets the switch it consumed back to on, so a second run
+-- changes nothing and never brings back an "Always allow" the person later
+-- reset to the default. (A previous backend still running then asks before
+-- writes, the safe direction.) The column checks keep the file runnable once
+-- a later release drops the columns.
 do $$
 begin
   if exists (
@@ -67,6 +68,9 @@ begin
          or coalesce(t.annotations -> 'destructiveHint', 'false'::jsonb) = 'true'::jsonb
          or coalesce(t.annotations -> 'readOnlyHint', 'false'::jsonb) <> 'true'::jsonb
        );
+    update public.user_mcp_connectors
+       set require_write_approval = true
+     where require_write_approval = false;
   end if;
 
   if exists (
@@ -86,6 +90,9 @@ begin
            ]) as name
        ) || tool_permissions
      where require_write_approval = false;
+    update public.user_google_drive_tokens
+       set require_write_approval = true
+     where require_write_approval = false;
   end if;
 
   if exists (
@@ -103,9 +110,8 @@ begin
            end) as name
        ) || tool_permissions
      where require_write_approval = false;
+    update public.user_google_workspace_tokens
+       set require_write_approval = true
+     where require_write_approval = false;
   end if;
 end $$;
-
-alter table public.user_mcp_connectors drop column if exists require_write_approval;
-alter table public.user_google_drive_tokens drop column if exists require_write_approval;
-alter table public.user_google_workspace_tokens drop column if exists require_write_approval;

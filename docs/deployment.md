@@ -39,12 +39,7 @@ migration it already includes, so there is nothing to apply afterwards.
 ### Upgrading an existing deployment
 
 Do not run the complete schema over production data. Back up the database,
-then check and apply what is pending. Some migrations cannot run while the
-previous backend is still serving: before `up`, read the release-specific
-sections below, and where one says so (for example
-[Workflows renamed to skills](#workflows-renamed-to-skills) and
-[Per-tool connector permissions](#per-tool-connector-permissions)), stop the
-API and worker processes first.
+then check and apply what is pending:
 
 ```bash
 export DATABASE_URL='postgresql://postgres:<password>@<host>:5432/postgres'
@@ -355,20 +350,6 @@ What changes for an operator:
   `MIKE_WORKFLOWS_REF` stops applying once `MIKE_SKILLS_REF` is set.
 - Object-storage keys under `workflow-references/` and `mike-workflows/` are
   unchanged.
-
-### Per-tool connector permissions
-
-`20261225_02_unified_tool_permissions.sql` replaces the connector-wide "Ask
-for permission for write actions" switch with a permission per tool and drops
-the `require_write_approval` columns from `user_mcp_connectors`,
-`user_google_drive_tokens` and `user_google_workspace_tokens`. The backend
-before this release reads and writes those columns, so its connector settings
-and account exports fail once the migration has run, and a switch it saves
-after the migration's backfill would be lost. This upgrade is not a rolling
-one: stop the API and worker processes, apply the migration, reload the
-PostgREST schema cache, then start the new backend, every separate worker
-process (with `WORKERS_MODE=none` the API starts none itself) and the
-frontend. A backend rollback needs a database restore; take the backup first.
 
 ### Adopting the ledger on an older deployment
 
