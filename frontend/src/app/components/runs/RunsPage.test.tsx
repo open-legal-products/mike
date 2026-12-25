@@ -389,6 +389,12 @@ describe("RunsPage", () => {
     expect(
       refreshFirstPage(previous, { runs: [fresh], next: null }, true, new Map([[waiting.id, cancelled]])).runs,
     ).toEqual([fresh, cancelled, completed]);
+    // A run that came to wait for the person after the page was read, as its re-read says, stays too.
+    const running = { ...completed, status: "running" as const };
+    const nowWaiting = { ...completed, status: "waiting_for_user" as const };
+    expect(
+      refreshFirstPage({ runs: [running], next: null }, { runs: [fresh], next: null }, true, new Map([[completed.id, nowWaiting]])).runs,
+    ).toEqual([fresh, nowWaiting]);
   });
 
   it("re-reads an unfinished run on an older page when the list refreshes, as after cancelling it", async () => {

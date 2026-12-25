@@ -49,9 +49,10 @@ const RUN_PARAM = "run";
  * A re-read first page, keeping the runs it no longer reaches while older
  * pages are loaded: new runs push the oldest of the first page out, and the
  * older pages start after where it used to end. Runs re-read on their own
- * (`fresh`) replace their old copies. A run that waited for the person and
- * is not on the page any more is kept only as re-read: its old status would
- * be wrong.
+ * (`fresh`) replace their old copies and are kept whatever their status
+ * (one may have come to wait for the person after the page was read). A
+ * copy that waited for the person, is not on the page any more and was not
+ * re-read is dropped: its old status would be wrong.
  */
 export function refreshFirstPage(
   previous: AgentRunPage | null,
@@ -63,8 +64,11 @@ export function refreshFirstPage(
   const seen = new Set(page.runs.map((run) => run.id));
   const pushedOut = previous.runs
     .filter((run) => !seen.has(run.id))
-    .map((run) => fresh.get(run.id) ?? run)
-    .filter((run) => run.status !== "waiting_for_user");
+    .flatMap((run) => {
+      const current = fresh.get(run.id);
+      if (current) return [current];
+      return run.status === "waiting_for_user" ? [] : [run];
+    });
   return { runs: [...page.runs, ...pushedOut], next: page.next };
 }
 
