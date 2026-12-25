@@ -931,7 +931,7 @@ describe("ConnectorsPage tool permissions", () => {
 
     it("shows each MCP tool's permission, its default, and saves a new one", async () => {
         const user = userEvent.setup();
-        const tool = (permission: "allow" | "ask" | "never") => ({
+        const tool = (permission: "allow" | "ask" | "never", permissionChosen: boolean) => ({
             id: "tool-1",
             toolName: "send_message",
             openaiToolName: "mcp_c_send_message",
@@ -942,18 +942,20 @@ describe("ConnectorsPage tool permissions", () => {
             destructive: false,
             write: true,
             permission,
-            permissionChosen: permission !== "ask",
+            permissionChosen,
             lastSeenAt: "2026-12-23T00:00:00Z",
         });
-        const withTool = (permission: "allow" | "ask" | "never") =>
+        const withTool = (permission: "allow" | "ask" | "never", permissionChosen: boolean) =>
             makeSummary({
                 serverUrl: "https://mcp.example.com/mcp",
-                tools: [tool(permission)],
+                tools: [tool(permission, permissionChosen)],
                 toolCount: 1,
             });
-        vi.mocked(listMcpConnectors).mockResolvedValue([withTool("ask")]);
-        vi.mocked(getMcpConnector).mockResolvedValue(withTool("ask"));
-        vi.mocked(setMcpToolPermission).mockResolvedValue(withTool("allow"));
+        vi.mocked(listMcpConnectors).mockResolvedValue([withTool("ask", false)]);
+        vi.mocked(getMcpConnector).mockResolvedValue(withTool("ask", false));
+        vi.mocked(setMcpToolPermission)
+            .mockResolvedValueOnce(withTool("ask", true))
+            .mockResolvedValueOnce(withTool("ask", false));
         render(<ConnectorsPage />);
 
         await user.click(await screen.findByText("Drive"));
@@ -967,9 +969,46 @@ describe("ConnectorsPage tool permissions", () => {
         await user.click(screen.getByRole("menuitemradio", { name: "Ask" }));
         expect(setMcpToolPermission).toHaveBeenLastCalledWith("connector-1", "tool-1", "ask");
 
-        await user.click(await screen.findByRole("button", { name: "Send message: Always allow" }));
+        await user.click(await screen.findByRole("button", { name: "Send message: Ask" }));
         await user.click(screen.getByRole("menuitemradio", { name: "Default: Ask" }));
         expect(setMcpToolPermission).toHaveBeenLastCalledWith("connector-1", "tool-1", "default");
+        expect(await screen.findByRole("button", { name: "Send message: Default: Ask" })).toBeEnabled();
+    });
+
+    it("shows a failed MCP permission change above the Manage dialog", async () => {
+        const user = userEvent.setup();
+        const connector = makeSummary({
+            serverUrl: "https://mcp.example.com/mcp",
+            toolCount: 1,
+            tools: [
+                {
+                    id: "tool-1",
+                    toolName: "send_message",
+                    openaiToolName: "mcp_c_send_message",
+                    title: "Send message",
+                    description: null,
+                    enabled: true,
+                    readOnly: false,
+                    destructive: false,
+                    write: true,
+                    permission: "ask",
+                    permissionChosen: false,
+                    lastSeenAt: "2026-12-23T00:00:00Z",
+                },
+            ],
+        });
+        vi.mocked(listMcpConnectors).mockResolvedValue([connector]);
+        vi.mocked(getMcpConnector).mockResolvedValue(connector);
+        vi.mocked(setMcpToolPermission).mockRejectedValue(new Error("network down"));
+        render(<ConnectorsPage />);
+
+        await user.click(await screen.findByText("Drive"));
+        await user.click(await screen.findByRole("button", { name: "Tools" }));
+        await user.click(await screen.findByRole("button", { name: "Send message: Default: Ask" }));
+        await user.click(screen.getByRole("menuitemradio", { name: "Always allow" }));
+
+        expect(await screen.findByText("Connector update failed")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Send message: Default: Ask" })).toBeInTheDocument();
     });
 });
 

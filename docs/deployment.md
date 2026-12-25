@@ -351,6 +351,19 @@ What changes for an operator:
 - Object-storage keys under `workflow-references/` and `mike-workflows/` are
   unchanged.
 
+### Per-tool connector permissions
+
+`20261225_02_unified_tool_permissions.sql` replaces the connector-wide "Ask
+for permission for write actions" switch with a permission per tool and drops
+the `require_write_approval` columns from `user_mcp_connectors`,
+`user_google_drive_tokens` and `user_google_workspace_tokens`. The backend
+before this release reads and writes those columns, so its connector settings
+and account exports fail once the migration has run, and a switch it saves
+after the migration's backfill would be lost. This upgrade is not a rolling
+one: stop the API and worker processes, apply the migration, reload the
+PostgREST schema cache, then start the new backend and frontend. A backend
+rollback needs a database restore; take the backup first.
+
 ### Adopting the ledger on an older deployment
 
 Deployments upgraded before `20261009_03_schema_migrations.sql` have no

@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import type { ConnectorApprovalItem } from "@mike/contracts";
+import type { Db } from "../../supabase";
 import { workspaceDb } from "./googleWorkspaceDb";
 import { ConnectorSetupError } from "../../mcp/errors";
 import {
@@ -1255,6 +1256,27 @@ describe("Gmail and Calendar per-tool permissions", () => {
     expect(await planGoogleWorkspaceCall(owner, "gmail_save_draft", email, s.db)).toEqual({ type: "run" });
   });
 
+  it("keeps another tool's choice saved at the same time", async () => {
+    const s = await connected(true);
+    const grant = s.tables.user_google_workspace_tokens[0];
+    grant.updated_at = "2026-01-01T00:00:00.000Z";
+    raceFirstUpdate(s.db, () =>
+      Object.assign(grant, {
+        tool_permissions: { gmail_list_labels: "ask" },
+        updated_at: "2026-01-01T00:00:01.000Z",
+      }),
+    );
+    await setWorkspaceToolPermission(s.db, owner, "gmail", "gmail_save_draft", "allow");
+    expect(grant.tool_permissions).toEqual({ gmail_list_labels: "ask", gmail_save_draft: "allow" });
+  });
+
+  it("returns an approved call's token only from the reviewed connection", async () => {
+    const s = await connected(true);
+    const grantId = String(s.tables.user_google_workspace_tokens[0].grant_id);
+    expect(await workspaceAccessToken(s.db, owner, "gmail", grantId)).toBe("access-secret");
+    await expect(workspaceAccessToken(s.db, owner, "gmail", "replaced-grant")).rejects.toThrow("changed");
+  });
+
   it("saves a choice, turns a tool off with never, forgets it with default, and keeps the choice under read-only", async () => {
     const s = await connected(true);
     const grant = s.tables.user_google_workspace_tokens[0];
@@ -1273,3 +1295,26 @@ describe("Gmail and Calendar per-tool permissions", () => {
     expect(await tool()).toMatchObject({ enabled: true, permission: "ask", permissionChosen: false });
   });
 });
+
+/**
+ * Runs `change` just before the first update reaches the fake table, as a
+ * concurrent request would: the update was computed from the older row.
+ */
+function raceFirstUpdate(db: Db, change: () => void) {
+  const from = db.from.bind(db);
+  let raced = false;
+  (db as unknown as { from: unknown }).from = (table: string) => {
+    const query = from(table) as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const update = query.update, then = query.then;
+    let updating = false;
+    query.update = (...args) => ((updating = true), update(...args));
+    query.then = (...args) => {
+      if (updating && !raced) {
+        raced = true;
+        change();
+      }
+      return then(...args);
+    };
+    return query;
+  };
+}

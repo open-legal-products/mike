@@ -101,4 +101,7 @@ it("forgets the person's choice for a tool the server now classifies differently
         ["connector_id", "c1"],
         ["tool_name", ["list_cases"]],
     ]);
+    // Cleared before the new classification is saved, so a failed clear
+    // never leaves the old choice on the new kind of tool.
+    expect(writes.indexOf(cleared[0])).toBeLessThan(writes.indexOf(upsert!));
 });

@@ -437,7 +437,7 @@ export async function executeApprovedGoogleWorkspaceCall(
         "The Google connection changed after this action was reviewed. Ask again to review it on the current connection.",
       );
     const grantId = item.binding.grant_id;
-    const token = await workspaceAccessToken(db, owner, provider);
+    const token = await workspaceAccessToken(db, owner, provider, grantId);
     // An answer, not a write's receipt: kept at a read's full length.
     if (!tool.write)
       return {

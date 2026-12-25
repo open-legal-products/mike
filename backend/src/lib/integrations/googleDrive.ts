@@ -473,6 +473,7 @@ type TokenRow = {
     grant_id?: string;
     read_only?: boolean;
     tool_permissions?: Record<string, unknown> | null;
+    updated_at?: string;
 };
 
 async function loadTokenRow(owner: ConnectorOwner, db: Db): Promise<TokenRow | null> {
@@ -585,22 +586,31 @@ export async function setGoogleDriveToolPermission(
 ): Promise<void> {
     if (!ALL_GOOGLE_DRIVE_TOOLS.some((tool) => tool.function.name === toolName))
         throw new GoogleDriveUserError("Unknown Google Drive tool.");
-    const row = await loadTokenRow(owner, db);
-    if (!row?.encrypted_access_token)
-        throw new GoogleDriveUserError("Connect Google Drive first.");
-    // Scoped to the grant that was read, so a connection replaced in between
-    // does not inherit settings computed from the old one.
-    let update = db
-        .from("user_google_drive_tokens")
-        .update({
-            ...applyNativeToolChoice(row, toolName, choice),
-            updated_at: new Date().toISOString(),
-        })
-        .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner));
-    if (row.grant_id) update = update.eq("grant_id", row.grant_id);
-    const { error } = await update;
-    if (error) throw error;
+    // Scoped to the row that was read (same grant, same `updated_at`), so a
+    // connection replaced in between does not inherit settings computed from
+    // the old one, and a concurrent change to another tool is not erased: the
+    // save starts again from the current row instead.
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const row = await loadTokenRow(owner, db);
+        if (!row?.encrypted_access_token)
+            throw new GoogleDriveUserError("Connect Google Drive first.");
+        let update = db
+            .from("user_google_drive_tokens")
+            .update({
+                ...applyNativeToolChoice(row, toolName, choice),
+                updated_at: new Date().toISOString(),
+            })
+            .eq("user_id", owner.userId)
+            .filter(...workspaceFilter(owner))
+            .eq("updated_at", row.updated_at);
+        if (row.grant_id) update = update.eq("grant_id", row.grant_id);
+        const { data, error } = await update.select("user_id").maybeSingle();
+        if (error) throw error;
+        if (data) return;
+    }
+    throw new GoogleDriveUserError(
+        "Google Drive settings changed at the same time. Try again.",
+    );
 }
 
 export async function disconnectGoogleDrive(

@@ -406,20 +406,24 @@ export async function refreshUserMcpConnectorTools(
         })
         .map((tool) => tool.tool_name);
 
-    if (rows.length) {
-        const { error } = await db
-            .from("user_mcp_connector_tools")
-            .upsert(rows, {
-                onConflict: "connector_id,tool_name",
-            });
-        if (error) throw error;
-    }
+    // Cleared before the new classification is saved, so a tool never runs
+    // as its new kind on a choice made for the old one: if the clear fails
+    // nothing changes, and if the save fails the tool keeps its old kind on
+    // the default.
     if (reclassified.length) {
         const { error } = await db
             .from("user_mcp_connector_tools")
             .update({ permission: null, updated_at: now })
             .eq("connector_id", connector.id)
             .in("tool_name", reclassified);
+        if (error) throw error;
+    }
+    if (rows.length) {
+        const { error } = await db
+            .from("user_mcp_connector_tools")
+            .upsert(rows, {
+                onConflict: "connector_id,tool_name",
+            });
         if (error) throw error;
     }
 

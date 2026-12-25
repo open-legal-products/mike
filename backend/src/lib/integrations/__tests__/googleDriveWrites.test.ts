@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorApprovalItem } from "@mike/contracts";
 import { encryptString } from "../../mcp/client";
+import type { Db } from "../../supabase";
 import { driveDb } from "./googleDriveDb";
 import {
   buildGoogleDriveTools,
@@ -481,6 +482,21 @@ describe("Drive per-tool permissions", () => {
     expect(await tool(search)).toMatchObject({ permission: "ask" });
   });
 
+  it("keeps another tool's choice saved at the same time", async () => {
+    const s = store({ tool_permissions: {}, disabled_tools: [], updated_at: "2026-01-01T00:00:00.000Z" });
+    raceFirstUpdate(s.db, () =>
+      Object.assign(s.tokens[0], {
+        tool_permissions: { [search]: "ask" },
+        updated_at: "2026-01-01T00:00:01.000Z",
+      }),
+    );
+    await setGoogleDriveToolPermission(owner, "google_drive_read_file", "never", s.db);
+    expect(s.tokens[0]).toMatchObject({
+      tool_permissions: { [search]: "ask" },
+      disabled_tools: ["google_drive_read_file"],
+    });
+  });
+
   it("saves a choice, turns a tool off with never, and forgets it with default", async () => {
     const s = store({ tool_permissions: {}, disabled_tools: [] });
     await setGoogleDriveToolPermission(owner, search, "ask", s.db);
@@ -494,3 +510,26 @@ describe("Drive per-tool permissions", () => {
     await expect(setGoogleDriveToolPermission(owner, "google_drive_delete", "allow", s.db)).rejects.toThrow();
   });
 });
+
+/**
+ * Runs `change` just before the first update reaches the fake table, as a
+ * concurrent request would: the update was computed from the older row.
+ */
+function raceFirstUpdate(db: Db, change: () => void) {
+  const from = db.from.bind(db);
+  let raced = false;
+  (db as unknown as { from: unknown }).from = (table: string) => {
+    const query = from(table) as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const update = query.update, then = query.then;
+    let updating = false;
+    query.update = (...args) => ((updating = true), update(...args));
+    query.then = (...args) => {
+      if (updating && !raced) {
+        raced = true;
+        change();
+      }
+      return then(...args);
+    };
+    return query;
+  };
+}

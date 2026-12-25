@@ -677,7 +677,8 @@ function WorkspaceConnectors({
       } else if (
         action.type === "save" ||
         action.type === "native-update" ||
-        action.type === "read-only"
+        action.type === "read-only" ||
+        action.type === "tool-permission"
       )
         setDetailError(message);
       else

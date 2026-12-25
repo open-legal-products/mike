@@ -16,6 +16,10 @@
 -- gone. Where someone had switched it off, their connector's write tools that
 -- had no choice of their own become "Always allow", so those writes keep
 -- running without a prompt.
+--
+-- The previous backend reads and writes require_write_approval, so stop it
+-- before applying this migration and start the new backend afterwards (see
+-- "Per-tool connector permissions" in docs/deployment.md).
 
 alter table public.user_mcp_connector_tools
   add column if not exists permission text;
