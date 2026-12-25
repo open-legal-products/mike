@@ -65,6 +65,7 @@ describe("SettingsLayout", () => {
     const WORKSPACE_SECTIONS = [
         "Memory",
         "Connectors",
+        "Automation",
         "Features",
         "Model Preferences",
         "API Keys",
@@ -111,6 +112,7 @@ describe("SettingsLayout", () => {
         expect(sectionNames("Workspace")).toEqual([
             "Memory",
             "Connectors",
+            "Automation",
             "Privacy & Data",
         ]);
     });

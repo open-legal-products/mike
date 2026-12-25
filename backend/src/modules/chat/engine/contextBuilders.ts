@@ -34,6 +34,7 @@ import {
   userMessageTimeStamp,
 } from "../../../lib/userTime";
 import { ACTIVE_WORD_DOCUMENT_LIVE_FILENAME } from "./wordPrompt";
+import { REMOTE_RESULTS_LABEL } from "../../../lib/a2a/remoteTasks";
 import type { AssistantEvent } from "@mike/contracts";
 import { queryFailureCause } from "../../../lib/batchedQuery";
 import { activeAssistantPrompts, catalogSkillId, ensureDefaultSkills } from "../../../lib/skillCatalog";
@@ -851,6 +852,12 @@ export function buildMessages(
   const stamp = userMessageStamper(messages, time);
   for (const [index, msg] of messages.entries()) {
     let content = msg.content ?? "";
+    if (msg.role === "user" && nonce && content.startsWith(`${REMOTE_RESULTS_LABEL}\n\n`)) {
+      // Remote agents' results are external data in a user-role message:
+      // fenced, on every turn that replays them, like other untrusted text.
+      const results = content.slice(REMOTE_RESULTS_LABEL.length + 2);
+      content = `${REMOTE_RESULTS_LABEL}\n\n${spotlight(results, nonce)}`;
+    }
     if (msg.role === "user" && msg.skill) {
       // Skill titles are user-controlled; spotlight them.
       const title = nonce

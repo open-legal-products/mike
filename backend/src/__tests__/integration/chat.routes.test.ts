@@ -226,6 +226,8 @@ function makeQuery(table: string) {
   });
   q.single = vi.fn(() => Promise.resolve(result));
   q.maybeSingle = vi.fn(() => {
+    // These chats were never touched by an agent run.
+    if (table === "agent_runs") return Promise.resolve({ data: null, error: null });
     if (
       didSelect &&
       table === "chat_messages" &&

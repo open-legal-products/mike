@@ -1693,6 +1693,8 @@ describe("ask_inputs frames", () => {
     { binding: { type: "google", provider: "unknown", grant_id: "g1" } },
     { binding: { type: "mcp", connector_id: "c1" } },
     { binding: { type: "mcp", connector_id: "c1", tool_id: "t1", connection_fingerprint: "invalid" } },
+    { binding: { type: "a2a", agent_id: "agent-1" } },
+    { binding: { type: "a2a", agent_id: "agent-1", connection_fingerprint: "invalid" } },
   ])("does not render an incomplete approval: %j", async (invalid) => {
     const items = [{ ...calendarApproval, ...invalid }, calendarApproval];
     expect(await eventsOf([{ type: "ask_inputs", event_id: "ask-calendar", items }])).toEqual([
@@ -1725,6 +1727,20 @@ describe("ask_inputs frames", () => {
     const question = { id: "q1", kind: "text", question: "Anything else?" };
     const events = await eventsOf([{ type: "ask_inputs", event_id: "ask-mixed", items: [question, approval] }]);
     expect(events).toEqual([{ type: "ask_inputs", event_id: "ask-mixed", items: [question, approval] }]);
+  });
+
+  it("keeps approvals to send a message to a remote A2A agent", async () => {
+    const approval: ConnectorApprovalItem = {
+      id: "approve-a2a",
+      kind: "approval",
+      connector_name: "Research agent",
+      tool_name: "a2a_0123456789abcdef01234567",
+      title: "Send message",
+      arguments: { message: "Summarise the attached excerpt." },
+      binding: { type: "a2a", agent_id: "agent-1", connection_fingerprint: "b".repeat(64) },
+    };
+    const event = { type: "ask_inputs", event_id: "ask-a2a", items: [approval] };
+    expect(await eventsOf([event])).toEqual([event]);
   });
 
   it("normalizes choice and multi-choice questions", async () => {

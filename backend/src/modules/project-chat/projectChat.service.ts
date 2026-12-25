@@ -63,6 +63,7 @@ import {
 // the route imports everything it needs from its own service.
 import { updateChatTitle, type ChatWriteResult } from "../chat/chat.service";
 import { log } from "../../lib/log";
+import { checkRunChatTurn } from "../../lib/agentRunChats";
 
 export { updateChatTitle };
 export type { ChatWriteResult };
@@ -123,6 +124,9 @@ export type PreparedProjectChatStream = {
     // Connector actions the user approved in this continuation, already run
     // and appended; the route streams them before the model continues.
     approvalEvents: McpToolEvent[];
+    // Every connector write waits for approval: the chat belongs to a run
+    // (lib/agentRunChats.ts).
+    forceConnectorApproval: boolean;
     // Whether the document-WRITING tools are offered this turn. This is a
     // question about the caller's standing on the PROJECT, never about their
     // standing in the thread — see the long note in prepareProjectChatStream.
@@ -303,6 +307,22 @@ export async function prepareProjectChatStream(
             status: 403,
             detail: "You do not have permission to write in this project.",
         };
+
+    // A chat that belongs to a run (lib/agentRunChats.ts): refused while the
+    // run generates in the worker, and every connector write waits for
+    // approval.
+    let forceConnectorApproval = false;
+    if (chatId) {
+        try {
+            const runCheck = await checkRunChatTurn(db, chatId, {
+                answeringMessageId: args.askInputsResponse?.assistant_message_id ?? null,
+            });
+            if (!runCheck.ok) return runCheck;
+            forceConnectorApproval = runCheck.forceConnectorApproval;
+        } catch (error) {
+            return { ok: false, internal: true, error };
+        }
+    }
 
     // A project chat draws on its project, and on attachments from the
     // project's own workspace. Checked before anything is written.
@@ -593,6 +613,7 @@ export async function prepareProjectChatStream(
                 lastUser,
                 completedTurnPersisted,
                 approvalEvents,
+                forceConnectorApproval,
                 allowDocumentMutation,
                 memorySharedAudience,
                 memoryTurn,

@@ -409,10 +409,17 @@ export type AssistantEvent =
     })
   | (Omit<WireActivity<"content">, "isStreaming"> & { isStreaming?: boolean });
 
+/**
+ * Who wrote a user-role message nobody typed: an incoming agent over A2A, or
+ * remote agents sending back results (chat_messages.origin).
+ */
+export type MessageOrigin = "a2a" | "remote_results";
+
 export interface Message {
   id?: string;
   role: "user" | "assistant";
   content: string;
+  origin?: MessageOrigin;
   files?: MessageFile[];
   skill?: { id: string; title: string };
   /** The playbook the user picked to run, shown as a pill. */
@@ -864,7 +871,24 @@ export interface ChatDetailOut {
    * instead of treating the hidden reservation as "no answer".
    */
   active_turn?: ActiveAssistantTurn | null;
+  /**
+   * Status of the agent run that is still open on this chat, if any. While a
+   * run is queued, running or waiting for remote agents, a worker may write
+   * into the chat without this tab, so the client reloads it now and then.
+   */
+  open_run_status?: OpenRunStatus | null;
+  /**
+   * Remote agents answered, and their answers come into the chat once the
+   * person has replied to what the chat asks them.
+   */
+  remote_answers_held?: boolean;
 }
+
+export type OpenRunStatus =
+  | "queued"
+  | "running"
+  | "waiting_for_user"
+  | "waiting_for_agents";
 
 export interface TabularReviewDetailOut {
   cell_revision?: string;

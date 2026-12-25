@@ -256,6 +256,12 @@ describe("deleteIdleStoredCredentials", () => {
             },
             { table: "user_google_drive_tokens", op: "delete", filters: [`updated_at=lt.${cutoff}`, idle] },
             { table: "user_google_workspace_tokens", op: "delete", filters: [`updated_at=lt.${cutoff}`, idle] },
+            // A remote agent with a token goes whole, as a connector does.
+            {
+                table: "user_a2a_agents",
+                op: "delete",
+                filters: ["auth_type=neq.none", `updated_at=lt.${cutoff}`, idle],
+            },
         ]);
         expect(counts).toEqual({
             user_api_keys: 4,
@@ -264,6 +270,7 @@ describe("deleteIdleStoredCredentials", () => {
             user_mcp_connectors: 2,
             user_google_drive_tokens: 2,
             user_google_workspace_tokens: 2,
+            user_a2a_agents: 2,
         });
         expect(info).toHaveBeenCalledWith("[stored-credentials] deleted idle credentials", {
             ...counts,
@@ -276,7 +283,7 @@ describe("deleteIdleStoredCredentials", () => {
         const { db } = fakeDb(() => ({ data: [] }));
         const info = vi.spyOn(console, "log").mockImplementation(() => {});
         const counts = await deleteIdleStoredCredentials(db, { now: SINCE + 400 * DAY, maxIdleDays: 30 });
-        expect(Object.values(counts ?? {})).toEqual([0, 0, 0, 0, 0, 0]);
+        expect(Object.values(counts ?? {})).toEqual([0, 0, 0, 0, 0, 0, 0]);
         expect(info).not.toHaveBeenCalled();
         info.mockRestore();
     });

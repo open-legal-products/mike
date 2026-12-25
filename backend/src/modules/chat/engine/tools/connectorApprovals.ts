@@ -21,6 +21,12 @@ import type { Db } from "../../../../lib/supabase";
 import type { ConnectorOwner } from "../../../../lib/connectorOwner";
 import type { ConnectorCallPlan } from "../../../../lib/mcp/types";
 import {
+  executeApprovedA2aCall,
+  isA2aToolName,
+  planA2aToolCall,
+} from "../../../../lib/a2a/agents";
+import { MAX_REMOTE_RESULT_CHARS } from "../../../../lib/a2a/remoteTasks";
+import {
   planGoogleDriveCall,
   executeApprovedGoogleDriveCall,
 } from "../../../../lib/integrations/googleDrive";
@@ -49,18 +55,31 @@ import { TOOL_ERROR_MESSAGE } from "../types";
 /** Tool output replayed to the model after an approved call, per call. */
 export const MAX_APPROVAL_RESULT_CHARS = 4_000;
 
+/**
+ * A remote agent's answer is the whole point of the approved call, not a
+ * side effect's receipt, so the model keeps more of it.
+ */
+/** An agent's answer at its full length, with room for the result's JSON around it. */
+const MAX_A2A_APPROVAL_RESULT_CHARS = MAX_REMOTE_RESULT_CHARS + 2_000;
+
+function approvalResultChars(item: ConnectorApprovalItem): number {
+  return item.binding.type === "a2a" ? MAX_A2A_APPROVAL_RESULT_CHARS : MAX_APPROVAL_RESULT_CHARS;
+}
+
 /** All writable connectors share the same assistant approval flow. */
 export async function planConnectorToolCall(
   owner: ConnectorOwner,
   name: string,
   args: Record<string, unknown>,
   db: Db,
+  context: { chatId?: string | null } = {},
 ): Promise<ConnectorCallPlan> {
   if (name.startsWith("google_drive_"))
     return planGoogleDriveCall(owner, name, args, db);
   if (isGoogleWorkspaceTool(name))
     return planGoogleWorkspaceCall(owner, name, args, db);
   if (name.startsWith("mcp_")) return planMcpToolCall(owner, name, args, db);
+  if (isA2aToolName(name)) return planA2aToolCall(owner, name, args, db, context);
   return { type: "run" };
 }
 
@@ -145,7 +164,7 @@ export async function runApprovedConnectorActions(args: {
   const events: McpToolEvent[] = [];
   for (const item of ask.items.filter(isApprovalItem)) {
     if (!approved.has(item.id)) continue;
-    const execution = await executeApprovedItem(owner, item, db);
+    const execution = await executeApprovedItem(owner, item, db, chatId);
     const { content: result, event } = execution;
     const source =
       event.status === "ok" && execution.call
@@ -162,7 +181,7 @@ export async function runApprovedConnectorActions(args: {
       ...event,
       ...(event.error ? { error: TOOL_ERROR_MESSAGE } : {}),
       approval_id: item.id,
-      result: stored.slice(0, MAX_APPROVAL_RESULT_CHARS),
+      result: stored.slice(0, approvalResultChars(item)),
     });
   }
   if (events.length) {
@@ -188,12 +207,15 @@ async function executeApprovedItem(
   owner: ConnectorOwner,
   item: ConnectorApprovalItem,
   db: Db,
+  chatId: string,
 ): Promise<McpToolCallResult> {
   try {
     if (item.binding.type === "mcp")
       return await executeApprovedMcpToolCall(owner, item, db, {
         maxResultChars: mcpResultCharsFor,
       });
+    if (item.binding.type === "a2a")
+      return await executeApprovedA2aCall(owner, item, db, { chatId });
     return item.binding.provider === "google-drive"
       ? await executeApprovedGoogleDriveCall(owner, item, db)
       : await executeApprovedGoogleWorkspaceCall(owner, item, db);

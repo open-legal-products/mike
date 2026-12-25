@@ -126,6 +126,12 @@ interface Props {
      * too, and the composer says so.
      */
     chatLoading?: boolean;
+    /**
+     * Why the chat cannot take a message right now although the reader may
+     * write (an agent run is answering in it elsewhere): closes the composer
+     * and is its placeholder.
+     */
+    busyReason?: string | null;
     hideAddDocButton?: boolean;
     hideSkillButton?: boolean;
     projectName?: string;
@@ -156,13 +162,16 @@ function placeholderFor({
     canSend,
     chatLoading,
     isLoading,
+    busyReason,
 }: {
     canSend: boolean | null;
     chatLoading: boolean;
     isLoading: boolean;
+    busyReason: string | null;
 }): string {
     if (canSend === null) return "Loading…";
     if (!canSend) return "Viewing only — sending needs edit access";
+    if (busyReason && !chatLoading) return busyReason;
     if (!chatLoading) return "How can I help?";
     return isLoading ? "A response is still arriving…" : "Loading this chat…";
 }
@@ -174,6 +183,7 @@ function ChatInputForChatImpl(
         isLoading,
         canSend = true,
         chatLoading = false,
+        busyReason = null,
         hideAddDocButton,
         hideSkillButton,
         projectName,
@@ -194,7 +204,7 @@ function ChatInputForChatImpl(
     const workspace = useDocumentWorkspace();
     // Sending needs both a grant and a loaded thread; the placeholder below
     // names whichever one is missing.
-    const composerOpen = canSend === true && !chatLoading;
+    const composerOpen = canSend === true && !chatLoading && !busyReason;
     const [value, setValue] = useState("");
     const [attachedDocs, setAttachedDocs] = useState<Document[]>([]);
     const [excerpts, setExcerpts] = useState<MessageExcerpt[]>([]);
@@ -861,6 +871,7 @@ function ChatInputForChatImpl(
                                 canSend,
                                 chatLoading,
                                 isLoading,
+                                busyReason,
                             })}
                             value={value}
                             onChange={(event) => updateInput(event.target)}

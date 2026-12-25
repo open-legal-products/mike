@@ -33,6 +33,8 @@ import {
   userMemoryRouter,
 } from "./modules/memory/memory.routes";
 import { playbooksRouter } from "./modules/playbooks/playbooks.routes";
+import { runsRouter } from "./modules/runs/runs.routes";
+import { a2aRouter, sendAgentCard } from "./modules/a2a/a2a.routes";
 import { manifestPublicKey } from "./lib/manifestSigning";
 import {
   handleUnhandledError,
@@ -325,6 +327,46 @@ app.post("/word-chat", chatLimiter);
 // so the smaller limit wins for this path.
 app.post(TOOL_RESULT_PATH, toolResultLimiter, express.json({ limit: "2mb", inflate: false }));
 app.post("/projects/:projectId/chat", chatLimiter);
+// Each A2A SendMessage can start a run, so it has the chat lane's budget;
+// reading or cancelling a task (callers poll, since Mike does not stream)
+// stays on the general lane. The body is parsed here, before the global
+// parser, so the method can be read; body-parser then skips it. Both a body
+// that is not JSON and a refusal answer in JSON-RPC, as the endpoint does.
+const a2aSendLimiter = makeLimiter({
+  windowMs: minutes(envInt("RATE_LIMIT_CHAT_WINDOW_MINUTES", 15)),
+  max: envInt("RATE_LIMIT_CHAT_MAX", 30),
+  skip: (req) => (req.body as { method?: unknown } | undefined)?.method !== "SendMessage",
+  handler: (req, res) => {
+    res.status(429).json({
+      jsonrpc: "2.0",
+      id: jsonRpcId(req.body),
+      error: { code: -32000, message: "Too many messages. Please try again later." },
+    });
+  },
+});
+function jsonRpcId(body: unknown): string | number | null {
+  const id = (body as { id?: unknown } | undefined)?.id;
+  return typeof id === "string" || typeof id === "number" ? id : null;
+}
+app.post(
+  "/a2a",
+  express.json({ limit: "1mb", inflate: false }),
+  (error: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (!error) return next();
+    const tooLarge = (error as { type?: unknown }).type === "entity.too.large";
+    res.status(tooLarge ? 413 : 400).json({
+      jsonrpc: "2.0",
+      id: null,
+      error: tooLarge
+        ? { code: -32600, message: "The request is too large." }
+        : { code: -32700, message: "The request body is not valid JSON." },
+    });
+  },
+  a2aSendLimiter,
+);
+// A remote agent's push for a task Mike handed it: only its secret is read,
+// never the body, which is taken as raw bytes so no parser can refuse it.
+app.post("/a2a/push/:rowId", express.raw({ type: () => true, limit: "2mb" }));
 app.post("/tabular-review/:reviewId/chat", chatLimiter);
 app.post("/tabular-review/:reviewId/generate", chatLimiter);
 // A playbook review is one large model call (or a tool loop when the playbook
@@ -406,6 +448,10 @@ app.use("/documents", sourceDocumentsRouter);
 app.use("/audit", auditRouter);
 app.use("/usage", usageRouter);
 app.use("/playbooks", playbooksRouter);
+app.use("/runs", runsRouter);
+// Other agents reach Mike here (A2A); discovery is at the standard path too.
+app.get("/.well-known/agent-card.json", sendAgentCard);
+app.use("/a2a", a2aRouter);
 app.use("/upload-sessions", uploadSessionsRouter);
 
 app.get("/health", (_req, res) => res.json({ ok: true }));

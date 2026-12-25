@@ -38,6 +38,7 @@ vi.mock("next/image", () => ({
 }));
 
 vi.mock("@/app/lib/mikeApi", () => ({
+  getWaitingRunCount: vi.fn(async () => 0),
   listProjectsPage: vi.fn(),
   listProjectChats: vi.fn(async () => []),
   listTabularReviews: vi.fn(async () => []),

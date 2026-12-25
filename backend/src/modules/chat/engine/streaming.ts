@@ -3,6 +3,7 @@ import { AppError } from "../../../lib/appError";
 import { teamOrgIdOf } from "../../../lib/personalOrgs";
 import { webSearchAccountFor, type WebSearchPlan } from "../../../lib/webSearch";
 import { buildGoogleWorkspaceTools } from "../../../lib/integrations/googleWorkspace";
+import { buildA2aAgentTools } from "../../../lib/a2a/agents";
 import {
   streamChatWithTools,
   resolveModel,
@@ -345,6 +346,12 @@ export async function runLLMStream(params: {
    */
   connectorApprovals?: boolean;
   /**
+   * Every connector write waits for the user's approval whatever the
+   * connector's own setting. Set for runs nobody is watching; it reaches the
+   * turn's subagents too.
+   */
+  forceConnectorApproval?: boolean;
+  /**
    * May this turn WRITE documents (edit_document, replicate_document, the
    * generate_* family)? Defaults to true; pass false and those tools are
    * neither advertised to the model nor executed if it asks for one anyway.
@@ -409,6 +416,8 @@ export async function runLLMStream(params: {
   /** Shares its answer's connector tools, web pages, case cache and document edits. */
   subagentRun?: {
     connectorTools: unknown[];
+    /** The parent's chat: the subagent's connector calls belong to it. */
+    chatId: string | null;
     webTurnState: WebTurnState;
     courtlistenerTurnState: CourtlistenerTurnState;
     turnEditState: TurnEditState;
@@ -441,6 +450,7 @@ export async function runLLMStream(params: {
     webSearch = null,
     includeAskInputs = true,
     connectorApprovals = false,
+    forceConnectorApproval = false,
     allowDocumentMutation = true,
     skillStore,
     tabularStore,
@@ -477,6 +487,10 @@ export async function runLLMStream(params: {
         ...(await buildUserMcpTools(owner, db)),
         ...(await buildGoogleDriveTools(owner, db)),
         ...(await buildGoogleWorkspaceTools(owner, db)),
+        // A remote agent's answer comes back into the chat later, and most
+        // messages to one wait for an approval, so a surface that cannot ask
+        // for one (Word, tabular review) is not offered remote agents at all.
+        ...(connectorApprovals ? await buildA2aAgentTools(owner, db) : []),
       ];
     })());
   // A subagent's approvals pause its answer, which puts them to the user.
@@ -779,6 +793,7 @@ export async function runLLMStream(params: {
         signal: spawn.signal,
         subagentRun: {
           connectorTools,
+          chatId: conversationId ?? null,
           webTurnState: spawn.webTurnState,
           courtlistenerTurnState,
           turnEditState,
@@ -790,6 +805,7 @@ export async function runLLMStream(params: {
         },
         includeAskInputs: false,
         connectorApprovals: canPauseForApproval,
+        forceConnectorApproval,
         allowDocumentMutation,
         emitDone: false,
       }),
@@ -1150,9 +1166,11 @@ export async function runLLMStream(params: {
               nonce,
               {
                 connectorApprovals: canPauseForApproval,
+                forceConnectorApproval,
                 userEmail,
                 orgId,
                 model: selectedModel,
+                chatId: subagentRun ? subagentRun.chatId : conversationId,
                 documentLocks,
                 documentsScoped: subagentRun?.documentsScoped,
                 signal,

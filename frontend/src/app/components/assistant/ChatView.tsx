@@ -59,7 +59,9 @@ import type {
     EditTarget,
     Document,
     Message,
+    OpenRunStatus,
 } from "../shared/types";
+import { backgroundWorkText } from "@/app/hooks/useOpenRunRefresh";
 import {
     panelDocumentFromCaseEvent,
     panelDocumentFromCitation,
@@ -144,6 +146,10 @@ interface Props {
      * "loading", not "needs edit access".
      */
     chatLoading?: boolean;
+    /** What may still write into the chat from elsewhere (GET /chat/:id). */
+    openRunStatus?: OpenRunStatus | null;
+    /** Remote agents' answers that come in once the person has replied. */
+    remoteAnswersHeld?: boolean;
     /** Shares document previews with the initial composer before a chat exists. */
     onInitialSubmit?: (message: Message) => void;
     /** Leaves this chat for the new-chat view, without cancelling its answer. */
@@ -214,6 +220,8 @@ export function AssistantChatColumn({
     canSend,
     accessResolved = true,
     chatLoading,
+    openRunStatus = null,
+    remoteAnswersHeld = false,
     onInitialSubmit,
     onNewChat,
     onChatDeleted,
@@ -968,6 +976,9 @@ export function AssistantChatColumn({
     );
 
     const messagesBottomPadding = DEFAULT_ASSISTANT_BOTTOM_PADDING;
+    const backgroundWork = isResponseLoading
+        ? backgroundWorkText(null)
+        : backgroundWorkText(openRunStatus, remoteAnswersHeld);
     // Readers of a shared chat may view its documents but not change them.
     const canWrite =
         accessResolved && (canSend === undefined || canSend === true);
@@ -1151,6 +1162,7 @@ export function AssistantChatColumn({
                                                 {msg.role === "user" ? (
                                                     <UserMessage
                                                         content={msg.content ?? ""}
+                                                        origin={msg.origin}
                                                         files={msg.files}
                                                         skill={msg.skill}
                                                         playbook={msg.playbook}
@@ -1295,6 +1307,11 @@ export function AssistantChatColumn({
                                     className="relative z-20 w-full max-w-4xl mx-auto px-4 md:px-6"
                                 >
                                     <div className="w-full rounded-t-[20px] bg-transparent">
+                                        {backgroundWork.note && (
+                                            <p role="status" className="mb-2 px-1 text-xs text-gray-500">
+                                                {backgroundWork.note}
+                                            </p>
+                                        )}
                                         <ChatInputPrompt
                                             messages={messages}
                                             chatKey={chatId}
@@ -1312,6 +1329,7 @@ export function AssistantChatColumn({
                                                 ref={chatInputRef}
                                                 canSend={canSend}
                                                 chatLoading={chatLoading}
+                                                busyReason={backgroundWork.busy}
                                                 onSubmit={handleChat}
                                                 onCancel={cancel}
                                                 isLoading={isResponseLoading}
