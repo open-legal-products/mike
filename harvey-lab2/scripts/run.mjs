@@ -1,6 +1,6 @@
 // Drive one LAB 2.0 sample task through Mike's HTTP API.
 // Usage: node run.mjs <task-id> <model> <run-label>   (stage the task first with stage.py)
-import { readFileSync, readdirSync, statSync, writeFileSync, mkdirSync, appendFileSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, writeFileSync, mkdirSync, appendFileSync, existsSync, renameSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -136,16 +136,17 @@ if (turnError) {
 
 // 4. download generated documents
 const created = events.filter(e => e.type === "doc_created");
-const savedNames = new Set();
+// The latest document of a name keeps it, since the grader reads deliverables by name; earlier ones get their ID prefixed.
+const savedIds = new Map();
 for (const ev of created) {
   const id = ev.document_id ?? ev.documentId ?? ev.doc?.document_id ?? ev.result?.document_id;
   if (!id) { log("doc_created without id", JSON.stringify(ev).slice(0, 300)); continue; }
   const r = await fetch(`${API}/single-documents/${id}/file`, { headers: auth() });
   if (!r.ok) throw new Error(`download ${id} -> ${r.status} ${(await r.text()).slice(0, 300)}`);
   const base = ev.filename ?? ev.doc?.filename ?? `${id}.docx`;
-  const name = savedNames.has(base) ? `${id}-${base}` : base;
-  savedNames.add(name);
-  writeFileSync(join(outDir, name), Buffer.from(await r.arrayBuffer()));
-  log("downloaded", name, r.status);
+  if (savedIds.has(base)) { renameSync(join(outDir, base), join(outDir, `${savedIds.get(base)}-${base}`)); log("kept earlier", `${savedIds.get(base)}-${base}`); }
+  savedIds.set(base, id);
+  writeFileSync(join(outDir, base), Buffer.from(await r.arrayBuffer()));
+  log("downloaded", base, r.status);
 }
 writeFileSync(join(outDir, "meta.json"), JSON.stringify({ taskId, model, label, projectId, secs, created: created.length }, null, 1));

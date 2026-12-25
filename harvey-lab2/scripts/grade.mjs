@@ -11,6 +11,7 @@ const REPO = join(LAB, "..");
 
 const [runDir, judge = "eu.anthropic.claude-sonnet-4-6"] = process.argv.slice(2);
 const meta = JSON.parse(readFileSync(join(runDir, "meta.json"), "utf8"));
+if (meta.error) { console.error(`${runDir}: the turn ended with an error, so there is nothing to grade.`); process.exit(2); }
 const task = readFileSync(join(LAB, "data/train.jsonl"), "utf8").trim().split("\n").map(JSON.parse).find(t => t.id === meta.taskId);
 const template = readFileSync(join(LAB, "docs/rubric_criterion.txt"), "utf8");
 

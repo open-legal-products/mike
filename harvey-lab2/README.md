@@ -7,8 +7,8 @@ Only this README and the scripts are in git. The Harvey material the scripts nee
 ## Scripts
 
 - `scripts/stage.py <task-dir> <out-dir>`: prepares a matter for upload. It puts each file's folder path into its name, because Mike's project view is flat, and converts each `.eml`, which Mike cannot ingest, into a `.docx`. It stops if two files would get the same name.
-- `scripts/run.mjs <task-id> <model> <label>`: creates a project, uploads the staged files, sends the task instruction to the project chat and saves the events and deliverable in `results/<task-id>__<label>/`. Use a new label for each run: it refuses an existing directory. It stops if a matter file fails processing or the turn ends with an error.
-- `scripts/grade.mjs <run-dir> [judge-model]`: judges each rubric criterion pass or fail with Harvey's judge prompt, by default with `eu.anthropic.claude-sonnet-4-6` on Bedrock at temperature 0. A task passes only if every criterion does. A judge answer without a pass or fail verdict is retried, then stops the grading.
+- `scripts/run.mjs <task-id> <model> <label>`: creates a project, uploads the staged files, sends the task instruction to the project chat and saves the events and deliverable in `results/<task-id>__<label>/`. Use a new label for each run: it refuses an existing directory. It stops if a matter file fails processing or the turn ends with an error. When the agent saves two documents with the same name, the later one keeps the name and the earlier one gets its document ID as a prefix.
+- `scripts/grade.mjs <run-dir> [judge-model]`: judges each rubric criterion pass or fail with Harvey's judge prompt, by default with `eu.anthropic.claude-sonnet-4-6` on Bedrock at temperature 0. A task passes only if every criterion does. A judge answer without a pass or fail verdict is retried, then stops the grading. It refuses a run whose turn ended with an error.
 
 ## Run
 
