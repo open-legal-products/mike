@@ -253,7 +253,7 @@ environment does not re-encrypt stored credentials:
 
 ### Per-tool connector permissions
 
-The migration `20261225_02_unified_tool_permissions.sql` replaces the connector-wide write-approval switch with per-tool choices. It keeps the old `require_write_approval` columns, so a previous backend that is still running does not fail, but that backend does not honor the new choices: it asks before every write and runs every read, including a read set to **Ask**. To avoid that window, stop the old API and worker processes before applying the migration, then start the new backend, its workers and the frontend.
+The migration `20261225_02_unified_tool_permissions.sql` replaces the connector-wide write-approval switch with per-tool choices. It keeps the old `require_write_approval` columns, so a previous backend that is still running does not fail, but that backend does not honor the new choices: it asks before every write and runs every read, including a read set to **Ask**. To avoid that window, stop the old API and worker processes before applying the migration with `backend/scripts/migrate.sh up`, reload the PostgREST schema cache (`notify pgrst, 'reload schema';`; Compose's `db-init` already does this), then start the new backend, its workers and the frontend.
 
 ### Upgrade order and rollback
 
