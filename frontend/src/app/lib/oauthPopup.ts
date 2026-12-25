@@ -59,7 +59,8 @@ function closeQuietly(popup: Window) {
  * fails, the blank popup is closed and the error rethrown. The wait ends on
  * a success message from `callbackOrigin`, on `isSignedIn()` turning true
  * (polled every 1.5 s for the first minute, then every 5 s), on a failure
- * message, on `signal` aborting, or after ten minutes.
+ * message, on `signal` aborting, or after ten minutes. Aborting and the ten
+ * minutes also apply while the start call is pending.
  */
 export async function signInWithPopup(options: OAuthPopupOptions): Promise<void> {
     const popup = window.open("about:blank", options.popupName, POPUP_FEATURES);
@@ -69,27 +70,47 @@ export async function signInWithPopup(options: OAuthPopupOptions): Promise<void>
             { kind: "validation", retryable: true },
         );
     }
-    let started: { authorizationUrl: string; callbackOrigin: string };
+    const { signal } = options;
+    let stopInterrupts!: () => void;
+    // Rejects on cancellation or after ten minutes, from the first moment.
+    const interrupted = new Promise<never>((_resolve, reject) => {
+        const onAbort = () => reject(abortError());
+        const timeout = window.setTimeout(
+            () =>
+                reject(
+                    new UserVisibleError("Sign-in took too long. Try again.", {
+                        kind: "timeout",
+                        retryable: true,
+                    }),
+                ),
+            OAUTH_POPUP_TIMEOUT_MS,
+        );
+        signal?.addEventListener("abort", onAbort);
+        stopInterrupts = () => {
+            window.clearTimeout(timeout);
+            signal?.removeEventListener("abort", onAbort);
+        };
+        if (signal?.aborted) onAbort();
+    });
+    // Whichever wait is current handles it; this only marks it handled.
+    interrupted.catch(() => undefined);
     try {
-        started = await options.start();
-    } catch (error) {
-        closeQuietly(popup);
-        throw error;
-    }
-    if (options.signal?.aborted) {
-        closeQuietly(popup);
-        throw abortError();
-    }
-    popup.location.href = started.authorizationUrl;
-    try {
-        await waitForSignIn(options, new URL(started.callbackOrigin).origin);
+        const started = await Promise.race([options.start(), interrupted]);
+        // Cancelled as the start call finished: never show the sign-in page.
+        if (signal?.aborted) throw abortError();
+        popup.location.href = started.authorizationUrl;
+        await waitForSignIn(options, new URL(started.callbackOrigin).origin, interrupted);
     } finally {
+        stopInterrupts();
         closeQuietly(popup);
     }
 }
 
-function waitForSignIn(options: OAuthPopupOptions, expectedOrigin: string): Promise<void> {
-    const { signal } = options;
+function waitForSignIn(
+    options: OAuthPopupOptions,
+    expectedOrigin: string,
+    interrupted: Promise<never>,
+): Promise<void> {
     return new Promise<void>((resolve, reject) => {
         let settled = false;
         let pollTimer = 0;
@@ -98,25 +119,10 @@ function waitForSignIn(options: OAuthPopupOptions, expectedOrigin: string): Prom
         const finish = (action: () => void) => {
             if (settled) return;
             settled = true;
-            window.clearTimeout(timeout);
             window.clearTimeout(pollTimer);
-            signal?.removeEventListener("abort", onAbort);
             window.removeEventListener("message", onMessage);
             action();
         };
-
-        const timeout = window.setTimeout(
-            () =>
-                finish(() =>
-                    reject(
-                        new UserVisibleError("Sign-in took too long. Try again.", {
-                            kind: "timeout",
-                            retryable: true,
-                        }),
-                    ),
-                ),
-            OAUTH_POPUP_TIMEOUT_MS,
-        );
 
         // Chained rather than an interval, so a slow read never stacks requests.
         const scheduleNextPoll = () => {
@@ -136,10 +142,6 @@ function waitForSignIn(options: OAuthPopupOptions, expectedOrigin: string): Prom
                     if (!settled) scheduleNextPoll();
                 });
         };
-
-        function onAbort() {
-            finish(() => reject(abortError()));
-        }
 
         function onMessage(event: MessageEvent<Partial<OAuthPopupMessage> | null>) {
             if (event.origin !== expectedOrigin) return;
@@ -162,8 +164,7 @@ function waitForSignIn(options: OAuthPopupOptions, expectedOrigin: string): Prom
         }
 
         window.addEventListener("message", onMessage);
-        signal?.addEventListener("abort", onAbort);
+        interrupted.catch((error: unknown) => finish(() => reject(error)));
         scheduleNextPoll();
-        if (signal?.aborted) onAbort();
     });
 }
