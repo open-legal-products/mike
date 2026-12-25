@@ -933,8 +933,9 @@ create table if not exists public.user_mcp_connectors (
   auth_type text not null default 'none'
     check (auth_type in ('none', 'bearer', 'oauth')),
   enabled boolean not null default true,
-  -- Write tools (user_mcp_connector_tools.requires_confirmation) wait for the
-  -- user's approval in the assistant turn when this is set.
+  -- Unused since 20261225_02_unified_tool_permissions.sql (tool permissions
+  -- replaced it); kept for a previous backend during a rolling deployment and
+  -- to be dropped in a later release.
   require_write_approval boolean not null default true,
   read_only boolean not null default false,
   tool_policy jsonb not null default '{}'::jsonb,
@@ -1014,6 +1015,12 @@ create table if not exists public.user_mcp_connector_tools (
   annotations jsonb not null default '{}'::jsonb,
   enabled boolean not null default true,
   requires_confirmation boolean not null default false,
+  -- The person's choice for this tool: 'allow' runs it, 'ask' waits for
+  -- approval; null waits when it writes and runs when it reads. "Never" is
+  -- enabled = false (20261225_02_unified_tool_permissions.sql).
+  permission text
+    constraint user_mcp_connector_tools_permission_check
+    check (permission is null or permission in ('allow', 'ask')),
   last_seen_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -7788,9 +7795,17 @@ CREATE TABLE IF NOT EXISTS public.user_google_drive_tokens (
   expires_at timestamptz,
   enabled boolean NOT NULL DEFAULT true,
   grant_id uuid NOT NULL DEFAULT gen_random_uuid(),
+  -- Unused since 20261225_02_unified_tool_permissions.sql (tool permissions
+  -- replaced it); kept for a previous backend during a rolling deployment and
+  -- to be dropped in a later release.
   require_write_approval boolean NOT NULL DEFAULT true,
   read_only boolean NOT NULL DEFAULT false,
   disabled_tools text[] NOT NULL DEFAULT '{}',
+  -- A tool's name to 'allow' or 'ask'; a tool not in it waits when it writes
+  -- and runs when it reads (20261225_02_unified_tool_permissions.sql).
+  tool_permissions jsonb NOT NULL DEFAULT '{}'::jsonb
+    CONSTRAINT user_google_drive_tokens_tool_permissions_check
+    CHECK (jsonb_typeof(tool_permissions) = 'object'),
   -- The Google account this connection signed in as; display only.
   account_email text,
   -- When the credential was last used to call the third party, written at
@@ -7898,9 +7913,17 @@ create table if not exists public.user_google_workspace_tokens (
   scope text not null, expires_at timestamptz not null,
   write_enabled boolean not null default false,
   enabled boolean not null default true,
+  -- Unused since 20261225_02_unified_tool_permissions.sql (tool permissions
+  -- replaced it); kept for a previous backend during a rolling deployment and
+  -- to be dropped in a later release.
   require_write_approval boolean not null default true,
   read_only boolean not null default false,
   disabled_tools text[] not null default '{}',
+  -- A tool's name to 'allow' or 'ask'; a tool not in it waits when it writes
+  -- and runs when it reads (20261225_02_unified_tool_permissions.sql).
+  tool_permissions jsonb not null default '{}'::jsonb
+    constraint user_google_workspace_tokens_tool_permissions_check
+    check (jsonb_typeof(tool_permissions) = 'object'),
   -- When the credential was last used to call the third party, written at
   -- most hourly (20261215_07_stored_credential_last_used.sql).
   last_used_at timestamptz default now(),
@@ -12898,5 +12921,6 @@ insert into public.schema_migrations (filename) values
   ('20261215_02_upload_claim_skips_capped_users.sql'),
   ('20261215_03_enable_rls_backend_only_tables.sql'),
   ('20261215_07_stored_credential_last_used.sql'),
-  ('20261222_01_retain_audit_actor.sql')
+  ('20261222_01_retain_audit_actor.sql'),
+  ('20261225_02_unified_tool_permissions.sql')
 on conflict (filename) do nothing;

@@ -15,6 +15,8 @@ const refreshUserMcpConnectorTools = vi.fn();
 const createUserMcpConnector = vi.fn();
 const updateUserMcpConnector = vi.fn();
 const deleteUserMcpConnector = vi.fn();
+const setUserMcpToolPermission = vi.fn();
+const setUserMcpToolEnabled = vi.fn();
 const mcpConnectorSetupInstructions = vi.fn();
 const startGoogleDriveOAuth = vi.fn();
 const getGoogleDriveStatus = vi.fn();
@@ -63,6 +65,8 @@ vi.mock("../../lib/mcpConnectors", async (importOriginal) => {
             deleteUserMcpConnector(...args),
         mcpConnectorSetupInstructions: (...args: unknown[]) =>
             mcpConnectorSetupInstructions(...args),
+        setUserMcpToolPermission: (...args: unknown[]) => setUserMcpToolPermission(...args),
+        setUserMcpToolEnabled: (...args: unknown[]) => setUserMcpToolEnabled(...args),
     };
 });
 
@@ -497,6 +501,22 @@ describe("MCP read-only settings route", () => {
         expect(result.status).toBe(200);
         expect(result.body.readOnly).toBe(true);
         expect(updateUserMcpConnector).toHaveBeenCalledWith("u1", "c1", { readOnly: true }, {});
+    });
+
+    it("sets a tool's permission, and still takes the plain on/off", async () => {
+        setUserMcpToolPermission.mockResolvedValue({ id: "c1" });
+        setUserMcpToolEnabled.mockResolvedValue({ id: "c1" });
+        const bad = await request(app).patch("/user/mcp-connectors/c1/tools/t1").send({ permission: "sometimes" });
+        expect(bad.status).toBe(400);
+        expect(setUserMcpToolPermission).not.toHaveBeenCalled();
+
+        for (const permission of ["allow", "ask", "never", "default"]) {
+            const res = await request(app).patch("/user/mcp-connectors/c1/tools/t1").send({ permission });
+            expect(res.status).toBe(200);
+            expect(setUserMcpToolPermission).toHaveBeenLastCalledWith("u1", "c1", "t1", permission, {});
+        }
+        await request(app).patch("/user/mcp-connectors/c1/tools/t1").send({ enabled: false });
+        expect(setUserMcpToolEnabled).toHaveBeenCalledWith("u1", "c1", "t1", false, {});
     });
 
     it("requires authentication before changing the mode", async () => {

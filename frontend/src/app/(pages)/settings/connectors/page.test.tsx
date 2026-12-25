@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import ConnectorsPage from "./page";
 import {
     MikeApiError,
@@ -13,9 +14,10 @@ import {
     getMcpConnector,
     listMcpConnectors,
     refreshMcpConnectorTools,
-    setGoogleWorkspaceToolEnabled,
-    setGoogleDriveToolEnabled,
+    setGoogleWorkspaceToolPermission,
+    setGoogleDriveToolPermission,
     setMcpToolEnabled,
+    setMcpToolPermission,
     startGoogleDriveOAuth,
     startMcpConnectorOAuth,
     updateGoogleDriveSettings,
@@ -38,25 +40,26 @@ vi.mock("@/app/lib/mikeApi", async (importOriginal) => {
         getMcpConnector: vi.fn(),
         updateMcpConnector: vi.fn(),
         setMcpToolEnabled: vi.fn(),
+        setMcpToolPermission: vi.fn(),
         // Google answers "not connected" unless a test says otherwise: the
         // page shows placeholders until every connector source has answered.
         getGoogleDriveStatus: vi.fn(async () => ({
             configured: true, available: true, schemaReady: true, connected: false,
-            scope: null, enabled: true, writeEnabled: false, requireWriteApproval: false,
+            scope: null, enabled: true, writeEnabled: false,
             pickerAvailable: false, tools: [], redirectUri: null,
         })),
         startGoogleDriveOAuth: vi.fn(),
         cancelGoogleDriveOAuth: vi.fn(),
         disconnectGoogleDrive: vi.fn(),
         updateGoogleDriveSettings: vi.fn(),
-        setGoogleDriveToolEnabled: vi.fn(),
+        setGoogleDriveToolPermission: vi.fn(),
         getGoogleWorkspaceStatus: vi.fn(async () => ({
             configured: true, available: true, schemaReady: true, connected: false,
-            writeEnabled: false, enabled: true, requireWriteApproval: false,
+            writeEnabled: false, enabled: true,
             readOnly: false, tools: [], redirectUri: null,
         })),
         updateGoogleWorkspaceSettings: vi.fn(),
-        setGoogleWorkspaceToolEnabled: vi.fn(),
+        setGoogleWorkspaceToolPermission: vi.fn(),
     };
 });
 
@@ -126,7 +129,6 @@ function makeSummary(
         serverUrl: "https://drivemcp.googleapis.com/mcp",
         authType: "oauth",
         enabled: true,
-        requireWriteApproval: false,
         hasAuthConfig: false,
         customHeaderKeys: [],
         oauthConnected: false,
@@ -921,6 +923,95 @@ describe("ConnectorsPage details autosave", () => {
     });
 });
 
+describe("ConnectorsPage tool permissions", () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+    afterEach(() => cleanup());
+
+    it("shows each MCP tool's permission, its default, and saves a new one", async () => {
+        const user = userEvent.setup();
+        const tool = (permission: "allow" | "ask" | "never", permissionChosen: boolean) => ({
+            id: "tool-1",
+            toolName: "send_message",
+            openaiToolName: "mcp_c_send_message",
+            title: "Send message",
+            description: null,
+            enabled: permission !== "never",
+            readOnly: false,
+            destructive: false,
+            write: true,
+            permission,
+            permissionChosen,
+            lastSeenAt: "2026-12-23T00:00:00Z",
+        });
+        const withTool = (permission: "allow" | "ask" | "never", permissionChosen: boolean) =>
+            makeSummary({
+                serverUrl: "https://mcp.example.com/mcp",
+                tools: [tool(permission, permissionChosen)],
+                toolCount: 1,
+            });
+        vi.mocked(listMcpConnectors).mockResolvedValue([withTool("ask", false)]);
+        vi.mocked(getMcpConnector).mockResolvedValue(withTool("ask", false));
+        vi.mocked(setMcpToolPermission)
+            .mockResolvedValueOnce(withTool("ask", true))
+            .mockResolvedValueOnce(withTool("ask", false));
+        render(<ConnectorsPage />);
+
+        await user.click(await screen.findByText("Drive"));
+        await user.click(await screen.findByRole("button", { name: "Tools" }));
+        expect(screen.getByText(/By default, Mike asks you before a tool changes data/)).toBeInTheDocument();
+        expect(screen.queryByRole("switch", { name: "Ask for permission for write actions" })).toBeNull();
+        // No choice yet: a write asks by default.
+        await user.click(await screen.findByRole("button", { name: "Send message: Default: Ask" }));
+        expect(screen.getByRole("menuitemradio", { name: "Default: Ask" })).toHaveAttribute("aria-checked", "true");
+        // Ask by name is a choice of its own.
+        await user.click(screen.getByRole("menuitemradio", { name: "Ask" }));
+        expect(setMcpToolPermission).toHaveBeenLastCalledWith("connector-1", "tool-1", "ask");
+
+        await user.click(await screen.findByRole("button", { name: "Send message: Ask" }));
+        await user.click(screen.getByRole("menuitemradio", { name: "Default: Ask" }));
+        expect(setMcpToolPermission).toHaveBeenLastCalledWith("connector-1", "tool-1", "default");
+        expect(await screen.findByRole("button", { name: "Send message: Default: Ask" })).toBeEnabled();
+    });
+
+    it("shows a failed MCP permission change above the Manage dialog", async () => {
+        const user = userEvent.setup();
+        const connector = makeSummary({
+            serverUrl: "https://mcp.example.com/mcp",
+            toolCount: 1,
+            tools: [
+                {
+                    id: "tool-1",
+                    toolName: "send_message",
+                    openaiToolName: "mcp_c_send_message",
+                    title: "Send message",
+                    description: null,
+                    enabled: true,
+                    readOnly: false,
+                    destructive: false,
+                    write: true,
+                    permission: "ask",
+                    permissionChosen: false,
+                    lastSeenAt: "2026-12-23T00:00:00Z",
+                },
+            ],
+        });
+        vi.mocked(listMcpConnectors).mockResolvedValue([connector]);
+        vi.mocked(getMcpConnector).mockResolvedValue(connector);
+        vi.mocked(setMcpToolPermission).mockRejectedValue(new Error("network down"));
+        render(<ConnectorsPage />);
+
+        await user.click(await screen.findByText("Drive"));
+        await user.click(await screen.findByRole("button", { name: "Tools" }));
+        await user.click(await screen.findByRole("button", { name: "Send message: Default: Ask" }));
+        await user.click(screen.getByRole("menuitemradio", { name: "Always allow" }));
+
+        expect(await screen.findByText("Connector update failed")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Send message: Default: Ask" })).toBeInTheDocument();
+    });
+});
+
 const driveTools = [
     {
         name: "google_drive_search",
@@ -928,13 +1019,14 @@ const driveTools = [
         description: "Search Drive.",
         write: false,
         enabled: true,
+        permission: "allow" as const,
+        permissionChosen: false,
     },
 ];
 
 describe("Google Drive connection lifecycle", () => {
     const ready = {
         writeEnabled: false,
-        requireWriteApproval: false,
         available: true,
         connected: false,
         scope: null,
@@ -947,28 +1039,33 @@ describe("Google Drive connection lifecycle", () => {
     };
     const state = "a".repeat(32);
 
-    it("saves Drive approval and tool settings", async () => {
+    it("shows Drive's tool permissions with their defaults and saves a choice", async () => {
+        vi.useRealTimers();
+        const user = userEvent.setup();
+        const trash = { name: "google_drive_trash_file", title: "Move to Trash", description: "Trash a file.", write: true, enabled: true, permission: "ask" as const, permissionChosen: false };
         const status = {
             ...ready, connected: true, writeEnabled: true, grantId: "drive-grant",
-            tools: [...driveTools, { name: "google_drive_trash_file", title: "Move to Trash", description: "Trash a file.", write: true, enabled: true }],
+            tools: [...driveTools, trash],
         };
         vi.mocked(getGoogleDriveStatus).mockResolvedValue(status);
-        vi.mocked(updateGoogleDriveSettings).mockResolvedValue({ ...status, requireWriteApproval: true });
-        vi.mocked(setGoogleDriveToolEnabled).mockResolvedValue({ ...status, requireWriteApproval: true, tools: status.tools.map((t) => ({ ...t, enabled: !t.write })) });
+        vi.mocked(setGoogleDriveToolPermission).mockResolvedValue({
+            ...status,
+            tools: [driveTools[0], { ...trash, permission: "allow" as const, permissionChosen: true }],
+        });
         render(<ConnectorsPage />);
         await act(flushMicrotasks);
-        fireEvent.click(screen.getByRole("button", { name: "Manage Google Drive" }));
+        await user.click(screen.getByRole("button", { name: "Manage Google Drive" }));
         const dialog = within(screen.getByRole("dialog"));
-        await act(async () => {
-            fireEvent.click(dialog.getByRole("switch", { name: "Ask for permission for write actions" }));
-            await flushMicrotasks();
-        });
-        expect(updateGoogleDriveSettings).toHaveBeenCalledWith({ requireWriteApproval: true }, "personal");
-        await act(async () => {
-            fireEvent.click(dialog.getByRole("switch", { name: "Move to Trash enabled" }));
-            await flushMicrotasks();
-        });
-        expect(setGoogleDriveToolEnabled).toHaveBeenCalledWith("google_drive_trash_file", false, "personal");
+        // No write-approval switch: the per-tool menu is the only setting.
+        expect(dialog.queryByRole("switch", { name: "Ask for permission for write actions" })).toBeNull();
+        expect(dialog.getByText(/By default, Mike asks you before a tool changes data/)).toBeInTheDocument();
+        expect(dialog.getByRole("button", { name: "Search files: Default: Always allow" })).toBeInTheDocument();
+        await user.click(dialog.getByRole("button", { name: "Move to Trash: Default: Ask" }));
+        await user.click(screen.getByRole("menuitemradio", { name: "Always allow" }));
+        expect(setGoogleDriveToolPermission).toHaveBeenLastCalledWith("google_drive_trash_file", "allow", "personal");
+        await user.click(await dialog.findByRole("button", { name: "Move to Trash: Always allow" }));
+        await user.click(screen.getByRole("menuitemradio", { name: "Never" }));
+        expect(setGoogleDriveToolPermission).toHaveBeenLastCalledWith("google_drive_trash_file", "never", "personal");
     });
 
     it("offers Add files from Google Drive only when the server can open the Picker", async () => {
@@ -1128,8 +1225,8 @@ describe("Google Drive connection lifecycle", () => {
         const dialog = within(screen.getByRole("dialog"));
         expect(dialog.getByText("Search files")).toBeTruthy();
         expect(
-            dialog.getByRole("switch", { name: "Ask for permission for write actions" }),
-        ).toHaveAttribute("aria-checked", "false");
+            dialog.getByRole("button", { name: "Search files: Default: Always allow" }),
+        ).toBeTruthy();
         vi.mocked(getGoogleDriveStatus).mockResolvedValue(ready);
         await act(async () => {
             fireEvent.click(screen.getByRole("button", { name: "Delete" }));
@@ -1240,7 +1337,7 @@ describe("Google Drive connection lifecycle", () => {
     });
 });
 
-describe("Connector write approval settings", () => {
+describe("Connector tool permissions", () => {
     const gmailStatus: GoogleWorkspaceStatus = {
         configured: true,
         available: true,
@@ -1248,7 +1345,6 @@ describe("Connector write approval settings", () => {
         connected: true,
         writeEnabled: true,
         enabled: true,
-        requireWriteApproval: false,
         accountEmail: "a.very.long.mailbox.name.for.testing@example-law-firm.com",
         grantId: "g1",
         redirectUri: null,
@@ -1259,6 +1355,8 @@ describe("Connector write approval settings", () => {
                 description: "Search email.",
                 write: false,
                 enabled: true,
+                permission: "allow",
+                permissionChosen: false,
             },
             {
                 name: "gmail_send",
@@ -1266,6 +1364,8 @@ describe("Connector write approval settings", () => {
                 description: "Send a new plain-text email.",
                 write: true,
                 enabled: true,
+                permission: "ask",
+                permissionChosen: false,
             },
         ],
     };
@@ -1302,55 +1402,41 @@ describe("Connector write approval settings", () => {
         return within(screen.getByRole("dialog"));
     }
 
-    it("sets Gmail's approval and tool switches from the shared Manage dialog", async () => {
-        vi.mocked(updateGoogleWorkspaceSettings).mockResolvedValue({
+    it("sets Gmail's tool permissions from the shared Manage dialog", async () => {
+        vi.useRealTimers();
+        const user = userEvent.setup();
+        const withSend = (permission: "allow" | "ask" | "never", permissionChosen: boolean) => ({
             ...gmailStatus,
-            requireWriteApproval: true,
+            tools: gmailStatus.tools.map((tool) =>
+                tool.name === "gmail_send"
+                    ? { ...tool, permission, permissionChosen, enabled: permission !== "never" }
+                    : tool,
+            ),
         });
-        vi.mocked(setGoogleWorkspaceToolEnabled).mockResolvedValue({
-            ...gmailStatus,
-            requireWriteApproval: true,
-            tools: gmailStatus.tools.map((tool) => ({
-                ...tool,
-                enabled: tool.name !== "gmail_send",
-            })),
-        });
+        vi.mocked(setGoogleWorkspaceToolPermission)
+            .mockResolvedValueOnce(withSend("ask", true))
+            .mockResolvedValueOnce(withSend("ask", false));
         const dialog = await openGmail();
 
         // The full account stays visible.
         expect(dialog.getByText("Account")).toBeTruthy();
         expect(dialog.getByText(gmailStatus.accountEmail!)).toBeTruthy();
         expect(dialog.getByText("Write")).toBeTruthy();
-        const approval = dialog.getByRole("switch", {
-            name: "Ask for permission for write actions",
-        });
-        expect(approval).toHaveAttribute("aria-checked", "false");
-        await act(async () => {
-            fireEvent.click(approval);
-            await flushMicrotasks();
-        });
-        expect(updateGoogleWorkspaceSettings).toHaveBeenCalledWith(
-            "gmail",
-            { requireWriteApproval: true },
-            "personal",
-        );
-        expect(approval).toHaveAttribute("aria-checked", "true");
+        expect(dialog.queryByRole("switch", { name: "Ask for permission for write actions" })).toBeNull();
+        expect(dialog.getByText(/By default, Mike asks you before a tool changes data/)).toBeInTheDocument();
+        expect(dialog.getByRole("button", { name: "Search email: Default: Always allow" })).toBeEnabled();
 
-        await act(async () => {
-            fireEvent.click(
-                dialog.getByRole("switch", { name: "Send email enabled" }),
-            );
-            await flushMicrotasks();
-        });
-        expect(setGoogleWorkspaceToolEnabled).toHaveBeenCalledWith(
-            "gmail",
-            "gmail_send",
-            false,
-            "personal",
-        );
+        // Ask by name is a choice of its own, then back to the default.
+        await user.click(dialog.getByRole("button", { name: "Send email: Default: Ask" }));
+        await user.click(screen.getByRole("menuitemradio", { name: "Ask" }));
+        expect(setGoogleWorkspaceToolPermission).toHaveBeenLastCalledWith("gmail", "gmail_send", "ask", "personal");
+        await user.click(await dialog.findByRole("button", { name: "Send email: Ask" }));
+        await user.click(screen.getByRole("menuitemradio", { name: "Default: Ask" }));
+        expect(setGoogleWorkspaceToolPermission).toHaveBeenLastCalledWith("gmail", "gmail_send", "default", "personal");
+        expect(await dialog.findByRole("button", { name: "Send email: Default: Ask" })).toBeEnabled();
     });
 
-    it("sets an MCP connector's approval setting and lets write tools be switched", async () => {
+    it("has no write-approval switch for an MCP connector and lets write tools be switched", async () => {
         const slack = makeSummary({
             id: "slack-1",
             name: "Slack",
@@ -1374,10 +1460,6 @@ describe("Connector write approval settings", () => {
         });
         vi.mocked(listMcpConnectors).mockResolvedValue([slack]);
         vi.mocked(getMcpConnector).mockResolvedValue(slack);
-        vi.mocked(updateMcpConnector).mockResolvedValue({
-            ...slack,
-            requireWriteApproval: true,
-        });
         vi.mocked(setMcpToolEnabled).mockResolvedValue({
             ...slack,
             tools: [{ ...slack.tools[0], enabled: false }],
@@ -1389,17 +1471,8 @@ describe("Connector write approval settings", () => {
             await flushMicrotasks();
         });
         const dialog = within(screen.getByRole("dialog"));
-        await act(async () => {
-            fireEvent.click(
-                dialog.getByRole("switch", {
-                    name: "Ask for permission for write actions",
-                }),
-            );
-            await flushMicrotasks();
-        });
-        expect(updateMcpConnector).toHaveBeenCalledWith("slack-1", {
-            requireWriteApproval: true,
-        });
+        expect(dialog.queryByRole("switch", { name: "Ask for permission for write actions" })).toBeNull();
+        expect(dialog.queryByText("Ask for permission for write actions")).toBeNull();
         const tool = dialog.getByRole("switch", { name: "Post message enabled" });
         expect(tool).toBeEnabled();
         await act(async () => {
@@ -1415,14 +1488,19 @@ describe("Connector write approval settings", () => {
 });
 
 describe("Connector read-only mode", () => {
-    const tools = [
-        { name: "search", title: "Search records", description: "Read records.", write: false, enabled: true },
-        { name: "create", title: "Create record", description: "Write a record.", write: true, enabled: true },
-        { name: "delete", title: "Delete record", description: "Delete a record.", write: true, enabled: false },
+    // Each tool as the server reports it: read-only makes a write "never"
+    // without making it a choice; "Delete record" was turned off by hand.
+    const toolsFor = (readOnly: boolean) => [
+        { name: "search", title: "Search records", description: "Read records.", write: false, enabled: true, permission: "allow" as const, permissionChosen: false },
+        readOnly
+            ? { name: "create", title: "Create record", description: "Write a record.", write: true, enabled: false, permission: "never" as const, permissionChosen: false }
+            : { name: "create", title: "Create record", description: "Write a record.", write: true, enabled: true, permission: "ask" as const, permissionChosen: false },
+        { name: "delete", title: "Delete record", description: "Delete a record.", write: true, enabled: false, permission: "never" as const, permissionChosen: true },
     ];
+    const tools = toolsFor(false);
     const status = {
         configured: true, available: true, schemaReady: true, connected: true, enabled: true,
-        writeEnabled: true, readOnly: false, requireWriteApproval: true,
+        writeEnabled: true, readOnly: false,
         scope: null, redirectUri: null, pickerAvailable: false, tools,
     };
     beforeEach(() => {
@@ -1444,21 +1522,20 @@ describe("Connector read-only mode", () => {
         ["Google Calendar", "google-calendar"],
         ["Slack", "mcp"],
     ] as const)("disables %s writes and restores individual choices", async (name, provider) => {
-        const updated = (readOnly: boolean) => ({
-            ...status, readOnly,
-            tools: tools.map(tool => ({ ...tool, enabled: tool.enabled && !(readOnly && tool.write) })),
-        });
-        const mcp = makeSummary({ name: "Slack", serverUrl: "https://mcp.slack.com/mcp", readOnly: false, requireWriteApproval: true, tools: tools.map(tool => ({
+        const updated = (readOnly: boolean) => ({ ...status, readOnly, tools: toolsFor(readOnly) });
+        const mcpTools = (readOnly: boolean) => toolsFor(readOnly).map(tool => ({
             id: tool.name, toolName: tool.name, openaiToolName: tool.name,
             title: tool.title, description: tool.description, enabled: tool.enabled,
-            readOnly: !tool.write, destructive: tool.write, write: tool.write, lastSeenAt: "2026-10-02T00:00:00Z",
-        })), toolCount: tools.length });
+            readOnly: !tool.write, destructive: tool.write, write: tool.write,
+            permission: tool.permission, permissionChosen: tool.permissionChosen,
+            lastSeenAt: "2026-10-02T00:00:00Z",
+        }));
+        const mcp = makeSummary({ name: "Slack", serverUrl: "https://mcp.slack.com/mcp", readOnly: false, tools: mcpTools(false), toolCount: tools.length });
         if (provider === "mcp") {
             vi.mocked(listMcpConnectors).mockResolvedValue([mcp]);
             vi.mocked(getMcpConnector).mockResolvedValue(mcp);
             vi.mocked(updateMcpConnector).mockImplementation(async (_id, settings) => ({
-                ...mcp, readOnly: settings.readOnly,
-                tools: mcp.tools.map(tool => ({ ...tool, enabled: tool.enabled && !(settings.readOnly && tool.write) })),
+                ...mcp, readOnly: settings.readOnly, tools: mcpTools(settings.readOnly === true),
             }));
         } else if (provider === "google-drive") {
             vi.mocked(getGoogleDriveStatus).mockResolvedValue(status);
@@ -1475,29 +1552,27 @@ describe("Connector read-only mode", () => {
         });
         const dialog = within(screen.getByRole("dialog"));
         const toggle = dialog.getByRole("switch", { name: "Read-only" });
-        const write = dialog.getByRole("switch", { name: "Create record enabled" });
-        const read = dialog.getByRole("switch", { name: "Search records enabled" });
-        const off = dialog.getByRole("switch", { name: "Delete record enabled" });
-        expect(write).toHaveAttribute("aria-checked", "true");
-        expect(dialog.getByRole("switch", { name: "Ask for permission for write actions" })).toHaveAttribute("aria-checked", "true");
+        const control = (title: string) => dialog.getByRole("button", { name: new RegExp(`^${title}: `) });
+        expect(dialog.queryByRole("switch", { name: "Ask for permission for write actions" })).not.toBeInTheDocument();
+        expect(control("Create record")).toHaveAccessibleName("Create record: Default: Ask");
+        expect(control("Create record")).toBeEnabled();
+        expect(control("Delete record")).toHaveAccessibleName("Delete record: Never");
         await act(async () => { fireEvent.click(toggle); await flushMicrotasks(); });
         expect(toggle).toHaveAttribute("aria-checked", "true");
-        expect(dialog.queryByRole("switch", { name: "Ask for permission for write actions" })).not.toBeInTheDocument();
-        expect(dialog.queryByText("Ask for permission for write actions")).not.toBeInTheDocument();
-        expect(write).toHaveAttribute("aria-checked", "false");
-        expect(write).toBeDisabled();
-        expect(off).toBeDisabled();
-        expect(read).toBeEnabled();
-        expect(read).toHaveAttribute("aria-checked", "true");
+        // Writes show as Never and cannot be changed; reads keep their permission.
+        expect(control("Create record")).toHaveAccessibleName("Create record: Never");
+        expect(control("Create record")).toBeDisabled();
+        expect(control("Delete record")).toBeDisabled();
+        expect(control("Search records")).toHaveAccessibleName("Search records: Default: Always allow");
+        expect(control("Search records")).toBeEnabled();
         if (provider === "mcp") expect(updateMcpConnector).toHaveBeenCalledWith(mcp.id, { readOnly: true });
         else if (provider === "google-drive") expect(updateGoogleDriveSettings).toHaveBeenCalledWith({ readOnly: true }, "personal");
         else expect(updateGoogleWorkspaceSettings).toHaveBeenCalledWith(provider, { readOnly: true }, "personal");
         await act(async () => { fireEvent.click(toggle); await flushMicrotasks(); });
         expect(toggle).toHaveAttribute("aria-checked", "false");
-        expect(write).toBeEnabled();
-        expect(dialog.getByRole("switch", { name: "Ask for permission for write actions" })).toHaveAttribute("aria-checked", "true");
-        expect(write).toHaveAttribute("aria-checked", "true");
-        expect(off).toHaveAttribute("aria-checked", "false");
+        expect(control("Create record")).toBeEnabled();
+        expect(control("Create record")).toHaveAccessibleName("Create record: Default: Ask");
+        expect(control("Delete record")).toHaveAccessibleName("Delete record: Never");
     });
 
     it("prevents overlapping tool and connector changes while the mode is saving", async () => {
@@ -1515,16 +1590,14 @@ describe("Connector read-only mode", () => {
         await act(async () => { fireEvent.click(toggle); await flushMicrotasks(); });
         expect(toggle).toBeDisabled();
         expect(toggle).toHaveAttribute("aria-busy", "true");
-        expect(dialog.getByRole("switch", { name: "Create record enabled" })).toBeDisabled();
-        expect(dialog.getByRole("switch", { name: "Ask for permission for write actions" })).toBeDisabled();
+        expect(dialog.getByRole("button", { name: "Create record: Default: Ask" })).toBeDisabled();
+        expect(dialog.getByRole("button", { name: "Search records: Default: Always allow" })).toBeDisabled();
         expect(dialog.getByRole("button", { name: "Refresh" })).toBeDisabled();
         expect(dialog.getByRole("button", { name: "Delete" })).toBeDisabled();
-        await act(async () => { finishSave({ ...status, readOnly: true }); await flushMicrotasks(); });
+        await act(async () => { finishSave({ ...status, readOnly: true, tools: toolsFor(true) }); await flushMicrotasks(); });
         expect(toggle).toBeEnabled();
         expect(toggle).toHaveAttribute("aria-checked", "true");
-        expect(dialog.queryByRole("switch", { name: "Ask for permission for write actions" })).not.toBeInTheDocument();
-        expect(dialog.queryByText("Ask for permission for write actions")).not.toBeInTheDocument();
-        expect(dialog.getByRole("switch", { name: "Create record enabled" })).toBeDisabled();
+        expect(dialog.getByRole("button", { name: "Create record: Never" })).toBeDisabled();
     });
 
     it("shows a failed save and leaves write tools unchanged", async () => {
@@ -1540,7 +1613,7 @@ describe("Connector read-only mode", () => {
         const toggle = dialog.getByRole("switch", { name: "Read-only" });
         await act(async () => { fireEvent.click(toggle); await flushMicrotasks(); });
         expect(toggle).toHaveAttribute("aria-checked", "false");
-        expect(dialog.getByRole("switch", { name: "Create record enabled" })).toHaveAttribute("aria-checked", "true");
+        expect(dialog.getByRole("button", { name: "Create record: Default: Ask" })).toBeEnabled();
         expect(screen.getByText("Connector update failed")).toBeVisible();
         expect(screen.queryByText("private backend detail")).not.toBeInTheDocument();
     });
@@ -1572,7 +1645,6 @@ describe("Google services the operator switched off", () => {
         connected: false,
         writeEnabled: false,
         enabled: true,
-        requireWriteApproval: false,
         redirectUri: null,
         tools: [],
     };
@@ -1688,7 +1760,7 @@ describe("ConnectorsPage first load", () => {
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(getGoogleWorkspaceStatus).mockResolvedValue({
             configured: true, available: true, schemaReady: true, connected: false,
-            writeEnabled: false, enabled: true, requireWriteApproval: false,
+            writeEnabled: false, enabled: true,
             readOnly: false, tools: [], redirectUri: null,
         });
         courtListener.installed = false;
@@ -1716,7 +1788,7 @@ describe("ConnectorsPage first load", () => {
         await act(async () => {
             resolveDrive({
                 configured: true, available: false, schemaReady: true, connected: false,
-                scope: null, enabled: true, writeEnabled: false, requireWriteApproval: false,
+                scope: null, enabled: true, writeEnabled: false,
                 pickerAvailable: false, tools: [], redirectUri: null,
             });
             await flushMicrotasks();
@@ -1742,7 +1814,7 @@ describe("ConnectorsPage workspaces", () => {
         vi.mocked(listMcpConnectors).mockResolvedValue([]);
         vi.mocked(getGoogleWorkspaceStatus).mockResolvedValue({
             configured: true, available: true, schemaReady: true, connected: false,
-            writeEnabled: false, enabled: true, requireWriteApproval: false,
+            writeEnabled: false, enabled: true,
             readOnly: false, tools: [], redirectUri: null,
         });
         courtListener.installed = false;

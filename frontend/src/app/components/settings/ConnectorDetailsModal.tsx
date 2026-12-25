@@ -5,14 +5,24 @@ import { ChevronDown, Loader2, RefreshCw } from "lucide-react";
 import { FieldLabel } from "@/app/components/ui/form-field";
 import { Modal } from "@/app/components/modals/Modal";
 import { LIQUID_GLASS_FLAT_CLASS, TabPillButtonUI, ToggleSwitchUI } from "@mike/ui";
+import { PERMISSION_SELECT_WIDTH_CLASS, PermissionSelect } from "@/app/components/settings/PermissionSelect";
+import type { ToolPermission } from "@/app/lib/mikeApi";
 
 export type ConnectorToolView = {
     id: string;
     title: string;
     description: string | null;
     enabled: boolean;
-    /** Changes data; held for approval when the connector asks for permission. */
+    /** Changes data; asks for approval unless the person chose otherwise. */
     write: boolean;
+    /**
+     * Set for a connector with per-tool permissions (MCP servers, Google):
+     * the tool then shows Always allow / Ask / Never instead of an on/off
+     * switch.
+     */
+    permission?: ToolPermission;
+    /** False when `permission` is the default: a write asks, a read runs. */
+    permissionChosen?: boolean;
 };
 
 export type ConnectorDetailsView = {
@@ -21,19 +31,16 @@ export type ConnectorDetailsView = {
     tools: ConnectorToolView[];
     toolCount: number;
     readOnly: boolean;
-    /**
-     * Whether write actions wait for approval. Undefined for a connector with
-     * no write-approval setting, which then shows no setting.
-     */
-    requireWriteApproval?: boolean;
     /** The account the connection signed in as, when the connector reports one. */
     accountEmail?: string;
+    /** Tools carry a permission (MCP servers), so loading rows match the menu. */
+    toolPermissions?: boolean;
 };
 
 /**
  * The Manage dialog every connector shares — Slack, Notion, custom MCP
- * servers and Google alike: write-approval setting, tool switches, Refresh
- * and Delete. A custom MCP server adds a Details tab through `details`; a
+ * servers and Google alike: read-only setting, tool permissions, Refresh and
+ * Delete. A custom MCP server adds a Details tab through `details`; a
  * connector with its own actions passes them through `actions`, shown under
  * the account.
  */
@@ -49,8 +56,8 @@ export function ConnectorDetailsModal({
     onCancelReconnect,
     onDelete,
     onToolEnabled,
+    onToolPermission,
     onReadOnly,
-    onRequireWriteApproval,
 }: {
     connector: ConnectorDetailsView | null;
     busyKey: string | null;
@@ -63,8 +70,9 @@ export function ConnectorDetailsModal({
     onCancelReconnect?: () => void;
     onDelete: () => void;
     onToolEnabled: (toolId: string, enabled: boolean) => void;
+    /** For tools with a `permission`. */
+    onToolPermission?: (toolId: string, permission: ToolPermission | "default") => void;
     onReadOnly: (enabled: boolean) => void;
-    onRequireWriteApproval?: (enabled: boolean) => void;
 }) {
     // The picked section is stored against the connector it was picked for, so
     // opening a different connector falls back to "details" without an effect
@@ -88,7 +96,6 @@ export function ConnectorDetailsModal({
             ? connector.toolCount
             : connector.tools.length
         : 0;
-    const hasWriteTools = !!connector?.tools.some((tool) => tool.write);
 
     return (
         <Modal
@@ -158,41 +165,6 @@ export function ConnectorDetailsModal({
                                     onCheckedChange={onReadOnly}
                                 />
                             </div>
-                            {!connector.readOnly &&
-                                connector.requireWriteApproval !== undefined &&
-                                onRequireWriteApproval && (
-                                    <div className="flex items-start justify-between gap-3">
-                                        <div className="min-w-0">
-                                            <p
-                                                id={`write-approval-${connector.id}`}
-                                                className="text-sm font-medium text-gray-700"
-                                            >
-                                                Ask for permission for write
-                                                actions
-                                            </p>
-                                            <p className="mt-0.5 text-xs text-gray-500">
-                                                {hasWriteTools || toolsLoading
-                                                    ? "Mike asks you in the chat before running an action that changes data."
-                                                    : "This connector has no write actions right now."}
-                                            </p>
-                                        </div>
-                                        <ToggleSwitchUI
-                                            className="shrink-0"
-                                            checked={
-                                                connector.requireWriteApproval
-                                            }
-                                            disabled={busyKey !== null}
-                                            aria-busy={
-                                                busyKey ===
-                                                `approval:${connector.id}`
-                                            }
-                                            aria-labelledby={`write-approval-${connector.id}`}
-                                            onCheckedChange={
-                                                onRequireWriteApproval
-                                            }
-                                        />
-                                    </div>
-                                )}
                             <div className="flex min-h-0 flex-1 flex-col">
                                 <div className="flex items-baseline justify-between gap-2">
                                     <FieldLabel as="p">
@@ -225,9 +197,17 @@ export function ConnectorDetailsModal({
                                         </button>
                                     </div>
                                 </div>
+                                {(toolsLoading
+                                    ? connector.toolPermissions === true
+                                    : connector.tools.some((tool) => tool.permission)) && (
+                                    <p className="mb-2 text-xs text-gray-500">
+                                        By default, Mike asks you before a tool changes data and runs tools that only read. Your choice for a tool applies in every chat.
+                                    </p>
+                                )}
                                 {toolsLoading ? (
                                     <ToolListSkeleton
                                         count={connector.toolCount}
+                                        permissions={connector.toolPermissions === true}
                                     />
                                 ) : (
                                     <ToolList
@@ -235,6 +215,7 @@ export function ConnectorDetailsModal({
                                         readOnly={connector.readOnly}
                                         busyKey={busyKey}
                                         onToolEnabled={onToolEnabled}
+                                        onToolPermission={onToolPermission}
                                     />
                                 )}
                             </div>
@@ -246,7 +227,7 @@ export function ConnectorDetailsModal({
     );
 }
 
-function ToolListSkeleton({ count }: { count: number }) {
+function ToolListSkeleton({ count, permissions }: { count: number; permissions: boolean }) {
     const rowCount = Math.min(Math.max(count || 3, 3), 8);
     return (
         <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-gray-100 bg-white/60">
@@ -256,7 +237,13 @@ function ToolListSkeleton({ count }: { count: number }) {
                         <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
                             <div className="h-5 w-5" />
                             <div className="h-3.5 w-full max-w-[220px] animate-pulse rounded bg-gray-100" />
-                            <div className="h-4 w-7 animate-pulse rounded-full bg-gray-100" />
+                            <div
+                                className={
+                                    permissions
+                                        ? `h-8 animate-pulse rounded-lg bg-gray-100 ${PERMISSION_SELECT_WIDTH_CLASS}`
+                                        : "h-4 w-7 animate-pulse rounded-full bg-gray-100"
+                                }
+                            />
                         </div>
                     </div>
                 ))}
@@ -270,11 +257,13 @@ function ToolList({
     readOnly,
     busyKey,
     onToolEnabled,
+    onToolPermission,
 }: {
     tools: ConnectorToolView[];
     readOnly: boolean;
     busyKey: string | null;
     onToolEnabled: (toolId: string, enabled: boolean) => void;
+    onToolPermission?: (toolId: string, permission: ToolPermission | "default") => void;
 }) {
     const [expandedToolId, setExpandedToolId] = useState<string | null>(null);
 
@@ -322,15 +311,29 @@ function ToolList({
                                         </span>
                                     )}
                                 </p>
-                                <ToggleSwitchUI
-                                    checked={tool.enabled && !(readOnly && tool.write)}
-                                    disabled={busyKey !== null || (readOnly && tool.write)}
-                                    aria-busy={busy}
-                                    aria-label={`${tool.title} enabled`}
-                                    onCheckedChange={(enabled) =>
-                                        onToolEnabled(tool.id, enabled)
-                                    }
-                                />
+                                {tool.permission && onToolPermission ? (
+                                    <PermissionSelect
+                                        label={tool.title}
+                                        value={readOnly && tool.write ? "never" : tool.permission}
+                                        chosen={tool.permissionChosen !== false || (readOnly && tool.write)}
+                                        defaultValue={tool.write ? "ask" : "allow"}
+                                        disabled={busyKey !== null || (readOnly && tool.write)}
+                                        busy={busy}
+                                        onChange={(permission) =>
+                                            onToolPermission(tool.id, permission)
+                                        }
+                                    />
+                                ) : (
+                                    <ToggleSwitchUI
+                                        checked={tool.enabled && !(readOnly && tool.write)}
+                                        disabled={busyKey !== null || (readOnly && tool.write)}
+                                        aria-busy={busy}
+                                        aria-label={`${tool.title} enabled`}
+                                        onCheckedChange={(enabled) =>
+                                            onToolEnabled(tool.id, enabled)
+                                        }
+                                    />
+                                )}
                             </div>
                             {isExpanded && tool.description && (
                                 <p className="ml-7 mt-2 min-w-0 text-xs text-gray-500 [overflow-wrap:anywhere]">

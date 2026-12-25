@@ -11,15 +11,19 @@ for (const width of [390, 1280]) {
     test(`${name} read-only controls at ${width}px in ${darkMode ? "dark" : "light"} mode`, async ({ page }, testInfo) => {
       await page.setViewportSize({ width, height: 900 });
       const readOnly = new Map<string, boolean>();
+      // As the server reports them: an unchosen read runs, an unchosen write
+      // asks, a tool turned off is "never", and read-only makes writes "never".
       const definitions = [
-        { name: "search", title: "Search records", description: "Search existing records.", write: false, enabled: true },
-        { name: "create", title: "Create record", description: "Create a record.", write: true, enabled: true },
-        { name: "delete", title: "Delete record", description: "Delete a record.", write: true, enabled: false },
+        { name: "search", title: "Search records", description: "Search existing records.", write: false, enabled: true, permission: "allow", permissionChosen: false },
+        { name: "create", title: "Create record", description: "Create a record.", write: true, enabled: true, permission: "ask", permissionChosen: false },
+        { name: "delete", title: "Delete record", description: "Delete a record.", write: true, enabled: false, permission: "never", permissionChosen: true },
       ];
-      const tools = (id: string) => definitions.map(tool => ({ ...tool, enabled: tool.enabled && !(readOnly.get(id) && tool.write) }));
+      const tools = (id: string) => definitions.map(tool => readOnly.get(id) && tool.write
+        ? { ...tool, enabled: false, permission: "never", permissionChosen: tool.permissionChosen }
+        : tool);
       const mcp = (id: string, name: string, serverUrl: string) => ({
         id, name, serverUrl, transport: "streamable_http", authType: "none", enabled: true,
-        readOnly: readOnly.get(id) === true, requireWriteApproval: false, hasAuthConfig: false,
+        readOnly: readOnly.get(id) === true, hasAuthConfig: false,
         customHeaderKeys: [], oauthConnected: false, toolPolicy: {}, toolCount: definitions.length,
         createdAt: "2026-10-02T00:00:00Z", updatedAt: "2026-10-02T00:00:00Z",
         tools: tools(id).map(tool => ({ ...tool, id: tool.name, toolName: tool.name, openaiToolName: tool.name, readOnly: !tool.write, destructive: tool.write, lastSeenAt: "2026-10-02T00:00:00Z" })),
@@ -34,7 +38,7 @@ for (const width of [390, 1280]) {
           const id = path.split("/").at(-1)!;
           if (route.request().method() === "PATCH") readOnly.set(id, route.request().postDataJSON().readOnly);
           if (path.includes("mcp-connectors")) return route.fulfill({ json: connectors().find(connector => connector.id === id) });
-          return route.fulfill({ json: { configured: true, schemaReady: true, connected: true, enabled: true, writeEnabled: true, readOnly: readOnly.get(id) === true, requireWriteApproval: false, accountEmail: "mode@example.com", tools: tools(id) } });
+          return route.fulfill({ json: { configured: true, schemaReady: true, connected: true, enabled: true, writeEnabled: true, readOnly: readOnly.get(id) === true, accountEmail: "mode@example.com", tools: tools(id) } });
         }
         return route.fulfill({ json: [] });
       });
@@ -46,16 +50,15 @@ for (const width of [390, 1280]) {
           return dialog;
         };
         let dialog = await open();
-        await expect(dialog.getByRole("switch", { name: "Ask for permission for write actions" })).toBeVisible();
+        // There is no connector-wide approval switch: each tool has its menu.
+        await expect(dialog.getByText("Ask for permission for write actions", { exact: true })).toHaveCount(0);
+        await expect(dialog.getByRole("button", { name: "Create record: Default: Ask" })).toBeEnabled();
         await dialog.getByRole("switch", { name: "Read-only", exact: true }).click();
         await expect(dialog.getByRole("switch", { name: "Read-only", exact: true })).toBeChecked();
-        await expect(dialog.getByText("Ask for permission for write actions", { exact: true })).toHaveCount(0);
-        const write = dialog.getByRole("switch", { name: "Create record enabled" });
-        await expect(write).not.toBeChecked();
+        const write = dialog.getByRole("button", { name: "Create record: Never" });
         await expect(write).toBeDisabled();
-        await expect(dialog.getByRole("switch", { name: "Delete record enabled" })).toBeDisabled();
-        await expect(dialog.getByRole("switch", { name: "Search records enabled" })).toBeEnabled();
-        await expect(dialog.getByRole("switch", { name: "Search records enabled" })).toBeChecked();
+        await expect(dialog.getByRole("button", { name: "Delete record: Never" })).toBeDisabled();
+        await expect(dialog.getByRole("button", { name: "Search records: Default: Always allow" })).toBeEnabled();
         const geometry = await dialog.evaluate(el => ({ left: el.getBoundingClientRect().left, right: el.getBoundingClientRect().right, overflow: el.scrollWidth - el.clientWidth }));
         expect(geometry.left).toBeGreaterThanOrEqual(0);
         expect(geometry.right).toBeLessThanOrEqual(width);
@@ -65,13 +68,11 @@ for (const width of [390, 1280]) {
         await page.reload();
         dialog = await open();
         await expect(dialog.getByRole("switch", { name: "Read-only", exact: true })).toBeChecked();
-        await expect(dialog.getByText("Ask for permission for write actions", { exact: true })).toHaveCount(0);
-        await expect(dialog.getByRole("switch", { name: "Create record enabled" })).toBeDisabled();
+        await expect(dialog.getByRole("button", { name: "Create record: Never" })).toBeDisabled();
         await dialog.getByRole("switch", { name: "Read-only", exact: true }).click();
-        await expect(dialog.getByRole("switch", { name: "Create record enabled" })).toBeChecked();
-        await expect(dialog.getByRole("switch", { name: "Create record enabled" })).toBeEnabled();
-        await expect(dialog.getByRole("switch", { name: "Ask for permission for write actions" })).toBeVisible();
-        await expect(dialog.getByRole("switch", { name: "Delete record enabled" })).not.toBeChecked();
+        // Read-only off restores each tool's own setting.
+        await expect(dialog.getByRole("button", { name: "Create record: Default: Ask" })).toBeEnabled();
+        await expect(dialog.getByRole("button", { name: "Delete record: Never" })).toBeEnabled();
         await dialog.getByRole("button", { name: "Close", exact: true }).click();
     });
     }

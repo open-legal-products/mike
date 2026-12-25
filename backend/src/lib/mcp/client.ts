@@ -21,6 +21,7 @@ import {
     type Db,
     type McpConnectorAuthConfig,
     type McpConnectorSummary,
+    type McpToolPermission,
     type McpToolSummary,
     type OAuthTokenRow,
     type ToolCacheRow,
@@ -299,7 +300,29 @@ function toToolSummary(row: ToolCacheRow): McpToolSummary {
         readOnly: truthyAnnotation(row.annotations, "readOnlyHint"),
         destructive: truthyAnnotation(row.annotations, "destructiveHint"),
         write: mcpToolRequiresWriteAccess(row),
+        // Set from the person's choice or the default by toConnectorSummary.
+        permission: row.enabled ? "allow" : "never",
+        permissionChosen: false,
         lastSeenAt: row.last_seen_at,
+    };
+}
+
+/**
+ * A tool's permission as every turn sees it: off (or a write on a read-only
+ * connector) is "never", a choice is kept, and otherwise reads run and writes
+ * ask.
+ */
+function effectiveToolPermission(
+    connector: ConnectorRow,
+    tool: ToolCacheRow,
+): { permission: McpToolPermission; permissionChosen: boolean } {
+    const write = mcpToolRequiresWriteAccess(tool);
+    if (!tool.enabled || (connector.read_only && write))
+        return { permission: "never", permissionChosen: !tool.enabled };
+    if (tool.permission) return { permission: tool.permission, permissionChosen: true };
+    return {
+        permission: write ? "ask" : "allow",
+        permissionChosen: false,
     };
 }
 
@@ -317,7 +340,6 @@ export function toConnectorSummary(
         serverUrl: connector.server_url,
         authType: connector.auth_type ?? "none",
         enabled: connector.enabled,
-        requireWriteApproval: connector.require_write_approval !== false,
         readOnly: connector.read_only === true,
         hasAuthConfig: !!connector.encrypted_auth_config,
         customHeaderKeys: Object.keys(authConfig.headers ?? {}),
@@ -326,6 +348,7 @@ export function toConnectorSummary(
         tools: tools.map((tool) => ({
             ...toToolSummary(tool),
             enabled: tool.enabled && !(connector.read_only && mcpToolRequiresWriteAccess(tool)),
+            ...effectiveToolPermission(connector, tool),
         })),
         toolCount,
         createdAt: connector.created_at,

@@ -7,6 +7,8 @@ const gmailTools = [
     description: "Search email.",
     write: false,
     enabled: true,
+    permission: "allow",
+    permissionChosen: false,
   },
   {
     name: "gmail_send",
@@ -14,6 +16,8 @@ const gmailTools = [
     description: "Send a new plain-text email.",
     write: true,
     enabled: true,
+    permission: "ask",
+    permissionChosen: false,
   },
 ];
 
@@ -27,8 +31,7 @@ test("Google SSO does not auto-connect Gmail; Add asks Google for access and Man
   let grant = 0;
   let starts = 0;
   let cancelled = 0;
-  let requireWriteApproval = false;
-  let sendEnabled = true;
+  let sendPermission: "default" | "allow" | "ask" | "never" = "default";
   const patches: { path: string; body: unknown }[] = [];
   const legacyRequests: string[] = [];
   await context.route("https://accounts.google.com/**", (route) =>
@@ -90,8 +93,7 @@ test("Google SSO does not auto-connect Gmail; Add asks Google for access and Man
       if (req.method() === "PATCH") {
         const body = req.postDataJSON();
         patches.push({ path, body });
-        if (path.endsWith("/tools/gmail_send")) sendEnabled = body.enabled;
-        else requireWriteApproval = body.requireWriteApproval;
+        if (path.endsWith("/tools/gmail_send")) sendPermission = body.permission;
       }
       const gmail = path.startsWith("/api/user/integrations/gmail");
       return route.fulfill({
@@ -102,7 +104,6 @@ test("Google SSO does not auto-connect Gmail; Add asks Google for access and Man
           connected: gmail && connected,
           writeEnabled: gmail && connected,
           enabled: true,
-          requireWriteApproval,
           grantId: gmail && connected ? String(grant) : undefined,
           accountEmail:
             gmail && connected ? "mail-test@example.com" : undefined,
@@ -110,7 +111,12 @@ test("Google SSO does not auto-connect Gmail; Add asks Google for access and Man
             "http://localhost:3000/api/user/integrations/gmail/oauth/callback",
           tools: gmailTools.map((tool) =>
             tool.name === "gmail_send"
-              ? { ...tool, enabled: sendEnabled }
+              ? {
+                  ...tool,
+                  enabled: sendPermission !== "never",
+                  permission: sendPermission === "default" ? "ask" : sendPermission,
+                  permissionChosen: sendPermission !== "default",
+                }
               : tool,
           ),
         },
@@ -158,23 +164,26 @@ test("Google SSO does not auto-connect Gmail; Add asks Google for access and Man
   ).toBeVisible();
   await expect(dialog.getByText("2 Tools")).toBeVisible();
 
-  const approval = dialog.getByRole("switch", {
-    name: "Ask for permission for write actions",
-  });
-  await expect(approval).toHaveAttribute("aria-checked", "false");
-  await approval.click();
-  await expect(approval).toHaveAttribute("aria-checked", "true");
-  const send = dialog.getByRole("switch", { name: "Send email enabled" });
-  await send.click();
-  await expect(send).toHaveAttribute("aria-checked", "false");
+  // Every tool has a permission menu; a write left on Default asks first.
+  await expect(
+    dialog.getByRole("button", { name: "Search email: Default: Always allow" }),
+  ).toBeVisible();
+  await dialog.getByRole("button", { name: "Send email: Default: Ask" }).click();
+  await page.getByRole("menuitemradio", { name: "Always allow", exact: true }).click();
+  await expect(
+    dialog.getByRole("button", { name: "Send email: Always allow" }),
+  ).toBeVisible();
+  await dialog.getByRole("button", { name: "Send email: Always allow" }).click();
+  await page.getByRole("menuitemradio", { name: "Never", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Send email: Never" })).toBeVisible();
   expect(patches).toEqual([
     {
-      path: "/api/user/integrations/gmail",
-      body: { requireWriteApproval: true },
+      path: "/api/user/integrations/gmail/tools/gmail_send",
+      body: { permission: "allow" },
     },
     {
       path: "/api/user/integrations/gmail/tools/gmail_send",
-      body: { enabled: false },
+      body: { permission: "never" },
     },
   ]);
 
@@ -243,7 +252,6 @@ test("Calendar Add opens Google account selection directly and can be cancelled"
           connected: false,
           writeEnabled: false,
           enabled: true,
-          requireWriteApproval: false,
           tools: [],
         },
       });

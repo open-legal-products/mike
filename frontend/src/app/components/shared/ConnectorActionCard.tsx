@@ -57,10 +57,8 @@ function consequenceNote(item: ConnectorApprovalItem): string | null {
     return "This moves the item to Google Drive Trash. Trashing a folder affects its contents.";
   if (item.tool_name === "google_drive_move_file")
     return "Moving this item may change access inherited from its folder.";
-  if (
-    item.binding.type === "google" &&
-    item.binding.provider === "google-calendar"
-  )
+  // Only the event changes: a Calendar read set to "Ask" notifies nobody.
+  if (/^google_calendar_(create|update|delete)_event$/.test(item.tool_name))
     return "Google will notify attendees of this change. Deleting an event sends cancellation notices.";
   if (item.tool_name === "gmail_delete_draft")
     return "This deletes the draft. Review its contents before approving.";

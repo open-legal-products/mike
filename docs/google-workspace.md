@@ -109,12 +109,14 @@ Code entry points:
 
 ### Write actions and approval
 
-Apply `backend/migrations/20261002_01_google_drive_writes.sql` to existing
-installations. Fresh installs include it in `backend/schema.sql`. It adds a
-connection identity and the same `require_write_approval` setting used by the
-other connectors. The default is on; users can turn off **Ask for permission for
-write actions** in the connector's Manage dialog. Reconnecting rotates the
-connection identity and keeps all tool/approval settings.
+Apply `backend/migrations/20261002_01_google_drive_writes.sql` and
+`backend/migrations/20261225_02_unified_tool_permissions.sql` to existing
+installations. Fresh installs include them in `backend/schema.sql`. They add a
+connection identity and per-tool permissions (`tool_permissions`), the same as
+MCP tools have: by default a write tool asks for approval and a read tool runs,
+and users can set each tool to **Always allow**, **Ask** or **Never** in the
+connector's Manage dialog (see [connectors.md](connectors.md#per-tool-permissions)).
+Reconnecting rotates the connection identity and keeps all tool settings.
 
 | Tool | Behavior |
 | --- | --- |
@@ -382,13 +384,13 @@ Drive, Gmail, and Calendar are delivered together in [PR #434](https://github.co
 
 ### User behavior
 
-**Connecting is always opt-in, including for users who sign into Mike with Google.** Mike sign-in tokens are never reused for Gmail or Calendar. Gmail and Calendar behave like every other connector in Settings → Connectors. In **Discover**, choose **Add**: the button shows **Adding...** while Mike starts authorization and **Cancel** while Google's window is open. There is no Mike account-selection dialog. After authorization, the Discover card shows **Added** and the connector appears under **Installed** with an on/off switch. Click it to open the same Manage dialog Slack uses: account, **Read-only** (disable write tools while preserving individual choices), **Ask for permission for write actions**, a switch per tool, **Refresh**, and **Delete**. If the server has no Google OAuth app configured, **Add** shows the same **Could not add connector** warning as Slack, with the server's setup steps and a guide link. Google shows an account chooser: choose a personal Gmail or Workspace account, including one different from your Mike login and different accounts for Gmail and Calendar. Each Mike user has one connection per service in each workspace; choosing another account replaces that service's connection in the selected workspace but keeps its settings.
+**Connecting is always opt-in, including for users who sign into Mike with Google.** Mike sign-in tokens are never reused for Gmail or Calendar. Gmail and Calendar behave like every other connector in Settings → Connectors. In **Discover**, choose **Add**: the button shows **Adding...** while Mike starts authorization and **Cancel** while Google's window is open. There is no Mike account-selection dialog. After authorization, the Discover card shows **Added** and the connector appears under **Installed** with an on/off switch. Click it to open the same Manage dialog Slack uses: account, **Read-only** (disable write tools while preserving individual choices), a permission menu per tool (**Default**, **Always allow**, **Ask**, **Never**), **Refresh**, and **Delete**. If the server has no Google OAuth app configured, **Add** shows the same **Could not add connector** warning as Slack, with the server's setup steps and a guide link. Google shows an account chooser: choose a personal Gmail or Workspace account, including one different from your Mike login and different accounts for Gmail and Calendar. Each Mike user has one connection per service in each workspace; choosing another account replaces that service's connection in the selected workspace but keeps its settings.
 
 Workspace administrators and Google Cloud audience settings can restrict which accounts may authorize the app. Configure an External audience to support accounts outside the Cloud project's organization. Testing mode also requires those accounts in the test-user list. Account selection cannot override Google's policy.
 
 Mike asks Google for read and write access on every connect. Google's consent screen lets the user untick permissions, and Workspace administrators can block them; if write access is withheld, the connection works read-only and the write tools are hidden from the assistant. To gain write access, delete the connector in the Manage dialog and connect it again.
 
-By default the assistant asks before every write action, as it does for every connector; turning off **Ask for permission for write actions** in the connector's Manage dialog lets it run writes directly. With the setting on, the assistant's turn pauses with an approval in the same popup it uses for questions: it shows the exact account, recipients, content, and affected item. **Approve** runs that action and the turn continues with its result; **Reject** tells the assistant it did not run. The approval is part of the conversation, so it survives a reload. An action a [subagent](subagents.md) asks for reaches the user the same way, marked with the subagent's task, and pauses the whole answer. Individual tools can also be switched off in the Manage dialog.
+By default the assistant asks before every write action, as it does for every connector; setting a tool to **Always allow** in the connector's Manage dialog lets it run that tool directly, and setting a read tool to **Ask** makes it wait too. A call that waits pauses the assistant's turn with an approval in the same popup it uses for questions: it shows the exact account, recipients, content, and affected item (for a read, its search terms or item). **Approve** runs that action and the turn continues with its result; **Reject** tells the assistant it did not run. The approval is part of the conversation, so it survives a reload. An action a [subagent](subagents.md) asks for reaches the user the same way, marked with the subagent's task, and pauses the whole answer. Individual tools can also be set to **Never** in the Manage dialog.
 
 | Service | Reads | Changes |
 | --- | --- | --- |
@@ -441,7 +443,7 @@ For each production installation:
 2. Enable Drive, Gmail, and Calendar REST APIs in that installation's project and configure the read and write scopes above. An organization that must not grant write access can block the write scopes in its Workspace admin console; connections then work read-only.
 3. Set `FRONTEND_URL` and `API_PUBLIC_URL` to the installation's public HTTPS origins. Register all three exact callback URLs derived from `API_PUBLIC_URL`, ending in `/user/integrations/{google-drive,gmail,google-calendar}/oauth/callback`. For a same-origin gateway, `API_PUBLIC_URL=https://mike.example.com/api`; for a separate public API, it may be `https://api.example.com`. Preserve the separate Supabase SSO callback if Google sign-in is enabled.
 4. Complete the audience-specific Google and Workspace-admin steps above, restart Mike, and run the acceptance checklist with synthetic data using that installation's own client.
-5. Verify connection with and without write access, direct writes, approval/rejection with **Ask for permission for write actions** on, token refresh after restart, account replacement, and Delete. Keep the resulting proof with the deployment record.
+5. Verify connection with and without write access, direct writes, approval/rejection of a write tool on **Default**, token refresh after restart, account replacement, and Delete. Keep the resulting proof with the deployment record.
 
 Locally, the recommended callback origin is `http://localhost:3000/api`: Next's gateway forwards the server request to Express on `3001`. The fact that the frontend also uses port 3000 does not make the OAuth code exchange browser-side. Registering port 3001 instead works only when Mike is configured to emit that exact direct-API callback; changing Google's setting alone creates a mismatch.
 
@@ -466,9 +468,9 @@ Use two test Google accounts and synthetic mail/events; do not use real client i
 2. Connect Gmail using a different Google account from the Mike login, unticking the write permission on Google's consent screen. Verify it connects read-only and no write tools are listed. Verify the chooser and connected email. Connect Calendar using another account. Reload and restart: the correct service-specific identity persists.
 3. Search for a synthetic email marker and read the message and thread. Verify text, headers, labels, attachment metadata, pagination, and truncation. List calendars and events in a known time range, including an all-day event and a recurring occurrence.
 4. Ask to send/edit/delete while connected read-only. No mutation occurs. Delete the connector, connect it again, and grant write access; the write tools then appear.
-5. With **Ask for permission for write actions** off, ask for a new email to a test recipient: exactly one email is sent. Turn the setting on and ask again: the turn pauses on an approval showing every recipient, subject, body, and the connected account, and nothing is sent. Approve it: exactly one email is sent and the assistant continues with the result. Reload and double-click must not send it again. Reject a second request and verify no send.
+5. With **Send email** set to **Always allow**, ask for a new email to a test recipient: exactly one email is sent. Set it back to **Default** and ask again: the turn pauses on an approval showing every recipient, subject, body, and the connected account, and nothing is sent. Approve it: exactly one email is sent and the assistant continues with the result. Reload and double-click must not send it again. Reject a second request and verify no send.
 6. Create a draft, replace its content, and delete it. Try header-injection text, attachment-bearing draft replacement, and reply-draft replacement; all must be rejected safely.
-7. Create a calendar event with a test attendee, then edit and delete it. Verify invitation/update/cancellation notices. With approvals on, change an event directly in Calendar after the approval appears: approving must reject the stale version. Entire recurring-series edits must be rejected; a single occurrence is supported.
+7. Create a calendar event with a test attendee, then edit and delete it. Verify invitation/update/cancellation notices. With the event tools on **Default**, change an event directly in Calendar after the approval appears: approving must reject the stale version. Entire recurring-series edits must be rejected; a single occurrence is supported.
 8. Switch off a tool, then the whole connection: the assistant must lose those tools. With an approval pending, change Google accounts or delete the connection: approving must not run against either account. A second Mike user must not be able to answer the first user's approval.
 9. Cancel immediately after clicking Add, close the popup, and test with popup blocking. Confirm retry works without a dangling authorization.
 10. Revoke the Google grant externally, then exercise token refresh: show reconnect guidance without exposing provider errors. Simulate a dropped mutation response: show an uncertain outcome and do not retry automatically.

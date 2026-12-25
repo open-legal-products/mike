@@ -15,6 +15,7 @@ import {
     mcpConnectorSetupInstructions,
     refreshUserMcpConnectorTools,
     setUserMcpToolEnabled,
+    setUserMcpToolPermission,
     startUserMcpConnectorOAuth,
     updateUserMcpConnector,
 } from "../../lib/mcpConnectors";
@@ -301,16 +302,13 @@ export async function setMcpToolEnabled(
     userId: string,
     connectorId: string,
     toolId: string,
-    enabled: boolean,
+    setting: { enabled: boolean } | { permission: Parameters<typeof setUserMcpToolPermission>[3] },
 ): Promise<{ ok: true; connector: unknown } | { ok: false; error: unknown }> {
     try {
-        const connector = await setUserMcpToolEnabled(
-            userId,
-            connectorId,
-            toolId,
-            enabled,
-            db,
-        );
+        const connector =
+            "permission" in setting
+                ? await setUserMcpToolPermission(userId, connectorId, toolId, setting.permission, db)
+                : await setUserMcpToolEnabled(userId, connectorId, toolId, setting.enabled, db);
         return { ok: true, connector };
     } catch (err) {
         const failure = reportMcpFailure(

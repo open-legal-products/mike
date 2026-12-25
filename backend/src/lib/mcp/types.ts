@@ -14,8 +14,6 @@ export type McpConnectorSummary = {
     serverUrl: string;
     authType: McpAuthType;
     enabled: boolean;
-    /** Write tools wait for the user's approval in the conversation. */
-    requireWriteApproval: boolean;
     /** Disables write tools while preserving individual tool choices. */
     readOnly?: boolean;
     hasAuthConfig: boolean;
@@ -28,6 +26,8 @@ export type McpConnectorSummary = {
     updatedAt: string;
 };
 
+export type McpToolPermission = "allow" | "ask" | "never";
+
 export type McpToolSummary = {
     id: string;
     toolName: string;
@@ -39,6 +39,13 @@ export type McpToolSummary = {
     destructive: boolean;
     /** Potentially changes data, including tools without read-only annotations. */
     write: boolean;
+    /**
+     * What a call does in a conversation: runs, waits for approval, or is
+     * never offered. The person's choice when they made one, otherwise the
+     * default: a write asks, a read runs (`permissionChosen` false).
+     */
+    permission: McpToolPermission;
+    permissionChosen: boolean;
     lastSeenAt: string;
 };
 
@@ -63,7 +70,6 @@ export type ConnectorRow = {
     server_url: string;
     auth_type: McpAuthType;
     enabled: boolean;
-    require_write_approval?: boolean | null;
     read_only?: boolean;
     tool_policy: Record<string, unknown> | null;
     encrypted_auth_config: string | null;
@@ -130,6 +136,8 @@ export type ToolCacheRow = {
     enabled: boolean;
     /** Write tool: stored under its historical column name. */
     requires_confirmation: boolean;
+    /** The person's choice: run, ask first, or (null) the default: a write asks, a read runs. */
+    permission?: "allow" | "ask" | null;
     last_seen_at: string;
 };
 
@@ -183,6 +191,12 @@ export type McpCallOptions = {
      * judgments). Undefined or a smaller value keeps the general cap.
      */
     maxResultChars?: (call: Pick<McpCallRecord, "serverUrl" | "toolName">) => number | undefined;
+    /**
+     * The person opened what this read reads (a cited source in the document
+     * panel), so a read tool set to "Ask" runs without asking again. Writes
+     * and tools set to "Never" are unaffected.
+     */
+    openedByPerson?: boolean;
 };
 
 export type McpToolCallResult = {
@@ -193,6 +207,8 @@ export type McpToolCallResult = {
     call?: McpCallRecord;
     /** The model received only the first part of the result, up to its cap. */
     truncated?: boolean;
+    /** The tool reads only: an approved result is an answer, not a write's receipt. */
+    readOnly?: boolean;
 };
 
 export const CLIENT_INFO = { name: "mike-mcp-client", version: "1.0.0" };

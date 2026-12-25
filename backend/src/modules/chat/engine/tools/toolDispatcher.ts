@@ -603,7 +603,6 @@ export async function runToolCalls(
       })) {
         allowedSkills.add(id);
       }
-      if (!candidate?.privateToUser) skillStore.sharedSkillUsed = true;
     }
   }
   let connectorOwner: ConnectorOwner | undefined;
@@ -619,8 +618,6 @@ export async function runToolCalls(
       connectorOwner ??= {
         userId,
         orgId: await teamOrgIdOf(db, options.orgId),
-        // A sibling can read a skill while a connection is opening.
-        get forceWriteApproval() { return skillStore?.sharedSkillUsed; },
       };
       const plan = await planConnectorToolCall(
         connectorOwner,

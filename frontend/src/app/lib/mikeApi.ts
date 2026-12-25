@@ -1441,8 +1441,17 @@ interface McpToolSummary {
     destructive: boolean;
     /** Changes data; held for approval when the connector asks for permission. */
     write: boolean;
+    /**
+     * What a call does: runs, waits for approval, or is never offered. The
+     * person's choice, or (`permissionChosen` false) the connector's rules.
+     */
+    permission?: ToolPermission;
+    permissionChosen?: boolean;
     lastSeenAt: string;
 }
+
+/** What a call to a tool does in a conversation. */
+export type ToolPermission = "allow" | "ask" | "never";
 
 export interface McpConnectorSummary {
     id: string;
@@ -1451,7 +1460,6 @@ export interface McpConnectorSummary {
     serverUrl: string;
     authType: "none" | "bearer" | "oauth";
     enabled: boolean;
-    requireWriteApproval: boolean;
     /** Disables write tools while preserving individual tool choices. */
     readOnly?: boolean;
     hasAuthConfig: boolean;
@@ -1523,7 +1531,6 @@ export async function updateMcpConnector(
         name?: string;
         serverUrl?: string;
         enabled?: boolean;
-        requireWriteApproval?: boolean;
         readOnly?: boolean;
         bearerToken?: string | null;
         headers?: Record<string, string>;
@@ -1564,6 +1571,22 @@ export async function startMcpConnectorOAuth(connectorId: string): Promise<{
         alreadyAuthorized: boolean;
         callbackOrigin: string;
     }>("settings.connectors", `/user/mcp-connectors/${connectorId}/oauth/start`, { method: "POST" });
+}
+
+/** Sets a tool's permission; "default" goes back to the connector's rules. */
+export async function setMcpToolPermission(
+    connectorId: string,
+    toolId: string,
+    permission: ToolPermission | "default",
+): Promise<McpConnectorSummary> {
+    return apiRequest<McpConnectorSummary>(
+        "settings.connectors", `/user/mcp-connectors/${connectorId}/tools/${toolId}`,
+        {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ permission }),
+        },
+    );
 }
 
 export async function setMcpToolEnabled(
@@ -1644,7 +1667,6 @@ export async function disconnectGoogleDrive(workspace?: string): Promise<void> {
 export async function updateGoogleDriveSettings(
     settings: {
         enabled?: boolean;
-        requireWriteApproval?: boolean;
         readOnly?: boolean;
     },
     workspace?: string,
@@ -1659,9 +1681,10 @@ export async function updateGoogleDriveSettings(
     );
 }
 
-export async function setGoogleDriveToolEnabled(
+/** "default" goes back to the default: a write asks, a read runs. */
+export async function setGoogleDriveToolPermission(
     toolName: string,
-    enabled: boolean,
+    permission: ToolPermission | "default",
     workspace?: string,
 ): Promise<GoogleDriveStatus> {
     return apiRequest<GoogleDriveStatus>(
@@ -1672,7 +1695,7 @@ export async function setGoogleDriveToolEnabled(
         {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ enabled }),
+            body: JSON.stringify({ permission }),
         },
     );
 }
@@ -4329,7 +4352,7 @@ export async function disconnectGoogleWorkspace(
 }
 export async function updateGoogleWorkspaceSettings(
     provider: import("@mike/contracts").GoogleWorkspaceProvider,
-    settings: { enabled?: boolean; requireWriteApproval?: boolean; readOnly?: boolean },
+    settings: { enabled?: boolean; readOnly?: boolean },
     workspace?: string,
 ) {
     return apiRequest<import("@mike/contracts").GoogleWorkspaceStatus>(
@@ -4341,10 +4364,11 @@ export async function updateGoogleWorkspaceSettings(
         },
     );
 }
-export async function setGoogleWorkspaceToolEnabled(
+/** "default" goes back to the default: a write asks, a read runs. */
+export async function setGoogleWorkspaceToolPermission(
     provider: import("@mike/contracts").GoogleWorkspaceProvider,
     toolName: string,
-    enabled: boolean,
+    permission: ToolPermission | "default",
     workspace?: string,
 ) {
     return apiRequest<import("@mike/contracts").GoogleWorkspaceStatus>(
@@ -4355,7 +4379,7 @@ export async function setGoogleWorkspaceToolEnabled(
         {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ enabled }),
+            body: JSON.stringify({ permission }),
         },
     );
 }

@@ -50,8 +50,8 @@ fact) stops and asks the assistant. The assistant answers it when the
 conversation or the documents settle it. If only the user knows, the
 assistant asks the user, and continues the subagent in the next turn.
 
-A connector write that needs the user's permission (see **Ask for permission
-for write actions** in [Google Workspace](google-workspace.md)) pauses the
+A connector call that needs the user's permission (see
+[per-tool permissions](connectors.md#per-tool-permissions)) pauses the
 subagent. Its approval reaches the user in the answer's popup, marked as
 requested by that subagent, together with any other approvals and questions of
 the same step, and the answer pauses with it. Once the user decides, the

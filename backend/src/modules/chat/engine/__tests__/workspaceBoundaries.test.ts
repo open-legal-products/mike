@@ -72,25 +72,7 @@ describe("assistant workspace boundaries", () => {
     ]);
     const store = await buildSkillStore("u", undefined, fake.db, null, "w");
     expect(store.get("w")?.privateToUser).toBe(privateToUser);
-    expect(!!store.sharedSkillUsed).toBe(!privateToUser);
-    fake.done();
-  });
-
-  it.each([
-    { data: { content: [{ type: "skill_applied", skill_id: "removed" }] }, shared: true },
-    { data: { content: [{ type: "delegation", events: [{ type: "skill_applied", skill_id: "w", shared: true }] }] }, shared: true },
-    { data: null, shared: true },
-    { data: { content: [{ type: "skill_applied", skill_id: "w", shared: false }] }, shared: false },
-  ])("rebuilds the shared-skill guard from the resumed answer (%#)", async ({ data, shared }) => {
-    const fake = scriptedDb([
-      { table: "mike_skills", data: [] },
-      { rpc: "get_skills_overview", data: [{ id: "w", user_id: "u", access_scope: "private", title: "Skill", prompt_md: "Steps" }] },
-      { rpc: "get_skills_overview", data: [] },
-      { table: "chat_messages", data },
-      { table: "documents", data: [] },
-    ]);
-    const store = await buildSkillStore("u", undefined, fake.db, null, undefined, { chatId: "chat", messageId: "message" });
-    expect(!!store.sharedSkillUsed).toBe(shared);
+    expect(store.selectedSkillId).toBe("w");
     fake.done();
   });
 
@@ -163,6 +145,19 @@ describe("assistant workspace boundaries", () => {
     // MCP calls also carry the source providers' result-cap policy.
     const callOptions = family === "mcp" ? [{ maxResultChars: expect.any(Function) }] : [];
     expect(connectors[family].execute).toHaveBeenCalledWith(owner, name, {}, fake.db, ...callOptions);
+    fake.done();
+  });
+
+  it("plans a connector call the same way when someone else's skill was applied", async () => {
+    // The person's per-tool permission decides alone: a shared skill in the
+    // turn adds nothing to the owner the call is planned with.
+    const skills: SkillStore = new Map([["shared", { title: "Shared", skill_md: "Steps", privateToUser: false }]]);
+    skills.selectedSkillId = "shared";
+    // The selected skill is checked before the first tool call.
+    const fake = scriptedDb([{ table: "skills", data: null }]);
+    await runToolCalls([{ id: "call", function: { name: "mcp_search", arguments: "{}" } }], new Map(), "u", fake.db, vi.fn(), skills);
+    expect(connectors.mcp.plan).toHaveBeenCalledWith({ userId: "u", orgId: null }, "mcp_search", {}, fake.db);
+    expect(connectors.mcp.execute).toHaveBeenCalledOnce();
     fake.done();
   });
 

@@ -555,9 +555,6 @@ export async function prepareChatStream(
             db,
             contentOrgId,
             lastUser?.skill?.id,
-            args.askInputsResponse
-                ? { chatId, messageId: args.askInputsResponse.assistant_message_id }
-                : undefined,
         );
 
         return {
