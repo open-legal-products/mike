@@ -39,7 +39,12 @@ migration it already includes, so there is nothing to apply afterwards.
 ### Upgrading an existing deployment
 
 Do not run the complete schema over production data. Back up the database,
-then check and apply what is pending:
+then check and apply what is pending. Some migrations cannot run while the
+previous backend is still serving: before `up`, read the release-specific
+sections below, and where one says so (for example
+[Workflows renamed to skills](#workflows-renamed-to-skills) and
+[Per-tool connector permissions](#per-tool-connector-permissions)), stop the
+API and worker processes first.
 
 ```bash
 export DATABASE_URL='postgresql://postgres:<password>@<host>:5432/postgres'
@@ -361,8 +366,9 @@ before this release reads and writes those columns, so its connector settings
 and account exports fail once the migration has run, and a switch it saves
 after the migration's backfill would be lost. This upgrade is not a rolling
 one: stop the API and worker processes, apply the migration, reload the
-PostgREST schema cache, then start the new backend and frontend. A backend
-rollback needs a database restore; take the backup first.
+PostgREST schema cache, then start the new backend, every separate worker
+process (with `WORKERS_MODE=none` the API starts none itself) and the
+frontend. A backend rollback needs a database restore; take the backup first.
 
 ### Adopting the ledger on an older deployment
 
