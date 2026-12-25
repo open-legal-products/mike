@@ -539,9 +539,11 @@ export async function cancelAgentRun(
     if (!data?.length && existing.status !== "canceled")
         return failure("conflict", "This run has already finished.", "run_finished");
     // Only the tasks recorded by the time of the cancellation: a later turn
-    // or run in the chat keeps its own (a task the cancelled run's turn
-    // records after this is stopped by that turn, lib/a2a/agents.ts).
-    const cancelledAt = data?.length ? now : (existing.finished_at as string | null) ?? now;
+    // or run in the chat keeps its own. The bound is read after the update
+    // committed, so a task the run's turn inserted while it was committing
+    // is included; a task committed after the update is stopped by that
+    // turn's own check, which then sees the run cancelled (lib/a2a/agents.ts).
+    const cancelledAt = data?.length ? new Date().toISOString() : (existing.finished_at as string | null) ?? now;
     await cancelChatRemoteTasks(db, existing.chat_id as string, { createdBy: cancelledAt });
     return ok({ status: "canceled" });
 }

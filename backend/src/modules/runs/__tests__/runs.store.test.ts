@@ -306,8 +306,23 @@ describe("cancelAgentRun", () => {
     }
 
     it("cancels an open run and its chat's remote tasks", async () => {
-        expect(await cancelAgentRun(cancelDb("waiting_for_agents"), owner, RUN_ID)).toEqual({ ok: true, data: { status: "canceled" } });
-        expect(cancelTasks).toHaveBeenCalledWith(expect.anything(), "chat-1", { createdBy: expect.any(String) });
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            vi.setSystemTime(new Date("2026-12-25T10:00:00.000Z"));
+            const db = cancelDb("waiting_for_agents");
+            // The update takes a moment to commit; a task inserted meanwhile is covered.
+            const from = db.from.bind(db);
+            (db as unknown as { from: typeof from }).from = (table: string) => {
+                const query = from(table) as unknown as Record<string, unknown>;
+                const update = query.update as (...args: unknown[]) => unknown;
+                query.update = (...args: unknown[]) => (vi.setSystemTime(new Date("2026-12-25T10:00:00.250Z")), update(...args));
+                return query as never;
+            };
+            expect(await cancelAgentRun(db, owner, RUN_ID)).toEqual({ ok: true, data: { status: "canceled" } });
+            expect(cancelTasks).toHaveBeenCalledWith(expect.anything(), "chat-1", { createdBy: "2026-12-25T10:00:00.250Z" });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("finishes the remote-task step again when the run is already cancelled, for the tasks recorded by then", async () => {
