@@ -17,7 +17,11 @@
 -- tools that had no choice of their own become "Always allow", so those
 -- writes keep running without a prompt. The columns stay until a later
 -- release so a previous backend still running during a rolling deployment
--- keeps working; this backend neither reads nor writes them.
+-- does not fail; this backend neither reads nor writes them. While such an
+-- older backend still serves requests it does not honor per-tool choices: it
+-- asks before every write and runs every read, including a read set to "Ask".
+-- Stop the old API and worker processes before applying this migration to
+-- avoid that window (docs/deployment.md, "Per-tool connector permissions").
 
 alter table public.user_mcp_connector_tools
   add column if not exists permission text;
