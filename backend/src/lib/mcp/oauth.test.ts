@@ -726,9 +726,13 @@ describe("OAuth approval grant identity", () => {
                 "MCP_CONNECTORS_ENCRYPTION_SECRET",
                 "test-only-oauth-grant-secret",
             );
+            const access = encryptString("current-access");
             const token: Record<string, unknown> = {
                 grant_id: "original-grant",
                 client_id: "client-1",
+                encrypted_access_token: access.encrypted,
+                access_token_iv: access.iv,
+                access_token_tag: access.tag,
             };
             const chain = {
                 select: () => chain,
@@ -753,6 +757,8 @@ describe("OAuth approval grant identity", () => {
                 mode,
                 "https://app.test/callback",
             );
+            // As the SDK does: read the tokens, then save the answer.
+            await provider.tokens();
             await provider.saveTokens({
                 access_token: "replacement-access",
                 token_type: "Bearer",

@@ -1244,13 +1244,17 @@ function WorkspaceConnectors({
     return () => clearTimeout(timer);
   }, [busyKey, clientCommitted, detailDraft, selectedConnector]);
 
-  // Closing the details: wait for a change to the connector in flight, save
-  // an edit still waiting for its autosave, then close. A save that fails
-  // keeps them open with the error and the draft.
+  // Closing the details: wait for a change in flight, save an edit still
+  // waiting for its autosave, then close. A save that fails, whether this
+  // close started it or found it running, keeps them open with the error and
+  // the draft. A reconnect is not waited for: it has its own Cancel.
   useEffect(() => {
     if (!closeRequest) return;
-    if (busyKey && /^(save|clear-token|clear-client-secret):/.test(busyKey))
+    if (busyKey && !busyKey.startsWith("refresh:")) {
+      if (busyKey.startsWith("save:"))
+        closeSaveAttemptRef.current = autosaveAttemptRef.current;
       return;
+    }
     const attempt =
       selectedConnector && !busyKey
         ? pendingAutosave(selectedConnector, detailDraft, clientCommitted)

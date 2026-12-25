@@ -147,27 +147,66 @@ describe("refreshing an MCP connector's OAuth token", () => {
         expect(storedSecret(tables.user_mcp_oauth_tokens[0])).toBe("new-secret");
     });
 
-    it("keeps a replaced client secret, and the grant a sign-out removed stays removed, when the SDK saves a refresh", async () => {
-        const connector = {
+    function sdkConnector() {
+        return {
             id: CONNECTOR_ID,
             user_id: "user-1",
             server_url: "https://mcp.example.com/mcp",
             oauth_client_id: "client",
         } as unknown as ConnectorRow;
+    }
+
+    function signedInGrant(grantId: string, accessToken: string) {
+        const access = encryptString(accessToken);
+        return {
+            ...grantRow(grantId),
+            encrypted_access_token: access.encrypted,
+            access_token_iv: access.iv,
+            access_token_tag: access.tag,
+        };
+    }
+
+    it("stores an SDK refresh over the grant it refreshed, keeping a secret replaced meanwhile", async () => {
+        const connector = sdkConnector();
         const { db, tables } = makeFakeOAuthDb({
             user_mcp_connectors: [connector as unknown as Record<string, unknown>],
-            user_mcp_oauth_tokens: [grantRow("grant-1")],
+            user_mcp_oauth_tokens: [signedInGrant("grant-1", "current")],
         });
-        replaceSecret(tables.user_mcp_oauth_tokens[0], "new-secret");
         const provider = new DbMcpOAuthProvider(db, connector, "user-1", "use", "https://app.test/callback");
+        await provider.tokens();
+        // The secret is replaced while the token endpoint answers.
+        replaceSecret(tables.user_mcp_oauth_tokens[0], "new-secret");
+        await provider.saveClientInformation({ client_id: "client", client_secret: "old-secret" });
         await provider.saveTokens({ access_token: "refreshed", token_type: "Bearer" });
         expect(storedSecret(tables.user_mcp_oauth_tokens[0])).toBe("new-secret");
         expect(tables.user_mcp_oauth_tokens[0].grant_id).toBe("grant-1");
+    });
 
-        tables.user_mcp_oauth_tokens = [];
+    it.each([
+        ["signed the connector out", () => []],
+        ["was followed by a new sign-in", () => [signedInGrant("grant-2", "new-sign-in")]],
+    ])("does not store an SDK refresh when a settings change %s during it", async (_name, afterChange) => {
+        const connector = sdkConnector();
+        const { db, tables } = makeFakeOAuthDb({
+            user_mcp_connectors: [connector as unknown as Record<string, unknown>],
+            user_mcp_oauth_tokens: [signedInGrant("grant-1", "current")],
+        });
+        const provider = new DbMcpOAuthProvider(db, connector, "user-1", "use", "https://app.test/callback");
+        await provider.tokens();
+        tables.user_mcp_oauth_tokens = afterChange();
+        // The SDK binds the client before saving the answer.
+        await provider.saveClientInformation({ client_id: "client" });
         await expect(
-            provider.saveTokens({ access_token: "late", token_type: "Bearer" }),
+            provider.saveTokens({ access_token: "stale", token_type: "Bearer" }),
         ).rejects.toBeInstanceOf(McpOAuthRequiredError);
-        expect(tables.user_mcp_oauth_tokens).toEqual([]);
+        expect(
+            tables.user_mcp_oauth_tokens.map((row) =>
+                decryptString(
+                    row.encrypted_access_token as string,
+                    row.access_token_iv as string,
+                    row.access_token_tag as string,
+                ),
+            ),
+        ).toEqual(afterChange().length ? ["new-sign-in"] : []);
     });
 });

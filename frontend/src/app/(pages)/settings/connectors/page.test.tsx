@@ -1211,6 +1211,88 @@ describe("ConnectorsPage details autosave", () => {
         (screen.getByPlaceholderText("Connector label") as HTMLInputElement)
             .value;
 
+    it("stays open with the draft when an autosave already running at Close fails", async () => {
+        let rejectSave!: (error: Error) => void;
+        vi.mocked(updateMcpConnector).mockImplementationOnce(
+            () =>
+                new Promise((_resolve, reject) => {
+                    rejectSave = reject;
+                }),
+        );
+        await openDetailsAndRename("Renamed");
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+        });
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            rejectSave(new Error("private backend detail"));
+            await flushMicrotasks();
+        });
+        expect(screen.getByRole("dialog")).toBeTruthy();
+        expect(labelValue()).toBe("Renamed");
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+    });
+
+    it("waits for a read-only change in flight, then saves the pending edit before closing", async () => {
+        const mcp = makeSummary({
+            readOnly: false,
+            toolCount: 1,
+            tools: [
+                {
+                    id: "create", toolName: "create", openaiToolName: "create",
+                    title: "Create record", description: "Write a record.", enabled: true,
+                    readOnly: false, destructive: true, write: true, lastSeenAt: "2026-10-02T00:00:00Z",
+                },
+            ],
+        });
+        vi.mocked(listMcpConnectors).mockResolvedValue([mcp]);
+        vi.mocked(getMcpConnector).mockResolvedValue(mcp);
+        await openDetailsAndRename("Renamed");
+        let resolveMode!: (connector: McpConnectorSummary) => void;
+        vi.mocked(updateMcpConnector).mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveMode = resolve;
+                }),
+        );
+        fireEvent.click(
+            within(screen.getByRole("dialog")).getByText("Tools"),
+        );
+        await act(async () => {
+            fireEvent.click(
+                within(screen.getByRole("dialog")).getByRole("switch", {
+                    name: "Read-only",
+                }),
+            );
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        expect(screen.getByRole("dialog")).toBeTruthy();
+
+        vi.mocked(updateMcpConnector).mockResolvedValue(
+            makeSummary({ name: "Renamed", readOnly: true }),
+        );
+        await act(async () => {
+            resolveMode({ ...mcp, readOnly: true });
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenLastCalledWith(
+            "connector-1",
+            expect.objectContaining({ name: "Renamed" }),
+        );
+        expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
     it("stays open with the draft when the save started by closing fails, and closes when asked again", async () => {
         vi.mocked(updateMcpConnector).mockRejectedValue(
             new Error("private backend detail"),

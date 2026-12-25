@@ -706,6 +706,11 @@ export async function refreshOAuthAccessToken(row: OAuthTokenRow, db: Db) {
 
 export class DbMcpOAuthProvider implements OAuthClientProvider {
     public lastAuthorizeUrl: URL | null = null;
+    /**
+     * The grant whose tokens `tokens()` last handed the SDK: a refresh it
+     * answers is stored over that grant only, never over a newer one.
+     */
+    private refreshedGrantId: string | null = null;
 
     constructor(
         private readonly db: Db,
@@ -805,6 +810,10 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             ...tokenSecretPatch("client_secret", clientSecret),
             updated_at: new Date().toISOString(),
         };
+        // Only a refresh runs in "use" mode, which never registers a client
+        // and only hands back the one it used: writing it would recreate a
+        // row a settings change removed, or put back a replaced secret.
+        if (this.mode === "use") return;
         const { error } = await this.db
             .from("user_mcp_oauth_tokens")
             .upsert(row, { onConflict: "connector_id" });
@@ -820,6 +829,7 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             row.access_token_tag,
         );
         if (!accessToken) return undefined;
+        this.refreshedGrantId = row.grant_id ?? null;
         const refreshToken = decryptString(
             row.encrypted_refresh_token,
             row.refresh_token_iv,
@@ -895,14 +905,15 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
                 client_secret_tag: _secretTag,
                 ...refreshed
             } = row as Record<string, unknown>;
-            let write = this.db
+            if (!this.refreshedGrantId) throw new McpOAuthRequiredError();
+            const { data: written, error } = await this.db
                 .from("user_mcp_oauth_tokens")
                 .update(refreshed)
-                .eq("connector_id", this.connector.id);
-            if (existing?.grant_id) write = write.eq("grant_id", existing.grant_id);
-            const { data: written, error } = await write.select("connector_id");
+                .eq("connector_id", this.connector.id)
+                .eq("grant_id", this.refreshedGrantId)
+                .select("connector_id");
             if (error) throw error;
-            if (!existing || !written?.length) throw new McpOAuthRequiredError();
+            if (!written?.length) throw new McpOAuthRequiredError();
         } else {
             const { error } = await this.db
                 .from("user_mcp_oauth_tokens")
