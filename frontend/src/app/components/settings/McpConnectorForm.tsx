@@ -152,7 +152,12 @@ export function McpConnectorForm({
             <button
               type="button"
               onClick={tokenAction.onClick}
-              disabled={disabled || tokenAction.loading || tokenAction.cleared}
+              disabled={
+                disabled ||
+                tokenAction.disabled ||
+                tokenAction.loading ||
+                tokenAction.cleared
+              }
               className={`absolute inset-y-1 right-1.5 px-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:text-gray-300 ${
                 tokenAction.cleared
                   ? "text-red-600 hover:text-red-700"

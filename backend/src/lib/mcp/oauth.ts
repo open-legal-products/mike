@@ -559,7 +559,8 @@ async function storeOAuthToken(
               existing.refresh_token_tag,
           )
         : null;
-    const clientSecret = config.clientSecret;
+    // No client_id or client secret: a refresh does not change the client,
+    // and a secret replaced while it was in flight must stay replaced.
     const row = {
         connector_id: connectorId,
         ...tokenSecretPatch("access_token", accessToken),
@@ -572,8 +573,6 @@ async function storeOAuthToken(
             : null,
         authorization_server: config.authorizationServer,
         token_endpoint: config.tokenEndpoint,
-        client_id: config.clientId,
-        ...tokenSecretPatch("client_secret", clientSecret),
         resource: config.resource,
         updated_at: new Date().toISOString(),
     };
@@ -885,10 +884,31 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             resource: new URL(this.connector.server_url).toString(),
             updated_at: new Date().toISOString(),
         };
-        const { error } = await this.db
-            .from("user_mcp_oauth_tokens")
-            .upsert(row, { onConflict: "connector_id" });
-        if (error) throw error;
+        if (this.mode === "use") {
+            // A refresh: update the grant it refreshed, like
+            // `storeOAuthToken`, so it neither brings back a grant a settings
+            // change removed nor writes back a client secret replaced since.
+            const {
+                client_id: _clientId,
+                encrypted_client_secret: _secret,
+                client_secret_iv: _secretIv,
+                client_secret_tag: _secretTag,
+                ...refreshed
+            } = row as Record<string, unknown>;
+            let write = this.db
+                .from("user_mcp_oauth_tokens")
+                .update(refreshed)
+                .eq("connector_id", this.connector.id);
+            if (existing?.grant_id) write = write.eq("grant_id", existing.grant_id);
+            const { data: written, error } = await write.select("connector_id");
+            if (error) throw error;
+            if (!existing || !written?.length) throw new McpOAuthRequiredError();
+        } else {
+            const { error } = await this.db
+                .from("user_mcp_oauth_tokens")
+                .upsert(row, { onConflict: "connector_id" });
+            if (error) throw error;
+        }
         if (this.consumeStateOnSave && grantId) {
             // A settings change between reading the state and this write has
             // already swept the tokens; it must not find this grant after it.

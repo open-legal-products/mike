@@ -257,13 +257,6 @@ function sameDetailDraft(a: DetailDraft, b: DetailDraft): boolean {
   );
 }
 
-/** What a details save sends: the connector as shown, and the draft for it. */
-type DetailSaveTarget = {
-  connector: McpConnectorSummary;
-  draft: DetailDraft;
-  includeClient: boolean;
-};
-
 function isGoogleMcpConnector(connector: McpConnectorSummary) {
   try {
     const hostname = new URL(connector.serverUrl).hostname.toLowerCase();
@@ -545,9 +538,6 @@ function WorkspaceConnectors({
   );
   const [selectedConnectorDetails, setSelectedConnectorDetails] =
     useState<McpConnectorSummary | null>(null);
-  // The open details, for a request that finishes after they were closed.
-  const selectedConnectorIdRef = useRef(selectedConnectorId);
-  selectedConnectorIdRef.current = selectedConnectorId;
   const [detailDraft, setDetailDraft] = useState<DetailDraft>({
     ...emptyAddDraft,
   });
@@ -580,14 +570,12 @@ function WorkspaceConnectors({
 
   const selectedConnector = selectedConnectorDetails;
   const initializedDetailConnectorIdRef = useRef<string | null>(null);
-  // Each opening of the details and the draft it started from, so a save
-  // that finishes after a reopen can tell an untouched form from edits.
-  const detailOpeningRef = useRef<{
-    id: string;
-    baseline: DetailDraft;
-  } | null>(null);
-  // Closing while a request is in flight: the draft to save once it settles.
-  const deferredCloseSaveRef = useRef<DetailSaveTarget | null>(null);
+  // Close was asked for: the details close once no change to the connector
+  // is in flight and a pending edit has been saved, so a draft never
+  // outlives its form.
+  // Counts up with each reason to look again (0: no close asked for).
+  const [closeRequest, setCloseRequest] = useState(0);
+  const closeSaveAttemptRef = useRef<string | null>(null);
   // Hooks in a fixed order: Discover lists Google in this order too.
   const googleDrive = useGoogleConnector(
     "google-drive",
@@ -653,23 +641,13 @@ function WorkspaceConnectors({
   useEffect(() => {
     if (!selectedConnector) {
       initializedDetailConnectorIdRef.current = null;
-      detailOpeningRef.current = null;
       return;
     }
     if (initializedDetailConnectorIdRef.current === selectedConnector.id)
       return;
     initializedDetailConnectorIdRef.current = selectedConnector.id;
-    const baseline = savedDetailDraft(selectedConnector);
-    detailOpeningRef.current = { id: selectedConnector.id, baseline };
-    // Reopened before a draft left at closing was saved: the form takes that
-    // draft back and its autosave sends it, so no queued copy can later
-    // replay over newer edits or saves.
-    const deferred = deferredCloseSaveRef.current;
-    const resumed =
-      deferred?.connector.id === selectedConnector.id ? deferred : null;
-    if (resumed) deferredCloseSaveRef.current = null;
-    setDetailDraft(resumed ? resumed.draft : baseline);
-    setClientCommitted(resumed ? resumed.includeClient : false);
+    setDetailDraft(savedDetailDraft(selectedConnector));
+    setClientCommitted(false);
     setDetailError(null);
     // detailSetupNotice is deliberately NOT reset here: the Add flow sets
     // it in the same batch that selects the new connector, and this
@@ -773,16 +751,6 @@ function WorkspaceConnectors({
             : null,
         );
         setAddError(message);
-      } else if (
-        action.type === "save" &&
-        selectedConnectorIdRef.current !== action.connectorId
-      ) {
-        // A save flushed while closing the details: they are gone, so the
-        // page says it.
-        setError({
-          title: `Couldn't ${CONNECTOR_ACTION_LABELS[action.type]}`,
-          message,
-        });
       } else if (
         action.type === "save" ||
         action.type === "clear-client-secret" ||
@@ -1164,23 +1132,11 @@ function WorkspaceConnectors({
     });
   };
 
-  const handleSaveSelectedConnector = async (
-    target: DetailSaveTarget | null = selectedConnector
-      ? {
-          connector: selectedConnector,
-          draft: detailDraft,
-          includeClient: clientCommitted,
-        }
-      : null,
-  ) => {
-    if (!target) return;
-    const {
-      connector: selectedConnector,
-      draft: submittedDraft,
-      includeClient,
-    } = target;
+  const handleSaveSelectedConnector = async () => {
+    if (!selectedConnector) return;
+    const submittedDraft = detailDraft;
+    const includeClient = clientCommitted;
     const commitRevision = clientCommitRevisionRef.current;
-    const opening = detailOpeningRef.current;
     await runConnectorAction(
       { type: "save", connectorId: selectedConnector.id },
       async () => {
@@ -1237,16 +1193,6 @@ function WorkspaceConnectors({
             preserveToolsOnEmpty: !shouldRefreshTools,
           });
           setDetailDraft((current) => {
-            const open = detailOpeningRef.current;
-            // The details are closed, or show another connector.
-            if (open?.id !== refreshed.id) return current;
-            if (open !== opening) {
-              // Reopened while saving: an untouched form shows what was
-              // saved; edits made since stay.
-              return sameDetailDraft(current, open.baseline)
-                ? savedDetailDraft(refreshed)
-                : current;
-            }
             if (!sameDetailDraft(current, submittedDraft)) return current;
             return {
               name: refreshed.name,
@@ -1298,47 +1244,39 @@ function WorkspaceConnectors({
     return () => clearTimeout(timer);
   }, [busyKey, clientCommitted, detailDraft, selectedConnector]);
 
-  // A draft left by closing the details during a request is saved once that
-  // request settles, against the connector as it then is.
+  // Closing the details: wait for a change to the connector in flight, save
+  // an edit still waiting for its autosave, then close. A save that fails
+  // keeps them open with the error and the draft.
   useEffect(() => {
-    if (busyKey) return;
-    const deferred = deferredCloseSaveRef.current;
-    if (!deferred) return;
-    deferredCloseSaveRef.current = null;
-    const connector =
-      connectors.find((item) => item.id === deferred.connector.id) ??
-      deferred.connector;
-    const attempt = pendingAutosave(
-      connector,
-      deferred.draft,
-      deferred.includeClient,
-    );
-    if (!attempt || autosaveAttemptRef.current === attempt) return;
-    autosaveAttemptRef.current = attempt;
-    void saveSelectedConnectorRef.current({ ...deferred, connector });
-  }, [busyKey, connectors]);
-
-  // A removal that succeeded also drops the removed text from a draft left
-  // at closing, so saving that draft later cannot store it again. Text typed
-  // after the removal started is kept.
-  const discardDeferredCredential = (
-    connectorId: string,
-    field: "bearerToken" | "clientSecret",
-    removed: string,
-  ) => {
-    const deferred = deferredCloseSaveRef.current;
-    if (
-      deferred?.connector.id !== connectorId ||
-      deferred.draft[field] !== removed
-    )
+    if (!closeRequest) return;
+    if (busyKey && /^(save|clear-token|clear-client-secret):/.test(busyKey))
       return;
-    deferredCloseSaveRef.current = {
-      ...deferred,
-      draft: { ...deferred.draft, [field]: "" },
-    };
-  };
+    const attempt =
+      selectedConnector && !busyKey
+        ? pendingAutosave(selectedConnector, detailDraft, clientCommitted)
+        : null;
+    if (attempt && autosaveAttemptRef.current !== attempt) {
+      autosaveAttemptRef.current = attempt;
+      closeSaveAttemptRef.current = attempt;
+      // Look again once it settled, even if nothing else re-renders.
+      void saveSelectedConnectorRef
+        .current()
+        .finally(() => setCloseRequest((n) => (n ? n + 1 : 0)));
+      return;
+    }
+    setCloseRequest(0);
+    // The save this close started failed: stay open. Closing again closes.
+    const failed = attempt !== null && closeSaveAttemptRef.current === attempt;
+    closeSaveAttemptRef.current = null;
+    if (failed) return;
+    initializedDetailConnectorIdRef.current = null;
+    setSelectedConnectorId(null);
+    setSelectedConnectorDetails(null);
+  }, [busyKey, clientCommitted, closeRequest, detailDraft, selectedConnector]);
 
   const handleClearBearerToken = async (connectorId: string) => {
+    // A save in flight could store a token again after this clear.
+    if (busyKey) return;
     const tokenAtStart = detailDraft.bearerToken;
     await runConnectorAction({ type: "clear-token", connectorId }, async () => {
       setBusyKey(`clear-token:${connectorId}`);
@@ -1350,11 +1288,10 @@ function WorkspaceConnectors({
           bearerToken: null,
         });
         replaceConnector(saved, { preserveToolsOnEmpty: true });
-        setDetailDraft((prev) => ({
-          ...prev,
-          bearerToken: "",
-        }));
-        discardDeferredCredential(connectorId, "bearerToken", tokenAtStart);
+        // A token typed while clearing stays for autosave.
+        setDetailDraft((prev) =>
+          prev.bearerToken === tokenAtStart ? { ...prev, bearerToken: "" } : prev,
+        );
         setClearedBearerTokenConnectorId(connectorId);
       } finally {
         setBusyKey(null);
@@ -1383,7 +1320,6 @@ function WorkspaceConnectors({
               ? { ...prev, clientSecret: "" }
               : prev,
           );
-          discardDeferredCredential(connectorId, "clientSecret", secretAtStart);
           setClearedClientSecretConnectorId(connectorId);
         } finally {
           setBusyKey(null);
@@ -1830,6 +1766,7 @@ function WorkspaceConnectors({
                           : "Clear",
                       loading:
                         busyKey === `clear-token:${selectedConnector.id}`,
+                      disabled: busyKey !== null,
                       cleared:
                         clearedBearerTokenConnectorId === selectedConnector.id,
                       onClick: () =>
@@ -1892,30 +1829,7 @@ function WorkspaceConnectors({
           !!selectedConnectorId &&
           reconnectingConnectorId === selectedConnectorId
         }
-        onClose={() => {
-          // An edit still waiting for its autosave is saved now, or once
-          // the request in flight settles, not dropped.
-          if (selectedConnector && busyKey) {
-            deferredCloseSaveRef.current = {
-              connector: selectedConnector,
-              draft: detailDraft,
-              includeClient: clientCommitted,
-            };
-          } else if (selectedConnector) {
-            const attempt = pendingAutosave(
-              selectedConnector,
-              detailDraft,
-              clientCommitted,
-            );
-            if (attempt && autosaveAttemptRef.current !== attempt) {
-              autosaveAttemptRef.current = attempt;
-              void saveSelectedConnectorRef.current();
-            }
-          }
-          initializedDetailConnectorIdRef.current = null;
-          setSelectedConnectorId(null);
-          setSelectedConnectorDetails(null);
-        }}
+        onClose={() => setCloseRequest((n) => n + 1)}
         onRefresh={() =>
           selectedConnector && void handleRefresh(selectedConnector.id)
         }

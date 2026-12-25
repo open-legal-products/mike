@@ -738,9 +738,12 @@ describe("OAuth approval grant identity", () => {
                     Object.assign(token, patch);
                     return { error: null };
                 },
-                update: () => chain,
-                then: (resolve: (result: { error: null }) => unknown) =>
-                    Promise.resolve({ error: null }).then(resolve),
+                update: (patch: Record<string, unknown>) => {
+                    Object.assign(token, patch);
+                    return chain;
+                },
+                then: (resolve: (result: { data: unknown[]; error: null }) => unknown) =>
+                    Promise.resolve({ data: [token], error: null }).then(resolve),
             };
             const db = { from: () => chain } as unknown as Db;
             const provider = new DbMcpOAuthProvider(

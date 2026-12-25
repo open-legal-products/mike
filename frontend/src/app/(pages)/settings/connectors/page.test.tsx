@@ -1152,7 +1152,7 @@ describe("ConnectorsPage details autosave", () => {
             }),
         );
 
-    it("saves an edit made during a pending save once it settles, when the details are closed meanwhile", async () => {
+    it("closes only after an edit made during a pending save is saved too", async () => {
         let resolveSave!: (connector: McpConnectorSummary) => void;
         vi.mocked(updateMcpConnector).mockImplementationOnce(
             () =>
@@ -1173,8 +1173,8 @@ describe("ConnectorsPage details autosave", () => {
             closeDetails();
             await flushMicrotasks();
         });
-        expect(screen.queryByRole("dialog")).toBeNull();
-        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+        // The details wait for the request in flight.
+        expect(screen.getByRole("dialog")).toBeTruthy();
 
         vi.mocked(updateMcpConnector).mockResolvedValue(
             makeSummary({ name: "Newer edit" }),
@@ -1183,11 +1183,15 @@ describe("ConnectorsPage details autosave", () => {
             resolveSave(makeSummary({ name: "First edit" }));
             await flushMicrotasks();
         });
+        await act(async () => {
+            await flushMicrotasks();
+        });
         expect(updateMcpConnector).toHaveBeenCalledTimes(2);
         expect(updateMcpConnector).toHaveBeenLastCalledWith(
             "connector-1",
             expect.objectContaining({ name: "Newer edit" }),
         );
+        expect(screen.queryByRole("dialog")).toBeNull();
     });
 
     function pendingSave() {
@@ -1207,59 +1211,29 @@ describe("ConnectorsPage details autosave", () => {
         (screen.getByPlaceholderText("Connector label") as HTMLInputElement)
             .value;
 
-    it("gives a draft left at closing back to the reopened details, so no queued copy rolls it back", async () => {
-        const first = pendingSave();
-        await openDetailsAndRename("First edit");
-        await act(async () => {
-            await vi.advanceTimersByTimeAsync(1500);
-        });
-        fireEvent.change(screen.getByPlaceholderText("Connector label"), {
-            target: { value: "Newer edit" },
-        });
-        await act(async () => {
-            closeDetails();
-            await flushMicrotasks();
-        });
-        // Reopen, and close again without touching anything.
-        await act(async () => {
-            fireEvent.click(screen.getByText("Drive"));
-            await flushMicrotasks();
-        });
-        expect(labelValue()).toBe("Newer edit");
-        await act(async () => {
-            closeDetails();
-            await flushMicrotasks();
-        });
-        await act(async () => {
-            fireEvent.click(screen.getByText("Drive"));
-            await flushMicrotasks();
-        });
-        expect(labelValue()).toBe("Newer edit");
-
-        vi.mocked(updateMcpConnector).mockResolvedValue(
-            makeSummary({ name: "Newer edit" }),
+    it("stays open with the draft when the save started by closing fails, and closes when asked again", async () => {
+        vi.mocked(updateMcpConnector).mockRejectedValue(
+            new Error("private backend detail"),
         );
+        await openDetailsAndRename("Renamed");
         await act(async () => {
-            first.resolve(makeSummary({ name: "First edit" }));
+            closeDetails();
             await flushMicrotasks();
         });
-        expect(labelValue()).toBe("Newer edit");
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole("dialog")).toBeTruthy();
+        expect(labelValue()).toBe("Renamed");
+        expect(screen.getByText("Connector update failed")).toBeVisible();
+
         await act(async () => {
-            await vi.advanceTimersByTimeAsync(1500);
+            closeDetails();
             await flushMicrotasks();
         });
-        await act(async () => {
-            await vi.advanceTimersByTimeAsync(1500);
-            await flushMicrotasks();
-        });
-        const names = vi
-            .mocked(updateMcpConnector)
-            .mock.calls.map(([, input]) => input.name);
-        expect(names).toEqual(["First edit", "Newer edit"]);
-        expect(labelValue()).toBe("Newer edit");
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole("dialog")).toBeNull();
     });
 
-    it("does not save a removed secret again from a draft left at closing", async () => {
+    it("does not save a removed secret again when the details are closed during removal", async () => {
         const withClient = makeSummary({
             oauthClientId: "mike",
             hasOAuthClientSecret: true,
@@ -1297,38 +1271,40 @@ describe("ConnectorsPage details autosave", () => {
         expect(secrets).toEqual([null]);
     });
 
-    it("shows the saved scopes in details reopened while the close-time save was pending", async () => {
-        let resolveSave!: (connector: McpConnectorSummary) => void;
-        vi.mocked(updateMcpConnector).mockImplementationOnce(
-            () =>
-                new Promise((resolve) => {
-                    resolveSave = resolve;
-                }),
-        );
-        await openDrive();
-        const scopes = screen.getByLabelText("Scopes");
-        fireEvent.change(scopes, { target: { value: "openid profile" } });
-        fireEvent.blur(scopes, { relatedTarget: null });
+    it("offers Clear for the token only between other saves, and keeps a token typed while clearing", async () => {
+        const withToken = makeSummary({ hasAuthConfig: true });
+        vi.mocked(listMcpConnectors).mockResolvedValue([withToken]);
+        vi.mocked(getMcpConnector).mockResolvedValue(withToken);
+        const save = pendingSave();
+        await openDetailsAndRename("Renamed");
         await act(async () => {
-            closeDetails();
+            await vi.advanceTimersByTimeAsync(1500);
+        });
+        const clear = () =>
+            within(screen.getByRole("dialog")).getByRole("button", {
+                name: "Clear",
+            });
+        expect(clear()).toBeDisabled();
+        await act(async () => {
+            save.resolve({ ...withToken, name: "Renamed" });
             await flushMicrotasks();
         });
-        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
-        await act(async () => {
-            fireEvent.click(screen.getByText("Drive"));
-            await flushMicrotasks();
-        });
-        expect(
-            (screen.getByLabelText("Scopes") as HTMLInputElement).value,
-        ).toBe("");
+        expect(clear()).not.toBeDisabled();
 
+        const clearing = pendingSave();
         await act(async () => {
-            resolveSave(makeSummary({ oauthScopes: "openid profile" }));
+            fireEvent.click(clear());
             await flushMicrotasks();
         });
-        expect(
-            (screen.getByLabelText("Scopes") as HTMLInputElement).value,
-        ).toBe("openid profile");
+        const token = screen.getByPlaceholderText(
+            "Saved token encrypted",
+        ) as HTMLInputElement;
+        fireEvent.change(token, { target: { value: "T2" } });
+        await act(async () => {
+            clearing.resolve({ ...withToken, name: "Renamed", hasAuthConfig: false });
+            await flushMicrotasks();
+        });
+        expect(token.value).toBe("T2");
     });
 
     async function openDriveWithSecret() {
