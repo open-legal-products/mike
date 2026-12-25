@@ -4,6 +4,7 @@ import {
     checkSkillAccess,
     createDocumentAccessChecker,
     createSharedRowAccessChecker,
+    readableChatIds,
     type OrgRole,
 } from "../../lib/access";
 import { mapWithConcurrency } from "../../lib/concurrency";
@@ -773,6 +774,59 @@ async function loadConnectorSettings(
     };
 }
 
+/**
+ * Automation in the workspace: the user's run schedules,
+ * the runs started for them, the agents that may start runs (never their
+ * token's hash), the remote agents they delegate to (never the token), and
+ * the tasks handed to those agents (never the push secret's hash).
+ */
+async function loadAutomationSettings(
+    db: Db,
+    userId: string,
+    userEmail: string | null | undefined,
+    orgId: ExportWorkspace,
+) {
+    const workspaceRows = (query: any) =>
+        inWorkspace(query.eq("user_id", userId), orgId);
+    const [schedules, runs, clients, agents, remoteTasks] = await Promise.all([
+        selectAll(db, "agent_run_schedules", { filter: workspaceRows, order: ["created_at"] }),
+        selectAll(db, "agent_runs", { filter: workspaceRows, order: ["created_at"] }),
+        selectAll(db, "a2a_clients", {
+            filter: workspaceRows,
+            columns: "id, org_id, project_id, name, token_prefix, last_used_at, created_at",
+            order: ["created_at"],
+        }),
+        selectAll(db, "user_a2a_agents", {
+            filter: workspaceRows,
+            columns:
+                "id, org_id, name, description, card_url, endpoint_url, skills, supports_push, supports_streaming, auth_type, enabled, permission, card_fetched_at, last_used_at, created_at, updated_at",
+            order: ["created_at"],
+        }),
+        selectAll(db, "a2a_remote_tasks", {
+            filter: workspaceRows,
+            columns:
+                "id, org_id, chat_id, agent_id, agent_name, endpoint_url, remote_task_id, remote_context_id, delivery, state, status, result_text, expires_at, ready_at, delivered_at, delivered_run_id, created_at, updated_at",
+            order: ["created_at"],
+        }),
+    ]);
+    // Runs' answers and remote agents' results were written from a chat:
+    // only those whose chat the user can still read are exported.
+    const readable = await readableChatIds(
+        db,
+        [...runs, ...remoteTasks].map((row) => row.chat_id as string | null),
+        userId,
+        userEmail,
+    );
+    const inReadableChat = (row: Row) => typeof row.chat_id === "string" && readable.has(row.chat_id);
+    return {
+        run_schedules: schedules,
+        runs: runs.filter(inReadableChat),
+        incoming_agents: clients,
+        remote_agents: agents,
+        remote_agent_tasks: remoteTasks.filter(inReadableChat),
+    };
+}
+
 /** The model usage this user's work in the workspace was counted as. */
 async function loadApiKeyUsage(db: Db, userId: string, orgId: ExportWorkspace) {
     return selectAll(db, "api_key_usage_daily", {
@@ -1055,6 +1109,7 @@ export async function buildUserAccountExport(
         sharedProjects,
         sharedTabularReviews,
         connectors,
+        automation,
         apiKeyUsage,
         auditEvents,
         appMemory,
@@ -1087,6 +1142,7 @@ export async function buildUserAccountExport(
         loadSharedProjects(db, userId, userEmail, orgId),
         loadSharedReviews(db, userId, userEmail, orgId),
         loadConnectorSettings(db, userId, orgId),
+        loadAutomationSettings(db, userId, userEmail, orgId),
         loadApiKeyUsage(db, userId, orgId),
         selectAll(db, "audit_events", {
             filter: (query) => inWorkspace(query.eq("user_id", userId), orgId),
@@ -1178,6 +1234,7 @@ export async function buildUserAccountExport(
             tabular_reviews: sharedTabularReviews,
         },
         connectors,
+        automation,
         api_key_usage: apiKeyUsage,
         memory: appMemory,
         audit_events: auditEvents,

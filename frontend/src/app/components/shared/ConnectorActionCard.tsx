@@ -34,6 +34,9 @@ const labels: Record<string, string> = {
   dateTime: "Date and time",
   timeZone: "Time zone",
   email: "Email",
+  message: "Message",
+  context_id: "Conversation",
+  task_id: "Task",
 };
 
 function argumentLabel(key: string): string {
@@ -51,6 +54,8 @@ function display(value: unknown): string {
 }
 
 function consequenceNote(item: ConnectorApprovalItem): string | null {
+  if (item.binding.type === "a2a")
+    return "This sends the message below to a remote agent outside Mike. Mike sends only this text, not your documents. The agent works in the background, and its answer comes back into this chat.";
   if (item.tool_name === "google_drive_replace_file_content")
     return "This replaces all file contents with the text shown below. Existing Google Doc formatting is replaced.";
   if (item.tool_name === "google_drive_trash_file")
@@ -69,7 +74,7 @@ function consequenceNote(item: ConnectorApprovalItem): string | null {
 
 /**
  * The exact connector action waiting for approval: what runs, where, and as
- * whom. It renders for Google and MCP connectors alike; decisions are made by
+ * whom. It renders for Google and MCP connectors and remote A2A agents alike; decisions are made by
  * the surface around it.
  */
 export function ConnectorActionCard({ item }: { item: ConnectorApprovalItem }) {

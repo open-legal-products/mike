@@ -7,8 +7,9 @@ import { useChatHistoryContext } from "@/app/contexts/ChatHistoryContext";
 import { AssistantChatColumn } from "@/app/components/assistant/ChatView";
 import type { AssistantDocumentPanel } from "@/app/components/assistant/useAssistantDocumentPanel";
 import { loadAssistantChat } from "@/app/lib/assistantTurns";
+import { useOpenRunRefresh } from "@/app/hooks/useOpenRunRefresh";
 import { can, roleFrom } from "@/app/lib/permissions";
-import type { Chat } from "@/app/components/shared/types";
+import type { Chat, OpenRunStatus } from "@/app/components/shared/types";
 import type { MessageExcerpt } from "@mike/client";
 
 interface Props {
@@ -119,6 +120,12 @@ export function AssistantChatPane({
     // history is fetched at once and the live answer is laid over it.
     const [chatLoading, setChatLoading] = useState<boolean>(!startsFresh);
     const [chat, setChat] = useState<Chat | null>(null);
+    // What may still write into this chat from elsewhere (an agent run, or a
+    // remote agent's answer), so the pane reloads it while that is true.
+    const [openRunStatus, setOpenRunStatus] = useState<OpenRunStatus | null>(
+        null,
+    );
+    const [remoteAnswersHeld, setRemoteAnswersHeld] = useState(false);
     const [chatModel, setChatModel] = useState<string | null | undefined>(
         initialMessages.length > 0
             ? (initialMessages[0]?.model ?? null)
@@ -155,6 +162,8 @@ export function AssistantChatPane({
             return;
         }
         if (!id) {
+            setOpenRunStatus(null);
+            setRemoteAnswersHeld(false);
             setChat(null);
             setChatModel(undefined);
             setChatReasoningLevel(undefined);
@@ -177,11 +186,15 @@ export function AssistantChatPane({
         // simply waiting for a thread.
         setChatLoading(true);
         setMessages([]);
+        setOpenRunStatus(null);
+        setRemoteAnswersHeld(false);
 
         loadAssistantChat(id)
-            .then(({ chat, messages: loaded }) => {
+            .then(({ chat, messages: loaded, open_run_status, remote_answers_held }) => {
                 if (cancelled) return;
                 setChat(chat);
+                setOpenRunStatus(open_run_status ?? null);
+                setRemoteAnswersHeld(remote_answers_held === true);
                 setChatModel(chat.model ?? null);
                 setChatReasoningLevel(chat.reasoning_level ?? null);
                 setCanSend(can(roleFrom(chat), "content.edit"));
@@ -203,6 +216,22 @@ export function AssistantChatPane({
             loadedChatId.current = null;
         };
     }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    useOpenRunRefresh({
+        chatId: id || null,
+        status: openRunStatus,
+        paused: isResponseLoading,
+        loading: chatLoading,
+        currentMessages: messages,
+        onLoaded: (detail, changed) => {
+            if (detail.chat.id !== id) return;
+            setOpenRunStatus(detail.open_run_status ?? null);
+            setRemoteAnswersHeld(detail.remote_answers_held === true);
+            if (changed && detail.messages.length > 0) {
+                setMessages(detail.messages);
+            }
+        },
+    });
 
     useEffect(() => {
         if (
@@ -251,6 +280,8 @@ export function AssistantChatPane({
             canSend={canSend}
             accessResolved={accessResolved}
             chatLoading={chatLoading}
+            openRunStatus={openRunStatus}
+            remoteAnswersHeld={remoteAnswersHeld}
             documentPanel={documentPanel}
             paneId={isSideChat ? "side" : "primary"}
             onOpenSideChat={onOpenSideChat}

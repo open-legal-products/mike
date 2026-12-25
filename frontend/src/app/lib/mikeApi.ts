@@ -26,7 +26,7 @@ export type {
 
 import type { ApiKeyUsage as ApiKeyUsageWire } from "@mike/contracts";
 import { toApiKeyUsage, type ApiKeyUsage } from "@/app/lib/apiKeyUsage";
-import { isPanelDocument } from "@/app/components/shared/types";
+import { isPanelDocument, type MessageOrigin } from "@/app/components/shared/types";
 import { authenticatedFetch } from "@/app/lib/authEvents";
 import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
 import { notifyProjectsChanged } from "@/app/lib/projectChanges";
@@ -69,6 +69,7 @@ import type {
     AssistantEvent,
     Chat,
     ChatDetailOut,
+    OpenRunStatus,
     ActiveAssistantTurn,
     Citation,
     ContentVisibility,
@@ -116,6 +117,8 @@ interface ServerMessage {
     playbook?: { id: string; title: string } | null;
     citations?: Citation[] | null;
     created_at: string;
+    /** Set on a user-role message nobody typed. */
+    origin?: MessageOrigin | null;
 }
 interface ServerChatDetailOut {
     chat: Chat;
@@ -124,6 +127,8 @@ interface ServerChatDetailOut {
     access_role?: "owner" | "editor" | "viewer";
     messages: ServerMessage[];
     active_turn?: ActiveAssistantTurn | null;
+    open_run_status?: OpenRunStatus | null;
+    remote_answers_held?: boolean;
 }
 
 export const API_BASE = "/api";
@@ -1443,6 +1448,9 @@ interface McpToolSummary {
     write: boolean;
     lastSeenAt: string;
 }
+
+/** What a call to a tool does in a conversation. */
+export type ToolPermission = "allow" | "ask" | "never";
 
 export interface McpConnectorSummary {
     id: string;
@@ -3149,6 +3157,7 @@ export async function getChat(chatId: string): Promise<ChatDetailOut> {
                 files: m.files ?? undefined,
                 skill: m.skill ?? undefined,
                 playbook: m.playbook ?? undefined,
+                ...(m.origin ? { origin: m.origin } : {}),
             };
         }
         const events = Array.isArray(m.content)
@@ -3178,6 +3187,8 @@ export async function getChat(chatId: string): Promise<ChatDetailOut> {
         },
         messages,
         active_turn: raw.active_turn ?? null,
+        open_run_status: raw.open_run_status ?? null,
+        remote_answers_held: raw.remote_answers_held === true,
     };
 }
 
@@ -4861,4 +4872,298 @@ export async function deletePlaybook(playbookId: string): Promise<void> {
     return apiRequest("playbooks.save", `/playbooks/${encodeURIComponent(playbookId)}`, {
         method: "DELETE",
     });
+}
+
+// ---------------------------------------------------------------------------
+// Automation: runs, schedules and A2A. Everything is per
+// workspace, like connectors.
+
+export type AgentRunStatus =
+    | "queued"
+    | "running"
+    | "waiting_for_user"
+    | "waiting_for_agents"
+    | "completed"
+    | "failed"
+    | "canceled"
+    | "expired";
+
+export type AgentRun = {
+    id: string;
+    chat_id: string;
+    chat_title: string | null;
+    project_id: string | null;
+    source: "schedule" | "a2a" | "remote_agents";
+    source_name: string | null;
+    prompt: string;
+    status: AgentRunStatus;
+    error_code: string | null;
+    /** The answer this run wrote in its chat, once its turn has started. */
+    assistant_message_id?: string | null;
+    /** The start of the run's answer as plain text; null until it has one. */
+    answer_excerpt?: string | null;
+    expires_at: string | null;
+    started_at: string | null;
+    finished_at: string | null;
+    created_at: string;
+};
+
+export type RunSchedule = {
+    id: string;
+    project_id: string | null;
+    name: string;
+    prompt: string;
+    cron: string;
+    time_zone: string;
+    model: string | null;
+    enabled: boolean;
+    next_run_at: string | null;
+    last_run_at: string | null;
+    last_skipped_at: string | null;
+    created_at: string;
+};
+
+export type RunScheduleInput = {
+    name?: string;
+    prompt?: string;
+    cron?: string;
+    time_zone?: string;
+    model?: string | null;
+    project_id?: string | null;
+    enabled?: boolean;
+};
+
+export type A2aClient = {
+    id: string;
+    project_id: string | null;
+    name: string;
+    token_prefix: string;
+    last_used_at: string | null;
+    created_at: string;
+};
+
+export type A2aRemoteAgent = {
+    id: string;
+    name: string;
+    description: string | null;
+    card_url: string;
+    endpoint_url: string;
+    skills: { id: string; name: string; description?: string }[];
+    /** How Mike hears back about a task it handed the agent. */
+    delivery: "push" | "stream" | "poll";
+    has_token: boolean;
+    /** How Mike authenticates to the agent; "oauth" means a person signs in at its host. */
+    auth: "none" | "bearer" | "oauth";
+    /** Whether the person has signed in at the agent's host; present only for OAuth agents. */
+    /**
+     * For an agent that takes a sign-in: where, whether Mike holds one, and
+     * the client ID entered for it (null: Mike registers itself).
+     */
+    sign_in: {
+        host: string;
+        signed_in: boolean;
+        signed_in_at: string | null;
+        client_id: string | null;
+        has_client_secret: boolean;
+    } | null;
+    enabled: boolean;
+    /** Whether a message to the agent is sent at once or waits for approval. */
+    permission?: "allow" | "ask";
+    card_fetched_at: string | null;
+    last_used_at: string | null;
+    created_at: string;
+};
+
+const jsonInit = (method: string, body: unknown): RequestInit => ({
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+});
+
+/** Where the next page of runs starts, as the server sent it. */
+export type AgentRunPageCursor = { before_created_at: string; before_id: string };
+
+export type AgentRunPage = {
+    /** The first page starts with every run that waits for the person. */
+    runs: AgentRun[];
+    next: AgentRunPageCursor | null;
+};
+
+export async function listAgentRuns(
+    workspace?: string,
+    before?: AgentRunPageCursor | null,
+): Promise<AgentRunPage> {
+    const params = new URLSearchParams();
+    if (workspace) params.set("workspace", workspace);
+    if (before) {
+        params.set("before_created_at", before.before_created_at);
+        params.set("before_id", before.before_id);
+    }
+    const query = params.toString();
+    return apiRequest<AgentRunPage>("runs.list", query ? `/runs?${query}` : "/runs");
+}
+
+/** One run, for a link to a run outside the loaded pages; null when it is gone. */
+export async function getAgentRun(runId: string, workspace?: string): Promise<AgentRun | null> {
+    try {
+        return await apiRequest<AgentRun>("runs.list", connectorPath(`/runs/${encodeURIComponent(runId)}`, workspace));
+    } catch (error) {
+        if (error instanceof MikeApiError && error.status === 404) return null;
+        throw error;
+    }
+}
+
+export async function getWaitingRunCount(workspace?: string): Promise<number> {
+    const { waiting } = await apiRequest<{ waiting: number }>("runs.summary", connectorPath("/runs/summary", workspace));
+    return waiting;
+}
+
+export async function cancelAgentRun(runId: string, workspace?: string): Promise<void> {
+    await apiRequest("runs.cancel", connectorPath(`/runs/${encodeURIComponent(runId)}/cancel`, workspace), {
+        method: "POST",
+    });
+}
+
+export async function listRunSchedules(workspace?: string): Promise<RunSchedule[]> {
+    const { schedules } = await apiRequest<{ schedules: RunSchedule[] }>(
+        "settings.automation", connectorPath("/runs/schedules", workspace),
+    );
+    return schedules;
+}
+
+export function createRunSchedule(input: RunScheduleInput, workspace?: string): Promise<RunSchedule> {
+    return apiRequest<RunSchedule>(
+        "settings.automation", connectorPath("/runs/schedules", workspace), jsonInit("POST", input),
+    );
+}
+
+export function updateRunSchedule(id: string, input: RunScheduleInput, workspace?: string): Promise<RunSchedule> {
+    return apiRequest<RunSchedule>(
+        "settings.automation",
+        connectorPath(`/runs/schedules/${encodeURIComponent(id)}`, workspace),
+        jsonInit("PATCH", input),
+    );
+}
+
+export async function deleteRunSchedule(id: string, workspace?: string): Promise<void> {
+    await apiRequest("settings.automation", connectorPath(`/runs/schedules/${encodeURIComponent(id)}`, workspace), {
+        method: "DELETE",
+    });
+}
+
+export function runScheduleNow(
+    id: string,
+    workspace?: string,
+): Promise<{ id: string; chat_id: string; status: AgentRunStatus }> {
+    return apiRequest(
+        "settings.automation",
+        connectorPath(`/runs/schedules/${encodeURIComponent(id)}/run`, workspace),
+        { method: "POST" },
+    );
+}
+
+export async function listA2aClients(workspace?: string): Promise<A2aClient[]> {
+    const { clients } = await apiRequest<{ clients: A2aClient[] }>(
+        "settings.automation", connectorPath("/a2a/clients", workspace),
+    );
+    return clients;
+}
+
+/** The token is in this answer only. */
+export function createA2aClient(
+    input: { name: string; project_id?: string | null },
+    workspace?: string,
+): Promise<A2aClient & { token: string }> {
+    return apiRequest("settings.automation", connectorPath("/a2a/clients", workspace), jsonInit("POST", input));
+}
+
+export async function deleteA2aClient(id: string, workspace?: string): Promise<void> {
+    await apiRequest("settings.automation", connectorPath(`/a2a/clients/${encodeURIComponent(id)}`, workspace), {
+        method: "DELETE",
+    });
+}
+
+export async function listA2aRemoteAgents(workspace?: string): Promise<A2aRemoteAgent[]> {
+    const { agents } = await apiRequest<{ agents: A2aRemoteAgent[] }>(
+        "settings.automation", connectorPath("/a2a/agents", workspace),
+    );
+    return agents;
+}
+
+export function createA2aRemoteAgent(
+    input: {
+        card_url: string;
+        bearer_token?: string | null;
+        oauth_client_id?: string | null;
+        oauth_client_secret?: string | null;
+    },
+    workspace?: string,
+): Promise<A2aRemoteAgent> {
+    return apiRequest("settings.automation", connectorPath("/a2a/agents", workspace), jsonInit("POST", input));
+}
+
+export function updateA2aRemoteAgent(
+    id: string,
+    input: {
+        name?: string;
+        enabled?: boolean;
+        permission?: "allow" | "ask";
+        bearer_token?: string | null;
+        /** null or "": Mike registers itself at the sign-in server. */
+        oauth_client_id?: string | null;
+        /** Sent with `oauth_client_id`; null removes the saved secret. */
+        oauth_client_secret?: string | null;
+    },
+    workspace?: string,
+): Promise<A2aRemoteAgent> {
+    return apiRequest(
+        "settings.automation",
+        connectorPath(`/a2a/agents/${encodeURIComponent(id)}`, workspace),
+        jsonInit("PATCH", input),
+    );
+}
+
+export function refreshA2aRemoteAgent(id: string, workspace?: string): Promise<A2aRemoteAgent> {
+    return apiRequest(
+        "settings.automation",
+        connectorPath(`/a2a/agents/${encodeURIComponent(id)}/refresh`, workspace),
+        { method: "POST" },
+    );
+}
+
+export async function deleteA2aRemoteAgent(id: string, workspace?: string): Promise<void> {
+    await apiRequest("settings.automation", connectorPath(`/a2a/agents/${encodeURIComponent(id)}`, workspace), {
+        method: "DELETE",
+    });
+}
+
+/**
+ * Start signing in at an OAuth agent's host: open `authorizationUrl` in a
+ * popup, whose last page posts an `a2a_oauth_result` message from
+ * `callbackOrigin`.
+ */
+export function startA2aAgentSignIn(
+    id: string,
+    workspace?: string,
+): Promise<{ authorizationUrl: string; callbackOrigin: string }> {
+    return apiRequest(
+        "settings.automation",
+        connectorPath(`/a2a/agents/${encodeURIComponent(id)}/sign-in`, workspace),
+        { method: "POST" },
+    );
+}
+
+/** Forget the sign-in Mike holds for an OAuth agent. */
+export function signOutA2aAgent(id: string, workspace?: string): Promise<A2aRemoteAgent> {
+    return apiRequest(
+        "settings.automation",
+        connectorPath(`/a2a/agents/${encodeURIComponent(id)}/sign-in`, workspace),
+        { method: "DELETE" },
+    );
+}
+
+/** The API's public base, where other agents reach Mike's A2A endpoint. */
+export function a2aEndpointUrl(): string {
+    const origin = typeof window === "undefined" ? "" : window.location.origin;
+    return `${origin}${API_BASE}/a2a`;
 }

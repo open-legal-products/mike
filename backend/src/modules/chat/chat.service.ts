@@ -23,6 +23,11 @@ export { updateChatSettings } from "./chat.settings";
 export { updateChatTitle } from "./chat.titles";
 export { prepareChatStream } from "./chat.prepare";
 export {
+  runUnattendedChatTurn,
+  loadChatConversation,
+  type UnattendedTurnOutcome,
+} from "./chat.unattendedTurn";
+export {
   devLog,
   appendAssistantEventsToMessage,
   AssistantStreamError,

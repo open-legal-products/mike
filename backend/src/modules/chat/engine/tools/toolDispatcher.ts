@@ -34,6 +34,7 @@ import {
   executeMcpToolCall,
   type McpToolCallResult,
 } from "../../../../lib/mcpConnectors";
+import { executeA2aToolCall, isA2aToolName } from "../../../../lib/a2a/agents";
 import {
   externalSourceFromMcpCall,
   mcpResultCharsFor,
@@ -392,6 +393,14 @@ export async function runToolCalls(
     orgId?: string | null;
     /** The conversation's model, used by run_playbook for its review. */
     model?: string;
+    /** The chat the turn belongs to, when it has one. */
+    chatId?: string | null;
+    /**
+     * Every connector write waits for the user's approval, whatever the
+     * connector's own setting: set for runs nobody is watching (scheduled
+     * and A2A runs, and the chats they continue in).
+     */
+    forceConnectorApproval?: boolean;
     /**
      * Shared by every runToolCalls of one answer, its subagents' included, so
      * two writes to one document never start from the same version.
@@ -405,6 +414,11 @@ export async function runToolCalls(
      * (their document edits, creations and connector writes included).
      */
     signal?: AbortSignal;
+    /**
+     * When the turn began, its subagents' included: a run cancelled since
+     * then stops an always-allowed agent's message (lib/a2a/agents.ts).
+     */
+    turnStartedAt?: string;
     /**
      * Where to collect the batch's results. They are added as each call
      * completes, so if a later call rejects, the caller still knows which
@@ -612,7 +626,8 @@ export async function runToolCalls(
     const isConnectorTool =
       tc.function.name.startsWith(GOOGLE_DRIVE_TOOL_PREFIX) ||
       isGoogleWorkspaceTool(tc.function.name) ||
-      tc.function.name.startsWith("mcp_");
+      tc.function.name.startsWith("mcp_") ||
+      isA2aToolName(tc.function.name);
     if (isConnectorTool) {
       // Only the connections for the conversation's workspace: a tool named
       // after one in another workspace resolves to nothing.
@@ -621,12 +636,14 @@ export async function runToolCalls(
         orgId: await teamOrgIdOf(db, options.orgId),
         // A sibling can read a skill while a connection is opening.
         get forceWriteApproval() { return skillStore?.sharedSkillUsed; },
+        ...(options.forceConnectorApproval ? { unattended: true } : {}),
       };
       const plan = await planConnectorToolCall(
         connectorOwner,
         tc.function.name,
         args,
         db,
+        { chatId: options.chatId },
       );
       if (stopped()) break;
       if (plan.type === "approval" && options.connectorApprovals) {
@@ -679,6 +696,35 @@ export async function runToolCalls(
                   db,
                   { maxResultChars: mcpResultCharsFor },
                 )
+              : isA2aToolName(tc.function.name) && options.chatId
+                ? // An agent the person always allows: sent now, and a task
+                  // it takes on is waited for in the background like an
+                  // approved one.
+                  await executeA2aToolCall(
+                    connectorOwner,
+                    tc.function.name,
+                    args,
+                    db,
+                    // A Stop while the send is prepared sends nothing.
+                    { chatId: options.chatId, signal: options.signal, turnStartedAt: options.turnStartedAt },
+                  )
+              : isA2aToolName(tc.function.name)
+                ? // Without a chat there is nowhere for the answer to arrive.
+                  {
+                    content: JSON.stringify({
+                      ok: false,
+                      error: APPROVAL_UNAVAILABLE_MESSAGE,
+                    }),
+                    event: {
+                      type: "mcp_tool_call" as const,
+                      connector_id: "",
+                      connector_name: "",
+                      tool_name: tc.function.name,
+                      openai_tool_name: tc.function.name,
+                      status: "error" as const,
+                      error: APPROVAL_UNAVAILABLE_MESSAGE,
+                    },
+                  }
               : isGoogleWorkspaceTool(tc.function.name)
                 ? await executeGoogleWorkspaceToolCall(
                     connectorOwner,

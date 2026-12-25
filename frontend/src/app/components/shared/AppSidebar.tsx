@@ -17,6 +17,8 @@ import {
   ChevronDown,
   Loader2,
 } from "lucide-react";
+import { HistorySkeuoIcon } from "@/app/components/shared/HistorySkeuoIcon";
+import { useWaitingRunCount } from "@/app/hooks/useWaitingRunCount";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
 import { useChatHistoryContext } from "@/app/contexts/ChatHistoryContext";
@@ -90,6 +92,7 @@ const NAV_ITEMS = [
     },
     { href: "/skills", label: "Skills", icon: SkillSkeuoIcon },
     { href: "/playbooks", label: "Playbooks", icon: PlaybookSkeuoIcon },
+    { href: "/runs", label: "Runs", icon: HistorySkeuoIcon },
 ];
 
 const RECENT_PROJECT_PAGE_SIZE = 10;
@@ -215,6 +218,7 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
         setWorkspace,
     } = useWorkspace();
     const workspaceParam = workspaceId ?? undefined;
+    const waitingRuns = useWaitingRunCount(workspaceParam, Boolean(userId), pathname);
     // The switcher is navigation: what was on screen belonged to the
     // workspace just left, so the new one opens at its home.
     //
@@ -660,13 +664,21 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                                       ? pathname === href
                                       : pathname === href ||
                                         pathname.startsWith(href + "/");
+                            const waitingNote =
+                                href === "/runs" && waitingRuns > 0
+                                    ? `${waitingRuns} waiting`
+                                    : null;
+                            const collapsedName = waitingNote
+                                ? `${label}, ${waitingNote}`
+                                : label;
                             return (
                                 <button
                                     key={href}
                                     onClick={() => router.push(href)}
-                                    title={!isOpen ? label : ""}
+                                    title={!isOpen ? collapsedName : ""}
+                                    aria-label={!isOpen ? collapsedName : undefined}
                                     className={cn(
-                                        "w-full h-7 flex items-center gap-2 px-1.5 rounded-md transition-colors text-left",
+                                        "relative w-full h-7 flex items-center gap-2 px-1.5 rounded-md transition-colors text-left",
                                         isActive
                                             ? `${LIQUID_GLASS_SELECTED_CLASS} text-gray-900`
                                             : `text-gray-700 ${LIQUID_GLASS_HOVER_CLASS}`,
@@ -690,6 +702,17 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                                         >
                                             {label}
                                         </span>
+                                    )}
+                                    {isOpen && waitingNote && (
+                                        <span className="ml-auto text-xs text-gray-500">
+                                            {waitingNote}
+                                        </span>
+                                    )}
+                                    {!isOpen && waitingNote && (
+                                        <span
+                                            aria-hidden="true"
+                                            className="absolute right-1 top-1 size-1.5 rounded-full bg-blue-600"
+                                        />
                                     )}
                                 </button>
                             );

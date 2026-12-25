@@ -280,6 +280,35 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
         href: "/settings/connectors#discover-connectors-heading",
     },
 
+    // Automation
+    {
+        id: "automation-schedules",
+        tabId: "automation",
+        tab: "Automation",
+        title: "Scheduled runs",
+        description: "Prompts Mike answers on a schedule, each in a new chat.",
+        keywords: ["schedule", "scheduled", "cron", "recurring", "automation", "run", "runs", "daily", "weekly"],
+        href: "/settings/automation#scheduled-runs",
+    },
+    {
+        id: "automation-incoming-agents",
+        tabId: "automation",
+        tab: "Automation",
+        title: "Agents that can start runs",
+        description: "Tokens other agents use to send Mike work over A2A.",
+        keywords: ["a2a", "agent2agent", "agent", "token", "api", "incoming", "automation"],
+        href: "/settings/automation#incoming-agents",
+    },
+    {
+        id: "automation-remote-agents",
+        tabId: "automation",
+        tab: "Automation",
+        title: "Remote agents",
+        description: "Agents Mike can delegate work to over A2A, each message approved.",
+        keywords: ["a2a", "agent2agent", "agent", "delegate", "remote agent", "subagent", "automation"],
+        href: "/settings/automation#remote-agents",
+    },
+
     // Organizations
     {
         id: "organizations",

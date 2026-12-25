@@ -34,6 +34,7 @@ import {
   userMessageTimeStamp,
 } from "../../../lib/userTime";
 import { ACTIVE_WORD_DOCUMENT_LIVE_FILENAME } from "./wordPrompt";
+import { REMOTE_RESULTS_LABEL } from "../../../lib/a2a/remoteTasks";
 import type { AssistantEvent } from "@mike/contracts";
 import { queryFailureCause } from "../../../lib/batchedQuery";
 import { activeAssistantPrompts, catalogSkillId, ensureDefaultSkills } from "../../../lib/skillCatalog";
@@ -851,6 +852,15 @@ export function buildMessages(
   const stamp = userMessageStamper(messages, time);
   for (const [index, msg] of messages.entries()) {
     let content = msg.content ?? "";
+    const resultsAt = msg.role === "user" && nonce ? remoteResultsStart(content) : -1;
+    if (resultsAt >= 0 && nonce) {
+      // Remote agents' results are external data in a user-role message:
+      // fenced, on every turn that replays them, like other untrusted text.
+      // A record of earlier tool activity put before them
+      // (enrichWithPriorEvents) is trusted and stays outside the fence.
+      const results = content.slice(resultsAt + REMOTE_RESULTS_LABEL.length + 2);
+      content = `${content.slice(0, resultsAt)}${REMOTE_RESULTS_LABEL}\n\n${spotlight(results, nonce)}`;
+    }
     if (msg.role === "user" && msg.skill) {
       // Skill titles are user-controlled; spotlight them.
       const title = nonce
@@ -884,6 +894,19 @@ export function buildMessages(
     );
   }
   return formatted;
+}
+
+/**
+ * Where remote agents' results start in a stored user message: at its start,
+ * or after the record of earlier tool activity enrichment put before them.
+ * -1 for any other message.
+ */
+function remoteResultsStart(content: string): number {
+  const head = `${REMOTE_RESULTS_LABEL}\n\n`;
+  if (content.startsWith(head)) return 0;
+  if (!content.startsWith(PRIOR_TOOL_ACTIVITY_RECORD_HEADER)) return -1;
+  const at = content.indexOf(`\n\n${head}`);
+  return at < 0 ? -1 : at + 2;
 }
 
 /**
@@ -1217,6 +1240,9 @@ export type AppendAskInputsResponseResult =
   | "forbidden"
   | "stale"
   | "invalid"
+  /** The question belongs to a run since cancelled or expired. */
+  | "run_canceled"
+  | "run_expired"
   | "failed";
 
 function canonicalAskInputsResponses(
@@ -1392,7 +1418,9 @@ export async function appendAskInputsResponseToAssistantMessage(
       ? "forbidden"
       : data === "stale"
         ? "stale"
-        : "failed";
+        : data === "run_canceled" || data === "run_expired"
+          ? data
+          : "failed";
 }
 
 /** The stored outcome of an explicit Stop or a stream deadline. */

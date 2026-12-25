@@ -152,6 +152,14 @@ function isConnectorApprovalItem(
           /^[a-f0-9]{64}$/.test(binding.connection_fingerprint)))
     );
   }
+  if (binding.type === "a2a") {
+    return (
+      typeof binding.agent_id === "string" &&
+      !!binding.agent_id.trim() &&
+      typeof binding.connection_fingerprint === "string" &&
+      /^[a-f0-9]{64}$/.test(binding.connection_fingerprint)
+    );
+  }
   return (
     binding.type === "google" &&
     (binding.provider === "gmail" || binding.provider === "google-calendar" || binding.provider === "google-drive") &&

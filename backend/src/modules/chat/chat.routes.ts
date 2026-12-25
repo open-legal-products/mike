@@ -81,6 +81,7 @@ import {
 } from "../../lib/workspace";
 import { log } from "../../lib/log";
 import { beginDesktopChatTurn } from "./chat.desktopJournal";
+import { afterChatTurn, openRunStatus, remoteAnswersHeld } from "../../lib/agentRunChats";
 
 export const chatRouter = Router();
 
@@ -200,6 +201,11 @@ chatRouter.get("/:chatId", requireAuth, asyncRoute(async (req, res) => {
         // loaded (a refresh, a second tab) can attach to it instead of
         // showing the hidden reservation as "no answer".
         active_turn: getActiveAssistantTurn(chatId),
+        // A run writing into this chat from the worker, which the client
+        // follows by reloading (it cannot attach to that turn).
+        open_run_status: await openRunStatus(db, chatId),
+        // Remote agents' answers that come in once the person has replied.
+        remote_answers_held: await remoteAnswersHeld(db, chatId),
     });
 }));
 
@@ -612,6 +618,7 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
         selectedReasoningLevel,
         nonce,
         approvalEvents,
+        forceConnectorApproval,
     } = prep.prepared;
     let chatTitle = prep.prepared.chatTitle;
     let completedTurnPersisted = prep.prepared.completedTurnPersisted;
@@ -789,6 +796,7 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
                 conversationId: chatId,
                 includeMemory: true,
                 connectorApprovals: true,
+                forceConnectorApproval,
                 memoryProjectId: canReadProjectMemory
                     ? resolvedProjectId
                     : null,
@@ -1102,6 +1110,12 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
             stream.finish();
         }
     } finally {
+        // The chat's runs catch up with this turn, and results remote
+        // agents sent back while it generated are taken in now that it has
+        // finished (lib/agentRunChats.ts).
+        await afterChatTurn(db, chatId).catch(() =>
+            log.warn("runs", "after-turn bookkeeping failed", { chatId }),
+        );
         if (memoryTurn && !memoryTurnScheduled) {
             try {
                 await releaseMemoryConversationTurn({

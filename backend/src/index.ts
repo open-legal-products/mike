@@ -105,7 +105,10 @@ let shuttingDown = false;
 
 function spawnWorkerThread(role: WorkerRole): void {
   // In dev (tsx) this file is .ts and the thread entry must be too, loaded
-  // through tsx's CJS require hook; in prod both are compiled .js in dist.
+  // through tsx; in prod both are compiled .js in dist. `--import tsx`
+  // registers tsx for require() and import() alike: the CJS hook alone left
+  // a dynamic import such as lib/llm/providers.ts's `import("./sdkProviders.js")`
+  // unresolved, so every model call made in the thread failed in dev.
   const isTs = __filename.endsWith(".ts");
   const entry = path.join(
     __dirname,
@@ -114,7 +117,7 @@ function spawnWorkerThread(role: WorkerRole): void {
   // Compiled mode inherits the parent's flags, including --enable-source-maps.
   // Explicit process.execArgv would reject V8 flags such as --max-old-space-size.
   const workerThread = new ThreadWorker(entry, {
-    ...(isTs ? { execArgv: ["--require", "tsx/cjs"] } : {}),
+    ...(isTs ? { execArgv: ["--import", "tsx"] } : {}),
     workerData: { role },
   });
   workerThreads.set(role, workerThread);

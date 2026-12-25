@@ -24,6 +24,7 @@ import {
 } from "@/app/lib/chatActivity";
 import { useAssistantChat } from "@/app/hooks/useAssistantChat";
 import { useAssistantMessageLayout } from "@/app/hooks/useAssistantMessageLayout";
+import { backgroundWorkText, useOpenRunRefresh } from "@/app/hooks/useOpenRunRefresh";
 import {
     isChatAttachmentDrag,
     isExternalFileDrag,
@@ -52,6 +53,7 @@ import type {
     Citation,
     Document,
     Message,
+    OpenRunStatus,
     Project,
 } from "@/app/components/shared/types";
 import { can, roleFromLoaded } from "@/app/lib/permissions";
@@ -314,6 +316,30 @@ export function ProjectChatPanel({
         projectId,
         tracksCurrentChat: !isSideChat,
     });
+    // What may still write into this chat from elsewhere (an agent run, or a
+    // remote agent's answer), so the panel reloads it while that is true.
+    const [openRunStatus, setOpenRunStatus] = useState<OpenRunStatus | null>(
+        null,
+    );
+    const [remoteAnswersHeld, setRemoteAnswersHeld] = useState(false);
+    const backgroundWork = isResponseLoading
+        ? backgroundWorkText(null)
+        : backgroundWorkText(openRunStatus, remoteAnswersHeld);
+    useOpenRunRefresh({
+        chatId: activeChatId || null,
+        status: openRunStatus,
+        paused: isResponseLoading,
+        loading: !chatLoaded,
+        currentMessages: messages,
+        onLoaded: (detail, changed) => {
+            if (detail.chat.id !== activeChatId) return;
+            setOpenRunStatus(detail.open_run_status ?? null);
+            setRemoteAnswersHeld(detail.remote_answers_held === true);
+            if (changed && detail.messages.length > 0) {
+                setMessages(detail.messages);
+            }
+        },
+    });
     // The model is what we asked for, so it identifies whose key was rejected.
     const rejectedKeyProvider = rejectedApiKey?.model
         ? getModelProvider(rejectedApiKey.model)
@@ -404,6 +430,8 @@ export function ProjectChatPanel({
         }
         let cancelled = false;
         setChatLoaded(false);
+        setOpenRunStatus(null);
+        setRemoteAnswersHeld(false);
         setChatTitle(null);
         setChatModel(undefined);
         setChatReasoningLevel(undefined);
@@ -418,8 +446,10 @@ export function ProjectChatPanel({
         }
 
         loadAssistantChat(activeChatId)
-            .then(({ chat, messages: loaded }) => {
+            .then(({ chat, messages: loaded, open_run_status, remote_answers_held }) => {
                 if (cancelled) return;
+                setOpenRunStatus(open_run_status ?? null);
+                setRemoteAnswersHeld(remote_answers_held === true);
                 setChatTitle(chat.title);
                 setChatModel(chat.model ?? null);
                 setChatReasoningLevel(chat.reasoning_level ?? null);
@@ -858,6 +888,7 @@ export function ProjectChatPanel({
                                     >
                                         <UserMessage
                                             content={msg.content ?? ""}
+                                            origin={msg.origin}
                                             files={msg.files}
                                             skill={msg.skill}
                                             onFileClick={(file) => {
@@ -930,6 +961,11 @@ export function ProjectChatPanel({
                     <div className="absolute bottom-3 left-3 right-3 z-30">
                         <div className="pointer-events-none absolute -bottom-3 inset-x-0 z-0 h-7 bg-app-surface" />
                         <div className="relative z-20 w-full">
+                            {backgroundWork.note && (
+                                <p role="status" className="mb-2 px-1 text-xs text-gray-500">
+                                    {backgroundWork.note}
+                                </p>
+                            )}
                             <ChatInputPrompt
                                 messages={messages}
                                 chatKey={activeChatId}
@@ -949,6 +985,7 @@ export function ProjectChatPanel({
                                     onSubmit={handleSubmit}
                                     onCancel={cancel}
                                     isLoading={isResponseLoading}
+                                    busyReason={backgroundWork.busy}
                                     chatKey={activeChatId}
                                     chatModel={chatModel}
                                     chatReasoningLevel={chatReasoningLevel}
