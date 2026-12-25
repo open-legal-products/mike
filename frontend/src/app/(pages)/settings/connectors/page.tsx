@@ -186,6 +186,52 @@ function parseCustomHeaders(raw: string): Record<string, string> | undefined {
   return headers;
 }
 
+/**
+ * The autosave a details draft is waiting for, or null when there is nothing
+ * valid to save: the same payload key is never sent twice.
+ */
+function pendingAutosave(
+  connector: McpConnectorSummary,
+  draft: DetailDraft,
+  clientCommitted: boolean,
+): string | null {
+  const name = draft.name.trim();
+  const serverUrl = draft.serverUrl.trim();
+  // The same validity the Save button used to enforce.
+  if (!name || !serverUrl) return null;
+  const dirty =
+    name !== connector.name ||
+    serverUrl !== connector.serverUrl ||
+    draft.bearerToken.trim().length > 0 ||
+    draft.customHeaders.trim().length > 0 ||
+    (clientCommitted &&
+      (draft.clientId.trim() !== (connector.oauthClientId ?? "") ||
+        (draft.clientId.trim().length > 0 &&
+          draft.clientSecret.trim().length > 0) ||
+        normalizeOAuthScopes(draft.oauthScopes) !==
+          (connector.oauthScopes ?? "")));
+  if (!dirty) return null;
+  // Headers are edited as free-form JSON. A pause while the object is only
+  // partially typed is not a failed save; wait until it parses.
+  if (draft.customHeaders.trim()) {
+    try {
+      parseCustomHeaders(draft.customHeaders);
+    } catch {
+      return null;
+    }
+  }
+  return JSON.stringify([
+    connector.id,
+    name,
+    serverUrl,
+    draft.bearerToken,
+    draft.customHeaders,
+    clientCommitted ? draft.clientId : null,
+    clientCommitted ? draft.clientSecret : null,
+    clientCommitted ? draft.oauthScopes : null,
+  ]);
+}
+
 function isGoogleMcpConnector(connector: McpConnectorSummary) {
   try {
     const hostname = new URL(connector.serverUrl).hostname.toLowerCase();
@@ -467,6 +513,9 @@ function WorkspaceConnectors({
   );
   const [selectedConnectorDetails, setSelectedConnectorDetails] =
     useState<McpConnectorSummary | null>(null);
+  // The open details, for a request that finishes after they were closed.
+  const selectedConnectorIdRef = useRef(selectedConnectorId);
+  selectedConnectorIdRef.current = selectedConnectorId;
   const [detailDraft, setDetailDraft] = useState<DetailDraft>({
     ...emptyAddDraft,
   });
@@ -484,6 +533,9 @@ function WorkspaceConnectors({
   // The client fields are saved when focus leaves them, not while typing:
   // another client signs the connector out.
   const [clientCommitted, setClientCommitted] = useState(false);
+  // Counts commits of the client fields, so a save only clears the commit it
+  // submitted, not one made while it was pending.
+  const clientCommitRevisionRef = useRef(0);
   const [clearedClientSecretConnectorId, setClearedClientSecretConnectorId] =
     useState<string | null>(null);
   const [showDetailToken, setShowDetailToken] = useState(false);
@@ -680,7 +732,18 @@ function WorkspaceConnectors({
         );
         setAddError(message);
       } else if (
+        action.type === "save" &&
+        selectedConnectorIdRef.current !== action.connectorId
+      ) {
+        // A save flushed while closing the details: they are gone, so the
+        // page says it.
+        setError({
+          title: `Couldn't ${CONNECTOR_ACTION_LABELS[action.type]}`,
+          message,
+        });
+      } else if (
         action.type === "save" ||
+        action.type === "clear-client-secret" ||
         action.type === "native-update" ||
         action.type === "write-approval" ||
         action.type === "read-only"
@@ -1063,6 +1126,7 @@ function WorkspaceConnectors({
     if (!selectedConnector) return;
     const submittedDraft = detailDraft;
     const includeClient = clientCommitted;
+    const commitRevision = clientCommitRevisionRef.current;
     await runConnectorAction(
       { type: "save", connectorId: selectedConnector.id },
       async () => {
@@ -1098,7 +1162,12 @@ function WorkspaceConnectors({
           if (clientChanged || clientSecret) {
             setClearedClientSecretConnectorId(null);
           }
-          if (includeClient) setClientCommitted(false);
+          // A commit made while this save was pending still needs its own.
+          if (
+            includeClient &&
+            clientCommitRevisionRef.current === commitRevision
+          )
+            setClientCommitted(false);
           // Another client signs the connector out; the details then offer
           // to authorize it again instead of failing a tool refresh.
           const shouldRefreshTools =
@@ -1159,44 +1228,12 @@ function WorkspaceConnectors({
     if (!selectedConnector) return;
     // Never autosave over an in-flight request.
     if (busyKey) return;
-    const name = detailDraft.name.trim();
-    const serverUrl = detailDraft.serverUrl.trim();
-    // The same validity the Save button used to enforce.
-    if (!name || !serverUrl) return;
-    const dirty =
-      name !== selectedConnector.name ||
-      serverUrl !== selectedConnector.serverUrl ||
-      detailDraft.bearerToken.trim().length > 0 ||
-      detailDraft.customHeaders.trim().length > 0 ||
-      (clientCommitted &&
-        (detailDraft.clientId.trim() !==
-          (selectedConnector.oauthClientId ?? "") ||
-          (detailDraft.clientId.trim().length > 0 &&
-            detailDraft.clientSecret.trim().length > 0) ||
-          normalizeOAuthScopes(detailDraft.oauthScopes) !==
-            (selectedConnector.oauthScopes ?? "")));
-    if (!dirty) return;
-    // Headers are edited as free-form JSON. A pause while the object is only
-    // partially typed is not a failed save; wait until it parses before
-    // starting the debounce timer.
-    if (detailDraft.customHeaders.trim()) {
-      try {
-        parseCustomHeaders(detailDraft.customHeaders);
-      } catch {
-        return;
-      }
-    }
-    const attempt = JSON.stringify([
-      selectedConnector.id,
-      name,
-      serverUrl,
-      detailDraft.bearerToken,
-      detailDraft.customHeaders,
-      clientCommitted ? detailDraft.clientId : null,
-      clientCommitted ? detailDraft.clientSecret : null,
-      clientCommitted ? detailDraft.oauthScopes : null,
-    ]);
-    if (autosaveAttemptRef.current === attempt) return;
+    const attempt = pendingAutosave(
+      selectedConnector,
+      detailDraft,
+      clientCommitted,
+    );
+    if (!attempt || autosaveAttemptRef.current === attempt) return;
     const timer = setTimeout(() => {
       autosaveAttemptRef.current = attempt;
       void saveSelectedConnectorRef.current();
@@ -1227,6 +1264,9 @@ function WorkspaceConnectors({
   };
 
   const handleClearClientSecret = async (connectorId: string) => {
+    // A secret save in flight could store the secret again after removal.
+    if (busyKey) return;
+    const secretAtStart = detailDraft.clientSecret;
     await runConnectorAction(
       { type: "clear-client-secret", connectorId },
       async () => {
@@ -1238,7 +1278,12 @@ function WorkspaceConnectors({
             oauthClientSecret: null,
           });
           replaceConnector(saved, { preserveToolsOnEmpty: true });
-          setDetailDraft((prev) => ({ ...prev, clientSecret: "" }));
+          // A replacement typed while removing stays for autosave.
+          setDetailDraft((prev) =>
+            prev.clientSecret === secretAtStart
+              ? { ...prev, clientSecret: "" }
+              : prev,
+          );
           setClearedClientSecretConnectorId(connectorId);
         } finally {
           setBusyKey(null);
@@ -1708,6 +1753,7 @@ function WorkspaceConnectors({
                       loading:
                         busyKey ===
                         `clear-client-secret:${selectedConnector.id}`,
+                      disabled: busyKey !== null,
                       cleared:
                         clearedClientSecretConnectorId ===
                         selectedConnector.id,
@@ -1734,7 +1780,10 @@ function WorkspaceConnectors({
                   oauthScopes: next.oauthScopes,
                 });
               }}
-              onClientCommit={() => setClientCommitted(true)}
+              onClientCommit={() => {
+                clientCommitRevisionRef.current += 1;
+                setClientCommitted(true);
+              }}
               onShowTokenChange={setShowDetailToken}
             />
           ) : undefined
@@ -1744,6 +1793,15 @@ function WorkspaceConnectors({
           reconnectingConnectorId === selectedConnectorId
         }
         onClose={() => {
+          // An edit still waiting for its autosave is saved now, not dropped.
+          const attempt =
+            selectedConnector && !busyKey
+              ? pendingAutosave(selectedConnector, detailDraft, clientCommitted)
+              : null;
+          if (attempt && autosaveAttemptRef.current !== attempt) {
+            autosaveAttemptRef.current = attempt;
+            void saveSelectedConnectorRef.current();
+          }
           initializedDetailConnectorIdRef.current = null;
           setSelectedConnectorId(null);
           setSelectedConnectorDetails(null);

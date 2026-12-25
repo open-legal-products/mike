@@ -907,7 +907,10 @@ describe("a client the person entered", () => {
         } as unknown as Db;
 
         await applyMcpOAuthClientChange(db, "c", { clientChanged: true, clientId: "other" });
-        expect(calls).toEqual([{ op: "delete", filters: ["user_mcp_oauth_tokens", "connector_id=c"] }]);
+        expect(calls).toEqual([
+            { op: "delete", filters: ["user_mcp_oauth_states", "connector_id=c"] },
+            { op: "delete", filters: ["user_mcp_oauth_tokens", "connector_id=c"] },
+        ]);
 
         calls.length = 0;
         await applyMcpOAuthClientChange(db, "c", { clientChanged: false, clientId: "mike", clientSecret: "n3w" });

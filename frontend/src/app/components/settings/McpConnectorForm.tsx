@@ -30,6 +30,8 @@ type TokenAction = {
   label: string;
   loading?: boolean;
   cleared?: boolean;
+  /** Another change to the connector is in flight. */
+  disabled?: boolean;
   onClick: () => void;
 };
 
@@ -227,6 +229,7 @@ export function McpConnectorForm({
                 onClick={clientSecretAction.onClick}
                 disabled={
                   disabled ||
+                  clientSecretAction.disabled ||
                   clientSecretAction.loading ||
                   clientSecretAction.cleared
                 }

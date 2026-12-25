@@ -542,6 +542,23 @@ describe("MCP read-only settings route", () => {
         expect(updateUserMcpConnector).toHaveBeenLastCalledWith("u1", "c1", { name: "Renamed" }, {});
     });
 
+    it("refuses an OAuth client field that is neither text nor null instead of clearing it", async () => {
+        for (const body of [{ oauthClientId: 123 }, { oauthClientSecret: true }, { oauthScopes: ["openid"] }]) {
+            const res = await request(app).patch("/user/mcp-connectors/c1").send(body);
+            expect(res.status).toBe(400);
+            expect(res.body.code).toBe("validation_failed");
+        }
+        const created = await request(app).post("/user/mcp-connectors").send({
+            name: "Case knowledge",
+            serverUrl: "https://mcp.example.com/mcp",
+            oauthClientId: { id: "mike" },
+        });
+        expect(created.status).toBe(400);
+        expect(created.body.code).toBe("validation_failed");
+        expect(updateUserMcpConnector).not.toHaveBeenCalled();
+        expect(createUserMcpConnector).not.toHaveBeenCalled();
+    });
+
     it("answers a setting the person must change with its own sentence, and hides anything else", async () => {
         const { ConnectorInputError } = await import("../../lib/mcp/errors.js");
         updateUserMcpConnector.mockRejectedValueOnce(new ConnectorInputError("The OAuth client ID is not valid."));

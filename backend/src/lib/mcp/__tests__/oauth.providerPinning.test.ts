@@ -275,6 +275,27 @@ describe("operator OAuth client credentials stay with the real provider", () => 
         },
     );
 
+    it("keeps the connector signed out when a settings change removes the pending sign-in during the code exchange", async () => {
+        const serverUrl = "https://drivemcp.googleapis.com/mcp/v1";
+        serveDiscovery({
+            serverUrl,
+            authorizationServer: "https://accounts.google.com/",
+            asMetadata: GOOGLE_AS,
+        });
+        const { db, tables, table } = pendingAuthorization(serverUrl);
+        const answer = guardedFetchMock.getMockImplementation()!;
+        guardedFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+            // The scopes change while the provider answers the code.
+            if (init?.method === "POST") tables.user_mcp_oauth_states = [];
+            return answer(input, init);
+        });
+
+        await expect(complete(db)).rejects.toThrow("OAuth state is invalid or expired.");
+        expect(
+            table("user_mcp_oauth_tokens").map((row) => row.encrypted_access_token ?? null),
+        ).not.toContainEqual(expect.any(String));
+    });
+
     it("does not refresh a Google token against a token endpoint other than the pinned one", async () => {
         const serverUrl = "https://drivemcp.googleapis.com/mcp/v1";
         const requests = serveDiscovery({

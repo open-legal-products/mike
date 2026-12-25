@@ -471,6 +471,12 @@ export async function applyMcpOAuthClientChange(
     change: { clientChanged: boolean; clientId: string | null; clientSecret?: string | null },
 ) {
     if (change.clientChanged) {
+        // A sign-in started with the old settings must not finish either.
+        const { error: stateError } = await db
+            .from("user_mcp_oauth_states")
+            .delete()
+            .eq("connector_id", connectorId);
+        if (stateError) throw stateError;
         const { error } = await db
             .from("user_mcp_oauth_tokens")
             .delete()
@@ -673,6 +679,12 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
         private readonly mode: "initiate" | "use",
         private readonly redirectUri: string,
         private readonly stateToken = base64Url(crypto.randomBytes(32)),
+        /**
+         * The callback leg: tokens are saved only while its pending state
+         * still exists, so a settings change that removed it while the code
+         * was being exchanged keeps the connector signed out.
+         */
+        private readonly consumeStateOnSave = false,
     ) {}
 
     get redirectUrl() {
@@ -792,6 +804,15 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
     }
 
     async saveTokens(tokens: OAuthTokens) {
+        if (this.consumeStateOnSave) {
+            const { data: consumed, error: stateError } = await this.db
+                .from("user_mcp_oauth_states")
+                .delete()
+                .eq("state_hash", stateHash(this.stateToken))
+                .select("id");
+            if (stateError) throw stateError;
+            if (!consumed?.length) throw new Error("OAuth state is invalid or expired.");
+        }
         const existing = await loadOAuthToken(this.connector.id, this.db);
         const existingRefresh = existing
             ? decryptString(
@@ -1079,6 +1100,7 @@ export async function completeMcpConnectorOAuthAuthorization(
         "initiate",
         config.redirectUri,
         state,
+        true,
     );
     // Seed discovery on the code-exchange leg too: RFC 8707 wants the same
     // `resource` indicator in the token request as in the authorization

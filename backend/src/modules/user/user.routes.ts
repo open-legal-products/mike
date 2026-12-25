@@ -515,6 +515,24 @@ function optionalString(value: unknown): string | null {
     return typeof value === "string" ? value : null;
 }
 
+const OAUTH_CLIENT_FIELDS = ["oauthClientId", "oauthClientSecret", "oauthScopes"] as const;
+
+/**
+ * The OAuth client fields take a string, or null to clear one. Anything else
+ * is refused, so a malformed value cannot clear saved credentials.
+ */
+function hasInvalidOAuthClientField(body: Record<string, unknown>): boolean {
+    return OAUTH_CLIENT_FIELDS.some((key) => {
+        const value = body[key];
+        return value !== undefined && value !== null && typeof value !== "string";
+    });
+}
+
+const INVALID_OAUTH_CLIENT_FIELD = {
+    code: "validation_failed",
+    detail: "The OAuth client ID, client secret and scopes must be text.",
+};
+
 // GET /user/mcp-connectors
 userRouter.get("/mcp-connectors", requireAuth, asyncRoute(async (req, res) => {
     setOperation("settings.connectors");
@@ -553,6 +571,8 @@ userRouter.post(
     requireAuth,
     asyncRoute(async (req, res) => {
         setOperation("mcp.connect");
+        if (hasInvalidOAuthClientField(req.body ?? {}))
+            return void res.status(400).json(INVALID_OAUTH_CLIENT_FIELD);
         const owner = await connectorOwner(req, res);
         if (!owner) return;
         const name = typeof req.body?.name === "string" ? req.body.name : "";
@@ -612,6 +632,8 @@ userRouter.patch(
         const body = req.body ?? {};
         if (body.readOnly !== undefined && typeof body.readOnly !== "boolean")
             return void res.status(400).json({ detail: "readOnly must be a boolean." });
+        if (hasInvalidOAuthClientField(body))
+            return void res.status(400).json(INVALID_OAUTH_CLIENT_FIELD);
         const result = await updateMcpConnector(
             db,
             userId,

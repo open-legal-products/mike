@@ -291,7 +291,7 @@ export async function createUserMcpConnector(
     const oauthClientId = oauthClientField(input.oauthClientId, "client ID");
     const oauthClientSecret = oauthClientField(input.oauthClientSecret, "client secret");
     if (oauthClientSecret && !oauthClientId) {
-        throw new Error("An OAuth client secret needs its client ID.");
+        throw new ConnectorInputError("An OAuth client secret needs its client ID.");
     }
     const oauthScopes = oauthScopesField(input.oauthScopes);
     const serverUrl = await validateRemoteMcpUrl(input.serverUrl.trim());
@@ -425,6 +425,12 @@ export async function updateUserMcpConnector(
         clientChange = { clientChanged: true, clientId: null, clientSecret: null };
     }
 
+    // Sign the connector out before saving settings that need a new sign-in:
+    // if that fails nothing is saved, so a retry still sees the change. The
+    // other order would leave the old sign-in behind settings that match.
+    if (clientChange?.clientChanged) {
+        await applyMcpOAuthClientChange(db, connectorId, clientChange);
+    }
     const { data, error } = await db
         .from("user_mcp_connectors")
         .update(update)
@@ -433,7 +439,10 @@ export async function updateUserMcpConnector(
         .select("*")
         .single();
     if (error) throw error;
-    if (clientChange) await applyMcpOAuthClientChange(db, connectorId, clientChange);
+    // A new secret for the same client goes to the sign-in only once saved.
+    if (clientChange && !clientChange.clientChanged) {
+        await applyMcpOAuthClientChange(db, connectorId, clientChange);
+    }
     return getUserMcpConnector(userId, connectorId, db).catch(() =>
         toConnectorSummary(data as ConnectorRow),
     );

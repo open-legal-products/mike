@@ -141,6 +141,84 @@ describe("signInWithPopup", () => {
     expect(popup.close).toHaveBeenCalled();
   });
 
+  it("cancels while the start call is pending, and never navigates the popup afterwards", async () => {
+    let release: (value: { authorizationUrl: string; callbackOrigin: string }) => void = () => {};
+    const start = vi.fn(() => new Promise<{ authorizationUrl: string; callbackOrigin: string }>((r) => (release = r)));
+    const controller = new AbortController();
+    const done = signInWithPopup(options({ start, signal: controller.signal })).catch((e: unknown) => e);
+    controller.abort();
+    const error = await done;
+    expect((error as Error).name).toBe("AbortError");
+    expect(popup.close).toHaveBeenCalled();
+
+    release({ authorizationUrl: "https://idp.example.com/authorize", callbackOrigin: CALLBACK });
+    await flush();
+    expect(popup.location.href).toBe("about:blank");
+  });
+
+  it("does not navigate when cancelled just as the start call finishes", async () => {
+    const controller = new AbortController();
+    const start = vi.fn(async () => {
+      controller.abort();
+      return { authorizationUrl: "https://idp.example.com/authorize", callbackOrigin: CALLBACK };
+    });
+    const error = await signInWithPopup(options({ start, signal: controller.signal })).catch((e: unknown) => e);
+    expect((error as Error).name).toBe("AbortError");
+    expect(popup.location.href).toBe("about:blank");
+    expect(popup.close).toHaveBeenCalled();
+  });
+
+  it("rejects at once when the signal was already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const error = await signInWithPopup(options({ signal: controller.signal })).catch((e: unknown) => e);
+    expect((error as Error).name).toBe("AbortError");
+    expect(popup.location.href).toBe("about:blank");
+    expect(popup.close).toHaveBeenCalled();
+  });
+
+  it("falls back to its own sentence when a failure names no detail", async () => {
+    const done = signInWithPopup(options()).catch((e: unknown) => e);
+    await flush();
+    post(CALLBACK, { type: "a2a_oauth_result", success: false });
+    expect(describeError(await done).message).toBe("Sign-in didn't finish. Try again.");
+  });
+
+  it.each([
+    ["answers", (poll: { resolve: (v: boolean) => void }) => poll.resolve(false)],
+    ["fails", (poll: { reject: (e: unknown) => void }) => poll.reject(new Error("offline"))],
+  ] as const)("ignores a poll that %s after the sign-in finished", async (_name, settle) => {
+    let poll!: { resolve: (v: boolean) => void; reject: (e: unknown) => void };
+    const isSignedIn = vi.fn(() => new Promise<boolean>((resolve, reject) => (poll = { resolve, reject })));
+    const done = signInWithPopup(options({ isSignedIn }));
+    await flush();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(isSignedIn).toHaveBeenCalledTimes(1);
+    post(CALLBACK, { type: "a2a_oauth_result", success: true });
+    await expect(done).resolves.toBeUndefined();
+
+    settle(poll);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(isSignedIn).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays signed in when cancelled right after the success message", async () => {
+    const controller = new AbortController();
+    const done = signInWithPopup(options({ signal: controller.signal }));
+    await flush();
+    post(CALLBACK, { type: "a2a_oauth_result", success: true });
+    controller.abort();
+    await expect(done).resolves.toBeUndefined();
+  });
+
+  it("gives up after ten minutes even when the start call never answers", async () => {
+    const start = vi.fn(() => new Promise<never>(() => {}));
+    const done = signInWithPopup(options({ start })).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(OAUTH_POPUP_TIMEOUT_MS);
+    expect(describeError(await done).message).toBe("Sign-in took too long. Try again.");
+    expect(popup.close).toHaveBeenCalled();
+  });
+
   it("gives up after ten minutes, when the server forgets the sign-in", async () => {
     const done = signInWithPopup(options()).catch((e: unknown) => e);
     await flush();

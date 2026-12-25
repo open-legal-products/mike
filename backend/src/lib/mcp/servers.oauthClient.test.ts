@@ -18,7 +18,7 @@ vi.mock("./client", async (importOriginal) => ({
 }));
 
 import { ConnectorInputError } from "./errors";
-import { updateUserMcpConnector } from "./servers";
+import { createUserMcpConnector, updateUserMcpConnector } from "./servers";
 import type { ConnectorRow, Db } from "./types";
 
 const connector: ConnectorRow = {
@@ -88,6 +88,15 @@ describe("updateUserMcpConnector with an entered OAuth client", () => {
         });
     });
 
+    it("signs out before saving new settings, so a failed sign-out saves nothing", async () => {
+        const { db, updates } = recordingDb();
+        applyChange.mockRejectedValueOnce(new Error("delete failed"));
+        await expect(
+            updateUserMcpConnector("u1", "c1", { oauthScopes: "openid" }, db),
+        ).rejects.toThrow("delete failed");
+        expect(updates).toHaveLength(0);
+    });
+
     it("keeps the client and its sign-in when only the secret changes", async () => {
         const { db, updates } = recordingDb();
         await updateUserMcpConnector("u1", "c1", { oauthClientSecret: "n3w" }, db);
@@ -106,6 +115,17 @@ describe("updateUserMcpConnector with an entered OAuth client", () => {
         await updateUserMcpConnector("u1", "c1", { name: "Renamed" }, db);
         expect(updates[0]).not.toHaveProperty("oauth_client_id");
         expect(applyChange).not.toHaveBeenCalled();
+    });
+
+    it("refuses a new connector's secret without a client ID as the person's to fix", async () => {
+        const { db } = recordingDb();
+        const created = createUserMcpConnector(
+            { userId: "u1", orgId: null },
+            { name: "Case knowledge", serverUrl: "https://mcp.example.com/mcp", oauthClientSecret: "s3cret" },
+            db,
+        );
+        await expect(created).rejects.toBeInstanceOf(ConnectorInputError);
+        await expect(created).rejects.toThrow("An OAuth client secret needs its client ID.");
     });
 
     it("refuses a secret without a client ID and a value with whitespace, as the person's to fix", async () => {

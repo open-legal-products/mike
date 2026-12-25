@@ -1067,6 +1067,157 @@ describe("ConnectorsPage details autosave", () => {
             vi.mocked(updateMcpConnector).mock.lastCall?.[1],
         ).not.toHaveProperty("oauthClientSecret");
     });
+
+    async function openDrive() {
+        render(<ConnectorsPage />);
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByText("Drive"));
+            await flushMicrotasks();
+        });
+    }
+
+    it("still saves scopes committed while an earlier client save is pending", async () => {
+        let resolveSave!: (connector: McpConnectorSummary) => void;
+        vi.mocked(updateMcpConnector).mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveSave = resolve;
+                }),
+        );
+        await openDrive();
+        const scopes = screen.getByLabelText("Scopes");
+        fireEvent.change(scopes, { target: { value: "openid" } });
+        fireEvent.blur(scopes, { relatedTarget: null });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+        });
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+
+        fireEvent.change(scopes, { target: { value: "openid lt.mcp3" } });
+        fireEvent.blur(scopes, { relatedTarget: null });
+        vi.mocked(updateMcpConnector).mockResolvedValue(
+            makeSummary({ oauthScopes: "openid lt.mcp3" }),
+        );
+        await act(async () => {
+            resolveSave(makeSummary({ oauthScopes: "openid" }));
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenCalledTimes(2);
+        expect(updateMcpConnector).toHaveBeenLastCalledWith(
+            "connector-1",
+            expect.objectContaining({ oauthScopes: "openid lt.mcp3" }),
+        );
+    });
+
+    it("saves committed client fields when the details are closed before the autosave", async () => {
+        vi.mocked(updateMcpConnector).mockResolvedValue(
+            makeSummary({ oauthScopes: "openid" }),
+        );
+        await openDrive();
+        const scopes = screen.getByLabelText("Scopes");
+        fireEvent.change(scopes, { target: { value: "openid" } });
+        fireEvent.blur(scopes, { relatedTarget: null });
+        await act(async () => {
+            fireEvent.click(
+                within(screen.getByRole("dialog")).getByRole("button", {
+                    name: "Close",
+                }),
+            );
+            await flushMicrotasks();
+        });
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+        expect(updateMcpConnector).toHaveBeenCalledWith(
+            "connector-1",
+            expect.objectContaining({ oauthScopes: "openid" }),
+        );
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+    });
+
+    async function openDriveWithSecret() {
+        const withClient = makeSummary({
+            oauthClientId: "mike",
+            hasOAuthClientSecret: true,
+        });
+        vi.mocked(listMcpConnectors).mockResolvedValue([withClient]);
+        vi.mocked(getMcpConnector).mockResolvedValue(withClient);
+        await openDrive();
+        return withClient;
+    }
+
+    const removeSecret = () =>
+        screen.getByRole("button", { name: "Remove the saved client secret" });
+
+    it("offers Remove for the secret only between other saves, and keeps a secret typed while removing", async () => {
+        let resolveSave!: (connector: McpConnectorSummary) => void;
+        vi.mocked(updateMcpConnector).mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveSave = resolve;
+                }),
+        );
+        const withClient = await openDriveWithSecret();
+        fireEvent.change(screen.getByPlaceholderText("Connector label"), {
+            target: { value: "Renamed" },
+        });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+        });
+        expect(removeSecret()).toBeDisabled();
+        await act(async () => {
+            resolveSave({ ...withClient, name: "Renamed" });
+            await flushMicrotasks();
+        });
+        expect(removeSecret()).not.toBeDisabled();
+
+        let resolveRemoval!: (connector: McpConnectorSummary) => void;
+        vi.mocked(updateMcpConnector).mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveRemoval = resolve;
+                }),
+        );
+        await act(async () => {
+            fireEvent.click(removeSecret());
+            await flushMicrotasks();
+        });
+        fireEvent.change(screen.getByLabelText("Client secret"), {
+            target: { value: "replacement" },
+        });
+        await act(async () => {
+            resolveRemoval({ ...withClient, name: "Renamed", hasOAuthClientSecret: false });
+            await flushMicrotasks();
+        });
+        expect(
+            (screen.getByLabelText("Client secret") as HTMLInputElement).value,
+        ).toBe("replacement");
+    });
+
+    it("shows a failed secret removal in the dialog", async () => {
+        vi.mocked(updateMcpConnector).mockRejectedValue(
+            new Error("private backend detail"),
+        );
+        await openDriveWithSecret();
+        await act(async () => {
+            fireEvent.click(removeSecret());
+            await flushMicrotasks();
+        });
+        expect(screen.getByText("Connector update failed")).toBeVisible();
+        expect(
+            screen.queryByText("private backend detail"),
+        ).not.toBeInTheDocument();
+    });
 });
 
 describe("ConnectorsPage add with an OAuth client", () => {
