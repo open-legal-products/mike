@@ -123,6 +123,27 @@ describe("RemoteAgentsSection sign-in", () => {
     expect(await screen.findByRole("button", { name: "Messages to LegalTwin: Never" })).toBeInTheDocument();
   });
 
+  it("keeps each agent busy until its own change ends, whatever another agent's does", async () => {
+    const first = signedIn();
+    const second = signedIn(agent({ id: "agent-2", name: "Conflicts" }));
+    vi.mocked(listA2aRemoteAgents).mockResolvedValue([first, second]);
+    let finishFirst: (value: A2aRemoteAgent) => void = () => {};
+    vi.mocked(signOutA2aAgent)
+      .mockImplementationOnce(() => new Promise((resolve) => (finishFirst = resolve)))
+      .mockResolvedValueOnce(agent({ id: "agent-2", name: "Conflicts" }));
+    render(<RemoteAgentsSection workspace={undefined} />);
+    const signOutFirst = await screen.findByRole("button", { name: "Sign out of LegalTwin" });
+    fireEvent.click(signOutFirst);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Sign out of Conflicts" }));
+    });
+    // The second agent's change ended; the first agent's is still under way.
+    expect(screen.queryByRole("button", { name: "Sign out of Conflicts" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Sign out of LegalTwin" })).toBeDisabled();
+    await act(async () => finishFirst(agent()));
+    expect(screen.queryByRole("button", { name: "Sign out of LegalTwin" })).toBeNull();
+  });
+
   it("keeps the token line for bearer agents", async () => {
     vi.mocked(listA2aRemoteAgents).mockResolvedValue([agent({ auth: "bearer", has_token: true, sign_in: null })]);
     render(<RemoteAgentsSection workspace={undefined} />);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import Link from "next/link";
 import { Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { modelDisplayName } from "@mike/client";
@@ -28,33 +28,26 @@ import {
 import { describeError, notifyError } from "@/app/lib/userFacingError";
 import { SCHEDULE_PRESETS, browserTimeZone, describeCron, formatAutomationTime } from "./automationFormat";
 import { SectionLoadError } from "./SectionLoadError";
+import { useAutomationList } from "./useAutomationList";
 
 const OPERATION = "settings.automation";
 const CUSTOM = "custom";
 
 export function SchedulesSection({ workspace }: { workspace: string | undefined }) {
-  const [schedules, setSchedules] = useState<RunSchedule[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const {
+    rows: schedules,
+    failed,
+    load,
+    change: setSchedules,
+  } = useAutomationList(
+    useCallback(() => listRunSchedules(workspace), [workspace]),
+    (error) => notifyError(error, { action: "load your schedules", operation: OPERATION }),
+  );
   /** The schedule being edited, or "new" while one is being made. */
   const [editing, setEditing] = useState<RunSchedule | "new" | null>(null);
   const [deleting, setDeleting] = useState<RunSchedule | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [startedId, setStartedId] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setFailed(false);
-    try {
-      setSchedules(await listRunSchedules(workspace));
-    } catch (error) {
-      setFailed(true);
-      notifyError(error, { action: "load your schedules", operation: OPERATION });
-    }
-  }, [workspace]);
-
-  useEffect(() => {
-    setSchedules(null);
-    void load();
-  }, [load]);
 
   async function toggle(schedule: RunSchedule, enabled: boolean) {
     setBusyId(schedule.id);

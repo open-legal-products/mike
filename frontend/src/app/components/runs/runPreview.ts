@@ -48,7 +48,9 @@ function stepFor(event: AssistantEvent): { label: string; failed: boolean } | nu
     case "error":
       return { label: "Ran into an error", failed: true };
     default:
-      return event.type.startsWith("courtlistener_") ? { label: "Searched case law", failed: false } : null;
+      return event.type.startsWith("courtlistener_")
+        ? { label: "Searched case law", failed: "error" in event && Boolean(event.error) }
+        : null;
   }
 }
 

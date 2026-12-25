@@ -233,7 +233,7 @@ export function RunPreviewPanel({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className={`min-h-0 flex-1 overflow-y-auto ${asPage ? "px-3 pb-4 pt-1" : "px-5 pb-5 pt-4"}`}>
-        <RunStatusText run={run} />
+        <RunStatusText run={run} live />
         <h2 className="mt-1.5 font-serif text-lg font-medium text-gray-900 [overflow-wrap:anywhere]">{title}</h2>
         <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500">
           <span className="inline-flex min-w-0 items-center gap-1 [overflow-wrap:anywhere]">

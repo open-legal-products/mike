@@ -24,6 +24,7 @@ import { signInWithPopup } from "@/app/lib/oauthPopup";
 import { notifyError, reportFault } from "@/app/lib/userFacingError";
 import { AgentRowSkeleton } from "./AgentRowSkeleton";
 import { SectionLoadError } from "./SectionLoadError";
+import { useAutomationList } from "./useAutomationList";
 
 const OPERATION = "settings.automation";
 
@@ -64,12 +65,22 @@ const DELIVERY_TEXT: Record<A2aRemoteAgent["delivery"], string> = {
 
 /** Remote A2A agents the assistant may delegate to, each message approved. */
 export function RemoteAgentsSection({ workspace }: { workspace: string | undefined }) {
-  const [agents, setAgents] = useState<A2aRemoteAgent[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const {
+    rows: agents,
+    failed,
+    load,
+    change: setAgents,
+  } = useAutomationList(
+    useCallback(() => listA2aRemoteAgents(workspace), [workspace]),
+    (error) => notifyError(error, { action: "load your remote agents", operation: OPERATION }),
+  );
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<A2aRemoteAgent | null>(null);
   const [deleting, setDeleting] = useState<A2aRemoteAgent | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  // Agents with a change under way, each on its own: one agent's request
+  // ending does not free another's controls.
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const isBusy = (agentId: string) => busyIds.has(agentId);
   const [signingInId, setSigningInId] = useState<string | null>(null);
   const signInAbort = useRef<AbortController | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -89,32 +100,22 @@ export function RemoteAgentsSection({ workspace }: { workspace: string | undefin
       ?.focus();
   }, [signingInId]);
 
-  const load = useCallback(async () => {
-    setFailed(false);
-    try {
-      setAgents(await listA2aRemoteAgents(workspace));
-    } catch (error) {
-      setFailed(true);
-      notifyError(error, { action: "load your remote agents", operation: OPERATION });
-    }
-  }, [workspace]);
-
-  useEffect(() => {
-    setAgents(null);
-    void load();
-  }, [load]);
-
   const replace = (updated: A2aRemoteAgent) =>
     setAgents((current) => current?.map((row) => (row.id === updated.id ? updated : row)) ?? null);
 
   async function run(agent: A2aRemoteAgent, action: string, task: () => Promise<void>) {
-    setBusyId(agent.id);
+    if (busyIds.has(agent.id)) return;
+    setBusyIds((current) => new Set(current).add(agent.id));
     try {
       await task();
     } catch (error) {
       notifyError(error, { action, operation: OPERATION });
     } finally {
-      setBusyId(null);
+      setBusyIds((current) => {
+        const next = new Set(current);
+        next.delete(agent.id);
+        return next;
+      });
     }
   }
 
@@ -196,7 +197,7 @@ export function RemoteAgentsSection({ workspace }: { workspace: string | undefin
                           size="xs"
                           aria-label={`${agent.sign_in.signed_in ? "Sign in again" : "Sign in"} to ${agent.name}`}
                           data-sign-in-agent={agent.id}
-                          disabled={busyId === agent.id || signingInId !== null}
+                          disabled={isBusy(agent.id) || signingInId !== null}
                           onClick={() => signIn(agent)}
                         >
                           <LogIn aria-hidden="true" className="size-3" />
@@ -207,7 +208,7 @@ export function RemoteAgentsSection({ workspace }: { workspace: string | undefin
                             type="button"
                             className="rounded text-xs text-gray-500 underline-offset-2 hover:text-gray-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400 disabled:cursor-not-allowed disabled:opacity-40"
                             aria-label={`Sign out of ${agent.name}`}
-                            disabled={busyId === agent.id}
+                            disabled={isBusy(agent.id)}
                             onClick={() =>
                               void run(agent, "sign out of this agent", async () =>
                                 replace(await signOutA2aAgent(agent.id, workspace)),
@@ -226,8 +227,8 @@ export function RemoteAgentsSection({ workspace }: { workspace: string | undefin
                 <PermissionSelect
                   label={`Messages to ${agent.name}`}
                   value={!agent.enabled ? "never" : agent.permission === "allow" ? "allow" : "ask"}
-                  disabled={busyId === agent.id}
-                  busy={busyId === agent.id}
+                  disabled={isBusy(agent.id)}
+                  busy={isBusy(agent.id)}
                   onChange={(permission) =>
                     void run(agent, "change this agent", async () =>
                       replace(
@@ -246,7 +247,7 @@ export function RemoteAgentsSection({ workspace }: { workspace: string | undefin
                   tone="white"
                   size="icon-xs"
                   aria-label={`Read ${agent.name}'s agent card again`}
-                  disabled={busyId === agent.id}
+                  disabled={isBusy(agent.id)}
                   onClick={() =>
                     void run(agent, "refresh this agent", async () =>
                       replace(await refreshA2aRemoteAgent(agent.id, workspace)),
@@ -259,7 +260,7 @@ export function RemoteAgentsSection({ workspace }: { workspace: string | undefin
                   tone="white"
                   size="icon-xs"
                   aria-label={`Edit ${agent.name}`}
-                  disabled={busyId === agent.id}
+                  disabled={isBusy(agent.id)}
                   onClick={() => setEditing(agent)}
                 >
                   <Pencil aria-hidden="true" className="size-3" />
@@ -268,7 +269,7 @@ export function RemoteAgentsSection({ workspace }: { workspace: string | undefin
                   tone="white"
                   size="icon-xs"
                   aria-label={`Remove ${agent.name}`}
-                  disabled={busyId === agent.id}
+                  disabled={isBusy(agent.id)}
                   onClick={() => setDeleting(agent)}
                 >
                   <Trash2 aria-hidden="true" className="size-3" />
@@ -306,7 +307,7 @@ export function RemoteAgentsSection({ workspace }: { workspace: string | undefin
         message={`Mike will no longer offer "${deleting?.name ?? ""}", messages to it waiting for approval will not be sent, and tasks it is still working on are cancelled.`}
         confirmLabel="Remove"
         confirmVariant="danger"
-        confirmStatus={deleting && busyId === deleting.id ? "loading" : "idle"}
+        confirmStatus={deleting && isBusy(deleting.id) ? "loading" : "idle"}
         onConfirm={() => {
           if (!deleting) return;
           const target = deleting;

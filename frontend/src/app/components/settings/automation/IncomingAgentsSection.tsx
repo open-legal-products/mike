@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Check, Copy, Plus, Trash2 } from "lucide-react";
 import { GlassCardUI, NoticeCardUI, PillButtonUI } from "@mike/ui";
 import { Modal } from "@/app/components/modals/Modal";
@@ -19,31 +19,24 @@ import { notifyError } from "@/app/lib/userFacingError";
 import { formatAutomationTime } from "./automationFormat";
 import { AgentRowSkeleton } from "./AgentRowSkeleton";
 import { SectionLoadError } from "./SectionLoadError";
+import { useAutomationList } from "./useAutomationList";
 
 const OPERATION = "settings.automation";
 
 /** Agents that may start runs in Mike over A2A, one token each. */
 export function IncomingAgentsSection({ workspace }: { workspace: string | undefined }) {
-  const [clients, setClients] = useState<A2aClient[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const {
+    rows: clients,
+    failed,
+    load,
+    change: setClients,
+  } = useAutomationList(
+    useCallback(() => listA2aClients(workspace), [workspace]),
+    (error) => notifyError(error, { action: "load your incoming agents", operation: OPERATION }),
+  );
   const [adding, setAdding] = useState(false);
   const [deleting, setDeleting] = useState<A2aClient | null>(null);
   const [busy, setBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    setFailed(false);
-    try {
-      setClients(await listA2aClients(workspace));
-    } catch (error) {
-      setFailed(true);
-      notifyError(error, { action: "load your incoming agents", operation: OPERATION });
-    }
-  }, [workspace]);
-
-  useEffect(() => {
-    setClients(null);
-    void load();
-  }, [load]);
 
   async function confirmDelete() {
     if (!deleting) return;
@@ -137,6 +130,7 @@ function NewTokenModal({
   const [saving, setSaving] = useState(false);
   const [token, setToken] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const formId = "new-a2a-token-form";
 
   async function submit() {
@@ -155,11 +149,14 @@ function NewTokenModal({
 
   async function copy() {
     if (!token) return;
+    setCopyFailed(false);
     try {
       await navigator.clipboard.writeText(token);
       setCopied(true);
     } catch {
+      // The token is shown only here, once: say how to keep it anyway.
       setCopied(false);
+      setCopyFailed(true);
     }
   }
 
@@ -185,7 +182,7 @@ function NewTokenModal({
         <div className="space-y-3">
           <NoticeCardUI tone="info" title="Copy this token now" message="Mike shows it only once." />
           <div className="flex items-start gap-2">
-            <code className="min-w-0 flex-1 rounded-lg bg-gray-50 px-3 py-2 font-mono text-xs text-gray-800 [overflow-wrap:anywhere]">
+            <code className="min-w-0 flex-1 select-all rounded-lg bg-gray-50 px-3 py-2 font-mono text-xs text-gray-800 [overflow-wrap:anywhere]">
               {token}
             </code>
             <PillButtonUI tone="white" size="sm" onClick={() => void copy()}>
@@ -193,6 +190,11 @@ function NewTokenModal({
               {copied ? "Copied" : "Copy"}
             </PillButtonUI>
           </div>
+          {copyFailed && (
+            <p role="alert" className="text-xs text-gray-600">
+              Couldn’t copy. Select the token and copy it manually.
+            </p>
+          )}
           <p className="text-sm text-gray-500">
             The agent sends it as <span className="font-mono">Authorization: Bearer …</span> to {a2aEndpointUrl()}.
           </p>

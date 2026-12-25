@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { loadAssistantChat } from "@/app/lib/assistantTurns";
+import { notifyError } from "@/app/lib/userFacingError";
 import type {
     ChatDetailOut,
     Message,
@@ -81,12 +82,17 @@ export function messagesFingerprint(messages: Message[]): string {
         .join("|");
 }
 
-/** Reload the chat and hand it on, unless the caller has moved on. */
+/**
+ * Reload the chat and hand it on, unless the caller has moved on. A failed
+ * reload leaves the chat on screen as it was and is passed to `onFailure`
+ * (by default it is retried on the next tick).
+ */
 function reloadChat(
     id: string,
     isCancelled: () => boolean,
     messagesRef: { current: Message[] },
     onLoadedRef: { current: (detail: ChatDetailOut, messagesChanged: boolean) => void },
+    onFailure: (error: unknown) => void = () => undefined,
 ) {
     return loadAssistantChat(id)
         .then((detail) => {
@@ -96,10 +102,17 @@ function reloadChat(
                 messagesFingerprint(messagesRef.current);
             onLoadedRef.current(detail, changed);
         })
-        // A failed reload is retried on the next tick; the chat on screen
-        // stays as it was.
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+            if (!isCancelled()) onFailure(error);
+        });
 }
+
+/**
+ * When the check after this tab's turn is tried again if it fails: until it
+ * succeeds, nothing else polls the chat (its status is not known to say
+ * anything may write).
+ */
+export const TURN_END_RETRY_MS = [5_000, 15_000] as const;
 
 /**
  * Keeps an open chat current while an agent run or a remote agent works in
@@ -144,9 +157,23 @@ export function useOpenRunRefresh({
         wasPaused.current = paused;
         if (!ended || !chatId || runMayWriteChat(status)) return;
         let cancelled = false;
-        const timer = setTimeout(() => {
-            void reloadChat(chatId, () => cancelled, messagesRef, onLoadedRef);
-        }, TURN_END_RECHECK_MS);
+        let timer: ReturnType<typeof setTimeout>;
+        const check = (attempt: number) => {
+            void reloadChat(chatId, () => cancelled, messagesRef, onLoadedRef, (error) => {
+                const retryIn = TURN_END_RETRY_MS[attempt];
+                if (retryIn !== undefined) {
+                    timer = setTimeout(() => check(attempt + 1), retryIn);
+                    return;
+                }
+                // Answers remote agents send back would not show without a
+                // reload: say so rather than wait silently.
+                notifyError(error, {
+                    action: "check this chat for new answers",
+                    operation: "chat.open_run_refresh",
+                });
+            });
+        };
+        timer = setTimeout(() => check(0), TURN_END_RECHECK_MS);
         return () => {
             cancelled = true;
             clearTimeout(timer);

@@ -39,6 +39,18 @@ describe("useWaitingRunCount", () => {
     await waitFor(() => expect(result.current).toBe(0));
   });
 
+  it("never shows an older read's answer after a newer one", async () => {
+    let resolveFirst: (count: number) => void = () => {};
+    vi.mocked(getWaitingRunCount)
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+      .mockResolvedValueOnce(0);
+    const { result } = renderHook(() => useWaitingRunCount(undefined));
+    act(() => notifyRunsChanged());
+    await waitFor(() => expect(getWaitingRunCount).toHaveBeenCalledTimes(2));
+    await act(async () => resolveFirst(2));
+    expect(result.current).toBe(0);
+  });
+
   it("never shows the previous workspace's count for the new one", async () => {
     let resolveSecond: (count: number) => void = () => {};
     vi.mocked(getWaitingRunCount)

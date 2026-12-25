@@ -27,13 +27,20 @@ import { useWorkspace } from "@/app/contexts/WorkspaceContext";
 import { cancelAgentRun, getAgentRun, listAgentRuns, type AgentRun, type AgentRunPage, type AgentRunPageCursor } from "@/app/lib/mikeApi";
 import { notifyError } from "@/app/lib/userFacingError";
 import { notifyRunsChanged } from "@/app/hooks/useWaitingRunCount";
-import { groupRunsByDay, isRunMoving, runSourceName, runTimeLabel } from "./runStatus";
+import { groupRunsByDay, isRunActive, isRunMoving, runSourceName, runTimeLabel } from "./runStatus";
 import { RunPreviewPanel, RunSourceIcon } from "./RunPreviewPanel";
 import { RunStatusText } from "./RunStatusText";
 
 const OPERATION = "runs.list";
 /** Re-read while something is still moving, so statuses do not go stale. */
 const ACTIVE_POLL_MS = 15_000;
+/**
+ * Re-read, less often, while runs wait for remote agents: an answer can
+ * complete such a run, or make it wait for the person, hours later.
+ */
+const AGENTS_POLL_MS = 60_000;
+/** Unfinished runs outside the first page re-read one by one on a refresh. */
+const MAX_RECONCILED_RUNS = 20;
 
 /** The query parameter that names the run shown beside the list. */
 const RUN_PARAM = "run";
@@ -41,14 +48,47 @@ const RUN_PARAM = "run";
 /**
  * A re-read first page, keeping the runs it no longer reaches while older
  * pages are loaded: new runs push the oldest of the first page out, and the
- * older pages start after where it used to end. A run that waited for the
- * person and no longer does is not kept: its old status would be wrong.
+ * older pages start after where it used to end. Runs re-read on their own
+ * (`fresh`) replace their old copies. A run that waited for the person and
+ * is not on the page any more is kept only as re-read: its old status would
+ * be wrong.
  */
-export function refreshFirstPage(previous: AgentRunPage | null, page: AgentRunPage, olderLoaded: boolean): AgentRunPage {
+export function refreshFirstPage(
+  previous: AgentRunPage | null,
+  page: AgentRunPage,
+  olderLoaded: boolean,
+  fresh: ReadonlyMap<string, AgentRun> = new Map(),
+): AgentRunPage {
   if (!previous || !olderLoaded) return page;
   const seen = new Set(page.runs.map((run) => run.id));
-  const pushedOut = previous.runs.filter((run) => !seen.has(run.id) && run.status !== "waiting_for_user");
+  const pushedOut = previous.runs
+    .filter((run) => !seen.has(run.id))
+    .map((run) => fresh.get(run.id) ?? run)
+    .filter((run) => run.status !== "waiting_for_user");
   return { runs: [...page.runs, ...pushedOut], next: page.next };
+}
+
+/**
+ * Re-read the unfinished runs a new first page does not carry (on older
+ * pages, or pushed out of the first), so a run cancelled or finished there
+ * does not keep its old status. One that cannot be read keeps its copy.
+ */
+async function rereadUnfinished(
+  runs: AgentRun[] | null,
+  page: AgentRunPage,
+  workspace: string | undefined,
+): Promise<Map<string, AgentRun>> {
+  const onPage = new Set(page.runs.map((run) => run.id));
+  const stale = (runs ?? []).filter((run) => !onPage.has(run.id) && isRunActive(run.status)).slice(0, MAX_RECONCILED_RUNS);
+  const reread = await Promise.all(
+    stale.map((run) =>
+      getAgentRun(run.id, workspace).then(
+        (current) => (current ? ([run.id, current] as const) : null),
+        () => null,
+      ),
+    ),
+  );
+  return new Map(reread.filter((entry): entry is readonly [string, AgentRun] => entry !== null));
 }
 
 /**
@@ -88,21 +128,31 @@ export function RunsPage() {
   const next = older ? older.next : (firstPage?.next ?? null);
   const olderLoaded = useRef(false);
   olderLoaded.current = older !== null;
+  const shownRuns = useRef<AgentRun[] | null>(null);
+  shownRuns.current = runs;
+
+  /** Read the first page again, with the unfinished runs it does not carry. */
+  const refresh = useCallback(async () => {
+    const page = await listAgentRuns(workspace);
+    const fresh = olderLoaded.current ? await rereadUnfinished(shownRuns.current, page, workspace) : new Map<string, AgentRun>();
+    if (shownWorkspace.current !== workspace) return;
+    setFirstPage((previous) => refreshFirstPage(previous, page, olderLoaded.current, fresh));
+    if (fresh.size)
+      setOlder((current) => current && { ...current, runs: current.runs.map((run) => fresh.get(run.id) ?? run) });
+    // Listing settles waiting runs, so the sidebar's count may change.
+    notifyRunsChanged();
+  }, [workspace]);
 
   const load = useCallback(async () => {
     setFailed(false);
     try {
-      const page = await listAgentRuns(workspace);
-      if (shownWorkspace.current !== workspace) return;
-      setFirstPage((previous) => refreshFirstPage(previous, page, olderLoaded.current));
-      // Listing settles waiting runs, so the sidebar's count may change.
-      notifyRunsChanged();
+      await refresh();
     } catch (error) {
       if (shownWorkspace.current !== workspace) return;
       setFailed(true);
       notifyError(error, { action: "load your runs", operation: OPERATION });
     }
-  }, [workspace]);
+  }, [refresh, workspace]);
 
   useEffect(() => {
     setFirstPage(null);
@@ -157,25 +207,25 @@ export function RunsPage() {
   // Until the linked run is read, show no run rather than flash another.
   const linkedPending = linkedNeeded && !linkedRead;
 
-  // A queued or running run changes on its own within minutes; one waiting
-  // for the person changes only when they act, which reloads the page.
-  const anyMoving = (runs?.some((run) => isRunMoving(run.status)) ?? false) || (picked !== null && isRunMoving(picked.status));
+  // A queued or running run changes on its own within minutes, and one
+  // waiting for remote agents when an answer comes back; one waiting for the
+  // person changes only when they act, which reloads the page.
+  const shown = [...(runs ?? []), ...(picked ? [picked] : [])];
+  const pollMs = shown.some((run) => isRunMoving(run.status))
+    ? ACTIVE_POLL_MS
+    : shown.some((run) => run.status === "waiting_for_agents")
+      ? AGENTS_POLL_MS
+      : null;
   useEffect(() => {
-    if (!anyMoving) return;
+    if (pollMs === null) return;
     const timer = setInterval(() => {
       if (document.visibilityState === "hidden") return;
-      listAgentRuns(workspace)
-        .then((page) => {
-          if (shownWorkspace.current !== workspace) return;
-          setFirstPage((previous) => refreshFirstPage(previous, page, olderLoaded.current));
-          notifyRunsChanged();
-        })
-        .catch(() => {
-          // The first load reports failures; a missed refresh stays quiet.
-        });
-    }, ACTIVE_POLL_MS);
+      refresh().catch(() => {
+        // The first load reports failures; a missed refresh stays quiet.
+      });
+    }, pollMs);
     return () => clearInterval(timer);
-  }, [anyMoving, workspace]);
+  }, [pollMs, refresh]);
 
   async function confirmCancel() {
     if (!cancelling) return;

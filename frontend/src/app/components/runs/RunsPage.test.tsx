@@ -384,6 +384,47 @@ describe("RunsPage", () => {
     expect(
       refreshFirstPage(previous, { runs: [nowDone], next: null }, true).runs,
     ).toEqual([nowDone, completed]);
+    // A run that left "Needs you" and was read again stays, as it is now.
+    const cancelled = { ...waiting, status: "canceled" as const };
+    expect(
+      refreshFirstPage(previous, { runs: [fresh], next: null }, true, new Map([[waiting.id, cancelled]])).runs,
+    ).toEqual([fresh, cancelled, completed]);
+  });
+
+  it("re-reads an unfinished run on an older page when the list refreshes, as after cancelling it", async () => {
+    const cursor = { before_created_at: "2026-12-24T08:00:00.123456+00:00", before_id: "run-1" };
+    const olderRunning = makeRun({ id: "run-old", chat_title: "Last week's digest", status: "running", finished_at: null, created_at: "2026-12-17T08:00:00Z" });
+    vi.mocked(listAgentRuns)
+      .mockResolvedValueOnce({ runs: [completed], next: cursor })
+      .mockResolvedValueOnce({ runs: [olderRunning], next: null })
+      .mockResolvedValue({ runs: [completed], next: cursor });
+    vi.mocked(getAgentRun).mockResolvedValue({ ...olderRunning, status: "canceled" });
+    // The page's poll, run by hand.
+    const polls: (() => void)[] = [];
+    const realSetInterval = window.setInterval;
+    const spy = vi.spyOn(window, "setInterval").mockImplementation(((handler: () => void, ms?: number) => {
+      if (ms === 15_000) {
+        polls.push(handler);
+        return 0;
+      }
+      return realSetInterval(handler, ms);
+    }) as typeof window.setInterval);
+    try {
+      await renderPage();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+      });
+      expect(screen.getAllByText("Running").length).toBeGreaterThan(0);
+      // The running row keeps the page polling; the refresh reads it again.
+      await act(async () => {
+        polls.at(-1)?.();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(getAgentRun).toHaveBeenCalledWith("run-old", undefined);
+      expect(screen.queryAllByText("Running")).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   describe("on a phone", () => {

@@ -18,10 +18,25 @@ const TEXT_CLASS: Partial<Record<AgentRunStatus, string>> = {
   running: "text-blue-700",
 };
 
-/** A run's status in plain words, with a dot that tells them apart at a glance. */
-export function RunStatusText({ run, className = "text-sm" }: { run: Pick<AgentRun, "status">; className?: string }) {
+/**
+ * A run's status in plain words, with a dot that tells them apart at a
+ * glance. `live` announces a change politely to screen readers: for the one
+ * run being looked at, whose status polling can change without focus moving.
+ */
+export function RunStatusText({
+  run,
+  className = "text-sm",
+  live = false,
+}: {
+  run: Pick<AgentRun, "status">;
+  className?: string;
+  live?: boolean;
+}) {
   return (
-    <span className={`inline-flex items-center gap-1.5 ${TEXT_CLASS[run.status] ?? "text-gray-700"} ${className}`}>
+    <span
+      {...(live ? { role: "status" } : {})}
+      className={`inline-flex items-center gap-1.5 ${TEXT_CLASS[run.status] ?? "text-gray-700"} ${className}`}
+    >
       <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${DOT_CLASS[run.status]}`} />
       {runStatusLabel(run.status)}
     </span>

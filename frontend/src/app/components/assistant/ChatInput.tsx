@@ -534,7 +534,9 @@ function ChatInputForChatImpl(
             void handleDroppedFiles(files);
         },
         addExcerpt: (excerpt: MessageExcerpt) => {
-            if (!composerOpen) return;
+            // A run answering in the chat only holds back sending: the
+            // excerpt waits in the draft until the composer opens again.
+            if (canSend !== true || chatLoading) return;
             setExcerpts((prev) =>
                 prev.some(
                     (e) => e.text === excerpt.text && e.note === excerpt.note,

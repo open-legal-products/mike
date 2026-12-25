@@ -38,11 +38,15 @@ export function useWaitingRunCount(
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
+    // Reads can overlap (the interval, a change, the page showing again):
+    // only the latest one's answer is shown, never an older one after it.
+    let latest = 0;
     const read = () => {
       if (document.visibilityState === "hidden") return;
+      const own = ++latest;
       getWaitingRunCount(workspace)
         .then((count) => {
-          if (!cancelled) setState({ workspace, count });
+          if (!cancelled && own === latest) setState({ workspace, count });
         })
         .catch(() => {
           // The Runs page reports failures; the sidebar count stays quiet.

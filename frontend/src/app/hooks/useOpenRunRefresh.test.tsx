@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadAssistantChat } from "../lib/assistantTurns";
+import { notifyError } from "../lib/userFacingError";
 import type {
     ChatDetailOut,
     Message,
@@ -11,12 +12,14 @@ import {
     REMOTE_WAIT_REFRESH_MS,
     backgroundWorkText,
     TURN_END_RECHECK_MS,
+    TURN_END_RETRY_MS,
     messagesFingerprint,
     runMayWriteChat,
     useOpenRunRefresh,
 } from "./useOpenRunRefresh";
 
 vi.mock("../lib/assistantTurns", () => ({ loadAssistantChat: vi.fn() }));
+vi.mock("../lib/userFacingError", () => ({ notifyError: vi.fn() }));
 
 const message = (id: string, content = "hi"): Message => ({
     id,
@@ -205,6 +208,37 @@ describe("useOpenRunRefresh", () => {
         });
         expect(loadAssistantChat).toHaveBeenCalledTimes(1);
         expect(onLoaded.mock.calls[0][0].open_run_status).toBe("waiting_for_agents");
+    });
+
+    it("tries the check after this tab's turn again when it fails, and says so when it keeps failing", async () => {
+        vi.mocked(loadAssistantChat)
+            .mockRejectedValueOnce(new Error("offline"))
+            .mockResolvedValueOnce(detail([message("a")], "waiting_for_agents"));
+        const onLoaded = vi.fn();
+        const { rerender } = renderHook(
+            (props: { paused: boolean }) =>
+                useOpenRunRefresh({ chatId: "c1", status: null, paused: props.paused, currentMessages: [message("a")], onLoaded }),
+            { initialProps: { paused: true } },
+        );
+        rerender({ paused: false });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(TURN_END_RECHECK_MS);
+        });
+        expect(onLoaded).not.toHaveBeenCalled();
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(TURN_END_RETRY_MS[0]);
+        });
+        expect(onLoaded.mock.calls[0][0].open_run_status).toBe("waiting_for_agents");
+        expect(notifyError).not.toHaveBeenCalled();
+
+        vi.mocked(loadAssistantChat).mockRejectedValue(new Error("offline"));
+        rerender({ paused: true });
+        rerender({ paused: false });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(TURN_END_RECHECK_MS + TURN_END_RETRY_MS[0] + TURN_END_RETRY_MS[1]);
+        });
+        expect(loadAssistantChat).toHaveBeenCalledTimes(5);
+        expect(notifyError).toHaveBeenCalledTimes(1);
     });
 
     it("ignores a reload that lands after the chat closed", async () => {

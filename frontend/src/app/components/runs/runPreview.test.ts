@@ -98,6 +98,20 @@ describe("summarizeRunChat", () => {
     ]);
   });
 
+  it("marks a case-law fetch that failed, apart from the searches that worked", () => {
+    const events = [
+      { type: "courtlistener_search", query: "negligence" } as unknown as AssistantEvent,
+      { type: "courtlistener_get_cases", cluster_ids: [1], case_count: 0, opinion_count: 0, error: "Something went wrong." } as unknown as AssistantEvent,
+      { type: "courtlistener_get_cases", cluster_ids: [2], case_count: 1, opinion_count: 1 } as unknown as AssistantEvent,
+    ];
+    const { steps } = summarizeRunChat([user("Go"), assistant("a1", "Done.", events)], "a1");
+    expect(steps).toEqual([
+      { label: "Searched case law", failed: false, count: 1 },
+      { label: "Searched case law", failed: true, count: 1 },
+      { label: "Searched case law", failed: false, count: 1 },
+    ]);
+  });
+
   it("shows the approval a run waits for, with its arguments", () => {
     const ask = {
       type: "ask_inputs",
