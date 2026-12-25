@@ -37,6 +37,7 @@ import {
     type A2aTaskState,
     type JsonRpcError,
 } from "../../lib/a2a/protocol";
+import { readableChatIds } from "../../lib/access";
 import { assistantAnswerText, assistantMessageContent } from "../../lib/agentRunChats";
 import type { Db } from "../../lib/supabase";
 import {
@@ -44,6 +45,7 @@ import {
     getAgentRun,
     refreshAgentRun,
     runOwnerEmail,
+    settleWaitingRuns,
     startAgentRun,
     type AgentRunRow,
 } from "../runs/runs.service";
@@ -181,9 +183,22 @@ async function taskOf(db: Db, run: AgentRunRow, options: { artifacts?: boolean }
 async function clientRun(db: Db, client: A2aClientRow, taskId: unknown): Promise<AgentRunRow> {
     if (typeof taskId !== "string" || !taskId) throw new A2aRpcError(A2A_ERRORS.invalidParams, "params.id is required.");
     const run = /^[0-9a-f-]{36}$/i.test(taskId) ? await getAgentRun(db, taskId) : null;
-    // Another client's task reads as missing.
+    // Another client's task reads as missing, and so does one whose chat
+    // the token's person can no longer read (its answer comes from there).
     if (!run || run.a2a_client_id !== client.id) throw new A2aRpcError(A2A_ERRORS.taskNotFound, "Task not found.");
+    if (!(await readableRunChats(db, client, [run])).has(run.chat_id))
+        throw new A2aRpcError(A2A_ERRORS.taskNotFound, "Task not found.");
     return refreshAgentRun(db, run);
+}
+
+/** The runs' chats the token's person can read now. */
+async function readableRunChats(db: Db, client: A2aClientRow, runs: Pick<AgentRunRow, "chat_id">[]): Promise<Set<string>> {
+    return readableChatIds(
+        db,
+        runs.map((run) => run.chat_id),
+        client.user_id,
+        await runOwnerEmail(db, client.user_id),
+    );
 }
 
 async function latestContextRun(db: Db, client: A2aClientRow, contextId: string): Promise<AgentRunRow | null> {
@@ -291,6 +306,15 @@ async function listTasks(db: Db, client: A2aClientRow, params: Record<string, un
     const requested = typeof params.pageSize === "number" ? Math.trunc(params.pageSize) : 50;
     const pageSize = Math.min(Math.max(requested, 1), MAX_LIST_PAGE);
     const offset = typeof params.pageToken === "string" && /^\d{1,6}$/.test(params.pageToken) ? Number(params.pageToken) : 0;
+    // Settle the client's waiting runs first, so the status filter, the
+    // page and the count all read the same, current statuses.
+    const { data: waiting, error: waitingError } = await db
+        .from("agent_runs")
+        .select("id, chat_id, status, expires_at")
+        .eq("a2a_client_id", client.id)
+        .in("status", ["waiting_for_user", "waiting_for_agents"]);
+    if (waitingError) throw waitingError;
+    await settleWaitingRuns(db, (waiting ?? []) as AgentRunRow[]);
     let query = db
         .from("agent_runs")
         .select("*", { count: "exact" })
@@ -309,12 +333,16 @@ async function listTasks(db: Db, client: A2aClientRow, params: Record<string, un
     }
     const { data, error, count } = await query;
     if (error) throw error;
-    const runs = await Promise.all(((data ?? []) as AgentRunRow[]).map((run) => refreshAgentRun(db, run)));
+    const rows = (data ?? []) as AgentRunRow[];
+    // A task whose chat the person can no longer read is left out; the page
+    // token still counts it, so the next page starts after it.
+    const readable = await readableRunChats(db, client, rows);
+    const runs = rows.filter((run) => readable.has(run.chat_id));
     const tasks = await Promise.all(runs.map((run) => taskOf(db, run, { artifacts: params.includeArtifacts === true })));
-    const totalSize = count ?? tasks.length;
+    const totalSize = count ?? rows.length;
     return {
         tasks,
-        nextPageToken: offset + tasks.length < totalSize ? String(offset + tasks.length) : "",
+        nextPageToken: offset + rows.length < totalSize ? String(offset + rows.length) : "",
         pageSize,
         totalSize,
     };

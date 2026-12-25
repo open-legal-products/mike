@@ -852,11 +852,14 @@ export function buildMessages(
   const stamp = userMessageStamper(messages, time);
   for (const [index, msg] of messages.entries()) {
     let content = msg.content ?? "";
-    if (msg.role === "user" && nonce && content.startsWith(`${REMOTE_RESULTS_LABEL}\n\n`)) {
+    const resultsAt = msg.role === "user" && nonce ? remoteResultsStart(content) : -1;
+    if (resultsAt >= 0 && nonce) {
       // Remote agents' results are external data in a user-role message:
       // fenced, on every turn that replays them, like other untrusted text.
-      const results = content.slice(REMOTE_RESULTS_LABEL.length + 2);
-      content = `${REMOTE_RESULTS_LABEL}\n\n${spotlight(results, nonce)}`;
+      // A record of earlier tool activity put before them
+      // (enrichWithPriorEvents) is trusted and stays outside the fence.
+      const results = content.slice(resultsAt + REMOTE_RESULTS_LABEL.length + 2);
+      content = `${content.slice(0, resultsAt)}${REMOTE_RESULTS_LABEL}\n\n${spotlight(results, nonce)}`;
     }
     if (msg.role === "user" && msg.skill) {
       // Skill titles are user-controlled; spotlight them.
@@ -891,6 +894,19 @@ export function buildMessages(
     );
   }
   return formatted;
+}
+
+/**
+ * Where remote agents' results start in a stored user message: at its start,
+ * or after the record of earlier tool activity enrichment put before them.
+ * -1 for any other message.
+ */
+function remoteResultsStart(content: string): number {
+  const head = `${REMOTE_RESULTS_LABEL}\n\n`;
+  if (content.startsWith(head)) return 0;
+  if (!content.startsWith(PRIOR_TOOL_ACTIVITY_RECORD_HEADER)) return -1;
+  const at = content.indexOf(`\n\n${head}`);
+  return at < 0 ? -1 : at + 2;
 }
 
 /**

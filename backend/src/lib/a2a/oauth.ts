@@ -567,7 +567,7 @@ export async function completeA2aSignIn(
         throw new A2aRemoteError("The sign-in server did not accept the sign-in.", null, { cause });
     }
     const now = Date.now();
-    const { error: saveError } = await db
+    let save = db
         .from("user_a2a_agent_oauth")
         .update({
             ...(client.source === "registered"
@@ -586,8 +586,25 @@ export async function completeA2aSignIn(
             signed_in_at: iso(now),
             updated_at: iso(now),
         })
-        .eq("agent_id", row.agent_id);
+        .eq("agent_id", row.agent_id)
+        // The server and client the code was exchanged with must still be
+        // the agent's: a change while the exchange ran voids this sign-in.
+        .eq("token_endpoint", row.token_endpoint);
+    for (const column of ["issuer", "client_source", "client_id"] as const) {
+        const value = row[column];
+        save = value == null ? save.is(column, null) : save.eq(column, value);
+    }
+    const { data: saved, error: saveError } = await save.select("agent_id");
     if (saveError) throw saveError;
+    if (!saved?.length)
+        throw new A2aRemoteError("Mike's client at the sign-in server changed. Start the sign-in again.");
+    // A sign-in is the person using the agent: its stored credentials are
+    // not idle (storedCredentials). A token refresh does not count.
+    const { error: touchError } = await db
+        .from("user_a2a_agents")
+        .update({ updated_at: iso(now) })
+        .eq("id", row.agent_id);
+    if (touchError) throw touchError;
     return { agentId: row.agent_id };
 }
 
@@ -657,7 +674,7 @@ async function refreshUnderLease(db: Db, row: A2aOAuthRow): Promise<string> {
             .eq("grant_id", row.grant_id);
         throw new A2aRemoteError("The agent's sign-in server could not be reached.", null, { cause: error });
     }
-    const { error } = await db
+    const { data: renewed, error } = await db
         .from("user_a2a_agent_oauth")
         .update({
             ...sealed(tokens.accessToken, "access_token"),
@@ -669,8 +686,11 @@ async function refreshUnderLease(db: Db, row: A2aOAuthRow): Promise<string> {
         })
         .eq("agent_id", row.agent_id)
         // A sign-in made while this refresh ran keeps its own tokens.
-        .eq("grant_id", row.grant_id);
+        .eq("grant_id", row.grant_id)
+        .select("agent_id");
     if (error) throw error;
+    // Signed out (or in again) while the refresh ran: this grant is gone.
+    if (!renewed?.length) throw new A2aSignInRequiredError();
     return tokens.accessToken;
 }
 

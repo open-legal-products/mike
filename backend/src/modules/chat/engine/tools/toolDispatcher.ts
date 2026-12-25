@@ -700,7 +700,8 @@ export async function runToolCalls(
                     tc.function.name,
                     args,
                     db,
-                    { chatId: options.chatId },
+                    // A Stop while the send is prepared sends nothing.
+                    { chatId: options.chatId, signal: options.signal },
                   )
               : isA2aToolName(tc.function.name)
                 ? // Without a chat there is nowhere for the answer to arrive.

@@ -303,7 +303,10 @@ async function prepareA2aCall(
 /**
  * Whether a message to the agent waits for approval: unless the person chose
  * "Always allow" for it. A turn that uses someone else's shared skill asks
- * regardless, as it does for connector writes (requiresWriteApproval).
+ * regardless, as it does for connector writes (requiresWriteApproval). A
+ * run's chat (owner.unattended) does not ask for an "Always allow" agent:
+ * that is the person's choice about this one agent, made ahead of time,
+ * unlike a connector's write setting (docs/connectors.md).
  */
 function a2aCallNeedsApproval(owner: ConnectorOwner, row: A2aAgentRow): boolean {
     return owner.forceWriteApproval === true || row.permission !== "allow";
@@ -333,7 +336,7 @@ export async function executeA2aToolCall(
     toolName: string,
     args: Record<string, unknown>,
     db: Db,
-    where: { chatId: string },
+    where: SendWhere,
 ): Promise<McpToolCallResult> {
     const prepared = await prepareA2aCall(owner, toolName, args, db, where);
     if (prepared.type === "result") return prepared;
@@ -504,12 +507,53 @@ export async function executeApprovedA2aCall(
     return sendA2aCall(owner, item, db, where, item.id);
 }
 
+/**
+ * The chat a message is sent from, and the turn's stop signal: a turn
+ * stopped before the message goes out sends nothing.
+ */
+type SendWhere = { chatId: string; signal?: AbortSignal };
+
+/**
+ * Sends to an agent from a chat that are under way in this process. The
+ * open-task check below reads the database, which does not show a send
+ * whose answer has not come back yet: two subagents of one turn could both
+ * pass it. A chat's turns run one at a time, so a process-local reservation
+ * is enough to keep one message to an agent out per chat.
+ */
+const sendsUnderWay = new Set<string>();
+
 /** Sends a reviewed or always-allowed message; `approvalId` names the approval it came from. */
 async function sendA2aCall(
     owner: ConnectorOwner,
     item: ConnectorApprovalItem,
     db: Db,
-    where: { chatId: string },
+    where: SendWhere,
+    approvalId: string | null,
+): Promise<McpToolCallResult> {
+    const binding = item.binding;
+    const key = binding.type === "a2a" ? `${where.chatId}:${binding.agent_id}` : null;
+    if (key && sendsUnderWay.has(key)) {
+        const row = await resolveAgent(owner, item.tool_name, db);
+        const result = errorResult(
+            row,
+            item.tool_name,
+            "Another message to this agent from this conversation is being sent. Nothing was sent; wait for its answer.",
+        );
+        return approvalId ? { ...result, event: { ...result.event, approval_id: approvalId } } : result;
+    }
+    if (key) sendsUnderWay.add(key);
+    try {
+        return await sendReservedA2aCall(owner, item, db, where, approvalId);
+    } finally {
+        if (key) sendsUnderWay.delete(key);
+    }
+}
+
+async function sendReservedA2aCall(
+    owner: ConnectorOwner,
+    item: ConnectorApprovalItem,
+    db: Db,
+    where: SendWhere,
     approvalId: string | null,
 ): Promise<McpToolCallResult> {
     const binding = item.binding;
@@ -563,6 +607,12 @@ async function sendA2aCall(
         if (error instanceof A2aSignInRequiredError) return withApproval(signInFirstResult(row, item.tool_name));
         return withApproval(failedExchange(row, item.tool_name, error));
     }
+    // Stopped while the agent, its open tasks and its credential were read:
+    // nothing has gone out yet. Once sent, the send is not aborted, so a
+    // task the agent accepted is still recorded and waited for.
+    if (where.signal?.aborted)
+        return withApproval(errorResult(row, item.tool_name, "The turn was stopped. Nothing was sent."));
+    const sentAt = new Date().toISOString();
     let outcome: A2aOutcome;
     try {
         outcome = await withA2aCredentials(
@@ -622,7 +672,44 @@ async function sendA2aCall(
         await cancelA2aTask(row.endpoint_url, headers, handed.taskId).catch(() => undefined);
         throw error;
     }
+    // A run cancelled while the message was out stops its chat's remote
+    // tasks (cancelAgentRun) but could not see this one yet: checked after
+    // recording it, so either the cancellation or this check catches it.
+    if (await runCancelledDuring(db, where.chatId, sentAt)) {
+        await cancelChatRemoteTasks(db, where.chatId, { rowIds: [rowId] });
+        return withApproval(
+            errorResult(
+                row,
+                item.tool_name,
+                "The run was cancelled while the message was sent. Mike asked the agent to cancel the task.",
+            ),
+        );
+    }
     return withApproval(handedOffResult(row, item.tool_name, item.title, handed));
+}
+
+/**
+ * How long a run's turn may go on after its run was cancelled: the worker
+ * notices within its cancel poll (runs.execute.ts, 5 seconds) and stops
+ * the turn, whose stop signal is checked before a message goes out.
+ */
+const CANCEL_NOTICE_MS = 15_000;
+
+/**
+ * Whether the chat's run was cancelled while a message was out, or so
+ * shortly before that the run's own turn had not stopped yet.
+ */
+async function runCancelledDuring(db: Db, chatId: string, sentAt: string): Promise<boolean> {
+    const { data, error } = await db
+        .from("agent_runs")
+        .select("status, finished_at")
+        .eq("chat_id", chatId)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+    if (error) throw error;
+    if (data?.status !== "canceled" || typeof data.finished_at !== "string") return false;
+    return Date.parse(data.finished_at) >= Date.parse(sentAt) - CANCEL_NOTICE_MS;
 }
 
 /**
@@ -650,9 +737,13 @@ export async function agentForRemoteTask(
  * the chat, and the agents are asked to cancel the ones still working (best
  * effort, in the background).
  */
-export async function cancelChatRemoteTasks(db: Db, chatId: string): Promise<void> {
+export async function cancelChatRemoteTasks(
+    db: Db,
+    chatId: string,
+    only: { rowIds?: string[] } = {},
+): Promise<void> {
     const now = new Date().toISOString();
-    const { data, error } = await db
+    let query = db
         .from("a2a_remote_tasks")
         .update({
             status: "delivered",
@@ -662,8 +753,9 @@ export async function cancelChatRemoteTasks(db: Db, chatId: string): Promise<voi
             updated_at: now,
         })
         .eq("chat_id", chatId)
-        .in("status", ["waiting", "ready"])
-        .select("agent_id, endpoint_url, user_id, remote_task_id, state");
+        .in("status", ["waiting", "ready"]);
+    if (only.rowIds) query = query.in("id", only.rowIds);
+    const { data, error } = await query.select("agent_id, endpoint_url, user_id, remote_task_id, state");
     if (error) throw error;
     for (const task of (data ?? []) as {
         agent_id: string | null;

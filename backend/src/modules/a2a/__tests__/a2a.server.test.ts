@@ -6,6 +6,12 @@ const runs = vi.hoisted(() => ({
     refreshAgentRun: vi.fn(async (_db: unknown, run: unknown) => run),
     cancelAgentRun: vi.fn(),
     runOwnerEmail: vi.fn(async () => "owner@example.test"),
+    settleWaitingRuns: vi.fn(async () => undefined),
+}));
+/** Chats the token's person can no longer read; every other chat is readable. */
+const unreadable = vi.hoisted(() => new Set<string>());
+vi.mock("../../../lib/access", () => ({
+    readableChatIds: vi.fn(async (_db: unknown, ids: Iterable<string>) => new Set([...ids].filter((id) => !unreadable.has(id)))),
 }));
 const chats = vi.hoisted(() => ({
     assistantMessageContent: vi.fn(),
@@ -91,6 +97,7 @@ async function rpcError(promise: Promise<unknown>): Promise<A2aRpcError> {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    unreadable.clear();
 });
 
 describe("handleA2aRpc", () => {
@@ -203,6 +210,14 @@ describe("handleA2aRpc", () => {
         expect(runs.getAgentRun).toHaveBeenCalledTimes(1);
     });
 
+    it("hides a task whose chat the token's person can no longer read", async () => {
+        unreadable.add("chat-1");
+        runs.getAgentRun.mockResolvedValueOnce(run({ status: "completed", assistant_message_id: "msg-run" }));
+        const error = await rpcError(handleA2aRpc(dbAnswering(null), client, "GetTask", { id: RUN_ID }, signal));
+        expect(error.code).toBe(A2A_ERRORS.taskNotFound);
+        expect(chats.assistantMessageContent).not.toHaveBeenCalled();
+    });
+
     it("reports a run waiting for review as working, with a link to the chat", async () => {
         runs.getAgentRun.mockResolvedValueOnce(run({ status: "waiting_for_user" }));
         const task = (await handleA2aRpc(dbAnswering({ project_id: null }), client, "GetTask", { id: RUN_ID }, signal)) as Task;
@@ -270,6 +285,21 @@ describe("handleA2aRpc", () => {
         expect(calls).toContainEqual(["eq", "a2a_context_id", "ctx-1"]);
         expect(calls).toContainEqual(["in", "status", ["running", "waiting_for_user", "waiting_for_agents"]]);
         expect(calls).toContainEqual(["range", 0, 1]);
+        // The client's waiting runs are settled before the filtered page is read.
+        expect(runs.settleWaitingRuns).toHaveBeenCalledTimes(1);
+        expect(runs.refreshAgentRun).not.toHaveBeenCalled();
+    });
+
+    it("leaves out listed tasks whose chat the person can no longer read, paging past them", async () => {
+        unreadable.add("chat-hidden");
+        const rows = [run({ status: "completed" }), run({ id: "b1111111-2222-4333-8444-555555555555", chat_id: "chat-hidden", status: "completed" })];
+        const chain: Record<string, unknown> = {};
+        for (const method of ["select", "eq", "in", "order", "range"]) chain[method] = () => chain;
+        chain.then = (resolve: (value: unknown) => unknown) => resolve({ data: rows, count: 3, error: null });
+        const db = { from: () => chain } as unknown as Db;
+        const page = (await handleA2aRpc(db, client, "ListTasks", { pageSize: 2 }, signal)) as { tasks: Task[]; nextPageToken: string };
+        expect(page.tasks.map((task) => task.id)).toEqual([RUN_ID]);
+        expect(page.nextPageToken).toBe("2");
     });
 
     it("refuses streaming, push notifications, other methods and 0.3 method names", async () => {

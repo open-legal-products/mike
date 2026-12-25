@@ -4,6 +4,11 @@ import type { ConnectorApprovalItem } from "@mike/contracts";
 const mocks = vi.hoisted(() => ({
   google: vi.fn(),
   mcp: vi.fn(),
+  a2a: vi.fn(),
+}));
+vi.mock("../../../../lib/a2a/agents", async (original) => ({
+  ...(await original<typeof import("../../../../lib/a2a/agents")>()),
+  executeApprovedA2aCall: mocks.a2a,
 }));
 vi.mock("../../../../lib/integrations/googleWorkspace", async (original) => ({
   ...(await original<
@@ -203,6 +208,44 @@ describe("runApprovedConnectorActions", () => {
       "append_chat_assistant_events",
     ]);
     expect(row.content.at(-1)).toMatchObject({ approval_id: "approve-gmail" });
+  });
+
+  it("keeps a remote agent's whole answer, whose JSON escaping makes it longer than the answer", async () => {
+    const a2aItem: ConnectorApprovalItem = {
+      id: "approve-agent",
+      kind: "approval",
+      connector_name: "Research agent",
+      tool_name: "a2a_agent",
+      title: "Send message",
+      arguments: { message: "Research X." },
+      binding: { type: "a2a", agent_id: "agent-1", connection_fingerprint: "f" },
+    };
+    const { db } = messageDb([{ type: "ask_inputs", event_id: "ask-1", items: [a2aItem] }]);
+    await appendAskInputsResponseToAssistantMessage(
+      db,
+      "chat-1",
+      {
+        assistant_message_id: "assistant-1",
+        ask_event_id: "ask-1",
+        responses: [{ id: "approve-agent", kind: "approval", decision: "approve" }],
+      },
+      "user-1",
+    );
+    const content = JSON.stringify({ ok: true, answer: '"x'.repeat(8_000) });
+    mocks.a2a.mockResolvedValue({
+      content,
+      event: { type: "mcp_tool_call", connector_id: "agent-1", connector_name: "Research agent", tool_name: "a2a_agent", status: "ok" },
+    });
+    const events = await runApprovedConnectorActions({
+      db,
+      chatId: "chat-1",
+      messageId: "assistant-1",
+      askEventId: "ask-1",
+      userId: "user-1",
+    });
+    expect(content.length).toBeGreaterThan(24_000);
+    expect(events[0].result).toBe(content);
+    expect(JSON.parse(events[0].result as string).answer).toHaveLength(16_000);
   });
 
   it("runs an approval in an organization on that workspace's connections", async () => {

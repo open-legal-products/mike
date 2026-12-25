@@ -456,20 +456,31 @@ export function streamEventState(event: unknown): A2aTaskState | null {
     return status ? fromWireState(status.state) : null;
 }
 
-/** Split a server-sent event stream into the data of each event. */
+/**
+ * Split a server-sent event stream into the data of each event. An event
+ * larger than `maxEventBytes` (UTF-8), complete or not, ends the stream.
+ */
 export async function* sseData(body: ReadableStream<Uint8Array>, maxEventBytes: number): AsyncGenerator<string> {
     const reader = body.getReader();
     const decoder = new TextDecoder();
+    const tooLarge = (text: string) => Buffer.byteLength(text, "utf8") > maxEventBytes;
     let buffer = "";
+    // A chunk ending in CR may be the first half of a CRLF: it is held until
+    // the next chunk says, so the pair stays one line ending.
+    let heldCr = false;
     try {
         for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
-            buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
+            let text: string = (heldCr ? "\r" : "") + decoder.decode(value, { stream: true });
+            heldCr = text.endsWith("\r");
+            if (heldCr) text = text.slice(0, -1);
+            buffer += text.replace(/\r\n?/g, "\n");
             let boundary = buffer.indexOf("\n\n");
             while (boundary !== -1) {
                 const block = buffer.slice(0, boundary);
                 buffer = buffer.slice(boundary + 2);
+                if (tooLarge(block)) throw new A2aRemoteError("An event of the agent's stream is too large.");
                 const data = block
                     .split("\n")
                     .filter((line) => line.startsWith("data:"))
@@ -478,7 +489,7 @@ export async function* sseData(body: ReadableStream<Uint8Array>, maxEventBytes: 
                 if (data) yield data;
                 boundary = buffer.indexOf("\n\n");
             }
-            if (buffer.length > maxEventBytes) throw new A2aRemoteError("An event of the agent's stream is too large.");
+            if (tooLarge(buffer)) throw new A2aRemoteError("An event of the agent's stream is too large.");
         }
     } finally {
         await reader.cancel().catch(() => undefined);

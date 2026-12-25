@@ -23,6 +23,7 @@ import {
     resolveA2aOAuthServer,
     saveA2aOAuthServer,
     setA2aOAuthClient,
+    signOutOfA2aAgent,
     startA2aSignIn,
 } from "./oauth";
 import { A2aRemoteError } from "./client";
@@ -67,6 +68,7 @@ function memoryDb() {
                 update: (next: Row) => ((op = "update"), (values = next), query),
                 delete: () => ((op = "delete"), query),
                 eq: (key: string, value: unknown) => (tests.push((row) => row[key] === value), query),
+                is: (key: string, value: unknown) => (tests.push((row) => (row[key] ?? null) === value), query),
                 gt: (key: string, value: string) => (tests.push((row) => String(row[key]) > value), query),
                 in: (key: string, list: unknown[]) => (tests.push((row) => list.includes(row[key])), query),
                 or: (expression: string) => {
@@ -378,6 +380,36 @@ describe("sign-in", () => {
         await expect(completeA2aSignIn(db, { userId: "user-1", state, code: "again" })).rejects.toThrow(/expired|used/);
     });
 
+    it("refuses a sign-in whose client changed while the code was exchanged, and marks the agent used on success", async () => {
+        const db = memoryDb();
+        db.tables.user_a2a_agents = [{ id: "agent-1", updated_at: "2020-01-01T00:00:00.000Z" }];
+        let changeClient = true;
+        authorizationServer({
+            token: () => {
+                if (!changeClient) return undefined;
+                // The person enters another client while the exchange runs.
+                const row = db.tables.user_a2a_agent_oauth[0];
+                row.client_id = "other";
+                return undefined;
+            },
+        });
+        await agentWithClient(db);
+        const start = async () =>
+            new URL((await startA2aSignIn(db, { userId: "user-1", agentId: "agent-1", redirectUri: REDIRECT })).authorizationUrl)
+                .searchParams.get("state") ?? "";
+        await expect(completeA2aSignIn(db, { userId: "user-1", state: await start(), code: "c" })).rejects.toThrow(
+            /client .* changed/,
+        );
+        expect(isSignedIn(await loadA2aOAuth(db, "agent-1"))).toBe(false);
+        expect(db.tables.user_a2a_agents[0].updated_at).toBe("2020-01-01T00:00:00.000Z");
+
+        changeClient = false;
+        db.tables.user_a2a_agent_oauth[0].client_id = "mike";
+        await completeA2aSignIn(db, { userId: "user-1", state: await start(), code: "c" });
+        expect(isSignedIn(await loadA2aOAuth(db, "agent-1"))).toBe(true);
+        expect(db.tables.user_a2a_agents[0].updated_at).not.toBe("2020-01-01T00:00:00.000Z");
+    });
+
     it("refuses another person's state and an answer from another issuer", async () => {
         authorizationServer();
         const db = memoryDb();
@@ -496,6 +528,27 @@ describe("a2aAccessToken", () => {
         release();
         await expect(refreshing).rejects.toBeInstanceOf(A2aSignInRequiredError);
         expect(isSignedIn(await loadA2aOAuth(db, "agent-1"))).toBe(true);
+    });
+
+    it("does not hand out a renewed token when the person signed out while it was renewed", async () => {
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const db = memoryDb();
+        authorizationServer();
+        await signedInAgent(db);
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(Date.now() + 3600_000);
+        const plain = fetchMock.getMockImplementation();
+        fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+            if (url === METADATA.token_endpoint && String(init?.body).includes("refresh_token")) await gate;
+            return plain?.(url, init);
+        });
+        const refreshing = a2aAccessToken(db, "agent-1");
+        await new Promise((resolve) => setImmediate(resolve));
+        await signOutOfA2aAgent(db, "agent-1");
+        release();
+        await expect(refreshing).rejects.toBeInstanceOf(A2aSignInRequiredError);
+        expect(isSignedIn(await loadA2aOAuth(db, "agent-1"))).toBe(false);
     });
 
     it("asks for a sign-in when there is none", async () => {

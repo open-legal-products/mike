@@ -18,6 +18,7 @@ import {
 } from "../../lib/a2a/oauth";
 import { a2aAuthHeaders, cancelAgentRemoteTasks, remoteTaskDeliveryFor, type A2aAgentRow } from "../../lib/a2a/agents";
 import { workspaceFilter } from "../../lib/connectorOwner";
+import { log } from "../../lib/log";
 import { encryptString } from "../../lib/mcp/client";
 import { failure, ok, type ServiceResult } from "../../lib/serviceResult";
 import type { Db } from "../../lib/supabase";
@@ -280,6 +281,13 @@ export async function createA2aAgent(
             await db.from("user_a2a_agents").delete().eq("id", row.id);
             return failed;
         }
+    } else if (card.oauth) {
+        // A token was entered for an agent that also takes a sign-in: keep
+        // its sign-in server, so removing the token goes back to the
+        // sign-in. The token works without it, so a server that cannot be
+        // read now does not refuse the agent (a card refresh tries again).
+        const failed = await signInServerFailure(db, row.id, card);
+        if (failed) log.warn("a2a", "sign-in server not saved for an agent added with a token", { agentId: row.id });
     }
     try {
         return ok(await viewOf(db, row));

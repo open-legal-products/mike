@@ -25,7 +25,6 @@ import {
   isA2aToolName,
   planA2aToolCall,
 } from "../../../../lib/a2a/agents";
-import { MAX_REMOTE_RESULT_CHARS } from "../../../../lib/a2a/remoteTasks";
 import {
   planGoogleDriveCall,
   executeApprovedGoogleDriveCall,
@@ -57,13 +56,13 @@ export const MAX_APPROVAL_RESULT_CHARS = 4_000;
 
 /**
  * A remote agent's answer is the whole point of the approved call, not a
- * side effect's receipt, so the model keeps more of it.
+ * side effect's receipt, so the model keeps all of it: the A2A result is
+ * built with its answer already cut to MAX_REMOTE_RESULT_CHARS (lib/a2a),
+ * and cutting its JSON again would cut the answer short (escaping makes the
+ * JSON longer than the answer) and leave it unparseable.
  */
-/** An agent's answer at its full length, with room for the result's JSON around it. */
-const MAX_A2A_APPROVAL_RESULT_CHARS = MAX_REMOTE_RESULT_CHARS + 2_000;
-
 function approvalResultChars(item: ConnectorApprovalItem): number {
-  return item.binding.type === "a2a" ? MAX_A2A_APPROVAL_RESULT_CHARS : MAX_APPROVAL_RESULT_CHARS;
+  return item.binding.type === "a2a" ? Infinity : MAX_APPROVAL_RESULT_CHARS;
 }
 
 /** All writable connectors share the same assistant approval flow. */

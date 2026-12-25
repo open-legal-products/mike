@@ -81,18 +81,24 @@ type SentTask = { chatId: string; agentId: string; remote_task_id: string; statu
  * given agents; `a2a_remote_tasks` counts `openTasks`, finds `sent` tasks
  * still out, and records inserts.
  */
-function dbWith(rows: A2aAgentRow[], options: { openTasks?: number; failInsert?: boolean; sent?: SentTask[] } = {}) {
+function dbWith(
+    rows: A2aAgentRow[],
+    options: { openTasks?: number; failInsert?: boolean; sent?: SentTask[]; latestRun?: Record<string, unknown> } = {},
+) {
     const inserted: Record<string, unknown>[] = [];
+    const updated: { table: string; values: Record<string, unknown> }[] = [];
     const db = {
         from(table: string) {
             const chain: Record<string, unknown> = {};
             const filters: Record<string, unknown> = {};
-            for (const method of ["select", "in", "filter", "order", "update", "limit"]) chain[method] = () => chain;
+            for (const method of ["select", "in", "filter", "order", "limit"]) chain[method] = () => chain;
+            chain.update = (values: Record<string, unknown>) => (updated.push({ table, values }), chain);
             chain.eq = (column: string, value: unknown) => {
                 filters[column] = value;
                 return chain;
             };
             chain.maybeSingle = async () => {
+                if (table === "agent_runs") return { data: options.latestRun ?? null, error: null };
                 const hit = (options.sent ?? []).find(
                     (task) => task.chatId === filters.chat_id && task.agentId === filters.agent_id,
                 );
@@ -116,7 +122,7 @@ function dbWith(rows: A2aAgentRow[], options: { openTasks?: number; failInsert?:
             return chain;
         },
     };
-    return Object.assign(db as unknown as Db, { inserted });
+    return Object.assign(db as unknown as Db, { inserted, updated });
 }
 
 const where = { chatId: "chat-1" };
@@ -505,6 +511,55 @@ describe("executeApprovedA2aCall", () => {
         }
     });
 
+    it("sends one message at a time to an agent from a chat, also from concurrent subagents", async () => {
+        const row = agentRow();
+        let release: (response: Response) => void = () => undefined;
+        fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => (release = resolve)));
+        const db = dbWith([row]);
+        const first = executeApprovedA2aCall(owner, approvalFor(row, { message: "one" }), db, where);
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+        const second = await executeApprovedA2aCall(owner, approvalFor(row, { message: "two" }), db, where);
+        expect(second.content).toContain("being sent");
+        release(taskResponse("TASK_STATE_WORKING"));
+        expect(JSON.parse((await first).content)).toMatchObject({ ok: true });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends nothing when the turn was stopped before the message went out", async () => {
+        const row = agentRow();
+        const stopped = new AbortController();
+        stopped.abort();
+        const result = await executeApprovedA2aCall(owner, approvalFor(row, { message: "hi" }), dbWith([row]), {
+            ...where,
+            signal: stopped.signal,
+        });
+        expect(JSON.parse(result.content)).toMatchObject({ ok: false });
+        expect(result.content).toContain("Nothing was sent");
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("stops waiting for a task whose run was cancelled while the message was out", async () => {
+        const row = agentRow();
+        fetchMock.mockResolvedValueOnce(taskResponse("TASK_STATE_WORKING"));
+        const db = dbWith([row], { latestRun: { status: "canceled", finished_at: new Date(Date.now() + 1_000).toISOString() } });
+        const result = await executeApprovedA2aCall(owner, approvalFor(row, { message: "hi" }), db, where);
+        expect(result.content).toContain("cancelled");
+        expect(db.inserted).toHaveLength(1);
+        expect(db.updated).toContainEqual({
+            table: "a2a_remote_tasks",
+            values: expect.objectContaining({ status: "delivered", state: "canceled" }),
+        });
+    });
+
+    it("keeps waiting for a task in a chat whose run was cancelled long before", async () => {
+        const row = agentRow();
+        fetchMock.mockResolvedValueOnce(taskResponse("TASK_STATE_WORKING"));
+        const db = dbWith([row], { latestRun: { status: "canceled", finished_at: "2026-01-01T00:00:00Z" } });
+        const result = await executeApprovedA2aCall(owner, approvalFor(row, { message: "hi" }), db, where);
+        expect(JSON.parse(result.content)).toMatchObject({ ok: true, state: "working" });
+        expect(db.updated.filter((update) => update.table === "a2a_remote_tasks")).toEqual([]);
+    });
+
     it("cancels the task at the agent when Mike cannot record it", async () => {
         const row = agentRow();
         fetchMock
@@ -677,6 +732,26 @@ describe("sseData", () => {
         const seen: string[] = [];
         for await (const data of sseData(body, 1000)) seen.push(data);
         expect(seen).toEqual(["a\nb", "c"]);
+    });
+
+    it("keeps a CRLF split across chunks one line ending", async () => {
+        const body = sseResponse(['data: {"a":\r', '\ndata: 1}\r\n\r\n']).body!;
+        const seen: string[] = [];
+        for await (const data of sseData(body, 1000)) seen.push(data);
+        expect(seen).toEqual(['{"a":\n1}']);
+    });
+
+    it("refuses an event over the size cap, also a complete one", async () => {
+        const read = async (chunks: string[]) => {
+            const seen: string[] = [];
+            for await (const data of sseData(sseResponse(chunks).body!, 16)) seen.push(data);
+            return seen;
+        };
+        await expect(read([`data: ${"x".repeat(17)}\n\n`])).rejects.toThrow("too large");
+        await expect(read([`data: ${"x".repeat(17)}`])).rejects.toThrow("too large");
+        // Bytes, not characters.
+        await expect(read([`data: ${"é".repeat(6)}\n\n`])).rejects.toThrow("too large");
+        expect(await read(["data: ok\n\n"])).toEqual(["ok"]);
     });
 });
 

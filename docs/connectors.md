@@ -243,7 +243,9 @@ In the chat of a scheduled or A2A run (Settings > Automation), which nobody
 is watching, every connector write waits for approval, whatever the
 connector's setting, also in later turns of that chat. The run then waits for
 the person on the Runs page until they approve or reject the write in the
-run's chat.
+run's chat. A remote A2A agent the person set to **Always allow** is the one
+exception: that setting is their decision about that one agent, made ahead of
+time, so a run sends it messages at once (see below).
 
 ### Remote A2A agents
 
@@ -251,9 +253,9 @@ Messages to a remote A2A agent (Settings > Automation) use the same approval
 popup, with a binding of type `a2a` that pins the agent's endpoint and
 credential; changing either invalidates the pending approval. Each agent has a
 permission: **Ask** (the default) waits for approval before every message, and
-**Always allow** sends at once. A turn that uses someone else's shared skill
-asks even for an agent set to **Always allow**, as it does for connector
-writes. The send returns at once: the agent works in the background and its
+**Always allow** sends at once, also in a run's chat. A turn that uses someone
+else's shared skill asks even for an agent set to **Always allow**, as it does
+for connector writes. The send returns at once: the agent works in the background and its
 answer comes back into the chat as a new message, by push notification, the
 agent's task stream or polling, whichever the agent's card allows. An agent
 has one task out per chat at a time: until its answer arrives, a new message to
