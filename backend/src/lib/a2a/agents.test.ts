@@ -560,6 +560,31 @@ describe("executeApprovedA2aCall", () => {
         expect(db.updated.filter((update) => update.table === "a2a_remote_tasks")).toEqual([]);
     });
 
+    it("stops a task sent by a turn that began before its run was cancelled", async () => {
+        const row = agentRow();
+        fetchMock.mockResolvedValueOnce(taskResponse("TASK_STATE_WORKING"));
+        const cancelledAt = new Date(Date.now() - 3_000).toISOString();
+        const db = dbWith([row], { latestRun: { status: "canceled", finished_at: cancelledAt } });
+        const result = await executeApprovedA2aCall(owner, approvalFor(row, { message: "hi" }), db, {
+            ...where,
+            turnStartedAt: new Date(Date.parse(cancelledAt) - 60_000).toISOString(),
+        });
+        expect(result.content).toContain("cancelled");
+    });
+
+    it("keeps a task sent by a turn that began after the run was cancelled", async () => {
+        const row = agentRow();
+        fetchMock.mockResolvedValueOnce(taskResponse("TASK_STATE_WORKING"));
+        const cancelledAt = new Date(Date.now() - 3_000).toISOString();
+        const db = dbWith([row], { latestRun: { status: "canceled", finished_at: cancelledAt } });
+        const result = await executeApprovedA2aCall(owner, approvalFor(row, { message: "hi" }), db, {
+            ...where,
+            turnStartedAt: new Date(Date.parse(cancelledAt) + 1_000).toISOString(),
+        });
+        expect(JSON.parse(result.content)).toMatchObject({ ok: true, state: "working" });
+        expect(db.updated.filter((update) => update.table === "a2a_remote_tasks")).toEqual([]);
+    });
+
     it("cancels the task at the agent when Mike cannot record it", async () => {
         const row = agentRow();
         fetchMock
@@ -739,6 +764,13 @@ describe("sseData", () => {
         const seen: string[] = [];
         for await (const data of sseData(body, 1000)) seen.push(data);
         expect(seen).toEqual(['{"a":\n1}']);
+    });
+
+    it("ends an event with a CR held at the end of the stream", async () => {
+        const body = sseResponse(['data: {"a":1}\r\r']).body!;
+        const seen: string[] = [];
+        for await (const data of sseData(body, 1000)) seen.push(data);
+        expect(seen).toEqual(['{"a":1}']);
     });
 
     it("refuses an event over the size cap, also a complete one", async () => {

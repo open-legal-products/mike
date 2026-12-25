@@ -471,9 +471,9 @@ export async function* sseData(body: ReadableStream<Uint8Array>, maxEventBytes: 
     try {
         for (;;) {
             const { done, value } = await reader.read();
-            if (done) break;
-            let text: string = (heldCr ? "\r" : "") + decoder.decode(value, { stream: true });
-            heldCr = text.endsWith("\r");
+            // At the end a held CR is a line ending of its own.
+            let text: string = (heldCr ? "\r" : "") + (done ? "" : decoder.decode(value, { stream: true }));
+            heldCr = !done && text.endsWith("\r");
             if (heldCr) text = text.slice(0, -1);
             buffer += text.replace(/\r\n?/g, "\n");
             let boundary = buffer.indexOf("\n\n");
@@ -490,6 +490,7 @@ export async function* sseData(body: ReadableStream<Uint8Array>, maxEventBytes: 
                 boundary = buffer.indexOf("\n\n");
             }
             if (tooLarge(buffer)) throw new A2aRemoteError("An event of the agent's stream is too large.");
+            if (done) break;
         }
     } finally {
         await reader.cancel().catch(() => undefined);

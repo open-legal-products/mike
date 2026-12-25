@@ -502,16 +502,20 @@ export async function executeApprovedA2aCall(
     owner: ConnectorOwner,
     item: ConnectorApprovalItem,
     db: Db,
-    where: { chatId: string },
+    where: SendWhere,
 ): Promise<McpToolCallResult> {
     return sendA2aCall(owner, item, db, where, item.id);
 }
 
 /**
  * The chat a message is sent from, and the turn's stop signal: a turn
- * stopped before the message goes out sends nothing.
+ * stopped before the message goes out sends nothing. `turnStartedAt` is
+ * when the sending turn began (a run's turn: when its run was claimed): a
+ * run cancelled since then stops the message, a cancellation before it
+ * belonged to an earlier turn. Without it, only a cancellation during the
+ * send does.
  */
-type SendWhere = { chatId: string; signal?: AbortSignal };
+type SendWhere = { chatId: string; signal?: AbortSignal; turnStartedAt?: string };
 
 /**
  * Sends to an agent from a chat that are under way in this process. The
@@ -675,7 +679,7 @@ async function sendReservedA2aCall(
     // A run cancelled while the message was out stops its chat's remote
     // tasks (cancelAgentRun) but could not see this one yet: checked after
     // recording it, so either the cancellation or this check catches it.
-    if (await runCancelledDuring(db, where.chatId, sentAt)) {
+    if (await runCancelledSince(db, where.chatId, where.turnStartedAt ?? sentAt)) {
         await cancelChatRemoteTasks(db, where.chatId, { rowIds: [rowId] });
         return withApproval(
             errorResult(
@@ -689,17 +693,10 @@ async function sendReservedA2aCall(
 }
 
 /**
- * How long a run's turn may go on after its run was cancelled: the worker
- * notices within its cancel poll (runs.execute.ts, 5 seconds) and stops
- * the turn, whose stop signal is checked before a message goes out.
+ * Whether the chat's run was cancelled at or after `since`: while the
+ * sending turn ran, before its worker noticed and stopped it.
  */
-const CANCEL_NOTICE_MS = 15_000;
-
-/**
- * Whether the chat's run was cancelled while a message was out, or so
- * shortly before that the run's own turn had not stopped yet.
- */
-async function runCancelledDuring(db: Db, chatId: string, sentAt: string): Promise<boolean> {
+async function runCancelledSince(db: Db, chatId: string, since: string): Promise<boolean> {
     const { data, error } = await db
         .from("agent_runs")
         .select("status, finished_at")
@@ -709,7 +706,7 @@ async function runCancelledDuring(db: Db, chatId: string, sentAt: string): Promi
         .maybeSingle();
     if (error) throw error;
     if (data?.status !== "canceled" || typeof data.finished_at !== "string") return false;
-    return Date.parse(data.finished_at) >= Date.parse(sentAt) - CANCEL_NOTICE_MS;
+    return Date.parse(data.finished_at) >= Date.parse(since);
 }
 
 /**
@@ -740,7 +737,8 @@ export async function agentForRemoteTask(
 export async function cancelChatRemoteTasks(
     db: Db,
     chatId: string,
-    only: { rowIds?: string[] } = {},
+    /** `createdBy`: only tasks recorded by then (a cancelled run's, not a later turn's). */
+    only: { rowIds?: string[]; createdBy?: string } = {},
 ): Promise<void> {
     const now = new Date().toISOString();
     let query = db
@@ -755,6 +753,7 @@ export async function cancelChatRemoteTasks(
         .eq("chat_id", chatId)
         .in("status", ["waiting", "ready"]);
     if (only.rowIds) query = query.in("id", only.rowIds);
+    if (only.createdBy) query = query.lte("created_at", only.createdBy);
     const { data, error } = await query.select("agent_id, endpoint_url, user_id, remote_task_id, state");
     if (error) throw error;
     for (const task of (data ?? []) as {
