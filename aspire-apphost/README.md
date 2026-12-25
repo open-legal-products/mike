@@ -46,7 +46,7 @@ The backend and frontend packages are installed with `npm install` on every star
 
 ## Secrets
 
-Secrets live in Aspire's secret store, not in `.env` files. Set the ones you use from the repository root and leave out the rest. At least one model provider is needed. A key that isn't set is not passed on.
+Secrets live in Aspire's secret store, not in `.env` files. Set the ones you use from the repository root and leave out the rest. At least one model provider is needed, unless you use Ollama only. A key that isn't set is not passed on.
 
 ```bash
 # Model providers

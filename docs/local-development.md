@@ -53,7 +53,8 @@ RustFS, Redis, Mailpit) as containers, and the backend and frontend from
 source as `npm run dev` processes with hot reload. The Aspire dashboard shows
 every resource's state, logs and environment in one place.
 
-Prerequisites: the [Aspire CLI](https://aspire.dev) 17 or newer, Node.js, and
+Prerequisites: the [Aspire CLI](https://aspire.dev) 17 or newer, Node.js 22.24 or newer
+(the backend refuses to start on older versions), and
 a Docker or Podman runtime. The backend runs on the host, not in its image, so
 converting Office documents to PDF also needs [LibreOffice](https://www.libreoffice.org)
 installed on the host. Without it uploads are still stored, but previews and
@@ -70,7 +71,7 @@ folder, so set it to the full path, for example
    runs `npm install` for the backend and frontend on every start. Secrets
    live in Aspire's secret store: the backend's signing and encryption secrets
    and the object store's credentials are generated on the first run, and you
-   add at least one model provider key. `.env` and `backend/.env` are optional: the AppHost still
+   add at least one model provider key, unless you plan to use Ollama only. `.env` and `backend/.env` are optional: the AppHost still
    reads non-secret settings (URLs, `GOTRUE_*` switches) from the root `.env`
    as Compose does, and the backend still loads `backend/.env`, but a value
    from the secret store always wins.
@@ -93,7 +94,8 @@ Ctrl-C: Aspire removes the containers and keeps the data in the
 checkout's path. Each checkout or worktree has its own volumes, as it has its
 own secret store, so a database is never opened with another checkout's
 encryption secret. Delete those volumes to start from an empty database
-(`docker volume ls --filter name=mike-aspire-` lists them).
+(`docker volume ls --filter name=mike-aspire-` lists them, or
+`podman volume ls --filter name=mike-aspire-` with Podman).
 
 How it differs from Compose:
 
@@ -121,6 +123,11 @@ How it differs from Compose:
   `BACKEND_PORT=3002 STORAGE_PORT=9100 STORAGE_CONSOLE_PORT=9101 aspire run`.
   A storage URL set explicitly, such as `R2_PUBLIC_ENDPOINT_URL` in `.env`,
   is used as it is, so update it too when you move `STORAGE_PORT`.
+- Supabase uses its published demo JWT secret and keys unless
+  `SUPABASE_JWT_SECRET` is set in the environment or the root `.env`; then
+  the AppHost uses it with `SUPABASE_PUBLISHABLE_KEY` and
+  `SUPABASE_SECRET_KEY` from the same place, as `npm run setup:secrets`
+  writes them, and `supabase-guard` does not run.
 
 ## Stop and clean up
 

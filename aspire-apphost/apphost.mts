@@ -58,11 +58,22 @@ const STORAGE_PORT = portSetting("STORAGE_PORT", 9000);
 const STORAGE_CONSOLE_PORT = portSetting("STORAGE_CONSOLE_PORT", 9001);
 const REDIS_PORT = portSetting("REDIS_PORT", 6379);
 
-const JWT_SECRET = "super-secret-jwt-token-with-at-least-32-characters-long";
-const ANON_KEY =
+// Supabase's published demo secret and the keys signed with it, unless the
+// shell or the root .env sets SUPABASE_JWT_SECRET (`npm run setup:secrets`
+// writes it with both keys, as Compose reads them). The secret and the keys
+// are always taken together: GoTrue and PostgREST reject keys signed with
+// another secret.
+const DEMO_JWT_SECRET = "super-secret-jwt-token-with-at-least-32-characters-long";
+const DEMO_ANON_KEY =
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0";
-const SERVICE_ROLE_KEY =
+const DEMO_SERVICE_ROLE_KEY =
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU";
+const JWT_SECRET = setting("SUPABASE_JWT_SECRET", DEMO_JWT_SECRET);
+const ANON_KEY = JWT_SECRET === DEMO_JWT_SECRET ? DEMO_ANON_KEY : setting("SUPABASE_PUBLISHABLE_KEY", "");
+const SERVICE_ROLE_KEY = JWT_SECRET === DEMO_JWT_SECRET ? DEMO_SERVICE_ROLE_KEY : setting("SUPABASE_SECRET_KEY", "");
+if (!ANON_KEY || !SERVICE_ROLE_KEY) {
+    throw new Error("SUPABASE_JWT_SECRET is set, so SUPABASE_PUBLISHABLE_KEY and SUPABASE_SECRET_KEY must be set too.");
+}
 
 // Host ports match Compose so docs, mailed links and auth redirects still work.
 const FRONTEND_PORT = 3000;
@@ -83,7 +94,7 @@ const storagePublicUrl = setting("R2_PUBLIC_ENDPOINT_URL", `http://localhost:${S
 // supplies them.
 const originOverrides: Record<string, string> = {};
 for (const name of ["WORD_ADDIN_URL", "ALLOWED_ORIGINS"]) {
-    const value = (process.env[name] ?? rootEnv[name])?.trim();
+    const value = process.env[name]?.trim() || rootEnv[name]?.trim();
     if (value) originOverrides[name] = value;
 }
 
@@ -376,7 +387,7 @@ let skillSyncBuilder = builder
     .addJavaScriptApp("skill-sync", "../backend", { runScriptName: "sync:skills:dev" })
     .withNpm(npmInstall)
     .withEnvironment("SUPABASE_URL", gatewayInternal)
-    .withEnvironment("SUPABASE_SECRET_KEY", setting("SUPABASE_SECRET_KEY", SERVICE_ROLE_KEY));
+    .withEnvironment("SUPABASE_SECRET_KEY", SERVICE_ROLE_KEY);
 for (const [name, value] of Object.entries(storageEnv)) skillSyncBuilder = skillSyncBuilder.withEnvironment(name, value);
 const skillSync = await skillSyncBuilder.waitForCompletion(dbInit).waitForCompletion(createBucket).waitFor(gateway);
 
@@ -391,8 +402,8 @@ let backendBuilder = builder
     .withEnvironment("FRONTEND_URL", frontendUrl)
     .withEnvironment("API_PUBLIC_URL", setting("API_PUBLIC_URL", `http://localhost:${FRONTEND_PORT}/api`))
     .withEnvironment("SUPABASE_URL", gatewayInternal)
-    .withEnvironment("SUPABASE_PUBLISHABLE_KEY", setting("SUPABASE_PUBLISHABLE_KEY", ANON_KEY))
-    .withEnvironment("SUPABASE_SECRET_KEY", setting("SUPABASE_SECRET_KEY", SERVICE_ROLE_KEY))
+    .withEnvironment("SUPABASE_PUBLISHABLE_KEY", ANON_KEY)
+    .withEnvironment("SUPABASE_SECRET_KEY", SERVICE_ROLE_KEY)
     .withEnvironment("R2_PUBLIC_ENDPOINT_URL", storagePublicUrl)
     .withEnvironment("OLLAMA_BASE_URL", setting("OLLAMA_BASE_URL", "http://localhost:11434/v1"))
     .withEnvironment("REDIS_URL", setting("REDIS_URL", `redis://localhost:${REDIS_PORT}`))
