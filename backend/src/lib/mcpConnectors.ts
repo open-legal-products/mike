@@ -7,8 +7,8 @@ export type {
 } from "./mcp/types";
 export { sameMcpServerUrl } from "./mcp/types";
 export { McpOAuthRequiredError } from "./mcp/oauth";
-export { mcpConnectorSetupInstructions } from "./mcp/oauth";
-export { ConnectorSetupError } from "./mcp/errors";
+export { isCompleteMcpOAuthClient, mcpConnectorSetupInstructions } from "./mcp/oauth";
+export { ConnectorInputError, ConnectorSetupError } from "./mcp/errors";
 export {
     buildUserMcpTools,
     completeUserMcpConnectorOAuth,

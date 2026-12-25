@@ -165,6 +165,42 @@ async function seedResourceMetadataUrl(
     }
 }
 
+/**
+ * The scopes to ask for when the MCP server lists its own and its
+ * authorization server offers `offline_access`: the server's scopes plus
+ * `offline_access`, so the sign-in returns a refresh token and renews itself
+ * instead of expiring with its first access token. Undefined leaves the scope
+ * to the SDK (the server's scopes as they are), as before: when the server
+ * lists none, when the authorization server does not offer `offline_access`
+ * (Google and Slack, which have their own way to ask), or when either
+ * document cannot be read.
+ */
+async function scopeWithOfflineAccess(
+    resourceMetadataUrl: URL | undefined,
+): Promise<string | undefined> {
+    if (!resourceMetadataUrl) return undefined;
+    try {
+        const resource = await fetchJson(resourceMetadataUrl.toString());
+        const scopes = Array.isArray(resource.scopes_supported)
+            ? resource.scopes_supported.filter(
+                  (scope): scope is string => typeof scope === "string" && scope.length > 0,
+              )
+            : [];
+        const servers = resource.authorization_servers;
+        const authorizationServer =
+            Array.isArray(servers) && typeof servers[0] === "string" ? servers[0] : null;
+        if (!scopes.length || !authorizationServer) return undefined;
+        if (scopes.includes("offline_access")) return undefined;
+        const metadata = await fetchAuthorizationServerMetadata(authorizationServer);
+        const offered =
+            Array.isArray(metadata.scopes_supported) &&
+            metadata.scopes_supported.includes("offline_access");
+        return offered ? [...scopes, "offline_access"].join(" ") : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 async function fetchAuthorizationServerMetadata(
     authorizationServer: string,
 ): Promise<Record<string, unknown>> {
@@ -252,6 +288,15 @@ function oauthClientEnvFor(serverUrl: string) {
             (prefix ? process.env[`${prefix}_SCOPE`] : undefined) ||
             process.env.MCP_OAUTH_DEFAULT_SCOPE,
     };
+}
+
+/**
+ * The scopes the person entered for this connector, or else the ones the
+ * operator configured. The person's scopes are asked for exactly as entered:
+ * nothing is added to them.
+ */
+function configuredScope(connector: ConnectorRow): string | undefined {
+    return connector.oauth_scopes?.trim() || oauthClientEnvFor(connector.server_url).scope || undefined;
 }
 
 function hasConfiguredCredential(value: string | undefined): value is string {
@@ -366,6 +411,96 @@ function tokenSecretPatch(prefix: string, value?: string | null) {
         [`${prefix}_iv`]: encrypted.iv,
         [`${prefix}_tag`]: encrypted.tag,
     };
+}
+
+/**
+ * The OAuth client the person entered for this connector, if any. It takes
+ * precedence over dynamic registration and over an operator client: the
+ * person entered it because the server's administrator registered Mike there.
+ */
+function providedClient(
+    connector: ConnectorRow,
+): OAuthClientInformationMixed | undefined {
+    const clientId = connector.oauth_client_id?.trim();
+    const hasSecret = !!connector.encrypted_oauth_client_secret;
+    // An ID without the secret its provider requires (Google, Slack) is not
+    // a client Mike can use: the operator's client, if any, still applies.
+    if (!isCompleteMcpOAuthClient({ serverUrl: connector.server_url, clientId, hasSecret })) return undefined;
+    const clientSecret = hasSecret
+        ? decryptString(
+              connector.encrypted_oauth_client_secret ?? null,
+              connector.oauth_client_secret_iv ?? null,
+              connector.oauth_client_secret_tag ?? null,
+          )
+        : null;
+    // A secret that no longer decrypts (the encryption key changed) would
+    // otherwise be dropped silently, and the server would refuse the client.
+    if (hasSecret && !clientSecret) {
+        throw new ConnectorSetupError(
+            "Mike can no longer read this connector's client secret. Enter it again in the connector's settings.",
+        );
+    }
+    return { client_id: clientId!, ...(clientSecret ? { client_secret: clientSecret } : {}) };
+}
+
+/**
+ * Whether an entered client is complete enough for the server's provider:
+ * Google and Slack issue only confidential clients, so theirs needs a secret.
+ */
+export function isCompleteMcpOAuthClient(client: {
+    serverUrl: string;
+    clientId: string | null | undefined;
+    hasSecret: boolean;
+}): boolean {
+    if (!client.clientId?.trim()) return false;
+    return (
+        !mcpOAuthProviderFor(client.serverUrl)?.requiresClientSecret ||
+        client.hasSecret
+    );
+}
+
+/**
+ * Keeps the connector's sign-in in step with a change to its entered client.
+ * A sign-in belongs to the client it was made with: another client (or going
+ * back to registration) signs the connector out. A new secret for the same
+ * client replaces the copy refreshes use, so the sign-in keeps working.
+ */
+export async function applyMcpOAuthClientChange(
+    db: Db,
+    connectorId: string,
+    change: { clientChanged: boolean; clientId: string | null; clientSecret?: string | null },
+) {
+    if (change.clientChanged) {
+        const { error } = await db
+            .from("user_mcp_oauth_tokens")
+            .delete()
+            .eq("connector_id", connectorId);
+        if (error) throw error;
+        return;
+    }
+    if (change.clientSecret === undefined || !change.clientId) return;
+    const { error } = await db
+        .from("user_mcp_oauth_tokens")
+        .update({
+            ...tokenSecretPatch("client_secret", change.clientSecret),
+            updated_at: new Date().toISOString(),
+        })
+        .eq("connector_id", connectorId)
+        .eq("client_id", change.clientId);
+    if (error) throw error;
+}
+
+/** The answer for a server that has no client for Mike and cannot register one. */
+function registrationUnavailable(serverUrl: string) {
+    let host = serverUrl;
+    try {
+        host = new URL(serverUrl).host;
+    } catch {
+        // The URL was validated before; keep the raw value if it is odd.
+    }
+    return new ConnectorSetupError(
+        `${host} does not let Mike register itself. Ask its administrator for a client for Mike, then enter its client ID in the connector's settings.`,
+    );
 }
 
 async function storeOAuthToken(
@@ -546,6 +681,7 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
 
     get clientMetadata(): OAuthClientMetadata {
         const env = oauthClientEnvFor(this.connector.server_url);
+        const scope = configuredScope(this.connector);
         return {
             client_name: "Mike",
             redirect_uris: [this.redirectUri],
@@ -554,7 +690,7 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             token_endpoint_auth_method: env.clientSecret
                 ? "client_secret_post"
                 : "none",
-            ...(env.scope ? { scope: env.scope } : {}),
+            ...(scope ? { scope } : {}),
         };
     }
 
@@ -576,9 +712,21 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             ],
             state,
         );
+        // The SDK registers Mike when it has no client. A server that offers
+        // no registration endpoint would fail that deep inside the SDK with a
+        // message nobody can act on; say what the person can do instead.
+        if (
+            state.authorizationServerMetadata &&
+            !state.authorizationServerMetadata.registration_endpoint &&
+            !(await this.clientInformation())
+        ) {
+            throw registrationUnavailable(this.connector.server_url);
+        }
     }
 
     async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
+        const provided = providedClient(this.connector);
+        if (provided) return provided;
         const token = await loadOAuthToken(this.connector.id, this.db);
         if (token?.client_id) {
             const clientSecret = decryptString(
@@ -652,7 +800,6 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
                   existing.refresh_token_tag,
               )
             : null;
-        const env = oauthClientEnvFor(this.connector.server_url);
         const clientInfo = await this.clientInformation();
         const expiresIn =
             typeof tokens.expires_in === "number" ? tokens.expires_in : null;
@@ -665,7 +812,7 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
                 tokens.refresh_token ?? existingRefresh,
             ),
             token_type: tokens.token_type ?? "Bearer",
-            scope: tokens.scope ?? env.scope ?? null,
+            scope: tokens.scope ?? configuredScope(this.connector) ?? null,
             expires_at: expiresIn
                 ? new Date(Date.now() + expiresIn * 1000).toISOString()
                 : null,
@@ -818,7 +965,6 @@ export async function startUserMcpConnectorOAuth(
         "initiate",
         redirectUri,
     );
-    const env = oauthClientEnvFor(connector.server_url);
     // Some providers (Google, Slack) do not implement RFC 7591 dynamic client
     // registration, so without a pre-configured OAuth client the SDK's normal
     // "no client? register one" fallback dead-ends deep inside the flow with a
@@ -828,7 +974,14 @@ export async function startUserMcpConnectorOAuth(
     const setupInstructions = mcpConnectorSetupInstructions(
         connector.server_url,
     );
-    if (setupInstructions) {
+    if (
+        setupInstructions &&
+        !isCompleteMcpOAuthClient({
+            serverUrl: connector.server_url,
+            clientId: connector.oauth_client_id,
+            hasSecret: !!connector.encrypted_oauth_client_secret,
+        })
+    ) {
         const stored = await loadOAuthToken(connector.id, db);
         const provider = mcpOAuthProviderFor(connector.server_url);
         if (
@@ -849,12 +1002,16 @@ export async function startUserMcpConnectorOAuth(
     // For that fallback to actually fire, the SDK must FIND the resource
     // metadata — which its own discovery can miss (see
     // seedResourceMetadataUrl), so seed it with the URL we discover ourselves.
+    // The one addition is `offline_access`, when the authorization server
+    // offers it: without it the sign-in has no refresh token and lapses with
+    // its first access token (scopeWithOfflineAccess).
     const resourceMetadataUrl = await seedResourceMetadataUrl(
         connector.server_url,
     );
+    const scope = configuredScope(connector) || (await scopeWithOfflineAccess(resourceMetadataUrl));
     const result = await runMcpOAuth(provider, {
         serverUrl: connector.server_url,
-        ...(env.scope ? { scope: env.scope } : {}),
+        ...(scope ? { scope } : {}),
         ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
         fetchFn: guardedFetch,
     });

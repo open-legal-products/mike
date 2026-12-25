@@ -30,7 +30,10 @@ vi.mock("./client", async (importOriginal) => {
     };
 });
 
+import { encryptString } from "./client";
+import { ConnectorSetupError } from "./errors";
 import {
+    applyMcpOAuthClientChange,
     DbMcpOAuthProvider,
     McpOAuthRequiredError,
     providerAuthorizationParams,
@@ -267,6 +270,7 @@ describe("startUserMcpConnectorOAuth", () => {
         "SLACK_MCP_OAUTH_CLIENT_SECRET",
         "MCP_OAUTH_CLIENT_ID",
         "MCP_OAUTH_CLIENT_SECRET",
+        "MCP_OAUTH_DEFAULT_SCOPE",
     ] as const;
     const PRIOR_ENV = Object.fromEntries(
         ENV_KEYS.map((key) => [key, process.env[key]]),
@@ -515,6 +519,67 @@ describe("startUserMcpConnectorOAuth", () => {
         // assertion above cannot leak this test's setup into later tests.
     });
 
+    describe("asks for a refresh token", () => {
+        const SERVER = "https://mcp.example.com/mcp";
+        const RESOURCE = "https://mcp.example.com/.well-known/oauth-protected-resource";
+        const ISSUER = "https://id.example.com";
+        /** A server whose 401 names its metadata, which lists `scopes` and the issuer. */
+        function serve(scopes: string[], issuerScopes: string[]) {
+            guardedFetchMock.mockImplementation(async (input?: unknown) => {
+                const url = String(input);
+                if (url === RESOURCE)
+                    return Response.json({ resource: SERVER, authorization_servers: [ISSUER], scopes_supported: scopes });
+                if (url === `${ISSUER}/.well-known/oauth-authorization-server`)
+                    return Response.json({
+                        issuer: ISSUER,
+                        authorization_endpoint: `${ISSUER}/authorize`,
+                        token_endpoint: `${ISSUER}/token`,
+                        scopes_supported: issuerScopes,
+                    });
+                if (url === SERVER)
+                    return new Response("{}", {
+                        status: 401,
+                        headers: { "www-authenticate": `Bearer resource_metadata="${RESOURCE}"` },
+                    });
+                return new Response("{}", { status: 404 });
+            });
+        }
+        async function requestedScope(oauthScopes?: string): Promise<string | undefined> {
+            const connector = { ...makeConnector(SERVER), ...(oauthScopes ? { oauth_scopes: oauthScopes } : {}) };
+            loadConnectorMock.mockResolvedValue(connector);
+            authMock.mockResolvedValue("AUTHORIZED");
+            await startUserMcpConnectorOAuth("user-1", connector.id, "https://app.test/callback", makeRecordingDb([]));
+            return (authMock.mock.calls[0][1] as { scope?: string }).scope;
+        }
+
+        it("adds offline_access to the server's scopes when its sign-in service offers it", async () => {
+            serve(["lt.mcp3"], ["openid", "lt.mcp3", "offline_access"]);
+            expect(await requestedScope()).toBe("lt.mcp3 offline_access");
+        });
+
+        it("leaves the scope to the SDK when the sign-in service does not offer offline_access", async () => {
+            serve(["lt.mcp3"], ["openid", "lt.mcp3"]);
+            expect(await requestedScope()).toBeUndefined();
+        });
+
+        it("leaves the scope to the SDK when the server lists no scopes", async () => {
+            serve([], ["offline_access"]);
+            expect(await requestedScope()).toBeUndefined();
+        });
+
+        it("keeps a scope the operator configured", async () => {
+            process.env.MCP_OAUTH_DEFAULT_SCOPE = "custom.scope";
+            serve(["lt.mcp3"], ["offline_access"]);
+            expect(await requestedScope()).toBe("custom.scope");
+        });
+
+        it("asks for exactly the scopes the person entered, over the operator's and offline_access", async () => {
+            process.env.MCP_OAUTH_DEFAULT_SCOPE = "custom.scope";
+            serve(["lt.mcp3"], ["offline_access"]);
+            expect(await requestedScope("openid lt.mcp3")).toBe("openid lt.mcp3");
+        });
+    });
+
     it("clears stale token columns (but not the row) when an interactive redirect is required", async () => {
         // The exact broken-fleet state this PR targets: the SDK cannot complete
         // from stored credentials (expired access token, no usable refresh
@@ -695,4 +760,165 @@ describe("OAuth approval grant identity", () => {
             else expect(token.grant_id).toMatch(/^[0-9a-f-]{36}$/);
         },
     );
+});
+
+describe("a client the person entered", () => {
+    const PRIOR_GOOGLE_ID = process.env.GOOGLE_MCP_OAUTH_CLIENT_ID;
+    const PRIOR_GOOGLE_SECRET = process.env.GOOGLE_MCP_OAUTH_CLIENT_SECRET;
+    beforeEach(() => {
+        vi.clearAllMocks();
+        delete process.env.GOOGLE_MCP_OAUTH_CLIENT_ID;
+        delete process.env.GOOGLE_MCP_OAUTH_CLIENT_SECRET;
+        vi.stubEnv("MCP_CONNECTORS_ENCRYPTION_SECRET", "test-secret-for-entered-clients");
+    });
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        for (const [key, prior] of [
+            ["GOOGLE_MCP_OAUTH_CLIENT_ID", PRIOR_GOOGLE_ID],
+            ["GOOGLE_MCP_OAUTH_CLIENT_SECRET", PRIOR_GOOGLE_SECRET],
+        ] as const) {
+            if (prior === undefined) delete process.env[key];
+            else process.env[key] = prior;
+        }
+    });
+
+    function withClient(serverUrl: string, clientId: string, secret?: string): ConnectorRow {
+        const sealed = secret ? encryptString(secret) : null;
+        return {
+            ...makeConnector(serverUrl),
+            oauth_client_id: clientId,
+            encrypted_oauth_client_secret: sealed?.encrypted ?? null,
+            oauth_client_secret_iv: sealed?.iv ?? null,
+            oauth_client_secret_tag: sealed?.tag ?? null,
+        };
+    }
+
+    function provider(connector: ConnectorRow, db: Db) {
+        return new DbMcpOAuthProvider(db, connector, "user-1", "initiate", "https://app.test/callback", "state");
+    }
+
+    it("is used ahead of a registered client, with its secret", async () => {
+        const { db, store } = makeRowStoreDb();
+        store.row = { connector_id: "c", client_id: "dcr-client-id" };
+        const connector = withClient("https://mcp.example.com/mcp", "mike", "s3cret");
+        await expect(provider(connector, db).clientInformation()).resolves.toEqual({
+            client_id: "mike",
+            client_secret: "s3cret",
+        });
+    });
+
+    it("leaves the operator's Google client in place for an ID without the secret Google requires", async () => {
+        const { db } = makeRowStoreDb();
+        vi.stubEnv("GOOGLE_MCP_OAUTH_CLIENT_ID", "operator.apps.googleusercontent.com");
+        vi.stubEnv("GOOGLE_MCP_OAUTH_CLIENT_SECRET", "operator-secret");
+        const connector = withClient("https://drivemcp.googleapis.com/mcp/v1", "id.apps.googleusercontent.com");
+        await expect(provider(connector, db).clientInformation()).resolves.toEqual({
+            client_id: "operator.apps.googleusercontent.com",
+            client_secret: "operator-secret",
+        });
+    });
+
+    it("asks for the secret again when it can no longer be read", async () => {
+        const { db } = makeRowStoreDb();
+        const connector = withClient("https://mcp.example.com/mcp", "mike", "s3cret");
+        vi.stubEnv("MCP_CONNECTORS_ENCRYPTION_SECRET", "another-key-than-the-one-it-was-sealed-with");
+        const refused = provider(connector, db).clientInformation();
+        await expect(refused).rejects.toBeInstanceOf(ConnectorSetupError);
+        await expect(refused).rejects.toThrow(/Enter it again/);
+    });
+
+    it("explains what to do when the server has no client for Mike and cannot register one", async () => {
+        const { db } = makeRowStoreDb();
+        const state = {
+            authorizationServerUrl: "https://id.example.com",
+            authorizationServerMetadata: {
+                issuer: "https://id.example.com",
+                authorization_endpoint: "https://id.example.com/authorize",
+                token_endpoint: "https://id.example.com/token",
+                response_types_supported: ["code"],
+            },
+        };
+        const bare = provider(makeConnector("https://mcp.example.com/mcp"), db);
+        const refused = bare.saveDiscoveryState(state as never);
+        await expect(refused).rejects.toBeInstanceOf(ConnectorSetupError);
+        await expect(refused).rejects.toThrow(
+            "mcp.example.com does not let Mike register itself. Ask its administrator for a client for Mike, then enter its client ID in the connector's settings.",
+        );
+        await expect(
+            provider(withClient("https://mcp.example.com/mcp", "mike"), db).saveDiscoveryState(state as never),
+        ).resolves.toBeUndefined();
+        await expect(
+            bare.saveDiscoveryState({
+                ...state,
+                authorizationServerMetadata: {
+                    ...state.authorizationServerMetadata,
+                    registration_endpoint: "https://id.example.com/register",
+                },
+            } as never),
+        ).resolves.toBeUndefined();
+    });
+
+    it("stands in for the operator's Google client once it has a secret", async () => {
+        const { db } = makeRowStoreDb();
+        authMock.mockImplementation(async (p: DbMcpOAuthProvider) => {
+            await p.redirectToAuthorization(new URL(AUTH_URL));
+            return "REDIRECT";
+        });
+        loadConnectorMock.mockResolvedValue(
+            withClient("https://drivemcp.googleapis.com/mcp/v1", "id.apps.googleusercontent.com"),
+        );
+        await expect(
+            startUserMcpConnectorOAuth("user-1", "c", "https://app.test/callback", db),
+        ).rejects.toBeInstanceOf(ConnectorSetupError);
+
+        loadConnectorMock.mockResolvedValue(
+            withClient("https://drivemcp.googleapis.com/mcp/v1", "id.apps.googleusercontent.com", "s3cret"),
+        );
+        const started = await startUserMcpConnectorOAuth("user-1", "c", "https://app.test/callback", db);
+        expect(started.alreadyAuthorized).toBe(false);
+        expect(authMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("signs the connector out for another client and keeps the sign-in for a new secret", async () => {
+        const calls: Array<{ op: string; patch?: Record<string, unknown>; filters: string[] }> = [];
+        const db = {
+            from(table: string) {
+                const filters: string[] = [table];
+                const chain = {
+                    eq(column: string, value: string) {
+                        filters.push(`${column}=${value}`);
+                        return chain;
+                    },
+                    then(resolve: (value: { error: null }) => void) {
+                        resolve({ error: null });
+                    },
+                };
+                return {
+                    delete() {
+                        calls.push({ op: "delete", filters });
+                        return chain;
+                    },
+                    update(patch: Record<string, unknown>) {
+                        calls.push({ op: "update", patch, filters });
+                        return chain;
+                    },
+                };
+            },
+        } as unknown as Db;
+
+        await applyMcpOAuthClientChange(db, "c", { clientChanged: true, clientId: "other" });
+        expect(calls).toEqual([{ op: "delete", filters: ["user_mcp_oauth_tokens", "connector_id=c"] }]);
+
+        calls.length = 0;
+        await applyMcpOAuthClientChange(db, "c", { clientChanged: false, clientId: "mike", clientSecret: "n3w" });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].op).toBe("update");
+        expect(calls[0].filters).toEqual(["user_mcp_oauth_tokens", "connector_id=c", "client_id=mike"]);
+        expect(calls[0].patch?.encrypted_client_secret).toEqual(expect.any(String));
+        expect(calls[0].patch?.encrypted_client_secret).not.toContain("n3w");
+
+        calls.length = 0;
+        await applyMcpOAuthClientChange(db, "c", { clientChanged: false, clientId: "mike" });
+        expect(calls).toHaveLength(0);
+    });
 });

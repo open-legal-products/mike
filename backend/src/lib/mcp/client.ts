@@ -322,6 +322,9 @@ export function toConnectorSummary(
         hasAuthConfig: !!connector.encrypted_auth_config,
         customHeaderKeys: Object.keys(authConfig.headers ?? {}),
         oauthConnected: !!oauthToken?.encrypted_access_token,
+        oauthClientId: connector.oauth_client_id ?? null,
+        oauthScopes: connector.oauth_scopes ?? null,
+        hasOAuthClientSecret: !!connector.encrypted_oauth_client_secret,
         toolPolicy: connector.tool_policy ?? {},
         tools: tools.map((tool) => ({
             ...toToolSummary(tool),

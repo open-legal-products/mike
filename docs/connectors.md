@@ -53,6 +53,22 @@ user clicks **Add** in Discover and completes the provider's consent screen;
 the Mike deployment does not need provider-specific credentials. Airtable,
 Lawve, Legal Data Hunter, Linear, Midpage, and Notion use this pathway.
 
+Mike asks for the scopes the MCP server lists in its protected-resource
+metadata. When its authorization server also offers `offline_access`, Mike adds
+it, so the sign-in comes with a refresh token and renews itself rather than
+lapsing with its first access token. Google and Slack ask for a refresh token
+their own way (see below). `MCP_OAUTH_DEFAULT_SCOPE`, or a provider's
+`*_SCOPE` variable, replaces this choice when set. A connector signed in before
+this change has no refresh token until it is signed in again.
+
+A connector's **Scopes** field, in **+ Custom** and in its settings, replaces
+all of this for that connector: Mike asks for exactly the scopes entered
+(separated by spaces), adding nothing, not even `offline_access`. Left empty,
+the choice above applies. Like the client fields, the scopes are saved when
+focus leaves them, and changing them signs the connector out, because new
+scopes take effect only at the next sign-in. Existing deployments must apply
+`backend/migrations/20261225_01_mcp_connector_oauth_client.sql`.
+
 Servers that use a bearer token or custom headers can be added through
 **+ Custom**. Credentials are encrypted at rest. Failed registration does not
 leave an incomplete connector installed.
@@ -69,6 +85,30 @@ OAuth client with the provider and configure its credentials in
 If the deployment is not configured, Mike rejects the connector before saving
 it. The warning links to this guide rather than assuming a callback URI for the
 deployment.
+
+### A client entered with the connector
+
+When a server's authorization server does not let Mike register itself, and
+the deployment has no client for it, its administrator can register Mike as a
+client there, with the redirect URI below. The person adding the connector
+then enters that client in **+ Custom**: its **Client ID**, and its **Client
+secret** only for a confidential client. The secret is kept encrypted. An
+entered client takes precedence over registration and over the deployment's
+own client, and for Slack and Google it stands in for the `backend/.env`
+setup (both issue only confidential clients, so it needs its secret).
+
+Changing the client ID signs the connector out, because a sign-in belongs to
+the client it was made with; **Refresh** signs in again. In a saved
+connector's settings the client fields are therefore saved when focus leaves
+them (or on Enter), not while typing. A new secret for the same client keeps
+the sign-in. Emptying the client ID goes back to registration. Moving the
+connector to a server on another origin drops the secret and the sign-in, so
+neither reaches the new server. A Slack or Google client ID without its secret
+is not used, and the deployment's client still applies. A secret Mike can no
+longer read (the encryption key changed) has to be entered again. Without any
+client, a server that offers no registration is refused with a message that
+names this setting. Existing deployments must apply
+`backend/migrations/20261225_01_mcp_connector_oauth_client.sql`.
 
 ## Redirect URIs
 

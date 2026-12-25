@@ -256,7 +256,7 @@ describe("ConnectorsPage OAuth poll cancellation", () => {
         // The details modal's Refresh flow reuses the same OAuth popup wait as
         // the add flow, but used to offer no way out: with COOP hiding the
         // popup's fate, closing the consent window left the Refresh button
-        // stuck busy for the full five-minute timeout.
+        // stuck busy for the full ten-minute timeout.
         vi.mocked(listMcpConnectors).mockResolvedValue([makeSummary()]);
         vi.mocked(refreshMcpConnectorTools).mockRejectedValueOnce(
             new MikeApiError({
@@ -918,6 +918,203 @@ describe("ConnectorsPage details autosave", () => {
             await flushMicrotasks();
         });
         expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+    });
+
+    it("saves an entered OAuth client once focus leaves it, without refreshing tools for the old sign-in", async () => {
+        vi.mocked(updateMcpConnector).mockResolvedValue(
+            makeSummary({ oauthClientId: "mike", hasOAuthClientSecret: true }),
+        );
+        render(<ConnectorsPage />);
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByText("Drive"));
+            await flushMicrotasks();
+        });
+        // The secret field appears only once there is a client ID.
+        expect(screen.queryByLabelText("Client secret")).toBeNull();
+        fireEvent.change(screen.getByLabelText("Client ID"), {
+            target: { value: " mike " },
+        });
+        const secret = screen.getByLabelText("Client secret");
+        // Moving from the ID to its secret is still entering the client.
+        fireEvent.blur(screen.getByLabelText("Client ID"), {
+            relatedTarget: secret,
+        });
+        fireEvent.change(secret, {
+            target: { value: "s3cret" },
+        });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+            await flushMicrotasks();
+        });
+        // Typing alone saves nothing: another client signs the connector out.
+        expect(updateMcpConnector).not.toHaveBeenCalled();
+
+        fireEvent.blur(secret, { relatedTarget: null });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenCalledWith(
+            "connector-1",
+            expect.objectContaining({
+                oauthClientId: "mike",
+                oauthClientSecret: "s3cret",
+            }),
+        );
+        expect(refreshMcpConnectorTools).not.toHaveBeenCalled();
+    });
+
+    it("saves the scopes once focus leaves them, normalized, and only when they changed", async () => {
+        vi.mocked(updateMcpConnector).mockResolvedValue(
+            makeSummary({ oauthScopes: "openid lt.mcp3" }),
+        );
+        render(<ConnectorsPage />);
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByText("Drive"));
+            await flushMicrotasks();
+        });
+        const scopes = screen.getByLabelText("Scopes");
+        fireEvent.change(scopes, { target: { value: " openid,  lt.mcp3 " } });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+            await flushMicrotasks();
+        });
+        // Other scopes sign the connector out, so typing alone saves nothing.
+        expect(updateMcpConnector).not.toHaveBeenCalled();
+
+        fireEvent.blur(scopes, { relatedTarget: null });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+        expect(updateMcpConnector).toHaveBeenCalledWith(
+            "connector-1",
+            expect.objectContaining({ oauthScopes: "openid lt.mcp3" }),
+        );
+        expect(
+            vi.mocked(updateMcpConnector).mock.lastCall?.[1],
+        ).not.toHaveProperty("oauthClientId");
+        expect(refreshMcpConnectorTools).not.toHaveBeenCalled();
+    });
+
+    it("goes back to registration when the client ID is emptied, and removes a saved secret on its own", async () => {
+        const withClient = makeSummary({
+            oauthClientId: "mike",
+            hasOAuthClientSecret: true,
+        });
+        vi.mocked(listMcpConnectors).mockResolvedValue([withClient]);
+        vi.mocked(getMcpConnector).mockResolvedValue(withClient);
+        vi.mocked(updateMcpConnector).mockResolvedValue(
+            makeSummary({ oauthClientId: "mike", hasOAuthClientSecret: false }),
+        );
+        render(<ConnectorsPage />);
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByText("Drive"));
+            await flushMicrotasks();
+        });
+        expect(
+            (screen.getByLabelText("Client ID") as HTMLInputElement)
+                .value,
+        ).toBe("mike");
+        expect(
+            screen
+                .getByLabelText("Client secret")
+                .getAttribute("placeholder"),
+        ).toBe("Leave empty to keep the saved secret");
+
+        await act(async () => {
+            fireEvent.click(
+                screen.getByRole("button", {
+                    name: "Remove the saved client secret",
+                }),
+            );
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenLastCalledWith("connector-1", {
+            oauthClientSecret: null,
+        });
+        expect(
+            screen.getByRole("button", { name: "Client secret removed" }),
+        ).toBeTruthy();
+
+        vi.mocked(updateMcpConnector).mockResolvedValue(makeSummary());
+        fireEvent.change(screen.getByLabelText("Client ID"), {
+            target: { value: "" },
+        });
+        // Enter keeps the client, like leaving the field.
+        fireEvent.keyDown(screen.getByLabelText("Client ID"), {
+            key: "Enter",
+        });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenLastCalledWith(
+            "connector-1",
+            expect.objectContaining({ oauthClientId: null }),
+        );
+        expect(
+            vi.mocked(updateMcpConnector).mock.lastCall?.[1],
+        ).not.toHaveProperty("oauthClientSecret");
+    });
+});
+
+describe("ConnectorsPage add with an OAuth client", () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.mocked(listMcpConnectors).mockResolvedValue([]);
+    });
+    afterEach(() => cleanup());
+
+    it("sends the client ID and secret only when a client ID is given", async () => {
+        const created = makeSummary({
+            name: "Case knowledge",
+            serverUrl: "https://mcp.example.com/mcp",
+            authType: "none",
+        });
+        vi.mocked(createMcpConnector).mockResolvedValue({
+            connector: created,
+            oauthRequired: false,
+        });
+        render(<ConnectorsPage />);
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Add custom connector" }));
+        fireEvent.change(screen.getByPlaceholderText("Connector label"), {
+            target: { value: "Case knowledge" },
+        });
+        fireEvent.change(screen.getByPlaceholderText("https://mcp.example.com/mcp"), {
+            target: { value: "https://mcp.example.com/mcp" },
+        });
+        fireEvent.change(screen.getByLabelText("Client ID"), {
+            target: { value: "mike" },
+        });
+        fireEvent.change(screen.getByLabelText("Client secret"), {
+            target: { value: "s3cret" },
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+            await flushMicrotasks();
+        });
+
+        expect(createMcpConnector).toHaveBeenCalledWith(
+            expect.objectContaining({
+                oauthClientId: "mike",
+                oauthClientSecret: "s3cret",
+            }),
+            "personal",
+        );
     });
 });
 

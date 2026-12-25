@@ -1457,6 +1457,12 @@ export interface McpConnectorSummary {
     hasAuthConfig: boolean;
     customHeaderKeys: string[];
     oauthConnected: boolean;
+    /** The OAuth client ID the person entered, or null when Mike registers itself. */
+    oauthClientId?: string | null;
+    /** The scopes sign-in asks for exactly, or null for the server's own. */
+    oauthScopes?: string | null;
+    /** Whether a secret is saved with that client. */
+    hasOAuthClientSecret?: boolean;
     toolPolicy: Record<string, unknown>;
     tools: McpToolSummary[];
     toolCount: number;
@@ -1504,6 +1510,9 @@ export async function createMcpConnector(
         serverUrl: string;
         bearerToken?: string | null;
         headers?: Record<string, string>;
+        oauthClientId?: string | null;
+        oauthClientSecret?: string | null;
+        oauthScopes?: string | null;
     },
     workspace?: string,
 ): Promise<McpConnectorCreateResult> {
@@ -1527,6 +1536,12 @@ export async function updateMcpConnector(
         readOnly?: boolean;
         bearerToken?: string | null;
         headers?: Record<string, string>;
+        /** A value sets the client; null goes back to registration. */
+        oauthClientId?: string | null;
+        /** A value sets the secret; null removes it. */
+        oauthClientSecret?: string | null;
+        /** A value sets the scopes; null asks for the server's own. */
+        oauthScopes?: string | null;
     },
 ): Promise<McpConnectorSummary> {
     return apiRequest<McpConnectorSummary>(

@@ -43,7 +43,7 @@ import {
     listMyInvitations,
 } from "../../lib/orgs";
 import { sendOrgFailure } from "../../lib/orgFailure";
-import { configuredApiPublicUrl } from "../../lib/runtimeConfig";
+import { backendPublicUrl, frontendUrl, oauthPopupHeaders, oauthPopupHtml } from "../../lib/oauthPopupPage";
 import {
     isWebSearchBackend,
     webSearchSettingsResponse,
@@ -142,28 +142,6 @@ async function connectorOwner(
     };
 }
 
-function backendPublicUrl(req: {
-    protocol: string;
-    get(name: string): string | undefined;
-}) {
-    const configured = configuredApiPublicUrl();
-    if (configured) return configured;
-    if (process.env.NODE_ENV === "production") {
-        throw new Error("API_PUBLIC_URL is required for connector OAuth");
-    }
-    const host = req.get("host");
-    if (!host) throw new Error("Request host is required for connector OAuth");
-    return new URL(`${req.protocol}://${host}`).origin;
-}
-
-function frontendUrl(path = "/settings/connectors") {
-    const base = (process.env.FRONTEND_URL ?? "http://localhost:3000").replace(
-        /\/+$/,
-        "",
-    );
-    return `${base}${path}`;
-}
-
 function shortHash(value: string) {
     return value
         ? crypto.createHash("sha256").update(value).digest("hex").slice(0, 12)
@@ -175,74 +153,18 @@ function mcpOAuthPopupHtml(payload: {
     connectorId?: string;
     detail?: string;
 }, nonce: string) {
-    const targetOrigin = new URL(frontendUrl()).origin;
-    const targetUrl = frontendUrl();
-    // `detail` carries the attacker-controllable ?error= query value into this
-    // inline script. JSON.stringify does not escape "<", so a payload of
-    // "</script><script>…" would break out of the script element; escaping
-    // "<" as its \u003c form keeps the string inside the JS literal. The CSP
-    // nonce is the primary defense, but the popup now keeps a live
-    // window.opener (COOP is relaxed on this route), so this is the belt to
-    // that suspenders.
-    const message = JSON.stringify({
-        type: "mcp_oauth_result",
-        ...payload,
-    }).replace(/</g, "\\u003c");
-    return `<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>MCP authorization</title>
-    <style>
-      body { margin: 0; min-height: 100vh; display: grid; place-items: center; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #111827; background: #f9fafb; }
-      main { max-width: 360px; padding: 24px; text-align: center; }
-      p { color: #6b7280; }
-    </style>
-  </head>
-  <body>
-    <main>
-      <h1>${payload.success ? "Authorization complete" : "Authorization failed"}</h1>
-      <p>${payload.success ? "You can return to Mike." : "Return to Mike and try connecting again."}</p>
-    </main>
-    <script nonce="${nonce}">
-      const message = ${message};
-      const targetUrl = ${JSON.stringify(targetUrl)};
-      if (window.opener && !window.opener.closed) {
-        window.opener.postMessage(message, ${JSON.stringify(targetOrigin)});
-      }
-      setTimeout(() => window.close(), ${payload.success ? 600 : 2500});
-      ${
-          payload.success
-              ? "setTimeout(() => window.location.assign(targetUrl), 1000);"
-              : ""
-      }
-    </script>
-  </body>
-</html>`;
+    return oauthPopupHtml(
+        {
+            messageType: "mcp_oauth_result",
+            success: payload.success,
+            ids: payload.connectorId ? { connectorId: payload.connectorId } : undefined,
+            detail: payload.detail,
+        },
+        nonce,
+    );
 }
 
-function mcpOAuthPopupHeaders(nonce: string) {
-    return {
-        "Content-Security-Policy": [
-            "default-src 'none'",
-            `script-src 'nonce-${nonce}'`,
-            "style-src 'unsafe-inline'",
-            "base-uri 'none'",
-            "form-action 'none'",
-            "frame-ancestors 'none'",
-        ].join("; "),
-        // The whole popup hand-off hinges on window.opener surviving until
-        // this page has posted its result back to the app. Helmet's default
-        // Cross-Origin-Opener-Policy of same-origin would move this document
-        // into a fresh browsing-context group the moment the popup arrives
-        // here from the (cross-origin) consent page — severing window.opener
-        // and silently breaking the flow in every browser. This route opts
-        // out; the strict CSP above still leaves the page unable to do
-        // anything beyond its inline postMessage script.
-        "Cross-Origin-Opener-Policy": "unsafe-none",
-    };
-}
+const mcpOAuthPopupHeaders = oauthPopupHeaders;
 
 /**
  * A Google route that answers 4xx with fixed text for a failure that may
@@ -588,6 +510,11 @@ userRouter.patch(
     }),
 );
 
+/** A string field of a connector body; anything else counts as empty. */
+function optionalString(value: unknown): string | null {
+    return typeof value === "string" ? value : null;
+}
+
 // GET /user/mcp-connectors
 userRouter.get("/mcp-connectors", requireAuth, asyncRoute(async (req, res) => {
     setOperation("settings.connectors");
@@ -647,6 +574,9 @@ userRouter.post(
             serverUrl,
             bearerToken,
             headers,
+            oauthClientId: optionalString(req.body?.oauthClientId),
+            oauthClientSecret: optionalString(req.body?.oauthClientSecret),
+            oauthScopes: optionalString(req.body?.oauthScopes),
         });
         if (!result.ok) {
             if (result.kind === "setup")
@@ -706,6 +636,15 @@ userRouter.patch(
                                   : null,
                       }
                     : {}),
+                ...("oauthClientId" in body
+                    ? { oauthClientId: optionalString(body.oauthClientId) }
+                    : {}),
+                ...("oauthClientSecret" in body
+                    ? { oauthClientSecret: optionalString(body.oauthClientSecret) }
+                    : {}),
+                ...("oauthScopes" in body
+                    ? { oauthScopes: optionalString(body.oauthScopes) }
+                    : {}),
                 ...("headers" in body
                     ? {
                           headers:
@@ -718,10 +657,13 @@ userRouter.patch(
                     : {}),
             },
         );
-        if (!result.ok)
+        if (!result.ok) {
+            if (result.kind === "invalid")
+                return void res.status(400).json({ code: result.code, detail: result.detail });
             return void res.status(400).json({
                 detail: "Connector settings are invalid or the server could not be reached.",
             });
+        }
         res.json(result.connector);
     }),
 );

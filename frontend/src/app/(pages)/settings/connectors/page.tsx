@@ -24,6 +24,7 @@ import {
 import {
   McpConnectorForm,
   type McpConnectorFormDraft,
+  normalizeOAuthScopes,
 } from "@/app/components/settings/McpConnectorForm";
 import {
   CONNECTOR_PRESETS,
@@ -61,6 +62,7 @@ import {
   updateMcpConnector,
 } from "@/app/lib/mikeApi";
 import { reportFault } from "@/app/lib/userFacingError";
+import { OAUTH_POPUP_TIMEOUT_MS } from "@/app/lib/oauthPopup";
 import { SettingsDescription } from "@/app/components/settings/SettingsText";
 import { SettingsHeading } from "@/app/components/settings/SettingsHeading";
 import {
@@ -75,6 +77,7 @@ const CONNECTOR_ACTION_LABELS = {
   create: "add this connector",
   save: "save this connector",
   "clear-token": "clear the stored token",
+  "clear-client-secret": "remove the saved client secret",
   delete: "delete this connector",
   refresh: "refresh this connector",
   "connector-enabled": "change this connector",
@@ -109,6 +112,7 @@ type ConnectorAction =
   | { type: "read-only"; connectorId: string; enabled: boolean }
   | { type: "save"; connectorId: string }
   | { type: "clear-token"; connectorId: string }
+  | { type: "clear-client-secret"; connectorId: string }
   | { type: "delete"; connectorId: string }
   | { type: "refresh"; connectorId: string }
   | { type: "connector-enabled"; connectorId: string; enabled: boolean }
@@ -140,6 +144,9 @@ const emptyAddDraft: AddDraft = {
   serverUrl: "",
   bearerToken: "",
   customHeaders: "",
+  clientId: "",
+  clientSecret: "",
+  oauthScopes: "",
 };
 
 type McpOAuthPopupMessage = {
@@ -474,6 +481,11 @@ function WorkspaceConnectors({
   );
   const [clearedBearerTokenConnectorId, setClearedBearerTokenConnectorId] =
     useState<string | null>(null);
+  // The client fields are saved when focus leaves them, not while typing:
+  // another client signs the connector out.
+  const [clientCommitted, setClientCommitted] = useState(false);
+  const [clearedClientSecretConnectorId, setClearedClientSecretConnectorId] =
+    useState<string | null>(null);
   const [showDetailToken, setShowDetailToken] = useState(false);
   // Which connector currently has a reconnect OAuth wait in flight (the
   // details modal's Refresh flow). Drives the Cancel affordance next to the
@@ -536,7 +548,7 @@ function WorkspaceConnectors({
 
   // If the user navigates away (or this page unmounts for any reason) while an
   // OAuth popup wait is running, abort it. Without this the poll's setTimeout
-  // chain keeps firing authenticated GETs for up to five minutes and calls
+  // chain keeps firing authenticated GETs for up to ten minutes and calls
   // setState on an unmounted component. The empty dependency array makes the
   // returned function a true unmount cleanup.
   useEffect(() => {
@@ -559,13 +571,18 @@ function WorkspaceConnectors({
       serverUrl: selectedConnector.serverUrl,
       bearerToken: "",
       customHeaders: "",
+      clientId: selectedConnector.oauthClientId ?? "",
+      clientSecret: "",
+      oauthScopes: selectedConnector.oauthScopes ?? "",
     });
+    setClientCommitted(false);
     setDetailError(null);
     // detailSetupNotice is deliberately NOT reset here: the Add flow sets
     // it in the same batch that selects the new connector, and this
     // effect runs right after that render. It is cleared on open/close
     // and before every sensitive action instead.
     setClearedBearerTokenConnectorId(null);
+    setClearedClientSecretConnectorId(null);
     setShowDetailToken(false);
   }, [selectedConnector]);
 
@@ -736,7 +753,7 @@ function WorkspaceConnectors({
   const closeAddModal = () => {
     // "working" is a brief synchronous create with nothing to cancel, so we
     // still block closing there. "auth" used to be blocked too, which trapped
-    // the user for the full five-minute timeout whenever the popup closed
+    // the user for the full ten-minute timeout whenever the popup closed
     // without a detectable result (COOP severs `popup.closed`, so we cannot
     // know). Closing during "auth" now aborts the pending OAuth wait via the
     // ref, giving the user a reliable escape hatch.
@@ -822,13 +839,14 @@ function WorkspaceConnectors({
         const timeout = window.setTimeout(
           () =>
             finish(() => reject(new Error("OAuth authorization timed out."))),
-          5 * 60 * 1000,
+          // As long as the server keeps the sign-in it started.
+          OAUTH_POPUP_TIMEOUT_MS,
         );
         // Self-rescheduling poll rather than a fixed setInterval. Two reasons:
         // (1) we back the cadence off from 1.5s to 5s after the first minute
         // — the happy path resolves in seconds, so a user slowly reading a
         // consent screen shouldn't generate ~200 authenticated GETs over the
-        // five-minute window; (2) chaining the next poll only after the
+        // ten-minute window; (2) chaining the next poll only after the
         // previous read settles guarantees we never stack requests on a slow
         // connection.
         const pollStarted = Date.now();
@@ -956,6 +974,17 @@ function WorkspaceConnectors({
             serverUrl: draft.serverUrl,
             bearerToken: draft.bearerToken.trim() || null,
             ...(headers ? { headers } : {}),
+            ...(draft.clientId.trim()
+              ? {
+                  oauthClientId: draft.clientId.trim(),
+                  ...(draft.clientSecret.trim()
+                    ? { oauthClientSecret: draft.clientSecret.trim() }
+                    : {}),
+                }
+              : {}),
+            ...(normalizeOAuthScopes(draft.oauthScopes)
+              ? { oauthScopes: normalizeOAuthScopes(draft.oauthScopes) }
+              : {}),
           },
           workspace,
         );
@@ -1033,6 +1062,7 @@ function WorkspaceConnectors({
   const handleSaveSelectedConnector = async () => {
     if (!selectedConnector) return;
     const submittedDraft = detailDraft;
+    const includeClient = clientCommitted;
     await runConnectorAction(
       { type: "save", connectorId: selectedConnector.id },
       async () => {
@@ -1041,6 +1071,17 @@ function WorkspaceConnectors({
         setDetailSetupNotice(null);
         try {
           const headers = parseCustomHeaders(submittedDraft.customHeaders);
+          const clientId = submittedDraft.clientId.trim();
+          const clientChanged =
+            includeClient &&
+            clientId !== (selectedConnector.oauthClientId ?? "");
+          const clientSecret = includeClient
+            ? submittedDraft.clientSecret.trim()
+            : "";
+          const oauthScopes = normalizeOAuthScopes(submittedDraft.oauthScopes);
+          const scopesChanged =
+            includeClient &&
+            oauthScopes !== (selectedConnector.oauthScopes ?? "");
           const saved = await updateMcpConnector(selectedConnector.id, {
             name: submittedDraft.name,
             serverUrl: submittedDraft.serverUrl,
@@ -1048,11 +1089,24 @@ function WorkspaceConnectors({
               ? { bearerToken: submittedDraft.bearerToken.trim() }
               : {}),
             ...(headers ? { headers } : {}),
+            ...(clientChanged ? { oauthClientId: clientId || null } : {}),
+            ...(clientId && clientSecret
+              ? { oauthClientSecret: clientSecret }
+              : {}),
+            ...(scopesChanged ? { oauthScopes: oauthScopes || null } : {}),
           });
+          if (clientChanged || clientSecret) {
+            setClearedClientSecretConnectorId(null);
+          }
+          if (includeClient) setClientCommitted(false);
+          // Another client signs the connector out; the details then offer
+          // to authorize it again instead of failing a tool refresh.
           const shouldRefreshTools =
-            saved.serverUrl !== selectedConnector.serverUrl ||
-            !!submittedDraft.bearerToken.trim() ||
-            !!headers;
+            !clientChanged &&
+            !scopesChanged &&
+            (saved.serverUrl !== selectedConnector.serverUrl ||
+              !!submittedDraft.bearerToken.trim() ||
+              !!headers);
           const refreshed = shouldRefreshTools
             ? await refreshMcpConnectorTools(saved.id)
             : saved;
@@ -1063,12 +1117,23 @@ function WorkspaceConnectors({
             current.name === submittedDraft.name &&
             current.serverUrl === submittedDraft.serverUrl &&
             current.bearerToken === submittedDraft.bearerToken &&
-            current.customHeaders === submittedDraft.customHeaders
+            current.customHeaders === submittedDraft.customHeaders &&
+            current.clientId === submittedDraft.clientId &&
+            current.clientSecret === submittedDraft.clientSecret &&
+            current.oauthScopes === submittedDraft.oauthScopes
               ? {
                   name: refreshed.name,
                   serverUrl: refreshed.serverUrl,
                   bearerToken: "",
                   customHeaders: "",
+                  // Client fields not yet committed stay as typed.
+                  clientId: includeClient
+                    ? (refreshed.oauthClientId ?? "")
+                    : current.clientId,
+                  clientSecret: includeClient ? "" : current.clientSecret,
+                  oauthScopes: includeClient
+                    ? (refreshed.oauthScopes ?? "")
+                    : current.oauthScopes,
                 }
               : current,
           );
@@ -1102,7 +1167,14 @@ function WorkspaceConnectors({
       name !== selectedConnector.name ||
       serverUrl !== selectedConnector.serverUrl ||
       detailDraft.bearerToken.trim().length > 0 ||
-      detailDraft.customHeaders.trim().length > 0;
+      detailDraft.customHeaders.trim().length > 0 ||
+      (clientCommitted &&
+        (detailDraft.clientId.trim() !==
+          (selectedConnector.oauthClientId ?? "") ||
+          (detailDraft.clientId.trim().length > 0 &&
+            detailDraft.clientSecret.trim().length > 0) ||
+          normalizeOAuthScopes(detailDraft.oauthScopes) !==
+            (selectedConnector.oauthScopes ?? "")));
     if (!dirty) return;
     // Headers are edited as free-form JSON. A pause while the object is only
     // partially typed is not a failed save; wait until it parses before
@@ -1120,6 +1192,9 @@ function WorkspaceConnectors({
       serverUrl,
       detailDraft.bearerToken,
       detailDraft.customHeaders,
+      clientCommitted ? detailDraft.clientId : null,
+      clientCommitted ? detailDraft.clientSecret : null,
+      clientCommitted ? detailDraft.oauthScopes : null,
     ]);
     if (autosaveAttemptRef.current === attempt) return;
     const timer = setTimeout(() => {
@@ -1127,7 +1202,7 @@ function WorkspaceConnectors({
       void saveSelectedConnectorRef.current();
     }, AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [busyKey, detailDraft, selectedConnector]);
+  }, [busyKey, clientCommitted, detailDraft, selectedConnector]);
 
   const handleClearBearerToken = async (connectorId: string) => {
     await runConnectorAction({ type: "clear-token", connectorId }, async () => {
@@ -1151,6 +1226,27 @@ function WorkspaceConnectors({
     });
   };
 
+  const handleClearClientSecret = async (connectorId: string) => {
+    await runConnectorAction(
+      { type: "clear-client-secret", connectorId },
+      async () => {
+        setBusyKey(`clear-client-secret:${connectorId}`);
+        setDetailError(null);
+        setDetailSetupNotice(null);
+        try {
+          const saved = await updateMcpConnector(connectorId, {
+            oauthClientSecret: null,
+          });
+          replaceConnector(saved, { preserveToolsOnEmpty: true });
+          setDetailDraft((prev) => ({ ...prev, clientSecret: "" }));
+          setClearedClientSecretConnectorId(connectorId);
+        } finally {
+          setBusyKey(null);
+        }
+      },
+    );
+  };
+
   // Aborts a reconnect's in-flight OAuth wait. Same mechanism closeAddModal
   // uses for the add flow: rejecting the wait with McpOAuthCancelledError,
   // which handleRefresh treats as "abandoned on purpose", not a failure.
@@ -1170,7 +1266,7 @@ function WorkspaceConnectors({
             // COOP-strict providers make the consent popup's fate
             // unobservable, so without an explicit escape hatch a
             // closed popup would leave the Refresh button stuck
-            // busy for the full five-minute timeout. Surface the
+            // busy for the full ten-minute timeout. Surface the
             // Cancel affordance while the wait runs, and treat a
             // user-initiated cancel as a quiet reset rather than
             // an error.
@@ -1596,15 +1692,49 @@ function WorkspaceConnectors({
                     }
                   : undefined
               }
-              onDraftChange={(next) =>
+              clientSecretPlaceholder={
+                selectedConnector.hasOAuthClientSecret
+                  ? "Leave empty to keep the saved secret"
+                  : undefined
+              }
+              clientSecretAction={
+                selectedConnector.hasOAuthClientSecret ||
+                clearedClientSecretConnectorId === selectedConnector.id
+                  ? {
+                      label:
+                        clearedClientSecretConnectorId === selectedConnector.id
+                          ? "Removed"
+                          : "Remove",
+                      loading:
+                        busyKey ===
+                        `clear-client-secret:${selectedConnector.id}`,
+                      cleared:
+                        clearedClientSecretConnectorId ===
+                        selectedConnector.id,
+                      onClick: () =>
+                        void handleClearClientSecret(selectedConnector.id),
+                    }
+                  : undefined
+              }
+              onDraftChange={(next) => {
+                if (
+                  next.clientId !== detailDraft.clientId ||
+                  next.clientSecret !== detailDraft.clientSecret ||
+                  next.oauthScopes !== detailDraft.oauthScopes
+                )
+                  setClientCommitted(false);
                 setDetailDraft({
                   ...detailDraft,
                   name: next.name,
                   serverUrl: next.serverUrl,
                   bearerToken: next.bearerToken,
                   customHeaders: next.customHeaders,
-                })
-              }
+                  clientId: next.clientId,
+                  clientSecret: next.clientSecret,
+                  oauthScopes: next.oauthScopes,
+                });
+              }}
+              onClientCommit={() => setClientCommitted(true)}
               onShowTokenChange={setShowDetailToken}
             />
           ) : undefined

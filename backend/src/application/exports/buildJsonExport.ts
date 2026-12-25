@@ -719,7 +719,7 @@ async function loadConnectorSettings(
             selectAll(db, "user_mcp_connectors", {
                 filter: workspaceRows,
                 columns:
-                    "id, org_id, name, transport, server_url, auth_type, enabled, require_write_approval, read_only, tool_policy, last_used_at, created_at, updated_at",
+                    "id, org_id, name, transport, server_url, auth_type, oauth_client_id, oauth_scopes, enabled, require_write_approval, read_only, tool_policy, last_used_at, created_at, updated_at",
                 order: ["created_at"],
             }),
             selectAll(db, "user_google_workspace_tokens", {
