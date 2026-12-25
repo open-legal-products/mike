@@ -289,6 +289,13 @@ export const bedrockTarget: TargetBuilder = ({ pi, model, apiKeys }) => {
       "Set AWS_BEARER_TOKEN_BEDROCK and BEDROCK_AWS_REGION, or the user adds a key and region.",
     );
   }
+  // Pi signs only with a bearer token or the AWS SDK's ambient credential
+  // chain, and this backend never hands it ambient credentials.
+  if (!("apiKey" in credentials)) {
+    throw new ProviderConfigurationError(
+      "Amazon Bedrock models need a Bedrock API key in the desktop app; an AWS access key is not supported there. Select another model.",
+    );
+  }
   const ambient = ambientAwsSettings(credentials.region);
   if (ambient.length) {
     throw new ProviderConfigurationError(

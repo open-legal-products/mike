@@ -79,7 +79,19 @@ does not.
 Self-hosted deployments can instead set `AWS_BEARER_TOKEN_BEDROCK` with
 `BEDROCK_AWS_REGION` (falling back to `AWS_REGION`), and `AZURE_API_KEY` with
 `AZURE_OPENAI_ENDPOINT` (or `AZURE_RESOURCE_NAME`). A key counts as configured
-only when its region or endpoint is also set. A personal key always runs with
+only when its region or endpoint is also set.
+
+In place of a Bedrock API key, a deployment can give Bedrock an IAM access
+key: `BEDROCK_AWS_ACCESS_KEY_ID` and `BEDROCK_AWS_SECRET_ACCESS_KEY`, plus
+`BEDROCK_AWS_SESSION_TOKEN` for temporary credentials, with the same region.
+Requests are then signed with SigV4. The API key wins when both are set. Only
+these Bedrock-specific variables are read: the standard `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, which a deployment may hold
+for object storage, are never used for model calls. Users still save only API
+keys in Settings, and the desktop app supports only API keys: there, Bedrock
+models configured with an access key report that they need an API key.
+Temporary credentials are read from the environment, so the backend must be
+restarted with fresh ones before they expire. A personal key always runs with
 its own saved region or endpoint, never the deployment's, and removing it
 restores the environment pair. If a saved region or endpoint stops validating,
 the provider is reported as not configured and is unusable for that user until
@@ -94,8 +106,8 @@ deployments are typed by name. Either way, an ID can be typed directly:
 - **Bedrock:** model or inference-profile IDs enabled in the account and
   region, such as `us.anthropic.claude-opus-5-5`, `amazon.nova-pro-v1:0`, or an
   inference-profile ARN. Requests use the Converse API through
-  `@ai-sdk/amazon-bedrock` with bearer authentication; ambient AWS credentials
-  are never used. Claude models get a prompt-cache point on long chats, and
+  `@ai-sdk/amazon-bedrock` with bearer authentication (SigV4 for a
+  deployment's access key); ambient AWS credentials are never used. Claude models get a prompt-cache point on long chats, and
   the same output-token ceiling `@ai-sdk/anthropic` gives the model directly
   (Bedrock otherwise applies a much smaller server default). When the model
   list is read with the deployment's key, only foundation models and AWS's

@@ -45,6 +45,90 @@ Open [http://localhost:3000](http://localhost:3000) and sign up.
 `npm run stack:up -- --build` does the same thing but first sweeps stacks left
 behind by earlier checkouts, worktrees, and reviews (see "Stop and clean up").
 
+## Run with Aspire
+
+The Aspire AppHost in `aspire-apphost/apphost.mts` runs the same
+infrastructure as Compose (Supabase Postgres, Auth, data API and gateway,
+RustFS, Redis, Mailpit) as containers, and the backend and frontend from
+source as `npm run dev` processes with hot reload. The Aspire dashboard shows
+every resource's state, logs and environment in one place.
+
+Prerequisites: the [Aspire CLI](https://aspire.dev) 17 or newer, Node.js 22.24 or newer
+(the backend refuses to start on older versions), and
+a Docker or Podman runtime. The backend runs on the host, not in its image, so
+converting Office documents to PDF also needs [LibreOffice](https://www.libreoffice.org)
+installed on the host. Without it uploads are still stored, but previews and
+text extraction of legacy Office files fail. The backend finds `soffice` on
+`PATH` and in the usual install locations, including the macOS app bundle;
+anywhere else, set `SOFFICE_BINARY_PATH` (or `LIBREOFFICE_BINARY_PATH`) in
+`backend/.env` to the executable. On Windows that setting is always needed:
+the backend neither finds `soffice.exe` on `PATH` nor looks in the install
+folder, so set it to the full path, for example
+`C:\Program Files\LibreOffice\program\soffice.exe`.
+
+1. Install the AppHost's packages and set your secrets as
+   [aspire-apphost/README.md](../aspire-apphost/README.md) shows. The AppHost
+   runs `npm install` for the backend and frontend on every start. Secrets
+   live in Aspire's secret store: the backend's signing and encryption secrets
+   and the object store's credentials are generated on the first run, and you
+   add at least one model provider key, unless you plan to use Ollama only. `.env` and `backend/.env` are optional: the AppHost still
+   reads non-secret settings (URLs, `GOTRUE_*` switches) from the root `.env`
+   as Compose does, and the backend still loads `backend/.env`, but a value
+   from the secret store always wins.
+2. Start everything from the repository root:
+
+   ```bash
+   aspire run
+   ```
+
+   With Podman instead of Docker, set the runtime first:
+   `export ASPIRE_CONTAINER_RUNTIME=podman`.
+
+`aspire run` prints the dashboard URL (with a login token), for example
+`https://localhost:17143/login?t=...`. Mike is at
+[http://localhost:3000](http://localhost:3000) once the frontend is running;
+the other host ports match the table in "Local service endpoints". Stop with
+Ctrl-C: Aspire removes the containers and keeps the data in the
+`mike-aspire-<hash>-db-data`, `mike-aspire-<hash>-storage-data` and
+`mike-aspire-<hash>-redis-data` volumes, where `<hash>` identifies the
+checkout's path. Each checkout or worktree has its own volumes, as it has its
+own secret store, so a database is never opened with another checkout's
+encryption secret. Delete those volumes to start from an empty database
+(`docker volume ls --filter name=mike-aspire-` lists them, or
+`podman volume ls --filter name=mike-aspire-` with Podman).
+
+How it differs from Compose:
+
+- The backend and frontend run on the host from source instead of from the
+  published images. The backend reaches the Supabase gateway's internal
+  listener (8001) through a loopback port Aspire assigns, and storage and
+  Redis through their published host ports.
+- `db-init` runs Compose's schema and migration script with the Postgres
+  image's `psql` against the checkout's `backend/schema.sql`,
+  `backend/migrations/` and scripts, rather than from the backend image.
+- The bucket CORS policy is computed by the same script
+  (`docker/storage-cors.mjs`) on the host when the AppHost starts. The
+  storage guard (`docker/storage-guard.mjs`) runs only for a storage secret
+  you set yourself: a generated one is never RustFS's published default.
+- The containers join Aspire's default network, a session network Aspire
+  creates on start and removes on stop; the AppHost defines none of its own.
+- `skill-sync` imports the skill catalog before the backend starts, as in
+  Compose, and also installs the backend's packages, so the backend has no
+  installer of its own.
+- Its containers and volumes are separate from the Compose stack's, but they
+  use the same host ports, so stop one stack before starting the other.
+  To run beside another stack that holds some of them, move the backend,
+  storage or Redis with `BACKEND_PORT`, `STORAGE_PORT`, `STORAGE_CONSOLE_PORT`
+  or `REDIS_PORT` (from the environment or the root `.env`), for example
+  `BACKEND_PORT=3002 STORAGE_PORT=9100 STORAGE_CONSOLE_PORT=9101 aspire run`.
+  A storage URL set explicitly, such as `R2_PUBLIC_ENDPOINT_URL` in `.env`,
+  is used as it is, so update it too when you move `STORAGE_PORT`.
+- Supabase uses its published demo JWT secret and keys unless
+  `SUPABASE_JWT_SECRET` is set in the environment or the root `.env`; then
+  the AppHost uses it with `SUPABASE_PUBLISHABLE_KEY` and
+  `SUPABASE_SECRET_KEY` from the same place, as `npm run setup:secrets`
+  writes them, and `supabase-guard` does not run.
+
 ## Stop and clean up
 
 Ctrl-C, `docker compose stop`, and `docker stop` leave containers in `Exited`
@@ -114,7 +198,7 @@ stack; Studio is then at `http://localhost:54323`.
 | Mike | `http://localhost:3000` | Main application |
 | Supabase API | `http://localhost:54321` | Auth and data API gateway |
 | Postgres | `localhost:54322` | Host access for database tools |
-| RustFS console | `http://localhost:9001` | `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` from `.env` (`rustfsadmin` / `rustfsadmin` when unset) |
+| RustFS console | `http://localhost:9001` | `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` from `.env` (`rustfsadmin` / `rustfsadmin` when unset); with Aspire, `Parameters:storage-access-key` / `Parameters:storage-secret-key` from `aspire secret list` |
 | Mailpit | `http://localhost:8025` | Captured local auth email |
 
 Every address above is bound to `127.0.0.1` except Mike's own ports. The
