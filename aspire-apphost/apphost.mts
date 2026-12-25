@@ -68,11 +68,17 @@ const DEMO_ANON_KEY =
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0";
 const DEMO_SERVICE_ROLE_KEY =
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU";
-const JWT_SECRET = setting("SUPABASE_JWT_SECRET", DEMO_JWT_SECRET);
-const ANON_KEY = JWT_SECRET === DEMO_JWT_SECRET ? DEMO_ANON_KEY : setting("SUPABASE_PUBLISHABLE_KEY", "");
-const SERVICE_ROLE_KEY = JWT_SECRET === DEMO_JWT_SECRET ? DEMO_SERVICE_ROLE_KEY : setting("SUPABASE_SECRET_KEY", "");
+// All three come from the first place that sets the secret (the shell, then
+// the root .env), never some from each.
+const supabaseSource = [process.env, rootEnv].find((env) => env.SUPABASE_JWT_SECRET?.trim());
+const JWT_SECRET = supabaseSource?.SUPABASE_JWT_SECRET?.trim() || DEMO_JWT_SECRET;
+const ANON_KEY = supabaseSource ? supabaseSource.SUPABASE_PUBLISHABLE_KEY?.trim() : DEMO_ANON_KEY;
+const SERVICE_ROLE_KEY = supabaseSource ? supabaseSource.SUPABASE_SECRET_KEY?.trim() : DEMO_SERVICE_ROLE_KEY;
 if (!ANON_KEY || !SERVICE_ROLE_KEY) {
-    throw new Error("SUPABASE_JWT_SECRET is set, so SUPABASE_PUBLISHABLE_KEY and SUPABASE_SECRET_KEY must be set too.");
+    const where = supabaseSource === process.env ? "the shell" : "the root .env";
+    throw new Error(
+        `SUPABASE_JWT_SECRET is set in ${where}, so SUPABASE_PUBLISHABLE_KEY and SUPABASE_SECRET_KEY must be set there too.`,
+    );
 }
 
 // Host ports match Compose so docs, mailed links and auth redirects still work.
