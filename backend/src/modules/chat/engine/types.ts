@@ -52,8 +52,6 @@ export type SkillStore = Map<
 > & {
   /** Recheck selected skills even when another tool is called first. */
   selectedSkillId?: string;
-  /** Shared across every batch and delegated call in one answer. */
-  sharedSkillUsed?: boolean;
 };
 
 export type DocIndex = Record<

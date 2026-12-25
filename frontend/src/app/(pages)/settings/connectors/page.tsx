@@ -57,6 +57,8 @@ import {
   listMcpConnectors,
   refreshMcpConnectorTools,
   setMcpToolEnabled,
+  setMcpToolPermission,
+  type ToolPermission,
   startMcpConnectorOAuth,
   updateMcpConnector,
 } from "@/app/lib/mikeApi";
@@ -79,9 +81,9 @@ const CONNECTOR_ACTION_LABELS = {
   refresh: "refresh this connector",
   "connector-enabled": "change this connector",
   "tool-enabled": "change this tool",
+  "tool-permission": "change this tool's permission",
   "google-add": "add this connector",
   "native-update": "update this connector",
-  "write-approval": "change write approval for this connector",
   "read-only": "change this connector's read-only setting",
 } as const;
 
@@ -105,13 +107,18 @@ type ConnectorAction =
   | { type: "google-add"; provider: GoogleConnectorProvider }
   // A Google or CourtListener settings change or delete.
   | { type: "native-update" }
-  | { type: "write-approval"; connectorId: string; enabled: boolean }
   | { type: "read-only"; connectorId: string; enabled: boolean }
   | { type: "save"; connectorId: string }
   | { type: "clear-token"; connectorId: string }
   | { type: "delete"; connectorId: string }
   | { type: "refresh"; connectorId: string }
   | { type: "connector-enabled"; connectorId: string; enabled: boolean }
+  | {
+      type: "tool-permission";
+      connectorId: string;
+      toolId: string;
+      permission: ToolPermission | "default";
+    }
   | {
       type: "tool-enabled";
       connectorId: string;
@@ -375,11 +382,13 @@ function googleDetailsView(
       description: tool.description,
       enabled: tool.enabled,
       write: tool.write,
+      permission: tool.permission,
+      permissionChosen: tool.permissionChosen,
     })),
     toolCount: status.tools.length,
-    requireWriteApproval: status.requireWriteApproval,
     readOnly: status.readOnly === true,
     accountEmail: status.accountEmail,
+    toolPermissions: true,
   };
 }
 
@@ -393,10 +402,13 @@ function mcpDetailsView(connector: McpConnectorSummary): ConnectorDetailsView {
       description: tool.description,
       enabled: tool.enabled,
       write: tool.write,
+      ...(tool.permission
+        ? { permission: tool.permission, permissionChosen: tool.permissionChosen !== false }
+        : {}),
     })),
     toolCount: connector.toolCount,
-    requireWriteApproval: connector.requireWriteApproval,
     readOnly: connector.readOnly === true,
+    toolPermissions: true,
   };
 }
 
@@ -665,7 +677,6 @@ function WorkspaceConnectors({
       } else if (
         action.type === "save" ||
         action.type === "native-update" ||
-        action.type === "write-approval" ||
         action.type === "read-only"
       )
         setDetailError(message);
@@ -1216,28 +1227,6 @@ function WorkspaceConnectors({
     );
   };
 
-  const handleRequireWriteApproval = async (
-    connectorId: string,
-    enabled: boolean,
-  ) => {
-    await runConnectorAction(
-      { type: "write-approval", connectorId, enabled },
-      async () => {
-        setBusyKey(`approval:${connectorId}`);
-        try {
-          replaceConnector(
-            await updateMcpConnector(connectorId, {
-              requireWriteApproval: enabled,
-            }),
-            { preserveToolsOnEmpty: true },
-          );
-        } finally {
-          setBusyKey(null);
-        }
-      },
-    );
-  };
-
   const handleReadOnly = async (connectorId: string, enabled: boolean) => {
     await runConnectorAction(
       { type: "read-only", connectorId, enabled },
@@ -1266,6 +1255,26 @@ function WorkspaceConnectors({
         try {
           replaceConnector(
             await setMcpToolEnabled(connectorId, toolId, enabled),
+          );
+        } finally {
+          setBusyKey(null);
+        }
+      },
+    );
+  };
+
+  const handleToolPermission = async (
+    connectorId: string,
+    toolId: string,
+    permission: ToolPermission | "default",
+  ) => {
+    await runConnectorAction(
+      { type: "tool-permission", connectorId, toolId, permission },
+      async () => {
+        setBusyKey(`tool:${toolId}`);
+        try {
+          replaceConnector(
+            await setMcpToolPermission(connectorId, toolId, permission),
           );
         } finally {
           setBusyKey(null);
@@ -1629,12 +1638,12 @@ function WorkspaceConnectors({
           selectedConnector &&
           void handleToolEnabled(selectedConnector.id, toolId, enabled)
         }
+        onToolPermission={(toolId, permission) =>
+          selectedConnector &&
+          void handleToolPermission(selectedConnector.id, toolId, permission)
+        }
         onReadOnly={(enabled) =>
           selectedConnector && void handleReadOnly(selectedConnector.id, enabled)
-        }
-        onRequireWriteApproval={(enabled) =>
-          selectedConnector &&
-          void handleRequireWriteApproval(selectedConnector.id, enabled)
         }
       />
 
@@ -1680,19 +1689,19 @@ function WorkspaceConnectors({
         onToolEnabled={(toolName, enabled) =>
           selectedGoogle &&
           void runNativeUpdate(`tool:${toolName}`, () =>
-            selectedGoogle.setToolEnabled(toolName, enabled),
+            selectedGoogle.setToolPermission(toolName, enabled ? "default" : "never"),
+          )
+        }
+        onToolPermission={(toolName, permission) =>
+          selectedGoogle &&
+          void runNativeUpdate(`tool:${toolName}`, () =>
+            selectedGoogle.setToolPermission(toolName, permission),
           )
         }
         onReadOnly={(readOnly) =>
           selectedGoogle &&
           void runNativeUpdate(`read-only:${selectedGoogle.provider}`, () =>
             selectedGoogle.updateSettings({ readOnly }),
-          )
-        }
-        onRequireWriteApproval={(requireWriteApproval) =>
-          selectedGoogle &&
-          void runNativeUpdate(`approval:${selectedGoogle.provider}`, () =>
-            selectedGoogle.updateSettings({ requireWriteApproval }),
           )
         }
       />

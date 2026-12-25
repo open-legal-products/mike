@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { ConnectorApprovalItem } from "@mike/contracts";
 import type { OpenAIToolSchema } from "../llm";
-import { type ConnectorOwner, requiresWriteApproval, workspaceFilter } from "../connectorOwner";
+import { type ConnectorOwner, toolNeedsApproval, workspaceFilter } from "../connectorOwner";
 import { AppError } from "../appError";
 import { reportError } from "../observability/sentry";
 import { createServerSupabase } from "../supabase";
@@ -265,7 +265,6 @@ export async function updateUserMcpConnector(
         name?: string;
         serverUrl?: string;
         enabled?: boolean;
-        requireWriteApproval?: boolean;
         readOnly?: boolean;
         bearerToken?: string | null;
         headers?: Record<string, unknown>;
@@ -287,9 +286,6 @@ export async function updateUserMcpConnector(
         update.enabled = input.enabled;
     }
     if (typeof input.readOnly === "boolean") update.read_only = input.readOnly;
-    if (typeof input.requireWriteApproval === "boolean") {
-        update.require_write_approval = input.requireWriteApproval;
-    }
     if ("bearerToken" in input || "headers" in input) {
         const current = await loadConnector(userId, connectorId, db).catch(
             () => null,
@@ -394,12 +390,36 @@ export async function refreshUserMcpConnectorTools(
         };
     });
 
+    // A choice made for a read tool does not carry over to a write (or the
+    // other way round): a tool the server now classifies differently goes
+    // back to the default.
+    const { data: before, error: beforeError } = await db
+        .from("user_mcp_connector_tools")
+        .select("tool_name, annotations, requires_confirmation, permission")
+        .eq("connector_id", connector.id);
+    if (beforeError) throw beforeError;
+    const reclassified = ((before ?? []) as Pick<ToolCacheRow, "tool_name" | "annotations" | "requires_confirmation" | "permission">[])
+        .filter((tool) => {
+            if (!tool.permission) return false;
+            const now = rows.find((row) => row.tool_name === tool.tool_name);
+            return !!now && mcpToolRequiresWriteAccess(tool) !== now.requires_confirmation;
+        })
+        .map((tool) => tool.tool_name);
+
     if (rows.length) {
         const { error } = await db
             .from("user_mcp_connector_tools")
             .upsert(rows, {
                 onConflict: "connector_id,tool_name",
             });
+        if (error) throw error;
+    }
+    if (reclassified.length) {
+        const { error } = await db
+            .from("user_mcp_connector_tools")
+            .update({ permission: null, updated_at: now })
+            .eq("connector_id", connector.id)
+            .in("tool_name", reclassified);
         if (error) throw error;
     }
 
@@ -425,6 +445,32 @@ export async function refreshUserMcpConnectorTools(
     );
 }
 
+/**
+ * Sets what a call to one tool does: "allow" runs it, "ask" waits for
+ * approval, "never" turns it off, and "default" goes back to the default
+ * (a write waits, a read runs).
+ */
+export async function setUserMcpToolPermission(
+    userId: string,
+    connectorId: string,
+    toolId: string,
+    permission: "allow" | "ask" | "never" | "default",
+    db: Db = createServerSupabase(),
+): Promise<McpConnectorSummary> {
+    await loadConnector(userId, connectorId, db);
+    const { error } = await db
+        .from("user_mcp_connector_tools")
+        .update({
+            enabled: permission !== "never",
+            permission: permission === "allow" || permission === "ask" ? permission : null,
+            updated_at: new Date().toISOString(),
+        })
+        .eq("connector_id", connectorId)
+        .eq("id", toolId);
+    if (error) throw error;
+    return getUserMcpConnector(userId, connectorId, db);
+}
+
 export async function setUserMcpToolEnabled(
     userId: string,
     connectorId: string,
@@ -435,7 +481,8 @@ export async function setUserMcpToolEnabled(
     await loadConnector(userId, connectorId, db);
     const { error } = await db
         .from("user_mcp_connector_tools")
-        .update({ enabled, updated_at: new Date().toISOString() })
+        // On or off without a choice: back to the default.
+        .update({ enabled, permission: null, updated_at: new Date().toISOString() })
         .eq("connector_id", connectorId)
         .eq("id", toolId);
     if (error) throw error;
@@ -449,7 +496,7 @@ export async function buildUserMcpTools(
     const { data, error } = await db
         .from("user_mcp_connector_tools")
         .select(
-            "openai_tool_name, tool_name, title, description, input_schema, annotations, requires_confirmation, enabled, user_mcp_connectors!inner(id, user_id, org_id, name, enabled, read_only)",
+            "openai_tool_name, tool_name, title, description, input_schema, annotations, requires_confirmation, permission, enabled, user_mcp_connectors!inner(id, user_id, org_id, name, enabled, read_only)",
         )
         .eq("enabled", true)
         .eq("user_mcp_connectors.user_id", owner.userId)
@@ -565,10 +612,15 @@ function unavailableTool(
 
 const MAX_APPROVAL_ARGUMENT_CHARS = 200_000;
 
+/** Whether a call to this tool waits for the person's approval. */
+function mcpCallNeedsApproval(tool: ToolCacheRow): boolean {
+    return toolNeedsApproval({ write: mcpToolRequiresWriteAccess(tool), permission: tool.permission ?? null });
+}
+
 /**
- * Decides whether a call runs now or waits for the user's approval: a write
- * tool on a connector whose "Ask for permission for write actions" setting is
- * on waits; everything else runs.
+ * Decides whether a call runs now or waits for the user's approval: the
+ * person's choice for the tool when they made one; otherwise a write tool
+ * waits and a read runs.
  */
 export async function planMcpToolCall(
     owner: ConnectorOwner,
@@ -579,11 +631,7 @@ export async function planMcpToolCall(
     const resolved = await resolveCallableTool(owner, openaiToolName, db);
     if (!resolved) return { type: "result", ...unavailableTool(openaiToolName) };
     const { connector, tool } = resolved;
-    if (
-        !mcpToolRequiresWriteAccess(tool) ||
-        !requiresWriteApproval(owner, connector.require_write_approval)
-    )
-        return { type: "run" };
+    if (!mcpCallNeedsApproval(tool)) return { type: "run" };
     if (JSON.stringify(args).length > MAX_APPROVAL_ARGUMENT_CHARS) {
         return {
             type: "result",
@@ -676,7 +724,11 @@ export async function executeApprovedMcpToolCall(
                     item.tool_name,
                     "This connector tool was changed, turned off, or removed after it was reviewed.",
                 );
-    return { ...result, event: { ...result.event, approval_id: item.id } };
+    return {
+        ...result,
+        event: { ...result.event, approval_id: item.id },
+        ...(resolved && !mcpToolRequiresWriteAccess(resolved.tool) ? { readOnly: true } : {}),
+    };
 }
 
 /**
@@ -730,6 +782,8 @@ export async function executeMcpToolOnServer(
         chosen.tool,
         request.arguments,
         db,
+        undefined,
+        { openedByPerson: true },
     );
 }
 
@@ -778,9 +832,9 @@ async function callResolvedTool(
                         "This connector tool was changed, turned off, or set to read-only.",
                     );
                 if (
-                    mcpToolRequiresWriteAccess(current.tool) &&
-                    requiresWriteApproval(owner, current.connector.require_write_approval) &&
-                    !approvedFingerprint
+                    mcpCallNeedsApproval(current.tool) &&
+                    !approvedFingerprint &&
+                    !(options.openedByPerson && !mcpToolRequiresWriteAccess(current.tool))
                 )
                     throw new Error(
                         "This connector action requires approval in the assistant.",

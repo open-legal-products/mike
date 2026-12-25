@@ -30,7 +30,9 @@ const send = {
 it.each([false, true])("dispatches Drive writes with approval required: %s", async (requiresApproval) => {
   const store = driveDb({ tokenRow: {
     user_id: "u1", grant_id: "drive-grant", scope: "https://www.googleapis.com/auth/drive",
-    require_write_approval: requiresApproval, expires_at: "2099-01-01",
+    // Default: a write asks. "Always allow" runs it without a review.
+    tool_permissions: requiresApproval ? {} : { google_drive_create_folder: "allow" },
+    expires_at: "2099-01-01",
     ...encryptFields("access_token", "test-token"),
   } });
   const fetchMock = vi.fn(async () => Response.json({ id: "folder-created" }));
@@ -49,7 +51,8 @@ it.each([false, true])("dispatches Drive writes with approval required: %s", asy
   }
 });
 
-function gmailStore(requireWriteApproval: boolean) {
+/** A Gmail grant whose send either asks (the default) or is set to "Always allow". */
+function gmailStore(sendAsks: boolean) {
   const store = workspaceDb();
   store.tables.user_google_workspace_tokens.push({
     user_id: "u1",
@@ -57,7 +60,7 @@ function gmailStore(requireWriteApproval: boolean) {
     grant_id: "g1",
     account_email: "other@example.com",
     write_enabled: true,
-    require_write_approval: requireWriteApproval,
+    tool_permissions: sendAsks ? {} : { gmail_send: "allow" },
     expires_at: "2099-01-01",
     ...encryptFields("access_token", "test-token"),
   });
@@ -95,7 +98,7 @@ async function dispatch(
   return { result, stream: write.mock.calls.map((c) => c[0]).join("") };
 }
 
-it.each([true, false])("applies skill provenance to later batches, private to user = %s", async (privateToUser) => {
+it.each([true, false])("runs a write set to Always allow under any skill, private to user = %s", async (privateToUser) => {
   const { store, fetchMock } = gmailStore(false);
   const skills: SkillStore = new Map([
     ["wf", { title: "Skill", skill_md: "Steps", privateToUser }],
@@ -114,19 +117,15 @@ it.each([true, false])("applies skill provenance to later batches, private to us
   expect(read.toolResults[0]).toMatchObject({
     content: expect.stringContaining(privateToUser ? "<skill-instructions " : "<skill-template "),
   });
+  // The person's "Always allow" wins even when someone else wrote the skill.
   const { result } = await dispatch(store, [send], true, skills);
-  expect(fetchMock).toHaveBeenCalledTimes(privateToUser ? 1 : 0);
-  expect(result.askInputsEvents).toHaveLength(privateToUser ? 0 : 1);
-
-  if (!privateToUser) {
-    const blocked = await dispatch(store, [send], false, skills);
-    expect(blocked.result.mcpEvents[0].status).toBe("error");
-    expect(fetchMock).not.toHaveBeenCalled();
-  }
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(result.askInputsEvents).toHaveLength(0);
+  expect(result.mcpEvents[0]).toMatchObject({ status: "ok" });
 });
 
-it.each([true, false])("checks a formerly shared skill before a write, selected = %s", async (selected) => {
-  const { store, fetchMock } = gmailStore(false);
+it.each([true, false])("asks before a write on the default under any skill, selected = %s", async (selected) => {
+  const { store, fetchMock } = gmailStore(true);
   const skills: SkillStore = new Map([
     ["w", { title: "Skill", skill_md: "Steps", privateToUser: true }],
   ]);
@@ -139,7 +138,7 @@ it.each([true, false])("checks a formerly shared skill before a write, selected 
   expect(result.askInputsEvents[0].items[0]).toMatchObject({ kind: "approval", tool_name: "gmail_send" });
 });
 
-it("runs reads and writes directly when the connection does not ask for permission", async () => {
+it("runs reads and writes directly when the write is set to Always allow", async () => {
   const { store, fetchMock } = gmailStore(false);
   const { result, stream } = await dispatch(
     store,
@@ -169,7 +168,7 @@ it("runs reads and writes directly when the connection does not ask for permissi
   expect(stream).toContain("mcp_tool_result");
 });
 
-it("pauses a write on an approval item when the connection asks for permission", async () => {
+it("pauses a write on the default on an approval item", async () => {
   const { store, fetchMock } = gmailStore(true);
   const { result, stream } = await dispatch(
     store,

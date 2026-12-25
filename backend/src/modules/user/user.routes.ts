@@ -1,5 +1,6 @@
-import { GoogleWorkspaceError, GoogleWorkspaceUnavailableError, assertWorkspaceProviderAvailable, startWorkspaceOAuth, completeWorkspaceOAuth, cancelWorkspaceOAuth, disconnectWorkspace, updateWorkspaceSettings, setWorkspaceToolEnabled } from "../../lib/integrations/googleWorkspaceAuth";
+import { GoogleWorkspaceError, GoogleWorkspaceUnavailableError, assertWorkspaceProviderAvailable, startWorkspaceOAuth, completeWorkspaceOAuth, cancelWorkspaceOAuth, disconnectWorkspace, updateWorkspaceSettings, setWorkspaceToolPermission } from "../../lib/integrations/googleWorkspaceAuth";
 import { workspaceConnectorStatus, workspaceToolList } from "../../lib/integrations/googleWorkspace";
+import { NATIVE_TOOL_CHOICES, type NativeToolChoice } from "../../lib/integrations/connectorSettings";
 // HTTP layer for the user module. Handlers parse params/query/body, call the
 // service functions behind user.service.ts, and map their typed results onto
 // status codes, headers, and JSON bodies. The MFA step-up guard
@@ -18,7 +19,7 @@ import {
     GoogleDrivePickerUnavailableError,
     GoogleDriveUnavailableError,
     getGoogleDriveStatus,
-    setGoogleDriveToolEnabled,
+    setGoogleDriveToolPermission,
     startGoogleDriveOAuth,
     updateGoogleDriveSettings,
 } from "../../lib/integrations/googleDrive";
@@ -695,9 +696,6 @@ userRouter.patch(
                     ? { enabled: body.enabled }
                     : {}),
                 ...(typeof body.readOnly === "boolean" ? { readOnly: body.readOnly } : {}),
-                ...(typeof body.requireWriteApproval === "boolean"
-                    ? { requireWriteApproval: body.requireWriteApproval }
-                    : {}),
                 ...("bearerToken" in body
                     ? {
                           bearerToken:
@@ -1081,14 +1079,14 @@ userRouter.post(
     }),
 );
 
-// PATCH /user/integrations/google-drive — { enabled?, requireWriteApproval? }
+// PATCH /user/integrations/google-drive — { enabled?, readOnly? }
 userRouter.patch(
     "/integrations/google-drive",
     requireAuth,
     asyncRoute(async (req, res) => {
         setOperation("google.drive");
         const userId = res.locals.userId as string;
-        for (const key of ["enabled", "requireWriteApproval", "readOnly"]) {
+        for (const key of ["enabled", "readOnly"]) {
             if (req.body?.[key] !== undefined && typeof req.body[key] !== "boolean")
                 return void res.status(400).json({ detail: `${key} must be a boolean.` });
         }
@@ -1098,7 +1096,7 @@ userRouter.patch(
         try {
             await updateGoogleDriveSettings(
                 owner,
-                { enabled: req.body?.enabled, requireWriteApproval: req.body?.requireWriteApproval, readOnly: req.body?.readOnly },
+                { enabled: req.body?.enabled, readOnly: req.body?.readOnly },
                 db,
             );
             res.json(await getGoogleDriveStatus(owner, db));
@@ -1111,25 +1109,23 @@ userRouter.patch(
     }),
 );
 
-// PATCH /user/integrations/google-drive/tools/:toolName — { enabled }
+// PATCH /user/integrations/google-drive/tools/:toolName — { permission } or { enabled }
 userRouter.patch(
     "/integrations/google-drive/tools/:toolName",
     requireAuth,
     asyncRoute(async (req, res) => {
         setOperation("google.drive");
         const userId = res.locals.userId as string;
-        if (typeof req.body?.enabled !== "boolean")
-            return void res
-                .status(400)
-                .json({ detail: "enabled must be a boolean." });
+        const choice = readToolChoice(req.body);
+        if (!choice.ok) return void res.status(400).json({ detail: choice.detail });
         const owner = await connectorOwner(req, res);
         if (!owner) return;
         const db = createServerSupabase();
         try {
-            await setGoogleDriveToolEnabled(
+            await setGoogleDriveToolPermission(
                 owner,
                 String(req.params.toolName),
-                req.body.enabled,
+                choice.value,
                 db,
             );
             res.json(await getGoogleDriveStatus(owner, db));
@@ -1334,14 +1330,14 @@ for (const provider of ["gmail", "google-calendar"] as const) {
             }
         }),
     );
-    // PATCH /user/integrations/:provider — { enabled?, requireWriteApproval? }
+    // PATCH /user/integrations/:provider — { enabled?, readOnly? }
     userRouter.patch(
         path,
         requireAuth,
         asyncRoute(async (req, res) => {
             setOperation(operation);
             const body = req.body ?? {};
-            for (const key of ["enabled", "requireWriteApproval", "readOnly"]) {
+            for (const key of ["enabled", "readOnly"]) {
                 if (body[key] !== undefined && typeof body[key] !== "boolean")
                     return void res
                         .status(400)
@@ -1353,7 +1349,6 @@ for (const provider of ["gmail", "google-calendar"] as const) {
             try {
                 await updateWorkspaceSettings(db, owner, provider, {
                     enabled: body.enabled,
-                    requireWriteApproval: body.requireWriteApproval,
                     readOnly: body.readOnly,
                 });
                 res.json(
@@ -1364,29 +1359,27 @@ for (const provider of ["gmail", "google-calendar"] as const) {
             }
         }),
     );
-    // PATCH /user/integrations/:provider/tools/:toolName — { enabled }
+    // PATCH /user/integrations/:provider/tools/:toolName — { permission } or { enabled }
     userRouter.patch(
         `${path}/tools/:toolName`,
         requireAuth,
         asyncRoute(async (req, res) => {
             setOperation(operation);
             const toolName = String(req.params.toolName);
-            if (typeof req.body?.enabled !== "boolean")
-                return void res
-                    .status(400)
-                    .json({ detail: "enabled must be a boolean." });
+            const choice = readToolChoice(req.body);
+            if (!choice.ok) return void res.status(400).json({ detail: choice.detail });
             if (!workspaceToolList(provider, null).some((t) => t.name === toolName))
                 return void res.status(404).json({ detail: "Unknown tool." });
             const owner = await connectorOwner(req, res);
             if (!owner) return;
             const db = createServerSupabase();
             try {
-                await setWorkspaceToolEnabled(
+                await setWorkspaceToolPermission(
                     db,
                     owner,
                     provider,
                     toolName,
-                    req.body.enabled,
+                    choice.value,
                 );
                 res.json(
                     await workspaceConnectorStatus(db, owner, provider),
@@ -1522,6 +1515,25 @@ userRouter.post(
     }),
 );
 
+/**
+ * A tool's setting from a request body: `{ permission }` ("allow", "ask",
+ * "never", or "default"), or a plain `{ enabled }`, which is "default" or
+ * "never".
+ */
+function readToolChoice(
+    body: unknown,
+): { ok: true; value: NativeToolChoice } | { ok: false; detail: string } {
+    if (body && typeof body === "object" && "permission" in body) {
+        const permission = (body as { permission: unknown }).permission;
+        return NATIVE_TOOL_CHOICES.includes(permission as NativeToolChoice)
+            ? { ok: true, value: permission as NativeToolChoice }
+            : { ok: false, detail: "permission must be allow, ask, never or default." };
+    }
+    const parsed = readBooleanBodyField(body, "enabled");
+    if (!parsed.ok) return { ok: false, detail: parsed.detail };
+    return { ok: true, value: parsed.value ? "default" : "never" };
+}
+
 // PATCH /user/mcp-connectors/:connectorId/tools/:toolId
 userRouter.patch(
     "/mcp-connectors/:connectorId/tools/:toolId",
@@ -1529,9 +1541,19 @@ userRouter.patch(
     asyncRoute(async (req, res) => {
         setOperation("settings.connectors");
         const userId = res.locals.userId as string;
-        const parsed = readBooleanBodyField(req.body, "enabled");
-        if (!parsed.ok)
-            return void res.status(400).json({ detail: parsed.detail });
+        // Either the tool's permission ("allow", "ask", "never", or "default")
+        // or, as before, a plain on/off.
+        let setting: Parameters<typeof setMcpToolEnabled>[4];
+        if (req.body && "permission" in req.body) {
+            const choice = readToolChoice(req.body);
+            if (!choice.ok) return void res.status(400).json({ detail: choice.detail });
+            setting = { permission: choice.value };
+        } else {
+            const parsed = readBooleanBodyField(req.body, "enabled");
+            if (!parsed.ok)
+                return void res.status(400).json({ detail: parsed.detail });
+            setting = { enabled: parsed.value };
+        }
 
         const db = createServerSupabase();
         const result = await setMcpToolEnabled(
@@ -1539,7 +1561,7 @@ userRouter.patch(
             userId,
             req.params.connectorId,
             req.params.toolId,
-            parsed.value,
+            setting,
         );
         if (!result.ok)
             return void res.status(400).json({

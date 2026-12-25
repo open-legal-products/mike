@@ -5,7 +5,12 @@ import type {
 } from "@mike/contracts";
 import { z } from "zod";
 import type { Db } from "../supabase";
-import { type ConnectorOwner, requiresWriteApproval } from "../connectorOwner";
+import type { ConnectorOwner } from "../connectorOwner";
+import {
+  nativeToolNeedsApproval,
+  nativeToolView,
+  type NativeToolSettingsRow,
+} from "./connectorSettings";
 import type { ConnectorCallPlan, McpToolEvent } from "../mcp/types";
 import { withKind, type ErrorKind } from "../appError";
 import { reportError } from "../observability/sentry";
@@ -51,18 +56,31 @@ function disabledTools(grant: Grant | null): string[] {
     : [];
 }
 
-/** Every Gmail/Calendar tool with the user's on/off choice, for Settings. */
+/** The grant's tool settings in the shape the shared rules read. */
+function toolSettings(grant: Grant | null): NativeToolSettingsRow | null {
+  if (!grant) return null;
+  return {
+    disabled_tools: disabledTools(grant),
+    tool_permissions:
+      grant.tool_permissions && typeof grant.tool_permissions === "object"
+        ? (grant.tool_permissions as Record<string, unknown>)
+        : {},
+    read_only: grant.read_only === true,
+  };
+}
+
+/** Every Gmail/Calendar tool with what a call to it does, for Settings. */
 export function workspaceToolList(
   provider: GoogleProvider,
   grant: Grant | null,
 ): NativeConnectorTool[] {
-  const disabled = disabledTools(grant);
+  const settings = toolSettings(grant);
   return WORKSPACE_TOOLS.filter((t) => t.provider === provider).map((t) => ({
     name: t.name,
     title: t.title,
     description: t.summary,
     write: t.write,
-    enabled: !disabled.includes(t.name) && !(grant?.read_only && t.write),
+    ...nativeToolView(settings, t.name, t.write),
   }));
 }
 
@@ -280,7 +298,7 @@ async function recheckWorkspaceWrite(
   const { grant } = await resolveCall(db, owner, name, input);
   if (grant.grant_id !== grantId)
     throw new GoogleWorkspaceError("The Google connection changed. Review the action again.");
-  if (!approved && requiresWriteApproval(owner, grant.require_write_approval))
+  if (!approved && nativeToolNeedsApproval(toolSettings(grant), name, true))
     throw new GoogleWorkspaceError("This Google action requires approval in the assistant.");
 }
 
@@ -303,8 +321,24 @@ export async function planGoogleWorkspaceCall(
       name,
       input,
     );
-    if (!tool.write || !requiresWriteApproval(owner, grant.require_write_approval))
+    if (!nativeToolNeedsApproval(toolSettings(grant), name, tool.write))
       return { type: "run" };
+    if (!tool.write) {
+      // A read set to "Ask": the card shows the call's arguments, and the
+      // read runs once the person approves it.
+      return {
+        type: "approval",
+        item: {
+          kind: "approval",
+          connector_name: GOOGLE_PROVIDERS[provider].name,
+          tool_name: name,
+          title: tool.title,
+          arguments: args,
+          account: String(grant.account_email),
+          binding: { type: "google", provider, grant_id: String(grant.grant_id) },
+        },
+      };
+    }
     const token = await workspaceAccessToken(db, owner, provider);
     const action = await prepareWorkspaceAction(provider, name, args, token);
     const item: Omit<ConnectorApprovalItem, "id"> = {
@@ -347,6 +381,9 @@ export async function executeGoogleWorkspaceToolCall(
       input,
     );
     const grantId = String(grant.grant_id);
+    // A call the person did not review: refused here too when it needs approval.
+    if (nativeToolNeedsApproval(toolSettings(grant), name, tool.write))
+      throw new GoogleWorkspaceError("This Google action requires approval in the assistant.");
     const token = await workspaceAccessToken(db, owner, provider);
     if (!tool.write)
       return success(
@@ -378,7 +415,7 @@ export async function executeApprovedGoogleWorkspaceCall(
   owner: ConnectorOwner,
   item: ConnectorApprovalItem,
   db: Db,
-): Promise<{ content: string; event: McpToolEvent }> {
+): Promise<{ content: string; event: McpToolEvent; readOnly?: boolean }> {
   const event: McpToolEvent = {
     ...baseEvent(providerFor(item.tool_name), item.tool_name),
     approval_id: item.id,
@@ -386,7 +423,7 @@ export async function executeApprovedGoogleWorkspaceCall(
   try {
     if (item.binding.type !== "google")
       throw new GoogleWorkspaceError("Invalid Google action.");
-    const { provider, grant } = await resolveCall(
+    const { provider, tool, args, grant } = await resolveCall(
       db,
       owner,
       item.tool_name,
@@ -401,6 +438,12 @@ export async function executeApprovedGoogleWorkspaceCall(
       );
     const grantId = item.binding.grant_id;
     const token = await workspaceAccessToken(db, owner, provider);
+    // An answer, not a write's receipt: kept at a read's full length.
+    if (!tool.write)
+      return {
+        ...success(event, await readWorkspaceTool(provider, item.tool_name, args, token)),
+        readOnly: true,
+      };
     return success(
       event,
       await runWriteAction(

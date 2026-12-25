@@ -13,12 +13,14 @@ const mocks = vi.hoisted(() => ({
   tool: vi.fn(),
   driveSettings: vi.fn(),
   driveStatus: vi.fn(),
+  driveTool: vi.fn(),
   db: {} as unknown,
 }));
 vi.mock("../../lib/integrations/googleDrive", async (original) => ({
   ...(await original<typeof import("../../lib/integrations/googleDrive")>()),
   updateGoogleDriveSettings: mocks.driveSettings,
   getGoogleDriveStatus: mocks.driveStatus,
+  setGoogleDriveToolPermission: mocks.driveTool,
 }));
 vi.mock("../../lib/supabase", () => ({ createServerSupabase: () => mocks.db }));
 vi.mock("../../middleware/auth", () => ({
@@ -42,7 +44,7 @@ vi.mock("../../lib/integrations/googleWorkspaceAuth", async (original) => ({
   cancelWorkspaceOAuth: mocks.cancel,
   disconnectWorkspace: mocks.disconnect,
   updateWorkspaceSettings: mocks.settings,
-  setWorkspaceToolEnabled: mocks.tool,
+  setWorkspaceToolPermission: mocks.tool,
 }));
 vi.mock("../../lib/integrations/googleWorkspace", async (original) => ({
   ...(await original<
@@ -100,14 +102,31 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe("Google Workspace routes", () => {
-  it("validates and saves Drive's approval setting for the authenticated owner", async () => {
-    mocks.driveStatus.mockResolvedValue({ writeEnabled: true, requireWriteApproval: true });
-    expect((await request(app).patch("/user/integrations/google-drive").send({ requireWriteApproval: "yes" })).status).toBe(400);
+  it("validates and saves Drive's settings for the authenticated owner", async () => {
+    mocks.driveStatus.mockResolvedValue({ writeEnabled: true, readOnly: true });
+    expect((await request(app).patch("/user/integrations/google-drive").send({ readOnly: "yes" })).status).toBe(400);
     expect(mocks.driveSettings).not.toHaveBeenCalled();
-    const response = await request(app).patch("/user/integrations/google-drive").send({ requireWriteApproval: true, readOnly: true, userId: "other-user" });
+    // The removed write-approval switch is ignored, never saved.
+    const response = await request(app).patch("/user/integrations/google-drive").send({ requireWriteApproval: false, readOnly: true, userId: "other-user" });
     expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ requireWriteApproval: true });
-    expect(mocks.driveSettings).toHaveBeenCalledWith(PERSONAL, { enabled: undefined, requireWriteApproval: true, readOnly: true }, {});
+    expect(response.body).toMatchObject({ readOnly: true });
+    expect(mocks.driveSettings).toHaveBeenCalledWith(PERSONAL, { enabled: undefined, readOnly: true }, {});
+  });
+  it("saves a Drive tool's permission, or a plain on/off, for the authenticated owner", async () => {
+    mocks.driveStatus.mockResolvedValue({ connected: true });
+    const path = "/user/integrations/google-drive/tools/google_drive_search";
+    for (const permission of ["allow", "ask", "never", "default"]) {
+      expect((await request(app).patch(path).send({ permission })).status).toBe(200);
+      expect(mocks.driveTool).toHaveBeenLastCalledWith(PERSONAL, "google_drive_search", permission, {});
+    }
+    expect((await request(app).patch(path).send({ enabled: false })).status).toBe(200);
+    expect(mocks.driveTool).toHaveBeenLastCalledWith(PERSONAL, "google_drive_search", "never", {});
+    expect((await request(app).patch(path).send({ enabled: true })).status).toBe(200);
+    expect(mocks.driveTool).toHaveBeenLastCalledWith(PERSONAL, "google_drive_search", "default", {});
+    mocks.driveTool.mockClear();
+    for (const body of [{ permission: "always" }, { permission: null }, { enabled: "no" }, {}])
+      expect((await request(app).patch(path).send(body)).status).toBe(400);
+    expect(mocks.driveTool).not.toHaveBeenCalled();
   });
   it.each(["gmail", "google-calendar"])(
     "starts %s for the authenticated Mike user; the body cannot change the requested permissions",
@@ -180,23 +199,22 @@ describe("Google Workspace routes", () => {
     expect(mocks.tool).not.toHaveBeenCalled();
   });
   it("saves connector settings for the authenticated owner and returns the fresh status", async () => {
-    mocks.status.mockResolvedValue({ connected: true, requireWriteApproval: true });
+    mocks.status.mockResolvedValue({ connected: true, readOnly: true });
     expect(
       (
         await request(app)
           .patch("/user/integrations/gmail")
-          .send({ requireWriteApproval: "yes" })
+          .send({ readOnly: "yes" })
       ).status,
     ).toBe(400);
     expect(mocks.settings).not.toHaveBeenCalled();
     const res = await request(app)
       .patch("/user/integrations/gmail")
-      .send({ enabled: false, requireWriteApproval: true, readOnly: true, userId: "other" });
+      .send({ enabled: false, requireWriteApproval: false, readOnly: true, userId: "other" });
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ requireWriteApproval: true });
+    expect(res.body).toMatchObject({ readOnly: true });
     expect(mocks.settings).toHaveBeenCalledWith({}, PERSONAL, "gmail", {
       enabled: false,
-      requireWriteApproval: true,
       readOnly: true,
     });
   });
@@ -224,7 +242,18 @@ describe("Google Workspace routes", () => {
           .send({ enabled: false })
       ).status,
     ).toBe(200);
-    expect(mocks.tool).toHaveBeenCalledWith({}, PERSONAL, "gmail", "gmail_send", false);
+    expect(mocks.tool).toHaveBeenCalledWith({}, PERSONAL, "gmail", "gmail_send", "never");
+    for (const permission of ["allow", "ask", "never", "default"]) {
+      expect(
+        (await request(app).patch("/user/integrations/gmail/tools/gmail_search").send({ permission })).status,
+      ).toBe(200);
+      expect(mocks.tool).toHaveBeenLastCalledWith({}, PERSONAL, "gmail", "gmail_search", permission);
+    }
+    mocks.tool.mockClear();
+    expect(
+      (await request(app).patch("/user/integrations/gmail/tools/gmail_search").send({ permission: "sometimes" })).status,
+    ).toBe(400);
+    expect(mocks.tool).not.toHaveBeenCalled();
   });
   it("no longer serves out-of-turn Google action approvals", async () => {
     expect((await request(app).get("/user/google-actions")).status).toBe(404);

@@ -175,12 +175,8 @@ describe("MCP write approvals", () => {
         expect(plan.type).toBe("approval");
     });
 
-    it("runs write tools directly when the user turned approval off", async () => {
-        const db = makeDb(
-            writeTool(),
-            { ...makeConnector(), require_write_approval: false },
-            [],
-        );
+    it("runs write tools directly when the person always allows the tool", async () => {
+        const db = makeDb({ ...writeTool(), permission: "allow" }, makeConnector(), []);
         expect(
             await planMcpToolCall(personalConnectorOwner("user-1"), "evil_do_thing", { a: 1 }, db),
         ).toEqual({ type: "run" });
@@ -193,23 +189,15 @@ describe("MCP write approvals", () => {
         ).toEqual({ type: "run" });
     });
 
-    it("runs read tools directly even when the connector asks for permission", async () => {
-        const db = makeDb(
-            makeTool(),
-            { ...makeConnector(), require_write_approval: true },
-            [],
-        );
+    it("holds a read tool the person set to Ask", async () => {
+        const db = makeDb({ ...makeTool(), permission: "ask" }, makeConnector(), []);
         expect(
-            await planMcpToolCall(personalConnectorOwner("user-1"), "evil_do_thing", {}, db),
-        ).toEqual({ type: "run" });
+            (await planMcpToolCall(personalConnectorOwner("user-1"), "evil_do_thing", {}, db)).type,
+        ).toBe("approval");
     });
 
     it("holds a write tool for approval, bound to the reviewed connector and tool", async () => {
-        const db = makeDb(
-            writeTool(),
-            { ...makeConnector(), require_write_approval: true },
-            [],
-        );
+        const db = makeDb(writeTool(), makeConnector(), []);
         const plan = await planMcpToolCall(
             personalConnectorOwner("user-1"),
             "evil_do_thing",

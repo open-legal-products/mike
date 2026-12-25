@@ -9,9 +9,10 @@ import {
   planGoogleDriveCall,
   getGoogleDriveStatus,
   updateGoogleDriveSettings,
-  setGoogleDriveToolEnabled,
+  setGoogleDriveToolPermission,
   GOOGLE_DRIVE_SCOPE,
 } from "../googleDrive";
+import { DRIVE_WRITE_TOOLS } from "../googleDriveWrites";
 import { personalConnectorOwner } from "../../connectorOwner";
 
 const original = {
@@ -25,6 +26,8 @@ const original = {
 let current = { ...original };
 const calls: { url: URL; init: RequestInit }[] = [];
 let writeResponse: () => Response | Promise<Response>;
+/** Every Drive write set to "Always allow": writes run without a review. */
+const ALLOW_WRITES = Object.fromEntries(DRIVE_WRITE_TOOLS.map((tool) => [tool.name, "allow"]));
 function store(overrides: Record<string, unknown> = {}) {
   const token = encryptString("synthetic-token");
   return driveDb({
@@ -37,7 +40,7 @@ function store(overrides: Record<string, unknown> = {}) {
       access_token_tag: token.tag,
       expires_at: "2099-01-01T00:00:00Z",
       enabled: true,
-      require_write_approval: false,
+      tool_permissions: ALLOW_WRITES,
       disabled_tools: [],
       ...overrides,
     },
@@ -124,7 +127,7 @@ describe("Drive write access", () => {
 
   it("asks before a write when the connection has no recorded choice, but not before a read", async () => {
     const s = store();
-    delete s.tokens[0].require_write_approval;
+    delete s.tokens[0].tool_permissions;
     expect((await planGoogleDriveCall(personalConnectorOwner("user-1"), "google_drive_create_folder", { name: "Folder" }, s.db)).type).toBe("approval");
     expect(await planGoogleDriveCall(personalConnectorOwner("user-1"), "google_drive_search", { query: "x" }, s.db)).toEqual({ type: "run" });
   });
@@ -148,22 +151,15 @@ describe("Drive write access", () => {
     expect(await names()).toHaveLength(11);
     expect(await getGoogleDriveStatus(personalConnectorOwner("user-1"), s.db)).toMatchObject({
       writeEnabled: true,
-      requireWriteApproval: false,
       grantId: "grant-1",
     });
-    await setGoogleDriveToolEnabled(
+    await setGoogleDriveToolPermission(
       personalConnectorOwner("user-1"),
       "google_drive_trash_file",
-      false,
+      "never",
       s.db,
     );
     expect(await names()).not.toContain("google_drive_trash_file");
-    await updateGoogleDriveSettings(
-      personalConnectorOwner("user-1"),
-      { requireWriteApproval: true },
-      s.db,
-    );
-    expect(s.tokens[0].require_write_approval).toBe(true);
     s.tokens[0].scope = "https://www.googleapis.com/auth/drive.readonly";
     expect(await names()).toEqual([
       "google_drive_search",
@@ -182,7 +178,8 @@ describe("Drive write access", () => {
     { read_only: true },
     { disabled_tools: ["google_drive_update_file"] },
     { grant_id: undefined },
-    { require_write_approval: true },
+    { tool_permissions: {} },
+    { tool_permissions: { google_drive_update_file: "ask" } },
   ])(
     "blocks direct writes when unavailable or requiring approval: %j",
     async (settings) => {
@@ -356,17 +353,18 @@ describe("Drive write HTTP operations", () => {
 });
 
 describe("Drive write approvals", () => {
-  it("requires approval for a shared skill despite a Drive opt-out, including at execution", async () => {
-    const { db } = store();
-    const owner = { ...personalConnectorOwner("user-1"), forceWriteApproval: true };
+  it("asks for a write set to Ask, including at execution, and runs one set to Always allow", async () => {
+    const owner = personalConnectorOwner("user-1");
     const name = "google_drive_create_folder";
-    expect((await planGoogleDriveCall(owner, name, { name: "Folder" }, db)).type).toBe("approval");
-    expect((await executeGoogleDriveToolCall(owner, name, { name: "Folder" }, db)).event.status).toBe("error");
+    const asked = store({ tool_permissions: { ...ALLOW_WRITES, [name]: "ask" } });
+    expect((await planGoogleDriveCall(owner, name, { name: "Folder" }, asked.db)).type).toBe("approval");
+    expect((await executeGoogleDriveToolCall(owner, name, { name: "Folder" }, asked.db)).event.status).toBe("error");
     expect(mutations()).toEqual([]);
+    expect(await planGoogleDriveCall(owner, name, { name: "Folder" }, store().db)).toEqual({ type: "run" });
   });
 
   it("rechecks the grant after metadata reads and before sending a mutation", async () => {
-    const s = store({ require_write_approval: true });
+    const s = store({ tool_permissions: {} });
     const item = await approval(s.db);
     vi.mocked(fetch).mockImplementationOnce(async () => {
       s.tokens[0].grant_id = "new-connection";
@@ -379,7 +377,7 @@ describe("Drive write approvals", () => {
   });
 
   it("reviews source metadata without writing, then executes the persisted arguments", async () => {
-    const s = store({ require_write_approval: true });
+    const s = store({ tool_permissions: {} });
     const item = await approval(s.db);
     expect(item).toMatchObject({
       before: { file: original },
@@ -397,7 +395,7 @@ describe("Drive write approvals", () => {
   it.each(["grant", "disabled", "read-only-mode", "scope", "tool", "file", "actor"])(
     "refuses approval after %s changes",
     async (change) => {
-      const s = store({ require_write_approval: true });
+      const s = store({ tool_permissions: {} });
       const item = await approval(s.db);
       if (change === "grant") s.tokens[0].grant_id = "replacement";
       if (change === "disabled") s.tokens[0].enabled = false;
@@ -415,4 +413,84 @@ describe("Drive write approvals", () => {
       expect(mutations()).toEqual([]);
     },
   );
+});
+
+describe("Drive per-tool permissions", () => {
+  const owner = personalConnectorOwner("user-1");
+  const search = "google_drive_search";
+
+  it("asks before a read set to Ask, then runs it once approved", async () => {
+    const s = store({ tool_permissions: { [search]: "ask" } });
+    const plan = await planGoogleDriveCall(owner, search, { query: "Draft" }, s.db);
+    expect(plan.type).toBe("approval");
+    if (plan.type !== "approval") throw new Error("Expected approval");
+    expect(plan.item).not.toHaveProperty("before");
+    expect(plan.item).toMatchObject({
+      tool_name: search,
+      title: "Search files",
+      arguments: { query: "Draft" },
+      binding: { type: "google", provider: "google-drive", grant_id: "grant-1" },
+    });
+    expect(calls).toEqual([]);
+    const result = await executeApprovedGoogleDriveCall(owner, { ...plan.item, id: "approval-1" }, s.db);
+    expect(result.event.status).toBe("ok");
+    // A read's answer: kept at its full length, not cut like a write's receipt.
+    expect(result).toHaveProperty("readOnly", true);
+    expect(calls).toHaveLength(1);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("refuses a read set to Ask that was not approved", async () => {
+    const s = store({ tool_permissions: { [search]: "ask" } });
+    const result = await executeGoogleDriveToolCall(owner, search, { query: "Draft" }, s.db);
+    expect(result.event.status).toBe("error");
+    expect(result.content).toContain("requires approval");
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses an approved read once the connection was replaced", async () => {
+    const s = store({ tool_permissions: { [search]: "ask" } });
+    const plan = await planGoogleDriveCall(owner, search, { query: "Draft" }, s.db);
+    if (plan.type !== "approval") throw new Error("Expected approval");
+    s.tokens[0].grant_id = "replacement";
+    const result = await executeApprovedGoogleDriveCall(owner, { ...plan.item, id: "approval-1" }, s.db);
+    expect(result.event.status).toBe("error");
+    expect(result.content).toContain("connection changed");
+    expect(calls).toEqual([]);
+  });
+
+  it("runs a read on the default, and a read set to Always allow, without asking", async () => {
+    expect(await planGoogleDriveCall(owner, search, { query: "x" }, store({ tool_permissions: {} }).db)).toEqual({ type: "run" });
+    expect(await planGoogleDriveCall(owner, search, { query: "x" }, store({ tool_permissions: { [search]: "allow" } }).db)).toEqual({ type: "run" });
+  });
+
+  it("lists each tool's permission and whether the person chose it", async () => {
+    const s = store({
+      tool_permissions: { [search]: "ask", google_drive_copy_file: "allow" },
+      disabled_tools: ["google_drive_trash_file"],
+    });
+    const tool = async (name: string) =>
+      (await getGoogleDriveStatus(owner, s.db)).tools.find((t) => t.name === name);
+    expect(await tool(search)).toMatchObject({ enabled: true, permission: "ask", permissionChosen: true });
+    expect(await tool("google_drive_read_file")).toMatchObject({ enabled: true, permission: "allow", permissionChosen: false });
+    expect(await tool("google_drive_create_file")).toMatchObject({ enabled: true, permission: "ask", permissionChosen: false });
+    expect(await tool("google_drive_copy_file")).toMatchObject({ enabled: true, permission: "allow", permissionChosen: true });
+    expect(await tool("google_drive_trash_file")).toMatchObject({ enabled: false, permission: "never", permissionChosen: true });
+    s.tokens[0].read_only = true;
+    expect(await tool("google_drive_copy_file")).toMatchObject({ enabled: false, permission: "never", permissionChosen: false });
+    expect(await tool(search)).toMatchObject({ permission: "ask" });
+  });
+
+  it("saves a choice, turns a tool off with never, and forgets it with default", async () => {
+    const s = store({ tool_permissions: {}, disabled_tools: [] });
+    await setGoogleDriveToolPermission(owner, search, "ask", s.db);
+    expect(s.tokens[0]).toMatchObject({ tool_permissions: { [search]: "ask" }, disabled_tools: [] });
+    await setGoogleDriveToolPermission(owner, search, "never", s.db);
+    expect(s.tokens[0]).toMatchObject({ tool_permissions: {}, disabled_tools: [search] });
+    await setGoogleDriveToolPermission(owner, search, "allow", s.db);
+    expect(s.tokens[0]).toMatchObject({ tool_permissions: { [search]: "allow" }, disabled_tools: [] });
+    await setGoogleDriveToolPermission(owner, search, "default", s.db);
+    expect(s.tokens[0]).toMatchObject({ tool_permissions: {}, disabled_tools: [] });
+    await expect(setGoogleDriveToolPermission(owner, "google_drive_delete", "allow", s.db)).rejects.toThrow();
+  });
 });

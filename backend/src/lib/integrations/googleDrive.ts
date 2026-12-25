@@ -32,12 +32,15 @@ import {
 } from "../mcp/client";
 import { ConnectorSetupError } from "../mcp/errors";
 import type { Db } from "../supabase";
-import { type ConnectorOwner, requiresWriteApproval, workspaceFilter } from "../connectorOwner";
+import { type ConnectorOwner, workspaceFilter } from "../connectorOwner";
 import type { ConnectorCallPlan, McpToolEvent } from "../mcp/types";
 import {
+    applyNativeToolChoice,
     connectorSettingsPatch,
-    toggleDisabledTool,
+    nativeToolNeedsApproval,
+    nativeToolView,
     type NativeConnectorSettings,
+    type NativeToolChoice,
 } from "./connectorSettings";
 import type {
     ConnectorApprovalItem,
@@ -468,8 +471,8 @@ type TokenRow = {
     enabled?: boolean | null;
     disabled_tools?: string[] | null;
     grant_id?: string;
-    require_write_approval?: boolean;
     read_only?: boolean;
+    tool_permissions?: Record<string, unknown> | null;
 };
 
 async function loadTokenRow(owner: ConnectorOwner, db: Db): Promise<TokenRow | null> {
@@ -527,7 +530,6 @@ export async function getGoogleDriveStatus(
                 schemaReady: false,
                 enabled: true,
                 writeEnabled: false,
-                requireWriteApproval: true,
                 readOnly: false,
                 pickerAvailable: available && googleDrivePickerAvailable(null),
                 tools: googleDriveToolList(null),
@@ -543,7 +545,6 @@ export async function getGoogleDriveStatus(
         schemaReady: true,
         enabled: row?.enabled !== false,
         writeEnabled: hasDriveWriteAccess(row),
-        requireWriteApproval: row?.require_write_approval !== false,
         readOnly: row?.read_only === true,
         pickerAvailable: available && googleDrivePickerAvailable(row),
         ...(row?.grant_id ? { grantId: row.grant_id } : {}),
@@ -571,10 +572,15 @@ export async function updateGoogleDriveSettings(
     if (!data) throw new GoogleDriveUserError("Connect Google Drive first.");
 }
 
-export async function setGoogleDriveToolEnabled(
+/**
+ * Sets what a call to one tool does: "allow" runs it, "ask" waits for
+ * approval, "never" turns it off, and "default" goes back to the default (a
+ * write waits, a read runs).
+ */
+export async function setGoogleDriveToolPermission(
     owner: ConnectorOwner,
     toolName: string,
-    enabled: boolean,
+    choice: NativeToolChoice,
     db: Db = createServerSupabase(),
 ): Promise<void> {
     if (!ALL_GOOGLE_DRIVE_TOOLS.some((tool) => tool.function.name === toolName))
@@ -582,16 +588,14 @@ export async function setGoogleDriveToolEnabled(
     const row = await loadTokenRow(owner, db);
     if (!row?.encrypted_access_token)
         throw new GoogleDriveUserError("Connect Google Drive first.");
-    const next = toggleDisabledTool(
-        row.disabled_tools ?? [],
-        toolName,
-        enabled,
-    );
     // Scoped to the grant that was read, so a connection replaced in between
-    // does not inherit a list computed from the old one.
+    // does not inherit settings computed from the old one.
     let update = db
         .from("user_google_drive_tokens")
-        .update({ disabled_tools: next, updated_at: new Date().toISOString() })
+        .update({
+            ...applyNativeToolChoice(row, toolName, choice),
+            updated_at: new Date().toISOString(),
+        })
         .eq("user_id", owner.userId)
         .filter(...workspaceFilter(owner));
     if (row.grant_id) update = update.eq("grant_id", row.grant_id);
@@ -1041,21 +1045,23 @@ const GOOGLE_DRIVE_TOOL_TITLES: Record<string, string> = {
     google_drive_list_recent: "List recent files",
 };
 
+function driveToolTitle(name: string): string {
+    return GOOGLE_DRIVE_TOOL_TITLES[name] ?? driveWriteTool(name)?.title ?? name;
+}
+
 function googleDriveToolList(row: TokenRow | null): NativeConnectorTool[] {
-    const disabled = row?.disabled_tools ?? [];
-    return ALL_GOOGLE_DRIVE_TOOLS.map((tool) => ({
-        name: tool.function.name,
-        title:
-            GOOGLE_DRIVE_TOOL_TITLES[tool.function.name] ??
-            driveWriteTool(tool.function.name)?.title ??
-            tool.function.name,
-        description: tool.function.description
-            .replace(`\n\n${UNTRUSTED_NOTE}`, "")
-            .trim(),
-        write: !!driveWriteTool(tool.function.name),
-        enabled: !disabled.includes(tool.function.name) &&
-            !(row?.read_only && driveWriteTool(tool.function.name)),
-    }));
+    return ALL_GOOGLE_DRIVE_TOOLS.map((tool) => {
+        const write = !!driveWriteTool(tool.function.name);
+        return {
+            name: tool.function.name,
+            title: driveToolTitle(tool.function.name),
+            description: tool.function.description
+                .replace(`\n\n${UNTRUSTED_NOTE}`, "")
+                .trim(),
+            write,
+            ...nativeToolView(row, tool.function.name, write),
+        };
+    });
 }
 
 const GOOGLE_DRIVE_TOOLS = [
@@ -1191,10 +1197,51 @@ async function recheckDriveWrite(
         throw new GoogleDriveUserError(
             "The Google Drive connection changed. Review the action again.",
         );
-    if (!approved && requiresWriteApproval(owner, row.require_write_approval))
+    if (!approved && nativeToolNeedsApproval(row, name, true))
         throw new GoogleDriveUserError(
             "This Google Drive action requires approval in the assistant.",
         );
+}
+
+/**
+ * A read tool the person set to "Ask" waits for approval: the card shows the
+ * call's arguments, and the read runs once they approve it. A read that is
+ * off or not connected runs on, and the call itself reports why it cannot.
+ */
+async function planDriveRead(
+    owner: ConnectorOwner,
+    name: string,
+    input: Record<string, unknown>,
+    db: Db,
+): Promise<ConnectorCallPlan> {
+    try {
+        assertGoogleDriveAvailable();
+        const row = await loadTokenRow(owner, db);
+        if (
+            !row?.encrypted_access_token ||
+            !row.grant_id ||
+            row.enabled === false ||
+            !nativeToolNeedsApproval(row, name, false)
+        )
+            return { type: "run" };
+        return {
+            type: "approval",
+            item: {
+                kind: "approval",
+                connector_name: "Google Drive",
+                tool_name: name,
+                title: driveToolTitle(name),
+                arguments: input,
+                binding: {
+                    type: "google",
+                    provider: "google-drive",
+                    grant_id: row.grant_id,
+                },
+            },
+        };
+    } catch (error) {
+        return { type: "result", ...driveFailure(name, error) };
+    }
 }
 
 export async function planGoogleDriveCall(
@@ -1203,7 +1250,7 @@ export async function planGoogleDriveCall(
     input: Record<string, unknown>,
     db: Db,
 ): Promise<ConnectorCallPlan> {
-    if (!driveWriteTool(name)) return { type: "run" };
+    if (!driveWriteTool(name)) return planDriveRead(owner, name, input, db);
     try {
         const { tool, args, row } = await resolveDriveWrite(
             owner,
@@ -1211,7 +1258,7 @@ export async function planGoogleDriveCall(
             input,
             db,
         );
-        if (!requiresWriteApproval(owner, row.require_write_approval)) return { type: "run" };
+        if (!nativeToolNeedsApproval(row, name, true)) return { type: "run" };
         const grantId = row.grant_id!;
         const token = await getAccessToken(owner, db, grantId);
         const action = await prepareDriveWrite(name, args, token);
@@ -1244,6 +1291,18 @@ export async function executeApprovedGoogleDriveCall(
     item: ConnectorApprovalItem,
     db: Db,
 ) {
+    if (!driveWriteTool(item.tool_name)) {
+        // An approved read runs on the connection it was reviewed on.
+        if (item.binding.type !== "google" || item.binding.provider !== "google-drive")
+            return driveFailure(item.tool_name, new GoogleDriveUserError("Invalid Google Drive action."));
+        // An answer, not a write's receipt: kept at a read's full length.
+        return {
+            ...(await runDriveRead(owner, item.tool_name, item.arguments, db, {
+                approvedGrantId: item.binding.grant_id,
+            })),
+            readOnly: true,
+        };
+    }
     try {
         const { args, row } = await resolveDriveWrite(
             owner,
@@ -1356,7 +1415,7 @@ export async function executeGoogleDriveToolCall(
                 args,
                 db,
             );
-            if (requiresWriteApproval(owner, row.require_write_approval))
+            if (nativeToolNeedsApproval(row, toolName, true))
                 throw new GoogleDriveUserError(
                     "This Google Drive action requires approval in the assistant.",
                 );
@@ -1374,6 +1433,26 @@ export async function executeGoogleDriveToolCall(
                 event: driveEvent(toolName, "ok"),
             };
         }
+        return await runDriveRead(owner, toolName, args, db);
+    } catch (error) {
+        return driveReadFailure(owner, toolName, error);
+    }
+}
+
+/**
+ * Runs a read tool. Without `approval` it is a call the person did not
+ * review, so a tool set to "Ask" is refused here as well as when it was
+ * planned; with it, the read runs only on the connection it was approved on.
+ */
+async function runDriveRead(
+    owner: ConnectorOwner,
+    toolName: string,
+    args: Record<string, unknown>,
+    db: Db,
+    approval?: { approvedGrantId: string },
+): Promise<{ content: string; event: McpToolEvent }> {
+    try {
+        assertGoogleDriveAvailable();
         const row = await loadTokenRow(owner, db);
         if (
             row &&
@@ -1383,7 +1462,17 @@ export async function executeGoogleDriveToolCall(
             throw new GoogleDriveUserError(
                 "This Google Drive tool is turned off in Settings → Connectors.",
             );
-        const token = await getAccessToken(owner, db);
+        if (approval) {
+            if (row?.grant_id !== approval.approvedGrantId)
+                throw new GoogleDriveUserError(
+                    "The Google Drive connection changed after this action was reviewed. Review a new action.",
+                );
+        } else if (nativeToolNeedsApproval(row, toolName, false)) {
+            throw new GoogleDriveUserError(
+                "This Google Drive action requires approval in the assistant.",
+            );
+        }
+        const token = await getAccessToken(owner, db, approval?.approvedGrantId);
         let payload: unknown;
         if (toolName === "google_drive_search") {
             const query =
@@ -1411,20 +1500,28 @@ export async function executeGoogleDriveToolCall(
             event: driveEvent(toolName, "ok"),
         };
     } catch (error) {
-        const message =
-            error instanceof GoogleDriveUserError
-                ? error.message
-                : "Google Drive call failed. Please try again.";
-        const failure = reportDriveToolFailure(error, toolName);
-        const unreported = error instanceof GoogleDriveUserError && (error.status === undefined || error.status < 500);
-        (unreported ? console.warn : console.error)("[google-drive] tool call failed", {
-            userId: owner.userId,
-            toolName,
-            error: failure,
-        });
-        return {
-            content: JSON.stringify({ ok: false, error: message }),
-            event: driveEvent(toolName, "error", message),
-        };
+        return driveReadFailure(owner, toolName, error);
     }
+}
+
+function driveReadFailure(
+    owner: ConnectorOwner,
+    toolName: string,
+    error: unknown,
+): { content: string; event: McpToolEvent } {
+    const message =
+        error instanceof GoogleDriveUserError
+            ? error.message
+            : "Google Drive call failed. Please try again.";
+    const failure = reportDriveToolFailure(error, toolName);
+    const unreported = error instanceof GoogleDriveUserError && (error.status === undefined || error.status < 500);
+    (unreported ? console.warn : console.error)("[google-drive] tool call failed", {
+        userId: owner.userId,
+        toolName,
+        error: failure,
+    });
+    return {
+        content: JSON.stringify({ ok: false, error: message }),
+        event: driveEvent(toolName, "error", message),
+    };
 }

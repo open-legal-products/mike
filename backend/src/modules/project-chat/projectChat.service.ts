@@ -580,9 +580,6 @@ export async function prepareProjectChatStream(
             db,
             projectAccess.project.org_id ?? null,
             lastUser?.skill?.id,
-            args.askInputsResponse
-                ? { chatId, messageId: args.askInputsResponse.assistant_message_id }
-                : undefined,
         );
 
         return {

@@ -21,7 +21,7 @@ for (const width of [390, 1280]) {
       }
       if (path.includes("/integrations/")) return route.fulfill({ json: {
         configured: false, schemaReady: true, connected: false, writeEnabled: false,
-        enabled: true, requireWriteApproval: false, tools: [],
+        enabled: true, tools: [],
         redirectUri: `https://mike.example.com/api/user/integrations/${path.split("/").pop()}/oauth/callback`,
       } });
       return route.fulfill({ json: [] });
@@ -105,7 +105,6 @@ for (const addressKind of ["normal", "long"] as const) {
               connected: true,
               enabled: true,
               writeEnabled: true,
-              requireWriteApproval: true,
               accountEmail,
               tools: [
                 {
@@ -114,6 +113,8 @@ for (const addressKind of ["normal", "long"] as const) {
                   description: "x".repeat(200),
                   write: false,
                   enabled: true,
+                  permission: "allow",
+                  permissionChosen: false,
                 },
                 {
                   name: "send",
@@ -121,6 +122,8 @@ for (const addressKind of ["normal", "long"] as const) {
                   description: "Changes data.",
                   write: true,
                   enabled: false,
+                  permission: "never",
+                  permissionChosen: true,
                 },
               ],
             },
@@ -192,8 +195,8 @@ for (const addressKind of ["normal", "long"] as const) {
         await page.screenshot({ path: testInfo.outputPath(`${name.toLowerCase().replaceAll(" ", "-")}-details.png`), animations: "disabled" });
         await expect(dialog.getByText(accountEmail, { exact: true })).toBeVisible();
         await expect(
-          dialog.getByRole("switch", { name: "Ask for permission for write actions" }),
-        ).toHaveAttribute("aria-checked", "true");
+          dialog.getByRole("button", { name: "A deliberately long action title that must wrap rather than clip: Never" }),
+        ).toBeVisible();
         for (const text of await dialog.locator("p").all()) {
           const overflow = await text.evaluate((element) => ({
             horizontal: element.scrollWidth - element.clientWidth,

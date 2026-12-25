@@ -21,9 +21,10 @@ import { ConnectorSetupError } from "../mcp/errors";
 import { googleDriveRequest } from "./googleDriveHttp";
 import { AppError, type ErrorKind } from "../appError";
 import {
+  applyNativeToolChoice,
   connectorSettingsPatch,
-  toggleDisabledTool,
   type NativeConnectorSettings,
+  type NativeToolChoice,
 } from "./connectorSettings";
 
 export type GoogleProvider = GoogleWorkspaceProvider;
@@ -198,7 +199,6 @@ export async function workspaceStatus(
       connected: !!row,
       writeEnabled: row?.write_enabled === true,
       enabled: row?.enabled !== false,
-      requireWriteApproval: row?.require_write_approval !== false,
       readOnly: row?.read_only === true,
       grantId: row?.grant_id as string | undefined,
       accountEmail: row?.account_email as string | undefined,
@@ -213,7 +213,6 @@ export async function workspaceStatus(
         connected: false,
         writeEnabled: false,
         enabled: true,
-        requireWriteApproval: true,
         readOnly: false,
       };
     throw error;
@@ -244,12 +243,17 @@ export async function updateWorkspaceSettings(
       { kind: "google.user_error" },
     );
 }
-export async function setWorkspaceToolEnabled(
+/**
+ * Sets what a call to one tool does: "allow" runs it, "ask" waits for
+ * approval, "never" turns it off, and "default" goes back to the default (a
+ * write waits, a read runs).
+ */
+export async function setWorkspaceToolPermission(
   db: Db,
   owner: ConnectorOwner,
   provider: GoogleProvider,
   toolName: string,
-  enabled: boolean,
+  choice: NativeToolChoice,
 ) {
   const row = await loadWorkspaceGrant(db, owner, provider);
   if (!row)
@@ -257,14 +261,22 @@ export async function setWorkspaceToolEnabled(
       `Connect ${GOOGLE_PROVIDERS[provider].name} first.`,
       { kind: "google.user_error" },
     );
-  const next = toggleDisabledTool(
-    Array.isArray(row.disabled_tools) ? (row.disabled_tools as string[]) : [],
-    toolName,
-    enabled,
-  );
   const { error } = await db
     .from("user_google_workspace_tokens")
-    .update({ disabled_tools: next, updated_at: new Date().toISOString() })
+    .update({
+      ...applyNativeToolChoice(
+        {
+          disabled_tools: Array.isArray(row.disabled_tools) ? (row.disabled_tools as string[]) : [],
+          tool_permissions:
+            row.tool_permissions && typeof row.tool_permissions === "object"
+              ? (row.tool_permissions as Record<string, unknown>)
+              : {},
+        },
+        toolName,
+        choice,
+      ),
+      updated_at: new Date().toISOString(),
+    })
     .eq("user_id", owner.userId)
     .filter(...workspaceFilter(owner))
     .eq("provider", provider)

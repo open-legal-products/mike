@@ -150,7 +150,7 @@ for example, the Drive endpoint is
 In **Settings > Connectors > Discover**, choose **Add Legal Data Hunter** and
 complete LDH's OAuth consent. It uses `https://legaldatahunter.com/mcp` and the
 standard MCP callback above; do not put an LDH token in frontend configuration.
-Manage the connection, individual tools, and Read-only/approval settings in the
+Manage the connection, per-tool permissions, and Read-only in the
 same **Installed > Manage** dialog as other connectors.
 
 For a citation with a readable source, retrieve the document with
@@ -211,8 +211,8 @@ changes data as soon as the connector is installed. A tool counts as a write
 unless its server explicitly marks it read-only and non-destructive; the Manage
 dialog labels those tools **Write**.
 
-Turn on **Read-only** in the Manage dialog to disable every write tool. The
-write switches stay off and unavailable while this setting is on; read tools
+Turn on **Read-only** in the Manage dialog to disable every write tool. Write
+tools show **Never** and cannot be changed while this setting is on; read tools
 keep their individual settings. Turning it off restores the saved per-tool
 choices. This also covers newly discovered write tools and pending approvals,
 and survives tool refreshes and Google reconnection. MCP write classification
@@ -223,23 +223,43 @@ Existing deployments must apply
 `backend/migrations/20261002_05_mcp_oauth_grants.sql`. Fresh installations
 already include these settings in `backend/schema.sql`.
 
-**Ask for permission for write actions** is on by default, so each write is
-reviewed first; a user can turn it off in a connector's Manage dialog. With it
-on, the assistant's turn pauses with an
-approval in the same popup it uses for questions, showing the exact action and
-its arguments. **Approve** runs that action and the turn continues with its
-result; **Reject** tells the assistant it did not run. The server runs the
-action it stored with the approval, never arguments sent by the browser, and
-each approval runs at most once. It does not run if the connector or tool was
-turned off, deleted, or replaced in the meantime. Changing the server URL,
-credentials, or authorized account invalidates a pending approval. Routine
-OAuth token refresh does not.
+Each tool's permission decides whether a call waits for the person's
+approval (see below); by default a write waits and a read runs. A call that
+waits pauses the assistant's turn with an approval in the same popup it uses
+for questions, showing the exact action and its arguments. **Approve** runs
+that action and the turn continues with its result; **Reject** tells the
+assistant it did not run. The server runs the action it stored with the
+approval, never arguments sent by the browser, and each approval runs at most
+once. It does not run if the connector or tool was turned off, deleted, or
+replaced in the meantime. Changing the server URL, credentials, or authorized
+account invalidates a pending approval. Routine OAuth token refresh does not.
 
 Approvals are available in the Mike assistant and project chats. The Word
-add-in and tabular review cannot show them, so a write that needs approval is
+add-in and tabular review cannot show them, so a call that needs approval is
 refused there with an explanation.
+
+### Per-tool permissions
+
+Each tool of an MCP server or of Google Drive, Gmail or Calendar has a
+permission in its connector's Manage dialog: **Always allow** runs a call at
+once, **Ask** waits for approval, and **Never** does not offer the tool to the
+assistant. A tool without a choice shows **Default** and the answer it stands
+for: **Ask** for a write tool, **Always allow** for a read tool.
+
+The same rule holds in every turn: an ordinary chat, a project chat, and a turn
+that uses someone else's shared skill. So a read tool set to **Ask** waits for
+approval everywhere, and a tool set to **Always allow** never does. Only
+**Read-only** overrides the setting: it keeps write tools off. A choice is
+forgotten when an MCP server reclassifies the tool (a read becomes a write, or
+the other way round).
+
+Existing deployments must apply
+`backend/migrations/20261225_02_unified_tool_permissions.sql`. It removes the
+connector-wide **Ask for permission for write actions** setting; where someone
+had turned it off, it sets that connector's write tools without a choice of
+their own to **Always allow**, so they keep running without a prompt.
 
 Tool results, including connector content, are untrusted: a message or email
 can contain instructions meant for the assistant. Leaving writes unapproved
-lets such content trigger actions as the connected account. Turn the setting
-on for connectors whose actions you want to review.
+lets such content trigger actions as the connected account. Leave write tools
+on **Default** or **Ask** for connectors whose actions you want to review.
