@@ -97,6 +97,17 @@ describe("updateUserMcpConnector with an entered OAuth client", () => {
         expect(updates).toHaveLength(0);
     });
 
+    it("sweeps the sign-in before and after saving a change that signs out", async () => {
+        const { db, updates } = recordingDb();
+        const order: string[] = [];
+        applyChange.mockImplementation(async () => {
+            order.push(`sweep after ${updates.length} saves`);
+        });
+        await updateUserMcpConnector("u1", "c1", { oauthScopes: "openid" }, db);
+        expect(order).toEqual(["sweep after 0 saves", "sweep after 1 saves"]);
+        applyChange.mockImplementation(async () => undefined);
+    });
+
     it("keeps the client and its sign-in when only the secret changes", async () => {
         const { db, updates } = recordingDb();
         await updateUserMcpConnector("u1", "c1", { oauthClientSecret: "n3w" }, db);

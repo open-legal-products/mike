@@ -440,7 +440,10 @@ export async function updateUserMcpConnector(
         .single();
     if (error) throw error;
     // A new secret for the same client goes to the sign-in only once saved.
-    if (clientChange && !clientChange.clientChanged) {
+    // After a change that signs out, sweep again: a sign-in that finished
+    // between the first sweep and the save would otherwise survive (one that
+    // finishes later sees the new settings and removes its own grant).
+    if (clientChange) {
         await applyMcpOAuthClientChange(db, connectorId, clientChange);
     }
     return getUserMcpConnector(userId, connectorId, db).catch(() =>

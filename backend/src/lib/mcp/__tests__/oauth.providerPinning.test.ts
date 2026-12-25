@@ -22,6 +22,7 @@ import { encryptString, stateHash } from "../client";
 import {
     completeMcpConnectorOAuthAuthorization,
     DbMcpOAuthProvider,
+    oauthSettingsKey,
     refreshOAuthAccessToken,
 } from "../oauth";
 import type { ConnectorRow, OAuthTokenRow } from "../types";
@@ -160,12 +161,17 @@ function connectorRow(serverUrl: string): ConnectorRow {
 }
 
 /** A database holding the connector and the pending OAuth state for it. */
-function pendingAuthorization(serverUrl: string) {
+function pendingAuthorization(serverUrl: string, current: ConnectorRow = connectorRow(serverUrl)) {
+    // Started with the connector's settings as `connectorRow` has them.
     const config = encryptString(
-        JSON.stringify({ codeVerifier: "verifier", redirectUri: REDIRECT_URI }),
+        JSON.stringify({
+            codeVerifier: "verifier",
+            redirectUri: REDIRECT_URI,
+            settings: oauthSettingsKey(connectorRow(serverUrl)),
+        }),
     );
     return makeFakeOAuthDb({
-        user_mcp_connectors: [connectorRow(serverUrl) as unknown as Record<string, unknown>],
+        user_mcp_connectors: [current as unknown as Record<string, unknown>],
         user_mcp_oauth_states: [
             {
                 id: "state-row",
@@ -294,6 +300,46 @@ describe("operator OAuth client credentials stay with the real provider", () => 
         expect(
             table("user_mcp_oauth_tokens").map((row) => row.encrypted_access_token ?? null),
         ).not.toContainEqual(expect.any(String));
+    });
+
+    it("removes its own grant when the scopes change while the code is exchanged", async () => {
+        const serverUrl = "https://drivemcp.googleapis.com/mcp/v1";
+        serveDiscovery({
+            serverUrl,
+            authorizationServer: "https://accounts.google.com/",
+            asMetadata: GOOGLE_AS,
+        });
+        const { db, tables, table } = pendingAuthorization(serverUrl);
+        const answer = guardedFetchMock.getMockImplementation()!;
+        guardedFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+            // The settings change saves new scopes after its sweep found nothing.
+            if (init?.method === "POST") {
+                tables.user_mcp_connectors = [{ ...connectorRow(serverUrl), oauth_scopes: "openid" }];
+            }
+            return answer(input, init);
+        });
+
+        await expect(complete(db)).rejects.toThrow("OAuth state is invalid or expired.");
+        expect(
+            table("user_mcp_oauth_tokens").map((row) => row.encrypted_access_token ?? null),
+        ).not.toContainEqual(expect.any(String));
+    });
+
+    it("refuses a callback for a sign-in started with other settings", async () => {
+        const serverUrl = "https://drivemcp.googleapis.com/mcp/v1";
+        const requests = serveDiscovery({
+            serverUrl,
+            authorizationServer: "https://accounts.google.com/",
+            asMetadata: GOOGLE_AS,
+        });
+        const { db, table } = pendingAuthorization(serverUrl, {
+            ...connectorRow(serverUrl),
+            oauth_scopes: "openid",
+        });
+
+        await expect(complete(db)).rejects.toThrow("OAuth state is invalid or expired.");
+        expect(requests.filter((r) => r.method === "POST")).toEqual([]);
+        expect(table("user_mcp_oauth_states")).toEqual([]);
     });
 
     it("does not refresh a Google token against a token endpoint other than the pinned one", async () => {

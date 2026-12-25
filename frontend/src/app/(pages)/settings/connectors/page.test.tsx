@@ -1145,6 +1145,85 @@ describe("ConnectorsPage details autosave", () => {
         expect(updateMcpConnector).toHaveBeenCalledTimes(1);
     });
 
+    const closeDetails = () =>
+        fireEvent.click(
+            within(screen.getByRole("dialog")).getByRole("button", {
+                name: "Close",
+            }),
+        );
+
+    it("saves an edit made during a pending save once it settles, when the details are closed meanwhile", async () => {
+        let resolveSave!: (connector: McpConnectorSummary) => void;
+        vi.mocked(updateMcpConnector).mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveSave = resolve;
+                }),
+        );
+        await openDetailsAndRename("First edit");
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+        });
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+
+        fireEvent.change(screen.getByPlaceholderText("Connector label"), {
+            target: { value: "Newer edit" },
+        });
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+
+        vi.mocked(updateMcpConnector).mockResolvedValue(
+            makeSummary({ name: "Newer edit" }),
+        );
+        await act(async () => {
+            resolveSave(makeSummary({ name: "First edit" }));
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenCalledTimes(2);
+        expect(updateMcpConnector).toHaveBeenLastCalledWith(
+            "connector-1",
+            expect.objectContaining({ name: "Newer edit" }),
+        );
+    });
+
+    it("shows the saved scopes in details reopened while the close-time save was pending", async () => {
+        let resolveSave!: (connector: McpConnectorSummary) => void;
+        vi.mocked(updateMcpConnector).mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveSave = resolve;
+                }),
+        );
+        await openDrive();
+        const scopes = screen.getByLabelText("Scopes");
+        fireEvent.change(scopes, { target: { value: "openid profile" } });
+        fireEvent.blur(scopes, { relatedTarget: null });
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            fireEvent.click(screen.getByText("Drive"));
+            await flushMicrotasks();
+        });
+        expect(
+            (screen.getByLabelText("Scopes") as HTMLInputElement).value,
+        ).toBe("");
+
+        await act(async () => {
+            resolveSave(makeSummary({ oauthScopes: "openid profile" }));
+            await flushMicrotasks();
+        });
+        expect(
+            (screen.getByLabelText("Scopes") as HTMLInputElement).value,
+        ).toBe("openid profile");
+    });
+
     async function openDriveWithSecret() {
         const withClient = makeSummary({
             oauthClientId: "mike",

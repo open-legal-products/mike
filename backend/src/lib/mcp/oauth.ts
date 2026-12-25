@@ -295,6 +295,18 @@ function oauthClientEnvFor(serverUrl: string) {
  * operator configured. The person's scopes are asked for exactly as entered:
  * nothing is added to them.
  */
+/**
+ * The settings a sign-in belongs to: another client, other scopes or another
+ * server origin need a new one.
+ */
+export function oauthSettingsKey(connector: ConnectorRow): string {
+    return JSON.stringify([
+        connector.oauth_client_id ?? null,
+        connector.oauth_scopes ?? null,
+        new URL(connector.server_url).origin,
+    ]);
+}
+
 function configuredScope(connector: ConnectorRow): string | undefined {
     return connector.oauth_scopes?.trim() || oauthClientEnvFor(connector.server_url).scope || undefined;
 }
@@ -824,9 +836,10 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
         const clientInfo = await this.clientInformation();
         const expiresIn =
             typeof tokens.expires_in === "number" ? tokens.expires_in : null;
+        const grantId = this.mode === "initiate" ? crypto.randomUUID() : null;
         const row = {
             connector_id: this.connector.id,
-            ...(this.mode === "initiate" ? { grant_id: crypto.randomUUID() } : {}),
+            ...(grantId ? { grant_id: grantId } : {}),
             ...tokenSecretPatch("access_token", tokens.access_token),
             ...tokenSecretPatch(
                 "refresh_token",
@@ -852,6 +865,20 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             .from("user_mcp_oauth_tokens")
             .upsert(row, { onConflict: "connector_id" });
         if (error) throw error;
+        if (this.consumeStateOnSave && grantId) {
+            // A settings change between reading the state and this write has
+            // already swept the tokens; it must not find this grant after it.
+            const current = await loadConnector(this.userId, this.connector.id, this.db);
+            if (oauthSettingsKey(current) !== oauthSettingsKey(this.connector)) {
+                const { error: sweepError } = await this.db
+                    .from("user_mcp_oauth_tokens")
+                    .delete()
+                    .eq("connector_id", this.connector.id)
+                    .eq("grant_id", grantId);
+                if (sweepError) throw sweepError;
+                throw new Error("OAuth state is invalid or expired.");
+            }
+        }
         const authConfig = decryptAuthConfig(this.connector);
         const { error: connectorError } = await this.db
             .from("user_mcp_connectors")
@@ -885,6 +912,7 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             JSON.stringify({
                 codeVerifier,
                 redirectUri: this.redirectUri,
+                settings: oauthSettingsKey(this.connector),
             } satisfies OAuthStateConfig),
         );
         await this.db.from("user_mcp_oauth_states").delete().eq(
@@ -1093,6 +1121,12 @@ export async function completeMcpConnectorOAuthAuthorization(
     if (!decrypted) throw new Error("OAuth state could not be decrypted.");
     const config = JSON.parse(decrypted) as OAuthStateConfig;
     const connector = await loadConnector(row.user_id, row.connector_id, db);
+    // Started for other settings (a start that stored its state after a
+    // settings change swept the pending ones): that sign-in is void.
+    if (config.settings !== undefined && config.settings !== oauthSettingsKey(connector)) {
+        await db.from("user_mcp_oauth_states").delete().eq("id", row.id);
+        throw new Error("OAuth state is invalid or expired.");
+    }
     const provider = new DbMcpOAuthProvider(
         db,
         connector,

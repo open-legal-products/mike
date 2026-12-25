@@ -232,6 +232,38 @@ function pendingAutosave(
   ]);
 }
 
+/** The details draft for a connector as the server has it. */
+function savedDetailDraft(connector: McpConnectorSummary): DetailDraft {
+  return {
+    name: connector.name,
+    serverUrl: connector.serverUrl,
+    bearerToken: "",
+    customHeaders: "",
+    clientId: connector.oauthClientId ?? "",
+    clientSecret: "",
+    oauthScopes: connector.oauthScopes ?? "",
+  };
+}
+
+function sameDetailDraft(a: DetailDraft, b: DetailDraft): boolean {
+  return (
+    a.name === b.name &&
+    a.serverUrl === b.serverUrl &&
+    a.bearerToken === b.bearerToken &&
+    a.customHeaders === b.customHeaders &&
+    a.clientId === b.clientId &&
+    a.clientSecret === b.clientSecret &&
+    a.oauthScopes === b.oauthScopes
+  );
+}
+
+/** What a details save sends: the connector as shown, and the draft for it. */
+type DetailSaveTarget = {
+  connector: McpConnectorSummary;
+  draft: DetailDraft;
+  includeClient: boolean;
+};
+
 function isGoogleMcpConnector(connector: McpConnectorSummary) {
   try {
     const hostname = new URL(connector.serverUrl).hostname.toLowerCase();
@@ -548,6 +580,14 @@ function WorkspaceConnectors({
 
   const selectedConnector = selectedConnectorDetails;
   const initializedDetailConnectorIdRef = useRef<string | null>(null);
+  // Each opening of the details and the draft it started from, so a save
+  // that finishes after a reopen can tell an untouched form from edits.
+  const detailOpeningRef = useRef<{
+    id: string;
+    baseline: DetailDraft;
+  } | null>(null);
+  // Closing while a request is in flight: the draft to save once it settles.
+  const deferredCloseSaveRef = useRef<DetailSaveTarget | null>(null);
   // Hooks in a fixed order: Discover lists Google in this order too.
   const googleDrive = useGoogleConnector(
     "google-drive",
@@ -613,20 +653,15 @@ function WorkspaceConnectors({
   useEffect(() => {
     if (!selectedConnector) {
       initializedDetailConnectorIdRef.current = null;
+      detailOpeningRef.current = null;
       return;
     }
     if (initializedDetailConnectorIdRef.current === selectedConnector.id)
       return;
     initializedDetailConnectorIdRef.current = selectedConnector.id;
-    setDetailDraft({
-      name: selectedConnector.name,
-      serverUrl: selectedConnector.serverUrl,
-      bearerToken: "",
-      customHeaders: "",
-      clientId: selectedConnector.oauthClientId ?? "",
-      clientSecret: "",
-      oauthScopes: selectedConnector.oauthScopes ?? "",
-    });
+    const baseline = savedDetailDraft(selectedConnector);
+    detailOpeningRef.current = { id: selectedConnector.id, baseline };
+    setDetailDraft(baseline);
     setClientCommitted(false);
     setDetailError(null);
     // detailSetupNotice is deliberately NOT reset here: the Add flow sets
@@ -1122,11 +1157,23 @@ function WorkspaceConnectors({
     });
   };
 
-  const handleSaveSelectedConnector = async () => {
-    if (!selectedConnector) return;
-    const submittedDraft = detailDraft;
-    const includeClient = clientCommitted;
+  const handleSaveSelectedConnector = async (
+    target: DetailSaveTarget | null = selectedConnector
+      ? {
+          connector: selectedConnector,
+          draft: detailDraft,
+          includeClient: clientCommitted,
+        }
+      : null,
+  ) => {
+    if (!target) return;
+    const {
+      connector: selectedConnector,
+      draft: submittedDraft,
+      includeClient,
+    } = target;
     const commitRevision = clientCommitRevisionRef.current;
+    const opening = detailOpeningRef.current;
     await runConnectorAction(
       { type: "save", connectorId: selectedConnector.id },
       async () => {
@@ -1182,30 +1229,33 @@ function WorkspaceConnectors({
           replaceConnector(refreshed, {
             preserveToolsOnEmpty: !shouldRefreshTools,
           });
-          setDetailDraft((current) =>
-            current.name === submittedDraft.name &&
-            current.serverUrl === submittedDraft.serverUrl &&
-            current.bearerToken === submittedDraft.bearerToken &&
-            current.customHeaders === submittedDraft.customHeaders &&
-            current.clientId === submittedDraft.clientId &&
-            current.clientSecret === submittedDraft.clientSecret &&
-            current.oauthScopes === submittedDraft.oauthScopes
-              ? {
-                  name: refreshed.name,
-                  serverUrl: refreshed.serverUrl,
-                  bearerToken: "",
-                  customHeaders: "",
-                  // Client fields not yet committed stay as typed.
-                  clientId: includeClient
-                    ? (refreshed.oauthClientId ?? "")
-                    : current.clientId,
-                  clientSecret: includeClient ? "" : current.clientSecret,
-                  oauthScopes: includeClient
-                    ? (refreshed.oauthScopes ?? "")
-                    : current.oauthScopes,
-                }
-              : current,
-          );
+          setDetailDraft((current) => {
+            const open = detailOpeningRef.current;
+            // The details are closed, or show another connector.
+            if (open?.id !== refreshed.id) return current;
+            if (open !== opening) {
+              // Reopened while saving: an untouched form shows what was
+              // saved; edits made since stay.
+              return sameDetailDraft(current, open.baseline)
+                ? savedDetailDraft(refreshed)
+                : current;
+            }
+            if (!sameDetailDraft(current, submittedDraft)) return current;
+            return {
+              name: refreshed.name,
+              serverUrl: refreshed.serverUrl,
+              bearerToken: "",
+              customHeaders: "",
+              // Client fields not yet committed stay as typed.
+              clientId: includeClient
+                ? (refreshed.oauthClientId ?? "")
+                : current.clientId,
+              clientSecret: includeClient ? "" : current.clientSecret,
+              oauthScopes: includeClient
+                ? (refreshed.oauthScopes ?? "")
+                : current.oauthScopes,
+            };
+          });
         } finally {
           setBusyKey(null);
         }
@@ -1240,6 +1290,26 @@ function WorkspaceConnectors({
     }, AUTOSAVE_DELAY_MS);
     return () => clearTimeout(timer);
   }, [busyKey, clientCommitted, detailDraft, selectedConnector]);
+
+  // A draft left by closing the details during a request is saved once that
+  // request settles, against the connector as it then is.
+  useEffect(() => {
+    if (busyKey) return;
+    const deferred = deferredCloseSaveRef.current;
+    if (!deferred) return;
+    deferredCloseSaveRef.current = null;
+    const connector =
+      connectors.find((item) => item.id === deferred.connector.id) ??
+      deferred.connector;
+    const attempt = pendingAutosave(
+      connector,
+      deferred.draft,
+      deferred.includeClient,
+    );
+    if (!attempt || autosaveAttemptRef.current === attempt) return;
+    autosaveAttemptRef.current = attempt;
+    void saveSelectedConnectorRef.current({ ...deferred, connector });
+  }, [busyKey, connectors]);
 
   const handleClearBearerToken = async (connectorId: string) => {
     await runConnectorAction({ type: "clear-token", connectorId }, async () => {
@@ -1793,14 +1863,24 @@ function WorkspaceConnectors({
           reconnectingConnectorId === selectedConnectorId
         }
         onClose={() => {
-          // An edit still waiting for its autosave is saved now, not dropped.
-          const attempt =
-            selectedConnector && !busyKey
-              ? pendingAutosave(selectedConnector, detailDraft, clientCommitted)
-              : null;
-          if (attempt && autosaveAttemptRef.current !== attempt) {
-            autosaveAttemptRef.current = attempt;
-            void saveSelectedConnectorRef.current();
+          // An edit still waiting for its autosave is saved now, or once
+          // the request in flight settles, not dropped.
+          if (selectedConnector && busyKey) {
+            deferredCloseSaveRef.current = {
+              connector: selectedConnector,
+              draft: detailDraft,
+              includeClient: clientCommitted,
+            };
+          } else if (selectedConnector) {
+            const attempt = pendingAutosave(
+              selectedConnector,
+              detailDraft,
+              clientCommitted,
+            );
+            if (attempt && autosaveAttemptRef.current !== attempt) {
+              autosaveAttemptRef.current = attempt;
+              void saveSelectedConnectorRef.current();
+            }
           }
           initializedDetailConnectorIdRef.current = null;
           setSelectedConnectorId(null);

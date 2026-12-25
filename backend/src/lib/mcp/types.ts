@@ -114,6 +114,11 @@ export type OAuthTokenRow = {
 export type OAuthStateConfig = {
     codeVerifier: string;
     redirectUri: string;
+    /**
+     * The connector's OAuth settings when sign-in started (see
+     * `oauthSettingsKey`); a callback for other settings is refused.
+     */
+    settings?: string;
     authorizationServer?: string;
     tokenEndpoint?: string;
     clientId?: string;
