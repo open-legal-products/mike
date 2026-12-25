@@ -46,6 +46,18 @@ function setting(name: string, fallback: string): string {
     return process.env[name]?.trim() || rootEnv[name]?.trim() || fallback;
 }
 
+// The backend, storage and Redis ports can be moved (BACKEND_PORT, and
+// Compose's STORAGE_PORT, STORAGE_CONSOLE_PORT and REDIS_PORT), so Mike can
+// run beside another stack that holds 3001, 9000 or 6379.
+function portSetting(name: string, fallback: number): number {
+    const port = Number(setting(name, String(fallback)));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`${name} must be a TCP port.`);
+    return port;
+}
+const STORAGE_PORT = portSetting("STORAGE_PORT", 9000);
+const STORAGE_CONSOLE_PORT = portSetting("STORAGE_CONSOLE_PORT", 9001);
+const REDIS_PORT = portSetting("REDIS_PORT", 6379);
+
 const JWT_SECRET = "super-secret-jwt-token-with-at-least-32-characters-long";
 const ANON_KEY =
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0";
@@ -54,14 +66,11 @@ const SERVICE_ROLE_KEY =
 
 // Host ports match Compose so docs, mailed links and auth redirects still work.
 const FRONTEND_PORT = 3000;
-const BACKEND_PORT = 3001;
+const BACKEND_PORT = portSetting("BACKEND_PORT", 3001);
 const GATEWAY_PORT = 54321;
 const DB_PORT = 54322;
 const MAILPIT_PORT = 8025;
 const MAILPIT_SMTP_PORT = 1025;
-const STORAGE_PORT = 9000;
-const STORAGE_CONSOLE_PORT = 9001;
-const REDIS_PORT = 6379;
 
 const frontendUrl = setting("FRONTEND_URL", `http://localhost:${FRONTEND_PORT}`);
 const supabasePublicUrl = setting("SUPABASE_PUBLIC_URL", `http://localhost:${GATEWAY_PORT}`);

@@ -115,6 +115,12 @@ How it differs from Compose:
   installer of its own.
 - Its containers and volumes are separate from the Compose stack's, but they
   use the same host ports, so stop one stack before starting the other.
+  To run beside another stack that holds some of them, move the backend,
+  storage or Redis with `BACKEND_PORT`, `STORAGE_PORT`, `STORAGE_CONSOLE_PORT`
+  or `REDIS_PORT` (from the environment or the root `.env`), for example
+  `BACKEND_PORT=3002 STORAGE_PORT=9100 STORAGE_CONSOLE_PORT=9101 aspire run`.
+  A storage URL set explicitly, such as `R2_PUBLIC_ENDPOINT_URL` in `.env`,
+  is used as it is, so update it too when you move `STORAGE_PORT`.
 
 ## Stop and clean up
 
