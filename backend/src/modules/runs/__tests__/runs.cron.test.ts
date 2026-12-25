@@ -101,6 +101,14 @@ describe("checkSchedule", () => {
         expect(checkSchedule("0,5 * * * *", "UTC", now)).toMatchObject({ ok: false });
     });
 
+    it("keeps runs apart when a clock change repeats an hour", () => {
+        // 01:50 EDT is 05:50Z; the repeated 01:00 (EST) is 06:00Z, ten minutes later.
+        const due = new Date("2027-11-07T05:50:00Z");
+        expect(next("0,50 1 * * *", "America/New_York", due.toISOString())).toBe("2027-11-07T06:00:00.000Z");
+        const check = checkSchedule("0,50 1 * * *", "America/New_York", due, due);
+        expect(check).toEqual({ ok: true, next: new Date("2027-11-07T06:50:00Z") });
+    });
+
     it("refuses an unknown zone", () => {
         expect(checkSchedule("0 8 * * *", "Mars/Olympus", now)).toEqual({
             ok: false,

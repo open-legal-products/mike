@@ -137,6 +137,8 @@ export async function runUnattendedChatTurn(
          */
         source: UnattendedTurnSource;
         signal: AbortSignal;
+        /** When the turn began: for a run, when its run was claimed. */
+        turnStartedAt?: string;
     },
 ): Promise<UnattendedTurnOutcome> {
     const { userId, userEmail, chatId, signal } = args;
@@ -241,6 +243,7 @@ export async function runUnattendedChatTurn(
                 apiKeys: prepared.apiKeys,
                 orgId: prepared.orgId,
                 signal,
+                turnStartedAt: args.turnStartedAt,
                 projectId: prepared.resolvedProjectId,
                 conversationId: chatId,
                 includeMemory: true,

@@ -1240,6 +1240,9 @@ export type AppendAskInputsResponseResult =
   | "forbidden"
   | "stale"
   | "invalid"
+  /** The question belongs to a run since cancelled or expired. */
+  | "run_canceled"
+  | "run_expired"
   | "failed";
 
 function canonicalAskInputsResponses(
@@ -1415,7 +1418,9 @@ export async function appendAskInputsResponseToAssistantMessage(
       ? "forbidden"
       : data === "stale"
         ? "stale"
-        : "failed";
+        : data === "run_canceled" || data === "run_expired"
+          ? data
+          : "failed";
 }
 
 /** The stored outcome of an explicit Stop or a stream deadline. */

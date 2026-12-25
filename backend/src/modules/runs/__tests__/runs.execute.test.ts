@@ -53,7 +53,7 @@ function recordingDb(respond: (query: Query) => unknown) {
             builder.update = (values: Record<string, unknown>) => ((query.op = "update"), (query.values = values), builder);
             builder.insert = (values: Record<string, unknown>) => ((query.op = "insert"), (query.values = values), builder);
             builder.delete = () => ((query.op = "delete"), builder);
-            for (const method of ["eq", "lte", "lt", "gte", "is", "in", "order", "limit", "filter"])
+            for (const method of ["eq", "lte", "lt", "gte", "is", "in", "order", "limit", "filter", "range"])
                 builder[method] = (column: string, ...rest: unknown[]) => (query.filters.push([method, column, rest[0]]), builder);
             builder.maybeSingle = answer;
             builder.then = (resolve: (value: unknown) => unknown, reject: (error: unknown) => unknown) =>
@@ -202,8 +202,8 @@ describe("runAgentRunSweep, results a failed run lost", () => {
             if (query.table === "agent_runs" && query.op === "select" && has(query, "status", "failed")) return failedRuns;
             if (query.table === "a2a_remote_tasks" && query.op === "select" && has(query, "status", "delivered"))
                 return [
-                    { id: "row-1", delivered_run_id: "run-lost" },
-                    { id: "row-2", delivered_run_id: "run-stored" },
+                    { id: "row-1", delivered_run_id: "run-lost", delivered_at: "2026-12-25T10:00:05Z" },
+                    { id: "row-2", delivered_run_id: "run-stored", delivered_at: "2026-12-25T10:00:05Z" },
                 ];
             if (query.table === "chat_messages") return has(query, "chat_id", "chat-2") ? [{ id: "results" }] : [];
             return [];
@@ -211,6 +211,47 @@ describe("runAgentRunSweep, results a failed run lost", () => {
         const counts = await runAgentRunSweep(db, new Date("2026-12-25T12:00:00Z"));
         expect(remote.returnTakenRemoteResults).toHaveBeenCalledTimes(1);
         expect(remote.returnTakenRemoteResults).toHaveBeenCalledWith(db, "run-lost", ["row-1"]);
+        expect(counts.recoveredResults).toBe(1);
+    });
+
+    it("gives back only the results the failed turn took, not those an earlier turn stored", async () => {
+        const { db } = recordingDb((query) => {
+            if (query.table === "agent_runs" && query.op === "select" && has(query, "status", "failed"))
+                return [failedRuns[0]];
+            if (query.table === "a2a_remote_tasks" && query.op === "select" && has(query, "status", "delivered"))
+                return [
+                    { id: "earlier", delivered_run_id: "run-lost", delivered_at: "2026-12-25T09:00:00Z" },
+                    { id: "this-turn", delivered_run_id: "run-lost", delivered_at: "2026-12-25T10:00:05Z" },
+                ];
+            return [];
+        });
+        await runAgentRunSweep(db, new Date("2026-12-25T12:00:00Z"));
+        expect(remote.returnTakenRemoteResults).toHaveBeenCalledWith(db, "run-lost", ["this-turn"]);
+    });
+
+    it("reads past a full page of newer failures to reach an older one", async () => {
+        const newer = Array.from({ length: 50 }, (_, i) => ({
+            id: `newer-${i}`,
+            chat_id: `chat-n${i}`,
+            started_at: "2026-12-25T11:00:00Z",
+        }));
+        const older = { id: "older", chat_id: "chat-o", started_at: "2026-12-25T08:00:00Z" };
+        const { db } = recordingDb((query) => {
+            if (query.table === "agent_runs" && query.op === "select" && has(query, "status", "failed")) {
+                // range(from, to) is recorded with `from` in the column slot.
+                const from = Number(query.filters.find(([method]) => method === "range")?.[1]);
+                return from === 0 ? newer : from === 50 ? [older] : [];
+            }
+            if (query.table === "a2a_remote_tasks" && query.op === "select" && has(query, "status", "delivered")) {
+                const ids = query.filters.find(([method, column]) => method === "in" && column === "delivered_run_id")?.[2];
+                return Array.isArray(ids) && ids.includes("older")
+                    ? [{ id: "lost", delivered_run_id: "older", delivered_at: "2026-12-25T08:00:05Z" }]
+                    : [];
+            }
+            return [];
+        });
+        const counts = await runAgentRunSweep(db, new Date("2026-12-25T12:00:00Z"));
+        expect(remote.returnTakenRemoteResults).toHaveBeenCalledWith(db, "older", ["lost"]);
         expect(counts.recoveredResults).toBe(1);
     });
 });

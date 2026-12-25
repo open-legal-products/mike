@@ -391,6 +391,8 @@ export async function runLLMStream(params: {
   /** Which feature the turn's model usage is recorded under; chat by default. */
   usageSurface?: import("../../../lib/llm").UsageSurface;
   signal?: AbortSignal;
+  /** When the turn began (a run's: when its run was claimed); now by default. */
+  turnStartedAt?: string;
   /** Let a route persist the completed turn before it signals stream success. */
   emitDone?: boolean;
   /** Add read-only app/project memory as an earliest untrusted reference turn. */
@@ -423,6 +425,8 @@ export async function runLLMStream(params: {
     turnEditState: TurnEditState;
     documentLocks: KeyedLock;
     documentsScoped: boolean;
+    /** When the parent's turn began. */
+    turnStartedAt: string;
     onToolStart: (name: string) => void;
     onUsage: (usage: TokenUsage, finishReason: string) => void;
     onToolBatch: (
@@ -477,6 +481,7 @@ export async function runLLMStream(params: {
       ? unsafeWrite(sanitizeAssistantSseChunk(chunk), opts)
       : unsafeWrite(sanitizeAssistantSseChunk(chunk));
   const isSubagent = subagentRun !== undefined;
+  const turnStartedAt = subagentRun?.turnStartedAt ?? params.turnStartedAt ?? new Date().toISOString();
   const researchTools = includeResearchTools ? COURTLISTENER_TOOLS : [];
   // The person's own connections for the workspace this conversation is in.
   const connectorTools =
@@ -799,6 +804,7 @@ export async function runLLMStream(params: {
           turnEditState,
           documentLocks,
           documentsScoped: spawn.documentsScoped,
+          turnStartedAt,
           onToolStart: spawn.onToolStart,
           onUsage: spawn.onUsage,
           onToolBatch: spawn.onToolBatch,
@@ -1174,6 +1180,7 @@ export async function runLLMStream(params: {
                 documentLocks,
                 documentsScoped: subagentRun?.documentsScoped,
                 signal,
+                turnStartedAt,
                 results: batch,
               },
             );

@@ -413,3 +413,89 @@ revoke all on public.user_a2a_agent_oauth from anon, authenticated;
 revoke all on public.a2a_oauth_states from anon, authenticated;
 revoke all on public.agent_runs from anon, authenticated;
 revoke all on public.a2a_remote_tasks from anon, authenticated;
+
+-- Answering a question of a run that was cancelled or expired is refused in
+-- the single-use claim itself (see the function's comment).
+create or replace function public.append_chat_ask_inputs_response(
+  p_chat_id uuid,
+  p_message_id uuid,
+  p_author_user_id uuid,
+  p_ask_event_id text,
+  p_response jsonb
+)
+returns text
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  target public.chat_messages%rowtype;
+begin
+  if coalesce(p_ask_event_id, '') = ''
+     or (p_response->>'type') is distinct from 'ask_inputs_response'
+     or (p_response->>'ask_event_id') is distinct from p_ask_event_id
+     or (p_response->>'assistant_message_id') is distinct from p_message_id::text
+     or jsonb_typeof(p_response->'responses') is distinct from 'array' then
+    raise exception using errcode = '22023', message = 'invalid_ask_inputs_response';
+  end if;
+
+  select * into target
+  from public.chat_messages
+  where id = p_message_id
+    and chat_id = p_chat_id
+    and role = 'assistant'
+  for update;
+  if not found then return 'stale'; end if;
+  if target.author_user_id is distinct from p_author_user_id then
+    return 'forbidden';
+  end if;
+  if jsonb_typeof(target.content) <> 'array' then return 'stale'; end if;
+  if not exists (
+    select 1
+    from jsonb_array_elements(target.content) event
+    where event->>'type' = 'ask_inputs'
+      and event->>'event_id' = p_ask_event_id
+  ) then
+    return 'stale';
+  end if;
+  if exists (
+    select 1
+    from jsonb_array_elements(target.content) event
+    where event->>'type' = 'ask_inputs_response'
+      and event->>'ask_event_id' = p_ask_event_id
+  ) then
+    return 'stale';
+  end if;
+  -- A question asked while a run that has since been cancelled or expired
+  -- was open stays closed: checked in the claim itself, so an approval is
+  -- either claimed before the run closed or refused, never lost between.
+  if exists (
+    select 1
+    from public.agent_runs run
+    where run.chat_id = p_chat_id
+      and run.status = 'expired'
+      and run.created_at <= target.created_at
+      and run.finished_at >= target.created_at
+  ) then
+    return 'run_expired';
+  end if;
+  if exists (
+    select 1
+    from public.agent_runs run
+    where run.chat_id = p_chat_id
+      and run.status = 'canceled'
+      and run.created_at <= target.created_at
+      and run.finished_at >= target.created_at
+  ) then
+    return 'run_canceled';
+  end if;
+
+  update public.chat_messages
+  set content = target.content || jsonb_build_array(p_response)
+  where id = target.id;
+  return 'appended';
+end;
+$$;
+
+revoke all on function public.append_chat_ask_inputs_response(uuid, uuid, uuid, text, jsonb)
+  from public, anon, authenticated;

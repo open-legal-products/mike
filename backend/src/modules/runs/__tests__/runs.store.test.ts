@@ -18,7 +18,7 @@ vi.mock("../../../lib/access", async (importOriginal) => ({
 }));
 
 import type { Db } from "../../../lib/supabase";
-import { cancelAgentRun, listAgentRuns, startAgentRun, viewAgentRun } from "../runs.store";
+import { cancelAgentRun, countWaitingRuns, listAgentRuns, startAgentRun, viewAgentRun } from "../runs.store";
 
 type Answers = {
     deletionRequested?: boolean;
@@ -151,7 +151,7 @@ describe("listAgentRuns", () => {
                 const read: Read = { table, calls: [] };
                 reads.push(read);
                 const query: Record<string, unknown> = {};
-                for (const method of ["select", "eq", "neq", "in", "or", "filter", "order", "limit", "range"])
+                for (const method of ["select", "eq", "neq", "in", "or", "filter", "order", "limit", "range", "gt"])
                     query[method] = (...args: unknown[]) => (read.calls.push([method, args]), query);
                 const called = (method: string, first?: unknown) =>
                     read.calls.some(([name, args]) => name === method && (first === undefined || args[0] === first));
@@ -188,6 +188,12 @@ describe("listAgentRuns", () => {
         const result = await listAgentRuns(db, owner, { before: null, limit: 2 });
         expect(result.ok && result.data.runs.map((run) => run.id)).toEqual(["r-1"]);
         expect(result.ok && result.data.next).toMatchObject({ id: "r-2" });
+    });
+
+    it("counts only the waiting runs whose chat the owner can still read", async () => {
+        unreadable.add("chat-w-2");
+        const { db } = pageDb([row("w-1", "waiting_for_user"), row("w-2", "waiting_for_user")], []);
+        expect(await countWaitingRuns(db, owner)).toEqual({ ok: true, data: { waiting: 1 } });
     });
 
     it("ends without a next page when the rest fits", async () => {
@@ -275,6 +281,7 @@ describe("viewAgentRun", () => {
 describe("cancelAgentRun", () => {
     const RUN_ID = "4df573e3-1280-4738-a379-7e7529a767a0";
     const owner = { userId: "user-1", orgId: null };
+    const CANCELLED_AT = "2026-12-25T09:00:00.000Z";
 
     /** The run as stored; the cancel update matches only while it is open. */
     function cancelDb(status: string): Db {
@@ -284,7 +291,10 @@ describe("cancelAgentRun", () => {
                 let updating = false;
                 for (const method of ["select", "eq", "in", "filter"]) query[method] = () => query;
                 query.update = () => ((updating = true), query);
-                query.maybeSingle = async () => ({ data: { id: RUN_ID, chat_id: "chat-1", status }, error: null });
+                query.maybeSingle = async () => ({
+                    data: { id: RUN_ID, chat_id: "chat-1", status, finished_at: status === "canceled" ? CANCELLED_AT : null },
+                    error: null,
+                });
                 query.then = (resolve: (value: unknown) => unknown) =>
                     Promise.resolve({
                         data: updating && ["queued", "running", "waiting_for_user", "waiting_for_agents"].includes(status) ? [{ id: RUN_ID }] : [],
@@ -297,12 +307,13 @@ describe("cancelAgentRun", () => {
 
     it("cancels an open run and its chat's remote tasks", async () => {
         expect(await cancelAgentRun(cancelDb("waiting_for_agents"), owner, RUN_ID)).toEqual({ ok: true, data: { status: "canceled" } });
-        expect(cancelTasks).toHaveBeenCalledWith(expect.anything(), "chat-1");
+        expect(cancelTasks).toHaveBeenCalledWith(expect.anything(), "chat-1", { createdBy: expect.any(String) });
     });
 
-    it("finishes the remote-task step again when the run is already cancelled", async () => {
+    it("finishes the remote-task step again when the run is already cancelled, for the tasks recorded by then", async () => {
         expect(await cancelAgentRun(cancelDb("canceled"), owner, RUN_ID)).toEqual({ ok: true, data: { status: "canceled" } });
-        expect(cancelTasks).toHaveBeenCalledWith(expect.anything(), "chat-1");
+        // A later run's tasks in the same chat are left alone.
+        expect(cancelTasks).toHaveBeenCalledWith(expect.anything(), "chat-1", { createdBy: CANCELLED_AT });
     });
 
     it("refuses a run that finished otherwise", async () => {

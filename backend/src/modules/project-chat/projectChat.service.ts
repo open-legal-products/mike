@@ -63,7 +63,7 @@ import {
 // the route imports everything it needs from its own service.
 import { updateChatTitle, type ChatWriteResult } from "../chat/chat.service";
 import { log } from "../../lib/log";
-import { checkRunChatTurn, closedRunFor } from "../../lib/agentRunChats";
+import { checkRunChatTurn, runClosedRefusal } from "../../lib/agentRunChats";
 
 export { updateChatTitle };
 export type { ChatWriteResult };
@@ -425,6 +425,11 @@ export async function prepareProjectChatStream(
                 detail: "The answers do not match the pending questions",
             };
         }
+        // The claim refuses a question of a run cancelled or expired since
+        // it was asked, so no approved action of that run runs.
+        if (appendResult === "run_canceled" || appendResult === "run_expired") {
+            return runClosedRefusal(appendResult === "run_expired" ? "expired" : "canceled");
+        }
         if (appendResult === "stale") {
             return {
                 ok: false,
@@ -437,17 +442,6 @@ export async function prepareProjectChatStream(
         completedTurnPersisted = appendResult === "appended";
         if (!completedTurnPersisted) {
             return { ok: false, status: 500, detail: "Failed to save message" };
-        }
-        // The append above is the single-use claim; only now may an approved
-        // connector action run, and not in a run cancelled or expired before
-        // the claim (checkRunChatTurn read the run before it).
-        if (forceConnectorApproval) {
-            try {
-                const closed = await closedRunFor(db, chatId, args.askInputsResponse.assistant_message_id);
-                if (closed) return closed;
-            } catch (error) {
-                return { ok: false, internal: true, error };
-            }
         }
         approvalEvents = await runApprovedConnectorActions({
             db,

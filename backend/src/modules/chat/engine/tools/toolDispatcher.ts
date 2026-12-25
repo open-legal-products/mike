@@ -415,6 +415,11 @@ export async function runToolCalls(
      */
     signal?: AbortSignal;
     /**
+     * When the turn began, its subagents' included: a run cancelled since
+     * then stops an always-allowed agent's message (lib/a2a/agents.ts).
+     */
+    turnStartedAt?: string;
+    /**
      * Where to collect the batch's results. They are added as each call
      * completes, so if a later call rejects, the caller still knows which
      * edits, creations and other results already happened.
@@ -701,7 +706,7 @@ export async function runToolCalls(
                     args,
                     db,
                     // A Stop while the send is prepared sends nothing.
-                    { chatId: options.chatId, signal: options.signal },
+                    { chatId: options.chatId, signal: options.signal, turnStartedAt: options.turnStartedAt },
                   )
               : isA2aToolName(tc.function.name)
                 ? // Without a chat there is nowhere for the answer to arrive.

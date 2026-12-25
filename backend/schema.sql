@@ -2779,6 +2779,29 @@ begin
   ) then
     return 'stale';
   end if;
+  -- A question asked while a run that has since been cancelled or expired
+  -- was open stays closed: checked in the claim itself, so an approval is
+  -- either claimed before the run closed or refused, never lost between.
+  if exists (
+    select 1
+    from public.agent_runs run
+    where run.chat_id = p_chat_id
+      and run.status = 'expired'
+      and run.created_at <= target.created_at
+      and run.finished_at >= target.created_at
+  ) then
+    return 'run_expired';
+  end if;
+  if exists (
+    select 1
+    from public.agent_runs run
+    where run.chat_id = p_chat_id
+      and run.status = 'canceled'
+      and run.created_at <= target.created_at
+      and run.finished_at >= target.created_at
+  ) then
+    return 'run_canceled';
+  end if;
 
   update public.chat_messages
   set content = target.content || jsonb_build_array(p_response)

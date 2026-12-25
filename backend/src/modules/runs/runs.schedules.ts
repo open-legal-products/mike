@@ -270,7 +270,7 @@ export async function startDueSchedules(
     let skipped = 0;
     let failed = 0;
     for (const schedule of (data ?? []) as ScheduleRow[]) {
-        const check = checkSchedule(schedule.cron, schedule.time_zone, now);
+        const check = checkSchedule(schedule.cron, schedule.time_zone, now, new Date(schedule.next_run_at as string));
         const { data: claimed, error: claimError } = await db
             .from("agent_run_schedules")
             .update({

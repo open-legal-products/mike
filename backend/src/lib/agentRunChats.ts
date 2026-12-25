@@ -69,9 +69,9 @@ export async function checkRunChatTurn(
 /**
  * The refusal for answering a question asked while a run that has since been
  * cancelled or expired was open, or null when it may be answered. Such a
- * question stays closed, also after later runs finished. Callers check again
- * after the answer's single-use claim (the append): a cancellation committed
- * before the claim is then visible, and an approved action must not run.
+ * question stays closed, also after later runs finished. The answer's
+ * single-use claim (append_chat_ask_inputs_response) checks the same in
+ * the database, so an approval is never claimed for a closed run.
  */
 export async function closedRunFor(
     db: Db,
@@ -97,12 +97,17 @@ export async function closedRunFor(
         .maybeSingle();
     if (closedError) throw closedError;
     if (!closed) return null;
+    return runClosedRefusal(closed.status === "expired" ? "expired" : "canceled");
+}
+
+/** The refusal for an answer to a run that was cancelled or has expired. */
+export function runClosedRefusal(status: "canceled" | "expired"): Extract<RunChatTurnCheck, { ok: false }> {
     return {
         ok: false,
         status: 409,
         code: "run_closed",
         detail:
-            closed.status === "expired"
+            status === "expired"
                 ? "This run waited too long for an answer and has expired. Nothing in it will run."
                 : "This run was cancelled. Nothing in it will run.",
     };

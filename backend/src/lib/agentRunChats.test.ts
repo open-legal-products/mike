@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./dbq/enqueue", () => ({ enqueueDbJob: vi.fn(async () => undefined) }));
@@ -400,5 +402,26 @@ describe("remoteAnswersHeld", () => {
         // Still working, or already taken in: nothing to hold.
         expect(await remoteAnswersHeld(fakeDb({ chat_messages: [asking], a2a_remote_tasks: tasks("waiting") }).db, "chat")).toBe(false);
         expect(await remoteAnswersHeld(fakeDb({ chat_messages: [asking], a2a_remote_tasks: tasks("delivered") }).db, "chat")).toBe(false);
+    });
+});
+
+describe("the answer's single-use claim", () => {
+    const backendRoot = resolve(__dirname, "../..");
+    const claimIn = (file: string) => {
+        const sql = readFileSync(resolve(backendRoot, file), "utf8");
+        const marker = "create or replace function public.append_chat_ask_inputs_response(";
+        const start = sql.lastIndexOf(marker);
+        expect(start).toBeGreaterThanOrEqual(0);
+        return sql.slice(start, sql.indexOf("\n$$;", start));
+    };
+
+    it("refuses a question of a run cancelled or expired since it was asked, in the claim itself", () => {
+        const fresh = claimIn("schema.sql");
+        expect(fresh).toBe(claimIn("migrations/20261225_03_agent_runs_and_a2a.sql"));
+        expect(fresh).toContain("return 'run_canceled'");
+        expect(fresh).toContain("return 'run_expired'");
+        // Checked under the message's row lock, before the append.
+        expect(fresh.indexOf("for update")).toBeLessThan(fresh.indexOf("run_canceled"));
+        expect(fresh.indexOf("run_canceled")).toBeLessThan(fresh.indexOf("update public.chat_messages"));
     });
 });

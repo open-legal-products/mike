@@ -7,7 +7,9 @@
 // matching either one is due.
 //
 // Daylight saving: a local time that does not exist that day (skipped by the
-// clock change) is not due; one that happens twice is due twice.
+// clock change) is not due; one that happens twice is due twice, unless that
+// would bring two runs closer than MIN_SCHEDULE_GAP_MINUTES (checkSchedule's
+// `previous`).
 
 import { normalizeTimeZone } from "../../lib/userTime";
 
@@ -88,7 +90,8 @@ export function parseCron(expression: string): CronParse {
  * of one hour, or from an hour's last due minute to the next hour's first
  * when two consecutive hours are due (23 and 0 count, as consecutive days
  * may be). Days only ever lengthen it. A local hour repeated by a daylight
- * saving change is not counted: it happens at most once a year.
+ * saving change can bring two due times closer: checkSchedule's `previous`
+ * keeps those apart.
  */
 export function minimumGapMinutes(schedule: CronSchedule): number {
     const minutes = [...schedule.minutes].sort((a, b) => a - b);
@@ -165,8 +168,18 @@ export type ScheduleCheck =
     | { ok: true; next: Date }
     | { ok: false; detail: string };
 
-/** Validate a cron expression and zone as a schedule, and say when it runs next. */
-export function checkSchedule(cron: string, timeZone: string, now: Date = new Date()): ScheduleCheck {
+/**
+ * Validate a cron expression and zone as a schedule, and say when it runs
+ * next. `previous` is the run just due: the next one is at least
+ * MIN_SCHEDULE_GAP_MINUTES after it, also when a clock change repeats an
+ * hour.
+ */
+export function checkSchedule(
+    cron: string,
+    timeZone: string,
+    now: Date = new Date(),
+    previous: Date | null = null,
+): ScheduleCheck {
     if (!normalizeTimeZone(timeZone)) return { ok: false, detail: "The time zone is not recognised." };
     const parsed = parseCron(cron);
     if (!parsed.ok) return parsed;
@@ -175,7 +188,9 @@ export function checkSchedule(cron: string, timeZone: string, now: Date = new Da
             ok: false,
             detail: `Runs must be at least ${MIN_SCHEDULE_GAP_MINUTES} minutes apart.`,
         };
-    const next = nextCronRun(parsed.schedule, timeZone, now);
+    // nextCronRun's `after` is exclusive to the minute.
+    const earliest = previous ? previous.getTime() + (MIN_SCHEDULE_GAP_MINUTES - 1) * 60_000 : 0;
+    const next = nextCronRun(parsed.schedule, timeZone, new Date(Math.max(now.getTime(), earliest)));
     if (!next) return { ok: false, detail: "This schedule never runs." };
     return { ok: true, next };
 }

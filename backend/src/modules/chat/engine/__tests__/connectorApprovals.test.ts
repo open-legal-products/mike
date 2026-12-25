@@ -210,6 +210,25 @@ describe("runApprovedConnectorActions", () => {
     expect(row.content.at(-1)).toMatchObject({ approval_id: "approve-gmail" });
   });
 
+  it("reports a question of a closed run that the claim refused", async () => {
+    const { db } = messageDb([{ type: "ask_inputs", event_id: "ask-1", items: [gmailItem] }]);
+    const refusing = {
+      ...(db as object),
+      rpc: async () => ({ data: "run_expired", error: null }),
+    } as never;
+    const result = await appendAskInputsResponseToAssistantMessage(
+      refusing,
+      "chat-1",
+      {
+        assistant_message_id: "assistant-1",
+        ask_event_id: "ask-1",
+        responses: [{ id: "approve-gmail", kind: "approval", decision: "approve" }],
+      },
+      "user-1",
+    );
+    expect(result).toBe("run_expired");
+  });
+
   it("keeps a remote agent's whole answer, whose JSON escaping makes it longer than the answer", async () => {
     const a2aItem: ConnectorApprovalItem = {
       id: "approve-agent",

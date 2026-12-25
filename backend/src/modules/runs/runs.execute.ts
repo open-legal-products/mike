@@ -147,6 +147,7 @@ export async function handleAgentRun(db: Db, job: DbJob): Promise<Record<string,
             timeZone: run.schedule_id ? await scheduleTimeZone(db, run.schedule_id) : null,
             source,
             signal: controller.signal,
+            turnStartedAt: startedAt,
         });
         // A turn refused before it stored anything leaves the results it
         // took for a later turn.
@@ -232,19 +233,36 @@ const UNCERTAIN_FAILURE_CODES = ["internal_error", "worker_lost"];
  * results went back.
  */
 async function recoverResultsOfFailedRuns(db: Db, now: Date): Promise<number> {
-    const { data: runs, error } = await db
-        .from("agent_runs")
-        .select("id, chat_id, started_at")
-        .eq("status", "failed")
-        .in("error_code", UNCERTAIN_FAILURE_CODES)
-        .gte("finished_at", new Date(now.getTime() - RECOVER_RESULTS_WINDOW_MS).toISOString())
-        .order("finished_at", { ascending: false })
-        .limit(ID_FILTER_BATCH_SIZE);
-    if (error) throw error;
-    if (!runs?.length) return 0;
+    const since = new Date(now.getTime() - RECOVER_RESULTS_WINDOW_MS).toISOString();
+    let recovered = 0;
+    // Every failure in the window is looked at, a page at a time: a run whose
+    // results went back stays a failure, so a sweep that read only the newest
+    // would never reach an older one before it left the window.
+    for (let offset = 0; ; offset += ID_FILTER_BATCH_SIZE) {
+        const { data: runs, error } = await db
+            .from("agent_runs")
+            .select("id, chat_id, started_at")
+            .eq("status", "failed")
+            .in("error_code", UNCERTAIN_FAILURE_CODES)
+            .gte("finished_at", since)
+            .order("finished_at", { ascending: false })
+            .order("id", { ascending: true })
+            .range(offset, offset + ID_FILTER_BATCH_SIZE - 1);
+        if (error) throw error;
+        if (!runs?.length) break;
+        recovered += await recoverResultsOfRuns(db, runs);
+        if (runs.length < ID_FILTER_BATCH_SIZE) break;
+    }
+    return recovered;
+}
+
+async function recoverResultsOfRuns(
+    db: Db,
+    runs: { id: unknown; chat_id: unknown; started_at: unknown }[],
+): Promise<number> {
     const { data: rows, error: rowsError } = await db
         .from("a2a_remote_tasks")
-        .select("id, delivered_run_id")
+        .select("id, delivered_run_id, delivered_at")
         .eq("status", "delivered")
         .in(
             "delivered_run_id",
@@ -253,9 +271,20 @@ async function recoverResultsOfFailedRuns(db: Db, now: Date): Promise<number> {
     if (rowsError) throw rowsError;
     let recovered = 0;
     for (const run of runs) {
-        const ids = (rows ?? []).filter((row) => row.delivered_run_id === run.id).map((row) => row.id as string);
-        if (!ids.length || !run.started_at) continue;
-        if (await resultsMessageStored(db, run.chat_id as string, run.started_at as string)) continue;
+        if (typeof run.started_at !== "string") continue;
+        const startedAt = Date.parse(run.started_at);
+        // Only the rows the failed turn took: an earlier turn of the run
+        // delivered its own (and stored them) before this turn started.
+        const ids = (rows ?? [])
+            .filter(
+                (row) =>
+                    row.delivered_run_id === run.id &&
+                    typeof row.delivered_at === "string" &&
+                    Date.parse(row.delivered_at) >= startedAt,
+            )
+            .map((row) => row.id as string);
+        if (!ids.length) continue;
+        if (await resultsMessageStored(db, run.chat_id as string, run.started_at)) continue;
         await returnTakenRemoteResults(db, run.id as string, ids);
         recovered += ids.length;
     }

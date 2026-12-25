@@ -481,18 +481,32 @@ export async function viewAgentRun(db: Db, owner: RunViewer, runId: string): Pro
 }
 
 /** How many of the owner's runs wait for them, in the workspace. */
-export async function countWaitingRuns(db: Db, owner: RunOwner): Promise<ServiceResult<{ waiting: number }>> {
+export async function countWaitingRuns(db: Db, owner: RunViewer): Promise<ServiceResult<{ waiting: number }>> {
     // A run past its expiry is expired, even before the sweep records it, so
-    // the count agrees with the list (which settles runs before it answers).
-    const { count, error } = await db
-        .from("agent_runs")
-        .select("id", { count: "exact", head: true })
-        .eq("status", "waiting_for_user")
-        .eq("user_id", owner.userId)
-        .filter(...workspaceFilter(owner))
-        .gt("expires_at", new Date().toISOString());
-    if (error) return { ok: false, kind: "error", error };
-    return ok({ waiting: count ?? 0 });
+    // the count agrees with the list (which settles runs before it answers),
+    // and, as in the list, a run whose chat the owner can no longer read is
+    // not counted.
+    try {
+        const now = new Date().toISOString();
+        const rows = await selectAllPages<{ id: string; chat_id: string }>("count waiting runs", (_after, pageSize, offset) =>
+            db.from("agent_runs")
+                .select("id, chat_id")
+                .eq("status", "waiting_for_user")
+                .eq("user_id", owner.userId)
+                .filter(...workspaceFilter(owner))
+                .gt("expires_at", now)
+                .order("id", { ascending: true })
+                .range(offset, offset + pageSize - 1) as unknown as PromiseLike<{
+                data: { id: string; chat_id: string }[] | null;
+                error: unknown;
+            }>,
+        );
+        if (!rows.length) return ok({ waiting: 0 });
+        const readable = await readableChatIds(db, rows.map((row) => row.chat_id), owner.userId, owner.userEmail);
+        return ok({ waiting: rows.filter((row) => readable.has(row.chat_id)).length });
+    } catch (error) {
+        return { ok: false, kind: "error", error };
+    }
 }
 
 /**
@@ -507,7 +521,7 @@ export async function cancelAgentRun(
     runId: string,
 ): Promise<ServiceResult<{ status: AgentRunStatus }>> {
     if (!UUID_PATTERN.test(runId)) return failure("not_found", "Run not found");
-    const { data: existing, error: readError } = await db.from("agent_runs").select("id, chat_id, status").eq("id", runId)
+    const { data: existing, error: readError } = await db.from("agent_runs").select("id, chat_id, status, finished_at").eq("id", runId)
         .eq("user_id", owner.userId)
         .filter(...workspaceFilter(owner)).maybeSingle();
     if (readError) return { ok: false, kind: "error", error: readError };
@@ -524,6 +538,10 @@ export async function cancelAgentRun(
     // failed: the run is cancelled already, its chat's tasks may not be.
     if (!data?.length && existing.status !== "canceled")
         return failure("conflict", "This run has already finished.", "run_finished");
-    await cancelChatRemoteTasks(db, existing.chat_id as string);
+    // Only the tasks recorded by the time of the cancellation: a later turn
+    // or run in the chat keeps its own (a task the cancelled run's turn
+    // records after this is stopped by that turn, lib/a2a/agents.ts).
+    const cancelledAt = data?.length ? now : (existing.finished_at as string | null) ?? now;
+    await cancelChatRemoteTasks(db, existing.chat_id as string, { createdBy: cancelledAt });
     return ok({ status: "canceled" });
 }
