@@ -1343,6 +1343,33 @@ describe("ConnectorsPage details autosave", () => {
         expect(updateMcpConnector).not.toHaveBeenCalled();
     });
 
+    it("checks a changed invalid draft again instead of discarding it on the next Close", async () => {
+        await openDetailsAndRename("  ");
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        expect(screen.getByText(/Enter a label and a server URL/)).toBeVisible();
+
+        fireEvent.change(screen.getByLabelText("Scopes"), {
+            target: { value: "openid" },
+        });
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        // Another draft: warned again, not discarded.
+        expect(screen.getByRole("dialog")).toBeTruthy();
+        expect(updateMcpConnector).not.toHaveBeenCalled();
+
+        // The same unchanged draft again: discarded.
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
     it("closes with nothing to save when the label differs only by spaces", async () => {
         await openDetailsAndRename(" Drive ");
         await act(async () => {

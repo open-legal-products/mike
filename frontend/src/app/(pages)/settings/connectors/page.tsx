@@ -596,8 +596,9 @@ function WorkspaceConnectors({
   const [closeRequest, setCloseRequest] = useState(0);
   // Whether a details save failed since Close was last asked for.
   const saveFailedRef = useRef(false);
-  // Close already said the draft cannot be saved; the next Close discards it.
-  const closeWarnedRef = useRef(false);
+  // The connector and draft Close last said cannot be saved: a Close on that
+  // same draft discards it, any other draft is checked again.
+  const closeWarnedRef = useRef<string | null>(null);
   // Hooks in a fixed order: Discover lists Google in this order too.
   const googleDrive = useGoogleConnector(
     "google-drive",
@@ -1302,8 +1303,11 @@ function WorkspaceConnectors({
     // A draft that cannot be saved keeps the details open once, saying why;
     // closing again discards it.
     const problem = selectedConnector ? detailDraftProblem(detailDraft) : null;
-    if (problem && !closeWarnedRef.current) {
-      closeWarnedRef.current = true;
+    const warned = selectedConnector
+      ? JSON.stringify([selectedConnector.id, detailDraft])
+      : null;
+    if (problem && closeWarnedRef.current !== warned) {
+      closeWarnedRef.current = warned;
       setDetailError(`${problem} Close again to discard your changes.`);
       setCloseRequest(0);
       return;
@@ -1320,7 +1324,7 @@ function WorkspaceConnectors({
       return;
     }
     setCloseRequest(0);
-    closeWarnedRef.current = false;
+    closeWarnedRef.current = null;
     initializedDetailConnectorIdRef.current = null;
     setSelectedConnectorId(null);
     setSelectedConnectorDetails(null);
