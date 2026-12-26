@@ -75,10 +75,10 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           check-latest: true
@@ -111,14 +111,14 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # upgrade.test.js reads the baseline schema straight out of git
           # (`git show <BASELINE_REF>:backend/schema.sql`), like schema-drift.yml.
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           check-latest: true
@@ -133,7 +133,7 @@ jobs:
       # The pinned Postgres build (~60 MB); the key is the fetch script, so a
       # pin bump invalidates it.
       - name: Cache bundled Postgres
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: desktop/local-stack/bin/pg
           key: local-stack-pg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/scripts/fetch-local-stack.sh') }}
@@ -158,11 +158,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           check-latest: true
@@ -175,7 +175,7 @@ jobs:
       # GoTrue has no usable macOS release binary (the darwin-arm64 asset is
       # Linux ELF — see fetch-local-stack.sh), so the pinned tag is built
       # from source. Cached with the other binaries below.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache: false
@@ -188,7 +188,7 @@ jobs:
       - run: npm ci --prefix desktop
 
       - name: Cache bundled service binaries
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: desktop/local-stack/bin
           key: local-stack-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/scripts/fetch-local-stack.sh', 'desktop/scripts/fetch-service-notices.mjs', 'desktop/scripts/relocate-postgrest.mjs') }}
@@ -238,7 +238,7 @@ jobs:
 
       - name: Upload e2e artifacts (screenshots, summary)
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-local-e2e
           path: desktop/e2e/artifacts/

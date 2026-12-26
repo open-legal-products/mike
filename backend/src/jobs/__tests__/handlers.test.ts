@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { makeExportDb } from "../../application/exports/__tests__/exportDb.fixture";
 import type { Db } from "../../lib/supabase";
 import type { AuditEventInput } from "../../lib/audit";
 
@@ -219,6 +220,10 @@ function makeDb(selectData: unknown[] = []) {
             filter(c: string, _op: string, v: unknown) {
                 state.filters[c] = v;
                 return b;
+            },
+            // The export build's own job row, read as it ends: not canceled.
+            async maybeSingle() {
+                return { data: { payload: {} }, error: null };
             },
             then(onF: (v: unknown) => unknown) {
                 if (state.op === "delete") {
@@ -487,6 +492,29 @@ describe("handleExportBuild", () => {
         );
     });
 
+    it.each([
+        ["projects", "export.projects"],
+        ["library", "export.library"],
+        ["playbooks", "export.playbooks"],
+        ["skills", "export.skills"],
+    ])("builds and audits the %s export as JSON", async (type, action) => {
+        // The real builder, over empty tables (and the job's own row).
+        const out = await handleExportBuild(
+            makeExportDb({ db_jobs: [{ id: "job-1", payload: {} }] }).db,
+            JOB("export.build", { userId: "u1", type }),
+        );
+        const [path, body, contentType] = uploadFile.mock.calls[0];
+        expect(path).toMatch(new RegExp(`^exports/u1/job-1-mike-${type}-export-`));
+        expect(contentType).toBe("application/json");
+        const parsed = JSON.parse(Buffer.from(body as ArrayBuffer).toString("utf8"));
+        expect(parsed.workspace).toEqual({ personal: true });
+        expect(out.filename).toMatch(new RegExp(`^mike-${type}-export-.*\\.json$`));
+        expect(recordAudit).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ action }),
+        );
+    });
+
     it("rejects malformed payloads (bad type) instead of building garbage", async () => {
         await expect(
             handleExportBuild(
@@ -542,6 +570,11 @@ describe("handleExportBuild", () => {
         expect(memberDataActionAllowed).toHaveBeenCalledWith(db, "u1", "org-1", "export");
         expect(buildMemoryArchive).toHaveBeenCalledWith(db, "u1", "u@x.test", "org-1");
         expect(out.filename).toBe("mike-memory-export-org-1.zip");
+        // Activity history files the export under the organization exported.
+        expect(recordAudit).toHaveBeenCalledWith(
+            db,
+            expect.objectContaining({ action: "export.memory", orgId: "org-1" }),
+        );
     });
 
     it("fails an organization's export, without retrying, once its owners turn exports off", async () => {

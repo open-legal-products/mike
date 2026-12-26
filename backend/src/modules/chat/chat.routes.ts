@@ -48,7 +48,7 @@ import {
 import { setOperation, isReported, reportError } from "../../lib/observability/sentry";
 import { normalizeEmail } from "../../lib/access";
 import { teamOrgIdOf } from "../../lib/personalOrgs";
-import { can } from "../../lib/permissions";
+import { can, canDeleteChat } from "../../lib/permissions";
 import { generateAssistantChatTitle, logChatTitleFailure } from "./chat.title";
 import { sendInternalError } from "../../lib/httpError";
 import { sendServiceFailure } from "../../lib/serviceResult";
@@ -494,13 +494,10 @@ chatRouter.delete("/:chatId", requireAuth, asyncRoute(async (req, res) => {
     const userEmail = res.locals.userEmail as string | undefined;
     const { chatId } = req.params;
     const db = createServerSupabase();
-    // Owners may delete any chat. An editor may delete a chat they started;
-    // authorship never restores write access after a downgrade to Viewer.
     const access = await getAccessibleChat(db, { chatId, userId, userEmail });
     if (!access.ok)
         return void res.status(404).json({ detail: "Chat not found" });
-    if (!can(access.projectRole, "container.delete") &&
-        !(access.isCreator && can(access.projectRole, "content.edit")))
+    if (!canDeleteChat(access))
         return void res
             .status(403)
             .json({ detail: "You do not have permission to delete this chat" });

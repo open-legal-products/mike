@@ -5,7 +5,7 @@
 // stale-work sweep, tests that want a stable path — imports from here and
 // only here.
 
-export { loadReviewRow } from "./tabular.rows";
+export { filterReadableReviewRows, loadReviewRow, loadReviewRows } from "./tabular.rows";
 export { extractRowColumns, finalizeCell } from "./tabular.extractRow";
 export {
     finishGenerationIfIdle,

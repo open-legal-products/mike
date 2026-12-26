@@ -61,12 +61,16 @@ When a creator deletes their account, each of their public organization
 playbooks passes to an owner of that organization (the successor that receives
 the rest of their organization work), with its runs by other members and its
 files. Their private and personal playbooks, the reviews and imports they ran,
-and shares addressed to them are deleted with the account. The account export
-in **Settings > Privacy & Data** includes the playbooks they created and can
-still open, the reviews they ran on playbooks they can still open, the
-supplementary documents' details, and their import records. An
-organization's owners can delete all of its playbooks, public and private,
-from the organization's **Privacy & Data** settings.
+and shares addressed to them are deleted with the account. In
+**Settings > Privacy & Data**, **Export playbooks** (and **Export everything**)
+includes the playbooks they created and can still open, who those playbooks
+are shared with, the reviews they ran on playbooks they can still open, the
+supplementary documents' details, and their import records. **Delete all
+playbooks** deletes the playbooks they created in the active workspace, with
+their reviews and files, and the reviews they ran; in an organization,
+colleagues lose the ones that were shared with them. An organization's owners
+can delete all of its playbooks, public and private, from the organization's
+**Privacy & Data** settings.
 
 The editor has two flat glass panels: rules on the left, and the selected
 rule's form on the right. The rules sidebar uses the IDE Explorer's compact

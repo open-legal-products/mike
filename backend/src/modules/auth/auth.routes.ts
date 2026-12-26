@@ -58,6 +58,7 @@ import {
   mfaAssuranceLevel,
   passwordSchema,
   sendPasswordReset,
+  browserAuthUrl,
   signInWithPassword,
   signInOptions,
   signOut,
@@ -377,7 +378,9 @@ authRouter.post("/oauth", asyncRoute(async (req, res) => {
       ),
     );
     if (error || !data.url) return authError(res, error);
-    res.json({ url: data.url });
+    // The browser follows this URL, so it must name Auth where browsers
+    // reach it, not where this server does.
+    res.json({ url: browserAuthUrl(data.url) });
   } catch (error) {
     authError(res, error);
   }

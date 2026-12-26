@@ -163,7 +163,7 @@ playbooksRouter.get("/runs/status", async (req, res) => {
   }
 });
 
-// One of the caller's own runs; one still running is refused.
+// One of the caller's own runs; one still running is stopped first.
 playbooksRouter.delete("/runs/:runId", async (req, res) => {
   try {
     if (!UUID.test(req.params.runId))

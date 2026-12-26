@@ -17,8 +17,11 @@ const IMAGES = ['backend', 'frontend'];
 const hash = bytes => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
 export class Registry {
-  constructor(repository, { actor, password, fetchImpl = fetch } = {}) {
+  // `write: false` asks the registry for a pull-only token, so a lookup works
+  // from a job whose GITHUB_TOKEN holds packages: read and nothing more.
+  constructor(repository, { actor, password, write = true, fetchImpl = fetch } = {}) {
     this.repository = repository;
+    this.actions = write ? 'pull,push' : 'pull';
     this.actor = actor;
     this.password = password;
     this.fetch = fetchImpl;
@@ -26,7 +29,7 @@ export class Registry {
 
   async request(path, options = {}) {
     if (!this.token) {
-      const query = new URLSearchParams({ service: 'ghcr.io', scope: `repository:${this.repository}:pull,push` });
+      const query = new URLSearchParams({ service: 'ghcr.io', scope: `repository:${this.repository}:${this.actions}` });
       const response = await this.fetch(`https://ghcr.io/token?${query}`, {
         headers: { Authorization: `Basic ${Buffer.from(`${this.actor}:${this.password}`).toString('base64')}` },
         signal: AbortSignal.timeout(30_000),
@@ -139,9 +142,11 @@ async function main() {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(owner ?? '') ||
       !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version ?? '') ||
       !/^[a-f0-9]{40}$/.test(sha ?? '') || !actor || !password) throw new Error('Missing or invalid publication identity/credentials');
-  const registries = Object.fromEntries(IMAGES.map(image => [image, new Registry(`${owner}/mike-${image}`, { actor, password })]));
-  const identity = { version, sha };
   const command = process.argv[2];
+  // Only `publish` writes tags; `prepare` reads, and runs in a read-only job.
+  const write = command === 'publish';
+  const registries = Object.fromEntries(IMAGES.map(image => [image, new Registry(`${owner}/mike-${image}`, { actor, password, write })]));
+  const identity = { version, sha };
   if (command === 'prepare') {
     const plan = await prepare(registries, identity);
     for (const image of IMAGES) {

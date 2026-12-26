@@ -162,6 +162,21 @@ export function publicationRpc(
   writes: { table: string; op: string; payload: Row }[] = [],
 ) {
   return async (name: string, args: Row) => {
+    if (name === "cancel_db_jobs") {
+      // A waiting job is removed; a running one is told to stop.
+      const keys = (args.p_dedupe_keys as string[]) ?? [];
+      const jobs = (tables.db_jobs ??= []);
+      let count = 0;
+      for (let i = jobs.length - 1; i >= 0; i--) {
+        const job = jobs[i];
+        if (!keys.includes(job.dedupe_key as string)) continue;
+        if (job.status === "pending") jobs.splice(i, 1);
+        else if (job.status === "running") job.payload = { ...(job.payload as Row), canceled: true };
+        else continue;
+        count++;
+      }
+      return { data: count, error: null };
+    }
     if (name !== "publish_playbook_review") throw new Error(`Unexpected RPC: ${name}`);
     const run = tables.playbook_runs.find((row) => row.id === args.p_run_id && row.user_id === args.p_user_id);
     if (!run) return { data: { disposition: "missing" }, error: null };
