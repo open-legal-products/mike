@@ -142,6 +142,9 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   POSTGRES_URL: BOOTSTRAP,
   POSTGRES_PRISMA_URL: BOOTSTRAP,
   POSTGRES_PASSWORD: BOOTSTRAP,
+  // Also the bundled Compose Supabase's own secret: docker-compose.yml hands
+  // it to Postgres, Auth, PostgREST and supabase-guard, and the backend's
+  // env_file carries it from the compose-root .env. No backend role reads it.
   SUPABASE_JWT_SECRET: BOOTSTRAP,
 };
 

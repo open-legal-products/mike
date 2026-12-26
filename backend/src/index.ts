@@ -32,6 +32,7 @@ import {
   listenOrFail,
 } from "./lib/processLifecycle";
 import { log, tpl } from "./lib/log";
+import { enforceAuthGatewayRules } from "./lib/authGatewayGuard";
 
 const PORT = process.env.PORT ?? 3001;
 const HOST = process.env.HOST?.trim() || undefined;
@@ -63,6 +64,22 @@ async function validateBootConfiguration(): Promise<void> {
   } catch (err) {
     await failBoot(err, stage);
   }
+}
+
+function refuseStaleAuthGateway(error: Error): Promise<void> {
+  return failBoot(error, "auth-gateway");
+}
+
+// A later recheck found the stale gateway while this process is serving:
+// drain and stop the usual way instead of cutting requests off. The restart
+// meets the same gateway at boot and is refused, and reported, there.
+function stopForStaleAuthGateway(error: Error): Promise<void> {
+  // Found before the port was bound (the first recheck can beat a slow
+  // database check): this is still a boot refusal.
+  if (!server?.listening) return failBoot(error, "auth-gateway");
+  // A warning, not an error: the refused restart reports it once.
+  console.warn(error.message);
+  return shutdown("auth-gateway");
 }
 
 /**
@@ -138,6 +155,14 @@ let server: Server | null = null;
 
 async function main(): Promise<void> {
   await validateBootConfiguration();
+  // An upgrade that changed the image tag alone leaves the Compose gateway on
+  // its old rules, with Auth's password sign-in open past the per-account
+  // limit — see authGatewayGuard. Awaited before the port is bound, like the
+  // checks around it.
+  await enforceAuthGatewayRules({
+    refuse: refuseStaleAuthGateway,
+    refuseWhileServing: stopForStaleAuthGateway,
+  });
   // Deploying this code against a database that has not run the
   // document-lifecycle migrations leaks storage silently and fails every
   // upload — see lifecycleGuard. The probe is AWAITED before the port is

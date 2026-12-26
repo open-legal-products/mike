@@ -93,6 +93,9 @@ describe.skipIf(!container && !pgliteModule)(
                     "20261014_06_audit_actor_picker.sql",
                     "20261014_07_org_lifecycle_review_fixes.sql",
                     "20261014_08_paginate_organization_audit.sql",
+                    // Last: the 20261014_03 replay above re-adds the actor
+                    // foreign key that this migration removes.
+                    "20261222_01_retain_audit_actor.sql",
                 ]) await execute(shippedMigration(name));
             }
         }, 60_000);
@@ -356,11 +359,47 @@ describe.skipIf(!container && !pgliteModule)(
                 ),
             ).toBe("1");
             await execute(`delete from auth.users where id=${q(1)}`);
+            // Deleting an account must not blank who acted: the organization's
+            // events keep their actor once the auth user is gone.
             expect(
                 await value(
-                    "select count(*) from public.audit_events where action='org.deleted' and user_id is null",
+                    `select count(*) from public.audit_events where action='org.deleted' and user_id=${q(1)}`,
                 ),
             ).toBe("1");
+            // The membership of a deleted organization goes with the auth
+            // user, so nobody acted for the member; the event still names them.
+            expect(
+                await value(
+                    `select count(*) from public.audit_events where org_id=${q(10)} and action='org.departure.member.departed' and detail->>'target_user_id'='${uid(2)}'`,
+                ),
+            ).toBe("1");
+        });
+        it("keeps who acted and who left after a member deletes their account", async () => {
+            await execute(`insert into public.audit_events(user_id,user_email,org_id,action) values (${q(2)},'member@example.test',${q(10)},'org.private_content.opened');
+              select public.prepare_account_org_departures(${q(2)});
+              delete from auth.users where id=${q(2)};`);
+            expect(
+                await value(
+                    `select count(*) from public.audit_events where org_id=${q(10)} and action='org.private_content.opened' and user_id=${q(2)} and user_email='member@example.test'`,
+                ),
+            ).toBe("1");
+            expect(
+                await value(
+                    `select count(*) from public.audit_events where org_id=${q(10)} and action='org.departure.member.departed' and user_id=${q(2)}
+                      and detail->>'target_user_id'='${uid(2)}' and detail->>'target_email'='member@example.test'`,
+                ),
+            ).toBe("1");
+            expect(
+                await value(
+                    `select count(*) from public.org_departure_events where org_id=${q(10)} and action='member.departed' and actor_id=${q(2)}`,
+                ),
+            ).toBe("1");
+            // The owner's log still lists the departed member as an actor.
+            expect(
+                await value(
+                    `select count(*) from public.organization_audit_events(${q(10)},${q(1)},'owner@example.test') where user_id=${q(2)}`,
+                ),
+            ).not.toBe("0");
         });
     },
 );

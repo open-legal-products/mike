@@ -189,33 +189,40 @@ the local demo keys are accepted. A production deployment is affected when:
   known JWT secret, so anyone who can reach the Supabase gateway can mint a
   service_role token). The backend refuses to start with `<VARIABLE> is a
   published Supabase demo key`. A hosted Supabase project already has its own
-  keys; use them. The bundled Compose Supabase only has the demo keys, so
-  before upgrading give it its own JWT secret and keys:
+  keys; use them. For the bundled Compose Supabase, run
+  `npm run setup:secrets` (see "The bundled Supabase's JWT secret").
 
-  1. Generate a JWT secret and mint anon and service_role keys signed with it
-     (any HS256 JWT tool works; this uses Node only):
+Releases after v2.2.0 change the bundled Compose Supabase. A Compose install
+is affected as follows:
 
-     ```bash
-     node -e '
-     const c = require("crypto"), s = c.randomBytes(32).toString("hex");
-     const b = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-     const now = Math.floor(Date.now() / 1000);
-     const key = (role) => {
-       const h = b({ alg: "HS256", typ: "JWT" });
-       const p = b({ iss: "supabase", role, iat: now, exp: now + 10 * 365 * 86400 });
-       return `${h}.${p}.${c.createHmac("sha256", s).update(`${h}.${p}`).digest("base64url")}`;
-     };
-     console.log(`JWT_SECRET=${s}\nSUPABASE_PUBLISHABLE_KEY=${key("anon")}\nSUPABASE_SECRET_KEY=${key("service_role")}`);'
-     ```
-
-  2. Replace the demo value of `JWT_SECRET`, `GOTRUE_JWT_SECRET` and
-     `PGRST_JWT_SECRET` in `docker-compose.yml` with the new secret (all three
-     must match).
-  3. Put the two keys in the compose-root `.env`, which the backend and
-     `skill-sync` read in place of their demo defaults.
-  4. Restart the stack. Access tokens issued under the old secret stop
-     validating, so users may have to sign in again; stored data is
-     unaffected.
+- `docker-compose.yml` no longer contains a JWT secret or keys. It reads
+  `SUPABASE_JWT_SECRET`, `SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_SECRET_KEY`
+  from the compose-root `.env`. Until all three belong to this install, the
+  `supabase-guard` job stops the database, Auth and the data API from
+  starting. Before upgrading, run `npm run setup:secrets`. If you replaced
+  the demo secret by editing `docker-compose.yml` as an earlier version of
+  this guide said, first copy that secret to `SUPABASE_JWT_SECRET` in `.env`
+  (see "The bundled Supabase's JWT secret").
+- The gateway's public listener (`GATEWAY_PORT`, default 54321) now binds
+  `127.0.0.1` instead of every interface. A reverse proxy on the same host
+  keeps working. If users open Auth's mailed links or the Google sign-in
+  callback at `http://<host>:54321` directly, set
+  `GATEWAY_BIND_ADDRESS=0.0.0.0` in the compose-root `.env`, after the step
+  above.
+- Outside production, the backend now also refuses the published demo keys
+  when `FRONTEND_URL` or `API_PUBLIC_URL` is not a loopback address. The
+  error is the same `<VARIABLE> is a published Supabase demo key`.
+  Development on `localhost` and the Supabase CLI stack are unchanged.
+- The gateway's public listener now serves only named Auth paths: the ones a
+  browser opens itself (mailed links, the Google redirects, the SAML
+  endpoints) and the admin API, which needs the service-role key. It answers
+  `404` for the rest of `/auth/v1/`, including `/auth/v1/token`. Mike is
+  unaffected: its backend uses the internal listener, and scripts that call
+  the admin API at `SUPABASE_PUBLIC_URL` keep working. A tool of your own
+  that signed users in, or read `/auth/v1/user`, `/settings` or `/health`,
+  at `SUPABASE_PUBLIC_URL` must use the internal listener instead. `docker
+  compose up -d` recreates the gateway to pick this up. See "Bundled Docker
+  Compose Auth" under "Mailed codes and attempt limits".
 
 A Compose install whose `R2_PUBLIC_ENDPOINT_URL` is not loopback must also
 replace the object store's default credentials before upgrading: storage and
@@ -750,6 +757,107 @@ A deleted remote MCP connector goes with its tool list and tool-call audit
 log, as when its owner removes it. Google grants are removed from Mike only;
 they are not revoked at Google.
 
+### The bundled Supabase's JWT secret
+
+The Compose stack's Postgres, Auth and data API (PostgREST) trust every JWT
+signed with `SUPABASE_JWT_SECRET`. The backend's two Supabase keys are such
+JWTs:
+
+- `SUPABASE_PUBLISHABLE_KEY` carries the `anon` role.
+- `SUPABASE_SECRET_KEY` carries `service_role`, which bypasses row-level
+  security and may use Auth's admin API.
+
+Anyone who knows the secret can sign a `service_role` token. The gateway
+passes `/rest/v1` and `/auth/v1` through to those services, so each install
+needs a secret nobody else has. The database, Auth, the data API and
+`supabase-guard` use it. The `backend`, `skill-sync` and `storage-cors`
+containers receive it too, because Compose hands them the compose-root
+`.env`, but `backend/scripts/run-role.sh` starts their processes without it,
+so no Mike process can read it.
+
+`npm run setup:secrets` writes all three values to the compose-root `.env`:
+a random 64-character secret, and both keys signed with it (HS256, valid for
+ten years). As with the other secrets, it fills in only values that are
+missing, empty, or one of Supabase's published demo values, and never
+changes a secret that is already set. The published values are the ones the
+Supabase CLI uses and the ones in Supabase's self-hosting template. Two
+cases differ:
+
+- If you set your own `SUPABASE_JWT_SECRET`, it signs any missing key with
+  that secret. Write it on one line, unquoted or in plain quotes, using only
+  letters, digits and `._~+/=:@%-`. Compose reads `#`, `$` and escapes
+  differently from the script, so it refuses to sign with any other value.
+- If a key is set to a non-demo value and there is no secret, it changes
+  nothing and stops with a message naming `SUPABASE_JWT_SECRET`. Set it to
+  the secret that signed the key, or delete both keys to start over.
+
+Before the database, Auth or the data API starts, the `supabase-guard` job
+checks four things:
+
+- the secret is set;
+- it is at least 32 characters long;
+- it is not a demo secret Supabase publishes;
+- it signed both keys, each with its own role, and neither has expired.
+
+If a check fails, `docker compose up` stops with `service "supabase-guard"
+didn't complete successfully`, and `docker compose logs supabase-guard`
+names the variable at fault and the change that fixes it, never its value.
+Like `storage-guard`, the job runs without network access or `env_file`.
+
+An install that followed an earlier version of this guide has its own secret
+in `docker-compose.yml` and the keys in the compose-root `.env`. To upgrade
+it without signing anyone out:
+
+1. Copy the secret to `SUPABASE_JWT_SECRET` in that `.env`.
+2. Take the secret out of `docker-compose.yml`. If it is the only change you
+   made to that file, run `git checkout docker-compose.yml`. If you made
+   others, such as the SAML settings below, keep them: run `git stash`
+   before updating and `git stash pop` after, and where the two disagree on
+   the three JWT secret lines, take the new file's.
+3. Update the checkout and run `docker compose up -d`.
+
+The keys stay valid. An install still on the demo values needs
+`npm run setup:secrets` and then `docker compose up -d`.
+
+`npm run setup:secrets` writes the Supabase values only to the compose-root
+`.env`. An install that keeps everything in that file and has no
+`backend/.env` gets the backend's two secrets there as well. An install with
+only `backend/.env` has no compose-root `.env` to write to: run
+`cp .env.example .env` first, then `npm run setup:secrets`.
+
+Before it writes to a file, the command closes it to users who are neither
+the file's owner nor in its group, because `cp .env.example .env` leaves
+the copy readable by everyone on the machine. If it cannot, for example
+because you are not the file's owner, it stops without writing anything to
+that file.
+
+After writing, the command checks the values the way `supabase-guard` does.
+A key you set yourself that has expired, carries the wrong role or was
+signed with another secret makes it fail with the fix, rather than leaving
+`docker compose up` to fail. If one of the three is set in your shell to
+another value than the file's, Compose uses the shell's, so the command
+writes none of them and says so. It also leaves to `supabase-guard`, and
+says so, a `$` reference or a secret that is not written plainly.
+
+To rotate the secret, delete all three values, run `npm run setup:secrets`,
+then run `docker compose up -d`. That recreates every service that reads
+them. Access tokens signed with the old secret stop validating, so users may
+have to sign in again. Stored data is unaffected.
+
+The gateway's public listener binds `127.0.0.1` unless
+`GATEWAY_BIND_ADDRESS` in the compose-root `.env` says otherwise. Browsers
+reach it for Auth's mailed confirmation, email-change and password-reset
+links and for the Google sign-in callback, which Auth builds from
+`SUPABASE_PUBLIC_URL`. When users open Mike from other machines, either:
+
+- point `SUPABASE_PUBLIC_URL` at an https host on your reverse proxy that
+  forwards to `127.0.0.1:54321`; or
+- set `GATEWAY_BIND_ADDRESS` to `0.0.0.0`, or to one interface's address, to
+  publish the port itself.
+
+Whichever you choose, the backend refuses the published demo keys whenever
+`FRONTEND_URL` or `API_PUBLIC_URL` is not a loopback address.
+
 ### Object-storage CORS for direct uploads
 
 Mike's upload-session API gives an authenticated browser a short-lived signed
@@ -978,18 +1086,41 @@ was shared with that address.
   them only when `GOTRUE_RATE_LIMIT_HEADER` names a header carrying the client
   address; the gateway overwrites `X-Mike-Client-IP` with the caller's
   address on every request.
-- Per-client nginx limits on `/auth/v1/verify` (10 a minute) and
-  `/auth/v1/token` (30 a minute), answering `429`.
+- A per-client nginx limit on `/auth/v1/verify` (10 a minute), answering
+  `429`.
 - Backoff on failed `/auth/v1/verify` attempts, described below.
-- GoTrue's own `/auth/v1/signup` is not served on the public gateway port.
-  Accounts are created through Mike (`POST /api/auth/signup`), which takes an
-  email address only: the password is chosen after opening the mailed link,
-  so an account never carries a password picked by someone without the
-  mailbox. The backend reaches Auth through the gateway's internal listener
-  (`http://gateway:8001`), which Compose does not publish.
-- Nor are Auth's other anonymous mail endpoints (`/auth/v1/otp`,
-  `/auth/v1/recover`, `/auth/v1/magiclink`, `/auth/v1/resend`); see
-  "Authentication mail budget" below. Mike's own screens never call them.
+- The public gateway port (`GATEWAY_PORT`, the address in
+  `SUPABASE_PUBLIC_URL`) serves only these Auth paths, and answers `404` for
+  everything else under `/auth/v1/`:
+
+  | Path | Who opens it |
+  |---|---|
+  | `/auth/v1/verify` | The link in a confirmation, email-change or password-reset message |
+  | `/auth/v1/authorize`, `/auth/v1/callback` | The browser, redirected to Google and back |
+  | `/auth/v1/sso/saml/acs`, `/auth/v1/sso/saml/metadata` | A SAML identity provider and its administrator |
+  | `/auth/v1/admin/...`, `/auth/v1/invite` | An operator's script holding the service-role key (Auth refuses these without it) |
+
+  The list names what is served, not what is refused, so an endpoint this
+  guide never mentions, or one a later Auth release adds, is closed until
+  someone adds it to `supabase/gateway.conf`.
+- Signing in with a password, refreshing a session and exchanging a sign-in
+  code (all `/auth/v1/token`) are therefore not served publicly. They go
+  through Mike (`POST /api/auth/login` and the session cookie), which
+  refuses further attempts on an account after 10 wrong passwords in 15
+  minutes, whatever addresses they come from
+  (`RATE_LIMIT_AUTH_ACCOUNT_MAX`). Auth's own limits count per client
+  address only.
+- Neither is GoTrue's own `/auth/v1/signup`. Accounts are created through
+  Mike (`POST /api/auth/signup`), which takes an email address only: the
+  password is chosen after opening the mailed link, so an account never
+  carries a password picked by someone without the mailbox.
+- Nor are Auth's anonymous mail endpoints (`/auth/v1/otp`,
+  `/auth/v1/recover`, `/auth/v1/magiclink`, `/auth/v1/resend`; see
+  "Authentication mail budget" below) or its second-factor check
+  (`/auth/v1/factors/<id>/verify`, which Mike counts per user).
+- The backend reaches all of Auth through the gateway's internal listener
+  (`http://gateway:8001`), which Compose does not publish. Keep it that way:
+  whoever can reach that port can call Auth past every limit above.
 
 **Backoff on failed attempts.** A flat limit alone lets one client keep
 trying a code at the limit's rate for as long as it likes. The gateway also
@@ -1060,17 +1191,36 @@ Existing Compose deployments get these settings only when the `auth` and
 up its new `SUPABASE_URL`:
 
 ```bash
-git pull   # or update docker-compose.yml, supabase/gateway.conf and supabase/verify_backoff.js
+git pull   # or check out the release tag: the whole checkout, not single files
 docker compose up -d --force-recreate auth gateway backend skill-sync
 ```
 
-If you copy the files instead of pulling, `supabase/verify_backoff.js` must
-sit next to `gateway.conf` before the gateway starts: without it nginx
-refuses the configuration and the gateway does not come up.
+`docker-compose.yml` mounts files from `supabase/` and `docker/` and they
+change together between releases, so update the whole checkout. A newer
+`docker-compose.yml` beside older copies of those files may not start:
+without `supabase/verify_backoff.js` nginx refuses the gateway's
+configuration, and without the scripts under `docker/` the checks that run
+before the database and Auth do not exist.
+
+The `gateway` service carries a `mike.gateway-config` label holding a digest
+of `supabase/gateway.conf` and `supabase/verify_backoff.js`, so a plain
+`docker compose up -d` also recreates the gateway whenever a release changes
+either file. nginx reads them only at start: if you edit them yourself,
+recreate the gateway (`docker compose up -d --force-recreate gateway`).
+After an upgrade, check that the public listener refuses a password:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -X POST \
+  "$SUPABASE_PUBLIC_URL/auth/v1/token?grant_type=password"   # expect 404
+```
 
 If you run the backend outside this Compose file but against its gateway,
 point its `SUPABASE_URL` at a gateway address it can reach on port 8001 (keep
-that port private), or sign-up will answer `404`. Links mailed before the
+that port private), or sign-in and sign-up will answer `404`. Also set its
+`SUPABASE_PUBLIC_URL` to the address browsers use for the public listener
+(the same value as in the compose-root `.env`): the backend sends browsers
+there to start Google sign-in, and without it they would be sent to the
+private address. Compose sets both for its own backend. Links mailed before the
 change keep their old length and expiry until they are used or expire.
 
 Accounts that signed up before this change and never confirmed their address
@@ -1283,9 +1433,10 @@ enterprise applications and Google Workspace custom SAML applications use the
 same service provider metadata; export their IdP metadata XML if they do not
 provide a publicly fetchable HTTPS metadata URL.
 
-Register the provider through GoTrue's admin API from a trusted administrative
-machine. Replace these placeholders; the bearer token must be an administrative
-`service_role` JWT, never a browser credential:
+Register the provider through GoTrue's admin API. Replace these placeholders;
+the bearer token must be an administrative `service_role` JWT
+(`SUPABASE_SECRET_KEY` in the compose-root `.env` on the bundled stack), never
+a browser credential:
 
 ```bash
 curl --fail-with-body --request POST \
@@ -1370,10 +1521,42 @@ default tag is the version in `/VERSION` of the checkout you run compose from,
 so images and the database migrations they apply always belong together:
 
 ```bash
-MIKE_IMAGE_TAG=2.2.0
+MIKE_IMAGE_TAG=2.3.0
 docker compose pull
 docker compose up --no-build -d
 ```
+
+The images are only part of a release. `docker-compose.yml`,
+`supabase/gateway.conf` and `supabase/verify_backoff.js` are read from the
+checkout you run Compose in, and they hold the Auth gateway's rules, including
+its security fixes. Changing `MIKE_IMAGE_TAG` alone leaves them as they were:
+update the whole checkout to the same release first (`git pull`, or `git checkout
+v<version>`), then pull and start as above. Afterwards confirm the gateway is
+running the current rules; its public listener must refuse a password:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -X POST \
+  "$SUPABASE_PUBLIC_URL/auth/v1/token?grant_type=password"   # expect 404
+```
+
+The backend makes the same check each time it starts on the bundled stack
+(`SUPABASE_URL` is `http://gateway:8001`, or `http://gateway:8000` as in
+2.1.0): it asks the gateway's public listener, from inside the Compose
+network, for that path. If Auth answers, the gateway is on old rules, and the
+backend says so in its log at every start (`docker compose logs backend |
+grep "old rules"`). It still starts, so an upgrade that changed only the
+image tag keeps working as it did; it is not patched until the checkout is
+updated. `AUTH_GATEWAY_GUARD` changes that:
+
+| Value | A gateway on old rules |
+| --- | --- |
+| unset | is reported at every start; the backend runs |
+| `enforce` | stops the backend, at start or when a later check finds it |
+| `off` | is not checked for |
+
+An answer that is neither the gateway's 404 nor Auth's (a proxy's own 403, a
+gateway that is still starting) proves nothing: the backend warns, starts, and
+keeps asking until it gets one.
 
 What you get that a local build does not: Sentry source maps for exactly
 these bundles, so browser errors are readable, and the release

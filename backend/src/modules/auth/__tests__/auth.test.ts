@@ -80,7 +80,7 @@ vi.mock("../../../middleware/auth", () => ({
 }));
 
 import { authRouter } from "../auth.routes";
-import { passwordSchema, signupSchema } from "../auth.service";
+import { browserAuthUrl, passwordSchema, signupSchema } from "../auth.service";
 
 const app = express();
 app.use(express.json());
@@ -96,7 +96,12 @@ describe("auth routes", () => {
     process.env.FRONTEND_URL = origin;
     process.env.NODE_ENV = "production";
     delete process.env.WORD_ADDIN_URL;
-    for (const key of ["SSO_ENABLED", "SSO_ALLOWED_DOMAINS"])
+    for (const key of [
+      "SSO_ENABLED",
+      "SSO_ALLOWED_DOMAINS",
+      "SUPABASE_URL",
+      "SUPABASE_PUBLIC_URL",
+    ])
       delete process.env[key];
     createRequestSupabase.mockReset().mockReturnValue(authClient);
     clearRequestAuthCookies.mockReset();
@@ -171,6 +176,94 @@ describe("auth routes", () => {
         skipBrowserRedirect: true,
       },
     });
+  });
+
+  it("sends the browser to Auth's public address when the server reaches it elsewhere", async () => {
+    process.env.SUPABASE_URL = "http://gateway:8001";
+    process.env.SUPABASE_PUBLIC_URL = "https://auth.example.test/";
+    authClient.auth.signInWithOAuth.mockResolvedValue({
+      data: {
+        url: "http://gateway:8001/auth/v1/authorize?provider=google&code_challenge=abc&redirect_to=https%3A%2F%2Fapp.example.test%2Fauth%2Fcallback",
+      },
+      error: null,
+    });
+
+    const response = await request(app)
+      .post("/auth/oauth")
+      .set("Origin", origin)
+      .send({ provider: "google" });
+
+    expect(response.status).toBe(200);
+    expect(response.body.url).toBe(
+      "https://auth.example.test/auth/v1/authorize?provider=google&code_challenge=abc&redirect_to=https%3A%2F%2Fapp.example.test%2Fauth%2Fcallback",
+    );
+  });
+
+  it("returns the Google start URL unchanged when no public Auth address is set", async () => {
+    process.env.SUPABASE_URL = "https://project.supabase.co";
+    const url = "https://project.supabase.co/auth/v1/authorize?provider=google";
+    authClient.auth.signInWithOAuth.mockResolvedValue({ data: { url }, error: null });
+
+    const response = await request(app)
+      .post("/auth/oauth")
+      .set("Origin", origin)
+      .send({ provider: "google" });
+
+    expect(response.body.url).toBe(url);
+  });
+
+  it("moves only URLs under the server's own Auth address", () => {
+    const env = {
+      SUPABASE_URL: "http://gateway:8001/",
+      SUPABASE_PUBLIC_URL: "https://auth.example.test",
+    };
+    // A host that merely starts with the internal one is somewhere else.
+    expect(browserAuthUrl("http://gateway:80010/auth/v1/authorize", env)).toBe(
+      "http://gateway:80010/auth/v1/authorize",
+    );
+    expect(browserAuthUrl("https://accounts.google.test/authorize", env)).toBe(
+      "https://accounts.google.test/authorize",
+    );
+    expect(browserAuthUrl("http://gateway:8001/auth/v1/authorize?x=1", env)).toBe(
+      "https://auth.example.test/auth/v1/authorize?x=1",
+    );
+    expect(
+      browserAuthUrl("http://gateway:8001/auth/v1/authorize", {
+        ...env,
+        SUPABASE_PUBLIC_URL: "not a url",
+      }),
+    ).toBe("http://gateway:8001/auth/v1/authorize");
+  });
+
+  it("matches the server's Auth address by origin, not by spelling", () => {
+    // The client drops a default port when it builds the URL.
+    expect(
+      browserAuthUrl("https://auth.internal/auth/v1/authorize?code_challenge=abc", {
+        SUPABASE_URL: "https://auth.internal:443",
+        SUPABASE_PUBLIC_URL: "https://auth.example.test",
+      }),
+    ).toBe("https://auth.example.test/auth/v1/authorize?code_challenge=abc");
+    // Both addresses may sit under a path.
+    expect(
+      browserAuthUrl("http://proxy:8001/internal/auth/v1/authorize?x=1", {
+        SUPABASE_URL: "http://proxy:8001/internal/",
+        SUPABASE_PUBLIC_URL: "https://example.test/supabase/",
+      }),
+    ).toBe("https://example.test/supabase/auth/v1/authorize?x=1");
+    // A sibling path is not under the server's address.
+    expect(
+      browserAuthUrl("http://proxy:8001/internal-other/authorize", {
+        SUPABASE_URL: "http://proxy:8001/internal",
+        SUPABASE_PUBLIC_URL: "https://example.test",
+      }),
+    ).toBe("http://proxy:8001/internal-other/authorize");
+    // Only http(s) addresses are used.
+    expect(
+      browserAuthUrl("http://gateway:8001/auth/v1/authorize", {
+        SUPABASE_URL: "http://gateway:8001",
+        SUPABASE_PUBLIC_URL: "javascript:alert(1)",
+      }),
+    ).toBe("http://gateway:8001/auth/v1/authorize");
   });
 
   it("disables SSO initiation by default", async () => {
