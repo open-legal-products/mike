@@ -252,6 +252,54 @@ describe("ConnectorsPage OAuth poll cancellation", () => {
         expect(vi.mocked(getMcpConnector).mock.calls.length).toBe(callsBefore);
     });
 
+    it("lets Cancel end a reconnect whose start is still pending, so Close can save and close", async () => {
+        vi.mocked(listMcpConnectors).mockResolvedValue([makeSummary()]);
+        vi.mocked(updateMcpConnector).mockResolvedValue(makeSummary({ name: "Renamed" }));
+        vi.mocked(refreshMcpConnectorTools).mockRejectedValueOnce(
+            new MikeApiError({ message: "Authorization required.", status: 409, code: "oauth_required" }),
+        );
+        vi.mocked(startMcpConnectorOAuth).mockImplementationOnce(() => new Promise(() => {}));
+        render(<ConnectorsPage />);
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByText("Drive"));
+            await flushMicrotasks();
+        });
+        fireEvent.change(screen.getByPlaceholderText("Connector label"), {
+            target: { value: "Renamed" },
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "Tools" }));
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+            await flushMicrotasks();
+        });
+        // Close waits for the reconnect.
+        expect(screen.getByRole("dialog")).toBeTruthy();
+
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenCalledWith(
+            "connector-1",
+            expect.objectContaining({ name: "Renamed" }),
+        );
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(screen.queryByText(/cancelled/i)).toBeNull();
+    });
+
     it("lets the user cancel a stuck reconnect instead of waiting out the timeout", async () => {
         // The details modal's Refresh flow reuses the same OAuth popup wait as
         // the add flow, but used to offer no way out: with COOP hiding the
@@ -1272,6 +1320,56 @@ describe("ConnectorsPage details autosave", () => {
             "connector-1",
             expect.objectContaining({ name: "Renamed" }),
         );
+        expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("keeps the details open once, saying why, when the draft cannot be saved", async () => {
+        await openDetailsAndRename("  ");
+        const scopes = screen.getByLabelText("Scopes");
+        fireEvent.change(scopes, { target: { value: "openid" } });
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        expect(screen.getByRole("dialog")).toBeTruthy();
+        expect(screen.getByText(/Enter a label and a server URL/)).toBeVisible();
+        expect(updateMcpConnector).not.toHaveBeenCalled();
+
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(updateMcpConnector).not.toHaveBeenCalled();
+    });
+
+    it("closes with nothing to save when the label differs only by spaces", async () => {
+        await openDetailsAndRename(" Drive ");
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(updateMcpConnector).not.toHaveBeenCalled();
+    });
+
+    it("does not retry a failed save because Close committed unchanged client fields", async () => {
+        vi.mocked(updateMcpConnector).mockRejectedValue(new Error("private backend detail"));
+        await openDetailsAndRename("Renamed");
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1500);
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(5000);
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenCalledTimes(1);
         expect(screen.queryByRole("dialog")).toBeNull();
     });
 

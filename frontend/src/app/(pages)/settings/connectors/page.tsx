@@ -220,16 +220,35 @@ function pendingAutosave(
       return null;
     }
   }
+  // Keyed on what the save would send, so committing client fields that
+  // are unchanged does not count as another attempt.
+  const clientId = draft.clientId.trim();
+  const scopes = normalizeOAuthScopes(draft.oauthScopes);
   return JSON.stringify([
     connector.id,
     name,
     serverUrl,
-    draft.bearerToken,
-    draft.customHeaders,
-    clientCommitted ? draft.clientId : null,
-    clientCommitted ? draft.clientSecret : null,
-    clientCommitted ? draft.oauthScopes : null,
+    draft.bearerToken.trim(),
+    draft.customHeaders.trim(),
+    clientCommitted && clientId !== (connector.oauthClientId ?? "")
+      ? clientId
+      : null,
+    clientCommitted && clientId ? draft.clientSecret.trim() || null : null,
+    clientCommitted && scopes !== (connector.oauthScopes ?? "") ? scopes : null,
   ]);
+}
+
+/** Why a details draft cannot be saved, or null when it can. */
+function detailDraftProblem(draft: DetailDraft): string | null {
+  if (!draft.name.trim() || !draft.serverUrl.trim()) {
+    return "Enter a label and a server URL to save these settings.";
+  }
+  try {
+    parseCustomHeaders(draft.customHeaders);
+  } catch {
+    return "Custom headers must be a JSON object of text values.";
+  }
+  return null;
 }
 
 /** The details draft for a connector as the server has it. */
@@ -577,6 +596,8 @@ function WorkspaceConnectors({
   const [closeRequest, setCloseRequest] = useState(0);
   // Whether a details save failed since Close was last asked for.
   const saveFailedRef = useRef(false);
+  // Close already said the draft cannot be saved; the next Close discards it.
+  const closeWarnedRef = useRef(false);
   // Hooks in a fixed order: Discover lists Google in this order too.
   const googleDrive = useGoogleConnector(
     "google-drive",
@@ -854,151 +875,170 @@ function WorkspaceConnectors({
       "mike_mcp_oauth",
       "popup,width=560,height=720,menubar=no,toolbar=no,location=no,status=no",
     );
-    let started: Awaited<ReturnType<typeof startMcpConnectorOAuth>>;
-    try {
-      started = await startMcpConnectorOAuth(connectorId);
-    } catch (err) {
-      // The popup is opened *before* the start call so browsers treat it
-      // as user-initiated. When the start call fails — typically the 400
-      // "connector_setup_required" answer for a Slack/Google client the
-      // deployment has not configured yet — nothing will ever navigate
-      // that window, so close it instead of stranding an about:blank
-      // popup next to the setup notice (seen live on 2026-09-06).
-      popup?.close();
-      throw err;
-    }
-    const { authorizationUrl, alreadyAuthorized, callbackOrigin } = started;
-    if (alreadyAuthorized) {
-      popup?.close();
-      const refreshed = await refreshMcpConnectorTools(connectorId);
-      replaceConnector(refreshed);
-      return refreshed;
-    }
-    if (!authorizationUrl) {
-      popup?.close();
-      throw new Error("OAuth authorization URL was not returned.");
-    }
-    const expectedCallbackOrigin = new URL(callbackOrigin).origin;
-    if (!popup) {
-      window.location.assign(authorizationUrl);
-      return null;
-    }
-    popup.location.href = authorizationUrl;
-
-    // A single OAuth wait runs at a time. Register its AbortController so the
-    // Cancel affordance and the unmount cleanup can tear it down; abort any
-    // stray previous flow first.
+    // A single OAuth flow runs at a time. Its AbortController is registered
+    // before the first request, so Cancel and the unmount cleanup end every
+    // phase (start, the wait, the final refresh); abort any stray previous
+    // flow first.
     const abortController = new AbortController();
     oauthAbortRef.current?.abort();
     oauthAbortRef.current = abortController;
     const { signal } = abortController;
-
-    // Wait for authorization to complete. Strict identity providers (Google
-    // among them) serve their consent page with
-    // `Cross-Origin-Opener-Policy: same-origin`, which severs `window.opener`
-    // and makes `popup.closed` unreadable from here. That breaks both the
-    // callback's `postMessage` and any `popup.closed` polling, and a blocked
-    // `popup.closed` read can even report a false "closed". So we treat the
-    // backend's `oauthConnected` flag as the source of truth and poll for it,
-    // while still honouring a `postMessage` on the chance it gets through.
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      const onCancel = () => reject(new McpOAuthCancelledError());
+      if (signal.aborted) onCancel();
+      else signal.addEventListener("abort", onCancel, { once: true });
+    });
+    cancelled.catch(() => undefined);
+    const unlessCancelled = <T,>(request: Promise<T>) =>
+      Promise.race([request, cancelled]);
     try {
-      await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        const finish = (action: () => void) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          action();
-        };
-        const timeout = window.setTimeout(
-          () =>
-            finish(() => reject(new Error("OAuth authorization timed out."))),
-          // As long as the server keeps the sign-in it started.
-          OAUTH_POPUP_TIMEOUT_MS,
-        );
-        // Self-rescheduling poll rather than a fixed setInterval. Two reasons:
-        // (1) we back the cadence off from 1.5s to 5s after the first minute
-        // — the happy path resolves in seconds, so a user slowly reading a
-        // consent screen shouldn't generate ~200 authenticated GETs over the
-        // ten-minute window; (2) chaining the next poll only after the
-        // previous read settles guarantees we never stack requests on a slow
-        // connection.
-        const pollStarted = Date.now();
-        let pollTimer = 0;
-        const scheduleNextPoll = () => {
-          const elapsed = Date.now() - pollStarted;
-          const delay = elapsed < 60_000 ? 1500 : 5000;
-          pollTimer = window.setTimeout(runPoll, delay);
-        };
-        const runPoll = () => {
-          void getMcpConnector(connectorId)
-            .then((connector) => {
-              if (settled) return;
-              if (connector.oauthConnected) {
-                finish(resolve);
-                return;
-              }
-              scheduleNextPoll();
-            })
-            .catch(() => {
-              // Transient read errors shouldn't abort the wait.
-              if (!settled) scheduleNextPoll();
-            });
-        };
-        const onAbort = () =>
-          finish(() => reject(new McpOAuthCancelledError()));
-        const cleanup = () => {
-          window.clearTimeout(timeout);
-          window.clearTimeout(pollTimer);
-          signal.removeEventListener("abort", onAbort);
-          window.removeEventListener("message", onMessage);
-        };
-        const onMessage = (event: MessageEvent<McpOAuthPopupMessage>) => {
-          if (event.origin !== expectedCallbackOrigin) return;
-          if (event.data?.type !== "mcp_oauth_result") return;
-          if (
-            event.data.connectorId &&
-            event.data.connectorId !== connectorId
-          ) {
-            return;
-          }
-          const sourceWindow = event.source as Window | null;
-          sourceWindow?.postMessage(
-            { type: "mcp_oauth_result_ack" },
-            event.origin,
-          );
-          if (event.data.success) {
-            finish(resolve);
-            return;
-          }
-          finish(() =>
-            reject(
-              new Error(event.data.detail || "OAuth authorization failed."),
-            ),
-          );
-        };
-        window.addEventListener("message", onMessage);
-        signal.addEventListener("abort", onAbort);
-        // Everything (cleanup, onMessage, onAbort) is now defined, so it is
-        // safe to both start polling and honour an abort that may already
-        // have fired before we finished wiring up.
-        scheduleNextPoll();
-        if (signal.aborted) onAbort();
-      });
+      return await runConnectorOAuth();
     } finally {
       if (oauthAbortRef.current === abortController) {
         oauthAbortRef.current = null;
       }
-      try {
-        popup.close();
-      } catch {
-        // COOP may block closing a severed popup; it self-closes anyway.
-      }
     }
 
-    const refreshed = await refreshMcpConnectorTools(connectorId);
-    replaceConnector(refreshed);
-    return refreshed;
+    async function runConnectorOAuth(): Promise<McpConnectorSummary | null> {
+      let started: Awaited<ReturnType<typeof startMcpConnectorOAuth>>;
+      try {
+        started = await unlessCancelled(startMcpConnectorOAuth(connectorId));
+      } catch (err) {
+        // The popup is opened *before* the start call so browsers treat it
+        // as user-initiated. When the start call fails — typically the 400
+        // "connector_setup_required" answer for a Slack/Google client the
+        // deployment has not configured yet — nothing will ever navigate
+        // that window, so close it instead of stranding an about:blank
+        // popup next to the setup notice (seen live on 2026-09-06).
+        popup?.close();
+        throw err;
+      }
+      const { authorizationUrl, alreadyAuthorized, callbackOrigin } = started;
+      if (alreadyAuthorized) {
+        popup?.close();
+        const refreshed = await unlessCancelled(
+          refreshMcpConnectorTools(connectorId),
+        );
+        replaceConnector(refreshed);
+        return refreshed;
+      }
+      if (!authorizationUrl) {
+        popup?.close();
+        throw new Error("OAuth authorization URL was not returned.");
+      }
+      const expectedCallbackOrigin = new URL(callbackOrigin).origin;
+      if (!popup) {
+        window.location.assign(authorizationUrl);
+        return null;
+      }
+      popup.location.href = authorizationUrl;
+
+      // Wait for authorization to complete. Strict identity providers (Google
+      // among them) serve their consent page with
+      // `Cross-Origin-Opener-Policy: same-origin`, which severs `window.opener`
+      // and makes `popup.closed` unreadable from here. That breaks both the
+      // callback's `postMessage` and any `popup.closed` polling, and a blocked
+      // `popup.closed` read can even report a false "closed". So we treat the
+      // backend's `oauthConnected` flag as the source of truth and poll for it,
+      // while still honouring a `postMessage` on the chance it gets through.
+      try {
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const finish = (action: () => void) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            action();
+          };
+          const timeout = window.setTimeout(
+            () =>
+              finish(() => reject(new Error("OAuth authorization timed out."))),
+            // As long as the server keeps the sign-in it started.
+            OAUTH_POPUP_TIMEOUT_MS,
+          );
+          // Self-rescheduling poll rather than a fixed setInterval. Two reasons:
+          // (1) we back the cadence off from 1.5s to 5s after the first minute
+          // — the happy path resolves in seconds, so a user slowly reading a
+          // consent screen shouldn't generate ~200 authenticated GETs over the
+          // ten-minute window; (2) chaining the next poll only after the
+          // previous read settles guarantees we never stack requests on a slow
+          // connection.
+          const pollStarted = Date.now();
+          let pollTimer = 0;
+          const scheduleNextPoll = () => {
+            const elapsed = Date.now() - pollStarted;
+            const delay = elapsed < 60_000 ? 1500 : 5000;
+            pollTimer = window.setTimeout(runPoll, delay);
+          };
+          const runPoll = () => {
+            void getMcpConnector(connectorId)
+              .then((connector) => {
+                if (settled) return;
+                if (connector.oauthConnected) {
+                  finish(resolve);
+                  return;
+                }
+                scheduleNextPoll();
+              })
+              .catch(() => {
+                // Transient read errors shouldn't abort the wait.
+                if (!settled) scheduleNextPoll();
+              });
+          };
+          const onAbort = () =>
+            finish(() => reject(new McpOAuthCancelledError()));
+          const cleanup = () => {
+            window.clearTimeout(timeout);
+            window.clearTimeout(pollTimer);
+            signal.removeEventListener("abort", onAbort);
+            window.removeEventListener("message", onMessage);
+          };
+          const onMessage = (event: MessageEvent<McpOAuthPopupMessage>) => {
+            if (event.origin !== expectedCallbackOrigin) return;
+            if (event.data?.type !== "mcp_oauth_result") return;
+            if (
+              event.data.connectorId &&
+              event.data.connectorId !== connectorId
+            ) {
+              return;
+            }
+            const sourceWindow = event.source as Window | null;
+            sourceWindow?.postMessage(
+              { type: "mcp_oauth_result_ack" },
+              event.origin,
+            );
+            if (event.data.success) {
+              finish(resolve);
+              return;
+            }
+            finish(() =>
+              reject(
+                new Error(event.data.detail || "OAuth authorization failed."),
+              ),
+            );
+          };
+          window.addEventListener("message", onMessage);
+          signal.addEventListener("abort", onAbort);
+          // Everything (cleanup, onMessage, onAbort) is now defined, so it is
+          // safe to both start polling and honour an abort that may already
+          // have fired before we finished wiring up.
+          scheduleNextPoll();
+          if (signal.aborted) onAbort();
+        });
+      } finally {
+        try {
+          popup.close();
+        } catch {
+          // COOP may block closing a severed popup; it self-closes anyway.
+        }
+      }
+
+      const refreshed = await unlessCancelled(
+        refreshMcpConnectorTools(connectorId),
+      );
+      replaceConnector(refreshed);
+      return refreshed;
+    }
   };
 
   const handleCreate = async (
@@ -1259,6 +1299,15 @@ function WorkspaceConnectors({
       setCloseRequest(0);
       return;
     }
+    // A draft that cannot be saved keeps the details open once, saying why;
+    // closing again discards it.
+    const problem = selectedConnector ? detailDraftProblem(detailDraft) : null;
+    if (problem && !closeWarnedRef.current) {
+      closeWarnedRef.current = true;
+      setDetailError(`${problem} Close again to discard your changes.`);
+      setCloseRequest(0);
+      return;
+    }
     const attempt = selectedConnector
       ? pendingAutosave(selectedConnector, detailDraft, clientCommitted)
       : null;
@@ -1271,6 +1320,7 @@ function WorkspaceConnectors({
       return;
     }
     setCloseRequest(0);
+    closeWarnedRef.current = false;
     initializedDetailConnectorIdRef.current = null;
     setSelectedConnectorId(null);
     setSelectedConnectorDetails(null);
