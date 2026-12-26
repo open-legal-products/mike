@@ -6668,11 +6668,14 @@ revoke all on public.org_departure_archives from anon, authenticated;
 grant all on public.org_departure_archives to service_role;
 
 -- Unlike personal history, the organization's audit trail survives erasure
--- of the departing account. No email or private item title is copied here.
+-- of the departing account, and a member.departed event names who left. No
+-- private item title is copied here.
 create table if not exists public.org_departure_events (
   id uuid primary key default gen_random_uuid(),
   org_id uuid not null references public.organizations(id) on delete cascade,
-  actor_id uuid references auth.users(id) on delete set null,
+  -- Not a foreign key: the record names its actor after the account is gone
+  -- (20261222_01_retain_audit_actor.sql).
+  actor_id uuid,
   action text not null,
   detail jsonb not null default '{}',
   created_at timestamptz not null default now()
@@ -8495,8 +8498,10 @@ create index if not exists organizations_purge_due on public.organizations(purge
 alter table public.audit_events add column if not exists org_id uuid;
 create index if not exists audit_events_org_created on public.audit_events(org_id, created_at desc, id);
 alter table public.audit_events alter column user_id drop not null;
+-- The actor is not a foreign key either: an organization's events keep naming
+-- who acted after that account is deleted (20261222_01_retain_audit_actor.sql).
 alter table public.audit_events drop constraint if exists audit_events_user_id_fkey;
-alter table public.audit_events add constraint audit_events_user_id_fkey foreign key(user_id) references auth.users(id) on delete set null;
+alter table public.org_departure_events drop constraint if exists org_departure_events_actor_id_fkey;
 
 create or replace function public.audit_event_org()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
@@ -12295,9 +12300,16 @@ begin
         jsonb_build_object('kind',item.kind,'item_id',item.item_id,'assigned_to',case when item.disposition='transfer' then successor end));
     end loop;
     insert into public.org_departure_events(org_id,actor_id,action,detail)
-      values(old.org_id,actor,'member.departed',jsonb_build_object('transferred',
+      values(old.org_id,actor,'member.departed',jsonb_strip_nulls(jsonb_build_object('transferred',
         (select count(*) from jsonb_array_elements(snapshot) x where x->>'disposition'='transfer'),
-        'archived',(select count(*) from jsonb_array_elements(snapshot) x where x->>'disposition'='archive')));
+        'archived',(select count(*) from jsonb_array_elements(snapshot) x where x->>'disposition'='archive'),
+        -- Who left. The actor is whoever removed them, so without this the
+        -- record cannot name the member once their account is deleted
+        -- (20261222_01_retain_audit_actor.sql).
+        'target_user_id',old.user_id,
+        'target_email',lower(coalesce(
+          (select nullif(btrim(p.email),'') from public.user_profiles p where p.user_id=old.user_id),
+          (select u.email from auth.users u where u.id=old.user_id))))));
   end if;
   if public.org_is_team(old.org_id) then
     update public.projects set user_id=null where org_id=old.org_id and user_id=old.user_id;
@@ -12885,5 +12897,6 @@ insert into public.schema_migrations (filename) values
   ('20261215_01_clear_unconfirmed_signup_passwords.sql'),
   ('20261215_02_upload_claim_skips_capped_users.sql'),
   ('20261215_03_enable_rls_backend_only_tables.sql'),
-  ('20261215_07_stored_credential_last_used.sql')
+  ('20261215_07_stored_credential_last_used.sql'),
+  ('20261222_01_retain_audit_actor.sql')
 on conflict (filename) do nothing;

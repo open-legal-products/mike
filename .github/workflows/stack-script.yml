@@ -20,7 +20,10 @@ on:
       - scripts/e2e-local-stack.sh
       - scripts/lib/local-secrets.sh
       - scripts/generate-secrets.sh
+      - scripts/lib/supabase-keys.mjs
+      - docker/supabase-guard.mjs
       - backend/.env.example
+      - .env.example
       - scripts/local-secrets.test.sh
       - .github/workflows/stack-script.yml
   pull_request:
@@ -34,7 +37,10 @@ on:
       - scripts/e2e-local-stack.sh
       - scripts/lib/local-secrets.sh
       - scripts/generate-secrets.sh
+      - scripts/lib/supabase-keys.mjs
+      - docker/supabase-guard.mjs
       - backend/.env.example
+      - .env.example
       - scripts/local-secrets.test.sh
       - .github/workflows/stack-script.yml
   workflow_dispatch:
@@ -54,7 +60,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run the fixture test
         run: bash scripts/stack.test.sh

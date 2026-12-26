@@ -188,10 +188,68 @@ describe("runtime authentication configuration", () => {
     expect(message).not.toContain("eyJ");
   });
 
-  // docker-compose.yml's backend service: NODE_ENV defaults to development,
-  // the bundled Supabase uses the demo keys, and the two app secrets are
+  // A development stack whose public URLs are not loopback is reachable by
+  // others, and so is its Supabase gateway: the demo keys would let anyone
+  // sign a service_role token. NODE_ENV alone must not be the switch.
+  describe("demo keys outside production", () => {
+    const development = (overrides: NodeJS.ProcessEnv) => ({
+      NODE_ENV: "development",
+      FRONTEND_URL: "http://localhost:3000",
+      API_PUBLIC_URL: "http://localhost:3000/api",
+      SUPABASE_URL: "http://gateway:8001",
+      SUPABASE_PUBLISHABLE_KEY: SUPABASE_DEMO_ANON_KEY,
+      SUPABASE_SECRET_KEY: SUPABASE_DEMO_SERVICE_ROLE_KEY,
+      ...overrides,
+    });
+
+    it.each([
+      ["FRONTEND_URL", { FRONTEND_URL: "https://mike.firm.example" }],
+      ["FRONTEND_URL", { FRONTEND_URL: "http://192.168.1.20:3000" }],
+      ["API_PUBLIC_URL", { API_PUBLIC_URL: "http://203.0.113.7:3000/api" }],
+    ])("refuses them when %s is not loopback", (publicName, overrides) => {
+      let message = "";
+      try {
+        validateRuntimeConfiguration(development(overrides));
+      } catch (err) {
+        message = (err as Error).message;
+      }
+      expect(message).toContain("SUPABASE_SECRET_KEY is a published Supabase demo key");
+      expect(message).toContain("SUPABASE_PUBLISHABLE_KEY is a published Supabase demo key");
+      expect(message).toContain(`${publicName} is not a loopback address`);
+      expect(message).toContain("npm run setup:secrets");
+      expect(message).not.toContain("eyJ");
+    });
+
+    it.each([
+      "http://localhost:3000",
+      "http://127.0.0.1:3000",
+      "http://[::1]:3000",
+    ])("accepts them while the app is served at %s", (url) => {
+      expect(() =>
+        validateRuntimeConfiguration(
+          development({ FRONTEND_URL: url, API_PUBLIC_URL: `${url}/api` }),
+        ),
+      ).not.toThrow();
+    });
+
+    it("accepts a public development deployment with its own keys", () => {
+      expect(() =>
+        validateRuntimeConfiguration(
+          development({
+            FRONTEND_URL: "https://mike.firm.example",
+            API_PUBLIC_URL: "https://mike.firm.example/api",
+            SUPABASE_PUBLISHABLE_KEY: "per-install-anon-key",
+            SUPABASE_SECRET_KEY: "per-install-service-role-key",
+          }),
+        ),
+      ).not.toThrow();
+    });
+  });
+
+  // `supabase start` (the e2e and local-development stack): NODE_ENV defaults
+  // to development, it uses the demo keys, and the two app secrets are
   // optional. That local stack must keep booting.
-  it("still boots the default local docker compose configuration", () => {
+  it("still boots the default local Supabase CLI configuration", () => {
     expect(() =>
       validateRuntimeConfiguration({
         NODE_ENV: "development",

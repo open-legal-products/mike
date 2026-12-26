@@ -3,6 +3,7 @@
 // (MIK-349), or let anyone ask Auth for mail except through the backend.
 // These are configuration, so the test reads the files Compose and nginx
 // load.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -87,15 +88,10 @@ describe("supabase/gateway.conf", () => {
   const publicServer = all.get("8000")!;
   const internalServer = all.get("8001")!;
 
-  it("limits verify and token Auth endpoints per client on the public listener", () => {
-    for (const [zone, paths] of [
-      ["mike_auth_verify", ["verify"]],
-      ["mike_auth_token", ["token"]],
-    ] as const) {
-      expect(gateway).toMatch(new RegExp(`limit_req_zone\\s+\\$\\S+\\s+zone=${zone}:\\S+\\s+rate=\\d+r/m;`));
-      expect(publicServer).toMatch(new RegExp(`limit_req zone=${zone}\\s`));
-      for (const name of paths) expect(gateway).toMatch(new RegExp(`~\\^/auth/v1/[^\\n]*${name}[^\\n]*\\$binary_remote_addr;`));
-    }
+  it("limits /verify per client on the public listener", () => {
+    expect(gateway).toMatch(/limit_req_zone\s+\$\S+\s+zone=mike_auth_verify:\S+\s+rate=\d+r\/m;/);
+    expect(publicServer).toMatch(/limit_req zone=mike_auth_verify\s/);
+    expect(gateway).toMatch(/~\^\/auth\/v1\/[^\n]*verify[^\n]*\$binary_remote_addr;/);
     expect(gateway).toContain("limit_req_status 429;");
   });
 
@@ -118,11 +114,12 @@ describe("supabase/gateway.conf", () => {
     expect(upstream).toContain("proxy_pass http://$auth_upstream/verify$is_args$args;");
 
     // No other public location forwards a path that Auth would route to
-    // /verify: the general one takes the path as nginx normalised it, which
-    // is what the regex above matched first.
+    // /verify: the others send Auth a name from the allowlist, or a path
+    // under admin/.
     expect(publicServer.match(/proxy_pass http:\/\/\$auth_upstream[^;]*;/g)).toEqual([
       "proxy_pass http://$auth_upstream/verify$is_args$args;",
-      "proxy_pass http://$auth_upstream;",
+      "proxy_pass http://$auth_upstream/$mike_auth_public$is_args$args;",
+      "proxy_pass http://$auth_upstream/$mike_auth_admin$is_args$args;",
     ]);
     // The internal listener is the backend's; its attempts are its own.
     expect(internalServer).not.toContain("js_content");
@@ -146,20 +143,162 @@ describe("supabase/gateway.conf", () => {
     expect(setting("quiet_seconds")).toBeGreaterThanOrEqual(2 * setting("max_wait_seconds"));
   });
 
-  it("refuses GoTrue's own sign-up and mail-sending endpoints publicly; mail goes through the backend", () => {
-    const refused = publicServer.match(/if \(\$mike_auth_path ~ \^\/auth\/v1\/\(([a-z|]+)\)\/\*\$\) \{\s*return 404;/);
-    expect(refused?.[1].split("|").sort()).toEqual(["magiclink", "otp", "recover", "resend", "signup"]);
-    // The backend's own sign-up and password reset use the internal listener.
-    expect(internalServer).not.toMatch(/return 404/);
-  });
+  // The public listener serves a named set of Auth paths and nothing else.
+  // It used to proxy all of /auth/v1/ and refuse a list of paths, and each
+  // path that list had not thought of was a way past a limit the backend
+  // keeps per account or per mailbox: sign-up, the mail endpoints, the
+  // second-factor check, then the password grant on /token.
+  describe("public Auth allowlist", () => {
+    type Location = { modifier: string; pattern: string; body: string };
 
-  it("refuses a direct second-factor check publicly; wrong codes are counted per user in the backend", () => {
-    const refused = publicServer.match(/if \(\$mike_auth_path ~ (\S+)\) \{\s*return 404;/g) ?? [];
-    expect(refused.map((rule) => rule.match(/~ (\S+)\)/)![1])).toContain("^/auth/v1/factors/[^/]+/verify/*$");
-    const pattern = /^\/auth\/v1\/factors\/[^/]+\/verify\/*$/;
-    expect(pattern.test("/auth/v1/factors/11111111-1111-4111-8111-111111111111/verify")).toBe(true);
-    expect(pattern.test("/auth/v1/factors/11111111-1111-4111-8111-111111111111/challenge")).toBe(false);
-    expect(pattern.test("/auth/v1/verify")).toBe(false);
+    /** The public server's top-level `location` blocks, in file order. */
+    function locations(): Location[] {
+      const found: Location[] = [];
+      const header = /\n    location\s+(?:(=|~\*|~|\^~)\s+)?(\S+)\s+\{/g;
+      for (let match = header.exec(publicServer); match; match = header.exec(publicServer)) {
+        let depth = 0;
+        let end = match.index + match[0].length - 1;
+        for (; end < publicServer.length; end += 1) {
+          if (publicServer[end] === "{") depth += 1;
+          if (publicServer[end] === "}" && --depth === 0) break;
+        }
+        found.push({ modifier: match[1] ?? "", pattern: match[2], body: publicServer.slice(match.index, end + 1) });
+        header.lastIndex = end;
+      }
+      return found;
+    }
+
+    /**
+     * The location nginx picks for an already normalised path: an exact
+     * match, else the first matching regex in file order, else the longest
+     * matching prefix. (No prefix here uses `^~`, checked below.)
+     */
+    function pick(uri: string): Location | undefined {
+      const all = locations();
+      const exact = all.find((l) => l.modifier === "=" && l.pattern === uri);
+      if (exact) return exact;
+      const regex = all.find((l) => l.modifier === "~" && new RegExp(l.pattern).test(uri));
+      if (regex) return regex;
+      return all
+        .filter((l) => l.modifier === "" && uri.startsWith(l.pattern))
+        .sort((a, b) => b.pattern.length - a.pattern.length)[0];
+    }
+
+    /** Whether a request for this path can reach Auth from outside. */
+    function reachesAuth(uri: string): boolean {
+      const location = pick(uri);
+      if (!location || /^\s*internal;$/m.test(location.body)) return false;
+      return /proxy_pass|js_content/.test(location.body);
+    }
+
+    const SERVED = [
+      // Links Auth mails, through the backoff handler.
+      "/auth/v1/verify",
+      // Google sign-in: GoTrueClient builds `<url>/authorize` for
+      // startGoogleOAuth (auth.service.ts), and Google returns to
+      // GOTRUE_EXTERNAL_GOOGLE_REDIRECT_URI (docker-compose.yml).
+      "/auth/v1/authorize",
+      "/auth/v1/callback",
+      // SAML: GoTrue appends these to GOTRUE_SAML_EXTERNAL_URL
+      // (docs/deployment.md, "Configure GoTrue").
+      "/auth/v1/sso/saml/acs",
+      "/auth/v1/sso/saml/metadata",
+      // The admin API, which needs the service-role key on every request:
+      // operators' scripts and e2e/users.ts call it at the public URL, as
+      // they could before the allowlist.
+      "/auth/v1/admin/users",
+      "/auth/v1/admin/users/11111111-1111-4111-8111-111111111111",
+      "/auth/v1/admin/sso/providers",
+      "/auth/v1/admin/generate_link",
+      // Custom provider identifiers carry a colon.
+      "/auth/v1/admin/custom-providers/custom:acme",
+      // With a trailing slash, which Auth's router accepts too.
+      "/auth/v1/admin/users/",
+      "/auth/v1/admin/sso/providers/",
+      // auth.admin.inviteUserByEmail(): admin credentials, outside admin/.
+      "/auth/v1/invite",
+    ];
+
+    it("names every Auth path it serves, anchored at both ends", () => {
+      const auth = locations().filter((l) => l.pattern.includes("/auth/v1/"));
+      expect(auth.map((l) => `${l.modifier} ${l.pattern}`.trim())).toEqual([
+        "~ ^/auth/v1/verify/*$",
+        "~ ^/auth/v1/(?<mike_auth_public>authorize|callback|sso/saml/acs|sso/saml/metadata)$",
+        "~ ^/auth/v1/(?<mike_auth_admin>invite|admin(?:/[A-Za-z0-9_:-]+)+)/?$",
+        "/auth/v1/",
+      ]);
+      // Case-insensitive or prefix-priority matching would change which
+      // location wins; pick() above does not model them.
+      expect(locations().some((l) => l.modifier === "~*" || l.modifier === "^~")).toBe(false);
+      for (const uri of SERVED) expect(reachesAuth(uri), uri).toBe(true);
+    });
+
+    it("answers 404 for the rest of /auth/v1/ without proxying it", () => {
+      const rest = locations().find((l) => l.modifier === "" && l.pattern === "/auth/v1/")!;
+      expect(rest.body.replace(/\s+/g, " ").trim()).toBe("location /auth/v1/ { return 404; }");
+    });
+
+    it("sends Auth the allowlisted name, not the path as requested", () => {
+      const allow = locations().find((l) => l.pattern.includes("mike_auth_public"))!;
+      expect(allow.body).toContain("proxy_pass http://$auth_upstream/$mike_auth_public$is_args$args;");
+      expect(allow.body).not.toMatch(/rewrite|\$uri|\$request_uri/);
+      expect(allow.body).toContain("proxy_set_header X-Mike-Client-IP $remote_addr;");
+      const admin = locations().find((l) => l.pattern.includes("mike_auth_admin"))!;
+      expect(admin.body).toContain("proxy_pass http://$auth_upstream/$mike_auth_admin$is_args$args;");
+      expect(admin.body).not.toMatch(/rewrite|\$uri|\$request_uri/);
+    });
+
+    it.each([
+      // Password, refresh and PKCE grants: the backend's, over 8001.
+      "/auth/v1/token",
+      "/auth/v1/token/",
+      "/auth/v1/signup",
+      "/auth/v1/otp",
+      "/auth/v1/recover",
+      "/auth/v1/magiclink",
+      "/auth/v1/resend",
+      "/auth/v1/user",
+      "/auth/v1/logout",
+      "/auth/v1/reauthenticate",
+      "/auth/v1/settings",
+      "/auth/v1/sso",
+      "/auth/v1/factors",
+      "/auth/v1/factors/11111111-1111-4111-8111-111111111111/verify",
+      "/auth/v1/factors/11111111-1111-4111-8111-111111111111/challenge",
+      "/auth/v1/",
+      // Only paths under admin/, in plain segments.
+      "/auth/v1/admin",
+      "/auth/v1/admin/",
+      "/auth/v1/administrator/token",
+      "/auth/v1/admin/users//",
+      "/auth/v1/invite/x",
+      "/auth/v1/inviteuser",
+      "/auth/v1/admin/x.y",
+      "/auth/v1/admin/users?x",
+      "/auth/v1/admin/users%2f..%2f..%2ftoken",
+      // Near misses of the allowlist.
+      "/auth/v1/authorize/",
+      "/auth/v1/callback/token",
+      "/auth/v1/sso/saml/acs/token",
+      "/auth/v1/sso/saml",
+      "/auth/v1/Authorize",
+      "/auth/v1/verify/token",
+      "/auth/v1/user/identities/authorize",
+      "/auth/v1/x/../token",
+      "/_mike_auth_verify",
+    ])("does not let %s reach Auth on the public listener", (uri) => {
+      expect(reachesAuth(uri)).toBe(false);
+    });
+
+    it("has no token limit left to suggest /token is served", () => {
+      expect(gateway).not.toMatch(/mike_auth_token|mike_token_key/);
+      expect(publicServer).not.toMatch(/\/auth\/v1\/[^\n]*token/);
+    });
+
+    it("leaves the internal listener serving all of Auth for the backend", () => {
+      expect(internalServer).not.toMatch(/return 404/);
+      expect(internalServer).toMatch(/location \/auth\/v1\/ \{[^}]*proxy_pass http:\/\/\$auth_upstream;/);
+    });
   });
 });
 
@@ -168,6 +307,14 @@ describe("Compose wiring", () => {
     const ports = compose.services.gateway.ports ?? [];
     expect(ports.some((port) => port.endsWith(":8000"))).toBe(true);
     expect(ports.some((port) => port.includes("8001"))).toBe(false);
+  });
+
+  // Like the database, storage and Redis ports: reachable from this machine
+  // (and a reverse proxy on it), not from the network, unless the operator
+  // sets GATEWAY_BIND_ADDRESS.
+  it("binds the public listener to loopback by default", () => {
+    const ports = compose.services.gateway.ports ?? [];
+    expect(ports).toEqual(["${GATEWAY_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PORT:-54321}:8000"]);
   });
 
   it("gives the gateway the njs module and the handler file its configuration imports", () => {
@@ -184,5 +331,30 @@ describe("Compose wiring", () => {
     for (const service of ["backend", "skill-sync"]) {
       expect(env(service).SUPABASE_URL).toBe("http://gateway:8001");
     }
+  });
+
+  // nginx reads gateway.conf and verify_backoff.js once, at start, and
+  // `docker compose up -d` recreates a container only when its definition
+  // changed. A fix to either file would otherwise not reach a deployment
+  // that upgrades the usual way: the old gateway would keep running on the
+  // old rules. The label is part of the definition, so a new value forces
+  // the recreation. To update it after editing either file:
+  //   cat supabase/gateway.conf supabase/verify_backoff.js | shasum -a 256 | cut -c1-16
+  it("recreates the gateway whenever its configuration files change", () => {
+    const digest = createHash("sha256")
+      .update(readFileSync(path.join(repoRoot, "supabase/gateway.conf")))
+      .update(readFileSync(path.join(repoRoot, "supabase/verify_backoff.js")))
+      .digest("hex")
+      .slice(0, 16);
+    const labels = (compose.services.gateway as { labels?: Record<string, string> }).labels ?? {};
+    expect(labels["mike.gateway-config"]).toBe(digest);
+  });
+
+  // The backend builds the Google start URL a browser follows. gateway:8001
+  // resolves only inside the Compose network, so the backend is also told
+  // where browsers reach Auth, the same address Auth itself is given.
+  it("tells the backend where browsers reach Auth", () => {
+    expect(env("backend").SUPABASE_PUBLIC_URL).toBe("${SUPABASE_PUBLIC_URL:-http://localhost:54321}");
+    expect(env("auth").API_EXTERNAL_URL).toBe("${SUPABASE_PUBLIC_URL:-http://localhost:54321}");
   });
 });
