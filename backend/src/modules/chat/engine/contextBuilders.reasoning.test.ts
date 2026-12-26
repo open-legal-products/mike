@@ -328,17 +328,17 @@ describe("buildMessages reasoning passthrough", () => {
 
 it("shares one lazy history read within a turn but starts fresh for the next turn", async () => {
   const { createAssistantHistoryLoader } = await import("./contextBuilders.js");
-  let reads = 0;
-  const query = {
-    select() { return this; }, eq() { return this; }, not() { return this; },
-    order() { reads++; return Promise.resolve({ data: [{ content: [{ type: "content", text: `turn ${reads}` }] }], error: null }); },
-  };
-  const db = { from: () => query } as unknown as Parameters<typeof createAssistantHistoryLoader>[0];
-  const history = createAssistantHistoryLoader(db, "chat");
-  expect(reads).toBe(0);
+  const { tableDb } = await import("../../../__tests__/helpers/tableDb.js");
+  const fake = tableDb({ chat_messages: [{
+    id: "answer", chat_id: "chat", role: "assistant", created_at: "2026-01-01",
+    content: [{ type: "content", text: "turn 1" }],
+  }] });
+  const history = createAssistantHistoryLoader(fake.db, "chat");
+  expect(fake.calls).toHaveLength(0);
   const [documents, reasoning] = await Promise.all([history(), history()]);
   expect(documents).toBe(reasoning);
-  expect(reads).toBe(1);
-  await createAssistantHistoryLoader(db, "chat")();
-  expect(reads).toBe(2);
+  expect(documents.data?.[0].content).toEqual([{ type: "content", text: "turn 1" }]);
+  expect(fake.calls).toHaveLength(2); // one data page and the empty end page
+  await createAssistantHistoryLoader(fake.db, "chat")();
+  expect(fake.calls).toHaveLength(4);
 });
