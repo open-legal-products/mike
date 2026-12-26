@@ -56,6 +56,7 @@ export type ConnectorCallPlan =
     | { type: "result"; content: string; event: McpToolEvent };
 
 export type ConnectorRow = {
+    refresh_generation?: string;
     id: string;
     user_id: string;
     name: string;
@@ -118,6 +119,10 @@ export type OAuthMetadata = {
 };
 
 export type ToolCacheRow = {
+    /** False for alias reservations absent from the latest successful discovery. */
+    available?: boolean;
+    /** Rotated on removal; old approvals cannot survive rediscovery. */
+    approval_epoch?: string | null;
     id: string;
     connector_id: string;
     tool_name: string;

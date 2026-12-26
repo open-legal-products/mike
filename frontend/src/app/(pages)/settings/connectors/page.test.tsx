@@ -218,6 +218,100 @@ describe("ConnectorsPage OAuth poll cancellation", () => {
         vi.useRealTimers();
     });
 
+    it.each(["ordinary", "superseded", "success-refresh-fails", "polled-refresh-fails", "polled-reload-fails"])("retains saved authorization and Installed state after %s catalogue failure", async (kind) => {
+        await reachAuthStepAndFirstPoll();
+        const saved = makeSummary({ name: "Saved Drive", oauthConnected: true, toolCount: 7 });
+        vi.mocked(getMcpConnector).mockResolvedValue(saved);
+        vi.mocked(refreshMcpConnectorTools).mockRejectedValue(new Error("synthetic catalogue failure"));
+        const popup = vi.mocked(window.open).mock.results.at(-1)!.value as Window;
+        popup.postMessage = vi.fn();
+        if (kind.startsWith("polled")) {
+            vi.mocked(getMcpConnector).mockResolvedValueOnce(saved);
+            if (kind === "polled-reload-fails") vi.mocked(getMcpConnector).mockRejectedValue(new Error("synthetic reload failure"));
+            await act(async () => { await vi.advanceTimersByTimeAsync(1500); await flushMicrotasks(); });
+        } else {
+            await act(async () => {
+                window.dispatchEvent(new MessageEvent("message", { origin: "https://api.example", source: popup,
+                    data: { type: "mcp_oauth_result", connectorId: "connector-1", success: kind === "success-refresh-fails", authorizationSaved: true, catalogueRefreshed: kind === "success-refresh-fails", detail: kind },
+                }));
+                await flushMicrotasks();
+            });
+        }
+        expect(deleteMcpConnector).not.toHaveBeenCalled();
+        expect(startMcpConnectorOAuth).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole("switch", { name: "Saved Drive connector" })).toBeInTheDocument();
+        expect(screen.getByText(/Authorization was saved, but connector tools were not refreshed/i)).toBeInTheDocument();
+        const reads = vi.mocked(getMcpConnector).mock.calls.length;
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        expect(vi.mocked(getMcpConnector).mock.calls.length).toBe(reads);
+    });
+    it("still discards initial registration when popup fails before authorization is saved", async () => {
+        await reachAuthStepAndFirstPoll();
+        const popup = vi.mocked(window.open).mock.results.at(-1)!.value as Window;
+        popup.postMessage = vi.fn();
+        await act(async () => {
+            window.dispatchEvent(new MessageEvent("message", { origin: "https://api.example", source: popup,
+                data: { type: "mcp_oauth_result", connectorId: "connector-1", success: false, detail: "Consent denied" },
+            }));
+            await flushMicrotasks();
+        });
+        expect(deleteMcpConnector).toHaveBeenCalledExactlyOnceWith("connector-1");
+    });
+    it.each(["origin", "source", "connector"])("ignores saved-authorization messages from the wrong %s", async (mismatch) => {
+        await reachAuthStepAndFirstPoll();
+        const popup = vi.mocked(window.open).mock.results.at(-1)!.value as Window;
+        popup.postMessage = vi.fn();
+        await act(async () => {
+            window.dispatchEvent(new MessageEvent("message", {
+                origin: mismatch === "origin" ? "https://other.example" : "https://api.example",
+                source: mismatch === "source" ? window : popup,
+                data: { type: "mcp_oauth_result", connectorId: mismatch === "connector" ? "other" : "connector-1", success: false, authorizationSaved: true, catalogueRefreshed: false },
+            }));
+            await flushMicrotasks();
+        });
+        expect(screen.getByText(/Authentication required/i)).toBeInTheDocument();
+        expect(refreshMcpConnectorTools).not.toHaveBeenCalled();
+        expect(deleteMcpConnector).not.toHaveBeenCalled();
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Cancel" })); await flushMicrotasks(); });
+        expect(deleteMcpConnector).toHaveBeenCalledExactlyOnceWith("connector-1");
+    });
+    it("a late failed callback cannot reset a polled committed grant after catalogue failure", async () => {
+        await reachAuthStepAndFirstPoll();
+        vi.mocked(getMcpConnector).mockResolvedValue(makeSummary({ name: "Saved Drive", oauthConnected: true }));
+        vi.mocked(refreshMcpConnectorTools).mockRejectedValue(new Error("synthetic refresh failure"));
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); await flushMicrotasks(); });
+        const popup = vi.mocked(window.open).mock.results.at(-1)!.value as Window;
+        popup.postMessage = vi.fn();
+        await act(async () => {
+            window.dispatchEvent(new MessageEvent("message", { origin: "https://api.example", source: popup,
+                data: { type: "mcp_oauth_result", connectorId: "connector-1", success: false, detail: "late callback" },
+            }));
+            await flushMicrotasks();
+        });
+        expect(deleteMcpConnector).not.toHaveBeenCalled();
+        expect(startMcpConnectorOAuth).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole("switch", { name: "Saved Drive connector" })).toBeInTheDocument();
+        expect(screen.getByText(/Authorization was saved, but connector tools were not refreshed/i)).toBeInTheDocument();
+    });
+    it("a late uncommitted poll cannot overwrite the saved callback's newer summary", async () => {
+        let release!: (connector: McpConnectorSummary) => void;
+        vi.mocked(getMcpConnector).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+        await reachAuthStepAndFirstPoll();
+        vi.mocked(getMcpConnector).mockResolvedValue(makeSummary({ name: "Saved Drive", oauthConnected: true, toolCount: 7 }));
+        const popup = vi.mocked(window.open).mock.results.at(-1)!.value as Window;
+        popup.postMessage = vi.fn();
+        await act(async () => {
+            window.dispatchEvent(new MessageEvent("message", { origin: "https://api.example", source: popup,
+                data: { type: "mcp_oauth_result", connectorId: "connector-1", success: false, authorizationSaved: true, catalogueRefreshed: false },
+            }));
+            await flushMicrotasks();
+            release(makeSummary({ oauthConnected: false }));
+            await flushMicrotasks();
+        });
+        expect(deleteMcpConnector).not.toHaveBeenCalled();
+        expect(refreshMcpConnectorTools).not.toHaveBeenCalled();
+        expect(screen.getByRole("switch", { name: "Saved Drive connector" })).toBeInTheDocument();
+    });
     it("stops polling when the component unmounts mid-authorization", async () => {
         await reachAuthStepAndFirstPoll();
         const callsBefore = vi.mocked(getMcpConnector).mock.calls.length;
@@ -242,6 +336,7 @@ describe("ConnectorsPage OAuth poll cancellation", () => {
             await flushMicrotasks();
         });
 
+        expect(deleteMcpConnector).toHaveBeenCalledExactlyOnceWith("connector-1");
         // Modal left the auth step.
         expect(screen.queryByText(/Authentication required/i)).toBeNull();
 
@@ -428,7 +523,8 @@ describe("ConnectorsPage OAuth poll cancellation", () => {
         ).toBeTruthy();
     });
 
-    it("reloads Installed when backend cleanup leaves a connector behind", async () => {
+    it.each(["connector_cleanup_failed", "mcp_refresh_superseded"])(
+      "reloads Installed when creation retains the connector (%s)", async (code) => {
         const connector = makeSummary({
             name: "Retained connector",
             serverUrl: "https://retained.example/mcp",
@@ -441,7 +537,7 @@ describe("ConnectorsPage OAuth poll cancellation", () => {
                 message:
                     "Connector validation failed, and the incomplete connector could not be removed. Remove it from Installed before trying again.",
                 status: 409,
-                code: "connector_cleanup_failed",
+                code,
             }),
         );
 
@@ -466,6 +562,10 @@ describe("ConnectorsPage OAuth poll cancellation", () => {
         });
 
         expect(listMcpConnectors).toHaveBeenCalledTimes(2);
+        if (code === "mcp_refresh_superseded") {
+            expect(screen.getByText("Connector setup changed")).toBeTruthy();
+            expect(deleteMcpConnector).not.toHaveBeenCalled();
+        }
         expect(
             screen.getByRole("switch", { name: "Retained connector connector" }),
         ).toBeTruthy();
@@ -673,7 +773,7 @@ describe("ConnectorsPage suggested connectors", () => {
         );
         expect(startMcpConnectorOAuth).toHaveBeenCalledWith("notion-1");
         expect(refreshMcpConnectorTools).toHaveBeenCalledTimes(1);
-        expect(screen.queryByText("Connector added")).toBeNull();
+        expect(screen.queryByText("Connector setup changed")).toBeNull();
         // Once installed, the preset leaves Discover.
         expect(
             screen.queryByRole("button", { name: "Add Notion connector" }),

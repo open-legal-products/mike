@@ -35,6 +35,7 @@ import { sendServiceFailure } from "../../lib/serviceResult";
 import { dbJobsEnabled } from "../../lib/dbq/runner";
 import { sendObjectDownload } from "../../lib/objectDownload";
 import { normalizeApiKeyProvider } from "../../lib/providerCredentials/index";
+import { McpOAuthCatalogueError } from "../../lib/mcp/errors";
 import { completeUserMcpConnectorOAuth } from "../../lib/mcpConnectors";
 import { conciseMcpErrorMessage } from "../../lib/mcp/errors";
 import {
@@ -172,11 +173,18 @@ function shortHash(value: string) {
 
 function mcpOAuthPopupHtml(payload: {
     success: boolean;
+    authorizationSaved?: boolean;
+    catalogueRefreshed?: boolean;
     connectorId?: string;
     detail?: string;
 }, nonce: string) {
     const targetOrigin = new URL(frontendUrl()).origin;
     const targetUrl = frontendUrl();
+    const saved = payload.authorizationSaved && payload.catalogueRefreshed === false;
+    const heading = saved ? "Authorization saved" : payload.success ? "Authorization complete" : "Authorization failed";
+    const instruction = saved
+        ? "Return to Mike and refresh the connector from Installed. You’re already authorized."
+        : payload.success ? "You can return to Mike." : "Return to Mike and try connecting again.";
     // `detail` carries the attacker-controllable ?error= query value into this
     // inline script. JSON.stringify does not escape "<", so a payload of
     // "</script><script>…" would break out of the script element; escaping
@@ -202,8 +210,8 @@ function mcpOAuthPopupHtml(payload: {
   </head>
   <body>
     <main>
-      <h1>${payload.success ? "Authorization complete" : "Authorization failed"}</h1>
-      <p>${payload.success ? "You can return to Mike." : "Return to Mike and try connecting again."}</p>
+      <h1>${heading}</h1>
+      <p>${instruction}</p>
     </main>
     <script nonce="${nonce}">
       const message = ${message};
@@ -653,6 +661,10 @@ userRouter.post(
                 return void res
                     .status(400)
                     .json({ code: result.code, detail: result.detail });
+            if (result.kind === "superseded") return void res.status(409).json({
+                code: "mcp_refresh_superseded", connectorId: result.connectorId,
+                detail: "Another connector refresh or configuration change superseded this attempt.",
+            });
             if (result.kind === "cleanup")
                 return void res.status(409).json({
                     code: "connector_cleanup_failed",
@@ -829,6 +841,14 @@ userRouter.get("/mcp-connectors/oauth/finish", requireAuth, asyncRoute(async (re
                 ),
             );
     } catch (err) {
+        if (err instanceof McpOAuthCatalogueError) {
+            res.set(mcpOAuthPopupHeaders(nonce)).type("html").send(mcpOAuthPopupHtml({
+                success: false, authorizationSaved: true, catalogueRefreshed: false,
+                connectorId: err.connectorId,
+                detail: "Authorization was saved, but tools were not refreshed. Refresh the connector from Installed; do not repeat authorization.",
+            }, nonce));
+            return;
+        }
         // The popup only ever shows a fixed, sanitized string. The operator
         // gets both the raw message and the concise diagnostic — the SDK
         // embeds entire server response bodies, including HTML error pages,
@@ -1509,6 +1529,9 @@ userRouter.post(
             // is the UPSTREAM server wanting authorization, and the Mike
             // session is fine — 409 says "the connector is not in a state
             // where tools can be listed"; the client keys on `code`.
+            if (result.kind === "superseded") return void res.status(409).json({
+                code: "mcp_refresh_superseded", detail: "Another connector refresh or configuration change superseded this attempt.",
+            });
             if (result.kind === "oauth_required")
                 return void res.status(409).json({
                     code: result.code,
