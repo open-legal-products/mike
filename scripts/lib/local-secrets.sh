@@ -218,6 +218,173 @@ generate_storage_credentials() {
     done
 }
 
+# The bundled Supabase's JWT secret and the two keys signed with it, which
+# docker-compose.yml reads from the compose-root .env. Postgres, Auth and
+# PostgREST accept any token signed with the secret, so each install needs
+# its own: the secrets Supabase publishes and the demo keys signed with them
+# count as unset and are replaced. A key already set to anything else is left
+# alone (docker/supabase-guard.mjs checks at start that the secret signed
+# it). No secret is generated under keys that are already set, because
+# they would stop working: the operator is told to supply the one that
+# signed them. Keys are signed by supabase-keys.mjs with Node, which receives
+# the secret in its environment, never on its command line.
+SUPABASE_DEMO_JWT_SECRET=super-secret-jwt-token-with-at-least-32-characters-long
+# Every JWT secret Supabase publishes: the CLI's, which this stack once
+# hardcoded, and the one in its self-hosting template (docker/.env.example).
+# Keep in step with docker/supabase-guard.mjs.
+SUPABASE_PUBLISHED_JWT_SECRETS=(
+    "$SUPABASE_DEMO_JWT_SECRET"
+    your-super-secret-jwt-token-with-at-least-32-characters-long
+)
+# KEY=role=the published demo key for that role.
+SUPABASE_DEMO_KEYS=(
+    "SUPABASE_PUBLISHABLE_KEY=anon=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0"
+    "SUPABASE_SECRET_KEY=service_role=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU"
+)
+SUPABASE_KEYS_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/supabase-keys.mjs"
+SUPABASE_GUARD_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/docker/supabase-guard.mjs"
+
+# Whether FILE assigns SUPABASE_JWT_SECRET so that Compose and env_value read
+# the same value: on one line, unquoted or plainly quoted, of characters
+# neither treats specially. Compose keeps a `#` with no blank before it,
+# expands `$`, and decodes escapes in double quotes; dotenv does none of
+# that, and a key signed with what dotenv reads would fail the guard.
+supabase_secret_plain() {
+    local file=$1 found first last kind line re
+    local safe='[A-Za-z0-9._~+/=:@%-]+'
+    found=$(dotenv_assignment "$file" SUPABASE_JWT_SECRET)
+    [ -n "$found" ] || return 1
+    IFS=$'\t' read -r first last _ kind _ <<<"$found"
+    { [ "$first" = "$last" ] && [ "$kind" = single ]; } || return 1
+    line=$(sed -n "${first}p" "$file")
+    line=${line%$'\r'}
+    re="^[[:space:]]*(export[[:space:]]+)?SUPABASE_JWT_SECRET=('${safe}'|\"${safe}\"|${safe})[[:space:]]*\$"
+    [[ $line =~ $re ]]
+}
+
+# Succeeds when FILE has no SUPABASE_JWT_SECRET of its own: missing, empty or
+# one Supabase publishes.
+supabase_secret_unset() {
+    local file=$1 published
+    for published in "${SUPABASE_PUBLISHED_JWT_SECRETS[@]}"; do
+        secret_unset "$file" SUPABASE_JWT_SECRET "$published" && return 0
+    done
+    return 1
+}
+
+# Succeeds when VALUE is a JWT issued as "supabase-demo", which every key
+# Supabase publishes is. Only the payload's own `iss` counts, not one nested
+# in another claim, as in runtimeConfig.ts. The key reaches Node in its
+# environment, never on its command line.
+supabase_demo_jwt() {
+    SUPABASE_KEY=$1 node -e '
+        let iss;
+        try {
+            const payload = process.env.SUPABASE_KEY.trim().split(".")[1];
+            iss = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"))?.iss;
+        } catch {}
+        process.exit(iss === "supabase-demo" ? 0 : 1);
+    '
+}
+
+# Succeeds when KEY in FILE is missing, empty, DEMO or any other published
+# demo key.
+supabase_key_unset() {
+    local file=$1 key=$2 demo=$3
+    secret_unset "$file" "$key" "$demo" || supabase_demo_jwt "$(env_value "$file" "$key")"
+}
+
+generate_supabase_keys() {
+    local file=$1
+    local entry key rest role demo secret value set_keys="" name unchecked=""
+    if ! command -v node >/dev/null 2>&1; then
+        echo "Node.js is required to check and sign the bundled Supabase's keys in $file" >&2
+        return 1
+    fi
+    # Compose takes a name set in this shell before the file's value. With one
+    # set to another value, what Compose will use is not what this script
+    # reads, so it writes none of the three and leaves them to the guard at
+    # start: a secret generated here would not sign keys Compose accepts.
+    for name in SUPABASE_JWT_SECRET SUPABASE_SECRET_KEY SUPABASE_PUBLISHABLE_KEY; do
+        if [ -n "${!name+x}" ] && [ "${!name}" != "$(env_value "$file" "$name")" ]; then
+            echo "Supabase keys: not generated or checked, because $name is set in this shell to another value, which docker compose uses instead of the one in $file. supabase-guard checks them at docker compose up."
+            return 0
+        fi
+    done
+    for entry in "${SUPABASE_DEMO_KEYS[@]}"; do
+        key=${entry%%=*}
+        rest=${entry#*=}
+        supabase_key_unset "$file" "$key" "${rest#*=}" || set_keys="$set_keys $key"
+    done
+    if supabase_secret_unset "$file"; then
+        if [ -n "$set_keys" ]; then
+            echo "SUPABASE_JWT_SECRET: not generated, because${set_keys} is already set and would stop working. Set SUPABASE_JWT_SECRET in $file to the secret that signed it (docs/deployment.md, \"The bundled Supabase's JWT secret\")." >&2
+            return 1
+        fi
+        value=$(openssl rand -hex 32) || return 1
+        set_kv "$file" SUPABASE_JWT_SECRET "$value"
+        echo "SUPABASE_JWT_SECRET: generated"
+    else
+        echo "SUPABASE_JWT_SECRET: already set, left alone"
+    fi
+    secret=$(env_value "$file" SUPABASE_JWT_SECRET)
+    for entry in "${SUPABASE_DEMO_KEYS[@]}"; do
+        key=${entry%%=*}
+        rest=${entry#*=}
+        role=${rest%%=*}
+        demo=${rest#*=}
+        if ! supabase_key_unset "$file" "$key" "$demo"; then
+            echo "$key: already set, left alone"
+            continue
+        fi
+        if ! supabase_secret_plain "$file"; then
+            echo "$key: not generated, because Compose may read SUPABASE_JWT_SECRET in $file differently from this script. Write it on one line as SUPABASE_JWT_SECRET=<value>, using only letters, digits and . _ ~ + / = : @ % - (openssl rand -hex 32 prints one), then run this again." >&2
+            return 1
+        fi
+        value=$(SUPABASE_JWT_SECRET=$secret node "$SUPABASE_KEYS_SCRIPT" "$role") || return 1
+        set_kv "$file" "$key" "$value"
+        echo "$key: generated"
+    done
+    # A value kept above may still fail the guard: a key that has expired, is
+    # of the other role or was signed with another secret, or a short secret.
+    # Run the guard on what Compose will give it, so setup fails now with the
+    # fix rather than succeeding and leaving docker compose up to fail. Compose
+    # reads two values this script cannot: a secret that is not plain, and a
+    # key with a `$` reference, which it resolves. Those are left to the guard
+    # at start, and the output says so.
+    if ! supabase_secret_plain "$file"; then
+        unchecked="Compose may read SUPABASE_JWT_SECRET in $file differently from this script"
+    fi
+    case "$(env_value "$file" SUPABASE_SECRET_KEY)$(env_value "$file" SUPABASE_PUBLISHABLE_KEY)" in
+        *'$'*) [ -n "$unchecked" ] || unchecked="Compose resolves the \$ references in the keys in $file, which this script does not" ;;
+    esac
+    if [ -n "$unchecked" ]; then
+        echo "Supabase keys: not checked, because $unchecked. supabase-guard checks them at docker compose up."
+        return 0
+    fi
+    SUPABASE_JWT_SECRET=$secret \
+        SUPABASE_SECRET_KEY=$(env_value "$file" SUPABASE_SECRET_KEY) \
+        SUPABASE_PUBLISHABLE_KEY=$(env_value "$file" SUPABASE_PUBLISHABLE_KEY) \
+        node "$SUPABASE_GUARD_SCRIPT"
+}
+
+# Close FILE to users who are neither its owner nor in its group, before any
+# secret is written to it: `cp .env.example .env` leaves it readable by
+# everyone on the machine. The owner's and the group's access stay as they
+# were. Fails when FILE stays open to them, so that nothing is written.
+restrict_env_file() {
+    local file=$1
+    case ${OSTYPE:-} in msys* | cygwin*) return 0 ;; esac
+    [ "$(ls -ldL "$file" | cut -c8-10)" = "---" ] && return 0
+    chmod o-rwx "$file" 2>/dev/null || true
+    if [ "$(ls -ldL "$file" | cut -c8-10)" = "---" ]; then
+        echo "$file: closed to other users of this machine"
+    else
+        echo "$file: no secrets written, because other users of this machine can read it. Run chmod o-rwx on it as its owner, then run this again." >&2
+        return 1
+    fi
+}
+
 generate_secrets() {
     local file=$1
     local pair key value

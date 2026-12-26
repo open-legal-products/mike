@@ -73,6 +73,44 @@ export function can(
 }
 
 /**
+ * Who may delete an assistant chat. Owners may delete any chat. An editor may
+ * delete a chat they started; authorship never restores write access after a
+ * downgrade to Viewer. DELETE /chat/:chatId and Settings' "Delete all chats"
+ * both ask this, so the bulk action deletes exactly what the single one would.
+ */
+export function canDeleteChat(access: {
+    isCreator: boolean;
+    projectRole: ProjectRole | null | undefined;
+}): boolean {
+    return (
+        can(access.projectRole, "container.delete") ||
+        (access.isCreator && can(access.projectRole, "content.edit"))
+    );
+}
+
+/**
+ * Who may delete a tabular review: an Owner of it, which a project review's
+ * creator is only while they own its project. Shared by the single delete
+ * and Settings' "Delete all tabular reviews".
+ */
+export function canDeleteTabularReview(
+    projectRole: ProjectRole | null | undefined,
+): boolean {
+    return can(projectRole, "container.delete");
+}
+
+/**
+ * Who may delete a skill: an Owner of it (the creator, an organization
+ * Admin by default, or a member an override makes Owner). Shared by
+ * DELETE /skills/:skillId and Settings' "Delete all skills".
+ */
+export function canDeleteSkill(
+    projectRole: ProjectRole | null | undefined,
+): boolean {
+    return can(projectRole, "access.manage");
+}
+
+/**
  * A project the caller can open but not write to is not a missing project.
  * Collapsing "you cannot see this" and "your role is read-only" into one 404
  * told a Viewer their matter had vanished, so every write gate answers 404

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
     can,
+    canDeleteChat,
+    canDeleteTabularReview,
     isProjectRole,
     type Capability,
     type ProjectRole,
@@ -69,5 +71,23 @@ describe("permissions matrix", () => {
         expect(isProjectRole("manager")).toBe(false);
         expect(isProjectRole("member")).toBe(false);
         expect(isProjectRole(undefined)).toBe(false);
+    });
+});
+
+describe("delete rules shared by single and bulk deletes", () => {
+    it("lets an owner delete any chat and an editor only the chats they started", () => {
+        expect(canDeleteChat({ isCreator: false, projectRole: "owner" })).toBe(true);
+        expect(canDeleteChat({ isCreator: true, projectRole: "editor" })).toBe(true);
+        expect(canDeleteChat({ isCreator: false, projectRole: "editor" })).toBe(false);
+        // Authorship never restores write access after a downgrade to Viewer.
+        expect(canDeleteChat({ isCreator: true, projectRole: "viewer" })).toBe(false);
+        expect(canDeleteChat({ isCreator: true, projectRole: null })).toBe(false);
+    });
+
+    it("lets only an owner delete a tabular review", () => {
+        expect(canDeleteTabularReview("owner")).toBe(true);
+        expect(canDeleteTabularReview("editor")).toBe(false);
+        expect(canDeleteTabularReview("viewer")).toBe(false);
+        expect(canDeleteTabularReview(undefined)).toBe(false);
     });
 });

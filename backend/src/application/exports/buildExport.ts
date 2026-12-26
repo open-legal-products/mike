@@ -3,6 +3,10 @@ import { recordAudit } from "../../lib/audit";
 import {
     buildUserAccountExport,
     buildUserChatsExport,
+    buildUserLibraryExport,
+    buildUserPlaybooksExport,
+    buildUserProjectsExport,
+    buildUserSkillsExport,
     buildUserTabularReviewsExport,
     userExportFilename,
 } from "./buildJsonExport";
@@ -11,7 +15,15 @@ import { createDocumentAccessChecker } from "../../lib/access";
 import { selectInBatches } from "../../lib/batchedQuery";
 import { mapWithConcurrency } from "../../lib/concurrency";
 import { attachActiveVersionPaths, downloadFilenameForVersion } from "../../lib/documentVersions";
-import { downloadFile, uploadFile } from "../../lib/storage";
+import {
+    createFileReadStream,
+    deleteFile,
+    downloadFile,
+    headFile,
+    uploadFile,
+    uploadFileFromPath,
+} from "../../lib/storage";
+import { buildEverythingArchive } from "./buildEverythingArchive";
 import type { Db } from "../../lib/supabase";
 import type { ExportBuildRequest } from "./exportContracts";
 import { buildMemoryArchive } from "../../lib/memory/archive";
@@ -36,7 +48,30 @@ const JSON_EXPORT_AUDIT_ACTIONS: Record<JsonExportType, string> = {
     account: "export.account",
     chats: "export.chats",
     "tabular-reviews": "export.tabular",
+    projects: "export.projects",
+    library: "export.library",
+    playbooks: "export.playbooks",
+    skills: "export.skills",
 };
+/** The builder for each JSON export, looked up when a job runs. */
+function jsonExportBuilder(type: JsonExportType) {
+    switch (type) {
+        case "account":
+            return buildUserAccountExport;
+        case "chats":
+            return buildUserChatsExport;
+        case "tabular-reviews":
+            return buildUserTabularReviewsExport;
+        case "projects":
+            return buildUserProjectsExport;
+        case "library":
+            return buildUserLibraryExport;
+        case "playbooks":
+            return buildUserPlaybooksExport;
+        case "skills":
+            return buildUserSkillsExport;
+    }
+}
 async function buildJsonExport(
     db: Db,
     userId: string,
@@ -44,12 +79,7 @@ async function buildJsonExport(
     type: JsonExportType,
     orgId: string | null,
 ): Promise<ExportArtifact> {
-    const data =
-        type === "account"
-            ? await buildUserAccountExport(db, userId, userEmail, orgId)
-            : type === "chats"
-              ? await buildUserChatsExport(db, userId, userEmail, orgId)
-              : await buildUserTabularReviewsExport(db, userId, userEmail, orgId);
+    const data = await jsonExportBuilder(type)(db, userId, userEmail, orgId);
     return {
         body: Buffer.from(JSON.stringify(data, null, 2), "utf8"),
         filename: userExportFilename(type, userId, orgId),
@@ -195,6 +225,34 @@ export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Reco
         !(await memberDataActionAllowed(db, userId, orgId, "export"))) {
         throw new NonRetryableJobError(`[export.build] exports are not allowed for this member in ${orgId}`);
     }
+    if (type === "everything-zip") {
+        const parts = await buildEverythingArchive(
+            db,
+            { jobId: job.id, userId, userEmail, orgId },
+            {
+                head: headFile,
+                open: createFileReadStream,
+                upload: (key, filePath, contentType) => uploadFileFromPath(key, filePath, contentType),
+                remove: deleteFile,
+            },
+        );
+        await recordAudit(db, {
+            userId,
+            userEmail,
+            // The workspace exported, so activity history files it there.
+            orgId,
+            action: "export.everything",
+            surface: "account",
+        });
+        // The first part is the artifact older readers know; `parts` lists
+        // them all, and the download route serves each by number.
+        return {
+            storage_path: parts[0].storage_path,
+            filename: parts[0].filename,
+            content_type: "application/zip",
+            parts,
+        };
+    }
     const artifact = type === "audit-csv"
         ? await buildAuditCsvExport(db, job, userId, userEmail)
         : type === "documents-zip"
@@ -214,6 +272,8 @@ export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Reco
         await recordAudit(db, {
             userId,
             userEmail,
+            // The workspace exported, so activity history files it there.
+            orgId,
             action: "export.memory",
             surface: "account",
         });
@@ -222,6 +282,8 @@ export async function buildExport(db: Db, job: ExportBuildRequest): Promise<Reco
         await recordAudit(db, {
             userId,
             userEmail,
+            // The workspace exported, so activity history files it there.
+            orgId,
             action: JSON_EXPORT_AUDIT_ACTIONS[type],
             surface: "account",
         });

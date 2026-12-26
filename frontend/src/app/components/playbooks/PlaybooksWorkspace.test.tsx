@@ -1248,11 +1248,11 @@ describe("playbooks page", () => {
       await screen.findByRole("menuitem", { name: "All Outcomes" }),
     );
 
-    // A running review offers no delete.
+    // A running review can be deleted too: the delete stops it first.
     fireEvent.contextMenu(
       within(table).getByRole("button", { name: "busy.docx" }).closest('[role="row"]')!,
     );
-    expect(await screen.findByRole("menuitem", { name: "Delete" })).toHaveAttribute(
+    expect(await screen.findByRole("menuitem", { name: "Delete" })).not.toHaveAttribute(
       "aria-disabled",
       "true",
     );

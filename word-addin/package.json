@@ -72,6 +72,8 @@
     "webpack-dev-server": "^6.1.0"
   },
   "overrides": {
+    "css-select": "^7.0.0",
+    "htmlparser2": "^11.0.0",
     "@xmldom/xmldom": "^0.9.12",
     "adm-zip": "^0.6.1",
     "compression": "1.8.2",

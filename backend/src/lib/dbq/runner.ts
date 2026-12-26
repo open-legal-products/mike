@@ -17,6 +17,7 @@ import { AppError } from "../appError";
 import { createServerSupabase } from "../supabase";
 import { jobErrorMessage } from "./jobError";
 import { runIsolated } from "./jobScope";
+import { exportArtifactPaths } from "./exportJob";
 import { deleteFile } from "../storage";
 import { mapWithConcurrency } from "../concurrency";
 import { mutateInBatches } from "../batchedQuery";
@@ -517,10 +518,10 @@ export async function runDbJobRetentionSweep(
         // Objects are removed a few at a time rather than one after another,
         // and the rows whose object is gone are deleted together.
         const removable = await mapWithConcurrency(rows, STORAGE_DELETE_CONCURRENCY, async (row) => {
-            const path = row.result?.storage_path;
-            if (typeof path === "string" && path.length > 0) {
+            const paths = exportArtifactPaths(row.result);
+            if (paths.length > 0) {
                 try {
-                    await deleteStoredFile(path);
+                    for (const path of paths) await deleteStoredFile(path);
                 } catch (err) {
                     // Keep the row so the next sweep retries the file delete.
                     console.error("[dbq] export artifact delete failed", {

@@ -501,7 +501,7 @@ describe("playbook access and autosave", () => {
     // Only the caller's own runs are reported.
     expect(await playbookRunStatuses("someone", ["live"], db)).toEqual([]);
   });
-  it("deletes the caller's finished run, but not a running one or another person's", async () => {
+  it("deletes the caller's runs, stopping a running one first, but not another person's", async () => {
     const { db, tables } = database([book()]);
     const now = new Date().toISOString();
     const stored = (id: string, status: string, userId = "owner") => ({
@@ -515,40 +515,28 @@ describe("playbook access and autosave", () => {
       started_at: now,
       updated_at: now,
     });
-    const silent = new Date(Date.now() - 10 * 60_000).toISOString();
     tables.playbook_runs.push(
       stored("done", "completed"),
       stored("busy", "running"),
       stored("theirs", "completed", "someone"),
-      { ...stored("queued", "running"), started_at: silent, updated_at: silent },
+      stored("queued", "running"),
     );
-    tables.db_jobs = [{ dedupe_key: "playbook.review:queued", status: "running" }];
+    tables.db_jobs = [
+      { id: "j1", dedupe_key: "playbook.review:busy", status: "running", payload: {} },
+      { id: "j2", dedupe_key: "playbook.review:queued", status: "pending", payload: {} },
+    ];
 
     await deletePlaybookRun("owner", "done", db);
-    expect(tables.playbook_runs.map((run) => run.id)).toEqual([
-      "busy",
-      "theirs",
-      "queued",
-    ]);
-    await expect(deletePlaybookRun("owner", "busy", db)).rejects.toMatchObject({
-      status: 409,
-    });
-    // A job still holds it, so it will write to the run.
-    await expect(deletePlaybookRun("owner", "queued", db)).rejects.toMatchObject({
-      status: 409,
-    });
-    tables.db_jobs = [];
+    await deletePlaybookRun("owner", "busy", db);
+    await deletePlaybookRun("owner", "queued", db);
     await expect(deletePlaybookRun("owner", "theirs", db)).rejects.toMatchObject({
       status: 404,
     });
-    expect(tables.playbook_runs.map((run) => run.id)).toEqual([
-      "busy",
-      "theirs",
-      "queued",
+    expect(tables.playbook_runs.map((run) => run.id)).toEqual(["theirs"]);
+    // The waiting job is gone; the running one is told to stop.
+    expect(tables.db_jobs).toEqual([
+      { id: "j1", dedupe_key: "playbook.review:busy", status: "running", payload: { canceled: true } },
     ]);
-    // With its job gone it is interrupted, and can be deleted.
-    await deletePlaybookRun("owner", "queued", db);
-    expect(tables.playbook_runs.map((run) => run.id)).toEqual(["busy", "theirs"]);
   });
   it("pages the caller's runs for History, named after their playbooks", async () => {
     const { db, tables } = database([book()]);
@@ -741,7 +729,8 @@ describe("playbook access and autosave", () => {
 
         await expect(review(db, { signal: turn.signal })).rejects.toThrow();
 
-        expect(completeText.mock.lastCall?.[0].abortSignal).toBe(turn.signal);
+        // The model's signal follows the turn (and the run's deletion too).
+        expect(completeText.mock.lastCall?.[0].abortSignal?.aborted).toBe(true);
         // A review stopped while the model answers never prepares an edit; one
         // stopped during the download prepares it, then deletes that upload.
         expect(docs.prepareDocumentReviewEdits).toHaveBeenCalledTimes(

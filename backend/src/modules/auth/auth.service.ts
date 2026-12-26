@@ -207,6 +207,62 @@ export function startGoogleOAuth(client: SupabaseClient, redirectTo: string) {
   });
 }
 
+/**
+ * The address a BROWSER uses for a URL Auth's client built.
+ *
+ * The client builds the Google start URL from SUPABASE_URL, which is where
+ * this server reaches Auth. In the bundled Compose stack that is the
+ * gateway's internal listener (http://gateway:8001), a name no browser can
+ * resolve. When SUPABASE_PUBLIC_URL says where browsers reach Auth, a URL
+ * under SUPABASE_URL is moved there, keeping its path and query (the PKCE
+ * challenge is in the query). Anything else is returned unchanged, as is
+ * everything when SUPABASE_PUBLIC_URL is unset: a hosted project has one
+ * address for both.
+ */
+export function browserAuthUrl(
+  url: string,
+  env: { SUPABASE_URL?: string; SUPABASE_PUBLIC_URL?: string } = process.env,
+): string {
+  const internal = httpBase(env.SUPABASE_URL);
+  const external = httpBase(env.SUPABASE_PUBLIC_URL);
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    return url;
+  }
+  if (!internal || !external || target.origin !== internal.origin) return url;
+  // Origins are compared parsed: the client drops a default port
+  // (https://auth.internal:443 becomes https://auth.internal), so the
+  // strings need not match.
+  const under =
+    target.pathname === internal.path ||
+    target.pathname.startsWith(`${internal.path}/`);
+  if (!under) return url;
+  if (internal.origin === external.origin && internal.path === external.path) {
+    return url;
+  }
+  return (
+    external.origin +
+    external.path +
+    target.pathname.slice(internal.path.length) +
+    target.search +
+    target.hash
+  );
+}
+
+/** An http(s) base address as its origin and its path without a trailing slash. */
+function httpBase(value: string | undefined): { origin: string; path: string } | null {
+  if (!value?.trim()) return null;
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return { origin: parsed.origin, path: parsed.pathname.replace(/\/+$/, "") };
+  } catch {
+    return null;
+  }
+}
+
 export const ssoRequestSchema = z.object({
   provider: z.literal("sso"),
   email: z.string().trim().toLowerCase().email().max(320),

@@ -19,6 +19,7 @@ import { wipeMemoryFiles as wipeMemoryFilesBatch } from "../../lib/memory/files"
 import { dbJobsEnabled } from "../../lib/dbq/runner";
 import { deleteFilesBestEffort } from "../../lib/storage";
 import type { Db } from "../../lib/supabase";
+import { playbookImportJobKey, playbookReviewJobKey } from "../playbooks/playbooks.service";
 
 /** `in(...)` travels in the request URL; 50 uuids stay under the gateway's limit. */
 const BATCH_SIZE = 50;
@@ -116,6 +117,47 @@ export async function deleteOrgDocuments(db: Db, orgId: string): Promise<number>
     });
 }
 
+/**
+ * The organization's library: every member's files and templates outside
+ * any project, and the folders they are filed in. Project documents and
+ * skill assets stay with their project or skill.
+ */
+export async function deleteOrgLibrary(db: Db, orgId: string): Promise<number> {
+    let deleted = 0;
+    for (let round = 0; round < MAX_ROUNDS; round += 1) {
+        // library_kind is never null; "skill_asset" rows are a skill's.
+        const { data, error } = await db
+            .from("documents")
+            .select("id")
+            .eq("org_id", orgId)
+            .is("project_id", null)
+            .is("skill_id", null)
+            .in("library_kind", ["file", "template"])
+            .limit(BATCH_SIZE);
+        if (error) fail("Failed to load organization library documents");
+        const ids = ((data ?? []) as { id?: unknown }[])
+            .map((row) => row.id)
+            .filter((id): id is string => typeof id === "string" && id.length > 0);
+        if (ids.length === 0) {
+            // A folder delete cascades to the folders inside it.
+            const folders = await db.from("library_folders").delete().eq("org_id", orgId);
+            if (folders.error) fail("Failed to delete organization library folders");
+            return deleted;
+        }
+        const keys = await captureInlineDocumentCleanup(db, { documentIds: ids });
+        const deletion = await db
+            .from("documents")
+            .delete()
+            .eq("org_id", orgId)
+            .is("project_id", null)
+            .in("id", ids);
+        if (deletion.error) fail("Failed to delete organization library documents");
+        await completeInlineDocumentCleanup(db, keys);
+        deleted += ids.length;
+    }
+    return fail("Failed to finish deleting organization library documents");
+}
+
 /** Every tabular review the organization owns, with its cells and chats. */
 export async function deleteOrgTabularReviews(
     db: Db,
@@ -165,9 +207,9 @@ async function inlinePlaybookStorageKeys(
 
 /**
  * Every playbook the organization owns, public or private, with its runs,
- * supplementary documents, shares and files, then the finished import
- * records that name it. An import still compiling keeps its record so its
- * own progress updates have a row to land on.
+ * supplementary documents, shares and files, then its import records. A
+ * review still running or an import still compiling is stopped first
+ * (public.cancel_db_jobs), and writes nothing once its row is gone.
  */
 export async function deleteOrgPlaybooks(
     db: Db,
@@ -175,6 +217,7 @@ export async function deleteOrgPlaybooks(
 ): Promise<number> {
     const deleted = await purgeOrgTable(db, "playbooks", orgId, async (ids) => {
         const keys = await inlinePlaybookStorageKeys(db, orgId, ids);
+        await cancelRunningPlaybookWork(db, "playbook_runs", "playbook_id", ids);
         // Runs, sources, shares and overrides cascade in this statement.
         const { error } = await db
             .from("playbooks")
@@ -185,13 +228,33 @@ export async function deleteOrgPlaybooks(
         await deleteFilesBestEffort(keys, "org-playbook-purge");
     });
 
+    await cancelRunningPlaybookWork(db, "playbook_imports", "org_id", [orgId]);
     const { error } = await db
         .from("playbook_imports")
         .delete()
-        .eq("org_id", orgId)
-        .neq("status", "running");
+        .eq("org_id", orgId);
     if (error) fail("Failed to delete organization playbook imports");
     return deleted;
+}
+
+/** Cancel the jobs of the running reviews or imports matched. */
+async function cancelRunningPlaybookWork(
+    db: Db,
+    table: "playbook_runs" | "playbook_imports",
+    column: string,
+    values: string[],
+): Promise<void> {
+    const { data, error } = await db
+        .from(table)
+        .select("id")
+        .in(column, values)
+        .eq("status", "running");
+    if (error) fail(`Failed to load running ${table}`);
+    const ids = ((data ?? []) as { id: string }[]).map((row) => row.id);
+    if (ids.length === 0) return;
+    const key = table === "playbook_runs" ? playbookReviewJobKey : playbookImportJobKey;
+    const cancel = await db.rpc("cancel_db_jobs", { p_dedupe_keys: ids.map(key) });
+    if (cancel.error) fail("Failed to stop running playbook work");
 }
 
 /**

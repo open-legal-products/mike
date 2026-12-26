@@ -157,8 +157,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
         tabId: "privacy-data",
         tab: "Privacy & Data",
         title: "Export data",
-        description: "Download your chats, tabular reviews, account JSON and memory.",
-        keywords: ["download", "backup", "export chats", "export reviews", "json", "take my data", "data portability", "gdpr", "archive", "copy of my data"],
+        description: "Download all your data, or your chats, projects, library, tabular reviews, playbooks, skills or memory.",
+        keywords: ["download", "backup", "export all", "export chats", "export projects", "export library", "export reviews", "export playbooks", "export skills", "json", "take my data", "data portability", "gdpr", "archive", "copy of my data"],
         href: "/settings/privacy-data#export-data",
     },
     {
@@ -166,8 +166,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
         tabId: "privacy-data",
         tab: "Privacy & Data",
         title: "Delete data",
-        description: "Delete all your chats, tabular reviews, projects or memory.",
-        keywords: ["delete chats", "delete all chats", "clear history", "delete projects", "delete reviews", "delete memory", "wipe", "erase", "purge", "remove data", "clear everything", "gdpr"],
+        description: "Delete all your data, or all your chats, projects, library, tabular reviews, playbooks, skills or memory.",
+        keywords: ["delete chats", "delete all chats", "clear history", "delete projects", "delete library", "delete files", "delete reviews", "delete playbooks", "delete skills", "delete memory", "delete all data", "wipe", "erase", "purge", "remove data", "clear everything", "gdpr"],
         href: "/settings/privacy-data#delete-data",
     },
 

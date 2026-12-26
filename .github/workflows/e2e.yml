@@ -81,8 +81,8 @@ jobs:
       NEXT_PUBLIC_SENTRY_DISABLED: "true"
       E2E_WORKERS: "2"
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           check-latest: true
@@ -94,7 +94,7 @@ jobs:
       # Placed before the installs so hashFiles never walks node_modules.
       - name: Cache Next.js build
         if: matrix.renderer == 'production'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/frontend/.next/cache
           # Generate a new cache whenever packages or source files change.
@@ -140,7 +140,7 @@ jobs:
           esac
           npx playwright test --project=synthetic "${filter[@]}" \
             ${{ matrix.renderer == 'development' && '--retries=0 --trace=retain-on-failure' || '' }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: assistant-streaming-${{ matrix.renderer }}-${{ matrix.group }}
@@ -176,9 +176,9 @@ jobs:
       ANTHROPIC_API_KEY: e2e-local-key
       ANTHROPIC_BASE_URL: http://127.0.0.1:4141/v1
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           check-latest: true
@@ -188,7 +188,7 @@ jobs:
       # Placed before the installs so hashFiles never walks node_modules.
       - name: Cache Next.js build
         if: matrix.renderer == 'production'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/frontend/.next/cache
           # Generate a new cache whenever packages or source files change.
@@ -295,7 +295,7 @@ jobs:
       # past 10 min in 1 of ~6 runs (the serial step never exceeded 2.5 min
       # across 82 runs), which a merge gate can't afford.
       - name: Start local Supabase
-        uses: supabase/setup-cli@v3
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
           # Keep CI reproducible and avoid the GitHub API call needed to resolve
           # `latest`, which can fail when the shared runner hits its rate limit.
@@ -421,16 +421,21 @@ jobs:
       # Onboarding and dynamic routes are warmed too: with parallel workers on
       # a throttled CPU, a route's first `next dev` compile overran a 15 s
       # navigation wait (/projects/[id] in one run; /onboarding/profile while
-      # three workers signed in at once in another), and stress runs have zero
-      # retries. A placeholder id is enough to compile a dynamic route; its
-      # status code doesn't matter here.
+      # three workers signed in at once in another; /onboarding/models, the
+      # last onboarding step, took 14.2 s in a third), and stress runs have
+      # zero retries. Every route a spec opens belongs here: one left out
+      # compiles during the tests instead. A placeholder id is enough to
+      # compile a dynamic route; its status code doesn't matter here.
       - name: Warm development routes
         if: matrix.renderer == 'development'
         run: |
-          for route in login onboarding/profile onboarding/practice assistant projects tabular-reviews skills settings; do
+          for route in login onboarding/profile onboarding/practice onboarding/invitations \
+            onboarding/models assistant projects tabular-reviews skills settings \
+            settings/byok settings/connectors; do
             curl --fail --silent --max-time 120 "http://localhost:3000/$route" > /dev/null
           done
-          for route in assistant/chat/warm projects/warm projects/warm/assistant/chat/warm \
+          for route in assistant/chat/warm projects/warm projects/warm/assistant \
+            projects/warm/assistant/chat projects/warm/assistant/chat/warm \
             projects/warm/folders/warm projects/warm/tabular-reviews/warm tabular-reviews/warm \
             skills/assistant/warm skills/tabular-review/warm; do
             curl --silent --max-time 180 --output /dev/null "http://localhost:3000/$route" &
@@ -457,7 +462,7 @@ jobs:
 
       # always() (not !cancelled()) so the report still uploads when the job is
       # cancelled by the timeout — that's exactly when you most need the traces.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: playwright-report-${{ matrix.renderer }}

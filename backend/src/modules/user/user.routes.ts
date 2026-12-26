@@ -33,7 +33,7 @@ import { createServerSupabase, type Db } from "../../lib/supabase";
 import { sendInternalError } from "../../lib/httpError";
 import { sendServiceFailure } from "../../lib/serviceResult";
 import { dbJobsEnabled } from "../../lib/dbq/runner";
-import { buildContentDisposition } from "../../lib/storage";
+import { sendObjectDownload } from "../../lib/objectDownload";
 import { normalizeApiKeyProvider } from "../../lib/providerCredentials/index";
 import { completeUserMcpConnectorOAuth } from "../../lib/mcpConnectors";
 import { conciseMcpErrorMessage } from "../../lib/mcp/errors";
@@ -94,8 +94,12 @@ import {
 import {
     deletePrivateMemories,
     deleteUserChats,
+    deleteUserLibrary,
+    deleteUserPlaybooks,
     deleteUserProjectsData,
+    deleteUserSkills,
     deleteUserTabularReviews,
+    deleteUserWorkspaceData,
 } from "../../application/accounts/clearAccountData";
 import { deleteUserAccount, describeAccountDeletionBlockers } from "../../application/accounts/deleteAccount";
 import {
@@ -1607,22 +1611,26 @@ async function dataActionWorkspace(
 }
 
 // DELETE /user/chats?workspace=
+// Deletes what the caller could delete one chat at a time and answers
+// { deleted, kept }: a chat they started where they are now a Viewer stays.
 userRouter.delete(
     "/chats",
     requireAuth,
     requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
         const userId = res.locals.userId as string;
+        const userEmail = res.locals.userEmail as string | undefined;
         const db = createServerSupabase();
         const workspace = await dataActionWorkspace(db, userId, req.query.workspace, "delete", res);
         if (!workspace) return;
-        const result = await deleteUserChats(db, userId, workspace.orgId);
+        const result = await deleteUserChats(db, userId, userEmail, workspace.orgId);
         if (!result.ok) return void sendInternalError(res, result.error);
-        res.status(204).send();
+        res.json({ deleted: result.deleted, kept: result.kept });
     }),
 );
 
 // DELETE /user/projects?workspace=
+// Answers { deleted, kept }, like the other bulk deletes; kept is always 0.
 userRouter.delete(
     "/projects",
     requireAuth,
@@ -1634,13 +1642,35 @@ userRouter.delete(
         if (!workspace) return;
         const result = await deleteUserProjectsData(db, userId, workspace.orgId);
         if (!result.ok) return void sendInternalError(res, result.error);
-        res.status(204).send();
+        res.json({ deleted: result.deleted, kept: result.kept });
     }),
 );
 
 // DELETE /user/tabular-reviews?workspace=
+// Deletes the caller's reviews they Own and answers { deleted, kept }: one
+// in a project where they are an Editor or Viewer stays.
 userRouter.delete(
     "/tabular-reviews",
+    requireAuth,
+    requireMfaIfEnrolled,
+    asyncRoute(async (req, res) => {
+        const userId = res.locals.userId as string;
+        const userEmail = res.locals.userEmail as string | undefined;
+        const db = createServerSupabase();
+        const workspace = await dataActionWorkspace(db, userId, req.query.workspace, "delete", res);
+        if (!workspace) return;
+        const result = await deleteUserTabularReviews(db, userId, userEmail, workspace.orgId);
+        if (!result.ok) return void sendInternalError(res, result.error);
+        res.json({ deleted: result.deleted, kept: result.kept });
+    }),
+);
+
+// DELETE /user/library?workspace=
+// Every library file and template the user keeps in the workspace, and its
+// folders. Project documents and skill assets are not the library's.
+// Answers { deleted, kept }, like the other bulk deletes; kept is always 0.
+userRouter.delete(
+    "/library",
     requireAuth,
     requireMfaIfEnrolled,
     asyncRoute(async (req, res) => {
@@ -1648,9 +1678,73 @@ userRouter.delete(
         const db = createServerSupabase();
         const workspace = await dataActionWorkspace(db, userId, req.query.workspace, "delete", res);
         if (!workspace) return;
-        const result = await deleteUserTabularReviews(db, userId, workspace.orgId);
+        const result = await deleteUserLibrary(db, userId, workspace.orgId);
         if (!result.ok) return void sendInternalError(res, result.error);
-        res.status(204).send();
+        res.json({ deleted: result.deleted, kept: result.kept });
+    }),
+);
+
+// DELETE /user/playbooks?workspace=
+// The playbooks the user created in the workspace, the reviews they ran
+// there and their finished imports. Deletes what the caller could delete
+// one at a time and answers { deleted, kept }: a playbook they no longer
+// own, or a review still running, stays.
+userRouter.delete(
+    "/playbooks",
+    requireAuth,
+    requireMfaIfEnrolled,
+    asyncRoute(async (req, res) => {
+        const userId = res.locals.userId as string;
+        const db = createServerSupabase();
+        const workspace = await dataActionWorkspace(db, userId, req.query.workspace, "delete", res);
+        if (!workspace) return;
+        const userEmail = res.locals.userEmail as string | undefined;
+        const result = await deleteUserPlaybooks(db, userId, userEmail, workspace.orgId);
+        if (!result.ok) return void sendInternalError(res, result.error);
+        res.json({ deleted: result.deleted, kept: result.kept });
+    }),
+);
+
+// DELETE /user/skills?workspace=
+// The skills the user created in the workspace, with their assets. Answers
+// { deleted, kept }: a skill they are no longer an Owner of stays.
+userRouter.delete(
+    "/skills",
+    requireAuth,
+    requireMfaIfEnrolled,
+    asyncRoute(async (req, res) => {
+        const userId = res.locals.userId as string;
+        const db = createServerSupabase();
+        const workspace = await dataActionWorkspace(db, userId, req.query.workspace, "delete", res);
+        if (!workspace) return;
+        const userEmail = res.locals.userEmail as string | undefined;
+        const result = await deleteUserSkills(db, userId, userEmail, workspace.orgId);
+        if (!result.ok) return void sendInternalError(res, result.error);
+        res.json({ deleted: result.deleted, kept: result.kept });
+    }),
+);
+
+// DELETE /user/data?workspace=
+// Everything each DELETE route here reaches, in one request: the user's
+// projects, chats, tabular reviews, library, playbooks, skills and memory
+// in the workspace. The account itself stays. Answers what each kind
+// deleted and kept, { projects, chats, tabular_reviews, library, playbooks,
+// skills, exports }, each { deleted, kept }: an export still being built is
+// canceled.
+userRouter.delete(
+    "/data",
+    requireAuth,
+    requireMfaIfEnrolled,
+    asyncRoute(async (req, res) => {
+        const userId = res.locals.userId as string;
+        const userEmail = res.locals.userEmail as string | undefined;
+        const db = createServerSupabase();
+        const workspace = await dataActionWorkspace(db, userId, req.query.workspace, "delete", res);
+        if (!workspace) return;
+        const result = await deleteUserWorkspaceData(db, userId, userEmail, workspace.orgId);
+        if (!result.ok) return void sendInternalError(res, result.error);
+        const { ok: _ok, ...outcome } = result;
+        res.json(outcome);
     }),
 );
 
@@ -1761,7 +1855,9 @@ userRouter.get(
     }),
 );
 
-// GET /user/exports/:exportId/download — stream the finished artifact.
+// GET /user/exports/:exportId/download — stream the finished artifact, whatever
+// its size: a documents ZIP or an "Export all" part can be far past what Mike
+// reads into memory.
 // Authenticated + ownership-checked on every request (unlike /download/:token,
 // which only serves paths backed by a document_versions row and would 404 on
 // an export artifact); artifacts expire after 24h.
@@ -1773,10 +1869,16 @@ userRouter.get(
         setOperation("export.build");
         const userId = res.locals.userId as string;
         const db = createServerSupabase();
+        // ?part=N picks one part of an archive split into parts.
+        const rawPart = req.query.part;
+        const part = rawPart === undefined ? 1 : Number(rawPart);
+        if (!Number.isInteger(part) || part < 1)
+            return void res.status(400).json({ detail: "part must be a positive whole number" });
         const result = await loadUserExportArtifact(
             db,
             req.params.exportId,
             userId,
+            part,
         );
         if (!result.ok)
             return void res.status(404).json({
@@ -1785,12 +1887,7 @@ userRouter.get(
                         ? "Export expired"
                         : "Export not found",
             });
-        res.setHeader("Content-Type", result.contentType);
-        res.setHeader(
-            "Content-Disposition",
-            buildContentDisposition("attachment", result.filename),
-        );
-        res.send(result.body);
+        await sendObjectDownload(req, res, result.download);
     }),
 );
 

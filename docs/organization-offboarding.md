@@ -109,8 +109,14 @@ creation events.
 
 Audit access does not grant content access. Titles, details and links for
 inaccessible private work are redacted before search, sorting and CSV export.
-Account erasure removes personal history and anonymizes the actor on retained
-organization events.
+Account erasure removes personal history: events outside any organization and
+those of the personal workspace. A team organization's events are the
+organization's record and keep the actor's identifier and email after the
+account is deleted, so the log still shows who opened private content, changed
+a role or left. The actor columns are not foreign keys; apply
+`20261222_01_retain_audit_actor.sql` before deploying the backend that relies
+on this. Attribution blanked by deletions before that migration cannot be
+restored from the application.
 
 ## Deleting and restoring an organization
 

@@ -55,6 +55,7 @@ export {
     deleteOrgProjects,
     deleteOrgSkills,
     deleteOrgDocuments,
+    deleteOrgLibrary,
     deleteOrgTabularReviews,
     deleteOrgChats,
     deleteOrgMemories,

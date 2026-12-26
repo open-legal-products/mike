@@ -1,4 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Rows a co-editor built from documents the exporter cannot read.
+const hiddenRowIds = vi.hoisted(() => new Set<string>());
+vi.mock("../../../modules/tabular/tabular.service", () => ({
+    loadReviewRows: async (_db: unknown, reviewId: string) => [
+        { id: `row-${reviewId}`, review_id: reviewId },
+        { id: `row-shared-${reviewId}`, review_id: reviewId },
+    ],
+    filterReadableReviewRows: async (_db: unknown, rows: { id: string }[]) => ({
+        rows: rows.filter((row) => !hiddenRowIds.has(row.id)),
+        readableDocumentIds: new Set<string>(),
+    }),
+}));
 import {
     buildUserAccountExport,
     buildUserChatsExport,
@@ -57,7 +70,8 @@ function fixtures(): Record<string, Row[]> {
         chats,
         chat_messages: chats.map((row) => ({ id: `message-${row.id}`, chat_id: row.id })),
         tabular_reviews: reviews,
-        tabular_cells: reviews.map((row) => ({ id: `cell-${row.id}`, review_id: row.id })),
+        tabular_review_rows: reviews.map((row) => ({ id: `row-${row.id}`, review_id: row.id })),
+        tabular_cells: reviews.map((row) => ({ id: `cell-${row.id}`, review_id: row.id, row_id: `row-${row.id}` })),
         tabular_review_chats: [
             ...reviews.map((row) => resource(`thread-${row.id}`, { review_id: row.id })),
             resource("orphan-thread", { review_id: "missing-review" }),
@@ -67,6 +81,41 @@ function fixtures(): Record<string, Row[]> {
 }
 
 describe("exports enforce current read access", () => {
+    it("leaves out the cells of review rows the exporter cannot read", async () => {
+        const tables = fixtures();
+        tables.tabular_cells.push({
+            id: "cell-colleague-private",
+            review_id: "review-personal",
+            row_id: "row-shared-review-personal",
+        });
+        // The rows themselves, and the documents they draw on, stay out too.
+        tables.tabular_review_rows = [
+            { id: "row-review-personal", review_id: "review-personal", sort_index: 0 },
+            { id: "row-shared-review-personal", review_id: "review-personal", sort_index: 1 },
+        ];
+        tables.tabular_review_row_sources = [
+            { row_id: "row-review-personal", document_id: "doc-mine" },
+            { row_id: "row-shared-review-personal", document_id: "doc-colleague-private" },
+        ];
+        hiddenRowIds.add("row-shared-review-personal");
+        try {
+            const { db } = makeExportDb(tables);
+            const reviews = await buildUserTabularReviewsExport(db, userId, email, null);
+            expect(ids(reviews.tabular_cells)).toEqual(["cell-review-personal"]);
+            expect(ids(reviews.tabular_review_rows)).toEqual(["row-review-personal"]);
+            expect(reviews.tabular_review_row_sources.map((row) => row.document_id)).toEqual(["doc-mine"]);
+            const account = await buildUserAccountExport(db, userId, email, null);
+            expect(ids(account.tabular_cells)).toEqual(["cell-review-personal"]);
+            expect(ids(account.tabular_review_rows)).toEqual(["row-review-personal"]);
+        } finally {
+            hiddenRowIds.clear();
+        }
+        // Readable again, exported again.
+        const { db } = makeExportDb(tables);
+        const reviews = await buildUserTabularReviewsExport(db, userId, email, null);
+        expect(ids(reviews.tabular_cells).sort()).toEqual(["cell-colleague-private", "cell-review-personal"]);
+    });
+
     it("authorizes a project's chats with one project verdict, not one per chat", async () => {
         const tables = fixtures();
         tables.projects.push(resource("project-busy", { org_id: "current-org", user_id: "colleague", visibility: "organization" }));
@@ -217,7 +266,7 @@ describe("exports enforce current read access", () => {
         expect(ids(result.word_addin_chats.messages)).toEqual(["word-message"]);
         // Nothing of the Personal Word chat reaches an organization's export.
         const firm = await buildUserChatsExport(db, userId, undefined, "current-org");
-        expect(firm.word_addin_chats).toEqual({ documents: [], chats: [], messages: [] });
+        expect(firm.word_addin_chats).toEqual({ documents: [], chats: [], messages: [], document_edits: [] });
     });
 
     it("exports each Word chat with its own workspace", async () => {

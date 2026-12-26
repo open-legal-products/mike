@@ -366,6 +366,10 @@ app.delete("/user/account", dataDeleteLimiter);
 app.delete("/user/chats", dataDeleteLimiter);
 app.delete("/user/projects", dataDeleteLimiter);
 app.delete("/user/tabular-reviews", dataDeleteLimiter);
+app.delete("/user/library", dataDeleteLimiter);
+app.delete("/user/playbooks", dataDeleteLimiter);
+app.delete("/user/skills", dataDeleteLimiter);
+app.delete("/user/data", dataDeleteLimiter);
 
 // Registered ahead of the global JSON parser: the filesystem storage driver's
 // signed PUT streams its body straight to disk (see downloads.routes.ts), so

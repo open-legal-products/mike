@@ -56,15 +56,6 @@ const DELETE_ROWS: {
       "This will permanently delete assistant, project and tabular review chat history across the organization, for every member. Consider exporting anything you need to keep first. This action cannot be undone.",
   },
   {
-    kind: "tabular-reviews",
-    label: "Delete all tabular reviews",
-    description:
-      "Permanently delete every tabular review in the organization, including cells and review chats.",
-    title: "Delete all organization tabular reviews?",
-    message:
-      "This will permanently delete every tabular review in the organization, including their cells and review chats, for every member. Consider exporting anything you need to keep first. This action cannot be undone.",
-  },
-  {
     kind: "projects",
     label: "Delete all projects",
     description:
@@ -74,6 +65,24 @@ const DELETE_ROWS: {
       "This will permanently delete every project in the organization, including their documents, chats, and tabular reviews, for every member. Consider exporting anything you need to keep first. This action cannot be undone.",
   },
   {
+    kind: "library",
+    label: "Delete all library files",
+    description:
+      "Permanently delete every file, template and folder in the organization's library.",
+    title: "Delete the organization's library?",
+    message:
+      "This will permanently delete every file and template in the organization's library, with their folders and version history, for every member. Documents in projects and skills are not affected. Consider exporting anything you need to keep first. This action cannot be undone.",
+  },
+  {
+    kind: "tabular-reviews",
+    label: "Delete all tabular reviews",
+    description:
+      "Permanently delete every tabular review in the organization, including cells and review chats.",
+    title: "Delete all organization tabular reviews?",
+    message:
+      "This will permanently delete every tabular review in the organization, including their cells and review chats, for every member. Consider exporting anything you need to keep first. This action cannot be undone.",
+  },
+  {
     kind: "playbooks",
     label: "Delete all playbooks",
     description:
@@ -81,6 +90,15 @@ const DELETE_ROWS: {
     title: "Delete all organization playbooks?",
     message:
       "This will permanently delete every playbook in the organization, public and private, including their review history and reference documents, for every member. Consider exporting anything you need to keep first. This action cannot be undone.",
+  },
+  {
+    kind: "skills",
+    label: "Delete all skills",
+    description:
+      "Permanently delete every skill in the organization, including its assets and quick actions.",
+    title: "Delete all organization skills?",
+    message:
+      "This will permanently delete every skill in the organization, including their assets and the quick actions that use them, for every member. Consider exporting anything you need to keep first. This action cannot be undone.",
   },
   {
     kind: "memories",
@@ -102,13 +120,13 @@ const POLICY_ROWS: {
     key: "allow_member_exports",
     label: "Let members export their data",
     description: (orgName) =>
-      `Members can export their own chats, tabular reviews, projects and memory in ${orgName} from Settings › Privacy & Data. Owners always can.`,
+      `Members can export their own chats, projects, library, tabular reviews, playbooks, skills and memory in ${orgName} from Settings › Privacy & Data. Owners always can.`,
   },
   {
     key: "allow_member_deletes",
     label: "Let members delete their data in bulk",
     description: (orgName) =>
-      `Members can delete all of their own chats, tabular reviews, projects or memory in ${orgName} at once. Deleting one item at a time is not affected.`,
+      `Members can delete all of their own chats, projects, library, tabular reviews, playbooks, skills or memory in ${orgName} at once. Deleting one item at a time is not affected.`,
   },
 ];
 

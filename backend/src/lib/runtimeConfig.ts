@@ -349,6 +349,25 @@ function onPath(name: string, pathValue = ""): boolean {
   });
 }
 
+/**
+ * The first of the URLs users reach this deployment by that is not a
+ * loopback address, or null while it serves only the machine it runs on. An
+ * unparsable value is not known to be loopback.
+ */
+function nonLoopbackPublicUrl(env: NodeJS.ProcessEnv): string | null {
+  for (const name of ["FRONTEND_URL", "API_PUBLIC_URL"] as const) {
+    const raw = env[name]?.trim();
+    if (!raw) continue;
+    try {
+      if (LOOPBACK_HOST.test(new URL(raw).hostname)) continue;
+    } catch {
+      // Fall through: not known to be loopback.
+    }
+    return name;
+  }
+  return null;
+}
+
 // Every Supabase demo key is a JWT with `iss: "supabase-demo"`, signed with
 // the demo secret published in Supabase's own docs.
 function isSupabaseDemoKey(value: string | undefined): boolean {
@@ -451,11 +470,14 @@ export function validateRuntimeConfiguration(
     );
   }
 
-  if (env.NODE_ENV === "production") {
-    // docker-compose.yml and `supabase start` ship anon/service_role JWTs
-    // signed with Supabase's published demo secret. A server that accepts
-    // them accepts a service_role token anyone can mint, which bypasses
-    // row-level security on every document.
+  // `supabase start` ships anon/service_role JWTs signed with Supabase's
+  // published demo secret (docker-compose.yml did too). A Supabase that
+  // accepts them accepts a service_role token anyone can mint, which bypasses
+  // row-level security on every document. They are tolerated only for a
+  // development stack that serves its own machine: production, or a public
+  // URL anywhere else, means others can reach the gateway as well.
+  const publicUrl = nonLoopbackPublicUrl(env);
+  if (env.NODE_ENV === "production" || publicUrl) {
     const supabaseKeyNames = [
       "SUPABASE_SECRET_KEY",
       env.SUPABASE_PUBLISHABLE_KEY?.trim()
@@ -463,11 +485,12 @@ export function validateRuntimeConfiguration(
         : "SUPABASE_ANON_KEY",
     ];
     for (const name of supabaseKeyNames) {
-      if (isSupabaseDemoKey(env[name])) {
-        errors.push(
-          `${name} is a published Supabase demo key; use your Supabase project's own keys in production (for a local run, set NODE_ENV=development; docs/deployment.md)`,
-        );
-      }
+      if (!isSupabaseDemoKey(env[name])) continue;
+      errors.push(
+        env.NODE_ENV === "production"
+          ? `${name} is a published Supabase demo key; use your Supabase project's own keys in production (for a local run, set NODE_ENV=development; docs/deployment.md)`
+          : `${name} is a published Supabase demo key, and ${publicUrl} is not a loopback address, so anyone who can reach the Supabase gateway could sign a service_role token. For the bundled Compose Supabase, run npm run setup:secrets; otherwise use your Supabase project's own keys (docs/deployment.md)`,
+      );
     }
   }
 

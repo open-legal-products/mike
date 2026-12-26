@@ -71,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Full history: the baseline schema is read straight out of git
           # (`git show $BASELINE_REF:backend/schema.sql`), and the migration
@@ -81,7 +81,7 @@ jobs:
 
       # Pinned to match stack-tests.yml so both workflows test against the
       # same Postgres; bump the two together.
-      - uses: supabase/setup-cli@v3
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
           version: 2.108.0
 

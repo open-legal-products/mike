@@ -750,6 +750,7 @@ describe("organization workspace", () => {
         ["tabular-reviews", "tabular_reviews"],
         ["projects", "projects"],
         ["playbooks", "playbooks"],
+        ["skills", "skills"],
     ])("lets an owner delete all organization %s", async (kind, table) => {
         expect(
             tables[table].filter((row) => row.org_id === "org-1").length,
@@ -762,6 +763,34 @@ describe("organization workspace", () => {
         expect(tables.organizations).toHaveLength(1);
         expect(tables.audit_events.at(-1)).toMatchObject({
             action: "org.data.deleted",
+        });
+    });
+
+    it("lets an owner delete the organization's library and nothing filed elsewhere", async () => {
+        tables.documents = [
+            { id: "library-file", user_id: "member-1", org_id: "org-1", project_id: null, skill_id: null, library_kind: "file" },
+            { id: "library-template", user_id: "owner-1", org_id: "org-1", project_id: null, skill_id: null, library_kind: "template" },
+            { id: "project-doc", user_id: "member-1", org_id: "org-1", project_id: "proj-1", skill_id: null, library_kind: "file" },
+            { id: "skill-asset", user_id: "owner-1", org_id: "org-1", project_id: null, skill_id: "skill-1", library_kind: "skill_asset" },
+            { id: "personal-file", user_id: "member-1", org_id: null, project_id: null, skill_id: null, library_kind: "file" },
+        ];
+        tables.library_folders = [
+            { id: "org-folder", user_id: "member-1", org_id: "org-1" },
+            { id: "personal-folder", user_id: "member-1", org_id: null },
+        ];
+        const res = await request(app)
+            .delete("/orgs/org-1/data/library")
+            .set(...AUTH);
+        expect(res.status).toBe(204);
+        expect(tables.documents.map((row) => row.id)).toEqual([
+            "project-doc",
+            "skill-asset",
+            "personal-file",
+        ]);
+        expect(tables.library_folders.map((row) => row.id)).toEqual(["personal-folder"]);
+        expect(tables.audit_events.at(-1)).toMatchObject({
+            action: "org.data.deleted",
+            detail: { org_id: "org-1", kind: "library" },
         });
     });
 
