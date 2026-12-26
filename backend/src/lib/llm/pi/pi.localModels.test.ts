@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 /** A local endpoint that writes each step's text in small pieces, as prose only. */
-async function localModel(steps: string[]) {
+async function localModel(steps: string[], finishReason = "stop") {
   const server = await startLoopbackProvider((_request, res: ServerResponse) => {
     const text = steps[server.requests.length - 1] ?? "";
     sseHead(res);
@@ -33,7 +33,7 @@ async function localModel(steps: string[]) {
     }
     completionsChunk(res, {
       id: "c",
-      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
       usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
     });
     completionsChunk(res, "[DONE]");
@@ -75,6 +75,30 @@ const READ = {
 };
 
 describe("a tolerant local model", () => {
+  it.each([true, false])("keeps the output limit without running a partial call (tools declared: %s)", async (hasTools) => {
+    const server = await localModel([
+      'Checking. <tool_call>{"name":"read_document","arguments":{"doc_id":"d1',
+    ], "length");
+    const r = recorder();
+    const runTools = vi.fn(async () => []);
+    const result = await streamPi({
+      model: "local-qwen",
+      systemPrompt: "S",
+      messages: [{ role: "user", content: "Read d123" }],
+      tools: hasTools ? [READ] : undefined,
+      callbacks: r.callbacks,
+      runTools,
+    });
+
+    expect(runTools).not.toHaveBeenCalled();
+    expect(r.of("call")).toEqual([]);
+    expect(r.of("usage")).toEqual(["length"]);
+    expect(server.requests).toHaveLength(1);
+    expect(result.fullText).toContain("Checking. ");
+    expect(result.fullText).toContain("output limit");
+    expect(result.fullText).not.toContain("tool_call");
+  });
+
   it("runs a tool call it wrote as prose, showing neither the markup nor the thinking", async () => {
     const server = await localModel([
       '<think>Which document?</think>Let me look.\n<tool_call>{"name":"read_document","arguments":{"doc_id":"d1"}}</tool_call>',

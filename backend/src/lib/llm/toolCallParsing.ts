@@ -182,7 +182,11 @@ export function deduplicateToolCalls(
 export function parseTextToolCalls(
   text: string,
   iteration: number,
+  finishReason?: string,
 ): NormalizedToolCall[] {
+  // Repair can close a string halfway through a document ID or an amount.
+  // Once the provider reports truncation, no call inferred from this text is safe.
+  if (finishReason === "length") return [];
   const dsmlCalls = parseDsmlToolCalls(text, iteration);
   if (dsmlCalls.length) return deduplicateToolCalls(dsmlCalls);
   if (

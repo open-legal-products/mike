@@ -18,8 +18,11 @@ import type { NormalizedToolCall } from "../types";
 import type { StepSink } from "./sink";
 import type { PiAi } from "./load";
 
-function recoveredCalls(text: string): PiAi.ToolCall[] {
-  const calls: NormalizedToolCall[] = parseTextToolCalls(text, 0);
+function recoveredCalls(
+  text: string,
+  stopReason: PiAi.AssistantMessage["stopReason"],
+): PiAi.ToolCall[] {
+  const calls: NormalizedToolCall[] = parseTextToolCalls(text, 0, stopReason);
   return collapseTrademarkOwnerCalls(calls).map((call) => ({
     type: "toolCall",
     id: call.id,
@@ -111,7 +114,9 @@ class StreamingTolerance implements StepSink {
     this.route(this.think.flush());
     this.show(this.markup.flush());
     const recovered =
-      !this.sawProviderToolCall && this.rawText ? recoveredCalls(this.rawText) : [];
+      !this.sawProviderToolCall && this.rawText
+        ? recoveredCalls(this.rawText, message.stopReason)
+        : [];
     for (const call of recovered) {
       this.next.toolInputStart({ id: call.id, name: call.name });
       this.next.toolCall(call);
@@ -155,7 +160,7 @@ class BufferedTolerance implements StepSink {
     const tagReasoning = [...fed.reasoning, ...flushed.reasoning].join("");
     const visibleRaw = [...fed.content, ...flushed.content].join("");
     // Only mine the text when the provider reported no tool call itself.
-    const recovered = providerCalls.length ? [] : recoveredCalls(visibleRaw);
+    const recovered = providerCalls.length ? [] : recoveredCalls(visibleRaw, message.stopReason);
     const markup = new TextToolMarkupFilter();
     const visible = markup.feed(visibleRaw) + markup.flush();
 
