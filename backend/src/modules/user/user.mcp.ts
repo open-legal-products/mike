@@ -6,10 +6,12 @@
 // in the route: it is inseparable from the popup-HTML/CSP response it renders.
 
 import {
+    ConnectorInputError,
     ConnectorSetupError,
     createUserMcpConnector,
     deleteUserMcpConnector,
     getUserMcpConnector,
+    isCompleteMcpOAuthClient,
     listUserMcpConnectors,
     McpOAuthRequiredError,
     mcpConnectorSetupInstructions,
@@ -100,6 +102,9 @@ export async function createMcpConnector(
         serverUrl: string;
         bearerToken: string | null;
         headers: Record<string, unknown> | undefined;
+        oauthClientId?: string | null;
+        oauthClientSecret?: string | null;
+        oauthScopes?: string | null;
     },
 ): Promise<
     | { ok: true; connector: unknown; oauthRequired: boolean }
@@ -115,7 +120,15 @@ export async function createMcpConnector(
     const { userId } = owner;
     let createdConnectorId: string | null = null;
     try {
-        if (!params.bearerToken?.trim()) {
+        // A client the person entered stands in for the operator's.
+        if (
+            !params.bearerToken?.trim() &&
+            !isCompleteMcpOAuthClient({
+                serverUrl: params.serverUrl,
+                clientId: params.oauthClientId,
+                hasSecret: !!params.oauthClientSecret?.trim(),
+            })
+        ) {
             const setupInstructions = mcpConnectorSetupInstructions(
                 params.serverUrl,
             );
@@ -165,8 +178,9 @@ export async function createMcpConnector(
             throw err;
         }
     } catch (err) {
-        // Setup instructions are the answer the user needs, not a failure.
-        if (err instanceof ConnectorSetupError) {
+        // Setup instructions, or what to change in the settings, are the
+        // answer the user needs, not a failure.
+        if (err instanceof ConnectorSetupError || err instanceof ConnectorInputError) {
             return {
                 ok: false,
                 kind: "setup",
@@ -188,7 +202,11 @@ export async function updateMcpConnector(
     userId: string,
     connectorId: string,
     updates: Parameters<typeof updateUserMcpConnector>[2],
-): Promise<{ ok: true; connector: unknown } | { ok: false; error: unknown }> {
+): Promise<
+    | { ok: true; connector: unknown }
+    | { ok: false; kind: "invalid"; code: string; detail: string }
+    | { ok: false; kind: "failed"; error: unknown }
+> {
     try {
         const connector = await updateUserMcpConnector(
             userId,
@@ -198,12 +216,16 @@ export async function updateMcpConnector(
         );
         return { ok: true, connector };
     } catch (err) {
+        // Fixed sentences this repo authors: what the person should change.
+        if (err instanceof ConnectorInputError) {
+            return { ok: false, kind: "invalid", code: err.code, detail: err.message };
+        }
         const failure = reportMcpFailure(
             "[user/mcp-connectors] update failed",
             mcpFailure("mcp.setup_failed", "connector update failed", err),
             { userId, connectorId },
         );
-        return { ok: false, error: failure };
+        return { ok: false, kind: "failed", error: failure };
     }
 }
 

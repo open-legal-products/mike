@@ -21,6 +21,12 @@ export type McpConnectorSummary = {
     hasAuthConfig: boolean;
     customHeaderKeys: string[];
     oauthConnected: boolean;
+    /** The OAuth client ID the person entered, or null when Mike registers itself. */
+    oauthClientId: string | null;
+    /** The scopes sign-in asks for exactly, or null for the server's own. */
+    oauthScopes: string | null;
+    /** Whether a secret is saved with that client. */
+    hasOAuthClientSecret: boolean;
     toolPolicy: Record<string, unknown>;
     tools: McpToolSummary[];
     toolCount: number;
@@ -69,6 +75,13 @@ export type ConnectorRow = {
     encrypted_auth_config: string | null;
     auth_config_iv: string | null;
     auth_config_tag: string | null;
+    /** The OAuth client the person entered; null lets Mike register itself. */
+    oauth_client_id?: string | null;
+    /** The scopes the person entered; null asks for the server's own (and offline_access when offered). */
+    oauth_scopes?: string | null;
+    encrypted_oauth_client_secret?: string | null;
+    oauth_client_secret_iv?: string | null;
+    oauth_client_secret_tag?: string | null;
     created_at: string;
     updated_at: string;
 };
@@ -101,6 +114,11 @@ export type OAuthTokenRow = {
 export type OAuthStateConfig = {
     codeVerifier: string;
     redirectUri: string;
+    /**
+     * The connector's OAuth settings when sign-in started (see
+     * `oauthSettingsKey`); a callback for other settings is refused.
+     */
+    settings?: string;
     authorizationServer?: string;
     tokenEndpoint?: string;
     clientId?: string;

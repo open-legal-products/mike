@@ -10,6 +10,7 @@ import { recordStoredCredentialUse } from "../storedCredentials";
 import {
     authConfigPatch,
     decryptAuthConfig,
+    encryptString,
     guardedFetch,
     headersForAuth,
     loadConnector,
@@ -24,6 +25,7 @@ import {
     validateRemoteMcpUrl,
 } from "./client";
 import {
+    applyMcpOAuthClientChange,
     completeMcpConnectorOAuthAuthorization,
     DbMcpOAuthProvider,
     discoverOAuthMetadata,
@@ -32,6 +34,7 @@ import {
     startUserMcpConnectorOAuth,
 } from "./oauth";
 import {
+    ConnectorInputError,
     formatMcpErrorForAgent,
     mcpToolResultErrorMessage,
     sanitizeMcpToolErrorResult,
@@ -219,6 +222,54 @@ export async function getUserMcpConnector(
     );
 }
 
+const MAX_OAUTH_CLIENT_FIELD_CHARS = 512;
+
+/** A trimmed client ID or secret, or null for an empty one. */
+function oauthClientField(value: string | null | undefined, label: string): string | null {
+    const trimmed = value?.trim() ?? "";
+    if (!trimmed) return null;
+    if (trimmed.length > MAX_OAUTH_CLIENT_FIELD_CHARS || /\s/.test(trimmed)) {
+        throw new ConnectorInputError(`The OAuth ${label} is not valid.`);
+    }
+    return trimmed;
+}
+
+const MAX_OAUTH_SCOPES_CHARS = 1024;
+
+/**
+ * The scopes as one space-separated string (RFC 6749 section 3.3), or null for
+ * none. Commas and runs of whitespace separate scopes too, so a pasted list
+ * works; a scope may not hold a quote, a backslash or a control character.
+ */
+function oauthScopesField(value: string | null | undefined): string | null {
+    const scopes = (value ?? "").split(/[\s,]+/).filter(Boolean);
+    if (scopes.length === 0) return null;
+    const joined = [...new Set(scopes)].join(" ");
+    if (
+        joined.length > MAX_OAUTH_SCOPES_CHARS ||
+        scopes.some((scope) => !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(scope))
+    ) {
+        throw new ConnectorInputError("The OAuth scopes are not valid.");
+    }
+    return joined;
+}
+
+function oauthClientSecretColumns(secret: string | null) {
+    if (!secret) {
+        return {
+            encrypted_oauth_client_secret: null,
+            oauth_client_secret_iv: null,
+            oauth_client_secret_tag: null,
+        };
+    }
+    const sealed = encryptString(secret);
+    return {
+        encrypted_oauth_client_secret: sealed.encrypted,
+        oauth_client_secret_iv: sealed.iv,
+        oauth_client_secret_tag: sealed.tag,
+    };
+}
+
 export async function createUserMcpConnector(
     owner: ConnectorOwner,
     input: {
@@ -226,11 +277,23 @@ export async function createUserMcpConnector(
         serverUrl: string;
         bearerToken?: string | null;
         headers?: Record<string, unknown>;
+        /** The client its authorization server registered for Mike, if any. */
+        oauthClientId?: string | null;
+        /** Only for a confidential client. */
+        oauthClientSecret?: string | null;
+        /** The scopes sign-in asks for exactly; empty asks for the server's own. */
+        oauthScopes?: string | null;
     },
     db: Db = createServerSupabase(),
 ): Promise<McpConnectorSummary> {
     const name = input.name.trim().slice(0, 80);
     if (!name) throw new Error("Connector name is required.");
+    const oauthClientId = oauthClientField(input.oauthClientId, "client ID");
+    const oauthClientSecret = oauthClientField(input.oauthClientSecret, "client secret");
+    if (oauthClientSecret && !oauthClientId) {
+        throw new ConnectorInputError("An OAuth client secret needs its client ID.");
+    }
+    const oauthScopes = oauthScopesField(input.oauthScopes);
     const serverUrl = await validateRemoteMcpUrl(input.serverUrl.trim());
     const headers = validateCustomHeaders(input.headers);
     const auth = authConfigPatch({
@@ -251,6 +314,9 @@ export async function createUserMcpConnector(
             enabled: true,
             tool_policy: {},
             ...auth,
+            oauth_client_id: oauthClientId,
+            ...oauthClientSecretColumns(oauthClientSecret),
+            oauth_scopes: oauthScopes,
         })
         .select("*")
         .single();
@@ -269,6 +335,12 @@ export async function updateUserMcpConnector(
         readOnly?: boolean;
         bearerToken?: string | null;
         headers?: Record<string, unknown>;
+        /** A value sets the client, null or "" goes back to registration. */
+        oauthClientId?: string | null;
+        /** A value sets the secret, null or "" removes it; left out, it stays. */
+        oauthClientSecret?: string | null;
+        /** A value sets the scopes, null or "" asks for the server's own. */
+        oauthScopes?: string | null;
     },
     db: Db = createServerSupabase(),
 ): Promise<McpConnectorSummary> {
@@ -277,11 +349,16 @@ export async function updateUserMcpConnector(
     };
     if (typeof input.name === "string") {
         const name = input.name.trim().slice(0, 80);
-        if (!name) throw new Error("Connector name is required.");
+        if (!name) throw new ConnectorInputError("Connector name is required.");
         update.name = name;
     }
+    // Another server (origin) gets neither the sign-in nor the client secret
+    // made for the old one.
+    let movedOrigin = false;
     if (typeof input.serverUrl === "string") {
         update.server_url = await validateRemoteMcpUrl(input.serverUrl.trim());
+        const current = await loadConnector(userId, connectorId, db);
+        movedOrigin = new URL(current.server_url).origin !== new URL(update.server_url as string).origin;
     }
     if (typeof input.enabled === "boolean") {
         update.enabled = input.enabled;
@@ -312,6 +389,48 @@ export async function updateUserMcpConnector(
         else if (current?.auth_type !== "oauth") update.auth_type = "none";
     }
 
+    let clientChange: Parameters<typeof applyMcpOAuthClientChange>[2] | null = null;
+    if ("oauthClientId" in input || "oauthClientSecret" in input || "oauthScopes" in input) {
+        const current = await loadConnector(userId, connectorId, db);
+        const currentId = current.oauth_client_id ?? null;
+        const nextId =
+            "oauthClientId" in input
+                ? oauthClientField(input.oauthClientId, "client ID")
+                : currentId;
+        const currentScopes = current.oauth_scopes ?? null;
+        const nextScopes =
+            "oauthScopes" in input ? oauthScopesField(input.oauthScopes) : currentScopes;
+        if (nextScopes !== currentScopes) update.oauth_scopes = nextScopes;
+        // Other scopes only take effect at the next sign-in, so a scope change
+        // signs the connector out just as a new client does.
+        const newClient = nextId !== currentId || movedOrigin;
+        const clientChanged = newClient || nextScopes !== currentScopes;
+        // A new client never inherits the previous client's secret.
+        const nextSecret =
+            "oauthClientSecret" in input
+                ? oauthClientField(input.oauthClientSecret, "client secret")
+                : newClient
+                  ? null
+                  : undefined;
+        if (nextSecret && !nextId) {
+            throw new ConnectorInputError("An OAuth client secret needs its client ID.");
+        }
+        update.oauth_client_id = nextId;
+        if (nextSecret !== undefined) {
+            Object.assign(update, oauthClientSecretColumns(nextSecret));
+        }
+        clientChange = { clientChanged, clientId: nextId, clientSecret: nextSecret };
+    } else if (movedOrigin) {
+        Object.assign(update, oauthClientSecretColumns(null));
+        clientChange = { clientChanged: true, clientId: null, clientSecret: null };
+    }
+
+    // Sign the connector out before saving settings that need a new sign-in:
+    // if that fails nothing is saved, so a retry still sees the change. The
+    // other order would leave the old sign-in behind settings that match.
+    if (clientChange?.clientChanged) {
+        await applyMcpOAuthClientChange(db, connectorId, clientChange);
+    }
     const { data, error } = await db
         .from("user_mcp_connectors")
         .update(update)
@@ -320,6 +439,15 @@ export async function updateUserMcpConnector(
         .select("*")
         .single();
     if (error) throw error;
+    // A new secret for the same client goes to the sign-in only once saved.
+    // After a change that signs out, sweep again: a sign-in that finished
+    // between the first sweep and the save would otherwise survive (one that
+    // finishes later sees the new settings and removes its own grant).
+    if (clientChange) {
+        await applyMcpOAuthClientChange(db, connectorId, clientChange, {
+            pendingStates: false,
+        });
+    }
     return getUserMcpConnector(userId, connectorId, db).catch(() =>
         toConnectorSummary(data as ConnectorRow),
     );

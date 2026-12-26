@@ -224,6 +224,17 @@ export function sanitizeMcpToolErrorResult(result: unknown): UnknownRecord {
 }
 
 /**
+ * A connector setting the person entered that cannot be kept, with a fixed
+ * sentence saying what to change. An answer, not a failure: not reported.
+ */
+export class ConnectorInputError extends AppError {
+    readonly code = "validation_failed";
+    constructor(message: string) {
+        super("mcp.invalid_input", message);
+    }
+}
+
+/**
  * A connector cannot start because THIS DEPLOYMENT is missing operator-side
  * configuration: an OAuth client for a provider that refuses to register one
  * dynamically (Google, Slack), so no amount of clicking will get past it.

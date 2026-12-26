@@ -78,7 +78,7 @@ export function NewCustomMcpModal({
                 // interrupt, so it stays uncancellable. "auth" now offers a
                 // Cancel button: COOP can sever the popup so the flow may never
                 // report a result on its own, and the user needs a reliable
-                // escape hatch instead of waiting out the five-minute timeout.
+                // escape hatch instead of waiting out the ten-minute timeout.
                 step === "working"
                     ? false
                     : {
@@ -97,7 +97,10 @@ export function NewCustomMcpModal({
                     }
                 />
             ) : (
-                <div className="min-h-0 flex-1 space-y-4 pb-4">
+                <div
+                    data-modal-scroll="vertical"
+                    className="min-h-0 flex-1 space-y-4 overflow-y-auto pb-4"
+                >
                     <McpConnectorForm
                         idPrefix="new-mcp"
                         draft={draft}

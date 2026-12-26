@@ -165,6 +165,42 @@ async function seedResourceMetadataUrl(
     }
 }
 
+/**
+ * The scopes to ask for when the MCP server lists its own and its
+ * authorization server offers `offline_access`: the server's scopes plus
+ * `offline_access`, so the sign-in returns a refresh token and renews itself
+ * instead of expiring with its first access token. Undefined leaves the scope
+ * to the SDK (the server's scopes as they are), as before: when the server
+ * lists none, when the authorization server does not offer `offline_access`
+ * (Google and Slack, which have their own way to ask), or when either
+ * document cannot be read.
+ */
+async function scopeWithOfflineAccess(
+    resourceMetadataUrl: URL | undefined,
+): Promise<string | undefined> {
+    if (!resourceMetadataUrl) return undefined;
+    try {
+        const resource = await fetchJson(resourceMetadataUrl.toString());
+        const scopes = Array.isArray(resource.scopes_supported)
+            ? resource.scopes_supported.filter(
+                  (scope): scope is string => typeof scope === "string" && scope.length > 0,
+              )
+            : [];
+        const servers = resource.authorization_servers;
+        const authorizationServer =
+            Array.isArray(servers) && typeof servers[0] === "string" ? servers[0] : null;
+        if (!scopes.length || !authorizationServer) return undefined;
+        if (scopes.includes("offline_access")) return undefined;
+        const metadata = await fetchAuthorizationServerMetadata(authorizationServer);
+        const offered =
+            Array.isArray(metadata.scopes_supported) &&
+            metadata.scopes_supported.includes("offline_access");
+        return offered ? [...scopes, "offline_access"].join(" ") : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 async function fetchAuthorizationServerMetadata(
     authorizationServer: string,
 ): Promise<Record<string, unknown>> {
@@ -252,6 +288,27 @@ function oauthClientEnvFor(serverUrl: string) {
             (prefix ? process.env[`${prefix}_SCOPE`] : undefined) ||
             process.env.MCP_OAUTH_DEFAULT_SCOPE,
     };
+}
+
+/**
+ * The scopes the person entered for this connector, or else the ones the
+ * operator configured. The person's scopes are asked for exactly as entered:
+ * nothing is added to them.
+ */
+/**
+ * The settings a sign-in belongs to: another client, other scopes or another
+ * server origin need a new one.
+ */
+export function oauthSettingsKey(connector: ConnectorRow): string {
+    return JSON.stringify([
+        connector.oauth_client_id ?? null,
+        connector.oauth_scopes ?? null,
+        new URL(connector.server_url).origin,
+    ]);
+}
+
+function configuredScope(connector: ConnectorRow): string | undefined {
+    return connector.oauth_scopes?.trim() || oauthClientEnvFor(connector.server_url).scope || undefined;
 }
 
 function hasConfiguredCredential(value: string | undefined): value is string {
@@ -368,8 +425,121 @@ function tokenSecretPatch(prefix: string, value?: string | null) {
     };
 }
 
+/**
+ * The OAuth client the person entered for this connector, if any. It takes
+ * precedence over dynamic registration and over an operator client: the
+ * person entered it because the server's administrator registered Mike there.
+ */
+function providedClient(
+    connector: ConnectorRow,
+): OAuthClientInformationMixed | undefined {
+    const clientId = connector.oauth_client_id?.trim();
+    const hasSecret = !!connector.encrypted_oauth_client_secret;
+    // An ID without the secret its provider requires (Google, Slack) is not
+    // a client Mike can use: the operator's client, if any, still applies.
+    if (!isCompleteMcpOAuthClient({ serverUrl: connector.server_url, clientId, hasSecret })) return undefined;
+    const clientSecret = hasSecret
+        ? decryptString(
+              connector.encrypted_oauth_client_secret ?? null,
+              connector.oauth_client_secret_iv ?? null,
+              connector.oauth_client_secret_tag ?? null,
+          )
+        : null;
+    // A secret that no longer decrypts (the encryption key changed) would
+    // otherwise be dropped silently, and the server would refuse the client.
+    if (hasSecret && !clientSecret) {
+        throw new ConnectorSetupError(
+            "Mike can no longer read this connector's client secret. Enter it again in the connector's settings.",
+        );
+    }
+    return { client_id: clientId!, ...(clientSecret ? { client_secret: clientSecret } : {}) };
+}
+
+/**
+ * Whether an entered client is complete enough for the server's provider:
+ * Google and Slack issue only confidential clients, so theirs needs a secret.
+ */
+export function isCompleteMcpOAuthClient(client: {
+    serverUrl: string;
+    clientId: string | null | undefined;
+    hasSecret: boolean;
+}): boolean {
+    if (!client.clientId?.trim()) return false;
+    return (
+        !mcpOAuthProviderFor(client.serverUrl)?.requiresClientSecret ||
+        client.hasSecret
+    );
+}
+
+/**
+ * Keeps the connector's sign-in in step with a change to its entered client.
+ * A sign-in belongs to the client it was made with: another client (or going
+ * back to registration) signs the connector out. A new secret for the same
+ * client replaces the copy refreshes use, so the sign-in keeps working.
+ */
+export async function applyMcpOAuthClientChange(
+    db: Db,
+    connectorId: string,
+    change: { clientChanged: boolean; clientId: string | null; clientSecret?: string | null },
+    options: {
+        /**
+         * Off for the sweep after the settings are saved: a pending sign-in
+         * may already be for the new settings, and one for the old settings
+         * is refused at its callback anyway.
+         */
+        pendingStates?: boolean;
+    } = {},
+) {
+    if (change.clientChanged) {
+        // A sign-in started with the old settings must not finish either.
+        if (options.pendingStates !== false) {
+            const { error: stateError } = await db
+                .from("user_mcp_oauth_states")
+                .delete()
+                .eq("connector_id", connectorId);
+            if (stateError) throw stateError;
+        }
+        const { error } = await db
+            .from("user_mcp_oauth_tokens")
+            .delete()
+            .eq("connector_id", connectorId);
+        if (error) throw error;
+        return;
+    }
+    if (change.clientSecret === undefined || !change.clientId) return;
+    const { error } = await db
+        .from("user_mcp_oauth_tokens")
+        .update({
+            ...tokenSecretPatch("client_secret", change.clientSecret),
+            updated_at: new Date().toISOString(),
+        })
+        .eq("connector_id", connectorId)
+        .eq("client_id", change.clientId);
+    if (error) throw error;
+}
+
+/** The answer for a server that has no client for Mike and cannot register one. */
+function registrationUnavailable(serverUrl: string) {
+    let host = serverUrl;
+    try {
+        host = new URL(serverUrl).host;
+    } catch {
+        // The URL was validated before; keep the raw value if it is odd.
+    }
+    return new ConnectorSetupError(
+        `${host} does not let Mike register itself. Ask its administrator for a client for Mike, then enter its client ID in the connector's settings.`,
+    );
+}
+
+/**
+ * Stores a refreshed token over the grant it was refreshed from. An update,
+ * never an insert: a settings change that signed the connector out deleted
+ * the row, and a refresh that was in flight must not bring it back, nor
+ * overwrite a newer grant.
+ */
 async function storeOAuthToken(
     connectorId: string,
+    grantId: string | undefined,
     config: Omit<OAuthStateConfig, "codeVerifier" | "redirectUri">,
     token: Record<string, unknown>,
     db: Db,
@@ -389,7 +559,8 @@ async function storeOAuthToken(
               existing.refresh_token_tag,
           )
         : null;
-    const clientSecret = config.clientSecret;
+    // No client_id or client secret: a refresh does not change the client,
+    // and a secret replaced while it was in flight must stay replaced.
     const row = {
         connector_id: connectorId,
         ...tokenSecretPatch("access_token", accessToken),
@@ -402,15 +573,19 @@ async function storeOAuthToken(
             : null,
         authorization_server: config.authorizationServer,
         token_endpoint: config.tokenEndpoint,
-        client_id: config.clientId,
-        ...tokenSecretPatch("client_secret", clientSecret),
         resource: config.resource,
         updated_at: new Date().toISOString(),
     };
-    const { error } = await db
+    let write = db
         .from("user_mcp_oauth_tokens")
-        .upsert(row, { onConflict: "connector_id" });
+        .update(row)
+        .eq("connector_id", connectorId);
+    if (grantId) write = write.eq("grant_id", grantId);
+    const { data: written, error } = await write.select("connector_id");
     if (error) throw error;
+    if (!written?.length) {
+        throw new McpOAuthRequiredError("OAuth reconnect is required for this MCP server.");
+    }
     // No updated_at: this runs only on a token refresh, which the background
     // job does with nobody using the connector, and the idle cleanup
     // (lib/storedCredentials.ts) reads the connector's updated_at as its
@@ -512,6 +687,7 @@ export async function refreshOAuthAccessToken(row: OAuthTokenRow, db: Db) {
     const token = (await response.json()) as Record<string, unknown>;
     await storeOAuthToken(
         row.connector_id,
+        row.grant_id,
         {
             authorizationServer: row.authorization_server ?? "",
             tokenEndpoint: row.token_endpoint,
@@ -530,6 +706,11 @@ export async function refreshOAuthAccessToken(row: OAuthTokenRow, db: Db) {
 
 export class DbMcpOAuthProvider implements OAuthClientProvider {
     public lastAuthorizeUrl: URL | null = null;
+    /**
+     * The grant whose tokens `tokens()` last handed the SDK: a refresh it
+     * answers is stored over that grant only, never over a newer one.
+     */
+    private refreshedGrantId: string | null = null;
 
     constructor(
         private readonly db: Db,
@@ -538,6 +719,12 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
         private readonly mode: "initiate" | "use",
         private readonly redirectUri: string,
         private readonly stateToken = base64Url(crypto.randomBytes(32)),
+        /**
+         * The callback leg: tokens are saved only while its pending state
+         * still exists, so a settings change that removed it while the code
+         * was being exchanged keeps the connector signed out.
+         */
+        private readonly consumeStateOnSave = false,
     ) {}
 
     get redirectUrl() {
@@ -546,6 +733,7 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
 
     get clientMetadata(): OAuthClientMetadata {
         const env = oauthClientEnvFor(this.connector.server_url);
+        const scope = configuredScope(this.connector);
         return {
             client_name: "Mike",
             redirect_uris: [this.redirectUri],
@@ -554,7 +742,7 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             token_endpoint_auth_method: env.clientSecret
                 ? "client_secret_post"
                 : "none",
-            ...(env.scope ? { scope: env.scope } : {}),
+            ...(scope ? { scope } : {}),
         };
     }
 
@@ -576,9 +764,21 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             ],
             state,
         );
+        // The SDK registers Mike when it has no client. A server that offers
+        // no registration endpoint would fail that deep inside the SDK with a
+        // message nobody can act on; say what the person can do instead.
+        if (
+            state.authorizationServerMetadata &&
+            !state.authorizationServerMetadata.registration_endpoint &&
+            !(await this.clientInformation())
+        ) {
+            throw registrationUnavailable(this.connector.server_url);
+        }
     }
 
     async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
+        const provided = providedClient(this.connector);
+        if (provided) return provided;
         const token = await loadOAuthToken(this.connector.id, this.db);
         if (token?.client_id) {
             const clientSecret = decryptString(
@@ -610,6 +810,10 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             ...tokenSecretPatch("client_secret", clientSecret),
             updated_at: new Date().toISOString(),
         };
+        // Only a refresh runs in "use" mode, which never registers a client
+        // and only hands back the one it used: writing it would recreate a
+        // row a settings change removed, or put back a replaced secret.
+        if (this.mode === "use") return;
         const { error } = await this.db
             .from("user_mcp_oauth_tokens")
             .upsert(row, { onConflict: "connector_id" });
@@ -625,6 +829,7 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             row.access_token_tag,
         );
         if (!accessToken) return undefined;
+        this.refreshedGrantId = row.grant_id ?? null;
         const refreshToken = decryptString(
             row.encrypted_refresh_token,
             row.refresh_token_iv,
@@ -644,6 +849,15 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
     }
 
     async saveTokens(tokens: OAuthTokens) {
+        if (this.consumeStateOnSave) {
+            const { data: consumed, error: stateError } = await this.db
+                .from("user_mcp_oauth_states")
+                .delete()
+                .eq("state_hash", stateHash(this.stateToken))
+                .select("id");
+            if (stateError) throw stateError;
+            if (!consumed?.length) throw new Error("OAuth state is invalid or expired.");
+        }
         const existing = await loadOAuthToken(this.connector.id, this.db);
         const existingRefresh = existing
             ? decryptString(
@@ -652,20 +866,20 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
                   existing.refresh_token_tag,
               )
             : null;
-        const env = oauthClientEnvFor(this.connector.server_url);
         const clientInfo = await this.clientInformation();
         const expiresIn =
             typeof tokens.expires_in === "number" ? tokens.expires_in : null;
+        const grantId = this.mode === "initiate" ? crypto.randomUUID() : null;
         const row = {
             connector_id: this.connector.id,
-            ...(this.mode === "initiate" ? { grant_id: crypto.randomUUID() } : {}),
+            ...(grantId ? { grant_id: grantId } : {}),
             ...tokenSecretPatch("access_token", tokens.access_token),
             ...tokenSecretPatch(
                 "refresh_token",
                 tokens.refresh_token ?? existingRefresh,
             ),
             token_type: tokens.token_type ?? "Bearer",
-            scope: tokens.scope ?? env.scope ?? null,
+            scope: tokens.scope ?? configuredScope(this.connector) ?? null,
             expires_at: expiresIn
                 ? new Date(Date.now() + expiresIn * 1000).toISOString()
                 : null,
@@ -680,10 +894,53 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             resource: new URL(this.connector.server_url).toString(),
             updated_at: new Date().toISOString(),
         };
-        const { error } = await this.db
-            .from("user_mcp_oauth_tokens")
-            .upsert(row, { onConflict: "connector_id" });
-        if (error) throw error;
+        if (this.mode === "use") {
+            // A refresh: update the grant it refreshed, like
+            // `storeOAuthToken`, so it neither brings back a grant a settings
+            // change removed nor writes back a client secret replaced since.
+            const {
+                client_id: _clientId,
+                encrypted_client_secret: _secret,
+                client_secret_iv: _secretIv,
+                client_secret_tag: _secretTag,
+                ...refreshed
+            } = row as Record<string, unknown>;
+            if (!this.refreshedGrantId) throw new McpOAuthRequiredError();
+            const { data: written, error } = await this.db
+                .from("user_mcp_oauth_tokens")
+                .update(refreshed)
+                .eq("connector_id", this.connector.id)
+                .eq("grant_id", this.refreshedGrantId)
+                .select("connector_id");
+            if (error) throw error;
+            if (!written?.length) throw new McpOAuthRequiredError();
+        } else {
+            const { error } = await this.db
+                .from("user_mcp_oauth_tokens")
+                .upsert(row, { onConflict: "connector_id" });
+            if (error) throw error;
+        }
+        if (this.consumeStateOnSave && grantId) {
+            // A settings change between reading the state and this write has
+            // already swept the tokens; it must not find this grant after it.
+            let changed = true;
+            try {
+                const current = await loadConnector(this.userId, this.connector.id, this.db);
+                changed = oauthSettingsKey(current) !== oauthSettingsKey(this.connector);
+            } catch {
+                // Settings that cannot be read are not known to match: sign
+                // out rather than keep an unverified grant.
+            }
+            if (changed) {
+                const { error: sweepError } = await this.db
+                    .from("user_mcp_oauth_tokens")
+                    .delete()
+                    .eq("connector_id", this.connector.id)
+                    .eq("grant_id", grantId);
+                if (sweepError) throw sweepError;
+                throw new Error("OAuth state is invalid or expired.");
+            }
+        }
         const authConfig = decryptAuthConfig(this.connector);
         const { error: connectorError } = await this.db
             .from("user_mcp_connectors")
@@ -717,6 +974,7 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             JSON.stringify({
                 codeVerifier,
                 redirectUri: this.redirectUri,
+                settings: oauthSettingsKey(this.connector),
             } satisfies OAuthStateConfig),
         );
         await this.db.from("user_mcp_oauth_states").delete().eq(
@@ -818,7 +1076,6 @@ export async function startUserMcpConnectorOAuth(
         "initiate",
         redirectUri,
     );
-    const env = oauthClientEnvFor(connector.server_url);
     // Some providers (Google, Slack) do not implement RFC 7591 dynamic client
     // registration, so without a pre-configured OAuth client the SDK's normal
     // "no client? register one" fallback dead-ends deep inside the flow with a
@@ -828,7 +1085,14 @@ export async function startUserMcpConnectorOAuth(
     const setupInstructions = mcpConnectorSetupInstructions(
         connector.server_url,
     );
-    if (setupInstructions) {
+    if (
+        setupInstructions &&
+        !isCompleteMcpOAuthClient({
+            serverUrl: connector.server_url,
+            clientId: connector.oauth_client_id,
+            hasSecret: !!connector.encrypted_oauth_client_secret,
+        })
+    ) {
         const stored = await loadOAuthToken(connector.id, db);
         const provider = mcpOAuthProviderFor(connector.server_url);
         if (
@@ -849,12 +1113,16 @@ export async function startUserMcpConnectorOAuth(
     // For that fallback to actually fire, the SDK must FIND the resource
     // metadata — which its own discovery can miss (see
     // seedResourceMetadataUrl), so seed it with the URL we discover ourselves.
+    // The one addition is `offline_access`, when the authorization server
+    // offers it: without it the sign-in has no refresh token and lapses with
+    // its first access token (scopeWithOfflineAccess).
     const resourceMetadataUrl = await seedResourceMetadataUrl(
         connector.server_url,
     );
+    const scope = configuredScope(connector) || (await scopeWithOfflineAccess(resourceMetadataUrl));
     const result = await runMcpOAuth(provider, {
         serverUrl: connector.server_url,
-        ...(env.scope ? { scope: env.scope } : {}),
+        ...(scope ? { scope } : {}),
         ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
         fetchFn: guardedFetch,
     });
@@ -915,6 +1183,12 @@ export async function completeMcpConnectorOAuthAuthorization(
     if (!decrypted) throw new Error("OAuth state could not be decrypted.");
     const config = JSON.parse(decrypted) as OAuthStateConfig;
     const connector = await loadConnector(row.user_id, row.connector_id, db);
+    // Started for other settings (a start that stored its state after a
+    // settings change swept the pending ones): that sign-in is void.
+    if (config.settings !== undefined && config.settings !== oauthSettingsKey(connector)) {
+        await db.from("user_mcp_oauth_states").delete().eq("id", row.id);
+        throw new Error("OAuth state is invalid or expired.");
+    }
     const provider = new DbMcpOAuthProvider(
         db,
         connector,
@@ -922,6 +1196,7 @@ export async function completeMcpConnectorOAuthAuthorization(
         "initiate",
         config.redirectUri,
         state,
+        true,
     );
     // Seed discovery on the code-exchange leg too: RFC 8707 wants the same
     // `resource` indicator in the token request as in the authorization

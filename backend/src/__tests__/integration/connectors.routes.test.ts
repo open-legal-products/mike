@@ -132,6 +132,34 @@ describe("POST /user/mcp-connectors", () => {
         expect(createUserMcpConnector).not.toHaveBeenCalled();
     });
 
+    it("takes a Slack client the person entered in place of the operator's", async () => {
+        mcpConnectorSetupInstructions.mockReturnValue("Slack MCP requires administrator setup.");
+        const withoutSecret = await request(app).post("/user/mcp-connectors").send({
+            name: "Slack",
+            serverUrl: "https://mcp.slack.com/mcp",
+            oauthClientId: "123.456",
+        });
+        expect(withoutSecret.status).toBe(400);
+        expect(withoutSecret.body.code).toBe("connector_setup_required");
+        expect(createUserMcpConnector).not.toHaveBeenCalled();
+
+        createUserMcpConnector.mockResolvedValue(connector);
+        refreshUserMcpConnectorTools.mockRejectedValue(new McpOAuthRequiredError());
+        const res = await request(app).post("/user/mcp-connectors").send({
+            name: "Slack",
+            serverUrl: "https://mcp.slack.com/mcp",
+            oauthClientId: "123.456",
+            oauthClientSecret: "s3cret",
+        });
+        expect(res.status).toBe(201);
+        expect(res.body.oauthRequired).toBe(true);
+        expect(createUserMcpConnector).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ oauthClientId: "123.456", oauthClientSecret: "s3cret" }),
+            expect.anything(),
+        );
+    });
+
     it("deletes the new connector when initial credential validation fails", async () => {
         createUserMcpConnector.mockResolvedValue(connector);
         refreshUserMcpConnectorTools.mockRejectedValue(
@@ -497,6 +525,51 @@ describe("MCP read-only settings route", () => {
         expect(result.status).toBe(200);
         expect(result.body.readOnly).toBe(true);
         expect(updateUserMcpConnector).toHaveBeenCalledWith("u1", "c1", { readOnly: true }, {});
+    });
+
+    it("passes a client change through, and leaves the client alone when the body does not name it", async () => {
+        updateUserMcpConnector.mockResolvedValue({ id: "c1" });
+        await request(app).patch("/user/mcp-connectors/c1").send({ oauthClientId: "mike", oauthClientSecret: "" });
+        expect(updateUserMcpConnector).toHaveBeenLastCalledWith(
+            "u1",
+            "c1",
+            { oauthClientId: "mike", oauthClientSecret: "" },
+            {},
+        );
+        await request(app).patch("/user/mcp-connectors/c1").send({ oauthClientId: null });
+        expect(updateUserMcpConnector).toHaveBeenLastCalledWith("u1", "c1", { oauthClientId: null }, {});
+        await request(app).patch("/user/mcp-connectors/c1").send({ name: "Renamed" });
+        expect(updateUserMcpConnector).toHaveBeenLastCalledWith("u1", "c1", { name: "Renamed" }, {});
+    });
+
+    it("refuses an OAuth client field that is neither text nor null instead of clearing it", async () => {
+        for (const body of [{ oauthClientId: 123 }, { oauthClientSecret: true }, { oauthScopes: ["openid"] }]) {
+            const res = await request(app).patch("/user/mcp-connectors/c1").send(body);
+            expect(res.status).toBe(400);
+            expect(res.body.code).toBe("validation_failed");
+        }
+        const created = await request(app).post("/user/mcp-connectors").send({
+            name: "Case knowledge",
+            serverUrl: "https://mcp.example.com/mcp",
+            oauthClientId: { id: "mike" },
+        });
+        expect(created.status).toBe(400);
+        expect(created.body.code).toBe("validation_failed");
+        expect(updateUserMcpConnector).not.toHaveBeenCalled();
+        expect(createUserMcpConnector).not.toHaveBeenCalled();
+    });
+
+    it("answers a setting the person must change with its own sentence, and hides anything else", async () => {
+        const { ConnectorInputError } = await import("../../lib/mcp/errors.js");
+        updateUserMcpConnector.mockRejectedValueOnce(new ConnectorInputError("The OAuth client ID is not valid."));
+        const invalid = await request(app).patch("/user/mcp-connectors/c1").send({ oauthClientId: "two words" });
+        expect(invalid.status).toBe(400);
+        expect(invalid.body).toEqual({ code: "validation_failed", detail: "The OAuth client ID is not valid." });
+
+        updateUserMcpConnector.mockRejectedValueOnce(new Error("relation does not exist"));
+        const failed = await request(app).patch("/user/mcp-connectors/c1").send({ name: "Renamed" });
+        expect(failed.status).toBe(400);
+        expect(JSON.stringify(failed.body)).not.toContain("relation");
     });
 
     it("requires authentication before changing the mode", async () => {
