@@ -575,7 +575,8 @@ function WorkspaceConnectors({
   // outlives its form.
   // Counts up with each reason to look again (0: no close asked for).
   const [closeRequest, setCloseRequest] = useState(0);
-  const closeSaveAttemptRef = useRef<string | null>(null);
+  // Whether a details save failed since Close was last asked for.
+  const saveFailedRef = useRef(false);
   // Hooks in a fixed order: Discover lists Google in this order too.
   const googleDrive = useGoogleConnector(
     "google-drive",
@@ -1209,6 +1210,9 @@ function WorkspaceConnectors({
                 : current.oauthScopes,
             };
           });
+        } catch (err) {
+          saveFailedRef.current = true;
+          throw err;
         } finally {
           setBusyKey(null);
         }
@@ -1244,24 +1248,22 @@ function WorkspaceConnectors({
     return () => clearTimeout(timer);
   }, [busyKey, clientCommitted, detailDraft, selectedConnector]);
 
-  // Closing the details: wait for a change in flight, save an edit still
-  // waiting for its autosave, then close. A save that fails, whether this
-  // close started it or found it running, keeps them open with the error and
-  // the draft. A reconnect is not waited for: it has its own Cancel.
+  // Closing the details: wait until no change is in flight (a reconnect
+  // ends with its own Cancel), save an edit still waiting for its autosave,
+  // then close. A save that fails meanwhile keeps them open with the error
+  // and the draft; closing again closes.
   useEffect(() => {
     if (!closeRequest) return;
-    if (busyKey && !busyKey.startsWith("refresh:")) {
-      if (busyKey.startsWith("save:"))
-        closeSaveAttemptRef.current = autosaveAttemptRef.current;
+    if (busyKey) return;
+    if (saveFailedRef.current) {
+      setCloseRequest(0);
       return;
     }
-    const attempt =
-      selectedConnector && !busyKey
-        ? pendingAutosave(selectedConnector, detailDraft, clientCommitted)
-        : null;
+    const attempt = selectedConnector
+      ? pendingAutosave(selectedConnector, detailDraft, clientCommitted)
+      : null;
     if (attempt && autosaveAttemptRef.current !== attempt) {
       autosaveAttemptRef.current = attempt;
-      closeSaveAttemptRef.current = attempt;
       // Look again once it settled, even if nothing else re-renders.
       void saveSelectedConnectorRef
         .current()
@@ -1269,10 +1271,6 @@ function WorkspaceConnectors({
       return;
     }
     setCloseRequest(0);
-    // The save this close started failed: stay open. Closing again closes.
-    const failed = attempt !== null && closeSaveAttemptRef.current === attempt;
-    closeSaveAttemptRef.current = null;
-    if (failed) return;
     initializedDetailConnectorIdRef.current = null;
     setSelectedConnectorId(null);
     setSelectedConnectorDetails(null);
@@ -1833,7 +1831,14 @@ function WorkspaceConnectors({
           !!selectedConnectorId &&
           reconnectingConnectorId === selectedConnectorId
         }
-        onClose={() => setCloseRequest((n) => n + 1)}
+        onClose={() => {
+          // Closing leaves the client fields, which commits them like blur
+          // does, also on Escape while one is focused.
+          clientCommitRevisionRef.current += 1;
+          setClientCommitted(true);
+          saveFailedRef.current = false;
+          setCloseRequest((n) => n + 1);
+        }}
         onRefresh={() =>
           selectedConnector && void handleRefresh(selectedConnector.id)
         }

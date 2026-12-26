@@ -1211,6 +1211,70 @@ describe("ConnectorsPage details autosave", () => {
         (screen.getByPlaceholderText("Connector label") as HTMLInputElement)
             .value;
 
+    it("saves a focused OAuth field when Escape closes the details", async () => {
+        vi.mocked(updateMcpConnector).mockResolvedValue(
+            makeSummary({ oauthScopes: "openid" }),
+        );
+        await openDrive();
+        const scopes = screen.getByLabelText("Scopes");
+        scopes.focus();
+        fireEvent.change(scopes, { target: { value: "openid" } });
+        await act(async () => {
+            fireEvent.keyDown(scopes, { key: "Escape" });
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenCalledWith(
+            "connector-1",
+            expect.objectContaining({ oauthScopes: "openid" }),
+        );
+        expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("waits for a Refresh in flight, then saves the pending edit before closing", async () => {
+        let resolveRefresh!: (connector: McpConnectorSummary) => void;
+        vi.mocked(refreshMcpConnectorTools).mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveRefresh = resolve;
+                }),
+        );
+        vi.mocked(updateMcpConnector).mockResolvedValue(
+            makeSummary({ name: "Renamed" }),
+        );
+        await openDetailsAndRename("Renamed");
+        fireEvent.click(within(screen.getByRole("dialog")).getByText("Tools"));
+        await act(async () => {
+            fireEvent.click(
+                within(screen.getByRole("dialog")).getByRole("button", {
+                    name: /Refresh/,
+                }),
+            );
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            closeDetails();
+            await flushMicrotasks();
+        });
+        expect(screen.getByRole("dialog")).toBeTruthy();
+        expect(updateMcpConnector).not.toHaveBeenCalled();
+
+        await act(async () => {
+            resolveRefresh(makeSummary());
+            await flushMicrotasks();
+        });
+        await act(async () => {
+            await flushMicrotasks();
+        });
+        expect(updateMcpConnector).toHaveBeenCalledWith(
+            "connector-1",
+            expect.objectContaining({ name: "Renamed" }),
+        );
+        expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
     it("stays open with the draft when an autosave already running at Close fails", async () => {
         let rejectSave!: (error: Error) => void;
         vi.mocked(updateMcpConnector).mockImplementationOnce(
