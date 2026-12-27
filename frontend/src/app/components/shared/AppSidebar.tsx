@@ -524,17 +524,6 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                     aria-hidden="true"
                 />
             )}
-            {/* From md up the page sits beside the sidebar, not beneath it, so
-                this soft light is what its glass has to pick up. It ends at
-                the sidebar's own edge, before the page. */}
-            <div
-                aria-hidden="true"
-                data-slot="sidebar-ambient"
-                className={cn(
-                    "app-sidebar-ambient pointer-events-none absolute h-(--app-viewport-height) transition-[width] duration-300 max-md:hidden motion-reduce:transition-none",
-                    isOpen ? "w-[260px]" : "w-[58px]",
-                )}
-            />
             <div
                 className={cn(
                     // Collapsed, it is as wide as one 28px control inside

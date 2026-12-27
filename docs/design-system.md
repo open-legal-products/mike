@@ -399,10 +399,6 @@ on a positioned element that is its own stacking context, and make
 - Hover and selected fills inside the surface become translucent on their own.
 - With `prefers-reduced-transparency` the surface is solid.
 
-From md up the sidebar sits beside the page, with nothing beneath it, so
-`AppSidebar` draws a faint light behind itself (`--app-sidebar-ambient`). It
-fades out before the page, whose sticky table cells are opaque.
-
 ### Dropdowns
 
 Every menu a button or a right-click opens is built from
