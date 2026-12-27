@@ -101,16 +101,49 @@ describe("PersonalisationPage", () => {
     expect(screen.queryByText("(optional)")).not.toBeInTheDocument();
   });
 
-  it("still saves unrelated fields while an Other box is empty, and says why", async () => {
+  it("adds an Other practice area typed in the dropdown, and counts the areas in the field", async () => {
+    const user = userEvent.setup();
+    render(<PersonalisationPage />);
+
+    const field = screen.getByRole("button", { name: "Practice areas" });
+    expect(field).toHaveTextContent("1 practice area");
+    await user.click(field);
+    await user.click(screen.getByRole("menuitem", { name: "Other" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Other practice area" }),
+      "Maritime{Enter}",
+    );
+    expect(
+      screen.getByRole("menuitemcheckbox", { name: "Maritime" }),
+    ).toHaveAttribute("aria-checked", "true");
+    await user.keyboard("{Escape}");
+
+    expect(field).toHaveTextContent("2 practice areas");
+    // The areas are counted in the field, not listed under it.
+    expect(screen.queryByRole("button", { name: /^Remove / })).toBeNull();
+    await waitFor(() =>
+      expect(updatePersonalisation).toHaveBeenCalledWith({
+        jurisdiction: "Singapore",
+        practiceSetting: "private_practice",
+        professionalTitle: "Associate",
+        practiceAreas: ["Litigation", "Maritime"],
+      }),
+    );
+  });
+
+  it("adds nothing for an Other box left empty, and still saves other fields", async () => {
     const user = userEvent.setup();
     render(<PersonalisationPage />);
 
     await user.click(screen.getByRole("button", { name: "Practice areas" }));
-    await user.click(screen.getByRole("menuitemcheckbox", { name: "Other" }));
+    await user.click(screen.getByRole("menuitem", { name: "Other" }));
+    expect(
+      screen.getByRole("button", { name: "Add practice area" }),
+    ).toBeDisabled();
     await user.keyboard("{Escape}");
     expect(
-      screen.getByText("Enter your other practice area"),
-    ).toBeInTheDocument();
+      screen.queryByText("Enter your other practice area"),
+    ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Title" }));
     await user.click(screen.getByRole("menuitemradio", { name: "Partner" }));
@@ -119,7 +152,6 @@ describe("PersonalisationPage", () => {
         jurisdiction: "Singapore",
         practiceSetting: "private_practice",
         professionalTitle: "Partner",
-        // The half-finished Other box falls back to the stored areas.
         practiceAreas: ["Litigation"],
       }),
     );
@@ -141,16 +173,16 @@ describe("PersonalisationPage", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   });
 
-  it("does not drop an earlier pending edit when an Other box turns invalid", async () => {
+  it("does not drop an earlier pending edit when an Other box is opened and left empty", async () => {
     const user = userEvent.setup();
     const { unmount } = render(<PersonalisationPage />);
 
     // Title edit is pending (still inside the debounce window)...
     await user.click(screen.getByRole("button", { name: "Title" }));
     await user.click(screen.getByRole("menuitemradio", { name: "Partner" }));
-    // ...when the user ticks "Other" and leaves it empty.
+    // ...when the user opens "Other" and leaves it empty.
     await user.click(screen.getByRole("button", { name: "Practice areas" }));
-    await user.click(screen.getByRole("menuitemcheckbox", { name: "Other" }));
+    await user.click(screen.getByRole("menuitem", { name: "Other" }));
     await user.keyboard("{Escape}");
 
     unmount(); // flush: the Title change must survive

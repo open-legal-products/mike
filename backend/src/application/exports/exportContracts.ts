@@ -4,9 +4,14 @@ export const EXPORT_TYPES = [
     "account",
     "chats",
     "tabular-reviews",
+    "projects",
+    "library",
+    "playbooks",
+    "skills",
     "audit-csv",
     "documents-zip",
     "memory-zip",
+    "everything-zip",
 ] as const;
 export type ExportType = (typeof EXPORT_TYPES)[number];
 /**
@@ -18,13 +23,29 @@ const WORKSPACE_EXPORT_TYPES = [
     "account",
     "chats",
     "tabular-reviews",
+    "projects",
+    "library",
+    "playbooks",
+    "skills",
     "memory-zip",
+    "everything-zip",
 ] as const satisfies readonly ExportType[];
 export function isWorkspaceExportType(type: ExportType): boolean {
     return (WORKSPACE_EXPORT_TYPES as readonly ExportType[]).includes(type);
 }
-/** The whole-account JSON exports: one artifact per (user, type). */
-const JSON_EXPORT_TYPES = ["account", "chats", "tabular-reviews"] as const;
+/**
+ * The JSON exports: one artifact per (user, type, workspace). "account" is
+ * the whole workspace; each of the others is one feature's share of it.
+ */
+export const JSON_EXPORT_TYPES = [
+    "account",
+    "chats",
+    "tabular-reviews",
+    "projects",
+    "library",
+    "playbooks",
+    "skills",
+] as const satisfies readonly ExportType[];
 export type JsonExportType = (typeof JSON_EXPORT_TYPES)[number];
 /**
  * Upper bound on a documents-zip selection. The zip is assembled in memory,

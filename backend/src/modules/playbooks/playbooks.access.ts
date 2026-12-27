@@ -1,4 +1,4 @@
-// Who may do what with a playbook. Matches workflows (owner, editor, viewer;
+// Who may do what with a playbook. Matches skills (owner, editor, viewer;
 // organization members may be denied) with two differences:
 //
 //   - A public playbook gives every member the Viewer role, not Editor: its

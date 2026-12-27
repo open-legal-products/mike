@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runToolCalls } from "../tools/toolDispatcher";
+import { scriptedDb } from "../../../../__tests__/helpers/scriptedDb";
+import type { SkillStore } from "../types";
 import { workspaceDb } from "../../../../lib/integrations/__tests__/googleWorkspaceDb";
 import { driveDb } from "../../../../lib/integrations/__tests__/googleDriveDb";
 import { encryptFields } from "../../../../lib/integrations/googleWorkspaceAuth";
@@ -70,6 +72,7 @@ async function dispatch(
   store: ReturnType<typeof workspaceDb>,
   calls: Parameters<typeof runToolCalls>[0],
   connectorApprovals: boolean,
+  skillStore?: SkillStore,
 ) {
   const write = vi.fn();
   const result = await runToolCalls(
@@ -78,7 +81,7 @@ async function dispatch(
     "u1",
     store.db,
     write,
-    undefined,
+    skillStore,
     undefined,
     undefined,
     undefined,
@@ -91,6 +94,50 @@ async function dispatch(
   );
   return { result, stream: write.mock.calls.map((c) => c[0]).join("") };
 }
+
+it.each([true, false])("applies skill provenance to later batches, private to user = %s", async (privateToUser) => {
+  const { store, fetchMock } = gmailStore(false);
+  const skills: SkillStore = new Map([
+    ["wf", { title: "Skill", skill_md: "Steps", privateToUser }],
+  ]);
+  const fake = scriptedDb([
+    { table: "skills", data: { id: "wf", user_id: privateToUser ? "u1" : "other", creator_authored: true, visibility: "private" } },
+    ...(!privateToUser ? [{ table: "skill_shares", data: { role: "viewer" } }] : []),
+  ]);
+  const read = await runToolCalls(
+    [{ id: "read", function: { name: "read_skill", arguments: '{"skill_id":"wf"}' } }],
+    new Map(), "u1", fake.db, vi.fn(), skills,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, "NONCE",
+    { userEmail: "reader@example.com" },
+  );
+  fake.done();
+  expect(read.toolResults[0]).toMatchObject({
+    content: expect.stringContaining(privateToUser ? "<skill-instructions " : "<skill-template "),
+  });
+  const { result } = await dispatch(store, [send], true, skills);
+  expect(fetchMock).toHaveBeenCalledTimes(privateToUser ? 1 : 0);
+  expect(result.askInputsEvents).toHaveLength(privateToUser ? 0 : 1);
+
+  if (!privateToUser) {
+    const blocked = await dispatch(store, [send], false, skills);
+    expect(blocked.result.mcpEvents[0].status).toBe("error");
+    expect(fetchMock).not.toHaveBeenCalled();
+  }
+});
+
+it.each([true, false])("checks a formerly shared skill before a write, selected = %s", async (selected) => {
+  const { store, fetchMock } = gmailStore(false);
+  const skills: SkillStore = new Map([
+    ["w", { title: "Skill", skill_md: "Steps", privateToUser: true }],
+  ]);
+  store.tables.skills = [{ id: "w", user_id: "u1", visibility: "private", creator_authored: false }];
+  const calls = [send];
+  if (selected) skills.selectedSkillId = "w";
+  else calls.push({ id: "read", function: { name: "read_skill", arguments: '{"skill_id":"w"}' } });
+  const { result } = await dispatch(store, calls, true, skills);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(result.askInputsEvents[0].items[0]).toMatchObject({ kind: "approval", tool_name: "gmail_send" });
+});
 
 it("runs reads and writes directly when the connection does not ask for permission", async () => {
   const { store, fetchMock } = gmailStore(false);

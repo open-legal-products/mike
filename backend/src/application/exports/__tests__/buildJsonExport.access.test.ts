@@ -1,4 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// Rows a co-editor built from documents the exporter cannot read.
+const hiddenRowIds = vi.hoisted(() => new Set<string>());
+vi.mock("../../../modules/tabular/tabular.service", () => ({
+    loadReviewRows: async (_db: unknown, reviewId: string) => [
+        { id: `row-${reviewId}`, review_id: reviewId },
+        { id: `row-shared-${reviewId}`, review_id: reviewId },
+    ],
+    filterReadableReviewRows: async (_db: unknown, rows: { id: string }[]) => ({
+        rows: rows.filter((row) => !hiddenRowIds.has(row.id)),
+        readableDocumentIds: new Set<string>(),
+    }),
+}));
 import {
     buildUserAccountExport,
     buildUserChatsExport,
@@ -36,7 +49,7 @@ function fixtures(): Record<string, Row[]> {
     const documents = [
         ...scoped("document"),
         resource("document-departed-project", { project_id: "project-departed", org_id: "old-org" }),
-        resource("document-departed-workflow", { workflow_id: "workflow-departed", org_id: "old-org" }),
+        resource("document-departed-skill", { skill_id: "skill-departed", org_id: "old-org" }),
         resource("document-current-project", { project_id: "project-current", org_id: "current-org", user_id: "colleague" }),
     ];
     return {
@@ -45,11 +58,11 @@ function fixtures(): Record<string, Row[]> {
         project_org_access_overrides: [{ project_id: "project-denied", org_id: "current-org", user_id: userId, role: "deny" }],
         projects,
         project_subfolders: projects.map((row) => ({ id: `folder-${row.id}`, project_id: row.id })),
-        workflows: [
-            resource("workflow-personal"),
-            resource("workflow-current", { org_id: "current-org" }),
-            resource("workflow-departed", { org_id: "old-org" }),
-            resource("workflow-archived", { org_id: "current-org", archived_at: "2026-10-13T00:00:00Z" }),
+        skills: [
+            resource("skill-personal"),
+            resource("skill-current", { org_id: "current-org" }),
+            resource("skill-departed", { org_id: "old-org" }),
+            resource("skill-archived", { org_id: "current-org", archived_at: "2026-10-13T00:00:00Z" }),
         ],
         documents,
         document_versions: documents.map((row) => ({ id: `version-${row.id}`, document_id: row.id })),
@@ -57,7 +70,8 @@ function fixtures(): Record<string, Row[]> {
         chats,
         chat_messages: chats.map((row) => ({ id: `message-${row.id}`, chat_id: row.id })),
         tabular_reviews: reviews,
-        tabular_cells: reviews.map((row) => ({ id: `cell-${row.id}`, review_id: row.id })),
+        tabular_review_rows: reviews.map((row) => ({ id: `row-${row.id}`, review_id: row.id })),
+        tabular_cells: reviews.map((row) => ({ id: `cell-${row.id}`, review_id: row.id, row_id: `row-${row.id}` })),
         tabular_review_chats: [
             ...reviews.map((row) => resource(`thread-${row.id}`, { review_id: row.id })),
             resource("orphan-thread", { review_id: "missing-review" }),
@@ -67,6 +81,41 @@ function fixtures(): Record<string, Row[]> {
 }
 
 describe("exports enforce current read access", () => {
+    it("leaves out the cells of review rows the exporter cannot read", async () => {
+        const tables = fixtures();
+        tables.tabular_cells.push({
+            id: "cell-colleague-private",
+            review_id: "review-personal",
+            row_id: "row-shared-review-personal",
+        });
+        // The rows themselves, and the documents they draw on, stay out too.
+        tables.tabular_review_rows = [
+            { id: "row-review-personal", review_id: "review-personal", sort_index: 0 },
+            { id: "row-shared-review-personal", review_id: "review-personal", sort_index: 1 },
+        ];
+        tables.tabular_review_row_sources = [
+            { row_id: "row-review-personal", document_id: "doc-mine" },
+            { row_id: "row-shared-review-personal", document_id: "doc-colleague-private" },
+        ];
+        hiddenRowIds.add("row-shared-review-personal");
+        try {
+            const { db } = makeExportDb(tables);
+            const reviews = await buildUserTabularReviewsExport(db, userId, email, null);
+            expect(ids(reviews.tabular_cells)).toEqual(["cell-review-personal"]);
+            expect(ids(reviews.tabular_review_rows)).toEqual(["row-review-personal"]);
+            expect(reviews.tabular_review_row_sources.map((row) => row.document_id)).toEqual(["doc-mine"]);
+            const account = await buildUserAccountExport(db, userId, email, null);
+            expect(ids(account.tabular_cells)).toEqual(["cell-review-personal"]);
+            expect(ids(account.tabular_review_rows)).toEqual(["row-review-personal"]);
+        } finally {
+            hiddenRowIds.clear();
+        }
+        // Readable again, exported again.
+        const { db } = makeExportDb(tables);
+        const reviews = await buildUserTabularReviewsExport(db, userId, email, null);
+        expect(ids(reviews.tabular_cells).sort()).toEqual(["cell-colleague-private", "cell-review-personal"]);
+    });
+
     it("authorizes a project's chats with one project verdict, not one per chat", async () => {
         const tables = fixtures();
         tables.projects.push(resource("project-busy", { org_id: "current-org", user_id: "colleague", visibility: "organization" }));
@@ -89,7 +138,7 @@ describe("exports enforce current read access", () => {
         expect(personal.workspace).toEqual({ personal: true });
         expect(ids(personal.projects)).toEqual(["project-personal"]);
         expect(ids(personal.project_subfolders)).toEqual(["folder-project-personal"]);
-        expect(ids(personal.workflows)).toEqual(["workflow-personal"]);
+        expect(ids(personal.skills)).toEqual(["skill-personal"]);
         expect(ids(personal.documents)).toEqual(["document-personal"]);
         expect(ids(personal.document_versions)).toEqual(["version-document-personal"]);
         expect(ids(personal.document_edits)).toEqual(["edit-document-personal"]);
@@ -105,7 +154,7 @@ describe("exports enforce current read access", () => {
         expect(firm.workspace).toEqual({ organization_id: "current-org" });
         expect(ids(firm.projects)).toEqual(["project-current"]);
         expect(ids(firm.project_subfolders)).toEqual(["folder-project-current"]);
-        expect(ids(firm.workflows)).toEqual(["workflow-current"]);
+        expect(ids(firm.skills)).toEqual(["skill-current"]);
         expect(ids(firm.documents)).toEqual(["document-current", "document-current-project"]);
         expect(ids(firm.document_versions)).toEqual(["version-document-current", "version-document-current-project"]);
         expect(ids(firm.document_edits)).toEqual(["edit-document-current", "edit-document-current-project"]);
@@ -129,7 +178,7 @@ describe("exports enforce current read access", () => {
         expect(ids(personal.profile!)).toEqual(["profile"]);
         expect(ids(personal.quick_actions!)).toEqual(["quick-action"]);
         expect(personal.org_members).toMatchObject([{ org_id: "current-org", user_id: userId, role: "member" }]);
-        for (const key of ["profile", "api_keys", "router_models", "organizations", "org_members", "org_invitations", "quick_actions", "hidden_workflows"])
+        for (const key of ["profile", "api_keys", "router_models", "organizations", "org_members", "org_invitations", "quick_actions", "hidden_skills"])
             expect(firm).not.toHaveProperty(key);
     });
 
@@ -217,7 +266,7 @@ describe("exports enforce current read access", () => {
         expect(ids(result.word_addin_chats.messages)).toEqual(["word-message"]);
         // Nothing of the Personal Word chat reaches an organization's export.
         const firm = await buildUserChatsExport(db, userId, undefined, "current-org");
-        expect(firm.word_addin_chats).toEqual({ documents: [], chats: [], messages: [] });
+        expect(firm.word_addin_chats).toEqual({ documents: [], chats: [], messages: [], document_edits: [] });
     });
 
     it("exports each Word chat with its own workspace", async () => {

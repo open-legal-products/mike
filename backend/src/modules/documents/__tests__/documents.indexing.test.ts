@@ -2,28 +2,32 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { scriptedDb } from "../../../__tests__/helpers/scriptedDb";
 import type { DbJob } from "../../../lib/dbq/types";
-const mocks = vi.hoisted(() => ({ download: vi.fn(), docx: vi.fn(), pdf: vi.fn(), convert: vi.fn(), sheet: vi.fn(), slides: vi.fn(), mammoth: vi.fn() }));
-vi.mock("../../../lib/storage", () => ({ downloadFile: mocks.download }));
+const mocks = vi.hoisted(() => ({ download: vi.fn(), docx: vi.fn(), pdf: vi.fn(), convert: vi.fn(), sheet: vi.fn(), slides: vi.fn(), mammoth: vi.fn(), storageEnabled: true }));
+vi.mock("../../../lib/storage", () => ({
+  downloadFile: mocks.download,
+  storageBackendKind: () => "s3",
+  storageFailureClass: (failure: unknown) => (failure == null ? (mocks.storageEnabled ? "not_found" : "storage_unconfigured") : "other"),
+}));
 vi.mock("../../../lib/docxTrackedChanges", () => ({ extractDocxBodyText: mocks.docx }));
 vi.mock("../../../lib/pdfText", () => ({ extractPdfTextForIndex: mocks.pdf }));
 vi.mock("../../../lib/convert", () => ({ docxToPdf: mocks.convert }));
 vi.mock("../../../lib/spreadsheet", () => ({ spreadsheetToLLMText: mocks.sheet }));
 vi.mock("../../../lib/officeText", () => ({ extractPresentationText: mocks.slides }));
 vi.mock("mammoth", () => ({ extractRawText: mocks.mammoth }));
-import { processClaimedJob } from "../../../lib/dbq/runner";
+import { NonRetryableJobError, processClaimedJob } from "../../../lib/dbq/runner";
 import { ExtractionLimitError, withBackgroundExtraction } from "../../../lib/extraction/isolated";
-const sentry = vi.hoisted(() => ({ reportError: vi.fn(), setOperation: vi.fn() }));
+const sentry = vi.hoisted(() => ({ reportError: vi.fn(), setOperation: vi.fn(), setDiagnosticTags: vi.fn() }));
 vi.mock("../../../lib/observability/sentry", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../lib/observability/sentry")>();
   sentry.reportError.mockImplementation(actual.reportError);
-  return { ...actual, reportError: sentry.reportError, setOperation: sentry.setOperation };
+  return { ...actual, reportError: sentry.reportError, setOperation: sentry.setOperation, setDiagnosticTags: sentry.setDiagnosticTags };
 });
 import { diagnosticErrorTags } from "../../../lib/observability/sentryPrivacy";
-import { extractDocumentText, handleDocumentExtractText, markDocumentTextFailed, backfillDocumentText, processDocumentTextInline } from "../documents.indexing";
+import { extractDocumentText, handleDocumentExtractText, markDocumentTextFailed, backfillDocumentText, processDocumentTextInline, fileTypeClass, sizeBucket, textJobOrigin } from "../documents.indexing";
 const job = { id: "job", kind: "document.extract_text", payload: { versionId: "v1", revision: "r1" }, status: "pending", attempts: 0, max_attempts: 3, run_at: "", claimed_at: null, finished_at: null, last_error: null, dedupe_key: null, result: null, created_at: "" } satisfies DbJob;
 const bytes = new TextEncoder().encode("source bytes").buffer;
 const version = { id: "v1", storage_path: "source", file_type: "docx", text_revision: "r1" };
-beforeEach(() => { vi.resetAllMocks(); mocks.download.mockResolvedValue(bytes); mocks.docx.mockResolvedValue("Complete clause\n\nAnother clause"); });
+beforeEach(() => { vi.resetAllMocks(); mocks.storageEnabled = true; mocks.download.mockResolvedValue(bytes); mocks.docx.mockResolvedValue("Complete clause\n\nAnother clause"); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe("version text extraction", () => {
@@ -162,6 +166,99 @@ describe("version text extraction", () => {
     expect(sentry.reportError).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith("[dbq] job permanently failed", expect.objectContaining({ kind: "document.extract_text", message: "document_text_unreadable" }));
   });
+  // MIKE-BACKEND-KC: storage answered "no such object" for the version's file.
+  // It used to be a plain Error, so each version was downloaded three times
+  // and reported three times (warning, warning, error).
+  it("fails a version whose source file is not in storage once, as a warning with its own kind and code", async () => {
+    mocks.download.mockResolvedValue(null);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const fake = scriptedDb([
+      { table: "document_versions", data: version },
+      { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
+      { table: "document_version_texts", op: "update", data: [{ version_id: "v1" }] },
+      { table: "db_jobs", op: "update" },
+      { table: "document_version_texts", op: "update" },
+    ]);
+    await processClaimedJob(
+      fake.db,
+      { "document.extract_text": handleDocumentExtractText },
+      { ...job, status: "running", attempts: 1 },
+      { "document.extract_text": markDocumentTextFailed },
+    );
+    expect(mocks.download).toHaveBeenCalledOnce();
+    expect(mocks.docx).not.toHaveBeenCalled();
+    expect(fake.calls[2].payload).toMatchObject({ status: "failed", error_code: "source_unavailable" });
+    expect(fake.calls[3].payload).toMatchObject({ status: "failed", last_error: "document_text_source_unavailable" });
+    // The failure hook's generic code must not replace the specific one.
+    expect(fake.calls[4].payload).toMatchObject({ error_code: "extraction_failed" });
+    expect(fake.calls[4].filters).toContainEqual(["in", "status", ["pending", "processing"]]);
+    fake.done();
+    expect(sentry.reportError).toHaveBeenCalledOnce();
+    const [reported, context] = sentry.reportError.mock.calls[0]!;
+    expect(diagnosticErrorTags(reported)).toMatchObject({ error_kind: "extraction.source_unavailable" });
+    expect(context).toMatchObject({ level: "warning", tags: { job_kind: "document.extract_text", attempt: 1, terminal: true } });
+  });
+  it("finishes a superseded version whose source was removed after the claim as a no-op, without a report", async () => {
+    mocks.download.mockResolvedValue(null);
+    const fake = scriptedDb([
+      { table: "document_versions", data: version },
+      { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
+      // The revision moved on: the guarded failure update matches no row.
+      { table: "document_version_texts", op: "update", data: [] },
+      { table: "db_jobs", op: "update" },
+    ]);
+    await processClaimedJob(fake.db, { "document.extract_text": handleDocumentExtractText }, { ...job, status: "running", attempts: 1 }, { "document.extract_text": markDocumentTextFailed });
+    fake.done();
+    expect(fake.calls[3].payload).toMatchObject({ status: "done" });
+    expect(sentry.reportError).not.toHaveBeenCalled();
+  });
+  it("tags a source-unavailable failure with fixed words only: failure class, backend, origin, type class and size bucket", async () => {
+    mocks.download.mockResolvedValue(null);
+    const legacy = { ...version, filename: "Synthetic_Client_NDA.docx", size_bytes: 2_500_000, created_at: "2026-11-01T00:00:00Z" };
+    const fake = scriptedDb([
+      { table: "document_versions", data: legacy },
+      { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
+      { table: "document_version_texts", op: "update", data: [{ version_id: "v1" }] },
+    ]);
+    await expect(handleDocumentExtractText(fake.db, { ...job, created_at: "2026-11-29T00:00:00Z" })).rejects.toThrow("document_text_source_unavailable");
+    fake.done();
+    const tags = Object.assign({}, ...sentry.setDiagnosticTags.mock.calls.map(([t]) => t));
+    expect(tags).toEqual({ storage_backend: "s3", text_job_origin: "requeue_or_backfill", file_type_class: "word", size_bucket: "1mb_to_10mb", storage_failure: "not_found" });
+    expect(JSON.stringify(tags)).not.toMatch(/Synthetic|source|v1|2500000/);
+  });
+  it("keeps a null download retryable when this worker has no storage configured", async () => {
+    mocks.download.mockResolvedValue(null);
+    mocks.storageEnabled = false;
+    const fake = scriptedDb([
+      { table: "document_versions", data: version },
+      { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
+    ]);
+    const error = await handleDocumentExtractText(fake.db, job).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(NonRetryableJobError);
+    expect((error as Error).message).toBe("document_text_storage_unconfigured");
+    fake.done();
+    expect(sentry.setDiagnosticTags).toHaveBeenCalledWith({ storage_failure: "storage_unconfigured" });
+  });
+  it("tags a storage read that threw with its failure class and keeps it retryable", async () => {
+    mocks.download.mockRejectedValue(Object.assign(new Error("connect timeout"), { code: "ETIMEDOUT" }));
+    const fake = scriptedDb([
+      { table: "document_versions", data: version },
+      { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
+    ]);
+    await expect(handleDocumentExtractText(fake.db, job)).rejects.toThrow("connect timeout");
+    fake.done();
+    expect(sentry.setDiagnosticTags).toHaveBeenCalledWith({ storage_failure: "other" });
+  });
+  it("classifies document facts into coarse buckets", () => {
+    expect(["pdf", "DOCX", "rtf", "xlsx", "csv", "pptx", "txt", ""].map(fileTypeClass)).toEqual(["pdf", "word", "word", "spreadsheet", "spreadsheet", "presentation", "other", "other"]);
+    expect([0, 1024 * 1024 - 1, 1024 * 1024, 10 * 1024 * 1024, 50 * 1024 * 1024, null, -1, Number.NaN, "12"].map(sizeBucket))
+      .toEqual(["under_1mb", "under_1mb", "1mb_to_10mb", "10mb_to_50mb", "over_50mb", "unknown", "unknown", "unknown", "unknown"]);
+    expect(textJobOrigin("2026-11-29T00:05:00Z", "2026-11-29T00:00:00Z")).toBe("new_version");
+    expect(textJobOrigin("2026-11-29T00:11:00Z", "2026-11-29T00:00:00Z")).toBe("requeue_or_backfill");
+    expect(textJobOrigin("", "2026-11-29T00:00:00Z")).toBe("unknown");
+    expect(textJobOrigin("2026-11-29T00:00:00Z", undefined)).toBe("unknown");
+  });
   // The counterexample: the same pdf_parse_failed kind, but pdf.js itself
   // could not load. That is the deployment, not the file, so it keeps its
   // retries and its report.
@@ -238,7 +335,7 @@ describe("version text extraction", () => {
     // stays the cause, unwrapped, and the job keeps its retries.
     expect(diagnosticErrorTags(reported)).toEqual({ error_kind: "extraction.failed", failure_code: "ENOENT" });
     expect((reported as Error).cause).toBe(cause);
-    expect(context).toMatchObject({ tags: { job_kind: "document.extract_text" }, extra: { job_id: "job" } });
+    expect(context).toMatchObject({ level: "error", tags: { component: "dbq", job_kind: "document.extract_text", terminal: true }, extra: { job_id: "job" } });
     expect(JSON.stringify(context)).not.toContain("PRIVATE_NAME");
     expect(log).toHaveBeenCalledWith(expect.any(String), reported);
     log.mockRestore();
@@ -259,5 +356,62 @@ describe("version text extraction", () => {
     fake.done();
     const [reported] = sentry.reportError.mock.calls[0]!;
     expect(diagnosticErrorTags(reported)).toEqual({ error_kind: "extraction.pdf_parse_failed" });
+  });
+  // The inline path (DB_JOBS_ENABLED=false) reported a missing source as an
+  // error while the job path reports it as a warning.
+  it("reports a missing source inline with the job path's level and tags", async () => {
+    mocks.download.mockResolvedValue(null);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const viaRunner = scriptedDb([
+      { table: "document_versions", data: version },
+      { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
+      { table: "document_version_texts", op: "update", data: [{ version_id: "v1" }] },
+      { table: "db_jobs", op: "update" },
+      { table: "document_version_texts", op: "update" },
+    ]);
+    await processClaimedJob(viaRunner.db, { "document.extract_text": handleDocumentExtractText }, { ...job, status: "running", attempts: 1 }, { "document.extract_text": markDocumentTextFailed });
+    viaRunner.done();
+    const runnerTags = Object.assign({}, ...sentry.setDiagnosticTags.mock.calls.map(([t]) => t));
+    const [runnerError, runnerContext] = sentry.reportError.mock.calls[0]!;
+    sentry.reportError.mockClear();
+    sentry.setDiagnosticTags.mockClear();
+
+    vi.stubEnv("DB_JOBS_ENABLED", "false");
+    const inline = scriptedDb([
+      { table: "db_jobs", data: [job] },
+      { table: "document_versions", data: version },
+      { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
+      { table: "document_version_texts", op: "update", data: [{ version_id: "v1" }] },
+      { table: "document_version_texts", op: "update" },
+      { table: "db_jobs", op: "update" },
+    ]);
+    await processDocumentTextInline(inline.db, ["v1"]);
+    inline.done();
+    expect(inline.calls[3].payload).toMatchObject({ status: "failed", error_code: "source_unavailable" });
+    expect(sentry.reportError).toHaveBeenCalledOnce();
+    const [inlineError, inlineContext] = sentry.reportError.mock.calls[0]!;
+    expect(inlineContext.level).toBe("warning");
+    expect(inlineContext.level).toBe(runnerContext.level);
+    expect(diagnosticErrorTags(inlineError)).toEqual(diagnosticErrorTags(runnerError));
+    const { attempt: _a, max_attempts: _m, ...runnerJobTags } = runnerContext.tags;
+    expect(inlineContext.tags).toEqual(runnerJobTags);
+    expect(Object.assign({}, ...sentry.setDiagnosticTags.mock.calls.map(([t]) => t))).toEqual(runnerTags);
+  });
+  it("leaves an unreadable file unreported inline, as the job path does", async () => {
+    vi.stubEnv("DB_JOBS_ENABLED", "false");
+    mocks.docx.mockRejectedValue(new Error("Can't find end of central directory : is this a zip file ?"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const fake = scriptedDb([
+      { table: "db_jobs", data: [job] },
+      { table: "document_versions", data: version },
+      { table: "document_version_texts", op: "update", data: { version_id: "v1" } },
+      { table: "document_version_texts", op: "update" },
+      { table: "db_jobs", op: "update" },
+    ]);
+    await processDocumentTextInline(fake.db, ["v1"]);
+    fake.done();
+    expect(fake.calls[4].payload).toMatchObject({ status: "failed" });
+    expect(sentry.reportError).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith("[document-text-inline] extraction failed", { id: "job", message: "document_text_unreadable" });
   });
 });

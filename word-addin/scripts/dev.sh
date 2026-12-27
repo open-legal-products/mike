@@ -79,7 +79,7 @@ npm install
 ok "dependencies installed and verified"
 
 # ── 5. Mike backend health ───────────────────────────────────────────────────
-# The backend owns sign-in, session refresh, chat, actions, workflows, project
+# The backend owns sign-in, session refresh, chat, actions, skills, project
 # browsing, and uploads. The add-in never contacts Supabase directly.
 step "Checking the Mike backend is running"
 BACKEND_OK=1

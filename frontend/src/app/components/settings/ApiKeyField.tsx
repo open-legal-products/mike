@@ -2,10 +2,7 @@
 
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Eye, EyeOff } from "lucide-react";
-import {
-  MfaVerificationPopup,
-  needsMfaVerification,
-} from "@/app/components/popups/MfaVerificationPopup";
+import { MfaVerificationPopup } from "@/app/components/popups/MfaVerificationPopup";
 import { SettingsTextInput } from "@/app/components/settings/SettingsTextInput";
 import { FieldLabel, FormTextInput } from "@/app/components/ui/form-field";
 import { SettingsRow } from "./SettingsRow";
@@ -131,10 +128,10 @@ export function ApiKeyField({
       return;
     }
     notifyInfo(
+      "Nothing was sent",
       valueRef.current.trim().length > 0
         ? `Your ${label} has changed since that attempt. Press Save to store the key now in the field.`
         : `The ${label} field is empty, so there is nothing to retry. Enter the key again and press Save.`,
-      "Nothing was sent",
     );
   };
 
@@ -158,10 +155,6 @@ export function ApiKeyField({
     const attemptedSetting = settingValueRef.current;
     setIsSaving(true);
     try {
-      if (await needsMfaVerification()) {
-        setPendingMfaAction("save");
-        return;
-      }
       const ok = setting
         ? await onSave(value, normalizedSetting)
         : await onSave(value);
@@ -202,13 +195,9 @@ export function ApiKeyField({
   const handleRemove = async () => {
     setIsSaving(true);
     try {
-      if (await needsMfaVerification()) {
-        setPendingMfaAction("remove");
-        return;
-      }
       const ok = await onRemove();
       if (ok) {
-        notifySuccess(`${label} removed.`);
+        notifySuccess(`${label} removed`);
       } else {
         notifyError(
           new UserVisibleError(

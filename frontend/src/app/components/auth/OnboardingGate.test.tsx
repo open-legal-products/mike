@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
         onboardingComplete: false,
     } as { displayName: string | null; onboardingComplete: boolean },
     replace: vi.fn(),
+    user: { id: "user-1" } as { id: string; passwordPending?: boolean },
 }));
 
 vi.mock("next/navigation", () => ({
@@ -17,7 +18,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/app/contexts/AuthContext", () => ({
-    useAuth: () => ({ user: { id: "user-1" } }),
+    useAuth: () => ({ user: state.user }),
 }));
 
 vi.mock("@/app/contexts/UserProfileContext", () => ({
@@ -36,6 +37,35 @@ describe("OnboardingGate", () => {
             onboardingComplete: false,
         };
         state.replace.mockReset();
+        state.user = { id: "user-1" };
+    });
+
+    it.each(["/assistant", "/onboarding/profile"])("sends an account with no password yet from %s to choose one", async (path) => {
+        state.user = { id: "user-1", passwordPending: true };
+        state.pathname = path;
+        render(
+            <OnboardingGate>
+                <div>Main app</div>
+            </OnboardingGate>,
+        );
+
+        expect(screen.queryByText("Main app")).not.toBeInTheDocument();
+        await waitFor(() =>
+            expect(state.replace).toHaveBeenCalledExactlyOnceWith("/signup/password"),
+        );
+    });
+
+    it("lets an account with no password yet stay on the page that sets it", () => {
+        state.user = { id: "user-1", passwordPending: true };
+        state.pathname = "/signup/password";
+        render(
+            <OnboardingGate>
+                <div>Choose a password</div>
+            </OnboardingGate>,
+        );
+
+        expect(screen.getByText("Choose a password")).toBeInTheDocument();
+        expect(state.replace).not.toHaveBeenCalled();
     });
 
     it("keeps incomplete users out of the main app", async () => {

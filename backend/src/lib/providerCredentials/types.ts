@@ -36,4 +36,10 @@ export type ApiKeyStatus = Record<ApiKeyProvider, boolean> & {
      * business.
      */
     settings: ProviderSettings;
+    /**
+     * The providers this backend offers, when they differ from the web's:
+     * the desktop backend sends them, a web deployment does not, and then
+     * offers every one.
+     */
+    providers?: ApiKeyProvider[];
 };

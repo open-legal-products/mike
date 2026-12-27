@@ -128,3 +128,17 @@ it("does not report or set an error for a download it aborted itself", async () 
     expect(reporting.reportError).not.toHaveBeenCalled();
     expect(reporting.reportNetworkFailure).not.toHaveBeenCalled();
 });
+
+it("reports a deck served as itself as a presentation, for PptxView", async () => {
+    vi.mocked(authenticatedFetch).mockImplementation(async () =>
+        new Response(new Uint8Array([80, 75]), {
+            headers: {
+                "Content-Type":
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            },
+        }),
+    );
+    const { result } = renderHook(() => useFetchSingleDoc("deck", "v1"));
+    await waitFor(() => expect(result.current.result).toEqual({ type: "presentation" }));
+    expect(result.current.error).toBeNull();
+});

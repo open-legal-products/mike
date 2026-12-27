@@ -5,15 +5,16 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Library, X } from "lucide-react";
+import { X } from "lucide-react";
 import playbookIcon from "@icons/features/playbook.svg";
+import skillIcon from "@icons/features/skill.svg";
 import {
   ExcerptModalUI,
   ExcerptPillUI,
   PlaybookPillUI,
   slashCommandQueryFromValue,
   withoutSlashCommand,
-  workflowSlashCommandFromTitle,
+  skillSlashCommandFromTitle,
 } from "@mike/ui";
 import {
   serializeExcerpts,
@@ -22,14 +23,14 @@ import {
   routerSelections as routerSelectionsFromProfile,
   type RouterSelections,
 } from "@mike/client";
-import { WorkflowModal } from "../workflows/WorkflowModal";
+import { SkillModal } from "../skills/SkillModal";
 import { PlaybookModal, playbookTitle } from "../playbooks/PlaybookModal";
 import { ChatInput as ChatInputShell } from "../../../shared/chat/ChatInput";
 import {
   getApiKeyStatus,
   failedUploadMessage,
   getUserProfile,
-  listWorkflows,
+  listSkills,
   uploadStandaloneDocuments,
   UploadBatchError,
   type ApiKeyStatus,
@@ -37,7 +38,7 @@ import {
   type UploadProgress,
 } from "../../api/mikeApi";
 import { useSelectedModel } from "../../hooks/useSelectedModel";
-import type { Document, Workflow } from "../../types";
+import type { Document, Skill } from "../../types";
 import {
   partitionSupportedDocumentFiles,
   SUPPORTED_DOCUMENT_ACCEPT,
@@ -50,7 +51,7 @@ import { DocumentSourceMenu } from "../documents/DocumentSourceMenu";
 import { ModelToggle } from "./ModelToggle";
 import type {
   PlaybookAttachment,
-  WorkflowAttachment,
+  SkillAttachment,
   ReasoningLevel,
   WordChatSubmission,
   WordChatSubmitOptions,
@@ -63,9 +64,9 @@ import {
 import { reportFault, notifyError } from "../../lib/notify";
 import { loadWithRetry } from "../../lib/composerPreflight";
 import {
-  WORD_WORKFLOW_SLASH_MENU_ID,
-  WorkflowSlashMenu,
-} from "./WorkflowSlashMenu";
+  WORD_SKILL_SLASH_MENU_ID,
+  SkillSlashMenu,
+} from "./SkillSlashMenu";
 import { useAddinWorkspace } from "../../lib/addinWorkspace";
 
 export interface ChatInputHandle {
@@ -85,8 +86,8 @@ interface ChatInputProps {
   onReasoningSelected: (level: ReasoningLevel) => Promise<void>;
   isResponseLoading: boolean;
   requestError: string | null;
-  selectedWorkflow: WorkflowAttachment | null;
-  onSelectedWorkflowChange: (workflow: WorkflowAttachment | null) => void;
+  selectedSkill: SkillAttachment | null;
+  onSelectedSkillChange: (skill: SkillAttachment | null) => void;
   onSubmit: (
     submission: WordChatSubmission,
     options?: WordChatSubmitOptions,
@@ -111,8 +112,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       onReasoningSelected,
       isResponseLoading,
       requestError,
-      selectedWorkflow,
-      onSelectedWorkflowChange,
+      selectedSkill,
+      onSelectedSkillChange,
       onSubmit,
       onCancel,
       onDismissRequestError,
@@ -131,7 +132,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     // An annotated excerpt already says what is being asked about it.
     const hasAnnotatedExcerpt = excerpts.some((excerpt) => excerpt.note);
     const [documentsModalOpen, setDocumentsModalOpen] = useState(false);
-    const [workflowModalOpen, setWorkflowModalOpen] = useState(false);
+    const [skillModalOpen, setSkillModalOpen] = useState(false);
     // A playbook picked to run on the next message, as the web composer
     // keeps it: local to the composer, cleared once the message is accepted.
     const [selectedPlaybook, setSelectedPlaybook] =
@@ -168,7 +169,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const [reasoningLevel, setReasoningLevel] = useState<ReasoningLevel>(
       chatReasoningLevel ?? lastSelectedReasoningLevel ?? "high",
     );
-    const [slashWorkflows, setSlashWorkflows] = useState<Workflow[] | null>(
+    const [slashSkills, setSlashSkills] = useState<Skill[] | null>(
       null,
     );
     const [activeSlashIndex, setActiveSlashIndex] = useState(0);
@@ -192,20 +193,20 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       !modelSettingsResolved;
 
     const slashQuery = slashCommandQueryFromValue(input);
-    const matchingSlashWorkflows = (slashWorkflows ?? []).filter((workflow) =>
-      workflowSlashCommandFromTitle(workflow.metadata.title)?.startsWith(
+    const matchingSlashSkills = (slashSkills ?? []).filter((skill) =>
+      skillSlashCommandFromTitle(skill.metadata.title)?.startsWith(
         slashQuery ?? "",
       ),
     );
-    const slashCommandsLoading = slashQuery !== null && slashWorkflows === null;
+    const slashCommandsLoading = slashQuery !== null && slashSkills === null;
     const slashMenuOpen =
       !slashMenuDismissed &&
-      !selectedWorkflow &&
+      !selectedSkill &&
       slashQuery !== null &&
-      matchingSlashWorkflows.length > 0;
+      matchingSlashSkills.length > 0;
     const resolvedSlashIndex = Math.min(
       activeSlashIndex,
-      Math.max(0, matchingSlashWorkflows.length - 1),
+      Math.max(0, matchingSlashSkills.length - 1),
     );
 
     useImperativeHandle(
@@ -236,22 +237,22 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     useEffect(() => {
       if (!slashCommandsLoading) return;
       let cancelled = false;
-      void listWorkflows("assistant", workspaceId)
-        .then((workflows) => {
-          if (!cancelled) setSlashWorkflows(workflows);
+      void listSkills("assistant", workspaceId)
+        .then((skills) => {
+          if (!cancelled) setSlashSkills(skills);
         })
         .catch((reason: unknown) => {
           if (cancelled) return;
           // The user typed "/" and expects a menu. An empty list here is
-          // indistinguishable from "you have no workflows", so say so.
-          setSlashWorkflows([]);
+          // indistinguishable from "you have no skills", so say so.
+          setSlashSkills([]);
           notifyError(reason, {
-            action: "load your workflows",
-            dedupeKey: "slash-workflows",
+            action: "load your skills",
+            dedupeKey: "slash-skills",
             page: "Assistant",
             operation: "word_chat.turn",
             onRetry: () => {
-              setSlashWorkflows(null);
+              setSlashSkills(null);
             },
           });
         });
@@ -325,7 +326,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       setInput("");
       setAttachedDocuments([]);
       setDocumentsModalOpen(false);
-      setWorkflowModalOpen(false);
+      setSkillModalOpen(false);
       setSelectedPlaybook(null);
       setPlaybookModalOpen(false);
       setUploadingLocalFiles(false);
@@ -444,11 +445,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       }
     };
 
-    const selectSlashWorkflow = (workflow: Workflow): void => {
-      if (!workflowSlashCommandFromTitle(workflow.metadata.title)) return;
-      onSelectedWorkflowChange({
-        id: workflow.id,
-        title: workflow.metadata.title,
+    const selectSlashSkill = (skill: Skill): void => {
+      if (!skillSlashCommandFromTitle(skill.metadata.title)) return;
+      onSelectedSkillChange({
+        id: skill.id,
+        title: skill.metadata.title,
       });
       setInput((current) => withoutSlashCommand(current));
       setSlashMenuDismissed(true);
@@ -457,15 +458,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const submit = (): void => {
       const content = input.trim();
       if (slashCommandsLoading) return;
-      const exactSlashWorkflow = slashQuery
-        ? (slashWorkflows ?? []).find(
-            (workflow) =>
-              workflowSlashCommandFromTitle(workflow.metadata.title) ===
+      const exactSlashSkill = slashQuery
+        ? (slashSkills ?? []).find(
+            (skill) =>
+              skillSlashCommandFromTitle(skill.metadata.title) ===
               slashQuery,
           )
         : undefined;
-      if (exactSlashWorkflow) {
-        selectSlashWorkflow(exactSlashWorkflow);
+      if (exactSlashSkill) {
+        selectSlashSkill(exactSlashSkill);
         return;
       }
       if ((!content && !hasAnnotatedExcerpt) || isResponseLoading) return;
@@ -486,7 +487,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         {
           content: serializeExcerpts(excerpts, content),
           files: files.length > 0 ? files : undefined,
-          workflow: selectedWorkflow ?? undefined,
+          skill: selectedSkill ?? undefined,
           playbook: selectedPlaybook ?? undefined,
           model,
           reasoning: resolvedReasoningLevel,
@@ -496,7 +497,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             setInput("");
             setAttachedDocuments([]);
             setExcerpts([]);
-            onSelectedWorkflowChange(null);
+            onSelectedSkillChange(null);
             setSelectedPlaybook(null);
           },
           onTurnReady,
@@ -544,10 +545,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           )}
           <div ref={composerRef} className="relative">
             {slashMenuOpen && (
-              <WorkflowSlashMenu
-                workflows={matchingSlashWorkflows}
+              <SkillSlashMenu
+                skills={matchingSlashSkills}
                 activeIndex={resolvedSlashIndex}
-                onSelect={selectSlashWorkflow}
+                onSelect={selectSlashSkill}
               />
             )}
             <ChatInputShell
@@ -559,12 +560,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               }}
               onSubmit={submit}
               onKeyDown={(event) => {
-                if (slashMenuOpen && matchingSlashWorkflows.length > 0) {
+                if (slashMenuOpen && matchingSlashSkills.length > 0) {
                   if (event.key === "ArrowDown") {
                     event.preventDefault();
                     setActiveSlashIndex(
                       (resolvedSlashIndex + 1) %
-                        matchingSlashWorkflows.length,
+                        matchingSlashSkills.length,
                     );
                     return;
                   }
@@ -573,16 +574,16 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                     setActiveSlashIndex(
                       (resolvedSlashIndex -
                         1 +
-                        matchingSlashWorkflows.length) %
-                        matchingSlashWorkflows.length,
+                        matchingSlashSkills.length) %
+                        matchingSlashSkills.length,
                     );
                     return;
                   }
                   if (event.key === "Enter" && !event.shiftKey) {
                     event.preventDefault();
-                    const workflow =
-                      matchingSlashWorkflows[resolvedSlashIndex];
-                    if (workflow) selectSlashWorkflow(workflow);
+                    const skill =
+                      matchingSlashSkills[resolvedSlashIndex];
+                    if (skill) selectSlashSkill(skill);
                     return;
                   }
                 }
@@ -593,12 +594,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               }}
               combobox={{
                 controls: slashMenuOpen
-                  ? WORD_WORKFLOW_SLASH_MENU_ID
+                  ? WORD_SKILL_SLASH_MENU_ID
                   : undefined,
                 expanded: slashMenuOpen,
                 activeDescendant:
-                  slashMenuOpen && matchingSlashWorkflows.length > 0
-                    ? `${WORD_WORKFLOW_SLASH_MENU_ID}-${resolvedSlashIndex}`
+                  slashMenuOpen && matchingSlashSkills.length > 0
+                    ? `${WORD_SKILL_SLASH_MENU_ID}-${resolvedSlashIndex}`
                     : undefined,
               }}
               isLoading={isResponseLoading}
@@ -607,21 +608,21 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               placeholder="How can I help?"
               canSubmitEmpty={hasAnnotatedExcerpt}
               attachments={
-                selectedWorkflow ||
+                selectedSkill ||
                 selectedPlaybook ||
                 attachedDocuments.length > 0 ||
                 excerpts.length > 0 ? (
                   <>
-                    {selectedWorkflow && (
+                    {selectedSkill && (
                       <div className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-blue-600 py-0.5 pl-2.5 pr-1 text-xs text-white shadow">
-                        <Library className="h-2.5 w-2.5 shrink-0" />
+                        <img src={skillIcon} alt="" className="h-3.5 w-3.5 shrink-0" />
                         <span className="max-w-[140px] truncate">
-                          {selectedWorkflow.title}
+                          {selectedSkill.title}
                         </span>
                         <button
                           type="button"
-                          onClick={() => onSelectedWorkflowChange(null)}
-                          aria-label={`Remove workflow ${selectedWorkflow.title}`}
+                          onClick={() => onSelectedSkillChange(null)}
+                          aria-label={`Remove skill ${selectedSkill.title}`}
                           className="ml-0.5 rounded-full p-0.5 text-white/60 transition-colors hover:bg-white/20 hover:text-white"
                         >
                           <X className="h-2.5 w-2.5" />
@@ -688,7 +689,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                     attachedCount={attachedDocuments.length}
                     onLocalFiles={() => localFileInputRef.current?.click()}
                     onWebFiles={() => setDocumentsModalOpen(true)}
-                    onWorkflows={() => setWorkflowModalOpen(true)}
+                    onSkills={() => setSkillModalOpen(true)}
                     onPlaybooks={() => {
                       setPlaybookModalInitialId(undefined);
                       setPlaybookModalOpen(true);
@@ -753,14 +754,14 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           initialSelectedDocuments={attachedDocuments}
           onSelect={setAttachedDocuments}
         />
-        <WorkflowModal
-          open={workflowModalOpen}
-          onClose={() => setWorkflowModalOpen(false)}
-          initialWorkflowId={selectedWorkflow?.id}
-          onSelect={(workflow) =>
-            onSelectedWorkflowChange({
-              id: workflow.id,
-              title: workflow.metadata.title,
+        <SkillModal
+          open={skillModalOpen}
+          onClose={() => setSkillModalOpen(false)}
+          initialSkillId={selectedSkill?.id}
+          onSelect={(skill) =>
+            onSelectedSkillChange({
+              id: skill.id,
+              title: skill.metadata.title,
             })
           }
         />

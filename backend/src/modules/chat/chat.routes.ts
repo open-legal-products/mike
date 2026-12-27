@@ -48,7 +48,7 @@ import {
 import { setOperation, isReported, reportError } from "../../lib/observability/sentry";
 import { normalizeEmail } from "../../lib/access";
 import { teamOrgIdOf } from "../../lib/personalOrgs";
-import { can } from "../../lib/permissions";
+import { can, canDeleteChat } from "../../lib/permissions";
 import { generateAssistantChatTitle, logChatTitleFailure } from "./chat.title";
 import { sendInternalError } from "../../lib/httpError";
 import { sendServiceFailure } from "../../lib/serviceResult";
@@ -80,6 +80,7 @@ import {
     sendWorkspaceFailure,
 } from "../../lib/workspace";
 import { log } from "../../lib/log";
+import { beginDesktopChatTurn } from "./chat.desktopJournal";
 
 export const chatRouter = Router();
 
@@ -493,13 +494,10 @@ chatRouter.delete("/:chatId", requireAuth, asyncRoute(async (req, res) => {
     const userEmail = res.locals.userEmail as string | undefined;
     const { chatId } = req.params;
     const db = createServerSupabase();
-    // Owners may delete any chat. An editor may delete a chat they started;
-    // authorship never restores write access after a downgrade to Viewer.
     const access = await getAccessibleChat(db, { chatId, userId, userEmail });
     if (!access.ok)
         return void res.status(404).json({ detail: "Chat not found" });
-    if (!can(access.projectRole, "container.delete") &&
-        !(access.isCreator && can(access.projectRole, "content.edit")))
+    if (!canDeleteChat(access))
         return void res
             .status(403)
             .json({ detail: "You do not have permission to delete this chat" });
@@ -603,7 +601,7 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
         docIndex,
         docStore,
         apiMessages,
-        workflowStore,
+        skillStore,
         legalResearchUs,
         webSearch,
         apiKeys,
@@ -629,9 +627,10 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
     devLog("[chat/stream] starting LLM stream", {
         apiMessageCount: apiMessages.length,
         docCount: Object.keys(docIndex).length,
-        workflowCount: Object.keys(workflowStore).length,
+        skillCount: Object.keys(skillStore).length,
     });
 
+    let journal: Awaited<ReturnType<typeof beginDesktopChatTurn>> | undefined;
     try {
         // The generation is a server-owned run from here on: it survives the
         // caller's socket (a refresh, a closed tab) and only the Stop
@@ -659,14 +658,18 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
         // while headers are still mutable; clients must never receive an ID
         // that cannot subsequently be loaded from chat history.
         if (assistantMessageId) {
-            const reserveError = await reserveAssistantMessage({
-                db,
-                table: "chat_messages",
-                id: assistantMessageId,
-                chatId,
-                inputMessageId: inputMessageId as string,
-                authorUserId: userId,
-            });
+            const reservation = {
+                id: assistantMessageId, chatId,
+                inputMessageId: inputMessageId as string, authorUserId: userId,
+            };
+            const journalRoot = process.env.MIKE_DESKTOP_PI_JOURNAL_DIR;
+            let reserveError: unknown;
+            try {
+                if (journalRoot) journal = await beginDesktopChatTurn(journalRoot, reservation);
+                reserveError = await reserveAssistantMessage({ db, table: "chat_messages", ...reservation });
+            } catch (error) {
+                reserveError = error;
+            }
             if (reserveError) {
                 logAssistantMessageFailure({
                     kind: "chat.message_reserve_failed",
@@ -683,7 +686,7 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
 
         const stream = attachAssistantTurnSse(res, run);
         const write = stream.write;
-        const updateReservedAssistantMessage =
+        const writeReservedAssistantMessage =
             createReservedAssistantMessageUpdater({
                 db,
                 table: "chat_messages",
@@ -691,6 +694,10 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
                 chatId,
                 enabled: !!assistantMessageId,
             });
+
+        const updateReservedAssistantMessage = (content: unknown, citations: unknown) =>
+            journal ? journal.save(writeReservedAssistantMessage, content, citations, stream.signal)
+                    : writeReservedAssistantMessage(content, citations);
 
         let titlePromise: Promise<void> = Promise.resolve();
         // A holder, not a `let`: it is assigned inside the title promise's
@@ -716,8 +723,8 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
             const titleMessage = lastUser
                 ? [
                       lastUser.content,
-                      lastUser.workflow
-                          ? `Workflow: ${lastUser.workflow.title}`
+                      lastUser.skill
+                          ? `Skill: ${lastUser.skill.title}`
                           : "",
                       lastUser.playbook
                           ? `Playbook: ${lastUser.playbook.title}`
@@ -735,6 +742,7 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
                       model: titleModelForChat(selectedModel, titleModel),
                       message: titleMessage,
                       apiKeys,
+                      usage: { userId, orgId: orgId ?? null },
                   })
                       .then(async (title) => {
                           if (stream.signal.aborted) return;
@@ -767,7 +775,7 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
                 db,
                 write,
                 allowDocumentMutation,
-                workflowStore,
+                skillStore,
                 includeResearchTools: legalResearchUs,
                 webSearch,
                 subagentRuns,
@@ -1108,6 +1116,7 @@ chatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
                 });
             }
         }
+        await journal?.finish();
     }
 }));
 

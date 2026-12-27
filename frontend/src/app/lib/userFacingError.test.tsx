@@ -431,11 +431,11 @@ describe("what notifyError reports to Sentry", () => {
     it("reports a throw it could not classify", () => {
         const bug = new Error("cannot read properties of undefined");
         act(() => {
-            notifyError(bug, { action: "open the workflow" });
+            notifyError(bug, { action: "open the skill" });
         });
         expect(reported.reportError).toHaveBeenCalledTimes(1);
         expect(reported.reportError).toHaveBeenCalledWith(bug, {
-            tags: { component: "notify", action: "open the workflow" },
+            tags: { component: "notify", action: "open the skill" },
         });
     });
 

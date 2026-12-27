@@ -18,8 +18,8 @@ export const Tones = () => (
                 </button>
             }
         />
-        <NoticeCardUI tone="success" message="Changes saved" onDismiss={() => {}} />
-        <NoticeCardUI tone="info" message="Your export is ready" onDismiss={() => {}} />
+        <NoticeCardUI tone="success" title="Changes saved" onDismiss={() => {}} />
+        <NoticeCardUI tone="info" title="Your export is ready" onDismiss={() => {}} />
     </div>
 );
 

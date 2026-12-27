@@ -361,13 +361,13 @@ describe("document cleanup job", () => {
     ]);
     fake.done();
   });
-  // One workflow has many documents and one document many versions:
+  // One skill has many documents and one document many versions:
   // bounding the parent ids does not bound either response.
-  it("captures every version of every workflow document past the response cap", async () => {
+  it("captures every version of every skill document past the response cap", async () => {
     vi.stubEnv("DB_JOBS_ENABLED", "false");
-    const workflows = ["w1", "w2", "w3"];
-    const documents = workflows.flatMap((workflow_id) =>
-      [1, 2, 3, 4].map((n) => ({ id: `${workflow_id}-d${n}`, workflow_id })),
+    const skills = ["w1", "w2", "w3"];
+    const documents = skills.flatMap((skill_id) =>
+      [1, 2, 3, 4].map((n) => ({ id: `${skill_id}-d${n}`, skill_id })),
     );
     const versions = documents.flatMap((doc) =>
       [1, 2, 3].map((n) => ({
@@ -383,7 +383,7 @@ describe("document cleanup job", () => {
       { maxRows: 5 },
     );
     const keys = await captureInlineDocumentCleanup(fake.db, {
-      workflowIds: workflows,
+      skillIds: skills,
     });
     expect(keys.filter((key) => key.endsWith(".docx"))).toHaveLength(36);
     expect(keys.filter((key) => key.endsWith(".pdf"))).toHaveLength(36);

@@ -217,7 +217,7 @@ export function messageFromStorage(
       role: "user",
       content: message.content,
       files: message.files,
-      workflow: message.workflow,
+      skill: message.skill,
       playbook: message.playbook,
       live: false,
     };
@@ -229,7 +229,7 @@ export function messageFromStorage(
     id,
     role: "assistant",
     files: message.files,
-    workflow: message.workflow,
+    skill: message.skill,
     events,
     ...(message.edits && message.edits.length > 0
       ? { edits: message.edits }

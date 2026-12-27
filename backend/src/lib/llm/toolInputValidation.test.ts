@@ -20,7 +20,7 @@ import {
   PROJECT_EXTRA_TOOLS,
   TABULAR_TOOLS,
   TOOLS,
-  WORKFLOW_TOOLS,
+  SKILL_TOOLS,
 } from "../../modules/chat/engine/tools/toolSchemas";
 import { COURTLISTENER_TOOLS } from "../../modules/chat/engine/tools/courtlistenerTools";
 import { ASK_PARENT_TOOL, delegateTool } from "../../modules/chat/engine/tools/delegateTools";
@@ -356,7 +356,7 @@ describe("loadToolInputChecker", () => {
       ...TOOLS,
       ...PROJECT_EXTRA_TOOLS,
       ...TABULAR_TOOLS,
-      ...WORKFLOW_TOOLS,
+      ...SKILL_TOOLS,
       ...PLAYBOOK_TOOLS,
       ...COURTLISTENER_TOOLS,
       ...WORD_CLIENT_TOOLS,

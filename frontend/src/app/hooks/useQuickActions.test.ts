@@ -24,7 +24,7 @@ import { useQuickActions } from "./useQuickActions";
 const proofread = {
     id: "qa-1",
     enabled: true,
-    workflow: { title: "Proofread" },
+    skill: { title: "Proofread" },
 } as QuickAction;
 
 describe("useQuickActions", () => {

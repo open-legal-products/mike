@@ -5,6 +5,7 @@ import { EditCardUI } from "@mike/ui";
 import type { EditAnnotation } from "../shared/types";
 import { RESPONSE_GLASS_SURFACE } from "./message/messageStyles";
 import { resolveEdit, type EditResolutionHandlers } from "./editResolution";
+import { describeEditFont, editFontPreviewClass } from "./editFormat";
 
 interface Props extends EditResolutionHandlers {
     annotation: EditAnnotation;
@@ -74,6 +75,18 @@ export function EditCard({
         <EditCardUI
             originalText={annotation.deleted_text}
             replacementText={annotation.inserted_text}
+            previewContent={
+                // A font change keeps the words: show them as they will look,
+                // with the change spelled out, instead of a red/green diff.
+                annotation.op === "format" ? (
+                    <>
+                        <span className={`text-gray-800 ${editFontPreviewClass(annotation.font)}`}>
+                            {annotation.target_text}
+                        </span>
+                        <span className="ml-2 text-gray-400">{describeEditFont(annotation.font)}</span>
+                    </>
+                ) : undefined
+            }
             reason={annotation.reason}
             changeNumber={changeNumber}
             status={status}

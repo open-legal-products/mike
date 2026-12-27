@@ -55,7 +55,7 @@ vi.mock("@/app/contexts/SidebarContext", () => ({
 vi.mock("../assistant/ModelToggle", () => ({ ModelToggle: () => null }));
 vi.mock("./TRSidePanel", () => ({ TRSidePanel: () => null }));
 vi.mock("./TRChatPanel", () => ({ TRChatPanel: () => null }));
-vi.mock("./TRWorkflowModal", () => ({ TRWorkflowModal: () => null }));
+vi.mock("./TRSkillModal", () => ({ TRSkillModal: () => null }));
 vi.mock("./TabularReviewDetailsModal", () => ({
     TabularReviewDetailsModal: () => null,
 }));

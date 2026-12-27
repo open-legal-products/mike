@@ -28,7 +28,7 @@ vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
     grantTabularReviewAccess: (...args: unknown[]) =>
         grantTabularReviewAccess(...args),
     listProjects: vi.fn(async () => []),
-    listWorkflows: vi.fn(async () => []),
+    listSkills: vi.fn(async () => []),
 }));
 
 const workspaceOrg = vi.hoisted(() => ({ id: undefined as string | undefined }));

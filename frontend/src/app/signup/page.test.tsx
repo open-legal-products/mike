@@ -14,7 +14,6 @@ const { signup, startGoogleOAuth, refreshSession, replace, push, authState } = v
 
 vi.mock("next/navigation", () => ({
     useRouter: () => ({ replace, push }),
-    useSearchParams: () => new URLSearchParams(),
 }));
 
 vi.mock("@/app/lib/authApi", () => ({
@@ -63,11 +62,9 @@ describe("SignupPage", () => {
 
     afterEach(() => {
         cleanup();
-        vi.useRealTimers();
     });
 
-    it.each([false, true])("does not restart onboarding after signup (leave page: %s)", async (leavePage) => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    it("goes to the password page, not onboarding, when no confirmation is needed", async () => {
         signup.mockResolvedValue({ requiresEmailConfirmation: false });
         let finishRefresh!: () => void;
         refreshSession.mockImplementation(() => new Promise<void>((resolve) => {
@@ -76,12 +73,6 @@ describe("SignupPage", () => {
         const view = render(<SignupPage />);
         fireEvent.change(screen.getByRole("textbox", { name: "Email" }), {
             target: { value: "alex@example.com" },
-        });
-        fireEvent.change(screen.getByLabelText("Password"), {
-            target: { value: "secret1234" },
-        });
-        fireEvent.change(screen.getByLabelText("Confirm Password"), {
-            target: { value: "secret1234" },
         });
         await act(async () => {
             fireEvent.click(screen.getByRole("button", { name: "Sign up" }));
@@ -93,18 +84,12 @@ describe("SignupPage", () => {
         view.rerender(<SignupPage />);
         expect(replace).not.toHaveBeenCalled();
         await act(async () => finishRefresh());
-        expect(screen.getByText("Account created!")).toBeVisible();
+        view.rerender(<SignupPage />);
 
-        if (leavePage) view.unmount();
-        await act(async () => vi.advanceTimersByTime(2_000));
-        if (leavePage) {
-            expect(push).not.toHaveBeenCalled();
-        } else {
-            expect(push).toHaveBeenCalledExactlyOnceWith("/onboarding/profile");
-        }
+        expect(replace).toHaveBeenCalledExactlyOnceWith("/signup/password");
     });
 
-    it("creates credentials and waits for email confirmation", async () => {
+    it("asks for an email address only and waits for email confirmation", async () => {
         signup.mockResolvedValue({
             user: { id: "user-1" },
             requiresEmailConfirmation: true,
@@ -112,39 +97,26 @@ describe("SignupPage", () => {
         const user = userEvent.setup();
         render(<SignupPage />);
 
-        expect(screen.getByLabelText("Password")).toHaveAttribute(
-            "placeholder",
-            "Min. 10 Characters",
-        );
+        // The password is chosen after the mailed link, never here.
+        expect(document.querySelector('input[type="password"]')).toBeNull();
 
         await user.type(
             screen.getByRole("textbox", { name: "Email" }),
-            "alex@example.com",
-        );
-        await user.type(screen.getByLabelText("Password"), "secret1234");
-        await user.type(
-            screen.getByLabelText("Confirm Password"),
-            "secret1234",
+            " alex@example.com ",
         );
         await user.click(screen.getByRole("button", { name: "Sign up" }));
 
-        expect(signup).toHaveBeenCalledWith(
-            "alex@example.com",
-            "secret1234",
-            "/onboarding/profile",
-        );
+        expect(signup).toHaveBeenCalledExactlyOnceWith("alex@example.com");
         expect(push).toHaveBeenCalledWith("/signup/check-email");
     });
 
-    async function fillAndSubmit(password = "secret1234") {
+    async function fillAndSubmit() {
         const user = userEvent.setup();
         render(<SignupPage />);
         await user.type(
             screen.getByRole("textbox", { name: "Email" }),
             "alex@example.com",
         );
-        await user.type(screen.getByLabelText("Password"), password);
-        await user.type(screen.getByLabelText("Confirm Password"), password);
         await user.click(screen.getByRole("button", { name: "Sign up" }));
         return user;
     }
@@ -166,17 +138,21 @@ describe("SignupPage", () => {
             "Too many attempts. Wait a moment and try again.",
         ],
         [
+            // The per-mailbox limit lasts up to an hour; "a moment" would
+            // be wrong, so the backend's own sentence is shown.
+            "the limit on mail to one address",
+            Object.assign(
+                new Error(
+                    "Too many emails have been requested for this address. Use the newest one, or try again later.",
+                ),
+                { status: 429, code: "rate_limited" },
+            ),
+            "Too many emails have been requested for this address. Use the newest one, or try again later.",
+        ],
+        [
             "a dropped connection",
             new TypeError("Failed to fetch"),
             "Mike couldn't reach the server. Check your connection and try again.",
-        ],
-        [
-            "a password the server calls weak",
-            Object.assign(new Error("Password is too weak"), {
-                status: 422,
-                code: "weak_password",
-            }),
-            "Choose a stronger password: at least 10 characters, mixing letters, numbers, and symbols.",
         ],
     ])("explains %s", async (_label, thrown, shown) => {
         signup.mockRejectedValue(thrown);
@@ -187,24 +163,14 @@ describe("SignupPage", () => {
     });
 
     it("shows a failure as a popup that can be dismissed", async () => {
-        await fillAndSubmit("x".repeat(73));
+        signup.mockRejectedValue(new TypeError("Failed to fetch"));
+        await fillAndSubmit();
 
-        expect(await screen.findByRole("alert")).toHaveTextContent(
-            "Couldn't create your account",
-        );
+        expect(await screen.findByRole("alert")).toBeVisible();
         await userEvent.click(
             screen.getByRole("button", { name: "Dismiss warning" }),
         );
         expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    });
-
-    it("rejects a password longer than bcrypt accepts before calling the API", async () => {
-        await fillAndSubmit("x".repeat(73));
-
-        expect(signup).not.toHaveBeenCalled();
-        expect(await screen.findByRole("alert")).toHaveTextContent(
-            "Password must be at most 72 UTF-8 bytes. Accented characters and emoji can use more than one byte.",
-        );
     });
 
     it("hides Google when the deployment has not configured it", () => {

@@ -8,7 +8,7 @@
 //     they died with ENOENT before the first assertion ran;
 //   * the signup steps still typed into main's OLD signup form ("Your name" /
 //     "Your organisation" / "Create a password (min. 6 characters)"), which the
-//     auth rework replaced with Email + Password + Confirm Password followed by
+//     auth rework replaced with an email-only form, a password page, then
 //     an /onboarding wizard. Filling a placeholder that no longer
 //     exists is not a soft failure in Playwright: `getByPlaceholder(...).fill()`
 //     blocks until its timeout, so every suite would have died at step 2.
@@ -26,15 +26,44 @@ import path from "node:path";
 export const MAC_DIST_DIR = process.arch === "arm64" ? "mac-arm64" : "mac";
 
 export function packagedAppBinary(desktopDir) {
+  if (process.platform === "win32") {
+    const directory = process.arch === "x64" ? "win-unpacked" : `win-${process.arch}-unpacked`;
+    return path.join(desktopDir, "dist", directory, "MikeOSS.exe");
+  }
   return path.join(
     desktopDir,
     "dist",
     MAC_DIST_DIR,
-    "Mike.app",
+    "MikeOSS.app",
     "Contents",
     "MacOS",
-    "Mike",
+    "MikeOSS",
   );
+}
+
+// After a run that was killed, macOS stops the next launch of the same app to
+// ask whether to reopen its windows, and no window opens until someone
+// answers. Every suite launches with this so one failed run cannot stall the
+// next.
+export const LAUNCH_ARGS = process.platform === "darwin" ? ["-ApplePersistenceIgnoreState", "YES"] : [];
+
+// desktop/src/pages/file-access.html, the set-up screen shown once before the
+// local workspace opens on macOS. Continue records the folder shown for saved
+// files and "Open Mike when you log in". Under any suite neither reaches the
+// real machine: the proposed folder is MIKE_DOWNLOAD_DIR, or lies inside
+// MIKE_USER_DATA_DIR; "Choose folder…" answers from MIKE_E2E_PICK_FOLDER; the
+// login item is a file named by MIKE_E2E_LOGIN_ITEM, or memory
+// (desktop/src/file-access.js, desktop/src/login-item.js).
+export const FILE_ACCESS_HEADING = "Set up Mike on this Mac";
+export const FILE_ACCESS_REVISIT_HEADING = "Mike on this Mac";
+export const FILE_ACCESS_CONTINUE = "Continue";
+export const CHOOSE_FOLDER = "Choose folder…";
+export const OPEN_AT_LOGIN = "Open Mike when you log in";
+
+/** Continue on the set-up screen, which must be showing. */
+export async function continueSetup(page) {
+  await page.getByRole("heading", { name: FILE_ACCESS_HEADING }).waitFor({ timeout: 120_000 });
+  await page.getByRole("button", { name: FILE_ACCESS_CONTINUE, exact: true }).click();
 }
 
 // frontend/src/app/components/auth/passwordPolicy.ts. Signup rejects anything
@@ -45,18 +74,17 @@ export const MIN_PASSWORD_LENGTH = 10;
 /**
  * Sign up through the real product UI, starting from /login.
  *
- * Mirrors frontend/src/app/signup/page.tsx: three labelled fields (Email,
- * Password, Confirm Password — none of them carry a placeholder to select on
- * any more, so these go by label) and a "Sign up" submit button. Selecting the
- * submit by its accessible name rather than `button[type=submit]` also keeps us
- * off the Google button, which shares the same form.
+ * Mirrors frontend/src/app/signup/page.tsx and signup/password/page.tsx:
+ * sign-up asks for an email address only, and the password is chosen on the
+ * next page. Selecting each submit by its accessible name rather than
+ * `button[type=submit]` also keeps us off the Google button, which shares
+ * the sign-up form.
  *
- * On a local/autoconfirming stack signUp returns a session, the page shows its
- * "Account created!" card for two seconds and then pushes to
- * /onboarding/profile. Without autoconfirm it lands on /signup/check-email
- * instead — which is why the caller must follow this with
- * completeOnboardingIfRequired(), whose URL wait names the expected
- * destinations explicitly rather than accepting "anything but /login".
+ * On a local/autoconfirming stack signUp returns a session, so the page goes
+ * straight to /signup/password and from there to /onboarding/profile.
+ * Without autoconfirm it lands on /signup/check-email instead and this helper
+ * times out waiting for the password page: these suites need autoconfirm.
+ * The caller follows this with completeOnboardingIfRequired().
  */
 export async function signUpThroughUi(page, { email, password }) {
   if (password.length < MIN_PASSWORD_LENGTH) {
@@ -67,9 +95,11 @@ export async function signUpThroughUi(page, { email, password }) {
   await page.getByRole("link", { name: "Sign up" }).click();
   await page.waitForURL(/\/signup/, { timeout: 15_000 });
   await page.getByLabel("Email", { exact: true }).fill(email);
-  await page.getByLabel("Password", { exact: true }).fill(password);
-  await page.getByLabel("Confirm Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign up", exact: true }).click();
+  await page.waitForURL(/\/signup\/password/, { timeout: 15_000 });
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByLabel("Confirm password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Set password", exact: true }).click();
 }
 
 /**
@@ -90,9 +120,10 @@ export async function signUpThroughUi(page, { email, password }) {
  * Step 1 (/onboarding/profile) collects Name + Organisation — the two fields
  * the old signup form used to ask for, which is why they are filled here — and
  * step 2 (/onboarding/practice) collects optional practice details. "Skip"
- * advances to step 3 (/onboarding/invitations); "Continue" advances to step 4
- * (/onboarding/models, the provider key grid), where "Finish" completes
- * onboarding and replaces the URL with /assistant.
+ * advances to the invitations step (/onboarding/invitations) only for someone
+ * with pending invitations to answer, where "Continue" moves on; everyone else
+ * goes straight to the last step (/onboarding/models, the provider key grid),
+ * where "Finish" completes onboarding and replaces the URL with /assistant.
  */
 export async function completeOnboardingIfRequired(
   page,
@@ -125,11 +156,15 @@ export async function completeOnboardingIfRequired(
       await continueButton.click();
       await page.waitForURL(/\/onboarding\/practice/, { timeout: 20_000 });
       await page.getByRole("button", { name: "Skip", exact: true }).click();
-      await page.waitForURL(/\/onboarding\/invitations/, { timeout: 20_000 });
-      await page
-        .getByRole("button", { name: "Continue", exact: true })
-        .click();
-      await page.waitForURL(/\/onboarding\/models/, { timeout: 20_000 });
+      await page.waitForURL(/\/onboarding\/(invitations|models)/, {
+        timeout: 20_000,
+      });
+      if (new URL(page.url()).pathname === "/onboarding/invitations") {
+        await page
+          .getByRole("button", { name: "Continue", exact: true })
+          .click();
+        await page.waitForURL(/\/onboarding\/models/, { timeout: 20_000 });
+      }
       await page.getByRole("button", { name: "Finish", exact: true }).click();
     }
   }

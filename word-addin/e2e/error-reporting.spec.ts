@@ -66,7 +66,7 @@ test("an unowned backend 5xx preserves its exception, operation, route, status, 
   const sentry = captureEvents(page);
   await sentry.ready;
   addin.seedToken("seeded-jwt");
-  await page.route("**/workflows**", (route) =>
+  await page.route("**/skills**", (route) =>
     route.fulfill({
       status: 500,
       contentType: "application/json",
@@ -83,11 +83,11 @@ test("an unowned backend 5xx preserves its exception, operation, route, status, 
 
   const nextEvent = sentry.next();
   await page.getByRole("button", { name: "Open menu" }).click();
-  await page.getByRole("menuitem", { name: "Workflows" }).click();
+  await page.getByRole("menuitem", { name: "Skills" }).click();
 
   const event = await nextEvent;
   const exception = (event.exception as { values: { value: string; stacktrace: { frames: unknown[] } }[] }).values[0]!;
-  expect(exception.value).toContain("Failure in workflows.run / mike-api");
+  expect(exception.value).toContain("Failure in skills.run / mike-api");
   expect(exception.stacktrace.frames.length).toBeGreaterThan(0);
   expect(JSON.stringify(event)).not.toContain("PRIVATE_SERVER_DETAIL");
   expect(event.level).toBe("error");
@@ -95,7 +95,7 @@ test("an unowned backend 5xx preserves its exception, operation, route, status, 
     service: "mike-word-addin",
     surface: "taskpane",
     component: "mike-api",
-    operation: "workflows.run",
+    operation: "skills.run",
     // Tag values keep their JS type in the envelope; Sentry stringifies on
     // ingest.
     http_status: 500,
@@ -120,7 +120,7 @@ test.describe("5xx ownership is explicit, never inferred from a recognized code"
         await sentry.ready;
         addin.seedToken("seeded-jwt");
         let answered = false;
-        await page.route("**/workflows**", (route) => {
+        await page.route("**/skills**", (route) => {
           answered = true;
           return route.fulfill({
             status: 503,
@@ -133,7 +133,7 @@ test.describe("5xx ownership is explicit, never inferred from a recognized code"
 
         const nextEvent = owned ? null : sentry.next();
         await page.getByRole("button", { name: "Open menu" }).click();
-        await page.getByRole("menuitem", { name: "Workflows" }).click();
+        await page.getByRole("menuitem", { name: "Skills" }).click();
         await expect.poll(() => answered).toBe(true);
 
         if (nextEvent) {
@@ -156,13 +156,13 @@ test("a transport failure is reported as a warning grouped by endpoint", async (
   const sentry = captureEvents(page);
   await sentry.ready;
   addin.seedToken("seeded-jwt");
-  await page.route("**/workflows**", (route) => route.abort("failed"));
+  await page.route("**/skills**", (route) => route.abort("failed"));
   await addin.gotoTaskpane();
   await addin.expectAuthedShell();
 
   const nextEvent = sentry.next();
   await page.getByRole("button", { name: "Open menu" }).click();
-  await page.getByRole("menuitem", { name: "Workflows" }).click();
+  await page.getByRole("menuitem", { name: "Skills" }).click();
 
   const event = await nextEvent;
   expect(event.level).toBe("warning");
@@ -171,7 +171,7 @@ test("a transport failure is reported as a warning grouped by endpoint", async (
     network: true,
     http_method: "GET",
   });
-  expect(String(tagsOf(event).http_route)).toContain("/workflows");
+  expect(String(tagsOf(event).http_route)).toContain("/skills");
   const exception = (event.exception as { values: { type: string }[] }).values[0]!;
   expect(exception.type).toMatch(/TypeError|Error/);
 });

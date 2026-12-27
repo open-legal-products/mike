@@ -15,7 +15,7 @@ vi.mock("@/app/lib/mikeApi", () => ({
     downloadUserExport: downloadUserExportMock,
 }));
 
-import { runUserExport } from "./asyncExport";
+import { runUserExport, runUserExportParts } from "./asyncExport";
 
 beforeEach(() => {
     startUserExportMock.mockResolvedValue({ export_id: "exp-1" });
@@ -127,5 +127,45 @@ describe("runUserExport", () => {
 
         await vi.advanceTimersByTimeAsync(1);
         await expect(pending).resolves.toMatchObject({ filename: "slow.csv" });
+    });
+});
+
+describe("runUserExportParts", () => {
+    it("hands over each part before fetching the next", async () => {
+        getUserExportStatusMock.mockResolvedValue({
+            status: "done",
+            filename: "a-part-1-of-2.zip",
+            parts: [
+                { part: 1, filename: "a-part-1-of-2.zip", size_bytes: 1 },
+                { part: 2, filename: "a-part-2-of-2.zip", size_bytes: 1 },
+            ],
+        });
+        const order: string[] = [];
+        downloadUserExportMock.mockImplementation(async (_id: string, part: number) => {
+            order.push(`fetch ${part}`);
+            return { blob: new Blob([String(part)]), filename: null };
+        });
+
+        const count = await runUserExportParts("everything-zip", { workspace: "personal" }, (part) =>
+            order.push(`save ${part.filename} (${part.part}/${part.parts})`),
+        );
+
+        expect(count).toBe(2);
+        expect(startUserExportMock).toHaveBeenCalledWith("everything-zip", { workspace: "personal" });
+        expect(order).toEqual([
+            "fetch 1",
+            "save a-part-1-of-2.zip (1/2)",
+            "fetch 2",
+            "save a-part-2-of-2.zip (2/2)",
+        ]);
+    });
+
+    it("downloads a finished export that lists no parts as one file", async () => {
+        getUserExportStatusMock.mockResolvedValue({ status: "done", filename: "status.zip" });
+        downloadUserExportMock.mockResolvedValue({ blob: new Blob(["x"]), filename: null });
+        const saved: Array<string | null> = [];
+        await runUserExportParts("everything-zip", undefined, (part) => saved.push(part.filename));
+        expect(downloadUserExportMock).toHaveBeenCalledWith("exp-1");
+        expect(saved).toEqual(["status.zip"]);
     });
 });

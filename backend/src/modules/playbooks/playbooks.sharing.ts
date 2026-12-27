@@ -1,5 +1,5 @@
 // Who a playbook is shared with, for the people dialog. Mirrors
-// workflows.sharing.ts: personal playbooks are shared by email, and an
+// skills.sharing.ts: personal playbooks are shared by email, and an
 // organization's with its members, who can also be denied a public one.
 // Reading the roster needs view access; changing it needs Owner.
 

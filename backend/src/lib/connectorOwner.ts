@@ -11,7 +11,14 @@ export type ConnectorOwner = {
     userId: string;
     /** A team organization's id, or null for Personal. */
     orgId: string | null;
+    /** Set by the server for a turn using someone else's skill. */
+    readonly forceWriteApproval?: boolean;
 };
+
+/** The same rule at planning and immediately before the external write. */
+export function requiresWriteApproval(owner: ConnectorOwner, setting: unknown): boolean {
+    return owner.forceWriteApproval === true || setting !== false;
+}
 
 export function personalConnectorOwner(userId: string): ConnectorOwner {
     return { userId, orgId: null };

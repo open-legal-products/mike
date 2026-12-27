@@ -139,7 +139,7 @@ export default function ProjectAssistantPage({ params }: Props) {
         const blocked = ids.length - deletable.length;
         setSelectedChatIds([]);
         // Bounded concurrency with per-id outcomes, the same helper the
-        // review and workflow tables use: `Promise.all(... .catch(() => {}))`
+        // review and skill tables use: `Promise.all(... .catch(() => {}))`
         // discarded every failure, so a 403 looked exactly like a success and
         // the chat reappeared on the next load.
         const { deletedIds, failedIds } =

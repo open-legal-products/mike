@@ -25,6 +25,11 @@ export interface SelectedModelSources {
     apiKeys?: ApiKeyState;
     /** Authenticated deployment models returned by GET /models/configured. */
     configuredModelIds?: readonly string[];
+    /**
+     * Used when nothing stored is usable: the first model the picker offers,
+     * so a new user's first message can be sent. Not persisted.
+     */
+    fallbackModel?: string | null;
 }
 
 function usableStoredModel(
@@ -51,7 +56,7 @@ function usableStoredModel(
     return canonical;
 }
 
-/** Resolve chat model → profile last-selected model, without a product default. */
+/** Resolve chat model → profile last-selected model → the first offered model. */
 export function useSelectedModel(
     sources: SelectedModelSources = {},
 ): [string, (id: string) => void] {
@@ -67,6 +72,7 @@ export function useSelectedModel(
             routerSelections: sources.routerSelections ?? null,
             apiKeys: sources.apiKeys,
             configuredModelIds,
+            fallbackModel: sources.fallbackModel,
         }),
         [
             sources.selectionKey,
@@ -75,6 +81,7 @@ export function useSelectedModel(
             sources.routerSelections,
             sources.apiKeys,
             configuredModelIds,
+            sources.fallbackModel,
         ],
     );
 
@@ -100,6 +107,7 @@ export function useSelectedModel(
                 selectionSources.lastSelectedModel,
                 selectionSources,
             ) ??
+            selectionSources.fallbackModel ??
             "";
         setModelState(next);
     }, [selectionSources]);

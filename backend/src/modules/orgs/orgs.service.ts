@@ -53,8 +53,9 @@ export { deleteOrg } from "./orgs.deletion";
 
 export {
     deleteOrgProjects,
-    deleteOrgWorkflows,
+    deleteOrgSkills,
     deleteOrgDocuments,
+    deleteOrgLibrary,
     deleteOrgTabularReviews,
     deleteOrgChats,
     deleteOrgMemories,

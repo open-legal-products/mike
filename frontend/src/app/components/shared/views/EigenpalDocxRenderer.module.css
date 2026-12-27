@@ -271,3 +271,50 @@
     --docx-review-gutter: 24px !important;
     --docx-review-gutter-start: 24px !important;
 }
+
+/* A tracked change to a list shows in its numbers, as in Word. EigenPal marks
+   the words and the paragraph mark of a clause being added or removed but
+   paints every list number plain, so adding a clause looked like silent
+   renumbering. The number of a paragraph whose words are all a pending
+   insertion is drawn as an insertion, as is that of an empty one whose mark
+   is; the number of one whose words and mark are a pending deletion is struck
+   out. Numbers after a deleted clause close up when it is accepted: until
+   then it is still a paragraph of the list. */
+.host :global(.docx-paragraph-fragment):has(:global(.layout-run-text[data-review-author-slot="0"]), :global(.docx-revision-pmark[data-review-author-slot="0"])) {
+    --mike-docx-number-change-color: var(--doc-review-author-0);
+}
+.host :global(.docx-paragraph-fragment):has(:global(.layout-run-text[data-review-author-slot="1"]), :global(.docx-revision-pmark[data-review-author-slot="1"])) {
+    --mike-docx-number-change-color: var(--doc-review-author-1);
+}
+.host :global(.docx-paragraph-fragment):has(:global(.layout-run-text[data-review-author-slot="2"]), :global(.docx-revision-pmark[data-review-author-slot="2"])) {
+    --mike-docx-number-change-color: var(--doc-review-author-2);
+}
+.host :global(.docx-paragraph-fragment):has(:global(.layout-run-text[data-review-author-slot="3"]), :global(.docx-revision-pmark[data-review-author-slot="3"])) {
+    --mike-docx-number-change-color: var(--doc-review-author-3);
+}
+.host :global(.docx-paragraph-fragment):has(:global(.layout-run-text[data-review-author-slot="4"]), :global(.docx-revision-pmark[data-review-author-slot="4"])) {
+    --mike-docx-number-change-color: var(--doc-review-author-4);
+}
+.host :global(.docx-paragraph-fragment):has(:global(.layout-run-text[data-review-author-slot="5"]), :global(.docx-revision-pmark[data-review-author-slot="5"])) {
+    --mike-docx-number-change-color: var(--doc-review-author-5);
+}
+.host :global(.docx-paragraph-fragment):has(:global(.layout-run-text[data-review-author-slot="6"]), :global(.docx-revision-pmark[data-review-author-slot="6"])) {
+    --mike-docx-number-change-color: var(--doc-review-author-6);
+}
+.host :global(.docx-paragraph-fragment):has(:global(.layout-run-text[data-review-author-slot="7"]), :global(.docx-revision-pmark[data-review-author-slot="7"])) {
+    --mike-docx-number-change-color: var(--doc-review-author-7);
+}
+
+.host :global(.docx-paragraph-fragment):has(:global(.layout-run-text[data-revision-kind="insert"]), :global(.docx-revision-pmark-insert)):not(:has(:global(.layout-run-text:not([data-revision-kind="insert"])))) > :global(.docx-list-marker) > span {
+    color: var(--mike-docx-number-change-color, var(--doc-review-author-0)) !important;
+    text-decoration-line: underline;
+    text-decoration-color: currentColor;
+    text-decoration-thickness: var(--doc-revision-insertion-decoration-thickness);
+    text-underline-offset: var(--doc-revision-insertion-underline-offset);
+}
+
+.host :global(.docx-paragraph-fragment):has(:global(.docx-revision-pmark-delete)):not(:has(:global(.layout-run-text:not([data-revision-kind="delete"])))) > :global(.docx-list-marker) > span {
+    color: var(--mike-docx-number-change-color, var(--doc-review-author-0)) !important;
+    text-decoration-line: line-through;
+    text-decoration-color: currentColor;
+}

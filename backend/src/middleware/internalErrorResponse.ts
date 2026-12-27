@@ -145,6 +145,17 @@ export const handleUnhandledError: ErrorRequestHandler = (
     });
     return;
   }
+  if (
+    bodyParserError.status === 415 &&
+    bodyParserError.type === "encoding.unsupported"
+  ) {
+    res.status(415).json({
+      code: "unsupported_encoding",
+      detail: "Compressed request bodies are not accepted.",
+      ...(requestId ? { request_id: requestId } : {}),
+    });
+    return;
+  }
 
   sendInternalError(res, error);
 };

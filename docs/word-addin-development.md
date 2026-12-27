@@ -8,7 +8,7 @@ reference for the [Mike Word add-in](../word-addin/README.md).
 The add-in uses the same backend-managed session and Mike API as the web app:
 
 - Password, Google, refresh, and logout operations go through the Mike backend.
-- Chat, workflows, uploads, profiles, and model discovery use the Mike API.
+- Chat, skills, uploads, profiles, and model discovery use the Mike API.
 - Word conversations use dedicated `word_*` tables and do not appear in the
   web assistant's normal chat history.
 - The task pane requires HTTPS, so local development proxies `/api` to Mike
@@ -173,7 +173,7 @@ The add-in sends the active Word document to `POST /word-chat` as document
 context. The backend adds Word-specific instructions and streams the response.
 Suggested edits are rendered as cards and applied as tracked changes for review.
 
-The composer's **+** menu attaches a workflow or a playbook to the next message,
+The composer's **+** menu attaches a skill or a playbook to the next message,
 as the web composer does. The playbook travels on the user message as
 `playbook: { id, title }`, is stored with it (`word_chat_messages.playbook`,
 migration `20261021_04`), and shows as a pill on that message. See
@@ -318,8 +318,8 @@ The URL must not end with a slash.
 
 Confirm the Word host supports `WordApi 1.6`.
 
-### Uploads or workflows fail
+### Uploads or skills fail
 
 Confirm the Mike API is reachable at the configured URL, the object-storage
-bucket exists, and the database contains at least one workflow. Check backend
+bucket exists, and the database contains at least one skill. Check backend
 logs for the underlying request error.

@@ -222,6 +222,32 @@ describe("AuthProvider during an auth outage", () => {
         expect(screen.getByTestId("loading")).toHaveTextContent("false");
     });
 
+    // MIKE-FRONTEND-6D: the gateway has no API_BASE_URL. Retrying cannot
+    // help until the operator restarts the server, so the loader comes down
+    // and the notice says what is wrong instead of "try again in a moment".
+    it("does not retry a gateway_misconfigured 503, and says the server is not set up", async () => {
+        fetchMock.mockImplementation(
+            async () =>
+                new Response(
+                    JSON.stringify({ code: "gateway_misconfigured", detail: "x", reporting_owner: "backend" }),
+                    { status: 503, headers: { "content-type": "application/json" } },
+                ),
+        );
+
+        render(
+            <AuthProvider>
+                <Consumer />
+                <ToastViewportUI />
+            </AuthProvider>,
+        );
+        await flush();
+        await advance(10 * 60_000);
+
+        expect(sessionCalls()).toBe(1);
+        expect(screen.getByTestId("loading")).toHaveTextContent("false");
+        expect(screen.getAllByText(/isn't set up to reach the Mike API/)).toHaveLength(1);
+    });
+
     it("reports a proxy outage once per streak, not once per retry", async () => {
         // A non-JSON 502 from a proxy: no code the server side reported.
         fetchMock.mockImplementation(

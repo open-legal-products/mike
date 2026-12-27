@@ -395,6 +395,7 @@ export function ChatHistoryProvider({ children }: { children: ReactNode }) {
             const scopeVersion = scopeVersionRef.current;
             setChats((prev) => (prev ?? []).filter((c) => c.id !== chatId));
             if (currentChatId === chatId) setCurrentChatId(null);
+            setSideChatId((current) => current === chatId ? null : current);
             try {
                 await deleteChat(chatId);
             } catch (error) {

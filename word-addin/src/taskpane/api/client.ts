@@ -9,7 +9,7 @@ import type {
   LibraryFolder,
   Playbook,
   Project,
-  Workflow,
+  Skill,
 } from "../types";
 
 // Re-exported so existing imports keep working; the definition lives in
@@ -515,7 +515,7 @@ export async function streamWordChat(payload: {
     role: string;
     content: string;
     files?: { filename: string; document_id?: string }[];
-    workflow?: { id: string; title: string };
+    skill?: { id: string; title: string };
     playbook?: { id: string; title: string };
   }[];
   chat_id?: string;
@@ -705,7 +705,7 @@ export async function readSSE(
   }
 }
 
-type WorkflowType = Workflow["metadata"]["type"];
+type SkillType = Skill["metadata"]["type"];
 
 export async function listQuickActions(
   workspace: RequestWorkspace = PERSONAL_WORKSPACE,
@@ -719,7 +719,7 @@ export async function listQuickActions(
 export async function updateQuickAction(
   quickActionId: string,
   payload: {
-    workflow_id?: string;
+    skill_id?: string;
     name?: string;
     prompt?: string;
     document_upload?: boolean;
@@ -739,7 +739,7 @@ export async function updateQuickAction(
 }
 
 export async function createQuickAction(payload: {
-  workflow_id: string;
+  skill_id: string;
   name: string;
   prompt: string;
   document_upload: boolean;
@@ -754,27 +754,27 @@ export async function createQuickAction(payload: {
   });
 }
 
-export async function listWorkflowAssets(
-  workflowId: string,
+export async function listSkillAssets(
+  skillId: string,
 ): Promise<Document[]> {
-  return apiRequest<Document[]>("workflows.run", `/workflows/${workflowId}/assets`);
+  return apiRequest<Document[]>("skills.run", `/skills/${skillId}/assets`);
 }
 
-export async function uploadWorkflowAssets(
-  workflowId: string,
+export async function uploadSkillAssets(
+  skillId: string,
   files: File[],
   options?: UploadRequestOptions<Document>,
 ): Promise<UploadOutcome<Document>[]> {
   return uploadSessionFiles<Document>({
     purpose: "document_create",
-    destination: { scope: "workflow", workflow_id: workflowId },
+    destination: { scope: "skill", skill_id: skillId },
     files,
     onProgress: options?.onProgress,
     signal: options?.signal,
   });
 }
 
-export async function uploadWorkflowAssetVersion(
+export async function uploadSkillAssetVersion(
   assetId: string,
   file: File,
   options?: UploadRequestOptions<unknown>,
@@ -790,32 +790,32 @@ export async function uploadWorkflowAssetVersion(
   );
 }
 
-export async function getWorkflowAssetUrl(
+export async function getSkillAssetUrl(
   assetId: string,
 ): Promise<{ url: string; filename: string }> {
   return apiRequest<{ url: string; filename: string }>(
-    "workflows.run", `/single-documents/${assetId}/url`,
+    "skills.run", `/single-documents/${assetId}/url`,
   );
 }
 
-export async function deleteWorkflowAsset(
-  workflowId: string,
+export async function deleteSkillAsset(
+  skillId: string,
   assetId: string,
 ): Promise<void> {
-  await apiRequest("workflows.run", `/workflows/${workflowId}/assets/${assetId}`, {
+  await apiRequest("skills.run", `/skills/${skillId}/assets/${assetId}`, {
     method: "DELETE",
   });
 }
 
-export async function listWorkflows(
-  type: WorkflowType,
+export async function listSkills(
+  type: SkillType,
   workspace: RequestWorkspace = PERSONAL_WORKSPACE,
-): Promise<Workflow[]> {
+): Promise<Skill[]> {
   const params = new URLSearchParams({ type, workspace });
-  return apiRequest<Workflow[]>("workflows.run", `/workflows?${params}`);
+  return apiRequest<Skill[]>("skills.run", `/skills?${params}`);
 }
 
-/** Playbooks the user can run in the pane's workspace, like its workflows. */
+/** Playbooks the user can run in the pane's workspace, like its skills. */
 export async function listPlaybooks(
   workspace: RequestWorkspace = PERSONAL_WORKSPACE,
 ): Promise<Playbook[]> {
@@ -823,7 +823,7 @@ export async function listPlaybooks(
   return apiRequest<Playbook[]>("playbooks.save", `/playbooks?${params}`);
 }
 
-export async function createWorkflow(payload: {
+export async function createSkill(payload: {
   metadata: {
     title: string;
     type: "assistant" | "tabular";
@@ -833,18 +833,18 @@ export async function createWorkflow(payload: {
   };
   skill_md?: string;
   columns_config?: { index: number; name: string; prompt: string }[];
-  /** The organization a workflow made in its workspace belongs to. */
+  /** The organization a skill made in its workspace belongs to. */
   org_id?: string;
-}): Promise<Workflow> {
-  return apiRequest<Workflow>("workflows.run", "/workflows", {
+}): Promise<Skill> {
+  return apiRequest<Skill>("skills.run", "/skills", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
 }
 
-export async function updateWorkflow(
-  workflowId: string,
+export async function updateSkill(
+  skillId: string,
   payload: {
     metadata?: {
       title?: string;
@@ -855,16 +855,16 @@ export async function updateWorkflow(
     skill_md?: string;
     columns_config?: { index: number; name: string; prompt: string }[];
   },
-): Promise<Workflow> {
-  return apiRequest<Workflow>("workflows.run", `/workflows/${workflowId}`, {
+): Promise<Skill> {
+  return apiRequest<Skill>("skills.run", `/skills/${skillId}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
 }
 
-export async function deleteWorkflow(workflowId: string): Promise<void> {
-  await apiRequest("workflows.run", `/workflows/${workflowId}`, {
+export async function deleteSkill(skillId: string): Promise<void> {
+  await apiRequest("skills.run", `/skills/${skillId}`, {
     method: "DELETE",
   });
 }

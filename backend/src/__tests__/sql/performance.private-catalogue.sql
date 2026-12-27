@@ -37,7 +37,7 @@ begin
   -- the actor's own items (excluded), public and project-bound items.
   insert into public.projects(org_id,user_id,name,visibility) select org,member_id,(array['Alpha','alpha','Beta','Zeta'])[1+n%4],'private' from generate_series(1,12) n;
   insert into public.projects(org_id,user_id,name,visibility) values(org,member_id,'Alpha','organization'),(org,owner_id,'Alpha','private');
-  insert into public.workflows(org_id,user_id,title,type,visibility) select org,member_id,(array['Alpha','Gamma'])[1+n%2],'assistant','private' from generate_series(1,6) n;
+  insert into public.skills(org_id,user_id,title,type,visibility) select org,member_id,(array['Alpha','Gamma'])[1+n%2],'assistant','private' from generate_series(1,6) n;
   insert into public.chats(org_id,user_id,title) select org,member_id,case when n%7=0 then null else (array['Alpha','beta','Chat'])[1+n%3] end from generate_series(1,40) n;
   insert into public.chats(org_id,user_id,title,project_id) select org,member_id,'Alpha',id from public.projects where org_id=org limit 1;
   insert into public.tabular_reviews(org_id,user_id,title) select org,member_id,(array['Alpha','Review'])[1+n%2] from generate_series(1,8) n;

@@ -39,14 +39,14 @@ const ROSTER = [
   member("robin", "Robin Heir"),
   member("pat", null),
 ];
-const NOTHING = { sharedChats: 0, sharedReviews: 0, sharedDocuments: 0, projects: [], workflows: [], privateProjects: 0, privateWorkflows: 0, documents: 0, chats: 0, reviews: 0 };
+const NOTHING = { sharedChats: 0, sharedReviews: 0, sharedDocuments: 0, projects: [], skills: [], privateProjects: 0, privateSkills: 0, documents: 0, chats: 0, reviews: 0 };
 const SAMS_WORK = {
   ...NOTHING,
   projects: [
     { id: "p1", title: "Project Atlas" },
     { id: "p2", title: "" },
   ],
-  workflows: [{ id: "w1", title: "Disclosure checklist" }],
+  skills: [{ id: "w1", title: "Disclosure checklist" }],
   chats: 2,
   reviews: 1,
 };
@@ -113,7 +113,7 @@ describe("a member with nothing of their own", () => {
   });
 });
 
-describe("a member who alone owns projects and workflows", () => {
+describe("a member who alone owns projects and skills", () => {
   beforeEach(() => {
     mocks.getOrgMemberHandover.mockResolvedValue(SAMS_WORK);
   });
@@ -122,7 +122,7 @@ describe("a member who alone owns projects and workflows", () => {
     renderDialog();
 
     expect(
-      await screen.findByText("2 projects and 1 workflow need a new owner. Shared and public work will transfer together."),
+      await screen.findByText("2 projects and 1 skill need a new owner. Shared and public work will transfer together."),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("heading", { name: "Transfer ownership" }),
@@ -254,7 +254,7 @@ describe("leaving", () => {
     const user = userEvent.setup();
     mocks.getOrgMemberHandover.mockResolvedValue({
       ...NOTHING,
-      workflows: [{ id: "w1", title: "Disclosure checklist" }],
+      skills: [{ id: "w1", title: "Disclosure checklist" }],
       chats: 1,
     });
     // Opened from settings, which has no roster of its own to pass.
@@ -266,7 +266,7 @@ describe("leaving", () => {
       ),
     ).toBeInTheDocument();
     expect(
-      await screen.findByText("1 workflow needs a new owner. Shared and public work will transfer together."),
+      await screen.findByText("1 skill needs a new owner. Shared and public work will transfer together."),
     ).toBeInTheDocument();
     expect(
       screen.getByText("1 private chat will be archived for 30 days."),
@@ -293,7 +293,7 @@ describe("removing several members together", () => {
     mocks.getOrgMemberHandover.mockResolvedValue({
       ...NOTHING,
       projects: [{ id: "p1", title: "Project Atlas" }],
-      workflows: [{ id: "w1", title: "Checklist" }],
+      skills: [{ id: "w1", title: "Checklist" }],
     });
     renderDialog({ departing: [ROSTER[1], ROSTER[2]] });
 
@@ -303,7 +303,7 @@ describe("removing several members together", () => {
       ),
     ).toBeInTheDocument();
     expect(
-      await screen.findByText("1 project and 1 workflow need a new owner. Shared and public work will transfer together."),
+      await screen.findByText("1 project and 1 skill need a new owner. Shared and public work will transfer together."),
     ).toBeInTheDocument();
     expect(mocks.getOrgMemberHandover).toHaveBeenCalledWith("org-1", "sam", ["sam", "robin"]);
     await user.click(screen.getByLabelText("Hand over to"));
@@ -367,11 +367,11 @@ describe("private work without another owner", () => {
   it("shows archive counts without a transfer selector or private titles", async () => {
     const user = userEvent.setup();
     mocks.getOrgMemberHandover.mockResolvedValue({
-      ...NOTHING, privateProjects: 2, privateWorkflows: 1, documents: 3,
+      ...NOTHING, privateProjects: 2, privateSkills: 1, documents: 3,
     });
     renderDialog();
     expect(await screen.findByText(
-      "2 private projects, 1 private workflow and 3 documents will be archived for 30 days.",
+      "2 private projects, 1 private skill and 3 documents will be archived for 30 days.",
     )).toBeVisible();
     expect(screen.getByText(/Only organization owners can recover, reassign or delete this work/)).toBeVisible();
     expect(screen.queryByLabelText("Hand over to")).not.toBeInTheDocument();

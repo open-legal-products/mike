@@ -16,6 +16,7 @@ const {
       getSession: vi.fn(),
       signInWithPassword: vi.fn(),
       signUp: vi.fn(),
+      updateUser: vi.fn(),
       signInWithOAuth: vi.fn(),
       signInWithSSO: vi.fn(),
       exchangeCodeForSession: vi.fn(),
@@ -55,6 +56,13 @@ vi.mock("../../../lib/authSession", () => ({
     createdWithGoogle: user.app_metadata?.provider === "google",
   }),
 }));
+// The service-role client sign-up uses for GoTrue's admin API.
+const adminApi = vi.hoisted(() => ({
+  updateUserById: vi.fn(),
+}));
+vi.mock("../../../lib/supabase", () => ({
+  createServerSupabase: () => ({ auth: { admin: adminApi } }),
+}));
 vi.mock("../../../lib/authHandoff", () => ({
   issueAuthHandoff,
   consumeAuthHandoff,
@@ -72,7 +80,7 @@ vi.mock("../../../middleware/auth", () => ({
 }));
 
 import { authRouter } from "../auth.routes";
-import { signupSchema } from "../auth.service";
+import { browserAuthUrl, passwordSchema, signupSchema } from "../auth.service";
 
 const app = express();
 app.use(express.json());
@@ -88,7 +96,12 @@ describe("auth routes", () => {
     process.env.FRONTEND_URL = origin;
     process.env.NODE_ENV = "production";
     delete process.env.WORD_ADDIN_URL;
-    for (const key of ["SSO_ENABLED", "SSO_ALLOWED_DOMAINS"])
+    for (const key of [
+      "SSO_ENABLED",
+      "SSO_ALLOWED_DOMAINS",
+      "SUPABASE_URL",
+      "SUPABASE_PUBLIC_URL",
+    ])
       delete process.env[key];
     createRequestSupabase.mockReset().mockReturnValue(authClient);
     clearRequestAuthCookies.mockReset();
@@ -101,6 +114,7 @@ describe("auth routes", () => {
     for (const method of Object.values(authClient.auth.mfa)) {
       method.mockReset();
     }
+    adminApi.updateUserById.mockReset();
   });
 
   it("rejects an auth mutation from an untrusted origin", async () => {
@@ -162,6 +176,94 @@ describe("auth routes", () => {
         skipBrowserRedirect: true,
       },
     });
+  });
+
+  it("sends the browser to Auth's public address when the server reaches it elsewhere", async () => {
+    process.env.SUPABASE_URL = "http://gateway:8001";
+    process.env.SUPABASE_PUBLIC_URL = "https://auth.example.test/";
+    authClient.auth.signInWithOAuth.mockResolvedValue({
+      data: {
+        url: "http://gateway:8001/auth/v1/authorize?provider=google&code_challenge=abc&redirect_to=https%3A%2F%2Fapp.example.test%2Fauth%2Fcallback",
+      },
+      error: null,
+    });
+
+    const response = await request(app)
+      .post("/auth/oauth")
+      .set("Origin", origin)
+      .send({ provider: "google" });
+
+    expect(response.status).toBe(200);
+    expect(response.body.url).toBe(
+      "https://auth.example.test/auth/v1/authorize?provider=google&code_challenge=abc&redirect_to=https%3A%2F%2Fapp.example.test%2Fauth%2Fcallback",
+    );
+  });
+
+  it("returns the Google start URL unchanged when no public Auth address is set", async () => {
+    process.env.SUPABASE_URL = "https://project.supabase.co";
+    const url = "https://project.supabase.co/auth/v1/authorize?provider=google";
+    authClient.auth.signInWithOAuth.mockResolvedValue({ data: { url }, error: null });
+
+    const response = await request(app)
+      .post("/auth/oauth")
+      .set("Origin", origin)
+      .send({ provider: "google" });
+
+    expect(response.body.url).toBe(url);
+  });
+
+  it("moves only URLs under the server's own Auth address", () => {
+    const env = {
+      SUPABASE_URL: "http://gateway:8001/",
+      SUPABASE_PUBLIC_URL: "https://auth.example.test",
+    };
+    // A host that merely starts with the internal one is somewhere else.
+    expect(browserAuthUrl("http://gateway:80010/auth/v1/authorize", env)).toBe(
+      "http://gateway:80010/auth/v1/authorize",
+    );
+    expect(browserAuthUrl("https://accounts.google.test/authorize", env)).toBe(
+      "https://accounts.google.test/authorize",
+    );
+    expect(browserAuthUrl("http://gateway:8001/auth/v1/authorize?x=1", env)).toBe(
+      "https://auth.example.test/auth/v1/authorize?x=1",
+    );
+    expect(
+      browserAuthUrl("http://gateway:8001/auth/v1/authorize", {
+        ...env,
+        SUPABASE_PUBLIC_URL: "not a url",
+      }),
+    ).toBe("http://gateway:8001/auth/v1/authorize");
+  });
+
+  it("matches the server's Auth address by origin, not by spelling", () => {
+    // The client drops a default port when it builds the URL.
+    expect(
+      browserAuthUrl("https://auth.internal/auth/v1/authorize?code_challenge=abc", {
+        SUPABASE_URL: "https://auth.internal:443",
+        SUPABASE_PUBLIC_URL: "https://auth.example.test",
+      }),
+    ).toBe("https://auth.example.test/auth/v1/authorize?code_challenge=abc");
+    // Both addresses may sit under a path.
+    expect(
+      browserAuthUrl("http://proxy:8001/internal/auth/v1/authorize?x=1", {
+        SUPABASE_URL: "http://proxy:8001/internal/",
+        SUPABASE_PUBLIC_URL: "https://example.test/supabase/",
+      }),
+    ).toBe("https://example.test/supabase/auth/v1/authorize?x=1");
+    // A sibling path is not under the server's address.
+    expect(
+      browserAuthUrl("http://proxy:8001/internal-other/authorize", {
+        SUPABASE_URL: "http://proxy:8001/internal",
+        SUPABASE_PUBLIC_URL: "https://example.test",
+      }),
+    ).toBe("http://proxy:8001/internal-other/authorize");
+    // Only http(s) addresses are used.
+    expect(
+      browserAuthUrl("http://gateway:8001/auth/v1/authorize", {
+        SUPABASE_URL: "http://gateway:8001",
+        SUPABASE_PUBLIC_URL: "javascript:alert(1)",
+      }),
+    ).toBe("http://gateway:8001/auth/v1/authorize");
   });
 
   it("disables SSO initiation by default", async () => {
@@ -346,16 +448,16 @@ describe("auth routes", () => {
 
   it("rejects an over-long password with a specific message before calling the provider", async () => {
     const response = await request(app)
-      .post("/auth/signup")
+      .patch("/auth/password")
       .set("Origin", origin)
-      .send({ email: user.email, password: "x".repeat(73) });
+      .send({ password: "x".repeat(73) });
 
     expect(response.status).toBe(400);
     expect(response.body).toEqual({
       code: "password_too_long",
       detail: "Password must be at most 72 UTF-8 bytes. Accented characters and emoji can use more than one byte.",
     });
-    expect(authClient.auth.signUp).not.toHaveBeenCalled();
+    expect(authClient.auth.updateUser).not.toHaveBeenCalled();
   });
 
   it("counts bcrypt's 72-byte limit in bytes, not characters", async () => {
@@ -365,19 +467,19 @@ describe("auth routes", () => {
     const atTheLimit = "é".repeat(36);
     const overTheLimit = "é".repeat(37);
     expect(atTheLimit.length).toBe(36);
-    expect(signupSchema.safeParse({ email: user.email, password: atTheLimit }).success).toBe(true);
+    expect(passwordSchema.safeParse({ password: atTheLimit }).success).toBe(true);
 
     const response = await request(app)
-      .post("/auth/signup")
+      .patch("/auth/password")
       .set("Origin", origin)
-      .send({ email: user.email, password: overTheLimit });
+      .send({ password: overTheLimit });
 
     expect(response.status).toBe(400);
     expect(response.body).toEqual({
       code: "password_too_long",
       detail: "Password must be at most 72 UTF-8 bytes. Accented characters and emoji can use more than one byte.",
     });
-    expect(authClient.auth.signUp).not.toHaveBeenCalled();
+    expect(authClient.auth.updateUser).not.toHaveBeenCalled();
   });
 
   it("refuses sign-up on a first-run deployment until email is configured", async () => {
@@ -386,7 +488,7 @@ describe("auth routes", () => {
       const response = await request(app)
         .post("/auth/signup")
         .set("Origin", origin)
-        .send({ email: user.email, password: "correct-horse-battery" });
+        .send({ email: user.email });
 
       expect(response.status).toBe(403);
       expect(response.body).toEqual({
@@ -399,18 +501,111 @@ describe("auth routes", () => {
     }
   });
 
-  it("enforces the sign-up minimum length on the API, not only in the form", async () => {
+  it("refuses a disposable address", async () => {
     const response = await request(app)
       .post("/auth/signup")
       .set("Origin", origin)
-      .send({ email: user.email, password: "eightch8" });
+      .send({ email: "someone@euploading.com", password: "correct-horse-battery" });
 
     expect(response.status).toBe(400);
     expect(response.body).toEqual({
-      code: "password_too_short",
-      detail: "Password must be at least 10 characters.",
+      code: "disposable_email",
+      detail: expect.stringContaining("disposable email addresses"),
     });
     expect(authClient.auth.signUp).not.toHaveBeenCalled();
+  });
+
+  it("signs up an ordinary address", async () => {
+    authClient.auth.signUp.mockResolvedValue({
+      data: { user: { id: "user-3", email: user.email }, session: null },
+      error: null,
+    });
+    const response = await request(app)
+      .post("/auth/signup")
+      .set("Origin", origin)
+      .send({ email: user.email, password: "correct-horse-battery" });
+
+    expect(response.status).toBe(201);
+    expect(authClient.auth.signUp).toHaveBeenCalledTimes(1);
+  });
+
+  describe("sign-up never takes a password (MIK-349)", () => {
+    const pending = { id: "user-1", email: user.email, email_confirmed_at: null };
+
+    beforeEach(() => {
+      authClient.auth.signUp.mockResolvedValue({
+        data: { user: pending, session: null },
+        error: null,
+      });
+    });
+
+    it("creates the pending account with a random password, not one the caller sent", async () => {
+      const sent = "attacker-chosen-passphrase";
+
+      const first = await request(app)
+        .post("/auth/signup")
+        .set("Origin", origin)
+        .send({ email: user.email, password: sent });
+      const second = await request(app)
+        .post("/auth/signup")
+        .set("Origin", origin)
+        .send({ email: user.email });
+
+      expect(first.status).toBe(201);
+      expect(first.body.requiresEmailConfirmation).toBe(true);
+      expect(first.text).not.toContain(sent);
+      const [a, b] = authClient.auth.signUp.mock.calls.map(([args]) => args);
+      expect(a.email).toBe(user.email);
+      expect(a.password).not.toBe(sent);
+      // 32 random bytes: long enough to be unguessable, within bcrypt's 72.
+      expect(a.password).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(b.password).not.toBe(a.password);
+      expect(second.status).toBe(201);
+    });
+
+    it("sends the confirmation link to the page that sets the password", async () => {
+      await request(app)
+        .post("/auth/signup")
+        .set("Origin", origin)
+        .send({ email: user.email, next: "/assistant" });
+
+      const [{ options }] = authClient.auth.signUp.mock.calls[0];
+      const link = new URL(options.emailRedirectTo);
+      expect(link.origin).toBe(origin);
+      expect(link.pathname).toBe("/auth/callback");
+      expect(link.searchParams.get("next")).toBe("/signup/password");
+    });
+
+    it("marks the account as having no chosen password until one is set", async () => {
+        await request(app)
+          .post("/auth/signup")
+          .set("Origin", origin)
+          .send({ email: user.email });
+        expect(authClient.auth.signUp.mock.calls[0][0].options.data).toEqual({
+          password_pending: true,
+        });
+
+        authClient.auth.updateUser.mockResolvedValue({ data: { user }, error: null });
+        const response = await request(app)
+          .patch("/auth/password")
+          .set("Origin", origin)
+          .send({ password: "correct-horse-battery" });
+
+        expect(response.status).toBe(200);
+        expect(authClient.auth.updateUser).toHaveBeenCalledWith({
+          password: "correct-horse-battery",
+          data: { password_pending: false },
+        });
+    });
+
+    it("changes no existing account: it makes no admin call at all", async () => {
+      await request(app)
+        .post("/auth/signup")
+        .set("Origin", origin)
+        .send({ email: user.email });
+
+      expect(adminApi.updateUserById).not.toHaveBeenCalled();
+    });
   });
 
   it("names a too-short password on password update", async () => {
@@ -540,6 +735,110 @@ describe("auth routes", () => {
       failure,
     );
     consoleError.mockRestore();
+  });
+
+  // auth-js returns a failed revoke as { error } and does not throw.
+  it("reports a sign-out that Auth answered with an error, not only one that threw", async () => {
+    const cause = Object.assign(new Error("upstream unavailable"), { status: 503 });
+    authClient.auth.signOut.mockResolvedValue({ error: cause });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Origin", origin)
+      .send({ scope: "local" });
+
+    expect(response.status).toBe(204);
+    expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
+    expect(reportError).toHaveBeenCalledOnce();
+    expect((reportError.mock.calls[0][0] as AppError).cause).toBe(cause);
+    consoleError.mockRestore();
+  });
+
+  it.each(["resolved", "rejected"])("does not report success for a sign-out everywhere whose revoke %s with an error", async (mode) => {
+    const cause = new Error("upstream unavailable");
+    if (mode === "resolved") authClient.auth.signOut.mockResolvedValue({ error: cause });
+    else authClient.auth.signOut.mockRejectedValue(cause);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Origin", origin)
+      .send({ scope: "global" });
+
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({
+      code: "upstream_unavailable",
+      detail: "You are signed out on this device, but your other sessions could not be ended. Try again in a few minutes.",
+    });
+    // This browser is signed out either way.
+    expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
+    expect(reportError).toHaveBeenCalledOnce();
+    consoleError.mockRestore();
+  });
+
+  it("answers 204 for a sign-out everywhere that Auth accepted", async () => {
+    authClient.auth.signOut.mockResolvedValue({ error: null });
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Origin", origin)
+      .send({ scope: "global" });
+
+    expect(response.status).toBe(204);
+    expect(authClient.auth.signOut).toHaveBeenCalledWith({ scope: "global" });
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
+  describe("password change with sign-out", () => {
+    const changed = { id: "user-1", email: "person@example.test" };
+    beforeEach(() => {
+      authClient.auth.getUser.mockResolvedValue({ data: { user: changed }, error: null });
+      authClient.auth.updateUser.mockResolvedValue({ data: { user: changed }, error: null });
+    });
+
+    it("says the other sessions were ended when Auth revoked them", async () => {
+      authClient.auth.signOut.mockResolvedValue({ error: null });
+
+      const response = await request(app)
+        .patch("/auth/password")
+        .set("Origin", origin)
+        .send({ password: "correct-horse-battery", signOut: true });
+
+      expect(response.status).toBe(200);
+      expect(response.body.sessionsRevoked).toBe(true);
+      expect(authClient.auth.signOut).toHaveBeenCalledWith({ scope: "global" });
+      expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["resolved", "rejected"])("says they were not when the revoke %s with an error, and still changes the password", async (mode) => {
+      const cause = new Error("upstream unavailable");
+      if (mode === "resolved") authClient.auth.signOut.mockResolvedValue({ error: cause });
+      else authClient.auth.signOut.mockRejectedValue(cause);
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const response = await request(app)
+        .patch("/auth/password")
+        .set("Origin", origin)
+        .send({ password: "correct-horse-battery", signOut: true });
+
+      expect(response.status).toBe(200);
+      expect(response.body.sessionsRevoked).toBe(false);
+      expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
+      expect(reportError).toHaveBeenCalledOnce();
+      consoleError.mockRestore();
+    });
+
+    it("sends no sessionsRevoked when no sign-out was asked for", async () => {
+      const response = await request(app)
+        .patch("/auth/password")
+        .set("Origin", origin)
+        .send({ password: "correct-horse-battery" });
+
+      expect(response.status).toBe(200);
+      expect(response.body).not.toHaveProperty("sessionsRevoked");
+      expect(authClient.auth.signOut).not.toHaveBeenCalled();
+    });
   });
 
   it.each(["resolved", "rejected"])("reports a %s password-reset failure while keeping the indistinguishable 204", async (mode) => {

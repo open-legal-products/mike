@@ -6,7 +6,7 @@ type ComposerButtonProps = React.ComponentProps<"button"> & {
 };
 
 /**
- * Compact composer action adapted from the frontend's document and workflow
+ * Compact composer action adapted from the frontend's document and skill
  * controls. It stays label-free in the narrow Word pane while retaining a
  * descriptive tooltip and accessible name.
  */

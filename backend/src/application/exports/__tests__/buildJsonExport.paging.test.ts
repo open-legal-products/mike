@@ -6,7 +6,7 @@ import { tableDb } from "../../../__tests__/helpers/tableDb";
 vi.mock("../../../lib/access", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../../../lib/access")>()),
     checkProjectAccess: async () => ({ ok: true }),
-    checkWorkflowAccess: async () => ({ ok: true }),
+    checkSkillAccess: async () => ({ ok: true }),
     createDocumentAccessChecker: () => async () => ({ ok: true }),
     createSharedRowAccessChecker: () => async () => ({ ok: true }),
 }));

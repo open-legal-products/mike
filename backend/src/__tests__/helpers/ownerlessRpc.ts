@@ -1,5 +1,5 @@
 // The database's "no Owner left" functions (project_is_ownerless,
-// workflow_is_ownerless, org_item_is_ownerless, ownerless_org_item_ids), for
+// skill_is_ownerless, org_item_is_ownerless, ownerless_org_item_ids), for
 // tests whose Supabase stand-in is a map of tables.
 //
 // An organization's private item is ownerless when its creator is not a
@@ -16,10 +16,10 @@ const KINDS = {
         overrides: "project_org_access_overrides",
         key: "project_id",
     },
-    workflow: {
-        table: "workflows",
-        overrides: "workflow_org_access_overrides",
-        key: "workflow_id",
+    skill: {
+        table: "skills",
+        overrides: "skill_org_access_overrides",
+        key: "skill_id",
     },
 } as const;
 

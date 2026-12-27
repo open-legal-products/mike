@@ -206,7 +206,7 @@ describe("what it lists", () => {
     await openJane(user);
     expect(within(rowOf("Projects")).getByText("(2)")).toBeInTheDocument();
     expect(screen.getByText("Library files")).toBeInTheDocument();
-    expect(screen.queryByText("Workflows")).not.toBeInTheDocument();
+    expect(screen.queryByText("Skills")).not.toBeInTheDocument();
     expect(screen.queryByText("Harbour acquisition")).not.toBeInTheDocument();
 
     await user.click(
@@ -331,7 +331,7 @@ describe("reassigning", () => {
     );
     await waitFor(() =>
       expect(mocks.notifySuccess).toHaveBeenCalledWith(
-        "Reassigned to William Chen.",
+        "Reassigned to William Chen",
       ),
     );
     expect(mocks.listOrgDepartures).toHaveBeenCalledTimes(2);
@@ -463,7 +463,7 @@ describe("deleting", () => {
     );
     await waitFor(() =>
       expect(mocks.notifySuccess).toHaveBeenCalledWith(
-        "Archived work deleted.",
+        "Archived work deleted",
       ),
     );
   });
@@ -494,7 +494,7 @@ describe("deleting", () => {
     await waitFor(() =>
       expect(mocks.deleteOrgDepartureArchives).toHaveBeenCalledTimes(2),
     );
-    expect(mocks.notifySuccess).toHaveBeenCalledWith("Archived work deleted.");
+    expect(mocks.notifySuccess).toHaveBeenCalledWith("Archived work deleted");
   });
 
   it("reports a failed delete without the server's wording", async () => {

@@ -135,3 +135,45 @@ describe("OrganizationWebSearchSection", () => {
     expect(screen.getByRole("button", { name: "Remove" })).toBeInTheDocument();
   });
 });
+
+describe("OrganizationWebSearchSection on the desktop app", () => {
+  const DESKTOP_CHOICES = {
+    claude: ["duckduckgo", "brave", "tavily", "deepseek", "off"],
+    openai: ["duckduckgo", "brave", "tavily", "deepseek", "off"],
+    other: ["duckduckgo", "brave", "tavily", "deepseek", "off"],
+  } as const;
+
+  beforeEach(() => {
+    vi.mocked(getOrgPreferences).mockResolvedValue({
+      web_search: {
+        enabled: true,
+        claude: "duckduckgo",
+        openai: "duckduckgo",
+        other: "duckduckgo",
+        choices: DESKTOP_CHOICES,
+      },
+    } as never);
+  });
+
+  it("offers the choices the server sends, without the provider's search", async () => {
+    render(<OrganizationWebSearchSection orgId="org-1" save={save} />);
+
+    const openai = await screen.findByRole("button", { name: "OpenAI models" });
+    expect(openai).toHaveTextContent("DuckDuckGo");
+    expect(screen.getByRole("button", { name: "Other models" })).toHaveTextContent(
+      "DuckDuckGo",
+    );
+    expect(screen.queryByLabelText(/API Key/)).toBeNull();
+
+    fireEvent(
+      openai,
+      new MouseEvent("pointerdown", { bubbles: true, cancelable: true }),
+    );
+    const options = (await screen.findAllByRole("menuitemradio")).map(
+      (option) => option.textContent,
+    );
+    expect(options).toHaveLength(5);
+    expect(options[0]).toContain("DuckDuckGo");
+    expect(options.join(" ")).not.toContain("OpenAI Search");
+  });
+});

@@ -2,8 +2,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { AppError } from "../appError";
 import { SearchApiError } from "./http";
-import { SEARCH_SERVICES } from "./services";
-import type { WebSearchAccount, WebSearchResult } from "./types";
+import { KEYLESS_SEARCH_SERVICES, SEARCH_SERVICES } from "./services";
+import type { SearchService, WebSearchAccount, WebSearchResult } from "./types";
 
 export class WebSearchUnavailableError extends AppError {
     constructor(
@@ -17,7 +17,8 @@ export class WebSearchUnavailableError extends AppError {
 }
 
 // A turn's searches run in parallel, and a deployment's key is shared by
-// everyone without their own, so the wait for a rate-limited key is capped.
+// everyone without their own, so the wait for a rate-limited key (or a
+// keyless service) is capped.
 const MAX_QUEUE_WAIT_MS = 10_000;
 
 type Deps = {
@@ -27,33 +28,32 @@ type Deps = {
 };
 
 export function createWebSearch(deps: Deps) {
+    // Keyed by API key, or by the service for one without a key.
     const nextSlotAt = new Map<string, number>();
 
     async function waitForSlot(
-        apiKey: string,
+        slotKey: string,
         spacingMs: number,
         signal?: AbortSignal,
     ) {
         const now = deps.now();
-        const slot = Math.max(now, nextSlotAt.get(apiKey) ?? now);
+        const slot = Math.max(now, nextSlotAt.get(slotKey) ?? now);
         if (slot - now > MAX_QUEUE_WAIT_MS) {
             throw new WebSearchUnavailableError("failed");
         }
-        nextSlotAt.set(apiKey, slot + spacingMs);
+        nextSlotAt.set(slotKey, slot + spacingMs);
         if (slot > now) await deps.sleep(slot - now, signal);
     }
 
-    return async function searchWeb(
+    async function searchWith<Key extends string | null>(
+        service: SearchService<Key>,
+        slotKey: string,
+        apiKey: Key,
         query: string,
-        options: { account: WebSearchAccount | null; signal?: AbortSignal },
+        signal: AbortSignal | undefined,
     ): Promise<WebSearchResult[]> {
-        const { account, signal } = options;
-        if (!account) throw new WebSearchUnavailableError("not_configured");
-        const { apiKey } = account;
-        const service = SEARCH_SERVICES[account.backend];
-
         if (service.requestSpacingMs) {
-            await waitForSlot(apiKey, service.requestSpacingMs, signal);
+            await waitForSlot(slotKey, service.requestSpacingMs, signal);
         }
         try {
             return await service.search(
@@ -69,6 +69,35 @@ export function createWebSearch(deps: Deps) {
             throw new WebSearchUnavailableError(rejected ? "rejected" : "failed", {
                 cause: error,
             });
+        }
+    }
+
+    return async function searchWeb(
+        query: string,
+        options: { account: WebSearchAccount | null; signal?: AbortSignal },
+    ): Promise<WebSearchResult[]> {
+        const { account, signal } = options;
+        if (!account) throw new WebSearchUnavailableError("not_configured");
+        if (account.apiKey !== null) {
+            return searchWith(
+                SEARCH_SERVICES[account.backend],
+                account.apiKey,
+                account.apiKey,
+                query,
+                signal,
+            );
+        }
+        try {
+            return await searchWith(
+                KEYLESS_SEARCH_SERVICES[account.backend],
+                `keyless:${account.backend}`,
+                null,
+                query,
+                signal,
+            );
+        } catch (error) {
+            if (signal?.aborted || !account.fallback) throw error;
+            return searchWeb(query, { account: account.fallback, signal });
         }
     };
 }

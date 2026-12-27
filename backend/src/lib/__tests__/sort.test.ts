@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseProjectSort, parseTabularReviewSort, parseWorkflowSort } from "../sort";
+import { parseProjectSort, parseTabularReviewSort, parseSkillSort } from "../sort";
 
 describe("parseTabularReviewSort", () => {
     it("supports history ordered by update time", () => {
@@ -44,9 +44,9 @@ describe("parseProjectSort", () => {
     });
 });
 
-describe("parseWorkflowSort", () => {
+describe("parseSkillSort", () => {
     it("accepts a supported sort key and direction", () => {
-        expect(parseWorkflowSort({ key: "type", direction: "asc" })).toEqual({
+        expect(parseSkillSort({ key: "type", direction: "asc" })).toEqual({
             key: "type",
             direction: "asc",
         });
@@ -54,12 +54,12 @@ describe("parseWorkflowSort", () => {
 
     it("accepts sort_key/sort_direction as well as key/direction", () => {
         expect(
-            parseWorkflowSort({ sort_key: "name", sort_direction: "asc" }),
+            parseSkillSort({ sort_key: "name", sort_direction: "asc" }),
         ).toEqual({ key: "name", direction: "asc" });
     });
 
     it("falls back to created desc for unsupported values", () => {
-        expect(parseWorkflowSort({ key: "unknown", direction: "sideways" })).toEqual({
+        expect(parseSkillSort({ key: "unknown", direction: "sideways" })).toEqual({
             key: "created",
             direction: "desc",
         });

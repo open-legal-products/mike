@@ -13,11 +13,11 @@ export const Notifications = () => {
                 tone: "error",
                 title: "Couldn't save your changes",
                 message: "Mike couldn't reach the server. Check your connection and try again.",
-                actions: [{ label: "Retry", onClick: () => { showToast({ tone: "success", message: "Changes saved" }); } }],
+                actions: [{ label: "Retry", onClick: () => { showToast({ tone: "success", title: "Changes saved" }); } }],
                 supportHref: "mailto:support@mikeoss.com",
             })}>Show error</PillButtonUI>
-            <PillButtonUI tone="white" onClick={() => showToast({ tone: "success", message: "Changes saved" })}>Show success</PillButtonUI>
-            <PillButtonUI tone="white" onClick={() => showToast({ tone: "info", message: "Your export is ready" })}>Show information</PillButtonUI>
+            <PillButtonUI tone="white" onClick={() => showToast({ tone: "success", title: "Changes saved" })}>Show success</PillButtonUI>
+            <PillButtonUI tone="white" onClick={() => showToast({ tone: "info", title: "Your export is ready" })}>Show information</PillButtonUI>
             <ToastViewportUI />
         </div>
     );

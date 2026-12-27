@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { shippedMigration } from "../helpers/shippedMigration";
 
 // Opt in with MIKE_TEST_POSTGRES_CONTAINER=supabase_db_backend. All writes
 // target a disposable database; the container's application DB is untouched.
@@ -33,8 +34,8 @@ describe.skipIf(!container)("member departures in PostgreSQL", () => {
 
         // Exercise the actual upgrade from the previous function definitions,
         // including its AFTER trigger, then verify that reapplication is safe.
-        const oldHandover = readFileSync(resolve(process.cwd(), "migrations/20261013_01_member_handover.sql"), "utf8");
-        const oldLibrary = readFileSync(resolve(process.cwd(), "migrations/20261013_03_workspace_library.sql"), "utf8");
+        const oldHandover = shippedMigration("20261013_01_member_handover.sql");
+        const oldLibrary = shippedMigration("20261013_03_workspace_library.sql");
         for (const [source, name] of [
             [oldHandover, "org_member_sole_owned_items"],
             [oldHandover, "assign_org_member_items"],
@@ -49,7 +50,7 @@ describe.skipIf(!container)("member departures in PostgreSQL", () => {
             create trigger org_members_cleanup_access_overrides after delete on public.org_members
                 for each row execute procedure public.cleanup_removed_org_member_overrides();
             drop function public.org_members_departure_items(uuid, uuid[]);`);
-        const migration = readFileSync(resolve(process.cwd(), "migrations/20261013_04_public_member_handover.sql"), "utf8");
+        const migration = shippedMigration("20261013_04_public_member_handover.sql");
         sql(migration);
         sql(migration);
     }, 60_000);
@@ -72,21 +73,21 @@ describe.skipIf(!container)("member departures in PostgreSQL", () => {
         sql(`insert into public.projects(id,org_id,user_id,name,visibility) values
                 (${q(20)},${q(10)},${q(2)},'Public project','organization'),
                 (${q(21)},${q(10)},${q(2)},'Secret project','private');
-            insert into public.workflows(id,org_id,user_id,title,type,visibility) values
-                (${q(30)},${q(10)},${q(2)},'Public workflow','chat','organization'),
-                (${q(31)},${q(10)},${q(2)},'Secret workflow','chat','private');`);
+            insert into public.skills(id,org_id,user_id,title,type,visibility) values
+                (${q(30)},${q(10)},${q(2)},'Public skill','chat','organization'),
+                (${q(31)},${q(10)},${q(2)},'Secret skill','chat','private');`);
         expect(preview()).toEqual([
             { kind: "project", item_id: uid(20), title: "Public project", disposition: "transfer" },
             { kind: "project", item_id: uid(21), title: null, disposition: "delete" },
-            { kind: "workflow", item_id: uid(30), title: "Public workflow", disposition: "transfer" },
-            { kind: "workflow", item_id: uid(31), title: null, disposition: "delete" },
+            { kind: "skill", item_id: uid(30), title: "Public skill", disposition: "transfer" },
+            { kind: "skill", item_id: uid(31), title: null, disposition: "delete" },
         ]);
         expect(sql(`select public.assign_org_member_items(${q(10)},${q(2)},${q(3)},${q(1)})`)).toBe("2");
         expect(sql("select project_id from public.project_org_access_overrides")).toBe(uid(20));
-        expect(sql("select workflow_id from public.workflow_org_access_overrides")).toBe(uid(30));
+        expect(sql("select skill_id from public.skill_org_access_overrides")).toBe(uid(30));
         remove(2);
         expect(sql("select id from public.projects")).toBe(uid(20));
-        expect(sql("select id from public.workflows")).toBe(uid(30));
+        expect(sql("select id from public.skills")).toBe(uid(30));
     });
 
     it("accepts the organization owner as successor without redundant overrides", () => {
@@ -100,32 +101,32 @@ describe.skipIf(!container)("member departures in PostgreSQL", () => {
 
     it("preserves private co-owned work until its last owner leaves, including grant owners", () => {
         sql(`insert into public.projects(id,org_id,user_id,name) values (${q(20)},${q(10)},${q(2)},'Private');
-            insert into public.workflows(id,org_id,user_id,title,type) values (${q(30)},${q(10)},${q(2)},'Private','chat');
+            insert into public.skills(id,org_id,user_id,title,type) values (${q(30)},${q(10)},${q(2)},'Private','chat');
             insert into public.project_org_access_overrides(project_id,org_id,user_id,role)
                 values (${q(20)},${q(10)},${q(3)},'owner');
-            insert into public.workflow_org_access_overrides(workflow_id,org_id,user_id,role)
+            insert into public.skill_org_access_overrides(skill_id,org_id,user_id,role)
                 values (${q(30)},${q(10)},${q(3)},'owner');`);
         expect(preview()).toEqual([]);
         expect(preview([2, 3])).toHaveLength(2);
         remove(2);
         expect(count("projects")).toBe(1);
-        expect(count("workflows")).toBe(1);
+        expect(count("skills")).toBe(1);
         expect(preview([3])).toHaveLength(2);
         remove(3);
         expect(count("projects")).toBe(0);
-        expect(count("workflows")).toBe(0);
+        expect(count("skills")).toBe(0);
     });
 
     it("does not treat editor or viewer grants as remaining owners", () => {
         sql(`insert into public.projects(id,org_id,user_id,name) values (${q(20)},${q(10)},${q(2)},'Private');
-            insert into public.workflows(id,org_id,user_id,title,type) values (${q(30)},${q(10)},${q(2)},'Private','chat');
+            insert into public.skills(id,org_id,user_id,title,type) values (${q(30)},${q(10)},${q(2)},'Private','chat');
             insert into public.project_org_access_overrides(project_id,org_id,user_id,role)
                 values (${q(20)},${q(10)},${q(3)},'editor');
-            insert into public.workflow_org_access_overrides(workflow_id,org_id,user_id,role)
+            insert into public.skill_org_access_overrides(skill_id,org_id,user_id,role)
                 values (${q(30)},${q(10)},${q(3)},'viewer');`);
         remove(2);
         expect(count("projects")).toBe(0);
-        expect(count("workflows")).toBe(0);
+        expect(count("skills")).toBe(0);
     });
 
     it("preserves standalone shared work until the last grant owner leaves", () => {
@@ -145,17 +146,17 @@ describe.skipIf(!container)("member departures in PostgreSQL", () => {
 
     it("cascades item contents and queues durable stored-file cleanup", () => {
         sql(`insert into public.projects(id,org_id,user_id,name) values (${q(20)},${q(10)},${q(2)},'Private');
-            insert into public.workflows(id,org_id,user_id,title,type) values (${q(30)},${q(10)},${q(2)},'Private','chat');
+            insert into public.skills(id,org_id,user_id,title,type) values (${q(30)},${q(10)},${q(2)},'Private','chat');
             insert into public.chats(id,org_id,user_id,project_id) values (${q(40)},${q(10)},${q(2)},${q(20)});
             insert into public.tabular_reviews(id,org_id,user_id,project_id) values (${q(50)},${q(10)},${q(2)},${q(20)});
-            insert into public.documents(id,org_id,user_id,project_id,workflow_id,library_kind) values
+            insert into public.documents(id,org_id,user_id,project_id,skill_id,library_kind) values
                 (${q(60)},${q(10)},${q(2)},${q(20)},null,'file'),
-                (${q(61)},${q(10)},${q(2)},null,${q(30)},'workflow_asset'),
+                (${q(61)},${q(10)},${q(2)},null,${q(30)},'skill_asset'),
                 (${q(62)},${q(10)},${q(2)},null,null,'file');
             insert into public.document_versions(document_id,storage_path) values
-                (${q(60)},'test/project.pdf'), (${q(61)},'test/workflow.pdf'), (${q(62)},'test/standalone.pdf');`);
+                (${q(60)},'test/project.pdf'), (${q(61)},'test/skill.pdf'), (${q(62)},'test/standalone.pdf');`);
         remove(2);
-        for (const table of ["projects", "workflows", "chats", "tabular_reviews", "documents", "document_versions"]) {
+        for (const table of ["projects", "skills", "chats", "tabular_reviews", "documents", "document_versions"]) {
             expect(count(table), table).toBe(0);
         }
         expect(Number(sql("select count(*) from public.db_jobs where kind='document.cleanup'"))).toBe(3);

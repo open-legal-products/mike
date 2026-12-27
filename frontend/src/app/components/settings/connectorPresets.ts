@@ -9,6 +9,7 @@ export const CONNECTOR_PRESETS: ReadonlyArray<{
     { name: "Lawve", serverUrl: "https://mcp.lawve.ai" },
     { name: "Legal Data Hunter", serverUrl: "https://legaldatahunter.com/mcp" },
     { name: "LibreJustice", serverUrl: "https://librejustice.fr/mcp" },
+    { name: "Midpage", serverUrl: "https://app.midpage.ai/mcp" },
 ];
 
 /**

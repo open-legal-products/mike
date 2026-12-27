@@ -12,8 +12,10 @@ const {
   headFile,
   queuePlaybookImport,
   recordAudit,
+  rpc,
 } = vi.hoisted(() => ({
   from: vi.fn(),
+  rpc: vi.fn(async (_name: string, _args?: unknown) => ({ data: null, error: null })),
   recordAudit: vi.fn(async () => undefined),
   createFileReadStream: vi.fn(),
   deleteFile: vi.fn(),
@@ -34,6 +36,7 @@ vi.mock("../../lib/supabase", () => ({
       table === "playbook_org_access_overrides"
         ? queryReturning([])
         : from(table),
+    rpc,
   }),
 }));
 
@@ -484,8 +487,9 @@ describe("playbook deletion", () => {
 
   it("reports a refused delete instead of answering 204", async () => {
     const playbook = queryFailingOn("delete", { code: "42501", message: "permission denied" });
+    const runs = queryReturning([]);
     from.mockImplementation((table: string) =>
-      table === "playbook_sources" ? queryReturning([]) : playbook,
+      table === "playbook_sources" ? queryReturning([]) : table === "playbook_runs" ? runs : playbook,
     );
 
     const response = await request(app).delete(`/playbooks/${PLAYBOOK_ID}`);
@@ -495,7 +499,7 @@ describe("playbook deletion", () => {
     expect(deleteFile).not.toHaveBeenCalled();
     expect(playbook.delete).toHaveBeenCalledOnce();
     // The database cascades runs only when the parent deletion succeeds.
-    expect(from).not.toHaveBeenCalledWith("playbook_runs");
+    expect(runs.delete).not.toHaveBeenCalled();
     expect(recordAudit).not.toHaveBeenCalled();
   });
 
@@ -504,7 +508,9 @@ describe("playbook deletion", () => {
       queryReturning(
         table === "playbook_sources"
           ? [sourceRow({ storage_key: "playbooks/u1/pb-1/sources/s1.pdf" })]
-          : playbookRow(),
+          : table === "playbook_runs"
+            ? []
+            : playbookRow(),
       ),
     );
     deleteFile.mockResolvedValue(undefined);
@@ -563,7 +569,7 @@ describe("review run deletion", () => {
     );
   });
 
-  it("records nothing when the run is still running", async () => {
+  it("stops a run still running, then deletes it", async () => {
     from.mockImplementation(() =>
       queryReturning({
         id: RUN,
@@ -576,8 +582,14 @@ describe("review run deletion", () => {
 
     const response = await request(app).delete(`/playbooks/runs/${RUN}`);
 
-    expect(response.status).toBe(409);
-    expect(recordAudit).not.toHaveBeenCalled();
+    expect(response.status).toBe(204);
+    expect(rpc).toHaveBeenCalledWith("cancel_db_jobs", {
+      p_dedupe_keys: [`playbook.review:${RUN}`],
+    });
+    expect(recordAudit).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ action: "playbook.run.deleted" }),
+    );
   });
 });
 

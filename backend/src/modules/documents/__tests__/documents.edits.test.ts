@@ -21,7 +21,7 @@ vi.mock("../../../lib/storage", () => ({
   extractedTextKey: (id: string) => `extracted-text/${id}.txt`,
 }));
 vi.mock("../../../lib/dbq/enqueue", () => dbq);
-vi.mock("../../../lib/docxTrackedChanges", () => docx);
+vi.mock("../../../lib/docxEditEngine", () => ({ resolveDocxRevisions: docx.resolveTrackedChange }));
 vi.mock("../../../lib/access", () => access);
 vi.mock("../../../lib/permissions", () => ({ can: () => true }));
 vi.mock("../../../lib/downloadTokens", () => ({
@@ -55,7 +55,7 @@ const DOC = {
   user_id: "user-1",
   project_id: null,
   org_id: null,
-  workflow_id: null,
+  skill_id: null,
 };
 
 afterEach(() => {

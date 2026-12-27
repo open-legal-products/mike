@@ -3,10 +3,10 @@ import { mapWithConcurrency } from "../../lib/concurrency";
 //
 // Service layer behind quickActions.routes.ts. Every function takes an
 // explicit Supabase client (`db`) plus request-derived primitives, validates
-// the caller's payload, enforces the workflow-access boundary, and RETURNS a
+// the caller's payload, enforces the skill-access boundary, and RETURNS a
 // `ServiceResult`. It never touches req/res.
 //
-// One deliberate exception to the result contract: the workflow-hydration
+// One deliberate exception to the result contract: the skill-hydration
 // queries THROW on a database error rather than returning a failure. The
 // route's error middleware turns that into the opaque internal-error body, so
 // the throw is load-bearing and is kept.
@@ -14,8 +14,8 @@ import { mapWithConcurrency } from "../../lib/concurrency";
 import { teamOrgIdOf } from "../../lib/personalOrgs";
 import { workspaceMatches, type WorkspaceFilter } from "../../lib/workspace";
 import type { Db } from "../../lib/supabase";
-import { ensureDefaultWorkflows } from "../../lib/workflowCatalog";
-import { checkWorkflowAccess } from "../../lib/access";
+import { ensureDefaultSkills } from "../../lib/skillCatalog";
+import { checkSkillAccess } from "../../lib/access";
 import {
   failure,
   internalFailure,
@@ -28,7 +28,7 @@ export type QuickActionSurface = "app" | "word";
 export type QuickActionRow = {
   id: string;
   user_id: string;
-  workflow_id: string;
+  skill_id: string;
   name: string;
   prompt: string;
   document_upload: boolean;
@@ -39,15 +39,15 @@ export type QuickActionRow = {
   updated_at: string;
 };
 
-type WorkflowRow = {
+type SkillRow = {
   id: string;
   user_id: string;
   title: string;
   type: string;
 };
 
-export type QuickActionWithWorkflow = QuickActionRow & {
-  workflow: { id: string; title: string };
+export type QuickActionWithSkill = QuickActionRow & {
+  skill: { id: string; title: string };
 };
 
 export function isQuickActionSurface(
@@ -78,90 +78,90 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 // Ownership and share rules live in lib/access; quick actions only add the
-// constraint that the target must be an assistant workflow. `ok:false` means
+// constraint that the target must be an assistant skill. `ok:false` means
 // the lookup ITSELF failed, which must not be reported as "not found": a
-// database blip told the caller their workflow was gone and to stop retrying.
-type WorkflowLookup =
-  | { ok: true; workflow: WorkflowRow | null }
+// database blip told the caller their skill was gone and to stop retrying.
+type SkillLookup =
+  | { ok: true; skill: SkillRow | null }
   | { ok: false; error: unknown };
 
-async function canAccessWorkflow(
-  workflowId: string,
+async function canAccessSkill(
+  skillId: string,
   userId: string,
   userEmail: string | null | undefined,
   db: Db,
-): Promise<WorkflowLookup> {
-  const { data: workflow, error } = await db
-    .from("workflows")
+): Promise<SkillLookup> {
+  const { data: skill, error } = await db
+    .from("skills")
     .select("id, user_id, title, type, org_id")
-    .eq("id", workflowId)
+    .eq("id", skillId)
     .maybeSingle();
   if (error) return { ok: false, error };
-  if (!workflow || workflow.type !== "assistant") {
-    return { ok: true, workflow: null };
+  if (!skill || skill.type !== "assistant") {
+    return { ok: true, skill: null };
   }
-  const access = await checkWorkflowAccess(workflowId, userId, userEmail, db);
-  return { ok: true, workflow: access.ok ? workflow : null };
+  const access = await checkSkillAccess(skillId, userId, userEmail, db);
+  return { ok: true, skill: access.ok ? skill : null };
 }
 
-async function withWorkflowDetails(
+async function withSkillDetails(
   rows: QuickActionRow[],
   userId: string,
   userEmail: string | null | undefined,
   db: Db,
   workspace?: WorkspaceFilter,
-): Promise<QuickActionWithWorkflow[]> {
-  const ids = [...new Set(rows.map((row) => row.workflow_id))];
+): Promise<QuickActionWithSkill[]> {
+  const ids = [...new Set(rows.map((row) => row.skill_id))];
   if (ids.length === 0) return [];
-  const { data: workflows, error } = await db
-    .from("workflows")
+  const { data: skills, error } = await db
+    .from("skills")
     .select("id, user_id, title, type, org_id")
     .in("id", ids);
   if (error) throw error;
 
   const accessVerdicts = await mapWithConcurrency(
-    workflows ?? [], 5, async (workflow) => {
-      if (!workspaceMatches(workspace, await teamOrgIdOf(db, workflow.org_id))) return { ok: false };
-      return checkWorkflowAccess(workflow.id, userId, userEmail, db);
+    skills ?? [], 5, async (skill) => {
+      if (!workspaceMatches(workspace, await teamOrgIdOf(db, skill.org_id))) return { ok: false };
+      return checkSkillAccess(skill.id, userId, userEmail, db);
     },
   );
   const accessibleIds = new Set(
-    (workflows ?? [])
-      .filter((_workflow, index) => accessVerdicts[index]?.ok)
-      .map((workflow) => workflow.id),
+    (skills ?? [])
+      .filter((_skill, index) => accessVerdicts[index]?.ok)
+      .map((skill) => skill.id),
   );
   const byId = new Map(
-    (workflows ?? [])
+    (skills ?? [])
       .filter(
-        (workflow) =>
-          workflow.type === "assistant" && accessibleIds.has(workflow.id),
+        (skill) =>
+          skill.type === "assistant" && accessibleIds.has(skill.id),
       )
-      .map((workflow) => [
-        workflow.id,
+      .map((skill) => [
+        skill.id,
         {
-          id: workflow.id,
-          title: workflow.title,
+          id: skill.id,
+          title: skill.title,
         },
       ]),
   );
   return rows
     .map((row) => {
-      const workflow = byId.get(row.workflow_id);
-      return workflow ? { ...row, workflow } : null;
+      const skill = byId.get(row.skill_id);
+      return skill ? { ...row, skill } : null;
     })
-    .filter((row): row is QuickActionWithWorkflow => !!row);
+    .filter((row): row is QuickActionWithSkill => !!row);
 }
 
-/** The caller's quick actions for one surface, hydrated with their workflow. */
+/** The caller's quick actions for one surface, hydrated with their skill. */
 export async function listQuickActions(
   db: Db,
   args: { userId: string; userEmail: string | undefined; surface: unknown; workspace?: WorkspaceFilter },
-): Promise<ServiceResult<QuickActionWithWorkflow[]>> {
+): Promise<ServiceResult<QuickActionWithSkill[]>> {
   const surface = args.surface ?? "app";
   if (!isQuickActionSurface(surface)) {
     return failure("validation", SURFACE_DETAIL);
   }
-  await ensureDefaultWorkflows(args.userId, db);
+  await ensureDefaultSkills(args.userId, db);
   const { data, error } = await db
     .from("quick_actions")
     .select("*")
@@ -171,7 +171,7 @@ export async function listQuickActions(
     .order("created_at", { ascending: true });
   if (error) return internalFailure(error);
   return ok(
-    await withWorkflowDetails(
+    await withSkillDetails(
       (data ?? []) as QuickActionRow[],
       args.userId,
       args.userEmail,
@@ -182,19 +182,19 @@ export async function listQuickActions(
 }
 
 /**
- * Create a quick action pointing at a workflow the caller can reach. The
- * created row carries the full workflow row it was validated against, which
+ * Create a quick action pointing at a skill the caller can reach. The
+ * created row carries the full skill row it was validated against, which
  * is what the endpoint has always echoed back.
  */
 export async function createQuickAction(
   db: Db,
   args: { userId: string; userEmail: string | undefined; body: unknown },
-): Promise<ServiceResult<QuickActionRow & { workflow: WorkflowRow }>> {
+): Promise<ServiceResult<QuickActionRow & { skill: SkillRow }>> {
   const body = asRecord(args.body);
-  const workflowId =
-    typeof body.workflow_id === "string" ? body.workflow_id.trim() : "";
-  if (!workflowId) {
-    return failure("validation", "workflow_id is required");
+  const skillId =
+    typeof body.skill_id === "string" ? body.skill_id.trim() : "";
+  if (!skillId) {
+    return failure("validation", "skill_id is required");
   }
   const surface = body.surface ?? "app";
   if (!isQuickActionSurface(surface)) {
@@ -207,24 +207,24 @@ export async function createQuickAction(
   if (sortOrder !== undefined && !isValidSortOrder(sortOrder)) {
     return failure("validation", SORT_ORDER_DETAIL);
   }
-  const lookup = await canAccessWorkflow(
-    workflowId,
+  const lookup = await canAccessSkill(
+    skillId,
     args.userId,
     args.userEmail,
     db,
   );
   if (!lookup.ok) return internalFailure(lookup.error);
-  const workflow = lookup.workflow;
-  if (!workflow) return failure("not_found", "Workflow not found");
+  const skill = lookup.skill;
+  if (!skill) return failure("not_found", "Skill not found");
   const { data, error } = await db
     .from("quick_actions")
     .insert({
       user_id: args.userId,
-      workflow_id: workflowId,
+      skill_id: skillId,
       name:
         typeof body.name === "string" && body.name.trim()
           ? body.name.trim()
-          : workflow.title,
+          : skill.title,
       prompt: typeof body.prompt === "string" ? body.prompt : "",
       document_upload: body.document_upload === true,
       surface,
@@ -238,7 +238,7 @@ export async function createQuickAction(
       error ?? new Error("Quick action create returned no data"),
     );
   }
-  return ok({ ...(data as QuickActionRow), workflow });
+  return ok({ ...(data as QuickActionRow), skill });
 }
 
 /** Patch one of the caller's quick actions. */
@@ -250,7 +250,7 @@ export async function updateQuickAction(
     quickActionId: string;
     body: unknown;
   },
-): Promise<ServiceResult<QuickActionWithWorkflow>> {
+): Promise<ServiceResult<QuickActionWithSkill>> {
   const body = asRecord(args.body);
   const updates: Record<string, unknown> = {
     updated_at: new Date().toISOString(),
@@ -281,18 +281,18 @@ export async function updateQuickAction(
     updates.sort_order = sortOrder;
   }
 
-  if (typeof body.workflow_id === "string") {
-    const workflowId = body.workflow_id.trim();
-    if (!workflowId) return failure("validation", "workflow_id is required");
-    const lookup = await canAccessWorkflow(
-      workflowId,
+  if (typeof body.skill_id === "string") {
+    const skillId = body.skill_id.trim();
+    if (!skillId) return failure("validation", "skill_id is required");
+    const lookup = await canAccessSkill(
+      skillId,
       args.userId,
       args.userEmail,
       db,
     );
     if (!lookup.ok) return internalFailure(lookup.error);
-    if (!lookup.workflow) return failure("not_found", "Workflow not found");
-    updates.workflow_id = workflowId;
+    if (!lookup.skill) return failure("not_found", "Skill not found");
+    updates.skill_id = skillId;
   }
   const { data, error } = await db
     .from("quick_actions")
@@ -302,14 +302,14 @@ export async function updateQuickAction(
     .select("*")
     .maybeSingle();
   if (error || !data) return failure("not_found", "Quick action not found");
-  const [result] = await withWorkflowDetails(
+  const [result] = await withSkillDetails(
     [data as QuickActionRow],
     args.userId,
     args.userEmail,
     db,
   );
   if (!result) {
-    // The quick action row updated, but its workflow is no longer
+    // The quick action row updated, but its skill is no longer
     // accessible (e.g. the share was revoked), so it is hidden from
     // the list and reported the same way here.
     return failure("not_found", "Quick action not found");

@@ -30,6 +30,7 @@ import { getPillClass } from "./pillUtils";
 import { PdfView } from "../shared/views/PdfView";
 import { SpreadsheetView } from "../shared/views/SpreadsheetView";
 import { DocxView } from "../shared/views/DocxView";
+import { PptxView } from "../shared/views/PptxView";
 import { FileTypeIcon } from "../shared/FileTypeIcon";
 import { HighlightBubble } from "../shared/HighlightBubble";
 import { DocumentPaneTitle } from "../shared/DocumentPaneTitle";
@@ -144,11 +145,18 @@ export function TRSidePanel({
         requestedDocument;
     const activeVersionNumber =
         doc?.active_version_number ?? doc?.latest_version_number ?? 1;
+    // DOCX and PPTX are rendered by EigenPal from their own bytes, whether
+    // or not an older upload also left a PDF rendition.
     const documentViewType = resolveDocumentViewType({
         filename: doc?.filename,
         fileType: doc?.file_type,
-        preferPdfForWord: Boolean(doc?.pdf_storage_path),
     });
+    // The DOCX and PPTX viewers cache bytes per document: a new version or an
+    // in-place edit must fetch again rather than show the previous file.
+    const documentBytesKey = JSON.stringify([
+        doc?.current_version_id ?? null,
+        doc?.content_sha256 ?? doc?.updated_at ?? null,
+    ]);
     const [documentPaneOpen, setDocumentPaneOpen] = useState(
         displayDocument && !!doc,
     );
@@ -385,8 +393,26 @@ export function TRSidePanel({
                             <DocxView
                                 rounded="top-right"
                                 documentId={doc.id}
+                                refetchKey={documentBytesKey}
                                 // A read-only preview: no EigenPal editing toolbar.
                                 toolbarVisible={false}
+                                quotes={
+                                    docCitation
+                                        ? [
+                                              {
+                                                  page: docCitation.page,
+                                                  quote: docCitation.quote,
+                                              },
+                                          ]
+                                        : undefined
+                                }
+                            />
+                        ) : documentViewType === "presentation" ? (
+                            <PptxView
+                                rounded="top-right"
+                                documentId={doc.id}
+                                refetchKey={documentBytesKey}
+                                filename={doc.filename}
                                 quotes={
                                     docCitation
                                         ? [
@@ -425,6 +451,9 @@ export function TRSidePanel({
                             <HighlightBubble
                                 hostRef={canvasRef}
                                 highlightKey={JSON.stringify(docCitation)}
+                                // A deck's quote is the editor's own selection,
+                                // with no mark to sit above: dock at once.
+                                hasMark={documentViewType !== "presentation"}
                                 label={
                                     shownNumber === undefined
                                         ? "Citation"

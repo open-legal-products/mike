@@ -403,7 +403,7 @@ describe("streamTabularGenerateSync failure reports", () => {
             write: (line) => (frames.push(JSON.parse(line.slice(6))), true),
             db: tableDb({ tabular_cells: [] }).db,
             reviewId: "rev-1", columns: COLUMNS, rows: rows as never, cellMap: new Map(),
-            model: "m", apiKeys: {}, generationId: "gen-1", abortSignal: new AbortController().signal,
+            model: "m", apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" }, generationId: "gen-1", abortSignal: new AbortController().signal,
         });
 
         const reports = reportError.mock.calls.filter(([failure]) => (failure as AppError).kind === "tabular.generation_failed");

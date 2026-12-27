@@ -57,7 +57,7 @@ describe("chat request validation", () => {
                         },
                         { filename: " local-draft.docx " },
                     ],
-                    workflow: { id: " workflow-1 ", title: " Review NDA " },
+                    skill: { id: " skill-1 ", title: " Review NDA " },
                     ignored: "not part of ChatMessage",
                 },
                 { role: "assistant", content: null },
@@ -77,7 +77,7 @@ describe("chat request validation", () => {
                         },
                         { filename: "local-draft.docx" },
                     ],
-                    workflow: { id: "workflow-1", title: "Review NDA" },
+                    skill: { id: "skill-1", title: "Review NDA" },
                 },
                 { role: "assistant", content: null },
             ],
@@ -142,8 +142,8 @@ describe("chat request validation", () => {
             "messages[0].files[0].version_number must be a positive integer",
         ],
         [
-            [{ role: "user", content: "hello", workflow: [] }],
-            "messages[0].workflow must be an object",
+            [{ role: "user", content: "hello", skill: [] }],
+            "messages[0].skill must be an object",
         ],
     ])("rejects an invalid message payload", (value, detail) => {
         expect(parseChatMessages(value)).toEqual({ ok: false, detail });

@@ -11,8 +11,6 @@ import {
 // keeps calling it by its tool-facing name.
 export { applyTrackedEditsToDocument as runEditDocument, loadCurrentVersionBytes };
 import { downloadFileIfAvailable, extractedTextKey, generatedDocKey, uploadFile } from "../../../../lib/storage";
-import { convertedPdfKey, docxToPdf } from "../../../../lib/convert";
-import { enqueueConversion } from "../../../../lib/queue/conversionQueue";
 import { enqueueDbJob } from "../../../../lib/dbq/enqueue";
 import type { Db } from "../../../../lib/supabase";
 import { buildDownloadUrl } from "../../../../lib/downloadTokens";
@@ -32,7 +30,6 @@ import {
   isSpreadsheetDocumentType,
   isWordDocumentType,
   requiresLibreOfficeTextExtraction,
-  shouldConvertToPdf,
 } from "../../../../lib/documentTypes";
 import {
   ExtractionLimitError,
@@ -227,7 +224,9 @@ export async function generateDocx(
     const stripManualNumbering = (
       value: string,
     ): { text: string; levelFromPrefix: number | null } => {
-      const match = value.trim().match(/^(\d+(?:\.\d+)*)(?:[.)])?\s+(.+)$/);
+      // \S after the gap: with (.+) a line that cannot match (text after a
+      // line separator) is retried from every split of a long run of spaces.
+      const match = value.trim().match(/^(\d+(?:\.\d+)*)(?:[.)])?\s+(\S.*)$/);
       if (!match) return { text: value.trim(), levelFromPrefix: null };
       return {
         text: match[2].trim(),
@@ -238,7 +237,7 @@ export async function generateDocx(
       value: string,
     ): { text: string; levelOffset: number | null } => {
       const trimmed = value.trim();
-      const match = trimmed.match(/^(\(([a-z]+)\)|([a-z]+)[.)])\s+(.+)$/i);
+      const match = trimmed.match(/^(\(([a-z]+)\)|([a-z]+)[.)])\s+(\S.*)$/i);
       if (!match) return { text: trimmed, levelOffset: null };
       const marker = (match[2] ?? match[3] ?? "").toLowerCase();
       const isRoman =
@@ -940,34 +939,6 @@ async function persistGeneratedFile(params: {
     contentTypeForDocumentType(extension),
   );
 
-  // PPTX is the only generated type that pays for LibreOffice here (XLSX is
-  // never converted — spreadsheets are served raw). With the async flag on,
-  // the rendition rides the conversion queue instead: the document is
-  // inserted without one and a job fills it in with retries — closing the
-  // sync path's silent failure mode where a LibreOffice hiccup left the doc
-  // permanently rendition-less.
-  let pdfStoragePath: string | null = null;
-  const deferRenditionToQueue =
-    shouldConvertToPdf(extension) &&
-    process.env.ASYNC_DOCUMENT_CONVERSION === "true";
-  if (shouldConvertToPdf(extension) && !deferRenditionToQueue) {
-    try {
-      const pdfBuf = await docxToPdf(buffer);
-      const pdfKey = convertedPdfKey(userId, docId);
-      await uploadFile(
-        pdfKey,
-        pdfBuf.buffer.slice(
-          pdfBuf.byteOffset,
-          pdfBuf.byteOffset + pdfBuf.byteLength,
-        ) as ArrayBuffer,
-        "application/pdf",
-      );
-      pdfStoragePath = pdfKey;
-    } catch (err) {
-      devLog(`[generate_${extension}] Office→PDF conversion failed:`, err);
-    }
-  }
-
   const downloadUrl = buildDownloadUrl(key, filename);
   const { data: docRow, error: docErr } = await db
     .from("documents")
@@ -989,7 +960,9 @@ async function persistGeneratedFile(params: {
   const { data: versionRow, error: verErr } = await createDocumentVersion(db, {
       document_id: documentId,
       storage_path: key,
-      pdf_storage_path: pdfStoragePath,
+      // Generated files are DOCX, PPTX or XLSX, which the browser renders
+      // from their own bytes: none gets a PDF rendition.
+      pdf_storage_path: null,
       source: "generated",
       version_number: 1,
       filename,
@@ -1004,29 +977,6 @@ async function persistGeneratedFile(params: {
     };
   }
   const versionId = versionRow.id as string;
-
-
-
-  if (deferRenditionToQueue) {
-    // Deduped on convert:<versionId>, retried with backoff.
-    // finalizeDocumentStatus: false — the document was inserted "ready" and
-    // is downloadable from its raw bytes; a rendition failure must not flip
-    // it to "error". Enqueue failure degrades to the sync path's
-    // conversion-failure behavior: a usable document with no rendition.
-    try {
-      await enqueueConversion({
-        documentId,
-        versionId,
-        userId,
-        storagePath: key,
-        fileType: extension,
-        pdfKey: convertedPdfKey(userId, documentId),
-        finalizeDocumentStatus: false,
-      });
-    } catch (err) {
-      devLog(`[generate_${extension}] rendition enqueue failed:`, err);
-    }
-  }
 
   return {
     filename,

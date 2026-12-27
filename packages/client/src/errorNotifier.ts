@@ -113,10 +113,12 @@ export function createErrorNotifier<O extends NotifyErrorOptions>(
     return notify;
 }
 
-export function notifySuccess(message: string, title?: string): string {
+/** A success toast: a short title, and a sentence under it if needed. */
+export function notifySuccess(title: string, message?: string): string {
     return showToast({ tone: "success", title, message });
 }
 
-export function notifyInfo(message: string, title?: string): string {
+/** An information toast: a short title, and a sentence under it if needed. */
+export function notifyInfo(title: string, message?: string): string {
     return showToast({ tone: "info", title, message });
 }

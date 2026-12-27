@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.24.0"
   },
   "scripts": {
     "dev": "webpack serve --mode development",
@@ -72,6 +72,8 @@
     "webpack-dev-server": "^6.1.0"
   },
   "overrides": {
+    "css-select": "^7.0.0",
+    "htmlparser2": "^11.0.0",
     "@xmldom/xmldom": "^0.9.12",
     "adm-zip": "^0.6.1",
     "compression": "1.8.2",

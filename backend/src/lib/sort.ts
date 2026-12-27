@@ -69,26 +69,26 @@ export function parseProjectSort(value: Record<string, unknown>): ProjectSort {
     return { key, direction };
 }
 
-export type WorkflowSortKey = "name" | "type" | "created";
-export type WorkflowSortDirection = "asc" | "desc";
+export type SkillSortKey = "name" | "type" | "created";
+export type SkillSortDirection = "asc" | "desc";
 
-export interface WorkflowSort {
-    key: WorkflowSortKey;
-    direction: WorkflowSortDirection;
+export interface SkillSort {
+    key: SkillSortKey;
+    direction: SkillSortDirection;
 }
 
-const WORKFLOW_SUPPORTED_KEYS: WorkflowSortKey[] = ["name", "type", "created"];
+const SKILL_SUPPORTED_KEYS: SkillSortKey[] = ["name", "type", "created"];
 
-export function parseWorkflowSort(
+export function parseSkillSort(
   value: Record<string, unknown>,
-): WorkflowSort {
+): SkillSort {
     const rawKey = typeof value.sort_key === "string"
         ? value.sort_key
         : typeof value.key === "string"
             ? value.key
             : null;
-    const key = rawKey && WORKFLOW_SUPPORTED_KEYS.includes(rawKey as WorkflowSortKey)
-        ? (rawKey as WorkflowSortKey)
+    const key = rawKey && SKILL_SUPPORTED_KEYS.includes(rawKey as SkillSortKey)
+        ? (rawKey as SkillSortKey)
         : "created";
     const direction = value.sort_direction === "asc" || value.direction === "asc" ? "asc" : "desc";
 

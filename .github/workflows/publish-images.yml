@@ -51,9 +51,12 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# Read-only by default. Each job below asks for the registry access it uses:
+# identity only looks saved builds up; build and publish push and tag images.
+# backend/src/__tests__/workflowActions.test.ts holds this, and the rule that
+# every action is referenced by commit, in place.
 permissions:
   contents: read
-  packages: write
 
 # Shared tags span all refs, and saved build discovery must also be serialized.
 concurrency:
@@ -73,6 +76,9 @@ jobs:
     name: Release identity
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
     outputs:
       version: ${{ steps.identity.outputs.version }}
       release: ${{ steps.identity.outputs.release }}
@@ -82,7 +88,7 @@ jobs:
       reporting: ${{ steps.identity.outputs.reporting }}
       upload_maps: ${{ steps.identity.outputs.upload_maps }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -148,9 +154,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "release $release -> tags [$tags] (reporting: $reporting, source maps: $upload_maps)"
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          check-latest: true
 
       - name: Check existing releases and saved builds
         env:
@@ -165,6 +172,9 @@ jobs:
     needs: identity
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
     strategy:
       # A failed build leaves no release tags (see publish); let the
       # other image finish so its log is available.
@@ -189,21 +199,22 @@ jobs:
               SENTRY_DISABLED=${{ needs.identity.outputs.reporting == 'off' && 'true' || '' }}
               SENTRY_DSN=${{ needs.identity.outputs.reporting == 'fork' && vars.FORK_SENTRY_DSN_BACKEND || '' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          check-latest: true
 
       # Re-read here too: a failed-job-only retry does not rerun identity.
       - name: Reuse an existing build on any retry
@@ -217,7 +228,7 @@ jobs:
 
       - id: build
         if: steps.saved.outputs[format('{0}_digest', matrix.image)] == ''
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ${{ matrix.dockerfile }}
@@ -274,14 +285,18 @@ jobs:
     needs: [identity, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          check-latest: true
 
       - name: Complete publication from the saved digests
         env:
@@ -294,7 +309,7 @@ jobs:
 
       - name: Create the Sentry release
         if: needs.identity.outputs.upload_maps == 'true'
-        uses: getsentry/action-release@v3
+        uses: getsentry/action-release@83a53cd388fe80bdcb17f99958e3639774b6df01 # v3.9.2
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}

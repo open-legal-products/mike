@@ -19,5 +19,9 @@ When changing a shared payload:
    and relevant stream/API tests. Existing runtime validation remains required
    for untrusted or legacy JSON; a TypeScript assertion is not validation.
 
+`fixtures/` holds recorded payloads that a producer test and a consumer test
+both read, so the two sides cannot drift apart unnoticed. The fixtures are test
+data only: nothing imports them at runtime.
+
 Backend and frontend Docker builds use the repository root as their context
 so the declarations are available during compilation.

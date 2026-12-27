@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 
 vi.mock("@/app/lib/mikeApi", () => ({
-    listWorkflows: vi.fn(async () => []),
+    listSkills: vi.fn(async () => []),
     uploadProjectDocument: vi.fn(),
     uploadStandaloneDocument: vi.fn(),
 }));
@@ -35,13 +35,17 @@ vi.mock("../shared/FileTypeIcon", () => ({ FileTypeIcon: () => null }));
 vi.mock("../modals/AddDocumentsModal", () => ({
     AddDocumentsModal: () => null,
 }));
-vi.mock("./AssistantWorkflowModal", () => ({
-    AssistantWorkflowModal: () => null,
+vi.mock("./AssistantSkillModal", () => ({
+    AssistantSkillModal: () => null,
 }));
 vi.mock("../popups/ApiKeyMissingPopup", () => ({
     ApiKeyMissingPopup: () => null,
 }));
-vi.mock("./ModelToggle", () => ({ ModelToggle: () => null }));
+vi.mock("./ModelToggle", () => ({
+    ModelToggle: () => null,
+    useOfferedModels: () => ({ models: [], availableModels: [] }),
+    firstOfferedModelId: () => null,
+}));
 
 class ResizeObserverMock {
     observe() {}

@@ -8,6 +8,10 @@ const { guardedFetch, validateRemoteMcpUrl, extractPdfTextForModel } = vi.hoiste
 
 vi.mock("../../mcp/client", () => ({ guardedFetch, validateRemoteMcpUrl }));
 vi.mock("../../pdfText", () => ({ extractPdfTextForModel }));
+vi.mock("../../extraction/isolated", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("../../extraction/isolated")>();
+    return { ...actual, withExtractionRequest: vi.fn(actual.withExtractionRequest) };
+});
 
 const { reportError } = vi.hoisted(() => ({ reportError: vi.fn(() => null) }));
 vi.mock("../../observability/sentry", async (importOriginal) => ({
@@ -17,6 +21,7 @@ vi.mock("../../observability/sentry", async (importOriginal) => ({
 
 import { BlockedDestinationError } from "../../blockedDestination";
 import { scrubEvent } from "../../observability/sentry";
+import { withExtractionRequest } from "../../extraction/isolated";
 import { WebPageUnreadableError, readWebPage } from "../pageReader";
 
 const ARTICLE = `<!doctype html>
@@ -136,6 +141,8 @@ describe("readWebPage", () => {
         const result = await readWebPage("https://files.example.test/filing");
 
         expect(result.text).toBe("Order adopting rules.");
+        // In the bounded parser process, not on the API's event loop.
+        expect(withExtractionRequest).toHaveBeenCalledTimes(1);
     });
 
     it("refuses file types it cannot read", async () => {

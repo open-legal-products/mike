@@ -242,6 +242,45 @@ describe("resolveEffectiveChatModel", () => {
             code: "model_required",
         });
     });
+
+    describe("on the desktop", () => {
+        beforeEach(() => {
+            process.env.MIKE_DESKTOP_BACKEND = "1";
+        });
+        afterEach(() => {
+            delete process.env.MIKE_DESKTOP_BACKEND;
+        });
+
+        it("refuses a Vercel AI Gateway model as not available, and passes over a saved one", async () => {
+            const vercel = "vercel/openai/gpt-5.4";
+            await expect(
+                resolveEffectiveChatModel({
+                    requested: vercel,
+                    apiKeys: { vercel: "key" },
+                    userId: "user-1",
+                    db,
+                }),
+            ).resolves.toEqual({
+                ok: false,
+                status: 400,
+                code: "model_unavailable",
+                detail: "Vercel AI Gateway models are not available in the desktop app. Select another model.",
+            });
+            await expect(
+                resolveEffectiveChatModel({
+                    chatModel: vercel,
+                    lastSelectedModel: "gpt-6-luna",
+                    apiKeys: { vercel: "key", openai: "key" },
+                    userId: "user-1",
+                    db,
+                }),
+            ).resolves.toMatchObject({
+                ok: true,
+                model: "gpt-6-luna",
+                source: "last_selected",
+            });
+        });
+    });
 });
 
 describe("configured model selection", () => {

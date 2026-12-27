@@ -566,7 +566,7 @@ describe("a review whose tracked changes could not be prepared", () => {
     const fixture = database([book()]);
     fixture.tables.playbook_runs.push(runRow({ document_id: "doc-1" }));
     fixture.tables.documents = [{ id: "doc-1", user_id: "owner", project_id: null,
-      org_id: null, workflow_id: null, current_version_id: "v1" }];
+      org_id: null, skill_id: null, current_version_id: "v1" }];
     fixture.tables.document_versions = [{ id: "v1", document_id: "doc-1",
       storage_path: "source.docx", filename: "Msa.docx", deleted_at: null }];
     completeText.mockResolvedValue(JSON.stringify({ summary: "Reviewed", findings: [{

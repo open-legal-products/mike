@@ -3,17 +3,18 @@
   "version": "1.0.0",
   "private": true,
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.24.0"
   },
   "scripts": {
     "predev": "node scripts/check-node-version.cjs",
     "dev": "tsx watch src/index.ts",
-    "build": "tsc",
+    "build": "tsc && node ../packages/client/src/releaseName.cjs dist/build-identity.json",
     "typecheck:test": "tsc -p tsconfig.test.json",
     "typecheck:contracts": "tsc -p ../packages/contracts/tsconfig.json",
     "prestart": "node scripts/check-node-version.cjs",
     "start": "node --enable-source-maps dist/index.js",
-    "sync:workflows": "node dist/jobs/syncWorkflows.js",
+    "sync:skills": "node dist/jobs/syncSkills.js",
+    "sync:workflows": "npm run sync:skills",
     "test": "vitest run",
     "test:stack": "bash scripts/test-stack.sh",
     "test:coverage": "vitest run --coverage",
@@ -32,8 +33,12 @@
     "@ai-sdk/xai": "^5.0.46",
     "@aws-sdk/client-s3": "^3.1169.0",
     "@aws-sdk/s3-request-presigner": "^3.1169.0",
-    "@earendil-works/pi-codemode": "1.5.2",
-    "@earendil-works/pi-schema": "1.5.2",
+    "@docx-editor.dev/core": "2.37.0",
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-codemode": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/pi-schema": "1.8.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@openrouter/ai-sdk-provider": "3.1.0",
     "@sentry/node": "11.12.0",
@@ -45,6 +50,7 @@
     "defuddle": "^0.19.6",
     "docx": "^9.15.4",
     "dotenv": "^18.0.10",
+    "duck-duck-scrape": "2.2.7",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.4",
     "fast-xml-parser": "^5.12.1",
@@ -54,7 +60,6 @@
     "ioredis": "^6.0.0",
     "jsonrepair": "^3.15.0",
     "jszip": "^3.10.2",
-    "libreoffice-convert": "^1.9.1",
     "linkedom": "^0.18.15",
     "mammoth": "^1.13.0",
     "pdfjs-dist": "^6.5.438",
@@ -82,8 +87,10 @@
     "vitest": "^5.0.0"
   },
   "overrides": {
+    "htmlparser2": "^11.0.0",
     "proxy-addr": "2.0.8",
-    "source-map-js": "1.2.2"
+    "source-map-js": "1.2.2",
+    "vite": "~8.3.8"
   },
-  "license": "AGPL-3.0-only"
+  "license": "MIT"
 }

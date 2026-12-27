@@ -15,18 +15,26 @@ import {
     DropdownTrigger,
 } from "@mike/ui";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
-import { docxCommentEditable } from "./docxCommentEditing";
+import { BODY_PART, docxCommentEditable } from "./docxCommentEditing";
 import {
     docxCommentBandAt,
     docxHighlightedComment,
     docxReviewTarget,
 } from "./docxReviewTarget";
 
+/**
+ * Runs an action with a locked viewer's read-only mode lifted. Resolves null,
+ * with nothing run, when the document may not be changed.
+ */
+export type DocxReviewUnlock = <T>(action: () => T) => Promise<T | null>;
+
 export function DocxReviewActions({
     editor,
     surface,
     panel = null,
     author,
+    unlock,
+    onResolved,
     onReply,
     onEdit,
     onView,
@@ -36,6 +44,17 @@ export function DocxReviewActions({
     /** Comment column outside the page surface; its bubbles get the same menu. */
     panel?: HTMLElement | null;
     author?: string;
+    /**
+     * Present where a viewer is read-only only as the reader's guard against
+     * typing by accident: accepting or rejecting a change is deliberate, and
+     * stays possible there.
+     */
+    unlock?: DocxReviewUnlock;
+    /**
+     * A tracked change was accepted or rejected. `ids` are its revision ids
+     * when it was a change to the body, and empty for one anywhere else.
+     */
+    onResolved?: (ids: string[], verb: "accept" | "reject") => void;
     onReply: (key: string) => void;
     onEdit?: (key: string) => void;
     /** Reveal a highlighted comment's bubble in the comments column. */
@@ -132,24 +151,46 @@ export function DocxReviewActions({
         ? editor.getReviewItems().find((entry) => entry.key === menu.key)
         : undefined;
     const snapshot = editor.snapshot();
-    const disabled =
-        !snapshot.editable ||
-        snapshot.editingMode === "viewing" ||
-        !item ||
-        item.readOnly;
-    const run = (action: "delete" | "accept" | "reject") => {
+    const editing = snapshot.editable && snapshot.editingMode !== "viewing";
+    const disabled = !editing || !item || item.readOnly;
+    // What a locked viewer says of its items describes the lock; whether this
+    // change can be decided is asked again once the lock is lifted.
+    const decisionDisabled = editing ? disabled : !item || !unlock;
+    const failed = () =>
+        setError("This action could not be applied. Please try again.");
+    const remove = () => {
         if (!item || disabled) return;
         try {
-            const result =
-                action === "delete"
-                    ? editor.deleteReviewItem(item.key)
-                    : action === "accept"
-                      ? editor.acceptReviewItem(item.key)
-                      : editor.rejectReviewItem(item.key);
-            if (!result.ok)
-                setError("This action could not be applied. Please try again.");
+            if (!editor.deleteReviewItem(item.key).ok) failed();
         } catch {
-            setError("This action could not be applied. Please try again.");
+            failed();
+        }
+    };
+    const decide = async (verb: "accept" | "reject") => {
+        if (!item || item.kind !== "revision" || decisionDisabled) return;
+        const { key } = item;
+        // A revision id is unique only within its part, and what listens for
+        // these ids (a chat's edit cards) knows body changes alone: a header's
+        // or footnote's id could name an unrelated change there.
+        const ids = item.item.ranges.some((range) => range.partName === BODY_PART)
+            ? item.item.addresses.map((address) => address.id)
+            : [];
+        const apply = () => {
+            const current = editor
+                .getReviewItems()
+                .find((entry) => entry.key === key);
+            if (!current || current.readOnly) return false;
+            return (
+                verb === "accept"
+                    ? editor.acceptReviewItem(key)
+                    : editor.rejectReviewItem(key)
+            ).ok;
+        };
+        try {
+            if (editing ? apply() : await unlock?.(apply)) onResolved?.(ids, verb);
+            else failed();
+        } catch {
+            failed();
         }
     };
     return (
@@ -208,7 +249,7 @@ export function DocxReviewActions({
                             <DropdownItem
                                 disabled={disabled}
                                 variant="destructive"
-                                onSelect={() => run("delete")}
+                                onSelect={remove}
                             >
                                 <Trash2 className="h-3.5 w-3.5" />
                                 Delete comment
@@ -254,7 +295,7 @@ export function DocxReviewActions({
                             <DropdownItem
                                 disabled={disabled}
                                 variant="destructive"
-                                onSelect={() => run("delete")}
+                                onSelect={remove}
                             >
                                 <Trash2 className="h-3.5 w-3.5" />
                                 Delete comment
@@ -263,15 +304,15 @@ export function DocxReviewActions({
                     ) : (
                         <>
                             <DropdownItem
-                                disabled={disabled}
-                                onSelect={() => run("accept")}
+                                disabled={decisionDisabled}
+                                onSelect={() => void decide("accept")}
                             >
                                 <Check className="h-3.5 w-3.5" />
                                 Accept tracked change
                             </DropdownItem>
                             <DropdownItem
-                                disabled={disabled}
-                                onSelect={() => run("reject")}
+                                disabled={decisionDisabled}
+                                onSelect={() => void decide("reject")}
                             >
                                 <X className="h-3.5 w-3.5" />
                                 Reject tracked change

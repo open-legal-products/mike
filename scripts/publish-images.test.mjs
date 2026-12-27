@@ -217,3 +217,19 @@ test('rejects corrupt manifests and config blobs', async () => {
   for (const digest of f.repos.backend.blobs.keys()) f.repos.backend.blobs.set(digest, Buffer.from('{}'));
   await assert.rejects(prepare(f.registries, identity), /config digest mismatch/);
 });
+
+test('a lookup asks the registry for pull only; publication asks for push as well', async () => {
+  const scopes = [];
+  const fetchImpl = async url => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/token') {
+      scopes.push(parsed.searchParams.get('scope'));
+      return Response.json({ token: 'test-token' });
+    }
+    return missing();
+  };
+  const credentials = { actor: 'test', password: 'synthetic', fetchImpl };
+  await new Registry('test/mike-backend', { ...credentials, write: false }).request('manifests/x');
+  await new Registry('test/mike-backend', credentials).request('manifests/x');
+  assert.deepEqual(scopes, ['repository:test/mike-backend:pull', 'repository:test/mike-backend:pull,push']);
+});

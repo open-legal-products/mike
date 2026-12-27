@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import { mcpOAuthProviderFor } from "./providers";
 
 describe("mcpOAuthProviderFor", () => {
-    it("resolves Slack for slack.com and its subdomains", () => {
+    it("resolves Slack only for its MCP host", () => {
         expect(mcpOAuthProviderFor("https://mcp.slack.com/mcp")?.id).toBe(
             "slack",
         );
-        expect(mcpOAuthProviderFor("https://slack.com/mcp")?.id).toBe("slack");
+        expect(mcpOAuthProviderFor("https://slack.com/mcp")).toBeNull();
+        expect(
+            mcpOAuthProviderFor("https://acme.slack.com/mcp"),
+        ).toBeNull();
     });
 
     it("resolves Slack for the absolute (trailing-dot) host form", () => {
@@ -36,10 +39,20 @@ describe("mcpOAuthProviderFor", () => {
         expect(
             mcpOAuthProviderFor("https://gmailmcp.googleapis.com/mcp")?.id,
         ).toBe("google");
-        expect(mcpOAuthProviderFor("https://googleapis.com/x")?.id).toBe(
-            "google",
-        );
         expect(mcpOAuthProviderFor("https://mcp.example.com/mcp")).toBeNull();
+    });
+
+    it("does not treat other googleapis.com hosts as Google MCP servers", () => {
+        // Other tenants' content is served under googleapis.com (Cloud
+        // Storage buckets among it), so a suffix match would hand the
+        // operator's Google OAuth client to a connector they control.
+        expect(mcpOAuthProviderFor("https://googleapis.com/x")).toBeNull();
+        expect(
+            mcpOAuthProviderFor("https://bucket.storage.googleapis.com/mcp"),
+        ).toBeNull();
+        expect(
+            mcpOAuthProviderFor("https://storage.googleapis.com/bucket/mcp"),
+        ).toBeNull();
     });
 
     it("rejects Google look-alike hosts", () => {
@@ -52,12 +65,9 @@ describe("mcpOAuthProviderFor", () => {
     });
 
     it("resolves Google for the absolute (trailing-dot) host form", () => {
-        // `https://googleapis.com./x` names the same host as `googleapis.com`;
-        // `URL` keeps the trailing dot, so without stripping it the
-        // offline-access params would be silently skipped.
-        expect(mcpOAuthProviderFor("https://googleapis.com./x")?.id).toBe(
-            "google",
-        );
+        // `drivemcp.googleapis.com.` names the same host; `URL` keeps the
+        // trailing dot, so without stripping it the offline-access params
+        // would be silently skipped.
         expect(
             mcpOAuthProviderFor("https://drivemcp.googleapis.com./mcp")?.id,
         ).toBe("google");

@@ -11,8 +11,8 @@ account. An organization never acquires someone's personal workspace.
 | Public or shared with remaining members, without another owner | Transfer to one selected member; default to a remaining organization owner. |
 | Private and unshared, without another owner | Archive for 30 days, then permanently delete. |
 
-The rules cover projects, workflows, standalone chats, tabular reviews and
-uploaded library documents. Project and workflow contents follow their parent.
+The rules cover projects, skills, standalone chats, tabular reviews and
+uploaded library documents. Project and skill contents follow their parent.
 Library files referenced by retained conversations or reviews are retained too.
 Recovering archived work also recovers its archived library dependencies when
 those dependencies are still within their recovery period.
@@ -109,8 +109,14 @@ creation events.
 
 Audit access does not grant content access. Titles, details and links for
 inaccessible private work are redacted before search, sorting and CSV export.
-Account erasure removes personal history and anonymizes the actor on retained
-organization events.
+Account erasure removes personal history: events outside any organization and
+those of the personal workspace. A team organization's events are the
+organization's record and keep the actor's identifier and email after the
+account is deleted, so the log still shows who opened private content, changed
+a role or left. The actor columns are not foreign keys; apply
+`20261222_01_retain_audit_actor.sql` before deploying the backend that relies
+on this. Attribution blanked by deletions before that migration cannot be
+restored from the application.
 
 ## Deleting and restoring an organization
 
@@ -143,7 +149,7 @@ No additional service or production dependency is required.
 
 Owners open active private organization items from **Organization → Audit log →
 Event details**, using the footer's Open button. There is no separate Private
-Content page; its former URL redirects to the audit log. Projects, workflows,
+Content page; its former URL redirects to the audit log. Projects, skills,
 chats, reviews and documents are supported. Personal workspaces are excluded.
 Admins do not receive private access automatically; existing explicit private
 content permissions continue to apply. The permissions API remains available,

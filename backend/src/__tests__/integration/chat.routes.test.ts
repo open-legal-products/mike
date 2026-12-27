@@ -400,7 +400,7 @@ vi.mock("../../modules/chat/engine/index", async (importOriginal) => {
             docStore: new Map(),
         })),
         enrichWithPriorEvents: vi.fn(async (messages: unknown) => messages),
-        buildWorkflowStore: vi.fn(async () => new Map()),
+        buildSkillStore: vi.fn(async () => new Map()),
         buildMessages: vi.fn(() => []),
         runLLMStream: (...args: unknown[]) => runLLMStream(...args),
     };
@@ -926,8 +926,8 @@ describe("POST /chat — streaming endpoint", () => {
             ],
         },
         {
-            type: "workflow_applied",
-            workflow_id: "workflow-1",
+            type: "skill_applied",
+            skill_id: "skill-1",
             title: "Draft a letter",
         },
         {

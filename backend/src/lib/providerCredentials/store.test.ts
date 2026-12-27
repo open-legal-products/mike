@@ -407,6 +407,30 @@ describe("cloud-platform keys", () => {
         });
     });
 
+    it("keeps a provider off, the deployment's key included, after the idle cleanup erased its disabled key", async () => {
+        process.env.OPENAI_API_KEY = "env-openai";
+        const { db, rows } = memoryDb();
+        await saveUserApiKey("user-1", "openai", "personal-key", db);
+        // What deleteIdleStoredCredentials leaves of an idle disabled key.
+        rows.set("openai", {
+            ...rows.get("openai"),
+            enabled: false,
+            encrypted_key: null,
+            iv: null,
+            auth_tag: null,
+        });
+
+        await expect(getUserApiKeyStatus("user-1", db)).resolves.toMatchObject({
+            openai: false,
+            sources: { openai: "user" },
+            enabled: { openai: false },
+        });
+        await expect(getUserApiKeys("user-1", db)).resolves.toMatchObject({
+            openai: null,
+            disabledProviders: ["openai"],
+        });
+    });
+
     it("re-enables a turned-off provider when the user saves a new key for it", async () => {
         const { db, rows } = memoryDb();
         await saveUserApiKey("user-1", "bedrock", "old-key", db, {
@@ -477,5 +501,70 @@ describe("cloud-platform keys", () => {
             azure: false,
             sources: { bedrock: null, azure: null },
         });
+    });
+});
+
+describe("the Vercel AI Gateway", () => {
+    const envVars = [
+        "AI_GATEWAY_API_KEY",
+        "VERCEL_AI_GATEWAY_API_KEY",
+        "MIKE_DESKTOP_BACKEND",
+        "USER_API_KEYS_ENCRYPTION_SECRET",
+    ];
+
+    beforeEach(() => {
+        for (const v of envVars) delete process.env[v];
+        process.env.USER_API_KEYS_ENCRYPTION_SECRET = "test-secret";
+        process.env.AI_GATEWAY_API_KEY = "env-gateway-key";
+    });
+
+    afterEach(() => {
+        for (const v of envVars) delete process.env[v];
+    });
+
+    /** A saved Vercel key, written as the web saves one. */
+    async function withSavedKey() {
+        const rows: Record<string, unknown>[] = [];
+        const db = {
+            from: (table: string) => table === CONNECTIONS ? noConnection : ({
+                upsert: async (row: Record<string, unknown>) => {
+                    rows.push(row);
+                    return { error: null };
+                },
+                select: () => ({ eq: async () => ({ data: rows, error: null }) }),
+            }),
+        } as never;
+        await saveUserApiKey("user-1", "vercel", "saved-gateway-key", db);
+        return db;
+    }
+
+    it("is not offered on the desktop, whether its key is the environment's or saved", async () => {
+        const db = await withSavedKey();
+        process.env.MIKE_DESKTOP_BACKEND = "1";
+
+        expect(normalizeApiKeyProvider("vercel")).toBeNull();
+        expect(hasEnvApiKey("vercel")).toBe(false);
+        const keys = await getUserApiKeys("user-1", db);
+        expect(keys.vercel).toBeNull();
+        expect(keys.keySources).not.toHaveProperty("vercel");
+        const status = await getUserApiKeyStatus("user-1", db);
+        expect(status).toMatchObject({ vercel: false, sources: { vercel: null } });
+        expect(status.enabled).not.toHaveProperty("vercel");
+        expect(status.providers).not.toContain("vercel");
+        expect(status.providers).toEqual(expect.arrayContaining(["openai", "openrouter", "bedrock"]));
+    });
+
+    it("stays offered on the web, on either key", async () => {
+        const db = await withSavedKey();
+
+        expect(normalizeApiKeyProvider("vercel")).toBe("vercel");
+        expect(hasEnvApiKey("vercel")).toBe(true);
+        await expect(getUserApiKeys("user-1", db)).resolves.toMatchObject({
+            vercel: "saved-gateway-key",
+            keySources: { vercel: "user" },
+        });
+        const status = await getUserApiKeyStatus("user-1", db);
+        expect(status).toMatchObject({ vercel: true, sources: { vercel: "user" } });
+        expect(status).not.toHaveProperty("providers");
     });
 });

@@ -5,7 +5,7 @@ subagent: reviewing a long document, researching case law or the web, or
 making a set of edits. Several subagents can work at once, up to 8 per answer,
 continuations included. Each one returns a brief, and the assistant writes the
 answer. There is no switch to turn them on: the assistant decides when a task
-is worth delegating. Tabular review, workflows and the Word add-in do not use
+is worth delegating. Tabular review, skills and the Word add-in do not use
 subagents.
 
 Subagents use more tokens than answering directly, and they run on the API
@@ -15,7 +15,7 @@ keys the chat runs on.
 
 A subagent works with the user's access and nothing more. It has the same
 tools as the answer that started it: the chat's documents, CourtListener and
-the web when they are on, workflows and playbooks, document generation and
+the web when they are on, skills and playbooks, document generation and
 editing, and the user's connectors (MCP servers, Google Drive and Workspace).
 Where the answer may not write documents, for example a project viewer's
 chat, neither may its subagents. It cannot ask the user questions or start

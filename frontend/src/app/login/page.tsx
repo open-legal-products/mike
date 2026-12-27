@@ -2,7 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AuthApiError, login, signup } from "@/app/lib/authApi";
+import {
+    AuthApiError,
+    login,
+    signup,
+    updateAuthPassword,
+} from "@/app/lib/authApi";
 import { completeUserOnboarding, getUserProfile } from "@/app/lib/mikeApi";
 import {
     InputUI,
@@ -10,11 +15,13 @@ import {
     authGlassCardUIClassName,
     authInputUIClassName,
     AuthDividerUI,
+    dismissToastsWithKey,
     noticeActionClassName,
 } from "@mike/ui";
+import { GATEWAY_MISCONFIGURED_MESSAGE } from "@mike/client";
 import Link from "next/link";
 import { SiteLogo } from "@/app/components/site-logo";
-import { useAuth } from "@/app/contexts/AuthContext";
+import { SESSION_TOAST_KEY, useAuth } from "@/app/contexts/AuthContext";
 import { cn } from "@/app/lib/utils";
 import { SsoAuthButton } from "@/app/components/auth/SsoAuthButton";
 import { GoogleAuthButton } from "@/app/components/auth/GoogleAuthButton";
@@ -33,6 +40,17 @@ import {
 } from "@/app/lib/authMessages";
 
 /**
+ * Every wrong email, wrong password and unknown account reads the same, so
+ * the sentence cannot tell anyone which addresses have accounts. Its second
+ * half is for people who never finished signing up: an address that was
+ * never confirmed, or confirmed without choosing a password, has no password
+ * to log in with, and "Forgot password?" sets one in both cases.
+ */
+const WRONG_CREDENTIALS_MESSAGE =
+    `${AUTH_ERROR_MESSAGES.invalid_credentials} If you never finished ` +
+    "signing up, choose \u201cForgot password?\u201d to set your password.";
+
+/**
  * The shared auth table (`@/app/lib/authMessages`) with this screen's
  * deltas. Anything not listed falls through to `describeError`, which
  * classifies by status (429, 5xx) or by the failure itself (offline,
@@ -40,9 +58,10 @@ import {
  * again" without saying what happened.
  */
 const LOGIN_ERROR_MESSAGES = authMessages({
+    invalid_credentials: WRONG_CREDENTIALS_MESSAGE,
     // Same text as invalid_credentials: saying "no such account" would let
     // anyone test which addresses are registered.
-    user_not_found: AUTH_ERROR_MESSAGES.invalid_credentials,
+    user_not_found: WRONG_CREDENTIALS_MESSAGE,
     // Here the account exists; it is this sign-in route that is closed.
     signup_disabled: "This account can't be used to log in.",
     validation_failed: "Enter your email address and password.",
@@ -115,6 +134,12 @@ export default function LoginPage() {
             router.replace("/onboarding/profile");
         }
     }, [authLoading, isAuthenticated, router]);
+
+    // A failed session check on an app page raises a toast and then sends
+    // the visitor here, where this page shows the same failure itself.
+    useEffect(() => {
+        if (authError) dismissToastsWithKey(SESSION_TOAST_KEY);
+    }, [authError]);
 
     // A new deployment has no accounts yet: its first visitor creates one.
     useEffect(() => {
@@ -205,16 +230,15 @@ export default function LoginPage() {
                 // and requiresEmailConfirmation is false; if a deployment ever
                 // did require confirmation there is no inbox to confirm from,
                 // so surface that as an error rather than a dead end.
-                const result = await signup(
-                    guest.email,
-                    guest.password,
-                    "/onboarding/profile",
-                );
+                const result = await signup(guest.email);
                 if (result.requiresEmailConfirmation) {
                     throw new Error(
                         "Guest sign-in needs an auto-confirming local stack.",
                     );
                 }
+                // Sign-up takes no password; the session it just returned
+                // sets the guest's, so the next click can log in with it.
+                await updateAuthPassword(guest.password);
             }
             // A local workspace needs no cloud account or practice questionnaire.
             // These optional details remain editable in Settings.
@@ -253,7 +277,7 @@ export default function LoginPage() {
                   disabled: loading,
               }
             : undefined
-        : sessionWarningOpen
+        : sessionWarningOpen && authError !== GATEWAY_MISCONFIGURED_MESSAGE
           ? {
                 label: retryingSession ? "Retrying..." : "Retry",
                 onClick: () => void handleRetrySession(),

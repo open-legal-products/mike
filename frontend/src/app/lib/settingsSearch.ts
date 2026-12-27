@@ -157,8 +157,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
         tabId: "privacy-data",
         tab: "Privacy & Data",
         title: "Export data",
-        description: "Download your chats, tabular reviews, account JSON and memory.",
-        keywords: ["download", "backup", "export chats", "export reviews", "json", "take my data", "data portability", "gdpr", "archive", "copy of my data"],
+        description: "Download all your data, or your chats, projects, library, tabular reviews, playbooks, skills or memory.",
+        keywords: ["download", "backup", "export all", "export chats", "export projects", "export library", "export reviews", "export playbooks", "export skills", "json", "take my data", "data portability", "gdpr", "archive", "copy of my data"],
         href: "/settings/privacy-data#export-data",
     },
     {
@@ -166,8 +166,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
         tabId: "privacy-data",
         tab: "Privacy & Data",
         title: "Delete data",
-        description: "Delete all your chats, tabular reviews, projects or memory.",
-        keywords: ["delete chats", "delete all chats", "clear history", "delete projects", "delete reviews", "delete memory", "wipe", "erase", "purge", "remove data", "clear everything", "gdpr"],
+        description: "Delete all your data, or all your chats, projects, library, tabular reviews, playbooks, skills or memory.",
+        keywords: ["delete chats", "delete all chats", "clear history", "delete projects", "delete library", "delete files", "delete reviews", "delete playbooks", "delete skills", "delete memory", "delete all data", "wipe", "erase", "purge", "remove data", "clear everything", "gdpr"],
         href: "/settings/privacy-data#delete-data",
     },
 
@@ -249,6 +249,15 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
         description: "Add your own API keys for model providers such as Anthropic, OpenAI, Google and Azure.",
         keywords: ["byok", "bring your own keys", "api key", "api keys", "key", "keys", "token", "secret", "credentials", "provider", "providers", "model provider", "anthropic", "claude", "openai", "chatgpt", "gpt", "gemini", "google", "mistral", "xai", "grok", "bedrock", "aws", "azure", "vertex", "openrouter", "vercel", "ai gateway", "custom endpoint", "base url", "own model", "connect model", "llm", "add key", "add provider", "enable provider", "disable provider", "no models", "missing key"],
         href: "/settings/byok",
+    },
+    {
+        id: "usage",
+        tabId: "usage",
+        tab: "Usage",
+        title: "Usage",
+        description: "Requests and tokens by day, model, provider and feature, with estimates at list price.",
+        keywords: ["usage", "api usage", "tokens", "requests", "cost", "costs", "spend", "spending", "price", "list price", "estimate", "how much", "consumption", "metering", "statistics", "stats", "model usage", "by model", "by provider", "daily"],
+        href: "/settings/usage#api-key-usage",
     },
 
     // Connectors

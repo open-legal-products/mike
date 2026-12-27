@@ -4,7 +4,7 @@ import type {
     Editor,
     ReviewItemPlacement,
 } from "@docx-editor.dev/core/contracts/editor";
-import { DocxReviewActions } from "./DocxReviewActions";
+import { DocxReviewActions, type DocxReviewUnlock } from "./DocxReviewActions";
 import { docxReviewTarget } from "./docxReviewTarget";
 
 vi.mock("@docx-editor.dev/react", () => ({ useEditorSnapshot: vi.fn() }));
@@ -264,4 +264,144 @@ it("does not resolve a comment left active elsewhere when the click misses its b
     });
     expect(screen.queryByRole("menu")).toBeNull();
     frames.mockRestore();
+});
+
+// The assistant's panel opens a document locked: its toolbar is hidden and
+// the editor is read-only, so the reader does not type into it by accident.
+function lockedFixture() {
+    const editor = fixture("revision");
+    let mode = "viewing";
+    return Object.assign(editor, {
+        snapshot: () => ({ editable: mode !== "viewing", editingMode: mode }),
+        setMode: (next: string) => {
+            mode = next;
+        },
+    });
+}
+it.each(["accept", "reject"] as const)(
+    "lets the reader %s a tracked change in a locked viewer, lifting the lock for that long",
+    async (verb) => {
+        const editor = lockedFixture();
+        const modes: string[] = [];
+        const unlock: DocxReviewUnlock = async (action) => {
+            editor.setMode("editing");
+            try {
+                modes.push(editor.snapshot().editingMode);
+                return action();
+            } finally {
+                editor.setMode("viewing");
+            }
+        };
+        const onResolved = vi.fn();
+        render(
+            <DocxReviewActions
+                editor={editor as unknown as Editor}
+                surface={surface}
+                unlock={unlock}
+                onResolved={onResolved}
+                onReply={vi.fn()}
+            />,
+        );
+        fireEvent.contextMenu(surface.firstElementChild!);
+        const label =
+            verb === "accept" ? "Accept tracked change" : "Reject tracked change";
+        expect(
+            screen.getByRole("menuitem", { name: label }),
+        ).not.toHaveAttribute("aria-disabled");
+        fireEvent.click(screen.getByRole("menuitem", { name: label }));
+
+        await waitFor(() =>
+            expect(editor[`${verb}ReviewItem`]).toHaveBeenCalledWith("change-2"),
+        );
+        expect(modes).toEqual(["editing"]);
+        // The chat hears which revisions were decided, to mark their card.
+        expect(onResolved).toHaveBeenCalledExactlyOnceWith(["8"], verb);
+    },
+);
+it("decides a header's change without naming its ids, which a body change may share", async () => {
+    const editor = fixture("revision");
+    Object.assign(editor.getReviewItems()[0].item, {
+        ranges: [{ partName: "/word/header1.xml" }],
+    });
+    surface.firstElementChild!.setAttribute(
+        "data-paragraph-id",
+        "/word/header1.xml#p2",
+    );
+    const onResolved = vi.fn();
+    render(
+        <DocxReviewActions
+            editor={editor as unknown as Editor}
+            surface={surface}
+            onResolved={onResolved}
+            onReply={vi.fn()}
+        />,
+    );
+    fireEvent.contextMenu(surface.firstElementChild!);
+    fireEvent.click(
+        screen.getByRole("menuitem", { name: "Accept tracked change" }),
+    );
+
+    await waitFor(() =>
+        expect(editor.acceptReviewItem).toHaveBeenCalledWith("change-2"),
+    );
+    // Still reported, so the decision is saved; no card is matched by it.
+    expect(onResolved).toHaveBeenCalledExactlyOnceWith([], "accept");
+});
+it("keeps a tracked change undecidable in a viewer the reader may not edit", () => {
+    const editor = lockedFixture();
+    render(
+        <DocxReviewActions
+            editor={editor as unknown as Editor}
+            surface={surface}
+            onReply={vi.fn()}
+        />,
+    );
+    fireEvent.contextMenu(surface.firstElementChild!);
+    for (const label of ["Accept tracked change", "Reject tracked change"])
+        expect(screen.getByRole("menuitem", { name: label })).toHaveAttribute(
+            "aria-disabled",
+            "true",
+        );
+});
+it("reports a decision the unlocked editor still refuses, and tells no one it was made", async () => {
+    const editor = lockedFixture();
+    editor.acceptReviewItem.mockReturnValue({ ok: false });
+    const onResolved = vi.fn();
+    render(
+        <DocxReviewActions
+            editor={editor as unknown as Editor}
+            surface={surface}
+            unlock={async (action) => action()}
+            onResolved={onResolved}
+            onReply={vi.fn()}
+        />,
+    );
+    fireEvent.contextMenu(surface.firstElementChild!);
+    fireEvent.click(
+        screen.getByRole("menuitem", { name: "Accept tracked change" }),
+    );
+
+    expect(
+        await screen.findByText(
+            "This action could not be applied. Please try again.",
+        ),
+    ).toBeVisible();
+    expect(onResolved).not.toHaveBeenCalled();
+});
+it("tells the chat about a change decided while editing is on", () => {
+    const editor = fixture("revision");
+    const onResolved = vi.fn();
+    render(
+        <DocxReviewActions
+            editor={editor as unknown as Editor}
+            surface={surface}
+            onResolved={onResolved}
+            onReply={vi.fn()}
+        />,
+    );
+    fireEvent.contextMenu(surface.firstElementChild!);
+    fireEvent.click(
+        screen.getByRole("menuitem", { name: "Reject tracked change" }),
+    );
+    expect(onResolved).toHaveBeenCalledExactlyOnceWith(["8"], "reject");
 });

@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   refreshOrgApiKeys: vi.fn(async () => {}),
   updateApiKey: vi.fn(async () => true),
   modelsSaved: vi.fn(),
+  offeredProviders: { value: null as string[] | null },
 }));
 
 vi.mock("@/app/components/popups/MfaVerificationPopup", () => ({
@@ -77,6 +78,7 @@ vi.mock("@/app/contexts/UserProfileContext", () => ({
       ),
       apiKeySettings: { bedrock: { region: "personal-region" } },
     },
+    offeredProviders: mocks.offeredProviders.value,
     updateApiKey: mocks.updateApiKey,
   }),
 }));
@@ -132,6 +134,7 @@ const savedSection = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.offeredProviders.value = null;
   mocks.getOrgApiKeys.mockResolvedValue(orgSettings({}));
 });
 
@@ -514,6 +517,49 @@ describe("loading and failure", () => {
 
     expect(
       await screen.findByRole("switch", { name: "OpenAI provider" }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("a backend that does not offer the Vercel AI Gateway (the desktop app)", () => {
+  const offered = API_KEY_PROVIDERS.filter((provider) => provider !== "vercel");
+  const vercelCard = () =>
+    screen.queryByRole("button", { name: /Vercel AI Gateway/ });
+
+  it("lists no Vercel AI Gateway card", async () => {
+    mocks.offeredProviders.value = offered;
+    const settings = orgSettings({ openai: {} });
+    mocks.getOrgApiKeys.mockResolvedValue({
+      ...settings,
+      keys: { ...settings.keys, providers: offered },
+    });
+    renderTab();
+
+    await within(savedSection()).findByRole("switch", { name: "OpenAI provider" });
+    expect(
+      within(screen.getByRole("region", { name: "Available Providers" })).getByRole("button", {
+        name: "Add Amazon Bedrock",
+      }),
+    ).toBeInTheDocument();
+    expect(vercelCard()).not.toBeInTheDocument();
+    expect(screen.queryByText("Vercel AI Gateway")).not.toBeInTheDocument();
+  });
+
+  it("lays out no Vercel AI Gateway card while the organization's keys load", () => {
+    mocks.offeredProviders.value = offered;
+    mocks.getOrgApiKeys.mockReturnValue(new Promise(() => {}));
+    renderTab();
+
+    const available = screen.getByRole("region", { name: "Available Providers" });
+    expect(within(available).getByText("OpenAI")).toBeInTheDocument();
+    expect(within(available).queryByText("Vercel AI Gateway")).not.toBeInTheDocument();
+  });
+
+  it("still lists it for a web backend", async () => {
+    renderTab();
+
+    expect(
+      await screen.findByRole("button", { name: "Add Vercel AI Gateway" }),
     ).toBeInTheDocument();
   });
 });

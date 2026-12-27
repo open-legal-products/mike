@@ -59,7 +59,7 @@ vi.mock("./TRTable", () => ({ TRTable: () => <div /> }));
 vi.mock("./TRSidePanel", () => ({ TRSidePanel: () => null }));
 vi.mock("./TRChatPanel", () => ({ TRChatPanel: () => null }));
 vi.mock("./AddColumnModal", () => ({ AddColumnModal: () => null }));
-vi.mock("./TRWorkflowModal", () => ({ TRWorkflowModal: () => null }));
+vi.mock("./TRSkillModal", () => ({ TRSkillModal: () => null }));
 vi.mock("./TabularReviewDetailsModal", () => ({
     TabularReviewDetailsModal: () => null,
 }));

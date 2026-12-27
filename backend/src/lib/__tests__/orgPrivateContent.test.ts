@@ -27,7 +27,7 @@ describe("private organization content access", () => {
     ).toBe(false);
     expect(rpc).not.toHaveBeenCalled();
   });
-  it.each(["project", "workflow", "chat", "tabular_review"] as const)(
+  it.each(["project", "skill", "chat", "tabular_review"] as const)(
     "accepts only an explicit viewer verdict for %s",
     async (kind) => {
       const rpc = vi
@@ -97,14 +97,14 @@ describe("private organization content access", () => {
           item_id: String(i),
         })),
       })
-      .mockResolvedValueOnce({ data: [{ kind: "workflow", item_id: "last" }] });
+      .mockResolvedValueOnce({ data: [{ kind: "skill", item_id: "last" }] });
     const result = await listOrgPrivateContentAccess(
       { rpc } as never,
       ["org"],
       "actor",
     );
     expect(result.get("project")?.size).toBe(500);
-    expect(result.get("workflow")?.has("last")).toBe(true);
+    expect(result.get("skill")?.has("last")).toBe(true);
     expect(rpc).toHaveBeenLastCalledWith("list_org_private_content_access", {
       p_org_ids: ["org"],
       p_user_id: "actor",

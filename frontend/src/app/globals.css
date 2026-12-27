@@ -1,3 +1,9 @@
+/* Tailwind's layers, with `vendor` between base and components for
+   third-party stylesheets that ship outside any layer (see
+   components/shared/views/fortuneSheet.css). Stated before Tailwind's own
+   statement, since the first one fixes the order. */
+@layer properties, theme, base, vendor, components, utilities;
+
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "../../../packages/ui/styles/LiquidGlassUI.css";
@@ -7,6 +13,17 @@
 /* Tailwind v4 scans this application's sources automatically; the shared
    primitives in @mike/ui live outside it and are registered here. */
 @source "../../../packages/ui/src";
+
+/* The desktop app draws its window controls over the top of the page. It sets
+   --desktop-titlebar-inset to the height of the strip it wants kept clear and
+   --desktop-titlebar-controls-inset to the width of those controls, and it
+   shows the strip's Back and Forward buttons. Anything sized to the window
+   uses --app-viewport-height. */
+:root {
+    --desktop-titlebar-inset: 0px;
+    --desktop-titlebar-controls-inset: 0px;
+    --app-viewport-height: calc(100dvh - var(--desktop-titlebar-inset));
+}
 
 /* Table surfaces are transparent. Sticky layers retain an opaque page-color
    backing so content scrolling beneath them never shows through. */
@@ -35,8 +52,7 @@
 /* On a page sheet the table sits on the sheet's fill, not the page's, so its
    sticky layers back onto that instead. A table with drawn grid lines runs to
    the sheet's edges there too, so it needs no lines of its own at its sides
-   or foot. Playbook panes and a workflow's prompt editor lose their cards and
-   sit flat on the sheet, the editor's toolbar on the sheet's fill too. */
+   or foot. */
 @media (width >= 48rem) {
     [data-slot="page-sheet"] .table-surface {
         --table-cell-background: var(--liquid-glass-background-float);
@@ -47,20 +63,6 @@
         border-bottom-width: 0;
         border-left-width: 0;
         border-radius: 0;
-    }
-
-    [data-slot="page-sheet"] .playbook-pane,
-    [data-slot="page-sheet"] .workflow-prompt-pane {
-        border-color: transparent;
-        border-radius: 0;
-        background-color: transparent;
-        box-shadow: none;
-    }
-
-    [data-slot="page-sheet"]
-        .workflow-prompt-pane
-        > [data-slot="markdown-editor-bar"] {
-        background-color: transparent;
     }
 }
 
@@ -84,6 +86,87 @@
 
 .table-surface.tabular-review-table-surface {
     border: 1px solid var(--table-grid-border);
+}
+
+/* A row's hover and selected fills have rounded ends, except where a selected
+   row meets another (TableScrollArea marks those joins), so a run of selected
+   rows reads as one block. FileDirectory's rows are rounded the same way and
+   join likewise. The sticky first cell paints its own fill, so it takes the
+   row's left corners. A table with drawn grid lines keeps square rows. */
+.table-surface:not(.tabular-review-table-surface) [data-slot="table-row"] {
+    border-radius: var(--radius-md);
+}
+
+.table-surface:not(.tabular-review-table-surface)
+    [data-slot="table-row"][data-joined-above],
+[data-slot="directory-row"][data-joined-above] {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+}
+
+.table-surface:not(.tabular-review-table-surface)
+    [data-slot="table-row"][data-joined-below],
+[data-slot="directory-row"][data-joined-below] {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+}
+
+.table-surface [data-slot="table-row"] > .table-sticky-cell {
+    border-top-left-radius: inherit;
+    border-bottom-left-radius: inherit;
+}
+
+/* Side by side, a playbook's two panes are one card (PlaybookPanels): its
+   hairline divider parts them, and the edges that meet it are square, with no
+   border of their own. A pane is either a grid item or inside one, as the
+   runs tab nests a run's results and document on the right. Stacked, each is
+   its own card. */
+@container playbook-panels (width >= 48rem) {
+    [data-slot="playbook-panels"][data-variant="sidebar"]
+        > .playbook-pane:has(+ [data-slot="playbook-panels-divider"]),
+    [data-slot="playbook-panels"][data-variant="sidebar"]
+        > :has(+ [data-slot="playbook-panels-divider"])
+        .playbook-pane {
+        border-top-right-radius: 0;
+        border-bottom-right-radius: 0;
+        border-right-width: 0;
+    }
+
+    [data-slot="playbook-panels"][data-variant="sidebar"]
+        > [data-slot="playbook-panels-divider"]
+        + .playbook-pane,
+    [data-slot="playbook-panels"][data-variant="sidebar"]
+        > [data-slot="playbook-panels-divider"]
+        + *
+        .playbook-pane {
+        border-top-left-radius: 0;
+        border-bottom-left-radius: 0;
+        border-left-width: 0;
+    }
+}
+
+@container run-layout (width >= 41rem) {
+    [data-slot="playbook-panels"][data-variant="trailing"]
+        > .playbook-pane:has(+ [data-slot="playbook-panels-divider"]),
+    [data-slot="playbook-panels"][data-variant="trailing"]
+        > :has(+ [data-slot="playbook-panels-divider"])
+        .playbook-pane {
+        border-top-right-radius: 0;
+        border-bottom-right-radius: 0;
+        border-right-width: 0;
+    }
+
+    [data-slot="playbook-panels"][data-variant="trailing"]
+        > [data-slot="playbook-panels-divider"]
+        + .playbook-pane,
+    [data-slot="playbook-panels"][data-variant="trailing"]
+        > [data-slot="playbook-panels-divider"]
+        + *
+        .playbook-pane {
+        border-top-left-radius: 0;
+        border-bottom-left-radius: 0;
+        border-left-width: 0;
+    }
 }
 
 /* Most of Mike predates semantic color tokens and uses Tailwind's neutral

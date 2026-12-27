@@ -125,6 +125,8 @@ export async function generateAssistantChatTitle(args: {
     message: string;
     apiKeys?: UserApiKeys;
     abortSignal?: AbortSignal;
+    /** Whose usage the title is: the person and the chat's workspace. */
+    usage: { userId: string; orgId: string | null };
 }): Promise<string> {
     const controller = new AbortController();
     const abort = () => controller.abort(args.abortSignal?.reason);
@@ -148,6 +150,7 @@ export async function generateAssistantChatTitle(args: {
                 maxTokens: 64,
                 apiKeys: args.apiKeys,
                 abortSignal: controller.signal,
+                usage: { ...args.usage, surface: "chat_title" },
             }),
             controller.signal,
         );

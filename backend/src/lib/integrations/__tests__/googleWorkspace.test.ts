@@ -378,6 +378,17 @@ describe("Google connector settings", () => {
     expect(restored.tools.some(t => t.write && t.enabled)).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+  it("counts a settings change or a tool switch as a change, so the idle cleanup leaves the grant", async () => {
+    const s = await connected(true);
+    const grant = s.tables.user_google_workspace_tokens[0];
+    const longAgo = "2026-01-01T00:00:00.000Z";
+    grant.updated_at = longAgo;
+    await updateWorkspaceSettings(s.db, personalConnectorOwner("u1"), "gmail", { readOnly: true });
+    expect(Date.parse(String(grant.updated_at))).toBeGreaterThan(Date.parse(longAgo));
+    grant.updated_at = longAgo;
+    await setWorkspaceToolEnabled(s.db, personalConnectorOwner("u1"), "gmail", "gmail_send", false);
+    expect(Date.parse(String(grant.updated_at))).toBeGreaterThan(Date.parse(longAgo));
+  });
   it("blocks direct Gmail writes when read-only is set", async () => {
     const s = await connected(true);
     await updateWorkspaceSettings(s.db, personalConnectorOwner("u1"), "gmail", { readOnly: true });

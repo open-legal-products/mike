@@ -1,6 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PageSheet } from "@/app/components/shared/PageSheet";
 import { PlaybookPanels } from "./PlaybookPanels";
 
 let measure: (width: number) => void;
@@ -47,34 +46,29 @@ function renderPanels(variant: "sidebar" | "trailing" = "sidebar") {
 }
 
 describe("playbook panels", () => {
-  it("sets its panes flat on a page sheet, with a line between them", () => {
-    render(
-      <PageSheet>
-        <PlaybookPanels resizeLabel="Resize rules panel" sidebar={<section>Rules</section>}>
-          <section>Form</section>
-        </PlaybookPanels>
-      </PageSheet>,
-    );
-    act(() => measure(900));
-    const grid = screen.getByText("Rules").parentElement!.parentElement!;
-    // Past the sheet's edges by 8px, so the panes' 20px inset puts their text
-    // 12px in; to the sheet's foot; and its usual card spacing below md.
-    expect(grid).toHaveClass("md:-mx-2", "md:mb-0", "md:p-0", "mx-3.5");
-    // A line across the top of both panes.
-    expect(grid).toHaveClass("md:border-t", "md:border-border");
-    const line = screen
-      .getByRole("separator", { name: "Resize rules panel" })
-      .querySelector(".rounded-full");
-    expect(line).toHaveClass("md:bg-border", "inset-y-0", "md:w-px");
-  });
-
   it("lines its cards' edges up with the page title", () => {
     renderPanels();
     const grid = screen.getByText("Rules").parentElement!.parentElement!;
-    // 14px + the 2px kept for the cards' shadows = the title's 16px;
-    // 22px + 2px = 24px from md up.
-    expect(grid).toHaveClass("mx-3.5", "md:mx-[22px]", "p-0.5");
+    // 10px + the 2px kept for the cards' shadows = the title's 12px, at
+    // every screen size.
+    expect(grid).toHaveClass("mx-2.5", "p-0.5");
+    expect(grid.className).not.toContain("md:mx-");
   });
+
+  it.each(["sidebar", "trailing"] as const)(
+    "joins its %s panes with a hairline, not a gap",
+    (variant) => {
+      const { divider } = renderPanels(variant);
+      const grid = divider.parentElement!;
+      // globals.css squares the panes' edges that meet the line.
+      expect(grid).toHaveAttribute("data-slot", "playbook-panels");
+      expect(grid).toHaveAttribute("data-variant", variant);
+      expect(divider).toHaveAttribute("data-slot", "playbook-panels-divider");
+      expect(divider).toHaveClass("w-px", "bg-gray-200");
+      expect(grid.className).toMatch(/grid-cols-\[[^\]]*_1px_[^\]]*\]/);
+      expect(grid.className).not.toContain("_6px_");
+    },
+  );
 
   it("resizes a right-hand pane in the drag direction and supports keyboard limits", () => {
     const { divider } = renderPanels("trailing");
@@ -88,9 +82,9 @@ describe("playbook panels", () => {
     fireEvent.keyDown(divider, { key: "ArrowLeft" });
     expect(divider).toHaveAttribute("aria-valuenow", "344");
     fireEvent.keyDown(divider, { key: "End" });
-    expect(divider).toHaveAttribute("aria-valuenow", "574");
+    expect(divider).toHaveAttribute("aria-valuenow", "579");
     act(() => measure(700));
-    expect(divider).toHaveAttribute("aria-valuenow", "374");
+    expect(divider).toHaveAttribute("aria-valuenow", "379");
   });
 
   it("drags the divider within both panels' minimum widths", () => {
@@ -99,7 +93,7 @@ describe("playbook panels", () => {
     fireEvent.pointerMove(divider, { clientX: 460, pointerId: 1 });
     expect(divider).toHaveAttribute("aria-valuenow", "460");
     fireEvent.pointerMove(divider, { clientX: 1500, pointerId: 1 });
-    expect(divider).toHaveAttribute("aria-valuenow", "574");
+    expect(divider).toHaveAttribute("aria-valuenow", "579");
     fireEvent.pointerMove(divider, { clientX: 0, pointerId: 1 });
     expect(divider).toHaveAttribute("aria-valuenow", "160");
     fireEvent.pointerUp(divider, { pointerId: 1 });
@@ -115,11 +109,11 @@ describe("playbook panels", () => {
     fireEvent.keyDown(divider, { key: "ArrowLeft" });
     expect(divider).toHaveAttribute("aria-valuenow", "360");
     fireEvent.keyDown(divider, { key: "End" });
-    expect(divider).toHaveAttribute("aria-valuenow", "574");
+    expect(divider).toHaveAttribute("aria-valuenow", "579");
     act(() => measure(700));
-    expect(divider).toHaveAttribute("aria-valuenow", "374");
+    expect(divider).toHaveAttribute("aria-valuenow", "379");
     act(() => measure(900));
-    expect(divider).toHaveAttribute("aria-valuenow", "574");
+    expect(divider).toHaveAttribute("aria-valuenow", "579");
     fireEvent.keyDown(divider, { key: "Home" });
     expect(divider).toHaveAttribute("aria-valuenow", "160");
   });

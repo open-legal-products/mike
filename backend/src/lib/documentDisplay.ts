@@ -63,9 +63,10 @@ function pdfFilename(filename: string): string {
 
 /**
  * Resolve the bytes and response metadata used by every document-like preview.
- * Word and presentation files always become PDF, using a stored rendition when
- * available and LibreOffice as the fallback. PDFs and spreadsheets are served
- * unchanged.
+ * Legacy .doc and .ppt files become PDF, using a stored rendition when
+ * available and LibreOffice as the fallback. Everything else is served
+ * unchanged: .docx and .pptx are rendered in the browser by EigenPal, and a
+ * PDF rendition an older upload of one may still have is not used.
  */
 export async function loadDocumentDisplay(
   source: DocumentDisplaySource,

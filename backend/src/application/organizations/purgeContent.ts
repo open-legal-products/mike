@@ -4,9 +4,10 @@ import { recordAudit } from "../../lib/audit";
 import type { OrgResult } from "../../lib/orgs";
 import type { Db } from "../../lib/supabase";
 import {
-    deleteOrgWorkflows,
+    deleteOrgSkills,
     deleteOrgDocuments,
     deleteOrgChats,
+    deleteOrgLibrary,
     deleteOrgMemories,
     deleteOrgPlaybooks,
     deleteOrgProjects,
@@ -22,8 +23,10 @@ export const ORG_DATA_KINDS = [
     "chats",
     "tabular-reviews",
     "projects",
-    "memories",
+    "library",
     "playbooks",
+    "skills",
+    "memories",
 ] as const;
 export type OrgDataKind = (typeof ORG_DATA_KINDS)[number];
 export function isOrgDataKind(value: unknown): value is OrgDataKind {
@@ -33,8 +36,10 @@ const PURGE: Record<OrgDataKind, (db: Db, orgId: string) => Promise<unknown>> = 
     chats: deleteOrgChats,
     "tabular-reviews": deleteOrgTabularReviews,
     projects: deleteOrgProjects,
-    memories: deleteOrgMemories,
+    library: deleteOrgLibrary,
     playbooks: deleteOrgPlaybooks,
+    skills: deleteOrgSkills,
+    memories: deleteOrgMemories,
 };
 /**
  * Permanently delete one kind of content across the organization. Owner
@@ -78,7 +83,7 @@ export async function deleteOrgData(
  */
 export async function deleteOrgContent(db: Db, orgId: string): Promise<void> {
     await deleteOrgProjects(db, orgId);
-    await deleteOrgWorkflows(db, orgId);
+    await deleteOrgSkills(db, orgId);
     await deleteOrgDocuments(db, orgId);
     await deleteOrgTabularReviews(db, orgId);
     await deleteOrgChats(db, orgId);

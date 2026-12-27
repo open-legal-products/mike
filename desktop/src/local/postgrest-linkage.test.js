@@ -17,7 +17,9 @@ function copyPostgresBundle(source, destination) {
   cpSync(source, destination, { recursive: true, verbatimSymlinks: true });
 }
 
-test('Postgres test copy preserves relative links after moving without its source', () => {
+test('Postgres test copy preserves relative links after moving without its source', {
+  skip: process.platform === 'win32' && 'the macOS Postgres bundle uses POSIX symlinks',
+}, () => {
   const temp = mkdtempSync(path.join(tmpdir(), 'mike-linkage-copy-'));
   try {
     const source = path.join(temp, 'source/pg');

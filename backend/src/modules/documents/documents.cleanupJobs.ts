@@ -254,8 +254,8 @@ export async function captureInlineDocumentCleanup(
     | { documentIds: string[] }
     | { versionIds: string[] }
     | { projectIds: string[] }
-    | { workflowId: string }
-    | { workflowIds: string[] },
+    | { skillId: string }
+    | { skillIds: string[] },
 ): Promise<string[]> {
   if (process.env.DB_JOBS_ENABLED !== "false") return [];
   try {
@@ -264,14 +264,14 @@ export async function captureInlineDocumentCleanup(
     if ("documentIds" in scope) ids = scope.documentIds;
     else if ("versionIds" in scope) ids = scope.versionIds;
     else {
-      // Parent ids bound the URL, not the response: one workflow or project
+      // Parent ids bound the URL, not the response: one skill or project
       // has many documents, so each parent batch is read in full pages.
       const [column, parents] =
         "projectIds" in scope
           ? ["project_id", scope.projectIds]
-          : "workflowIds" in scope
-            ? ["workflow_id", scope.workflowIds]
-            : ["workflow_id", [scope.workflowId]];
+          : "skillIds" in scope
+            ? ["skill_id", scope.skillIds]
+            : ["skill_id", [scope.skillId]];
       const documents = await selectInBatches("inline cleanup documents", parents, (batch) =>
         selectAllByKey<{ id: string }>("inline cleanup documents", () =>
           db.from("documents").select("id").in(column, batch),

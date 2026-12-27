@@ -17,6 +17,10 @@ on:
     branches: [main]
   # Include stacked PRs whose base is another feature branch.
   pull_request:
+    # ready_for_review: a draft's checks are skipped until it is marked ready.
+    # closed: runs no job; the run only takes this workflow's concurrency
+    # group, which cancels the closed or merged PR's unfinished runs.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
 
 permissions:
   contents: read
@@ -27,24 +31,25 @@ permissions:
 # shared by every workflow). Pushes to main each get their own group (keyed by
 # sha) and are never cancelled.
 concurrency:
-  group: ci-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: ci-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   backend:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     name: Backend build and tests
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          check-latest: true
           cache: npm
           cache-dependency-path: backend/package-lock.json
 
@@ -84,25 +89,26 @@ jobs:
 
   frontend:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     name: Frontend build and tests
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          check-latest: true
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       # Next.js build cache (https://nextjs.org/docs/pages/guides/ci-build-caching).
       # Placed before the installs so hashFiles never walks node_modules.
       - name: Cache Next.js build
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/frontend/.next/cache
           # Generate a new cache whenever packages or source files change.

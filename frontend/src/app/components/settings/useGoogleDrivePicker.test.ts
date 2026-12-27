@@ -74,15 +74,4 @@ describe("useGoogleDrivePicker", () => {
       "Google Drive could not be opened. Try again.",
     );
   });
-
-  it("leaves an MFA challenge to the page's step-up flow", async () => {
-    const mfa = new MikeApiError({
-      status: 403,
-      code: "mfa_verification_required",
-      message: "Verify",
-    });
-    mocks.session.mockRejectedValueOnce(mfa);
-    const { result } = renderHook(() => useGoogleDrivePicker());
-    await expect(result.current.addFiles()).rejects.toBe(mfa);
-  });
 });

@@ -10,7 +10,7 @@ function memberLookup(user_id: string, role: string, email: string) {
   ];
 }
 
-describe("organization override target shared by projects and workflows", () => {
+describe("organization override target shared by projects and skills", () => {
   it("normalizes the email and scopes membership to the resource's organization", async () => {
     const fake = scriptedDb([
       ...memberLookup("target", "member", "person@example.com"),

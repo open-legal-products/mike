@@ -1,4 +1,4 @@
-# End-to-end Playwright suite (auth, chat, projects, tabular reviews, workflows).
+# End-to-end Playwright suite (auth, chat, projects, tabular reviews, skills).
 #
 # This workflow is what makes the e2e suite a MERGE GATE: it runs on every pull
 # request into a protected branch, boots a full local stack (Supabase + backend
@@ -20,6 +20,10 @@ on:
   workflow_dispatch:
   # Include stacked PRs whose base is another feature branch.
   pull_request:
+    # ready_for_review: a draft's checks are skipped until it is marked ready.
+    # closed: runs no job; the run only takes this workflow's concurrency
+    # group, which cancels the closed or merged PR's unfinished runs.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
   # Nightly run against the default branch, so drift that lands BETWEEN pull
   # requests (a dependency bump, a Supabase CLI change, an upstream UI tweak
   # breaking a selector) is caught within a day instead of surfacing on the next
@@ -35,7 +39,7 @@ permissions:
 
 # Don't pile up runs on rapid pushes to the same PR.
 concurrency:
-  group: e2e-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: e2e-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Development stress (the `next dev` renderer) is 3-4x slower than the
@@ -50,7 +54,7 @@ concurrency:
 jobs:
   synthetic:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     # The Playwright `synthetic` project (assistant-streaming and
     # tabular-chat-lifecycle) mocks every /api call inside the browser, so it
     # needs only the web app: no Supabase, backend or account. Running it here
@@ -77,10 +81,11 @@ jobs:
       NEXT_PUBLIC_SENTRY_DISABLED: "true"
       E2E_WORKERS: "2"
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          check-latest: true
           cache: npm
           cache-dependency-path: |
             package-lock.json
@@ -89,7 +94,7 @@ jobs:
       # Placed before the installs so hashFiles never walks node_modules.
       - name: Cache Next.js build
         if: matrix.renderer == 'production'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/frontend/.next/cache
           # Generate a new cache whenever packages or source files change.
@@ -135,7 +140,7 @@ jobs:
           esac
           npx playwright test --project=synthetic "${filter[@]}" \
             ${{ matrix.renderer == 'development' && '--retries=0 --trace=retain-on-failure' || '' }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: assistant-streaming-${{ matrix.renderer }}-${{ matrix.group }}
@@ -148,7 +153,7 @@ jobs:
 
   playwright:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     name: ${{ matrix.renderer == 'production' && 'playwright' || 'Playwright (development stress)' }}
     timeout-minutes: 60
     strategy:
@@ -171,18 +176,19 @@ jobs:
       ANTHROPIC_API_KEY: e2e-local-key
       ANTHROPIC_BASE_URL: http://127.0.0.1:4141/v1
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          check-latest: true
           cache: npm
 
       # Next.js build cache (https://nextjs.org/docs/pages/guides/ci-build-caching).
       # Placed before the installs so hashFiles never walks node_modules.
       - name: Cache Next.js build
         if: matrix.renderer == 'production'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/frontend/.next/cache
           # Generate a new cache whenever packages or source files change.
@@ -289,7 +295,7 @@ jobs:
       # past 10 min in 1 of ~6 runs (the serial step never exceeded 2.5 min
       # across 82 runs), which a merge gate can't afford.
       - name: Start local Supabase
-        uses: supabase/setup-cli@v3
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
           # Keep CI reproducible and avoid the GitHub API call needed to resolve
           # `latest`, which can fail when the shared runner hits its rate limit.
@@ -377,6 +383,7 @@ jobs:
             echo "RATE_LIMIT_AUTH_EMAIL_MAX=100000"
             echo "RATE_LIMIT_AUTH_FLOW_MAX=100000"
             echo "RATE_LIMIT_AUTH_MFA_MAX=100000"
+            echo "RATE_LIMIT_AUTH_MFA_USER_MAX=100000"
             # Point the S3-compatible storage adapter at the RustFS container above.
             echo "R2_ENDPOINT_URL=http://localhost:9000"
             echo "R2_ACCESS_KEY_ID=rustfsadmin"
@@ -384,7 +391,7 @@ jobs:
             echo "R2_BUCKET_NAME=mike"
             # Keep the release-job fixture reproducible even when the source
             # repository's main branch changes independently of this PR.
-            echo "MIKE_WORKFLOWS_REF=ce62e6a2d3f47e1d3567a4f2edc61898cfe9e78a"
+            echo "MIKE_SKILLS_REF=ce62e6a2d3f47e1d3567a4f2edc61898cfe9e78a"
             echo "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY"
             echo "ANTHROPIC_BASE_URL=$ANTHROPIC_BASE_URL"
             # Error reporting is on by default; CI runs must not report.
@@ -393,8 +400,8 @@ jobs:
 
       # Production runs this as a release job after migrations and before the
       # backend starts. E2E must exercise the same ordering so defaults exist.
-      - name: Sync Mike workflow catalog
-        run: npm run sync:workflows --prefix backend
+      - name: Sync Mike skill catalog
+        run: npm run sync:skills --prefix backend
 
       - name: Start backend API
         run: npm run dev --prefix backend &
@@ -414,18 +421,23 @@ jobs:
       # Onboarding and dynamic routes are warmed too: with parallel workers on
       # a throttled CPU, a route's first `next dev` compile overran a 15 s
       # navigation wait (/projects/[id] in one run; /onboarding/profile while
-      # three workers signed in at once in another), and stress runs have zero
-      # retries. A placeholder id is enough to compile a dynamic route; its
-      # status code doesn't matter here.
+      # three workers signed in at once in another; /onboarding/models, the
+      # last onboarding step, took 14.2 s in a third), and stress runs have
+      # zero retries. Every route a spec opens belongs here: one left out
+      # compiles during the tests instead. A placeholder id is enough to
+      # compile a dynamic route; its status code doesn't matter here.
       - name: Warm development routes
         if: matrix.renderer == 'development'
         run: |
-          for route in login onboarding/profile onboarding/practice assistant projects tabular-reviews workflows settings; do
+          for route in login onboarding/profile onboarding/practice onboarding/invitations \
+            onboarding/models assistant projects tabular-reviews skills settings \
+            settings/byok settings/connectors; do
             curl --fail --silent --max-time 120 "http://localhost:3000/$route" > /dev/null
           done
-          for route in assistant/chat/warm projects/warm projects/warm/assistant/chat/warm \
+          for route in assistant/chat/warm projects/warm projects/warm/assistant \
+            projects/warm/assistant/chat projects/warm/assistant/chat/warm \
             projects/warm/folders/warm projects/warm/tabular-reviews/warm tabular-reviews/warm \
-            workflows/assistant/warm workflows/tabular-review/warm; do
+            skills/assistant/warm skills/tabular-review/warm; do
             curl --silent --max-time 180 --output /dev/null "http://localhost:3000/$route" &
           done
           wait
@@ -450,7 +462,7 @@ jobs:
 
       # always() (not !cancelled()) so the report still uploads when the job is
       # cancelled by the timeout — that's exactly when you most need the traces.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: playwright-report-${{ matrix.renderer }}

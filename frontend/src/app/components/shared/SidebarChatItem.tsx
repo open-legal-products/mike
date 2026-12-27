@@ -90,6 +90,22 @@ export function SidebarChatItem({
     // collapses when the pointer leaves and the menu anchored to it jumps.
     const actionsRevealed = isActive || menuOpen;
 
+    // Once the chat is deleted or left, stop showing it. Use the current
+    // route: the user may have navigated while the request was in flight, or
+    // removed the secondary chat.
+    const leaveRemovedChat = () => {
+        const url = new URL(window.location.href);
+        const projectChat = url.pathname.match(
+            /^\/projects\/([^/]+)\/assistant\/chat\/([^/]+)$/,
+        );
+        if (url.pathname === `/assistant/chat/${chat.id}`) router.push("/assistant");
+        else if (projectChat?.[2] === chat.id) router.push(`/projects/${projectChat[1]}/assistant`);
+        else if (url.searchParams.get("side") === chat.id) {
+            url.searchParams.delete("side");
+            router.replace(url.pathname + url.search);
+        }
+    };
+
     const handleRenameSave = async (title: string) => {
         setRenaming(true);
         try {
@@ -231,7 +247,7 @@ export function SidebarChatItem({
                         </DropdownItem>}
                         {canDelete && <DropdownItem
                             onSelect={() => {
-                                deleteChat(chat.id).catch((error) => {
+                                deleteChat(chat.id).then(leaveRemovedChat, (error) => {
                                     setDeleteError(userFacingApiError(error,
                                         "The chat could not be deleted. Please try again."));
                                 });
@@ -250,16 +266,7 @@ export function SidebarChatItem({
             {leaveOpen && <LeaveChatPopup
                 chatId={chat.id}
                 onClose={() => setLeaveOpen(false)}
-                onLeft={() => {
-                    // Use the current route: the user may have navigated while
-                    // the request was in flight, or left the secondary chat.
-                    const url = new URL(window.location.href);
-                    if (url.pathname === `/assistant/chat/${chat.id}`) router.push("/assistant");
-                    else if (url.searchParams.get("side") === chat.id) {
-                        url.searchParams.delete("side");
-                        router.replace(url.pathname + url.search);
-                    }
-                }}
+                onLeft={leaveRemovedChat}
             />}
             <RenameModal
                 open={renameOpen}

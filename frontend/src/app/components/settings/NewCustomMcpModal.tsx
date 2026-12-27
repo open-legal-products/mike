@@ -1,6 +1,7 @@
 "use client";
 
-import { Check, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import { NoticeCardUI } from "@mike/ui";
 import { Modal } from "@/app/components/modals/Modal";
 import {
     McpConnectorForm,
@@ -120,15 +121,13 @@ function NewCustomMcpSuccess({
 }) {
     return (
         <div className="flex h-full min-h-0 flex-1 flex-col gap-4 pb-4">
-            <div className="flex items-start gap-3 rounded-xl border border-green-100/80 bg-green-50/80 px-3 py-3 text-green-800 shadow-[0_3px_9px_rgba(15,23,42,0.03),inset_0_1px_0_rgba(255,255,255,0.9),inset_0_-4px_9px_rgba(255,255,255,0.05)]">
-                <Check className="mt-0.5 h-4 w-4 shrink-0 text-green-600" />
-                <p className="min-w-0 truncate text-sm font-medium">
-                    {connector.name} is connected.{" "}
-                    <span className="font-normal text-green-700">
-                        {connector.tools.length} tools discovered.
-                    </span>
-                </p>
-            </div>
+            <NoticeCardUI
+                tone="success"
+                role="status"
+                className="shrink-0"
+                title={`${connector.name} is connected`}
+                message={`${connector.tools.length} ${connector.tools.length === 1 ? "tool" : "tools"} discovered.`}
+            />
             <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-gray-100 bg-white/60">
                 <div className="max-h-full overflow-y-auto divide-y divide-gray-100">
                     {connector.tools.map((tool) => (

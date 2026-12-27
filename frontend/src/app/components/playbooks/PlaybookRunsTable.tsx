@@ -100,7 +100,7 @@ type MenuAction = {
 
 /**
  * The one run menu: the row button, the row's context menu, and the toolbar's
- * Actions menu all render it. A review still running cannot be deleted.
+ * Actions menu all render it. Deleting a review still running stops it.
  */
 export function PlaybookRunActionItems({
   runs,
@@ -117,7 +117,6 @@ export function PlaybookRunActionItems({
   onDeselect?: () => void;
 }) {
   const [run] = runs;
-  const running = runs.some((item) => item.status === "running");
   const actions: MenuAction[] = [
     ...(onDeselect
       ? [{ label: "Deselect rows", icon: X, run: onDeselect }]
@@ -129,7 +128,6 @@ export function PlaybookRunActionItems({
             icon: Trash2,
             run: () => onDelete(runs),
             destructive: true,
-            disabled: running,
           },
         ]
       : run
@@ -145,7 +143,6 @@ export function PlaybookRunActionItems({
               icon: Trash2,
               run: () => onDelete([run]),
               destructive: true,
-              disabled: running,
             },
           ]
         : []),

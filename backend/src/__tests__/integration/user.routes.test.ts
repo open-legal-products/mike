@@ -32,6 +32,9 @@ const {
     normalizeApiKeyProvider,
     deleteAllUserChats,
     deleteAllUserTabularReviews,
+    deleteAllUserLibrary,
+    deleteAllUserPlaybooks,
+    deleteAllUserSkills,
     deleteUserPrivateMemories,
     deleteUserAccountData,
     deleteUserProjects,
@@ -52,6 +55,9 @@ const {
     normalizeApiKeyProvider: vi.fn(),
     deleteAllUserChats: vi.fn(),
     deleteAllUserTabularReviews: vi.fn(),
+    deleteAllUserLibrary: vi.fn(),
+    deleteAllUserPlaybooks: vi.fn(),
+    deleteAllUserSkills: vi.fn(),
     deleteUserPrivateMemories: vi.fn(),
     deleteUserAccountData: vi.fn(),
     deleteUserProjects: vi.fn(),
@@ -287,6 +293,10 @@ vi.mock("../../application/accounts/dataCleanup", () => ({
     deleteAllUserChats: (...args: unknown[]) => deleteAllUserChats(...args),
     deleteAllUserTabularReviews: (...args: unknown[]) =>
         deleteAllUserTabularReviews(...args),
+    deleteAllUserLibrary: (...args: unknown[]) => deleteAllUserLibrary(...args),
+    deleteAllUserPlaybooks: (...args: unknown[]) =>
+        deleteAllUserPlaybooks(...args),
+    deleteAllUserSkills: (...args: unknown[]) => deleteAllUserSkills(...args),
     deleteUserAccountData: (...args: unknown[]) =>
         deleteUserAccountData(...args),
     deleteUserProjects: (...args: unknown[]) => deleteUserProjects(...args),
@@ -399,11 +409,14 @@ describe("user.routes", () => {
                 ? v
                 : null,
         );
-        deleteAllUserChats.mockResolvedValue(undefined);
-        deleteAllUserTabularReviews.mockResolvedValue(undefined);
+        deleteAllUserChats.mockResolvedValue({ deleted: 12, kept: 3 });
+        deleteAllUserTabularReviews.mockResolvedValue({ deleted: 4, kept: 1 });
+        deleteAllUserLibrary.mockResolvedValue({ deleted: 6, kept: 0 });
+        deleteAllUserPlaybooks.mockResolvedValue({ deleted: 2, kept: 1 });
+        deleteAllUserSkills.mockResolvedValue({ deleted: 3, kept: 2 });
         deleteUserPrivateMemories.mockResolvedValue(undefined);
         deleteUserAccountData.mockResolvedValue(undefined);
-        deleteUserProjects.mockResolvedValue(undefined);
+        deleteUserProjects.mockResolvedValue(2);
         listOrgsBlockingAccountDeletion.mockResolvedValue([]);
         buildUserAccountExport.mockResolvedValue({ account: "data" });
         buildUserChatsExport.mockResolvedValue({ chats: "data" });
@@ -1049,7 +1062,7 @@ describe("user.routes", () => {
                 { enabled, updated_at: expect.any(String) },
             ]);
             expect(saveUserApiKey).not.toHaveBeenCalled();
-            expect(requireMfaIfEnrolled).toHaveBeenCalledOnce();
+            expect(requireMfaIfEnrolled).not.toHaveBeenCalled();
         });
 
         it("requires an existing saved key", async () => {
@@ -1064,12 +1077,6 @@ describe("user.routes", () => {
             expect(supabaseState.updates.user_api_keys).toBeUndefined();
         });
 
-        it("enforces MFA before changing a provider", async () => {
-            requireMfaIfEnrolled.mockImplementation((_req, res) => res.status(403).json({ code: "mfa_required" }));
-            const response = await request(app).patch("/user/api-keys/openai").send({ enabled: false });
-            expect(response.status).toBe(403);
-            expect(supabaseState.updates.user_api_keys).toBeUndefined();
-        });
     });
 
     // ── PUT /user/api-keys/:provider (crypto + MFA guard) ─────────────────
@@ -1156,7 +1163,7 @@ describe("user.routes", () => {
             });
         });
 
-        it("is rejected with 403 mfa_verification_required when MFA is unsatisfied", async () => {
+        it("saves without the MFA step-up guard", async () => {
             requireMfaIfEnrolled.mockImplementation(rejectMfa);
 
             const res = await request(app)
@@ -1164,13 +1171,9 @@ describe("user.routes", () => {
                 .set(...AUTH)
                 .send({ api_key: "sk-x" });
 
-            expect(res.status).toBe(403);
-            expect(res.body).toEqual({
-                code: "mfa_verification_required",
-                detail: "MFA verification required",
-            });
-            // Guarded: the crypto path is never reached.
-            expect(saveUserApiKey).not.toHaveBeenCalled();
+            expect(res.status).toBe(200);
+            expect(requireMfaIfEnrolled).not.toHaveBeenCalled();
+            expect(saveUserApiKey).toHaveBeenCalled();
         });
 
         it("saves a Bedrock key together with its normalized region", async () => {
@@ -1814,26 +1817,31 @@ describe("user.routes", () => {
 
     // ── Data deletion endpoints (MFA-guarded, cleanup helpers) ────────────
     describe("data deletion endpoints", () => {
-        it("DELETE /user/chats invokes deleteAllUserChats and returns 204", async () => {
+        it("DELETE /user/chats answers how many chats it deleted and kept", async () => {
             const res = await request(app)
                 .delete("/user/chats")
                 .set(...AUTH);
 
-            expect(res.status).toBe(204);
-            // No workspace named is Personal, never every workspace.
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual({ deleted: 12, kept: 3 });
+            // No workspace named is Personal, never every workspace. The
+            // email resolves the caller's project grants, as the single
+            // delete does.
             expect(deleteAllUserChats).toHaveBeenCalledWith(
                 expect.anything(),
                 "u1",
                 null,
+                "u1@test.local",
             );
         });
 
-        it("DELETE /user/projects invokes deleteUserProjects and returns 204", async () => {
+        it("DELETE /user/projects answers how many projects it deleted", async () => {
             const res = await request(app)
                 .delete("/user/projects?workspace=personal")
                 .set(...AUTH);
 
-            expect(res.status).toBe(204);
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual({ deleted: 2, kept: 0 });
             expect(deleteUserProjects).toHaveBeenCalledWith(
                 expect.anything(),
                 "u1",
@@ -1841,17 +1849,115 @@ describe("user.routes", () => {
             );
         });
 
-        it("DELETE /user/tabular-reviews invokes the cleanup helper and returns 204", async () => {
+        it("DELETE /user/tabular-reviews answers how many reviews it deleted and kept", async () => {
             const res = await request(app)
                 .delete("/user/tabular-reviews")
                 .set(...AUTH);
 
-            expect(res.status).toBe(204);
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual({ deleted: 4, kept: 1 });
             expect(deleteAllUserTabularReviews).toHaveBeenCalledWith(
                 expect.anything(),
                 "u1",
                 null,
+                "u1@test.local",
             );
+        });
+
+        it.each([
+            ["/user/library", () => deleteAllUserLibrary],
+            ["/user/playbooks", () => deleteAllUserPlaybooks],
+            ["/user/skills", () => deleteAllUserSkills],
+        ] as const)("DELETE %s deletes in Personal when no workspace is named", async (path, helper) => {
+            const res = await request(app).delete(path).set(...AUTH);
+
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual(await helper().mock.results[0]?.value);
+            expect(helper()).toHaveBeenCalledWith(
+                expect.anything(),
+                "u1",
+                null,
+                ...(path === "/user/library" ? [] : ["u1@test.local"]),
+            );
+        });
+
+        it("DELETE /user/data answers what each kind deleted and kept", async () => {
+            const res = await request(app).delete("/user/data").set(...AUTH);
+
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual({
+                projects: { deleted: 2, kept: 0 },
+                chats: { deleted: 12, kept: 3 },
+                tabular_reviews: { deleted: 4, kept: 1 },
+                library: { deleted: 6, kept: 0 },
+                playbooks: { deleted: 2, kept: 1 },
+                skills: { deleted: 3, kept: 2 },
+                exports: { deleted: 0, kept: 0 },
+            });
+            // Each kind under the rule its single delete applies.
+            for (const helper of [
+                deleteAllUserChats,
+                deleteAllUserTabularReviews,
+                deleteAllUserPlaybooks,
+                deleteAllUserSkills,
+            ])
+                expect(helper).toHaveBeenCalledWith(expect.anything(), "u1", null, "u1@test.local");
+        });
+
+        it("DELETE /user/data deletes every kind of content in the workspace, in order", async () => {
+            const order: string[] = [];
+            const track = (name: string) => async () => {
+                order.push(name);
+                return { deleted: 0, kept: 0 };
+            };
+            deleteUserProjects.mockImplementation(track("projects"));
+            deleteAllUserChats.mockImplementation(track("chats"));
+            deleteAllUserTabularReviews.mockImplementation(track("tabular-reviews"));
+            deleteAllUserLibrary.mockImplementation(track("library"));
+            deleteAllUserPlaybooks.mockImplementation(track("playbooks"));
+            deleteAllUserSkills.mockImplementation(track("skills"));
+            deleteUserPrivateMemories.mockImplementation(track("memory"));
+
+            const res = await request(app).delete("/user/data").set(...AUTH);
+
+            expect(res.status).toBe(200);
+            // Projects first: their chats, reviews and documents go with them.
+            expect(order).toEqual([
+                "projects",
+                "chats",
+                "tabular-reviews",
+                "library",
+                "playbooks",
+                "skills",
+                "memory",
+            ]);
+            for (const helper of [deleteUserProjects, deleteUserPrivateMemories])
+                expect(helper).toHaveBeenCalledWith(expect.anything(), "u1", null);
+        });
+
+        it("DELETE /user/data stops at the first failure and answers an opaque 500", async () => {
+            vi.spyOn(console, "error").mockImplementation(() => {});
+            deleteAllUserLibrary.mockRejectedValue(new Error("library delete failed: secret detail"));
+
+            const res = await request(app).delete("/user/data").set(...AUTH);
+
+            expect(res.status).toBe(500);
+            expect(res.text).not.toContain("secret detail");
+            expect(deleteAllUserPlaybooks).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ["/user/chats", () => deleteAllUserChats],
+            ["/user/tabular-reviews", () => deleteAllUserTabularReviews],
+        ] as const)("DELETE %s reports a failed cleanup as a 500, not a count", async (path, helper) => {
+            helper().mockRejectedValueOnce(new Error("connection lost"));
+
+            const res = await request(app)
+                .delete(path)
+                .set(...AUTH);
+
+            expect(res.status).toBe(500);
+            expect(res.body).not.toHaveProperty("deleted");
         });
 
         it("DELETE /user/memories wipes app and private-project memory", async () => {
@@ -1871,7 +1977,11 @@ describe("user.routes", () => {
             ["/user/chats", () => deleteAllUserChats],
             ["/user/projects", () => deleteUserProjects],
             ["/user/tabular-reviews", () => deleteAllUserTabularReviews],
+            ["/user/library", () => deleteAllUserLibrary],
+            ["/user/playbooks", () => deleteAllUserPlaybooks],
+            ["/user/skills", () => deleteAllUserSkills],
             ["/user/memories", () => deleteUserPrivateMemories],
+            ["/user/data", () => deleteUserProjects],
         ] as const)("DELETE %s deletes in the organization workspace named", async (path, helper) => {
             // A member, in an organization whose owners allow bulk deletes.
             supabaseState.tables.org_members = {
@@ -1887,15 +1997,31 @@ describe("user.routes", () => {
                 .delete(`${path}?workspace=${ORG_ID}`)
                 .set(...AUTH);
 
-            expect(res.status).toBe(204);
-            expect(helper()).toHaveBeenCalledWith(expect.anything(), "u1", ORG_ID);
+            expect(res.status).toBe(path === "/user/memories" ? 204 : 200);
+            expect(helper()).toHaveBeenCalledWith(
+                expect.anything(),
+                "u1",
+                ORG_ID,
+                ...([
+                    "/user/chats",
+                    "/user/tabular-reviews",
+                    "/user/playbooks",
+                    "/user/skills",
+                ].includes(path)
+                    ? ["u1@test.local"]
+                    : []),
+            );
         });
 
         it.each([
             ["/user/chats", () => deleteAllUserChats],
             ["/user/projects", () => deleteUserProjects],
             ["/user/tabular-reviews", () => deleteAllUserTabularReviews],
+            ["/user/library", () => deleteAllUserLibrary],
+            ["/user/playbooks", () => deleteAllUserPlaybooks],
+            ["/user/skills", () => deleteAllUserSkills],
             ["/user/memories", () => deleteUserPrivateMemories],
+            ["/user/data", () => deleteUserProjects],
         ] as const)("DELETE %s refuses a member when the organization has not allowed it", async (path, helper) => {
             supabaseState.tables.org_members = {
                 data: { org_id: ORG_ID, role: "admin" },
@@ -1929,15 +2055,24 @@ describe("user.routes", () => {
                 .delete(`/user/chats?workspace=${ORG_ID}`)
                 .set(...AUTH);
 
-            expect(res.status).toBe(204);
-            expect(deleteAllUserChats).toHaveBeenCalledWith(expect.anything(), "u1", ORG_ID);
+            expect(res.status).toBe(200);
+            expect(deleteAllUserChats).toHaveBeenCalledWith(
+                expect.anything(),
+                "u1",
+                ORG_ID,
+                "u1@test.local",
+            );
         });
 
         it.each([
             ["/user/chats", () => deleteAllUserChats],
             ["/user/projects", () => deleteUserProjects],
             ["/user/tabular-reviews", () => deleteAllUserTabularReviews],
+            ["/user/library", () => deleteAllUserLibrary],
+            ["/user/playbooks", () => deleteAllUserPlaybooks],
+            ["/user/skills", () => deleteAllUserSkills],
             ["/user/memories", () => deleteUserPrivateMemories],
+            ["/user/data", () => deleteUserProjects],
         ] as const)("DELETE %s deletes nothing in a workspace the caller is not in", async (path, helper) => {
             supabaseState.tables.org_members = { data: null, error: null };
 
@@ -2117,6 +2252,20 @@ describe("user.routes", () => {
             expect(deleteUserAccountData).not.toHaveBeenCalled();
         });
 
+        it.each([
+            ["/user/library", () => deleteAllUserLibrary],
+            ["/user/playbooks", () => deleteAllUserPlaybooks],
+            ["/user/skills", () => deleteAllUserSkills],
+        ] as const)("DELETE %s is rejected when MFA is unsatisfied", async (path, helper) => {
+            requireMfaIfEnrolled.mockImplementation(rejectMfa);
+
+            const res = await request(app).delete(path).set(...AUTH);
+
+            expect(res.status).toBe(403);
+            expect(res.body.code).toBe("mfa_verification_required");
+            expect(helper()).not.toHaveBeenCalled();
+        });
+
         it("DELETE /user/memories is rejected when MFA is unsatisfied", async () => {
             requireMfaIfEnrolled.mockImplementation(rejectMfa);
 
@@ -2130,8 +2279,41 @@ describe("user.routes", () => {
         });
     });
 
-    // ── GET /user/mcp-connectors/oauth/callback (popup hand-off page) ─────
+    // ── GET /user/mcp-connectors/oauth/callback (relay to the web app) ────
     describe("GET /user/mcp-connectors/oauth/callback", () => {
+        it("relays only the OAuth parameters to the web app's finish route", async () => {
+            const res = await request(app).get(
+                "/user/mcp-connectors/oauth/callback?state=s&code=c&extra=x",
+            );
+
+            expect(res.status).toBe(303);
+            const location = new URL(res.headers.location);
+            expect(location.pathname).toBe(
+                "/api/user/mcp-connectors/oauth/finish",
+            );
+            expect([...location.searchParams.keys()]).toEqual(["state", "code"]);
+            expect(res.headers["cache-control"]).toBe("no-store");
+            expect(res.headers["referrer-policy"]).toBe("no-referrer");
+        });
+
+        it("relaxes COOP on the relay so window.opener reaches the finish page", async () => {
+            const res = await request(app).get(
+                "/user/mcp-connectors/oauth/callback?state=s&code=c",
+            );
+
+            // Browsers apply COOP to every response in a navigation,
+            // redirects included. Helmet's default of same-origin on this
+            // hop would sever window.opener before the finish page loads,
+            // whatever that page's own header says.
+            expect(res.status).toBe(303);
+            expect(res.headers["cross-origin-opener-policy"]).toBe(
+                "unsafe-none",
+            );
+        });
+    });
+
+    // ── GET /user/mcp-connectors/oauth/finish (popup hand-off page) ───────
+    describe("GET /user/mcp-connectors/oauth/finish", () => {
         // The 400 path (missing state/code) renders the same popup HTML via
         // the same header helper as the success path, without needing any
         // real OAuth machinery — so it is the regression probe for both.
@@ -2140,9 +2322,9 @@ describe("user.routes", () => {
                 .spyOn(console, "error")
                 .mockImplementation(() => undefined);
 
-            const res = await request(app).get(
-                "/user/mcp-connectors/oauth/callback",
-            );
+            const res = await request(app)
+                .get("/user/mcp-connectors/oauth/finish")
+                .set(...AUTH);
 
             expect(res.status).toBe(400);
             // Load-bearing: helmet's default COOP of same-origin would sever
@@ -2187,10 +2369,12 @@ describe("user.routes", () => {
             // JSON literal additionally escapes "<" as \u003c — so a
             // </script><script>… payload can neither be reflected nor close
             // the legitimate script element.
-            const res = await request(app).get(
-                "/user/mcp-connectors/oauth/callback?error=" +
-                    encodeURIComponent("</script><script>evil()</script>"),
-            );
+            const res = await request(app)
+                .get(
+                    "/user/mcp-connectors/oauth/finish?error=" +
+                        encodeURIComponent("</script><script>evil()</script>"),
+                )
+                .set(...AUTH);
 
             expect(res.status).toBe(400);
             expect(res.text).not.toContain("evil()");

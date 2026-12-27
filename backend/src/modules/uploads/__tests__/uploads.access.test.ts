@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const accessMocks = vi.hoisted(() => ({
   checkProjectAccess: vi.fn(),
-  checkWorkflowAccess: vi.fn(),
+  checkSkillAccess: vi.fn(),
   ensureDocAccess: vi.fn(),
   resolveStandaloneOrgId: vi.fn(),
 }));
@@ -78,7 +78,6 @@ describe("upload destination authorization", () => {
           scope: "project",
           project_id: "55555555-5555-4555-8555-555555555555",
         },
-        expected_total_bytes: 4,
         files: [file],
       },
       "11111111-1111-4111-8111-111111111111",
@@ -96,7 +95,6 @@ describe("upload destination authorization", () => {
         destination: {
           document_id: "55555555-5555-4555-8555-555555555555",
         },
-        expected_total_bytes: 4,
         files: [file],
       },
       "11111111-1111-4111-8111-111111111111",
@@ -112,26 +110,25 @@ describe("upload destination authorization", () => {
     expect(rejection(outcome).status).toBe(404);
   });
 
-  it("rejects a workflow that is neither owned nor editable", async () => {
-    accessMocks.checkWorkflowAccess.mockResolvedValue({ ok: false });
+  it("rejects a skill that is neither owned nor editable", async () => {
+    accessMocks.checkSkillAccess.mockResolvedValue({ ok: false });
     const outcome = await validateDestinationAccess(
       {
-        purpose: "workflow_reference_create",
+        purpose: "skill_reference_create",
         destination: {
-          workflow_id: "55555555-5555-4555-8555-555555555555",
+          skill_id: "55555555-5555-4555-8555-555555555555",
         },
-        expected_total_bytes: 4,
         files: [file],
       },
       "11111111-1111-4111-8111-111111111111",
       "user@example.com",
       dbWith({
-        workflows: {
+        skills: {
           id: "55555555-5555-4555-8555-555555555555",
           user_id: "another-user",
           type: "assistant",
         },
-        workflow_shares: { allow_edit: false },
+        skill_shares: { allow_edit: false },
       }) as never,
     );
     expect(rejection(outcome).status).toBe(404);
@@ -148,9 +145,8 @@ describe("upload destination authorization", () => {
         {
           purpose: "document_create",
           destination,
-          expected_total_bytes: 4,
           files: [file],
-        } as never,
+        },
         USER,
         "user@example.com",
         dbWith(rows) as never,

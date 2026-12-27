@@ -178,7 +178,7 @@ Per-file statement coverage of the gated lib layer from
 Global (lib layer): **99.81% statements / 97.09% branches / 100% functions /
 100% lines**. The only uncovered code is the dev-only logging branch and a
 couple of `?? null` default arms. `mikeApi.ts` now has a route/method/body
-assertion for every thin endpoint wrapper (folders, library, workflows, MCP
+assertion for every thin endpoint wrapper (folders, library, skills, MCP
 connectors, document versions) on top of the earlier plumbing, mapping, and
 streaming suites.
 
@@ -209,7 +209,7 @@ numbers. Size guess: S ≈ an hour, M ≈ an afternoon.
       "server-owned turns" block in `TRChatPanel.test.tsx` (Stop through the
       endpoint, reconnect with `from`, attach on open).
 - [x] `lib/mikeApi.ts` (rest) — the remaining thin wrappers: folders/library
-      moves, workflows share/hide, MCP connectors, document versions. Done as
+      moves, skills share/hide, MCP connectors, document versions. Done as
       a table-driven `it.each` suite of URL/method/body assertions. (M)
 - [ ] `hooks/useSelectedModel.ts` — model choice persistence and fallback to
       `DEFAULT_MODEL_ID` when the stored model is unavailable. (S)

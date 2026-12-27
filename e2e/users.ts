@@ -12,7 +12,7 @@ export interface E2eAccount {
  * shared user (e2e@mike.local, or E2E_EMAIL / E2E_PASSWORD) so a serial run and
  * the docs behave exactly as before; every additional parallel worker gets its
  * own user (e2e-w1@mike.local, ...). Separate users mean separate project,
- * chat and workflow lists and separate sessions, so workers cannot race on
+ * chat and skill lists and separate sessions, so workers cannot race on
  * each other's data. This is Playwright's "one account per parallel worker"
  * pattern: https://playwright.dev/docs/auth#moderate-one-account-per-parallel-worker
  */

@@ -275,6 +275,12 @@ export const CANADA_PROVINCE_OPTIONS = [
     "Yukon",
 ] as const;
 
+/**
+ * The most practice areas a profile holds, listed and typed together: the
+ * server refuses a longer list whole (user.profile.validation.ts).
+ */
+export const MAX_PRACTICE_AREAS = 20;
+
 export const PRACTICE_AREA_OPTIONS = [
     "Arbitration",
     "Banking and Finance",

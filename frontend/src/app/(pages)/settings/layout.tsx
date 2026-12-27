@@ -20,6 +20,7 @@ import {
     PersonalisationSkeuoIcon,
     PrivacySkeuoIcon,
     SecuritySkeuoIcon,
+    UsageSkeuoIcon,
 } from "@/app/components/shared/SettingsSkeuoIcons";
 import {
     ConnectorSkeuoIcon,
@@ -128,6 +129,13 @@ const GROUPS: SettingsSectionGroup[] = [
                 icon: KeysSkeuoIcon,
             },
             {
+                id: "usage",
+                label: "Usage",
+                description: "Requests and tokens on API keys, with estimates at list price.",
+                href: "/settings/usage",
+                icon: UsageSkeuoIcon,
+            },
+            {
                 id: "privacy-data",
                 label: "Privacy & Data",
                 description: "Export your data, or delete it in bulk.",
@@ -143,8 +151,9 @@ const GROUPS: SettingsSectionGroup[] = [
 // change, so they are not listed (useWorkspaceSettingsScope).
 const GOVERNED_TAB_IDS = new Set(["features", "models"]);
 // An organization's keys are managed only in its own settings, by its owners
-// and admins, so API Keys is listed only in Personal.
-const PERSONAL_ONLY_TAB_IDS = new Set(["byok"]);
+// and admins, so API Keys is listed only in Personal; an organization's usage
+// is on its own Usage page, so Usage is too.
+const PERSONAL_ONLY_TAB_IDS = new Set(["byok", "usage"]);
 
 export default function SettingsLayout({
     children,

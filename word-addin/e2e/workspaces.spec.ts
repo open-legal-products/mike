@@ -171,8 +171,12 @@ test("an organization with chats on the device explains, and the server's refusa
   await page.getByRole("button", { name: "Send" }).click();
   const body = (await sent).postDataJSON() as Record<string, unknown>;
   expect(body).toMatchObject({ org_id: ORG, storage: "local" });
+  // The refusal is also raised as a toast, which carries the actions; the
+  // message in the conversation is the one that stays.
   await expect(
-    page.getByText(/Chats in an organization's workspace are saved to your account/),
+    page
+      .getByTestId("messages-container")
+      .getByText(/Chats in an organization's workspace are saved to your account/),
   ).toBeVisible();
 });
 

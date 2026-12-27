@@ -725,7 +725,7 @@ wordChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
     docIndex,
     docStore,
     apiMessages,
-    workflowStore,
+    skillStore,
     apiKeys,
     orgId,
     selectedModel,
@@ -849,6 +849,7 @@ wordChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
       })}\n\n`,
     );
     const { fullText, events, citations } = await runLLMStream({
+      usageSurface: "word_chat",
       onActivity: run?.touch,
       apiMessages,
       docStore,
@@ -857,7 +858,7 @@ wordChatRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
       userEmail,
       db,
       write,
-      workflowStore,
+      skillStore,
       // CourtListener is intentionally unavailable in document-scoped Word
       // chats. Legal research remains a web-assistant capability.
       includeResearchTools: false,

@@ -5,25 +5,25 @@ import { EmptyState } from "./empty-state";
 
 describe("EmptyState", () => {
     it("renders the title", () => {
-        render(<EmptyState title="Workflows" />);
-        expect(screen.getByText("Workflows")).toBeInTheDocument();
+        render(<EmptyState title="Skills" />);
+        expect(screen.getByText("Skills")).toBeInTheDocument();
     });
 
     it("renders the description when provided", () => {
-        render(<EmptyState title="Workflows" description="Nothing here yet." />);
+        render(<EmptyState title="Skills" description="Nothing here yet." />);
         expect(screen.getByText("Nothing here yet.")).toBeInTheDocument();
     });
 
     it("omits the description paragraph when not provided", () => {
-        const { container } = render(<EmptyState title="Workflows" />);
+        const { container } = render(<EmptyState title="Skills" />);
         expect(
             container.querySelector('[data-slot="empty-state-description"]'),
         ).toBeNull();
     });
 
     it("applies the shared display heading classes", () => {
-        render(<EmptyState title="Workflows" />);
-        expect(screen.getByText("Workflows")).toHaveClass(
+        render(<EmptyState title="Skills" />);
+        expect(screen.getByText("Skills")).toHaveClass(
             "font-serif",
             "text-2xl",
             "font-medium",

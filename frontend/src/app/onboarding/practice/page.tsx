@@ -12,6 +12,7 @@ import { PillButtonUI } from "@mike/ui";
 import { FullScreenLoader } from "@/app/components/shared/FullScreenLoader";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
+import { onboardingStepLabel, useInvitationsStep } from "@/app/onboarding/invitationsStep";
 
 export default function OnboardingPracticePage() {
     const router = useRouter();
@@ -29,31 +30,39 @@ export default function OnboardingPracticePage() {
     return (
         <PracticeDetailsForm
             key={user.id}
+            userId={user.id}
             initial={personalisationInitialValues(profile)}
         />
     );
 }
 
 function PracticeDetailsForm({
+    userId,
     initial,
 }: {
+    userId: string;
     initial: ReturnType<typeof personalisationInitialValues>;
 }) {
     const router = useRouter();
     const { updatePersonalisation } = useUserProfile();
     const form = usePersonalisationFields(initial);
     const [submitting, setSubmitting] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    // The invitations step is skipped when there are none to answer.
+    const { stepCount, invitationsStepOr } = useInvitationsStep(userId);
+    const goToNextStep = async () => {
+        const next = await invitationsStepOr("/onboarding/models");
+        // Null once this step has been left: nothing to go on from.
+        if (next) router.push(next);
+    };
 
     const savePracticeDetails = async (
         details: Parameters<typeof updatePersonalisation>[0],
     ) => {
         if (submitting) return;
         setSubmitting(true);
-        setError(null);
         const saved = await updatePersonalisation(details);
         if (saved) {
-            router.push("/onboarding/invitations");
+            await goToNextStep();
         } else {
             // `updatePersonalisation` already raised the notice with the
             // sentence, Retry and support; an inline line would repeat it.
@@ -63,10 +72,6 @@ function PracticeDetailsForm({
 
     const handleSubmit = async (event: React.FormEvent) => {
         event.preventDefault();
-        if (form.validationError) {
-            setError(form.validationError);
-            return;
-        }
 
         await savePracticeDetails({
             ...(form.details.jurisdiction
@@ -86,7 +91,7 @@ function PracticeDetailsForm({
 
     return (
         <OnboardingShell
-            step="Step 2 of 4"
+            step={onboardingStepLabel(2, stepCount)}
             title="Your legal practice"
             description="Optionally add your professional setting, primary jurisdiction, and the areas you work in."
         >
@@ -102,15 +107,6 @@ function PracticeDetailsForm({
                     className="space-y-4"
                 />
 
-                {error && (
-                    <div
-                        className="mt-4 rounded bg-red-50 p-3 text-sm text-red-600"
-                        role="alert"
-                    >
-                        {error}
-                    </div>
-                )}
-
                 <div className="flex items-center justify-between gap-3 pt-6">
                     <PillButtonUI
                         type="button"
@@ -125,7 +121,10 @@ function PracticeDetailsForm({
                         <button
                             type="button"
                             disabled={submitting}
-                            onClick={() => router.push("/onboarding/invitations")}
+                            onClick={() => {
+                                setSubmitting(true);
+                                void goToNextStep();
+                            }}
                             className="text-sm font-medium text-gray-500 transition-colors hover:text-gray-950 disabled:cursor-not-allowed disabled:text-gray-300"
                         >
                             Skip

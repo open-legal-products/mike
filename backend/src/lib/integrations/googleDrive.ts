@@ -23,6 +23,7 @@ import { z } from "zod";
 import { createReadStream } from "node:fs";
 import { googleDriveLimits } from "./googleDriveLimits";
 import { createServerSupabase } from "../supabase";
+import { recordStoredCredentialUse } from "../storedCredentials";
 import {
     base64Url,
     decryptString,
@@ -31,7 +32,7 @@ import {
 } from "../mcp/client";
 import { ConnectorSetupError } from "../mcp/errors";
 import type { Db } from "../supabase";
-import { type ConnectorOwner, workspaceFilter } from "../connectorOwner";
+import { type ConnectorOwner, requiresWriteApproval, workspaceFilter } from "../connectorOwner";
 import type { ConnectorCallPlan, McpToolEvent } from "../mcp/types";
 import {
     connectorSettingsPatch,
@@ -453,6 +454,7 @@ function tokenPatch(token: Record<string, unknown>, existing?: TokenRow) {
 }
 
 type TokenRow = {
+    id?: string;
     user_id: string;
     account_email?: string | null;
     encrypted_access_token: string | null;
@@ -648,6 +650,7 @@ async function getFreshAccessToken(
         throw new GoogleDriveUserError(
             "The Google Drive connection changed. Review the action again.",
         );
+    recordStoredCredentialUse(db, "user_google_drive_tokens", row.id);
 
     const expiresAt = row.expires_at ? Date.parse(row.expires_at) : 0;
     const fresh = expiresAt - Date.now() > TOKEN_REFRESH_LEEWAY_MS;
@@ -1188,7 +1191,7 @@ async function recheckDriveWrite(
         throw new GoogleDriveUserError(
             "The Google Drive connection changed. Review the action again.",
         );
-    if (!approved && row.require_write_approval !== false)
+    if (!approved && requiresWriteApproval(owner, row.require_write_approval))
         throw new GoogleDriveUserError(
             "This Google Drive action requires approval in the assistant.",
         );
@@ -1208,7 +1211,7 @@ export async function planGoogleDriveCall(
             input,
             db,
         );
-        if (row.require_write_approval === false) return { type: "run" };
+        if (!requiresWriteApproval(owner, row.require_write_approval)) return { type: "run" };
         const grantId = row.grant_id!;
         const token = await getAccessToken(owner, db, grantId);
         const action = await prepareDriveWrite(name, args, token);
@@ -1353,7 +1356,7 @@ export async function executeGoogleDriveToolCall(
                 args,
                 db,
             );
-            if (row.require_write_approval !== false)
+            if (requiresWriteApproval(owner, row.require_write_approval))
                 throw new GoogleDriveUserError(
                     "This Google Drive action requires approval in the assistant.",
                 );

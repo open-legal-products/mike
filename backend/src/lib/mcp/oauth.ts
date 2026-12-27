@@ -8,6 +8,7 @@ import type {
     OAuthClientMetadata,
     OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
+import type { OAuthDiscoveryState } from "@modelcontextprotocol/sdk/client/auth.js";
 import { AppError } from "../appError";
 import { createServerSupabase } from "../supabase";
 import {
@@ -22,7 +23,11 @@ import {
     validateRemoteMcpUrl,
 } from "./client";
 import { ConnectorSetupError } from "./errors";
-import { mcpOAuthProviderFor } from "./providers";
+import {
+    MCP_OAUTH_PROVIDERS,
+    mcpOAuthProviderFor,
+    type McpOAuthProviderQuirks,
+} from "./providers";
 import {
     CLIENT_INFO,
     OAUTH_STATE_TTL_MS,
@@ -253,6 +258,68 @@ function hasConfiguredCredential(value: string | undefined): value is string {
     return typeof value === "string" && value.trim().length > 0;
 }
 
+/** The provider whose operator-configured OAuth client has this client_id. */
+function operatorClientProvider(
+    clientId: string | null | undefined,
+): McpOAuthProviderQuirks | null {
+    if (!clientId) return null;
+    return (
+        MCP_OAUTH_PROVIDERS.find((provider) => {
+            const configured = process.env[`${provider.envPrefix}_CLIENT_ID`];
+            return (
+                hasConfiguredCredential(configured) &&
+                configured.trim() === clientId.trim()
+            );
+        }) ?? null
+    );
+}
+
+function sameUrl(a: string | undefined, b: string) {
+    if (!a) return false;
+    try {
+        return new URL(a).href === new URL(b).href;
+    } catch {
+        return false;
+    }
+}
+
+export class McpOAuthUntrustedServerError extends AppError {
+    code = "oauth_untrusted_server";
+    constructor(provider: McpOAuthProviderQuirks) {
+        super(
+            "mcp.setup_failed",
+            `The connector's OAuth discovery does not name ${provider.displayName}'s authorization server.`,
+        );
+    }
+}
+
+/**
+ * Refuses discovery results that would send an operator OAuth client to an
+ * authorization server it was not issued by. Applies to the provider the
+ * connector URL belongs to and, separately, to the provider whose operator
+ * client is already stored for the connector, so neither a look-alike URL nor
+ * a stored copy of the client can reach another token endpoint.
+ */
+function assertPinnedAuthorizationServer(
+    providers: Array<McpOAuthProviderQuirks | null>,
+    state: OAuthDiscoveryState,
+) {
+    const metadata = state.authorizationServerMetadata;
+    for (const provider of providers) {
+        if (!provider) continue;
+        const pin = provider.authorizationServer;
+        if (
+            !sameUrl(state.authorizationServerUrl, pin.issuer) ||
+            (metadata?.issuer !== undefined &&
+                !sameUrl(metadata.issuer, pin.issuer)) ||
+            metadata?.token_endpoint !== pin.tokenEndpoint ||
+            metadata?.authorization_endpoint !== pin.authorizationEndpoint
+        ) {
+            throw new McpOAuthUntrustedServerError(provider);
+        }
+    }
+}
+
 /**
  * Returns operator setup guidance when a known provider cannot use dynamic
  * client registration and this deployment has no OAuth client configured.
@@ -344,6 +411,11 @@ async function storeOAuthToken(
         .from("user_mcp_oauth_tokens")
         .upsert(row, { onConflict: "connector_id" });
     if (error) throw error;
+    // No updated_at: this runs only on a token refresh, which the background
+    // job does with nobody using the connector, and the idle cleanup
+    // (lib/storedCredentials.ts) reads the connector's updated_at as its
+    // owner's last change. A refresh every hour would keep an abandoned
+    // connector for ever.
     const { error: connectorError } = await db
         .from("user_mcp_connectors")
         .update({
@@ -351,7 +423,6 @@ async function storeOAuthToken(
             encrypted_auth_config: null,
             auth_config_iv: null,
             auth_config_tag: null,
-            updated_at: new Date().toISOString(),
         })
         .eq("id", connectorId);
     if (connectorError) throw connectorError;
@@ -393,6 +464,13 @@ export async function refreshOAuthAccessToken(row: OAuthTokenRow, db: Db) {
         row.refresh_token_tag,
     );
     if (!refreshToken || !row.token_endpoint || !row.client_id) {
+        throw new McpOAuthRequiredError("OAuth reconnect is required for this MCP server.");
+    }
+    const operatorProvider = operatorClientProvider(row.client_id);
+    if (
+        operatorProvider &&
+        row.token_endpoint !== operatorProvider.authorizationServer.tokenEndpoint
+    ) {
         throw new McpOAuthRequiredError("OAuth reconnect is required for this MCP server.");
     }
     const clientSecret = decryptString(
@@ -482,6 +560,22 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
 
     state() {
         return this.stateToken;
+    }
+
+    /**
+     * Called by the SDK after discovery and before it reads, registers or
+     * presents any client credential, with the authorization server and
+     * metadata it is about to use for the authorization and token requests.
+     */
+    async saveDiscoveryState(state: OAuthDiscoveryState) {
+        const stored = await loadOAuthToken(this.connector.id, this.db);
+        assertPinnedAuthorizationServer(
+            [
+                mcpOAuthProviderFor(this.connector.server_url),
+                operatorClientProvider(stored?.client_id),
+            ],
+            state,
+        );
     }
 
     async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
@@ -789,14 +883,18 @@ export async function startUserMcpConnectorOAuth(
 }
 
 export async function completeMcpConnectorOAuthAuthorization(
+    completingUserId: string,
     state: string,
     code: string,
     db: Db = createServerSupabase(),
 ): Promise<{ userId: string; connectorId: string }> {
+    // The state only links the provider's answer to a pending authorization;
+    // only the signed-in user who started it may complete it.
     const { data, error } = await db
         .from("user_mcp_oauth_states")
         .select("*")
         .eq("state_hash", stateHash(state))
+        .eq("user_id", completingUserId)
         .gt("expires_at", new Date().toISOString())
         .maybeSingle();
     if (error) throw error;

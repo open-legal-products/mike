@@ -182,7 +182,7 @@ vi.mock("../../modules/chat/engine/index", async (importOriginal) => {
       docStore: new Map(),
     })),
     enrichWithPriorEvents: vi.fn(async (messages: unknown) => messages),
-    buildWorkflowStore: vi.fn(async () => new Map()),
+    buildSkillStore: vi.fn(async () => new Map()),
     buildMessages: vi.fn(() => []),
     runLLMStream: (...args: unknown[]) => runLLMStream(...args),
   };
@@ -1304,22 +1304,27 @@ describe("Word chat workspaces", () => {
       error: null,
     };
 
-    const res = await send({ org_id: FIRM });
+    const skill = { id: "builtin-review", title: "Review" };
+    const res = await send({
+      org_id: FIRM,
+      messages: [{ role: "user", content: "Revise this clause", skill }],
+    });
 
     expect(res.status).toBe(200);
     expect(chatInsert()?.payload).toMatchObject({ org_id: FIRM });
-    // Keys and models (resolveUserChatSelection), workflows, the stream
+    // Keys and models (resolveUserChatSelection), skills, the stream
     // (connectors, memory, generated files) and the audit row.
     expect(settings.getUserModelSettings).toHaveBeenCalledWith(
       "u1",
       expect.anything(),
       { orgId: FIRM },
     );
-    expect(chatLib.buildWorkflowStore).toHaveBeenCalledWith(
+    expect(chatLib.buildSkillStore).toHaveBeenCalledWith(
       "u1",
       "u1@test.local",
       expect.anything(),
       FIRM,
+      skill.id,
     );
     expect(runLLMStream).toHaveBeenCalledWith(
       expect.objectContaining({ orgId: FIRM }),

@@ -30,7 +30,11 @@ type RuleAction = PlaybookRule["actions"][number];
  */
 export type UndoableRuleChange = (
   next: PlaybookRule,
-  message: string,
+  /**
+   * What the Undo toast says: a short title ("Fallback 2 removed") and a
+   * message, which a notice with an action always has.
+   */
+  notice: { title: string; message: string },
   undo: (latest: PlaybookRule) => PlaybookRule,
 ) => void;
 
@@ -457,9 +461,16 @@ function PositionGroup({
       onChange(next);
       return;
     }
+    const lost = [
+      removed.criteria.trim() && "criteria",
+      removed.sampleClauses.length > 0 && "sample clauses",
+    ].filter(Boolean);
     onUndoableChange(
       next,
-      `Removed ${positionLabel(kind, index)}.`,
+      {
+        title: `${positionLabel(kind, index)} removed`,
+        message: `Its ${lost.join(" and ")} went with it. Undo to put it back.`,
+      },
       (latest) => {
         const current = positionsOf(latest, kind);
         if (kind === "standard" && current.length) return latest;
@@ -497,7 +508,10 @@ function PositionGroup({
     }
     onUndoableChange(
       next,
-      `Removed clause ${clauseIndex + 1} from ${positionLabel(kind, positionIndex)}.`,
+      {
+        title: "Sample clause removed",
+        message: `Clause ${clauseIndex + 1} was removed from ${positionLabel(kind, positionIndex)}. Undo to put it back.`,
+      },
       (latest) => {
         const current = positionsOf(latest, kind);
         if (!current[positionIndex]) return latest;

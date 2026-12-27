@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // replicate_document is a chat-tool LibreOffice call site: when the copied
-// source has no PDF rendition, the sync path converts inline on the request
-// thread. These tests pin the ASYNC_DOCUMENT_CONVERSION contract there:
+// source is a legacy Office file (.doc/.ppt) with no PDF rendition, the sync
+// path converts inline on the request thread. A DOCX or PPTX is never
+// converted: the browser renders it with EigenPal. These tests pin the
+// ASYNC_DOCUMENT_CONVERSION contract for the legacy case:
 //   - flag off → inline docxToPdf, one shared rendition uploaded per copy,
 //     no queue involved (the historical behavior)
 //   - flag on  → no LibreOffice in-band; copies are inserted without a
@@ -50,7 +52,7 @@ vi.mock("../../../../lib/downloadTokens", async (importOriginal) => {
 import { runToolCalls } from "../tools/toolDispatcher";
 import type { DocIndex, DocStore } from "../types";
 
-// Same double as workflowAssetReplication.test.ts: documents echo their
+// Same double as skillAssetReplication.test.ts: documents echo their
 // client-generated ids; versions get deterministic new-version-N ids.
 function replicationDb() {
     const versionRows: Record<string, unknown>[][] = [];
@@ -101,24 +103,29 @@ function replicationDb() {
     return { db, versionRows };
 }
 
-// A DOCX workflow asset with no rendition — the exact case that pays for
+// A legacy .doc skill asset with no rendition — the exact case that pays for
 // LibreOffice inside replicate_document.
-const SOURCE_LABEL = "workflow-ref-workflow-1-1";
-function makeStore(): DocStore {
+const SOURCE_LABEL = "skill-ref-skill-1-1";
+function makeStore(fileType: string): DocStore {
     return new Map([
         [
             SOURCE_LABEL,
             {
-                filename: "Precedent.docx",
-                file_type: "docx",
-                storage_path: "workflow-assets/precedent.docx",
-                source_kind: "workflow_asset" as const,
+                filename: `Precedent.${fileType}`,
+                file_type: fileType,
+                storage_path: `skill-assets/precedent.${fileType}`,
+                source_kind: "skill_asset" as const,
             },
         ],
     ]);
 }
 
-async function replicate(db: unknown, index: DocIndex, count?: number) {
+async function replicate(
+    db: unknown,
+    index: DocIndex,
+    count?: number,
+    fileType = "doc",
+) {
     return runToolCalls(
         [
             {
@@ -127,13 +134,13 @@ async function replicate(db: unknown, index: DocIndex, count?: number) {
                     name: "replicate_document",
                     arguments: JSON.stringify({
                         doc_id: SOURCE_LABEL,
-                        new_filename: "Client precedent.docx",
+                        new_filename: `Client precedent.${fileType}`,
                         ...(count ? { count } : {}),
                     }),
                 },
             },
         ],
-        makeStore(),
+        makeStore(fileType),
         "user-1",
         db as never,
         () => undefined,
@@ -187,7 +194,7 @@ describe("replicate_document rendition path", () => {
             expect(call).toMatchObject({
                 versionId,
                 userId: "user-1",
-                fileType: "docx",
+                fileType: "doc",
                 // Copies are inserted "ready" and usable from raw bytes; a
                 // rendition failure must never flip them to "error".
                 finalizeDocumentStatus: false,
@@ -213,4 +220,26 @@ describe("replicate_document rendition path", () => {
         expect(content.copies).toHaveLength(1);
         expect(index["doc-0"]).toBeDefined();
     });
+
+    it.each([
+        ["docx", "false"],
+        ["docx", "true"],
+        ["pptx", "false"],
+        ["pptx", "true"],
+    ])(
+        "%s source (ASYNC_DOCUMENT_CONVERSION=%s): copies carry no rendition and nothing converts",
+        async (fileType, flag) => {
+            process.env.ASYNC_DOCUMENT_CONVERSION = flag;
+            const { db, versionRows } = replicationDb();
+
+            await replicate(db, {}, 2, fileType);
+
+            expect(docxToPdf).not.toHaveBeenCalled();
+            expect(enqueueConversion).not.toHaveBeenCalled();
+            expect(versionRows[0].map((r) => r.pdf_storage_path)).toEqual([
+                null,
+                null,
+            ]);
+        },
+    );
 });

@@ -32,7 +32,7 @@ import { ChatInput } from "./ChatInput";
 import { InitialView } from "./InitialView";
 import { QuickActionsModal } from "./QuickActionsModal";
 import { useQuickActions } from "@/app/hooks/useQuickActions";
-import { resolveDocumentViewType } from "@/app/lib/documentViewType";
+import { resolvePanelDocumentType } from "@/app/lib/documentViewType";
 import type { ChatInputHandle } from "./ChatInput";
 import { ChatInputPrompt } from "./ChatInputPrompt";
 import {
@@ -48,7 +48,7 @@ import {
     useAssistantDocumentPanel,
     type AssistantDocumentPanel,
 } from "./useAssistantDocumentPanel";
-import { AssistantWorkflowModal } from "./AssistantWorkflowModal";
+import { AssistantSkillModal } from "./AssistantSkillModal";
 import { ChatAccessModal } from "./ChatAccessModal";
 import { LeaveChatPopup } from "./LeaveChatPopup";
 import type {
@@ -265,7 +265,7 @@ export function AssistantChatColumn({
                 : null,
         [rejectedApiKey],
     );
-    const [workflowModalOpen, setWorkflowModalOpen] = useState(false);
+    const [skillModalOpen, setSkillModalOpen] = useState(false);
     const [shareOpen, setShareOpen] = useState(false);
     const [quickActionsModalOpen, setQuickActionsModalOpen] = useState(false);
     // A new chat shows the quick actions; a started one only edits them.
@@ -289,7 +289,7 @@ export function AssistantChatColumn({
         title: string;
         message: string;
     } | null>(null);
-    const [workflowModalInitialId, setWorkflowModalInitialId] = useState<
+    const [skillModalInitialId, setSkillModalInitialId] = useState<
         string | undefined
     >();
     const { mobileActionsContainer } = usePageChrome();
@@ -482,7 +482,7 @@ export function AssistantChatColumn({
                 document_id: args.documentId,
                 title: args.filename,
                 type: args.fileType
-                    ? resolveDocumentViewType({
+                    ? resolvePanelDocumentType({
                           filename: args.filename,
                           fileType: args.fileType,
                       })
@@ -944,12 +944,13 @@ export function AssistantChatColumn({
 
     const renderHeaderActionSlots = () => (
         <>
-            {/* Where a PageHeader puts its buttons: its md:mx-5 margin, and
-                its 36px group centred in the 44px of content that starts
-                11px down (pageHeaderStyles.ts). */}
+            {/* 12px from the top and the right. The window's top is where
+                the sidebar starts 12px down too, so this 38px group (its
+                28px buttons, 4px of padding and a 1px border) has its
+                middle on the line of the sidebar's toggle. */}
             <div
                 data-slot="chat-header-actions"
-                className="pointer-events-none absolute right-5 top-[15px] z-30 hidden md:block"
+                className="pointer-events-none absolute right-3 top-3 z-30 hidden md:block"
             >
                 {renderChatHeaderActions()}
             </div>
@@ -982,7 +983,7 @@ export function AssistantChatColumn({
         onIncomingExcerptAdded?.();
     }, [incomingExcerpt, canWrite, chatLoading, onIncomingExcerptAdded]);
 
-    // "Use in assistant" on a playbook opens a new chat with `?playbook=`:
+    // "Run in assistant" on a playbook opens a new chat with `?playbook=`:
     // attach it to the composer once, then drop it from the URL.
     const linkedPlaybookHandled = useRef(false);
     useEffect(() => {
@@ -1151,13 +1152,13 @@ export function AssistantChatColumn({
                                                     <UserMessage
                                                         content={msg.content ?? ""}
                                                         files={msg.files}
-                                                        workflow={msg.workflow}
+                                                        skill={msg.skill}
                                                         playbook={msg.playbook}
-                                                        onWorkflowClick={(wf) => {
-                                                            setWorkflowModalInitialId(
-                                                                wf.id,
+                                                        onSkillClick={(clicked) => {
+                                                            setSkillModalInitialId(
+                                                                clicked.id,
                                                             );
-                                                            setWorkflowModalOpen(true);
+                                                            setSkillModalOpen(true);
                                                         }}
                                                         onFileClick={(file) => {
                                                             if (!file.document_id)
@@ -1223,11 +1224,11 @@ export function AssistantChatColumn({
                                                                 ? minHeight
                                                                 : "0px"
                                                         }
-                                                        onWorkflowClick={(id) => {
-                                                            setWorkflowModalInitialId(
+                                                        onSkillClick={(id) => {
+                                                            setSkillModalInitialId(
                                                                 id,
                                                             );
-                                                            setWorkflowModalOpen(true);
+                                                            setSkillModalOpen(true);
                                                         }}
                                                         onEditViewClick={openEditor}
                                                         onOpenDocument={openDocument}
@@ -1339,11 +1340,11 @@ export function AssistantChatColumn({
                 }
             />
 
-            <AssistantWorkflowModal
-                open={workflowModalOpen}
-                onClose={() => setWorkflowModalOpen(false)}
-                onSelect={() => setWorkflowModalOpen(false)}
-                initialWorkflowId={workflowModalInitialId}
+            <AssistantSkillModal
+                open={skillModalOpen}
+                onClose={() => setSkillModalOpen(false)}
+                onSelect={() => setSkillModalOpen(false)}
+                initialSkillId={skillModalInitialId}
             />
 
             {shareOpen && activeChat ? (

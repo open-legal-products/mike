@@ -1,6 +1,6 @@
 import { resolveDocumentEdit } from "@/app/lib/mikeApi";
 import type { EditAnnotation } from "../shared/types";
-import { docxRevisionElements } from "../shared/views/docxRevisionElements";
+import { docxEditElements } from "../shared/views/docxRevisionElements";
 
 export interface EditResolutionHandlers {
     /**
@@ -99,6 +99,9 @@ export function applyOptimisticResolution(
 ): () => void {
     const reverts: (() => void)[] = [];
     if (typeof document === "undefined") return () => {};
+    // A font change has no inserted or deleted words to show or hide; the
+    // reload after the decision is what restyles them.
+    if (annotation.op === "format") return () => {};
 
     const hide = (el: HTMLElement) => {
         el.classList.add("docx-edit-hidden");
@@ -152,8 +155,13 @@ export function applyOptimisticResolution(
         const container = scroll.querySelector(".docx-view-container");
         if (!container) return;
 
-        const insertions = docxRevisionElements(container, "ins", annotation.ins_w_id, annotation.inserted_text);
-        const deletions = docxRevisionElements(container, "del", annotation.del_w_id, annotation.deleted_text);
+        // Every id the edit carries: an added or removed paragraph's first
+        // id is on its mark, not its words.
+        const marks = docxEditElements(container, annotation);
+        const ofKind = (...kinds: string[]) =>
+            marks.filter((mark) => kinds.includes(mark.dataset.revisionKind ?? ""));
+        const insertions = ofKind("insert", "moveTo");
+        const deletions = ofKind("delete", "moveFrom");
 
         if (verb === "accept") {
             insertions.forEach(keep);

@@ -1,4 +1,7 @@
-import type { AssistantEvent as WireAssistantEvent } from "@mike/contracts";
+import type {
+  AssistantEvent as WireAssistantEvent,
+  EditAnnotation as WireEditAnnotation,
+} from "@mike/contracts";
 // Shared TypeScript types for Mike AI legal assistant
 
 import type {
@@ -39,7 +42,7 @@ export interface LibraryFolder {
 export type ResourceAccessScope = "private" | "shared" | "organization";
 
 /**
- * Who may open an organization's project or workflow without being named:
+ * Who may open an organization's project or skill without being named:
  * nobody ("private", the default) or every member of its organization.
  * A personal item is always "private"; it is shared by naming people.
  */
@@ -101,9 +104,9 @@ export interface Document {
   id: string;
   user_id?: string;
   project_id: string | null;
-  workflow_id?: string | null;
+  skill_id?: string | null;
   folder_id?: string | null;
-  library_kind?: "file" | "template" | "workflow_asset";
+  library_kind?: "file" | "template" | "skill_asset";
   library_folder_id?: string | null;
   filename: string;
   owner_email?: string | null;
@@ -214,6 +217,14 @@ export interface EditAnnotation {
   context_after?: string;
   reason?: string;
   status: "pending" | "accepted" | "rejected";
+  /** What the change does; absent means a text substitution. */
+  op?: WireEditAnnotation["op"];
+  /** Every revision id the change carries in the file. */
+  w_ids?: string[];
+  /** The words a `format` change restyles. */
+  target_text?: string;
+  /** The formatting a `format` change applies. */
+  font?: WireEditAnnotation["font"];
 }
 
 export type AskInputItem = SharedAskInputItem;
@@ -311,7 +322,7 @@ export type AssistantEvent =
       /** Client-only: the turn ended before this step reported a result. */
       interrupted?: boolean;
     })
-  | WireActivity<"workflow_applied">
+  | WireActivity<"skill_applied">
   | (Omit<
       WireActivity<"doc_edited">,
       "version_number" | "annotations" | "error" | "isStreaming"
@@ -403,7 +414,7 @@ export interface Message {
   role: "user" | "assistant";
   content: string;
   files?: MessageFile[];
-  workflow?: { id: string; title: string };
+  skill?: { id: string; title: string };
   /** The playbook the user picked to run, shown as a pill. */
   playbook?: { id: string; title: string };
   model?: string;
@@ -683,7 +694,7 @@ export interface TabularReview {
   columns_config: ColumnConfig[] | null;
   document_ids?: string[] | null;
   document_grouping?: "document" | "folder";
-  workflow_id: string | null;
+  skill_id: string | null;
   practice?: string | null;
   /** Server-set: true when the requesting user is the review's creator. */
   is_owner?: boolean;
@@ -701,6 +712,8 @@ export interface TabularReview {
   created_at: string;
   updated_at: string;
   document_count?: number;
+  /** Detail endpoint: documents in the review the caller cannot open. */
+  hidden_document_count?: number;
 }
 
 export interface TabularCell {
@@ -730,9 +743,9 @@ export interface TabularReviewRow {
   source_document_ids: string[];
 }
 
-// Workflows
+// Skills
 
-export interface WorkflowOpenSourceSubmission {
+export interface SkillOpenSourceSubmission {
   id: string;
   status: "pending" | "approved" | "rejected";
   submitted_at: string;
@@ -740,20 +753,20 @@ export interface WorkflowOpenSourceSubmission {
   reviewed_at?: string | null;
 }
 
-export interface OpenSourceWorkflowResponse extends WorkflowOpenSourceSubmission {
+export interface OpenSourceSkillResponse extends SkillOpenSourceSubmission {
   mode: "created" | "updated";
 }
 
-export type OpenSourceWorkflowContributorMode = "named" | "anonymous";
+export type OpenSourceSkillContributorMode = "named" | "anonymous";
 
-export interface WorkflowContributor {
+export interface SkillContributor {
   name: string;
   organisation: string | null;
   role: string | null;
   linkedin: string | null;
 }
 
-export interface Workflow {
+export interface Skill {
   id: string;
   user_id: string | null;
   org_id?: string | null;
@@ -767,7 +780,7 @@ export interface Workflow {
     title: string;
     description: string | null;
     type: "assistant" | "tabular";
-    contributors: WorkflowContributor[];
+    contributors: SkillContributor[];
     language: string;
     version: string | null;
     practice: string | null;
@@ -781,15 +794,17 @@ export interface Workflow {
   created_at: string;
   shared_by_name?: string | null;
   allow_edit?: boolean;
+  /** Detail responses distinguish publication from delegated ownership. */
+  allow_publish?: boolean;
   is_owner?: boolean;
   access_role?: "owner" | "editor" | "viewer";
-  open_source_submission?: WorkflowOpenSourceSubmission | null;
+  open_source_submission?: SkillOpenSourceSubmission | null;
 }
 
 export interface QuickAction {
   id: string;
   user_id: string;
-  workflow_id: string;
+  skill_id: string;
   name: string;
   prompt: string;
   document_upload: boolean;
@@ -798,10 +813,10 @@ export interface QuickAction {
   sort_order: number;
   created_at: string;
   updated_at: string;
-  workflow: { id: string; title: string };
+  skill: { id: string; title: string };
 }
 
-export interface WorkflowAddon {
+export interface SkillAddon {
   id: string;
   addon_key: string;
   pack_key: string | null;
@@ -814,7 +829,7 @@ export interface WorkflowAddon {
   type: "assistant" | "tabular";
   prompt_md?: string | null;
   columns_config?: ColumnConfig[] | null;
-  contributors: WorkflowContributor[];
+  contributors: SkillContributor[];
   language: string;
   practice: string | null;
   jurisdictions: string[] | null;

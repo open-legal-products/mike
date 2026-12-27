@@ -1,6 +1,7 @@
 import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
-import { extractionIsolated, extractionLauncher } from "./extraction/limits";
+import { extractionIsolated, extractionLauncher, extractionUserId } from "./extraction/limits";
+import { parserHelperProblem } from "./extraction/parserUser";
 
 function required(env: NodeJS.ProcessEnv, names: readonly string[]): string {
   for (const name of names) {
@@ -262,6 +263,31 @@ export function storagePublicEndpointWarnings(
   return [];
 }
 
+// RustFS's published root secret, which docker-compose.yml falls back to when
+// STORAGE_SECRET_KEY is unset.
+const RUSTFS_DEFAULT_SECRET = "rustfsadmin";
+
+/**
+ * Why the object store must not be served with these credentials, or null.
+ * Browsers reach `R2_PUBLIC_ENDPOINT_URL` (falling back to `R2_ENDPOINT_URL`)
+ * directly, so anywhere but loopback that S3 API is reachable by others, and
+ * RustFS's default secret would let anyone sign requests as its root user.
+ */
+function defaultStorageCredentialError(
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (env.R2_SECRET_ACCESS_KEY?.trim() !== RUSTFS_DEFAULT_SECRET) return null;
+  const endpointRaw =
+    env.R2_PUBLIC_ENDPOINT_URL?.trim() || env.R2_ENDPOINT_URL?.trim();
+  if (!endpointRaw) return null;
+  try {
+    if (LOOPBACK_HOST.test(new URL(endpointRaw).hostname)) return null;
+  } catch {
+    // An unparsable endpoint is not known to be loopback.
+  }
+  return "R2_SECRET_ACCESS_KEY is RustFS's published default while the storage endpoint browsers use is not loopback, so anyone who can reach it could read and replace every stored file. Set STORAGE_ACCESS_KEY and STORAGE_SECRET_KEY in the compose-root .env (npm run setup:secrets), or your object store's own keys (docs/deployment.md).";
+}
+
 /**
  * Why the isolated document parser cannot be launched, or [] when it can. On
  * Linux it runs through prlimit; an image without util-linux otherwise boots
@@ -272,12 +298,40 @@ export function storagePublicEndpointWarnings(
 export function extractionLauncherWarnings(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  backendUserId: number | null = process.getuid?.() ?? null,
+  helperProblem: (helper: string, uid: number) => string | null = parserHelperProblem,
 ): string[] {
+  const warnings: string[] = [];
   const launcher = extractionIsolated(env) ? extractionLauncher(platform) : null;
-  if (!launcher || onPath(launcher, env.PATH)) return [];
-  return [
-    `${launcher} was not found on PATH: text extraction and DOCX uploads will fail. Install util-linux (the official backend image includes it; docs/deployment.md). Extraction recovers without a restart once it is on PATH.`,
-  ];
+  if (launcher && !onPath(launcher, env.PATH)) {
+    warnings.push(
+      `${launcher} was not found on PATH: text extraction and DOCX uploads will fail. Install util-linux (the official backend image includes it; docs/deployment.md). Extraction recovers without a restart once it is on PATH.`,
+    );
+  }
+  if (!extractionIsolated(env) || platform === "win32") return warnings;
+  const parserUser = extractionUserId(env);
+  const helper = env.MIKE_PARSER_HELPER?.trim();
+  if (helper && backendUserId === 0) {
+    warnings.push("The backend runs as root, so a bug that allows code execution in it controls the container. The official image runs it as mike-backend (10002); remove the user override (for example `user: root` in Compose).");
+  }
+  if (env.EXTRACTION_USER_ID?.trim() && parserUser === null) {
+    warnings.push("EXTRACTION_USER_ID must be the numeric id of a user other than root; the document parser runs as the backend's own user.");
+  } else if (parserUser !== null && backendUserId === parserUser) {
+    warnings.push(`The backend runs as the parser user (EXTRACTION_USER_ID=${parserUser}), so the document parser and LibreOffice share its user and a file that exploits a parser bug could read the backend's secrets. Run the backend as a user of its own (the official image runs it as mike-backend).`);
+  } else if (parserUser !== null && backendUserId !== 0 && !helper) {
+    warnings.push(`EXTRACTION_USER_ID is set, but this backend is neither root nor has the backend image's helper (MIKE_PARSER_HELPER), so it cannot start the document parser or LibreOffice as user ${parserUser}: text extraction, DOCX uploads and Office conversion will fail. Use the official image, run the backend as root, or unset EXTRACTION_USER_ID.`);
+  } else if (parserUser !== null && backendUserId !== 0 && helper) {
+    const problem = helperProblem(helper, parserUser);
+    if (problem) {
+      warnings.push(`The backend cannot start the document parser or LibreOffice as user ${parserUser}, so text extraction, DOCX uploads and Office conversion will fail: ${problem} See "The parser's own user" in docs/deployment.md for what the container runtime must allow.`);
+    }
+  } else if (parserUser === null && backendUserId === 0) {
+    warnings.push("The document parser runs as root, like the backend, so a file that exploits a parser bug could read the backend's secrets. Set EXTRACTION_USER_ID to an unprivileged user's id (the official image sets it; docs/deployment.md).");
+  }
+  if (env.SOFFICE_JAIL_DIR?.trim() && platform === "linux" && !helper && (backendUserId !== 0 || parserUser === null)) {
+    warnings.push("SOFFICE_JAIL_DIR is set, but LibreOffice is only confined to it by a backend running as root with EXTRACTION_USER_ID set: it runs in the backend's own filesystem and can read any file its user can (docs/deployment.md).");
+  }
+  return warnings;
 }
 
 // Resolved the way spawn() will (no shell); empty entries are skipped rather
@@ -295,6 +349,25 @@ function onPath(name: string, pathValue = ""): boolean {
   });
 }
 
+/**
+ * The first of the URLs users reach this deployment by that is not a
+ * loopback address, or null while it serves only the machine it runs on. An
+ * unparsable value is not known to be loopback.
+ */
+function nonLoopbackPublicUrl(env: NodeJS.ProcessEnv): string | null {
+  for (const name of ["FRONTEND_URL", "API_PUBLIC_URL"] as const) {
+    const raw = env[name]?.trim();
+    if (!raw) continue;
+    try {
+      if (LOOPBACK_HOST.test(new URL(raw).hostname)) continue;
+    } catch {
+      // Fall through: not known to be loopback.
+    }
+    return name;
+  }
+  return null;
+}
+
 // Every Supabase demo key is a JWT with `iss: "supabase-demo"`, signed with
 // the demo secret published in Supabase's own docs.
 function isSupabaseDemoKey(value: string | undefined): boolean {
@@ -308,6 +381,27 @@ function isSupabaseDemoKey(value: string | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+// Why validateRuntimeConfiguration rejected a setting, as a fixed code read
+// from its own message. Error reports carry the code beside the field name,
+// because the message itself (and the value, and its length) never leaves
+// the process: without it a placeholder, a short value and a missing one
+// looked the same from outside (MIKE-BACKEND-5M).
+const CONFIGURATION_REASONS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/ is still set to the \.env\.example placeholder/, "placeholder"],
+  [/ must contain at least \d+ characters/, "too_short"],
+  [/ is required/, "missing"],
+  [/ is a published Supabase demo key/, "demo_key"],
+  [/ must use https in production/, "not_https"],
+  [/ must be an absolute URL| must use http or https/, "malformed"],
+];
+
+function configurationReason(issue: string): string {
+  return (
+    CONFIGURATION_REASONS.find(([pattern]) => pattern.test(issue))?.[1] ??
+    "invalid"
+  );
 }
 
 /**
@@ -376,11 +470,14 @@ export function validateRuntimeConfiguration(
     );
   }
 
-  if (env.NODE_ENV === "production") {
-    // docker-compose.yml and `supabase start` ship anon/service_role JWTs
-    // signed with Supabase's published demo secret. A server that accepts
-    // them accepts a service_role token anyone can mint, which bypasses
-    // row-level security on every document.
+  // `supabase start` ships anon/service_role JWTs signed with Supabase's
+  // published demo secret (docker-compose.yml did too). A Supabase that
+  // accepts them accepts a service_role token anyone can mint, which bypasses
+  // row-level security on every document. They are tolerated only for a
+  // development stack that serves its own machine: production, or a public
+  // URL anywhere else, means others can reach the gateway as well.
+  const publicUrl = nonLoopbackPublicUrl(env);
+  if (env.NODE_ENV === "production" || publicUrl) {
     const supabaseKeyNames = [
       "SUPABASE_SECRET_KEY",
       env.SUPABASE_PUBLISHABLE_KEY?.trim()
@@ -388,11 +485,12 @@ export function validateRuntimeConfiguration(
         : "SUPABASE_ANON_KEY",
     ];
     for (const name of supabaseKeyNames) {
-      if (isSupabaseDemoKey(env[name])) {
-        errors.push(
-          `${name} is a published Supabase demo key; use your Supabase project's own keys in production (for a local run, set NODE_ENV=development; docs/deployment.md)`,
-        );
-      }
+      if (!isSupabaseDemoKey(env[name])) continue;
+      errors.push(
+        env.NODE_ENV === "production"
+          ? `${name} is a published Supabase demo key; use your Supabase project's own keys in production (for a local run, set NODE_ENV=development; docs/deployment.md)`
+          : `${name} is a published Supabase demo key, and ${publicUrl} is not a loopback address, so anyone who can reach the Supabase gateway could sign a service_role token. For the bundled Compose Supabase, run npm run setup:secrets; otherwise use your Supabase project's own keys (docs/deployment.md)`,
+      );
     }
   }
 
@@ -405,6 +503,9 @@ export function validateRuntimeConfiguration(
       'LLM_PROVIDER_DATA_RETENTION must be "deny" (the default) or "allow"',
     );
   }
+
+  const storageCredentialError = defaultStorageCredentialError(env);
+  if (storageCredentialError) errors.push(storageCredentialError);
 
   const errorsBeforeProductionChecks = errors.length;
   if (env.NODE_ENV === "production") {
@@ -452,6 +553,12 @@ export function validateRuntimeConfiguration(
           "For a local run over http, set NODE_ENV=development instead; " +
           "docker compose does this by default. See docs/deployment.md."
         : "";
+    // The first issue listed for a field is the one its reason describes.
+    const configurationReasons: Record<string, string> = {};
+    for (const issue of errors) {
+      const field = issue.match(/^[A-Z_]+/)?.[0];
+      if (field) configurationReasons[field] ??= configurationReason(issue);
+    }
     throw Object.assign(
       new Error(
         `Backend authentication configuration is invalid:\n- ${errors.join("\n- ")}${hint}`,
@@ -459,11 +566,9 @@ export function validateRuntimeConfiguration(
       {
         code: "configuration_invalid",
         // Field names only: never configuration values or validation prose.
-        configurationFields: [
-          ...new Set(
-            errors.map((issue) => issue.match(/^[A-Z_]+/)?.[0]).filter(Boolean),
-          ),
-        ],
+        configurationFields: Object.keys(configurationReasons),
+        // A fixed code per field (CONFIGURATION_REASONS), for the same reason.
+        configurationReasons,
       },
     );
   }

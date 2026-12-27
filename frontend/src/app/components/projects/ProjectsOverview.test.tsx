@@ -116,11 +116,16 @@ describe("ProjectsOverview tabs", () => {
         );
     });
 
-    it("sets the whole page on one glass sheet, its header and toolbar pills without glass of their own", () => {
+    it("is off the sheet: its header's buttons have their own pill, its toolbar's none", () => {
         const { container } = render(<ProjectsOverview />);
-        const sheet = container.querySelector('[data-slot="page-sheet"]');
-        expect(sheet).toHaveClass("liquid-glass-float", "md:rounded-2xl");
-        expect(sheet).toContainElement(
+        expect(
+            container.querySelector('[data-slot="page-sheet"]'),
+        ).not.toBeInTheDocument();
+        expect(container.firstElementChild).toHaveAttribute(
+            "data-slot",
+            "open-page",
+        );
+        expect(container.firstElementChild).toContainElement(
             screen.getByRole("heading", { name: "Projects" }),
         );
         const toolbarPill = screen.getAllByRole("button").find(
@@ -131,7 +136,7 @@ describe("ProjectsOverview tabs", () => {
             screen
                 .getByRole("button", { name: "New project" })
                 .closest("[data-surface]"),
-        ).toHaveAttribute("data-surface", "plain");
+        ).toHaveAttribute("data-surface", "subtle");
     });
 
     it.each([1, 2])("matches toolbar and right-click actions for %i selected projects", async (count) => {

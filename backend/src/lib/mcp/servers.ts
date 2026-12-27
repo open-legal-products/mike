@@ -2,10 +2,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { ConnectorApprovalItem } from "@mike/contracts";
 import type { OpenAIToolSchema } from "../llm";
-import { type ConnectorOwner, workspaceFilter } from "../connectorOwner";
+import { type ConnectorOwner, requiresWriteApproval, workspaceFilter } from "../connectorOwner";
 import { AppError } from "../appError";
 import { reportError } from "../observability/sentry";
 import { createServerSupabase } from "../supabase";
+import { recordStoredCredentialUse } from "../storedCredentials";
 import {
     authConfigPatch,
     decryptAuthConfig,
@@ -61,6 +62,7 @@ async function withMcpClient<T>(
 ): Promise<T> {
     await validateRemoteMcpUrl(connector.server_url);
     const authConfig = decryptAuthConfig(connector);
+    recordStoredCredentialUse(db, "user_mcp_connectors", connector.id);
     const authProvider =
         connector.auth_type === "oauth"
             ? new DbMcpOAuthProvider(
@@ -324,6 +326,7 @@ export async function updateUserMcpConnector(
 }
 
 export async function completeUserMcpConnectorOAuth(
+    completingUserId: string,
     state: string,
     code: string,
     db: Db = createServerSupabase(),
@@ -333,6 +336,7 @@ export async function completeUserMcpConnectorOAuth(
     connector: McpConnectorSummary;
 }> {
     const completed = await completeMcpConnectorOAuthAuthorization(
+        completingUserId,
         state,
         code,
         db,
@@ -577,7 +581,7 @@ export async function planMcpToolCall(
     const { connector, tool } = resolved;
     if (
         !mcpToolRequiresWriteAccess(tool) ||
-        connector.require_write_approval === false
+        !requiresWriteApproval(owner, connector.require_write_approval)
     )
         return { type: "run" };
     if (JSON.stringify(args).length > MAX_APPROVAL_ARGUMENT_CHARS) {
@@ -775,7 +779,7 @@ async function callResolvedTool(
                     );
                 if (
                     mcpToolRequiresWriteAccess(current.tool) &&
-                    current.connector.require_write_approval !== false &&
+                    requiresWriteApproval(owner, current.connector.require_write_approval) &&
                     !approvedFingerprint
                 )
                     throw new Error(

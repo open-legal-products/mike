@@ -2,6 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import OnboardingInvitationsPage from "./page";
+import { resetInvitationsStepForTests } from "@/app/onboarding/invitationsStep";
 
 const mocks = vi.hoisted(() => ({
     push: vi.fn(),
@@ -34,6 +35,7 @@ describe("OnboardingInvitationsPage", () => {
         mocks.list.mockResolvedValue([invitation]);
         mocks.accept.mockResolvedValue({ org_id: "org", role: "member" });
         mocks.completeOnboarding.mockResolvedValue(true);
+        resetInvitationsStepForTests();
     });
 
     it("waits for invitations and acceptance before continuing to the model step", async () => {
@@ -76,6 +78,21 @@ describe("OnboardingInvitationsPage", () => {
         expect(await screen.findByText(/You have no pending invitations/)).toBeVisible();
         await user.click(screen.getByRole("button", { name: "Continue" }));
         expect(mocks.push).toHaveBeenCalledWith("/onboarding/models");
+    });
+
+    it("offers a retry when invitations could not be loaded", async () => {
+        mocks.list.mockRejectedValueOnce(new Error("offline"));
+        const user = userEvent.setup();
+        render(<OnboardingInvitationsPage />);
+        await user.click(await screen.findByRole("button", { name: "Try again" }));
+        expect(await screen.findByRole("button", { name: "Accept Example LLP" })).toBeVisible();
+        expect(mocks.list).toHaveBeenCalledTimes(2);
+    });
+
+    it("records that the step is one of this run once it is reached", async () => {
+        render(<OnboardingInvitationsPage />);
+        await screen.findByRole("button", { name: "Accept Example LLP" });
+        expect(window.sessionStorage.getItem("mike.onboardingInvitationsStep.user-1")).toBe("shown");
     });
 
     it("allows returning to practice without completing onboarding", async () => {

@@ -9,6 +9,7 @@ import { WorkspaceProvider } from "@/app/contexts/WorkspaceContext";
 import { SidebarContext } from "@/app/contexts/SidebarContext";
 import { PageChromeContext } from "@/app/contexts/PageChromeContext";
 import { AppSidebar } from "@/app/components/shared/AppSidebar";
+import { DesktopTitlebar } from "@/app/components/shared/DesktopTitlebar";
 import { useResponsiveSidebar } from "@/app/hooks/useResponsiveSidebar";
 import { useContentAreaInsets } from "@/app/hooks/useContentAreaInsets";
 import { preloadSidebarIcons } from "@/app/components/shared/AppSidebarSkeuoIcons";
@@ -102,7 +103,8 @@ export default function MikeLayout({
                 <PageChromeContext.Provider value={pageChromeValue}>
                     <SidebarContext.Provider value={sidebarValue}>
                         <div className="h-dvh flex flex-col bg-app-background">
-                            <div className="flex-1 flex min-w-0 overflow-visible">
+                            <DesktopTitlebar />
+                            <div className="flex-1 flex min-h-0 min-w-0 overflow-visible">
                                 <AppSidebar
                                     isOpen={isSidebarOpen}
                                     onToggle={handleSidebarToggle}
@@ -110,13 +112,13 @@ export default function MikeLayout({
                                 <div
                                     ref={contentAreaRef}
                                     data-slot="content-area"
-                                    className="flex-1 flex flex-col h-dvh md:overflow-hidden relative w-full"
+                                    className="flex-1 flex flex-col h-(--app-viewport-height) md:overflow-hidden relative w-full"
                                 >
                                     {/* Mobile header */}
                                     <div
                                         data-slot="mobile-header"
                                         className={cn(
-                                            "z-30 flex items-center gap-3 overflow-visible px-4 md:hidden",
+                                            "z-30 flex items-center gap-3 overflow-visible px-3 md:hidden",
                                             isChatPage
                                                 ? "pointer-events-none fixed inset-x-0 top-0 bg-transparent pb-2 pt-3"
                                                 : "relative shrink-0 pb-2 pt-3",

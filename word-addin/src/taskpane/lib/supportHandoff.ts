@@ -32,12 +32,12 @@ export interface SupportContext {
   userAgent?: string;
 }
 
-/** Both steps worked: the draft is open and the block is on the clipboard. */
-export const SUPPORT_DRAFT_AND_CLIPBOARD_MESSAGE =
-  "Email draft opened — the details are also on your clipboard";
+/** The draft opened; with the clipboard refused, this title is the notice. */
+export const SUPPORT_DRAFT_TITLE = "Email draft opened";
 
-/** The draft opened, but the clipboard was refused. */
-export const SUPPORT_DRAFT_MESSAGE = "Email draft opened";
+/** Under the draft's title when the block was copied as well. */
+export const SUPPORT_CLIPBOARD_TOO_MESSAGE =
+  "The support details are also on your clipboard.";
 
 /**
  * The block the user pastes into the support form. Pure and fully
@@ -60,7 +60,10 @@ export function buildSupportDiagnostics(
 
 export interface SupportHandoffResult {
   tone: "success" | "info";
-  message: string;
+  /** The notice's short headline. */
+  title: string;
+  /** The sentence under it, when there is more to say. */
+  message?: string;
   /**
    * Present only when neither the draft nor the clipboard worked: the block
    * goes on screen so the user can select and copy it by hand.
@@ -83,18 +86,23 @@ export function supportHandoffResult(args: {
 }): SupportHandoffResult {
   if (args.opened) {
     return args.copied
-      ? { tone: "success", message: SUPPORT_DRAFT_AND_CLIPBOARD_MESSAGE }
-      : { tone: "success", message: SUPPORT_DRAFT_MESSAGE };
+      ? {
+          tone: "success",
+          title: SUPPORT_DRAFT_TITLE,
+          message: SUPPORT_CLIPBOARD_TOO_MESSAGE,
+        }
+      : { tone: "success", title: SUPPORT_DRAFT_TITLE };
   }
   if (args.copied) {
     return {
       tone: "info",
-      message: `Email ${SUPPORT_EMAIL} — the details are on your clipboard`,
+      title: "Details copied",
+      message: `Paste them into an email to ${SUPPORT_EMAIL}.`,
     };
   }
   return {
     tone: "info",
-    message: `Email ${SUPPORT_EMAIL}`,
+    title: `Email ${SUPPORT_EMAIL}`,
     details: args.details,
   };
 }

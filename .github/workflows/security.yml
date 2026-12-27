@@ -4,13 +4,17 @@ on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review: a draft's checks are skipped until it is marked ready.
+    # closed: runs no job; the run only takes this workflow's concurrency
+    # group, which cancels the closed or merged PR's unfinished runs.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
 
 # Don't pile up runs on rapid pushes to the same PR: a new push cancels the
 # superseded run so it stops holding job slots (the org's concurrent-job cap is
 # shared by every workflow). Pushes to main each get their own group (keyed by
 # sha) and are never cancelled.
 concurrency:
-  group: security-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: security-${{ github.event_name == 'push' && github.sha || github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 # Least privilege for the job token: this workflow only reads the repo and
@@ -26,17 +30,18 @@ jobs:
   # printed the same "passed" as "we checked and it is clean" — and it runs
   # against stub servers, so it needs no network and no install. Kept as its
   # own job rather than a step in the matrix below so it runs once, and so a
-  # broken gate is legible as a broken gate rather than as four failing
+  # broken gate is legible as a broken gate rather than as five failing
   # workspace audits.
   audit-gate-tests:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          check-latest: true
       - name: Audit gate self-tests
         run: node --test scripts/audit-gate.test.mjs
 
@@ -50,24 +55,25 @@ jobs:
   # the upstream releases that let entries be removed.
   dependency-audit:
     # Runs here and in forks; skipped in copies such as the Vercel Deploy button makes (docs/vercel.md).
-    if: github.repository == 'open-legal-products/mike' || github.event.repository.fork
+    if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     strategy:
       # Report every affected workspace; one vulnerable tree must not cancel
       # the remaining audits and hide other updates that need attention.
       fail-fast: false
       # npm throttles concurrent advisory requests from one runner egress IP.
-      # Serialize the four lockfile scans so one workspace cannot force the
+      # Serialize the five lockfile scans so one workspace cannot force the
       # others onto the retired quick-audit endpoint or into a timeout.
       max-parallel: 1
       matrix:
         # Every directory with its own package-lock.json gets a gate —
-        # including the repo root (Playwright e2e tooling) and word-addin,
-        # which are just as much shipped-to-developers code as the two
-        # server/web workspaces. `find . -name package-lock.json -not -path
-        # '*/node_modules/*'` must return exactly these four; a fifth tree
-        # arriving without a row here is the failure mode this comment
-        # exists to prevent.
+        # including the repo root (Playwright e2e tooling), word-addin and
+        # desktop, which are just as much shipped-to-developers code as the
+        # two server/web workspaces. `find . -name package-lock.json -not
+        # -path '*/node_modules/*'` must return exactly these five; a sixth
+        # tree arriving without a row here is the failure mode this comment
+        # exists to prevent (desktop was that tree for a while: it had no
+        # row, and 56 high/critical advisories by the time it got one).
         include:
           - workspace: root
             dir: "."
@@ -77,6 +83,8 @@ jobs:
             dir: frontend
           - workspace: word-addin
             dir: word-addin
+          - workspace: desktop
+            dir: desktop
     name: dependency-audit (${{ matrix.workspace }})
     defaults:
       run:
@@ -89,5 +97,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          check-latest: true
       - name: Dependency security audit
         run: node "$GITHUB_WORKSPACE/scripts/audit-gate.mjs"

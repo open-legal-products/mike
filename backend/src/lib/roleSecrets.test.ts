@@ -1,0 +1,209 @@
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  assertRoleSecrets,
+  missingRoleSecrets,
+  parseRoles,
+  processRoles,
+  scopeEnvironment,
+  secretsForRole,
+  withheldSecrets,
+} from "./roleSecrets";
+
+const EVERYTHING: NodeJS.ProcessEnv = {
+  NODE_ENV: "production",
+  FRONTEND_URL: "https://mike.example",
+  LLM_MAX_OUTPUT_TOKENS: "4096",
+  SUPABASE_SECRET_KEY: "service",
+  SUPABASE_PUBLISHABLE_KEY: "publishable",
+  AUTH_HANDOFF_ENCRYPTION_SECRET: "handoff",
+  DOWNLOAD_SIGNING_SECRET: "download",
+  USER_API_KEYS_ENCRYPTION_SECRET: "user-keys",
+  ANTHROPIC_API_KEY: "model",
+  R2_SECRET_ACCESS_KEY: "storage",
+  MIKE_SKILLS_GITHUB_TOKEN: "github",
+  DATABASE_URL: "postgres://user:password@db/postgres",
+  MIKE_ADMIN_PASSWORD: "admin",
+  POSTGRES_PASSWORD: "postgres",
+  // Named by an operator's model configuration; in no table.
+  ACME_MODEL_API_KEY: "custom",
+};
+
+function kept(roles: Parameters<typeof scopeEnvironment>[0]): string[] {
+  const env = { ...EVERYTHING };
+  scopeEnvironment(roles, env);
+  return Object.keys(env).sort();
+}
+
+describe("withheldSecrets", () => {
+  it("keeps the worker's secrets and drops the API's sign-in ones", () => {
+    const names = kept(["worker"]);
+    expect(names).toContain("ANTHROPIC_API_KEY");
+    expect(names).toContain("USER_API_KEYS_ENCRYPTION_SECRET");
+    expect(names).not.toContain("AUTH_HANDOFF_ENCRYPTION_SECRET");
+    expect(names).not.toContain("SUPABASE_PUBLISHABLE_KEY");
+  });
+
+  it("keeps direct database access and setup credentials away from serving roles", () => {
+    for (const roles of [["api"], ["worker"], ["api", "worker"]] as const) {
+      const names = kept(roles);
+      expect(names).not.toContain("DATABASE_URL");
+      expect(names).not.toContain("MIKE_ADMIN_PASSWORD");
+      expect(names).not.toContain("POSTGRES_PASSWORD");
+      expect(names).not.toContain("MIKE_SKILLS_GITHUB_TOKEN");
+    }
+  });
+
+  it("gives a process running two roles both sets", () => {
+    const names = kept(["api", "worker"]);
+    expect(names).toContain("AUTH_HANDOFF_ENCRYPTION_SECRET");
+    expect(names).toContain("ANTHROPIC_API_KEY");
+  });
+
+  it("leaves a serving role the variables it does not know", () => {
+    expect(kept(["api"])).toContain("ACME_MODEL_API_KEY");
+    expect(kept(["worker"])).toContain("ACME_MODEL_API_KEY");
+  });
+
+  it("gives the skill sync storage and GitHub, and no model or encryption key", () => {
+    expect(kept(["skill-sync"])).toEqual([
+      "DOWNLOAD_SIGNING_SECRET",
+      "FRONTEND_URL",
+      "LLM_MAX_OUTPUT_TOKENS",
+      "MIKE_SKILLS_GITHUB_TOKEN",
+      "NODE_ENV",
+      "R2_SECRET_ACCESS_KEY",
+      "SUPABASE_SECRET_KEY",
+    ]);
+  });
+
+  it("gives the CORS step no secret at all, listed or not", () => {
+    expect(kept(["storage-cors"])).toEqual([
+      "FRONTEND_URL",
+      "LLM_MAX_OUTPUT_TOKENS",
+      "NODE_ENV",
+    ]);
+    expect(secretsForRole("storage-cors")).toEqual([]);
+  });
+
+  it("gives migrations the database and no application secret", () => {
+    const names = kept(["bootstrap"]);
+    expect(names).toContain("DATABASE_URL");
+    expect(names).not.toContain("ANTHROPIC_API_KEY");
+    expect(names).not.toContain("USER_API_KEYS_ENCRYPTION_SECRET");
+    expect(names).not.toContain("ACME_MODEL_API_KEY");
+  });
+
+  it("reports names only for variables that are set", () => {
+    expect(withheldSecrets(["api"], { NODE_ENV: "production" })).toEqual([]);
+  });
+});
+
+describe("assertRoleSecrets", () => {
+  it("accepts a role that has what it needs and ignores the rest", () => {
+    expect(() =>
+      assertRoleSecrets("skill-sync", { SUPABASE_SECRET_KEY: "service" }),
+    ).not.toThrow();
+  });
+
+  it("names every missing secret, without a value", () => {
+    let thrown: unknown;
+    try {
+      assertRoleSecrets("worker", { NODE_ENV: "production", SUPABASE_SECRET_KEY: " " });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({
+      code: "configuration_invalid",
+      configurationFields: [
+        "SUPABASE_SECRET_KEY",
+        "DOWNLOAD_SIGNING_SECRET",
+        "USER_API_KEYS_ENCRYPTION_SECRET",
+      ],
+      configurationReasons: { SUPABASE_SECRET_KEY: "missing" },
+    });
+    expect((thrown as Error).message).toContain("The worker role cannot start without");
+  });
+
+  it("asks for the signing and encryption secrets only in production", () => {
+    expect(missingRoleSecrets("worker", { SUPABASE_SECRET_KEY: "service" })).toEqual([]);
+  });
+});
+
+describe("processRoles", () => {
+  const api = { entry: "index.js", mainThread: true };
+  it("reads the role from how the process was started", () => {
+    expect(processRoles({ ...api, workersMode: undefined })).toEqual(["api", "worker"]);
+    expect(processRoles({ ...api, workersMode: "inline" })).toEqual(["api", "worker"]);
+    expect(processRoles({ ...api, workersMode: "none" })).toEqual(["api"]);
+    expect(processRoles({ entry: "worker.js", mainThread: true, workersMode: "none" })).toEqual(["worker"]);
+    expect(processRoles({ entry: "syncSkills.js", mainThread: true, workersMode: undefined })).toEqual(["skill-sync"]);
+    expect(processRoles({ entry: "index.js", mainThread: false, workersMode: undefined })).toEqual(["worker"]);
+  });
+});
+
+describe("parseRoles", () => {
+  it("refuses a role it does not know", () => {
+    expect(parseRoles("api, worker")).toEqual(["api", "worker"]);
+    expect(() => parseRoles("apy")).toThrow(/unknown role 'apy'/);
+    expect(() => parseRoles("")).toThrow(/no role given/);
+  });
+});
+
+// The launcher itself, staged the way the image lays it out: scripts/ beside
+// dist/. The staged helper loads the TypeScript source, so this needs no build.
+const BACKEND = path.resolve(__dirname, "../..");
+
+describe.skipIf(process.platform === "win32")("scripts/run-role.sh", () => {
+  let appDir: string;
+  let launcher: string;
+
+  beforeAll(() => {
+    appDir = mkdtempSync(path.join(os.tmpdir(), "run-role-"));
+    mkdirSync(path.join(appDir, "scripts"));
+    mkdirSync(path.join(appDir, "dist"));
+    launcher = path.join(appDir, "scripts/run-role.sh");
+    copyFileSync(path.join(BACKEND, "scripts/run-role.sh"), launcher);
+    writeFileSync(
+      path.join(appDir, "dist/roleEnvironment.js"),
+      `require(${JSON.stringify(require.resolve("tsx/cjs"))});\n` +
+        `require(${JSON.stringify(path.join(BACKEND, "src/roleEnvironment.ts"))});\n`,
+    );
+  });
+  afterAll(() => rmSync(appDir, { recursive: true, force: true }));
+
+  function run(role: string, extra: NodeJS.ProcessEnv = {}) {
+    return spawnSync("bash", [launcher, role, "env"], {
+      env: { PATH: process.env.PATH, ...EVERYTHING, ...extra },
+      encoding: "utf8",
+    });
+  }
+  const names = (stdout: string) =>
+    stdout.split("\n").map((line) => line.split("=")[0]).filter(Boolean);
+
+  it("starts the command without the secrets the role is not granted", () => {
+    const result = run("worker");
+    expect(result.status).toBe(0);
+    expect(names(result.stdout)).toContain("ANTHROPIC_API_KEY");
+    expect(names(result.stdout)).toContain("FRONTEND_URL");
+    expect(names(result.stdout)).not.toContain("AUTH_HANDOFF_ENCRYPTION_SECRET");
+    expect(names(result.stdout)).not.toContain("DATABASE_URL");
+  });
+
+  it("picks the serving roles from WORKERS_MODE", () => {
+    expect(names(run("serving").stdout)).toContain("AUTH_HANDOFF_ENCRYPTION_SECRET");
+    const apiOnly = names(run("serving", { WORKERS_MODE: "none" }).stdout);
+    expect(apiOnly).toContain("AUTH_HANDOFF_ENCRYPTION_SECRET");
+    expect(apiOnly).not.toContain("MIKE_SKILLS_GITHUB_TOKEN");
+  });
+
+  it("runs nothing for a role it does not know", () => {
+    const result = run("apy");
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("unknown role 'apy'");
+  });
+});

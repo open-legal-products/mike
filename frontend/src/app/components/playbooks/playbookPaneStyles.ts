@@ -1,9 +1,8 @@
 import { EDITOR_SURFACE_CLASS } from "@/app/components/ui/liquid-surface";
 
 /**
- * A playbook pane's surface: a flat glass card on a small screen, and from md
- * up, on the page's sheet, no card at all (globals.css clears it), so the
- * panes sit flat on the sheet with a line between them.
+ * A playbook pane's surface: a flat glass card. `playbook-pane` marks it for
+ * globals.css, which joins two side by side into one card.
  */
 export const PLAYBOOK_PANE_SURFACE_CLASS = `playbook-pane ${EDITOR_SURFACE_CLASS}`;
 

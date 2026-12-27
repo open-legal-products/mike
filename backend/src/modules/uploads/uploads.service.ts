@@ -10,6 +10,8 @@
 //   uploads.access.ts     — destination authorization
 //   uploads.sessions.ts   — session lifecycle: create, sign, seal, cancel
 //   uploads.processing.ts — the worker that turns sealed bytes into documents
+//   uploads.claimLoop.ts  — how that worker polls for jobs and fills its slots
+//   uploads.wake.ts       — the API's "a job was queued" signal to the worker
 //   uploads.routes.ts     — the HTTP layer over the above (imports its
 //                           siblings directly, like every other module)
 

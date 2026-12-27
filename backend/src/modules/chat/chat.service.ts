@@ -3,6 +3,7 @@ export {
   getAccessibleChat,
 } from "./chat.access";
 export { getChatMessages } from "./chat.messages";
+export { preloadDesktopJournal, recoverDesktopChatTurns } from "./chat.desktopJournal";
 export {
   listChats,
   createChat,
@@ -47,7 +48,7 @@ export {
   userMessageStamper,
   type MessageTimeContext,
   buildUserPersonalisationPrompt,
-  buildWorkflowStore,
+  buildSkillStore,
   attachPriorReasoning,
   createAssistantHistoryLoader,
   enrichWithPriorEvents,

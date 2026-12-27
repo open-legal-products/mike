@@ -19,8 +19,8 @@ interface PlaybookModalProps {
 }
 
 /**
- * Picks a playbook to run on the next message, laid out like the workflow
- * picker (WorkflowModal) and listing what the web picker lists: the
+ * Picks a playbook to run on the next message, laid out like the skill
+ * picker (SkillModal) and listing what the web picker lists: the
  * Personal playbooks the user can open.
  */
 export function PlaybookModal({

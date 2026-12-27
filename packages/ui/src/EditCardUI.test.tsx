@@ -27,6 +27,10 @@ describe("EditCardUI", () => {
         expect(screen.getByLabelText("Tracked change 2")).toHaveTextContent(
             "2",
         );
+        // The change's slab is less rounded than a standalone text slab.
+        const slab = screen.getByText("new text").parentElement;
+        expect(slab).toHaveClass("rounded-md");
+        expect(slab).not.toHaveClass("rounded-xl");
         expect(screen.getByLabelText("Tracked change 2")).toHaveClass(
             "self-start",
             "mt-0.5",

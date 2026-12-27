@@ -1,8 +1,9 @@
 # Dependabot proposes updates; maintainers review and merge after CI passes.
-# Group names appear in PR titles and make the review order explicit:
-# priority-1 security fixes, priority-2 production, priority-3 development/tools.
-# Routine updates stay grouped weekly. Security updates are advisory-driven and
-# do not wait for this weekly schedule or the version-update cooldown.
+# Routine version updates arrive as weekly batches: across every npm workspace,
+# one pull request for minor and patch updates and one for majors, plus one
+# for GitHub Actions. A release must be a week old before it is proposed.
+# Security updates are advisory-driven: they are raised as soon as an advisory
+# is published and do not wait for the weekly schedule.
 #
 # REQUIRED REPOSITORY SETTINGS (an admin must enable both):
 # Settings -> Advanced Security -> Dependabot alerts AND security updates.
@@ -11,100 +12,59 @@
 
 version: 2
 updates:
-  # Repo root — Playwright e2e tooling with its own package-lock.json
+  # Every npm workspace, each with its own package-lock.json. Listing them in
+  # one entry lets a group span all of them, so the week's version updates are
+  # two pull requests in total instead of two per workspace.
   - package-ecosystem: "npm"
-    directory: "/"
+    directories:
+      - "/" # Playwright e2e tooling
+      - "/backend"
+      - "/frontend"
+      - "/word-addin"
+      # Electron is a devDependency of the desktop app, yet it is the runtime
+      # the packaged app ships: review an Electron bump as a production change.
+      - "/desktop"
     schedule:
       interval: "weekly"
       day: "monday"
-    open-pull-requests-limit: 10
-    groups:
-      priority-1-security-fixes:
-        applies-to: security-updates
-        patterns: ["*"]
-      priority-3-development:
-        applies-to: version-updates
-        dependency-type: "development"
-      priority-2-production:
-        applies-to: version-updates
-        dependency-type: "production"
-
-  # Backend workspace
-  - package-ecosystem: "npm"
-    directory: "/backend"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 10
-    groups:
-      # One PR per batch of CVE fixes instead of one PR per advisory
-      priority-1-security-fixes:
-        applies-to: security-updates
-        patterns: ["*"]
-      # Routine version bumps arrive as (at most) two grouped weekly PRs —
-      # one for dev deps, one for production deps — never as a flood of
-      # per-package PRs.
-      priority-3-development:
-        applies-to: version-updates
-        dependency-type: "development"
-      priority-2-production:
-        applies-to: version-updates
-        dependency-type: "production"
-
-  # Frontend workspace
-  - package-ecosystem: "npm"
-    directory: "/frontend"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     ignore:
-      # TypeScript 7 runs the typecheck as `@typescript/native`. The plain
-      # `typescript` package stays on 5.x for typescript-eslint (which refuses
-      # to load under TS 7), next build and the architecture test, all of which
-      # need the compiler's JavaScript API that TS 7 no longer ships.
+      # TypeScript 7 runs the frontend typecheck as `@typescript/native`. The
+      # plain `typescript` package stays on 5.x there for typescript-eslint
+      # (which refuses to load under TS 7), next build and the architecture
+      # test, all of which need the compiler's JavaScript API that TS 7 no
+      # longer ships. An entry's ignore rules cover all of its directories, so
+      # a TypeScript major is a manual upgrade in every workspace.
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
     groups:
-      priority-1-security-fixes:
+      security-fixes:
         applies-to: security-updates
         patterns: ["*"]
-      priority-3-development:
+      weekly-npm:
         applies-to: version-updates
-        dependency-type: "development"
-      priority-2-production:
-        applies-to: version-updates
-        dependency-type: "production"
-
-  # Word add-in — its own lockfile, its own CI job (.github/workflows/
-  # word-addin.yml), and its own advisory surface
-  - package-ecosystem: "npm"
-    directory: "/word-addin"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 10
-    groups:
-      priority-1-security-fixes:
-        applies-to: security-updates
         patterns: ["*"]
-      priority-3-development:
+        update-types: ["minor", "patch"]
+      # Majors can break the build, so they stay out of the routine batch.
+      weekly-npm-majors:
         applies-to: version-updates
-        dependency-type: "development"
-      priority-2-production:
-        applies-to: version-updates
-        dependency-type: "production"
+        patterns: ["*"]
+        update-types: ["major"]
 
-  # Keep the actions used by the security workflow pinned and current
+  # Keep the actions used by the workflows pinned and current
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
       day: "monday"
+    cooldown:
+      default-days: 7
     groups:
-      priority-1-security-fixes:
+      security-fixes:
         applies-to: security-updates
         patterns: ["*"]
-      priority-3-actions:
+      weekly-actions:
         applies-to: version-updates
         patterns: ["*"]

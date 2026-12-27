@@ -27,9 +27,12 @@ Application code imports the package's `src/index.ts` entry point:
 import { describeError, MODELS, serializeExcerpts } from "@mike/client";
 ```
 
-The Word webpack config also loads `src/releaseName.cjs`, the CommonJS twin
-of the exported release identity helper, by its source path: TypeScript and
-webpack aliases are not active while loading that config. Other files under
+The Word webpack config, `frontend/next.config.ts` and the backend build also
+load `src/releaseName.cjs`, the CommonJS twin of the exported release identity
+helper, by its source path: TypeScript and webpack aliases are not active
+while loading those configs, and its `resolveBuildIdentity` reads the
+`VERSION` file and the checkout's `.git`, so it stays out of the browser-safe
+entry point. Other files under
 `src/` that `index.ts` does not re-export are internal.
 
 ## Rules

@@ -240,7 +240,7 @@ tabularRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
         title,
         document_ids,
         columns_config,
-        workflow_id,
+        skill_id,
         project_id,
         org_id,
         document_grouping,
@@ -249,7 +249,7 @@ tabularRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
         title?: string;
         document_ids: string[];
         columns_config: { index: number; name: string; prompt: string }[];
-        workflow_id?: string;
+        skill_id?: string;
         project_id?: string;
         org_id?: unknown;
         document_grouping?: DocumentGrouping;
@@ -262,7 +262,7 @@ tabularRouter.post("/", requireAuth, asyncRoute(async (req, res) => {
         title,
         document_ids,
         columns_config,
-        workflow_id,
+        skill_id,
         project_id,
         org_id,
         document_grouping,
@@ -649,6 +649,11 @@ tabularRouter.post("/:reviewId/generate", requireAuth, asyncRoute(async (req, re
             cellMap,
             model: tabular_model,
             apiKeys: api_keys,
+            usage: {
+                userId,
+                orgId: (prepared.data.review.org_id as string | null) ?? null,
+                surface: "tabular_extract",
+            },
             generationId,
             abortSignal: generationSignal,
         });
@@ -1107,6 +1112,7 @@ tabularRouter.post("/:reviewId/chat", requireAuth, asyncRoute(async (req, res) =
     let assistantSaved = false;
     try {
         const { fullText, events, citations } = await runLLMStream({
+            usageSurface: "tabular_chat",
             onActivity: run?.touch,
             apiMessages,
             docStore: new Map(),
@@ -1170,6 +1176,7 @@ tabularRouter.post("/:reviewId/chat", requireAuth, asyncRoute(async (req, res) =
                 reviewTitle: clientReviewTitle ?? reviewTitle ?? null,
                 projectName: clientProjectName ?? null,
                 apiKeys: api_keys,
+                usage: { userId, orgId: orgId ?? null },
             });
             if (title) {
                 write(

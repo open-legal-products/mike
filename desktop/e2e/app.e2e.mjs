@@ -25,6 +25,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  LAUNCH_ARGS,
   completeOnboardingIfRequired,
   dismissFirstRunOverlay,
   packagedAppBinary,
@@ -83,7 +84,7 @@ const shot = async (page, name) => {
 
 const app = spawn(
   APP_BINARY,
-  [`--remote-debugging-port=${CDP_PORT}`, `--server-url=${SERVER_URL}`],
+  [`--remote-debugging-port=${CDP_PORT}`, `--server-url=${SERVER_URL}`, ...LAUNCH_ARGS],
   {
     stdio: "ignore",
     detached: false,
@@ -127,7 +128,7 @@ try {
   await shot(page, "01-login");
 
   // 2. Sign up a fresh user through the product UI (local stack autoconfirms),
-  //    then walk the four-step onboarding wizard signup now hands off to.
+  //    then walk the onboarding wizard signup now hands off to.
   await signUpThroughUi(page, { email: EMAIL, password: PASSWORD });
   // URL change alone can lie (a failed signup can still bounce through "/") —
   // signup succeeded is when we're off the auth pages entirely...

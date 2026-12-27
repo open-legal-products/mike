@@ -28,7 +28,7 @@ function hasImplicitOwnerAccess(
 
 export type OrgResourceKind =
     | "project"
-    | "workflow"
+    | "skill"
     | "playbook";
 
 export type OrgAccessOverrideRole = ProjectRole | "deny";
@@ -39,9 +39,9 @@ const CONFIG = {
         table: "project_org_access_overrides",
         resourceColumn: "project_id",
     },
-    workflow: {
-        table: "workflow_org_access_overrides",
-        resourceColumn: "workflow_id",
+    skill: {
+        table: "skill_org_access_overrides",
+        resourceColumn: "skill_id",
     },
     playbook: {
         table: "playbook_org_access_overrides",
@@ -158,7 +158,7 @@ export async function findOrgMembersByEmail(
  * public item, so neither can be given a role or denied there. Everyone else
  * in the organization can — and so can an organization owner on a PRIVATE
  * item, which is not theirs unless it is shared with them. Keep the target
- * lookup and this rule identical for project and workflow assignments (the
+ * lookup and this rule identical for project and skill assignments (the
  * database's validate_org_access_override enforces the same).
  * Callers still authorize the actor's access.manage permission first.
  */
@@ -220,7 +220,7 @@ export async function findAssignableOrgMembers(
 }
 
 /**
- * The people an organization's project or workflow concerns: everyone who can
+ * The people an organization's project or skill concerns: everyone who can
  * open it, with the role they hold, plus anyone walled off from it (`deny`).
  *
  * A member the item has not been shared with is NOT listed. In a private item
@@ -238,12 +238,12 @@ export async function listOrgAccessPeople(
         visibility: unknown;
         /**
          * What every member holds on a public item without an override.
-         * Projects and workflows give Editor; playbooks give Viewer.
+         * Projects and skills give Editor; playbooks give Viewer.
          */
         publicRole?: "editor" | "viewer";
         /**
          * Whether the organization's owners take over a private item with no
-         * Owner left. Projects and workflows do; playbooks do not.
+         * Owner left. Projects and skills do; playbooks do not.
          */
         ownerlessTakeover?: boolean;
     },

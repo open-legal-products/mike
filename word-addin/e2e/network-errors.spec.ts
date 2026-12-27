@@ -61,23 +61,23 @@ test("a rejected sign-in is stated in Mike's words, not GoTrue's", async ({
   await expect(alert).not.toContainText("HTTP 400");
 });
 
-test("a failed workflow load names the endpoint it could not reach", async ({
+test("a failed skill load names the endpoint it could not reach", async ({
   addin,
   page,
 }) => {
   addin.seedToken("seeded-jwt");
-  await page.route("**/workflows**", (route) => route.abort("failed"));
+  await page.route("**/skills**", (route) => route.abort("failed"));
   await addin.gotoTaskpane();
   await addin.expectAuthedShell();
 
   await page.getByRole("button", { name: "Open menu" }).click();
-  await page.getByRole("menuitem", { name: "Workflows" }).click();
+  await page.getByRole("menuitem", { name: "Skills" }).click();
 
   // The list says what happened, and the toast adds a Retry.
   await expect(
     page.getByText(/Mike couldn't reach the server at/).first(),
   ).toBeVisible();
   const toast = page.getByTestId("toast");
-  await expect(toast).toContainText("Couldn't load your workflows");
+  await expect(toast).toContainText("Couldn't load your skills");
   await expect(toast.getByRole("button", { name: "Retry" })).toBeVisible();
 });

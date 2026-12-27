@@ -29,6 +29,7 @@ import {
   type OrgPreferencesUpdate,
   type WebSearchBackend,
   type WebSearchSettings,
+  type WebSearchSettingsResponse,
 } from "@/app/lib/mikeApi";
 import { notifyError } from "@/app/lib/userFacingError";
 
@@ -60,12 +61,19 @@ const SEARCH_SERVICE_OPTIONS: SettingsSelectOption[] = WEB_SEARCH_BACKENDS.map(
   },
 );
 
+const DUCKDUCKGO_OPTION: SettingsSelectOption = {
+  value: "duckduckgo",
+  label: "DuckDuckGo",
+  description:
+    "Mike searches DuckDuckGo from this computer. No API key needed. Works with any model.",
+};
+
 type Field = keyof WebSearchSettings;
 
 type Family = Exclude<Field, "enabled">;
 
 const PROVIDER_FAMILIES: Array<{
-  family: "claude" | "openai";
+  family: "claude" | "openai" | "openrouter";
   label: string;
   provider: { label: string; runs: string; key: string };
 }> = [
@@ -79,6 +87,12 @@ const PROVIDER_FAMILIES: Array<{
     label: "OpenAI models",
     provider: { label: "OpenAI Search", runs: "OpenAI", key: "OpenAI" },
   },
+  // Offered only by the desktop backend, which lists it in its choices.
+  {
+    family: "openrouter",
+    label: "OpenRouter models",
+    provider: { label: "OpenRouter Search", runs: "OpenRouter", key: "OpenRouter" },
+  },
 ];
 
 /**
@@ -86,8 +100,10 @@ const PROVIDER_FAMILIES: Array<{
  * own in Personal, the organization's in its workspace.
  */
 export interface WebSearchStore {
-  load: (signal: AbortSignal) => Promise<WebSearchSettings>;
-  save: (update: Partial<WebSearchSettings>) => Promise<WebSearchSettings>;
+  load: (signal: AbortSignal) => Promise<WebSearchSettingsResponse>;
+  save: (
+    update: Partial<WebSearchSettings>,
+  ) => Promise<WebSearchSettingsResponse>;
   /** The keys that decide which model families can search; unknown while loading. */
   apiKeys: ApiKeyState | undefined;
   hasSavedKey: (service: WebSearchBackend) => boolean;
@@ -101,6 +117,19 @@ const OFF_OPTION = {
   label: "Off",
   description: "These models won't search the web.",
 };
+
+/** The options for the choices a backend sent, in its order. */
+function optionsFor(
+  choices: readonly string[],
+  providerOption?: SettingsSelectOption,
+): SettingsSelectOption[] {
+  return choices.flatMap((choice) => {
+    if (choice === "provider") return providerOption ? [providerOption] : [];
+    if (choice === "duckduckgo") return [DUCKDUCKGO_OPTION];
+    if (choice === "off") return [OFF_OPTION];
+    return SEARCH_SERVICE_OPTIONS.filter((option) => option.value === choice);
+  });
+}
 
 function saveAction(field: Field, next: WebSearchSettings[Field]): string {
   if (field === "enabled") {
@@ -159,7 +188,9 @@ export function OrganizationWebSearchSection({
 
 function WebSearchCard({ store }: { store: WebSearchStore }) {
   const { apiKeys } = store;
-  const [settings, setSettings] = useState<WebSearchSettings | null>(null);
+  const [settings, setSettings] = useState<WebSearchSettingsResponse | null>(
+    null,
+  );
   const [loadError, setLoadError] = useState(false);
   const [loadVersion, setLoadVersion] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -169,6 +200,7 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
     enabled: 0,
     claude: 0,
     openai: 0,
+    openrouter: 0,
     other: 0,
   });
   const retryRef = useRef<
@@ -220,21 +252,29 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
     setSaving(false);
   };
 
+  // Sent only by the desktop backend, whose choices differ from the web's:
+  // DuckDuckGo for any model, and an OpenRouter family of its own.
+  const choices = settings?.choices;
   const providerFamilies = PROVIDER_FAMILIES.filter(
-    ({ family }) => apiKeys && isProviderAvailable(family, apiKeys),
-  ).map(({ family, label, provider }) => ({
-    family,
-    label,
-    options: [
-      {
-        value: "provider",
-        label: provider.label,
-        description: `${provider.runs} runs the search. Billed to ${store.owner} ${provider.key} API key.`,
-      },
-      ...SEARCH_SERVICE_OPTIONS,
-      OFF_OPTION,
-    ],
-  }));
+    ({ family }) =>
+      apiKeys &&
+      isProviderAvailable(family, apiKeys) &&
+      (family !== "openrouter" || !!choices?.openrouter),
+  ).map(({ family, label, provider }) => {
+    const providerOption = {
+      value: "provider",
+      label: provider.label,
+      description: `${provider.runs} runs the search. Billed to ${store.owner} ${provider.key} API key.`,
+    };
+    const offered = choices?.[family];
+    return {
+      family,
+      label,
+      options: offered
+        ? optionsFor(offered, providerOption)
+        : [providerOption, ...SEARCH_SERVICE_OPTIONS, OFF_OPTION],
+    };
+  });
   const families: Array<{
     family: Family;
     label: string;
@@ -244,7 +284,9 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
     {
       family: "other",
       label: providerFamilies.length > 0 ? "Other models" : "All models",
-      options: [...SEARCH_SERVICE_OPTIONS, OFF_OPTION],
+      options: choices
+        ? optionsFor(choices.other)
+        : [...SEARCH_SERVICE_OPTIONS, OFF_OPTION],
     },
   ];
   const chosenServices =
@@ -307,7 +349,7 @@ function WebSearchCard({ store }: { store: WebSearchStore }) {
                   id={`web-search-${family}`}
                   label={label}
                   options={options}
-                  value={settings[family]}
+                  value={settings[family] ?? "provider"}
                   onChange={(next) =>
                     void save(family, next as WebSearchSettings[Family])
                   }

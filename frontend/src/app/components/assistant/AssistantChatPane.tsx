@@ -26,7 +26,7 @@ interface Props {
     onCloseSideChat?: () => void;
     /**
      * Makes this the chat beside the primary one. It is not the chat the
-     * sidebar highlights, takes no workflow hand-off, and falls back to a new
+     * sidebar highlights, takes no skill hand-off, and falls back to a new
      * chat in place rather than leaving the page.
      */
     sideChat?: { onClose: () => void };
@@ -63,7 +63,7 @@ export function AssistantChatPane({
     const { setCurrentChatId, newChatMessages, setNewChatMessages, loadChats } =
         useChatHistoryContext();
 
-    // A workflow creates the chat itself and hands its first message over.
+    // A skill creates the chat itself and hands its first message over.
     const handedOverMessages = isSideChat ? null : newChatMessages;
     const initialMessages = handedOverMessages ?? [];
     const {
@@ -94,7 +94,7 @@ export function AssistantChatPane({
     // serves. Grant-reachable chats appear in the global sidebar since the
     // parity change, so a project VIEWER can land on this page — dropping
     // the served role handed them a live composer whose sends 403. A new
-    // chat, or arriving from a workflow, means the caller creates the
+    // chat, or arriving from a skill, means the caller creates the
     // thread: creator.
     //
     // Fail-closed until the served standing lands: `false` on every cold

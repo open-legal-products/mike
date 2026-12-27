@@ -245,10 +245,11 @@ enable_confirmations = true
 secure_password_change = true
 # Controls the minimum amount of time that must pass before sending another signup confirmation or password reset email.
 max_frequency = "1s"
-# Number of characters used in the email OTP.
-otp_length = 6
+# Number of characters used in the email OTP. 10 is the most Auth accepts;
+# Mike has no screen that takes a typed code (docker-compose.yml matches).
+otp_length = 10
 # Number of seconds before the email OTP expires (defaults to 1 hour).
-otp_expiry = 3600
+otp_expiry = 600
 
 # Deliver local Auth messages through Resend. Keep the API key in backend/.env;
 # config.toml is tracked and must never contain the credential itself.

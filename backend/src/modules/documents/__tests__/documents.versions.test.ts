@@ -50,7 +50,7 @@ const access = (
   role: ProjectRole = "owner",
   creator = true,
   project = "target-project",
-  workflow: string | null = null,
+  skill: string | null = null,
 ) => ({
   ok: true,
   isCreator: creator,
@@ -59,7 +59,7 @@ const access = (
     id: "doc",
     user_id: creator ? "actor" : "other",
     project_id: project,
-    workflow_id: workflow,
+    skill_id: skill,
   },
 });
 const row = {
@@ -238,11 +238,11 @@ describe("version copy caller policy", () => {
     expect(fake.rpc.mock.calls[0][1].p_version.pdf_storage_path).toBeNull();
     expect(mocks.uploadFile).toHaveBeenCalledOnce();
   });
-  it("queues conversion when the source has no rendition", async () => {
+  it("queues conversion when a legacy source has no rendition", async () => {
     mocks.active.mockResolvedValue({
       storage_path: "source/key",
-      filename: "Clause.docx",
-      file_type: "docx",
+      filename: "Clause.doc",
+      file_type: "doc",
     });
     const fake = db();
     expect(await createVersionFromDocument(args, fake.db)).toMatchObject({
@@ -252,20 +252,37 @@ describe("version copy caller policy", () => {
       expect.objectContaining({
         documentId: "target",
         versionId: row.id,
+        fileType: "doc",
         finalizeDocumentStatus: false,
       }),
     );
   });
+  it.each(["docx", "pptx"])(
+    "never converts a %s source (EigenPal renders it)",
+    async (fileType) => {
+      mocks.active.mockResolvedValue({
+        storage_path: "source/key",
+        filename: `Clause.${fileType}`,
+        file_type: fileType,
+      });
+      const fake = db();
+      expect(await createVersionFromDocument(args, fake.db)).toMatchObject({
+        ok: true,
+      });
+      expect(mocks.enqueueConversion).not.toHaveBeenCalled();
+      expect(fake.rpc.mock.calls[0][1].p_version.pdf_storage_path).toBeNull();
+    },
+  );
 });
 describe("version deletion caller policy", () => {
   it.each([
     ["owner", true, null],
-    ["editor", false, "workflow"],
+    ["editor", false, "skill"],
   ] as const)(
-    "permits %s creator=%s workflow=%s and preserves response",
-    async (role, creator, workflow) => {
+    "permits %s creator=%s skill=%s and preserves response",
+    async (role, creator, skill) => {
       mocks.access.mockResolvedValue(
-        access(role, creator, "project", workflow),
+        access(role, creator, "project", skill),
       );
       const fake = db();
       const payload = {
@@ -288,13 +305,13 @@ describe("version deletion caller policy", () => {
   // (`version_forbidden` → 403), not told the row does not exist. Only a
   // caller with no verdict at all still gets `doc_not_found`.
   it.each([
-    ["viewer", "workflow"],
+    ["viewer", "skill"],
     ["editor", null],
     ["owner", null],
   ] as const)(
-    "denies a noncreator %s on workflow=%s",
-    async (role, workflow) => {
-      mocks.access.mockResolvedValue(access(role, false, "project", workflow));
+    "denies a noncreator %s on skill=%s",
+    async (role, skill) => {
+      mocks.access.mockResolvedValue(access(role, false, "project", skill));
       const fake = db();
       expect(
         await deleteVersion("target", "v", "actor", undefined, fake.db),

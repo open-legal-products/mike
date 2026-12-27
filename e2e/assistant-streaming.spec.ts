@@ -115,7 +115,11 @@ for (const scope of ["assistant", "project", "tabular"] as const) {
                     ? "/tabular-reviews/stress-review?chat=streaming-regression"
                     : "/assistant/chat/streaming-regression");
             const input = page.getByPlaceholder("How can I help?");
-            await expect(input).toBeVisible();
+            // First paint of eight seeded answers on a 4x-throttled CPU. In
+            // `next dev` the tabular page took just over the 10 s default on
+            // a CI runner, after a 15 s cold navigation, and stress runs have
+            // no retries. This test is about update depth, not load time.
+            await expect(input).toBeVisible({ timeout: 60_000 });
             await expect(page.getByRole("button", { name: "Choose model", exact: true }).last()).toHaveAttribute("title", "Choose model — Test model");
             // Continue beyond the customer's eight messages in the same conversation.
             for (let turn = 1; turn <= (streamKind === "reasoning" ? 8 : 4); turn++) {

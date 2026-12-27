@@ -9,7 +9,7 @@ function toolBatch(calls: DispatchedCall[], askInputsEvents: unknown[] = []) {
     docsFound: [],
     docsCreated: [],
     docsReplicated: [],
-    workflowsApplied: [],
+    skillsApplied: [],
     docsEdited: [],
     askInputsEvents,
     courtlistenerEvents: [],

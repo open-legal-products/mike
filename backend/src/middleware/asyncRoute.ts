@@ -10,7 +10,7 @@
 // `Request<ParamsFlatDictionary>` is the shape a path-parameter route actually
 // produces.
 //
-// Four module routers (workflows, workflow add-ons, quick actions, uploads)
+// Four module routers (skills, skill add-ons, quick actions, uploads)
 // each carried a private copy of this wrapper; this is that one copy, and the
 // routers that had none now use it too, so the convention is visible in every
 // routes file instead of four of nineteen.
@@ -41,7 +41,7 @@ export function asyncRoute(handler: AsyncRoute) {
 // Its only job is to attribute the failure to a router in the logs; the
 // response itself is delegated to the same app-level boundary, so a rejection
 // caught here is indistinguishable on the wire from one that escaped to
-// app.ts — body-parser's 400/413 keep their own status and code, everything
+// app.ts — body-parser's 400/413/415 keep their own status and code, everything
 // else becomes the opaque internal_error body. Answering with a router-specific
 // 500 body, which is what the three routers that had an error handler did, broke
 // that contract: the same class of failure got a different shape depending on

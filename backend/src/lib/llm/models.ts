@@ -469,3 +469,13 @@ export function isSupportedOpenCodeGoModel(model: string): boolean {
         isOpenCodeGoMessagesModel(model)
     );
 }
+
+/**
+ * Bedrock's prompt caching takes an explicit cache point, which most Bedrock
+ * models reject, so it is only sent to Claude. Claude ids appear bare
+ * ("anthropic.claude-…"), behind a cross-region profile prefix
+ * ("us.anthropic.claude-…") or inside an inference-profile ARN.
+ */
+export function bedrockModelSupportsCachePoint(modelId: string): boolean {
+  return /(?:^|[./])anthropic\.claude-/.test(modelId);
+}

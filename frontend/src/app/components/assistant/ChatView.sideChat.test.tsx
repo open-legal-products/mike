@@ -63,8 +63,8 @@ vi.mock("./UserMessage", () => ({
 }));
 vi.mock("./AssistantMessage", () => ({ AssistantMessage: () => null }));
 vi.mock("./QuickActionsModal", () => ({ QuickActionsModal: () => null }));
-vi.mock("./AssistantWorkflowModal", () => ({
-    AssistantWorkflowModal: () => null,
+vi.mock("./AssistantSkillModal", () => ({
+    AssistantSkillModal: () => null,
 }));
 vi.mock("./ChatAccessModal", () => ({ ChatAccessModal: () => null }));
 

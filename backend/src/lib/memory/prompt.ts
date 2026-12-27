@@ -28,7 +28,9 @@ function fenceMemory(content: string, scope: "app" | "project"): string {
     .split(`<memory-document nonce="${nonce}">`)
     .join("[redacted-memory-boundary]")
     .split(`</memory-document nonce="${nonce}">`)
-    .join("[redacted-memory-boundary]");
+    .join("[redacted-memory-boundary]")
+    // As `spotlight` does: no literal fence tag survives inside the body.
+    .replace(/<(\/?)(memory-document)/gi, "&lt;$1$2");
   return [
     `<memory-document nonce="${nonce}" scope="${scope}">`,
     safeContent,

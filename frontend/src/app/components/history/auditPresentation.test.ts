@@ -67,6 +67,23 @@ describe("audit event presentation", () => {
     );
     expect(auditSummary(event, true)).toMatch(/^You changed/);
   });
+  it("presents an organization rename with its previous name", () => {
+    const renamed = {
+      ...event,
+      action: "org.renamed",
+      title: "Acme Partners",
+      detail: { previous_name: "Acme LLP", name: "Acme Partners" },
+    };
+    expect(auditAction(renamed)).toBe("Organization renamed");
+    expect(auditSubject(renamed)).toEqual({ type: "Organization", name: "Acme Partners", context: "Organization" });
+    expect(auditDetailFields(renamed)).toEqual([{ label: "Previous name", value: "Acme LLP" }]);
+  });
+  it("presents a created project and links to it", () => {
+    const created = { ...event, action: "project.created", title: "Matter 12", surface: "project", project_id: "p-1", detail: null };
+    expect(auditAction(created)).toBe("Project created");
+    expect(auditSubject(created)).toEqual({ type: "Project", name: "Matter 12", context: "Project" });
+    expect(auditDestination(created)).toEqual({ href: "/projects/p-1", label: "Open project" });
+  });
   it("does not invent previous values or expose identifiers as names", () => {
     expect(auditDetailFields({ ...event, detail: { role: "admin" } })).toEqual([
       { label: "Role", value: "Admin" },
@@ -132,6 +149,18 @@ describe("audit event presentation", () => {
     );
   });
 
+  it.each([
+    ["export.projects", "Projects exported", "Projects export", "Projects"],
+    ["export.library", "Library exported", "Library export", "Library"],
+    ["export.playbooks", "Playbooks exported", "Playbooks export", "Playbooks"],
+    ["export.skills", "Skills exported", "Skills export", "Skills"],
+    ["export.everything", "Everything exported", "Export of everything", "Everything"],
+  ])("labels a %s job, whether it finished or not", (action, done, operation, type) => {
+    const exported = { ...event, action, title: null, surface: "account", detail: { format: "json" } };
+    expect(auditAction(exported)).toBe(done);
+    expect(auditAction({ ...exported, status: "failed" })).toBe(operation);
+    expect(auditSubject(exported).type).toBe(type);
+  });
   it("keeps failed actions from reading as successful changes", () => {
     const failed = { ...event, action: "document.uploaded", status: "failed" };
     expect(auditAction(failed)).toBe("Document upload");

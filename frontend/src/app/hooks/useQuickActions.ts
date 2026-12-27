@@ -34,7 +34,7 @@ async function migrateLegacyVisibility(
             const migrations = await Promise.allSettled(
                 actions.map((action) => {
                     const legacyActionKey =
-                        keyByTitle[action.workflow.title.toLowerCase()];
+                        keyByTitle[action.skill.title.toLowerCase()];
                     const enabled = legacyActionKey
                         ? legacy[legacyActionKey]
                         : undefined;
@@ -113,7 +113,7 @@ export function useQuickActions(enabled = true) {
 
     const saveQuickAction = useCallback(async (action: QuickAction) => {
         const updated = await updateQuickAction(action.id, {
-            workflow_id: action.workflow_id,
+            skill_id: action.skill_id,
             name: action.name,
             prompt: action.prompt,
             document_upload: action.document_upload,
@@ -126,13 +126,13 @@ export function useQuickActions(enabled = true) {
 
     const addQuickAction = useCallback(
         async (input: {
-            workflowId: string;
+            skillId: string;
             name: string;
             prompt: string;
             documentUpload: boolean;
         }) => {
             const created = await createQuickAction({
-                workflow_id: input.workflowId,
+                skill_id: input.skillId,
                 name: input.name,
                 prompt: input.prompt,
                 document_upload: input.documentUpload,

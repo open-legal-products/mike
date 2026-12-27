@@ -26,11 +26,13 @@ const mocks = vi.hoisted(() => ({
   recordAudit: vi.fn(),
   uploadFileFromPath: vi.fn(),
   createServerSupabase: vi.fn(),
+  enqueueDbJob: vi.fn(),
   enqueueStorageCleanup: vi.fn(),
   requestDocumentCleanupDelivery: vi.fn(),
   reportError: vi.fn((_error: unknown, _context?: unknown) => null),
   setOperation: vi.fn(),
   markStage: vi.fn(),
+  notifyUploadJobDueAt: vi.fn(),
 }));
 
 vi.mock("../../../lib/observability/sentry", async (importOriginal) => ({
@@ -44,6 +46,7 @@ vi.mock("../../../lib/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../lib/storage")>();
   return {
     ...actual,
+    assertStorageConfigured: vi.fn(),
     deleteFile: mocks.deleteFile,
     // The best-effort wrapper resolves through the mocked delete so the
     // assertions on which objects were removed keep working.
@@ -67,15 +70,26 @@ vi.mock("../../../lib/convert", async (importOriginal) => {
 
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
-  return { ...actual, readFile: vi.fn(actual.readFile) };
+  return {
+    ...actual,
+    readFile: vi.fn(actual.readFile),
+    mkdir: vi.fn(actual.mkdir),
+    readdir: vi.fn(actual.readdir),
+  };
 });
 vi.mock("../uploads.manifest", async (original) => ({
   ...(await original<typeof import("../uploads.manifest")>()),
   get MAX_UPLOAD_SIZE_BYTES() { return mocks.maxUploadBytes; },
 }));
 
+vi.mock("../uploads.wake", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../uploads.wake")>()),
+  notifyUploadJobDueAt: mocks.notifyUploadJobDueAt,
+}));
+
 vi.mock("../../../lib/audit", () => ({ recordAudit: mocks.recordAudit }));
 vi.mock("../../../lib/dbq/enqueue", () => ({
+  enqueueDbJob: mocks.enqueueDbJob,
   enqueueStorageCleanup: mocks.enqueueStorageCleanup,
   requestDocumentCleanupDelivery: mocks.requestDocumentCleanupDelivery,
 }));
@@ -90,10 +104,31 @@ import {
   processUploadJob,
   startUploadProcessingWorkers,
 } from "../uploads.processing";
+import { notifyUploadJobQueued } from "../uploads.wake";
 
 type QueryResult = { data?: unknown; error?: unknown };
 
-function fakeDb(singleResults: Record<string, QueryResult[]> = {}) {
+// The worker sweeps its temp directory before a claim, once a minute. Real
+// file I/O does not complete while fake time advances, so a worker test that
+// let it through would measure a claim loop stalled behind the sweep.
+async function withInstantTempSweep(body: () => Promise<void>): Promise<void> {
+  const actual = await vi.importActual<typeof import("node:fs/promises")>(
+    "node:fs/promises",
+  );
+  vi.mocked(mkdir).mockResolvedValue(undefined);
+  vi.mocked(readdir).mockResolvedValue([]);
+  try {
+    await body();
+  } finally {
+    vi.mocked(mkdir).mockImplementation(actual.mkdir);
+    vi.mocked(readdir).mockImplementation(actual.readdir as typeof readdir);
+  }
+}
+
+function fakeDb(
+  singleResults: Record<string, QueryResult[]> = {},
+  rows: Record<string, unknown[]> = {},
+) {
   const calls: Array<{ table: string; operation: string; payload?: unknown }> = [];
   class Query {
     constructor(private readonly table: string) {}
@@ -148,7 +183,7 @@ function fakeDb(singleResults: Record<string, QueryResult[]> = {}) {
       return this.single();
     }
     then(resolve: (result: QueryResult) => unknown) {
-      return Promise.resolve({ data: null, error: null }).then(resolve);
+      return Promise.resolve({ data: rows[this.table] ?? null, error: null }).then(resolve);
     }
   }
 
@@ -408,6 +443,18 @@ describe("upload processing", () => {
     });
   });
 
+  it("names the uploader on the created document, as document listings do", async () => {
+    const document = { id: baseFile.resource_id, user_id: baseSession.user_id };
+    const db = fakeDb(
+      { documents: [{ data: document, error: null }] },
+      { user_profiles: [{ user_id: baseSession.user_id, display_name: "Alice Example", email: "alice@example.com" }] },
+    );
+
+    const result = await processUploadFile(db as never, baseSession, baseFile);
+
+    expect(result).toMatchObject({ owner_display_name: "Alice Example", owner_email: null });
+  });
+
   it.each([
     ["nothing", pdfBytes],
     ["whitespace", Buffer.concat([Buffer.from(" \t\r\n\f"), pdfBytes])],
@@ -587,6 +634,7 @@ describe("upload processing", () => {
       upload_sessions: [{ data: baseSession }],
       upload_session_files: [{ data: file }],
     });
+    const startedAt = Date.now();
     try {
       await processUploadJob(db as never, job.id, "worker-1");
     } finally { parse.mockRestore(); }
@@ -594,6 +642,12 @@ describe("upload processing", () => {
       table: "upload_processing_jobs",
       payload: expect.objectContaining({ status: "queued", attempts: 1 }),
     }));
+    // The worker is told when the deferral ends (30 s), so an idle loop
+    // claims the job then instead of at its next poll.
+    expect(mocks.notifyUploadJobDueAt).toHaveBeenCalledOnce();
+    const deferredUntil = mocks.notifyUploadJobDueAt.mock.calls[0][0] as number;
+    expect(deferredUntil).toBeGreaterThanOrEqual(startedAt + 30_000);
+    expect(deferredUntil).toBeLessThanOrEqual(Date.now() + 30_000);
     expect(db.calls).toContainEqual(expect.objectContaining({
       table: "upload_session_files", payload: expect.objectContaining({ status: "uploaded" }),
     }));
@@ -818,7 +872,7 @@ describe("upload processing", () => {
         ...baseFile, filename: "valid.docx", file_type: "docx", expected_size_bytes: bytes.length,
       })).resolves.toMatchObject({ id: baseFile.resource_id });
       expect(mocks.copyFile).toHaveBeenCalledOnce();
-      expect(mocks.officeFileToPdf).toHaveBeenCalledOnce();
+      expect(mocks.officeFileToPdf).not.toHaveBeenCalled();
       expect(db.rpc).toHaveBeenCalledWith("create_document_version", expect.objectContaining({ p_activate: true }));
       expect(await readdir(processingTempRoot)).toEqual([]);
     },
@@ -933,7 +987,7 @@ describe("upload processing", () => {
       ...baseFile, filename: "valid.docx", file_type: "docx", expected_size_bytes: bytes.length,
     })).resolves.toMatchObject({ id: baseFile.resource_id });
     expect(mocks.copyFile).toHaveBeenCalledOnce();
-    expect(mocks.officeFileToPdf).toHaveBeenCalledOnce();
+    expect(mocks.officeFileToPdf).not.toHaveBeenCalled();
   });
 
   it("rejects invalid UTF-8 in the main XML", async () => {
@@ -980,7 +1034,7 @@ describe("upload processing", () => {
       ...baseFile, filename: "generated.docx", file_type: "docx", expected_size_bytes: bytes.length,
     })).resolves.toMatchObject({ id: baseFile.resource_id });
     expect(mocks.copyFile).toHaveBeenCalledOnce();
-    expect(mocks.officeFileToPdf).toHaveBeenCalledOnce();
+    expect(mocks.officeFileToPdf).not.toHaveBeenCalled();
   });
 
   it.each(["_rels/.rels", "word/document.xml"])("rejects %s with forged decompressed size metadata", async (part) => {
@@ -1005,7 +1059,7 @@ describe("upload processing", () => {
       ...baseFile, filename: "valid.docx", file_type: "docx", expected_size_bytes: bytes.length,
     })).resolves.toMatchObject({ id: baseFile.resource_id });
     expect(mocks.copyFile).toHaveBeenCalledOnce();
-    expect(mocks.officeFileToPdf).toHaveBeenCalledOnce();
+    expect(mocks.officeFileToPdf).not.toHaveBeenCalled();
   });
 
   it("rejects malformed content-types XML", async () => {
@@ -1048,16 +1102,39 @@ describe("upload processing", () => {
     expect(mocks.copyFile).not.toHaveBeenCalled();
   });
 
-  it("converts Office files from temporary paths and streams the PDF upload", async () => {
+  it.each([
+    ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    ["pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  ])("stores a %s upload without a LibreOffice rendition", async (fileType, contentType) => {
     const officeBytes = await minimalDocxBytes();
+    mocks.createFileReadStream.mockImplementation(() => Readable.from([officeBytes]));
+    const db = fakeDb({ documents: [{ data: { id: baseFile.resource_id }, error: null }] });
+
+    await expect(processUploadFile(db as never, baseSession, {
+      ...baseFile,
+      expected_size_bytes: officeBytes.length,
+      filename: `contract.${fileType}`,
+      file_type: fileType,
+      content_type: contentType,
+    })).resolves.toMatchObject({ id: baseFile.resource_id, pdf_storage_path: null });
+
+    // EigenPal renders the file in the browser from its own bytes.
+    expect(mocks.officeFileToPdf).not.toHaveBeenCalled();
+    expect(mocks.uploadFileFromPath).not.toHaveBeenCalled();
+    expect(db.rpc).toHaveBeenCalledWith("create_document_version", expect.objectContaining({
+      p_version: expect.objectContaining({ file_type: fileType, pdf_storage_path: null }),
+    }));
+  });
+
+  it("converts legacy Office files from temporary paths and streams the PDF upload", async () => {
+    const officeBytes = Buffer.from("legacy word document");
     mocks.createFileReadStream.mockImplementation(() => Readable.from([officeBytes]));
     const officeFile = {
       ...baseFile,
       expected_size_bytes: officeBytes.length,
-      filename: "contract.docx",
-      file_type: "docx",
-      content_type:
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      filename: "contract.doc",
+      file_type: "doc",
+      content_type: "application/msword",
     };
     const document = {
       id: officeFile.resource_id,
@@ -1068,7 +1145,7 @@ describe("upload processing", () => {
     const db = fakeDb({ documents: [{ data: document, error: null }] });
     mocks.officeFileToPdf.mockImplementation(
       async (inputPath: string, outputDirectory: string) => {
-        expect(inputPath).toBe(join(outputDirectory, "source.docx"));
+        expect(inputPath).toBe(join(outputDirectory, "source.doc"));
         expect(await readFile(inputPath)).toEqual(officeBytes);
         return join(outputDirectory, "source.pdf");
       },
@@ -1086,15 +1163,14 @@ describe("upload processing", () => {
 
   it("keeps the upload and reports a missing LibreOffice once, as a warning grouped by file type", async () => {
     // MIKE-BACKEND-9: the worker on a host without soffice.
-    const officeBytes = await minimalDocxBytes();
+    const officeBytes = Buffer.from("legacy word document");
     mocks.createFileReadStream.mockImplementation(() => Readable.from([officeBytes]));
     const officeFile = {
       ...baseFile,
       expected_size_bytes: officeBytes.length,
-      filename: "PRIVATE_NAME.docx",
-      file_type: "docx",
-      content_type:
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      filename: "PRIVATE_NAME.doc",
+      file_type: "doc",
+      content_type: "application/msword",
     };
     const document = {
       id: officeFile.resource_id,
@@ -1121,20 +1197,78 @@ describe("upload processing", () => {
     });
     expect(context).toMatchObject({
       level: "warning",
-      tags: { component: "upload-worker", stage: "conversion", file_type: "docx" },
-      fingerprint: ["upload-conversion-failed", "docx"],
+      tags: { component: "upload-worker", stage: "conversion", file_type: "doc" },
+      fingerprint: ["upload-conversion-failed", "doc"],
     });
     // Extension only: the filename never reaches the report.
     expect(JSON.stringify(context)).not.toContain("PRIVATE_NAME");
   });
 
-  it("creates an idempotent workflow asset as a document using its reserved resource id", async () => {
+  const skill = {
+    id: "55555555-5555-4555-8555-555555555555",
+    type: "assistant",
+    user_id: "author",
+    org_id: "org",
+    visibility: "organization",
+  };
+  const uploadedAsset = { id: "doc", user_id: baseSession.user_id, skill_id: skill.id };
+  const currentVersion = { id: "v", storage_path: "old/source.pdf", file_type: "pdf" };
+  const ownDocument = { data: { id: "doc", user_id: baseSession.user_id } };
+
+  it.each([
+    { purpose: "document_create", destination: { scope: "skill", skill_id: skill.id } },
+    { purpose: "document_version_create", destination: { document_id: "doc" } },
+    { purpose: "document_version_replace", destination: { document_id: "doc", version_id: "v" } },
+  ] as const)("stops $purpose if the uploader loses access during conversion", async ({ purpose, destination }) => {
+    const role = { role: "admin" };
+    const version = { ...currentVersion, file_type: "ppt" };
+    const db = fakeDb({
+      documents: [{ data: uploadedAsset }],
+      document_versions: [{ data: version }, { data: version }, { data: version }],
+      skills: Array.from({ length: 3 }, () => ({ data: skill })),
+      org_members: [{ data: role }, { data: role }],
+    });
+    mocks.officeFileToPdf.mockImplementationOnce(async () => {
+      role.role = "member";
+      return "/tmp/converted.pdf";
+    });
+    await expect(processUploadFile(db as never, { ...baseSession, purpose, destination }, {
+      ...baseFile, file_type: "ppt", filename: "slides.ppt",
+    })).rejects.toThrow("upload_destination_changed");
+    expect(mocks.officeFileToPdf).toHaveBeenCalledOnce();
+    expect(db.rpc).not.toHaveBeenCalledWith("create_document_version", expect.anything());
+    expect(db.calls.some(call => call.table === "document_versions" && call.operation === "update")).toBe(false);
+  });
+
+  it.each([
+    { purpose: "document_create", destination: { scope: "skill", skill_id: skill.id } },
+    { purpose: "skill_reference_create", destination: { skill_id: skill.id } },
+    { purpose: "skill_reference_replace", destination: { skill_id: skill.id, reference_id: "doc" } },
+    { purpose: "document_version_create", destination: { document_id: "doc" } },
+    { purpose: "document_version_replace", destination: { document_id: "doc", version_id: "v" } },
+  ] as const)("rechecks pending $purpose when a skill has since been published", async ({ purpose, destination }) => {
+    const db = fakeDb({
+      skills: [{ data: skill }, { data: skill }],
+      org_members: [{ data: { role: "member" } }],
+      documents: [{ data: uploadedAsset }],
+      document_versions: [{ data: currentVersion }, { data: currentVersion }],
+    });
+    await expect(processUploadFile(db as never, { ...baseSession, purpose, destination }, baseFile))
+      .rejects.toThrow("upload_destination_changed");
+    expect(mocks.copyFile).not.toHaveBeenCalled();
+    expect(db.calls).toEqual([]);
+    expect(db.rpc).not.toHaveBeenCalled();
+  });
+
+  it.each(["document_create", "skill_reference_create"] as const)("creates an idempotent skill asset for an authorized admin using %s", async (purpose) => {
     const asset = {
       id: baseFile.resource_id,
-      workflow_id: "55555555-5555-4555-8555-555555555555",
+      skill_id: skill.id,
       filename: baseFile.filename,
     };
     const db = fakeDb({
+      skills: Array.from({ length: 3 }, () => ({ data: skill })),
+      org_members: Array.from({ length: 2 }, () => ({ data: { role: "admin" } })),
       documents: [{ data: asset, error: null }],
     });
 
@@ -1142,20 +1276,41 @@ describe("upload processing", () => {
       db as never,
       {
         ...baseSession,
-        purpose: "document_create",
-        destination: { scope: "workflow", workflow_id: asset.workflow_id },
+        purpose,
+        destination: purpose === "document_create"
+          ? { scope: "skill", skill_id: asset.skill_id }
+          : { skill_id: asset.skill_id },
       },
       baseFile,
     );
 
-    expect(db.from).toHaveBeenCalledWith("documents");
+    expect(db.calls).toContainEqual(expect.objectContaining({
+      table: "documents", operation: "upsert",
+      payload: expect.objectContaining({ org_id: skill.org_id, skill_id: skill.id }),
+    }));
     expect(db.rpc).toHaveBeenCalledWith("create_document_version", expect.objectContaining({ p_activate: true }));
     expect(result).toMatchObject({
       id: asset.id,
-      workflow_id: asset.workflow_id,
+      skill_id: asset.skill_id,
       filename: asset.filename,
     });
     expect(mocks.copyFile).toHaveBeenCalledOnce();
+  });
+
+  it.each(["document_version_create", "skill_reference_replace"] as const)("adds a skill asset version using %s for its current author", async (purpose) => {
+    const own = { ...skill, user_id: baseSession.user_id };
+    const db = fakeDb({
+      skills: Array.from({ length: 3 }, () => ({ data: own })),
+      org_members: Array.from({ length: 2 }, () => ({ data: { role: "member" } })),
+      documents: [{ data: uploadedAsset }],
+    });
+    await processUploadFile(db as never, {
+      ...baseSession, purpose,
+      destination: purpose === "document_version_create"
+        ? { document_id: "doc" }
+        : { skill_id: skill.id, reference_id: "doc" },
+    }, baseFile);
+    expect(db.rpc).toHaveBeenCalledWith("create_document_version", expect.objectContaining({ p_document_id: "doc" }));
   });
 
   it("creates a new document version from the sealed object", async () => {
@@ -1166,6 +1321,7 @@ describe("upload processing", () => {
       filename: baseFile.filename,
     };
     const db = fakeDb({
+      documents: [ownDocument],
       document_versions: [
         { data: null, error: null },
         { data: { version_number: 2 }, error: null },
@@ -1202,6 +1358,9 @@ describe("upload processing", () => {
       filename: baseFile.filename,
     };
     const db = fakeDb({
+      documents: [{ data: uploadedAsset }],
+      skills: [{ data: skill }, { data: skill }],
+      org_members: Array.from({ length: 2 }, () => ({ data: { role: "admin" } })),
       document_versions: [
         {
           data: {
@@ -1213,6 +1372,7 @@ describe("upload processing", () => {
           },
           error: null,
         },
+        { data: { id: versionId, file_type: "pdf" } },
         { data: updatedVersion, error: null },
       ],
     });
@@ -1245,11 +1405,13 @@ describe("upload processing", () => {
     expect(mocks.uploadFileFromPath).not.toHaveBeenCalled();
   });
 
-  it.each([false, undefined])("replaces DOCX bytes with generate_pdf=%s and invalidates obsolete renditions", async (generatePdf) => {
+  it.each([false, undefined])("replaces DOCX bytes with generate_pdf=%s and invalidates the obsolete rendition", async (generatePdf) => {
     const officeBytes = await minimalDocxBytes();
     mocks.createFileReadStream.mockImplementation(() => Readable.from([officeBytes]));
     const db = scriptedDb([
       { data: { id: "v", storage_path: "old/source.docx", pdf_storage_path: "old/rendition.pdf", content_sha256: "a".repeat(64) } },
+      ownDocument,
+      { data: { id: "v", file_type: "docx" } },
       { data: { id: "v" } },
     ]);
     expect(await processUploadFile(db as never, {
@@ -1268,15 +1430,16 @@ describe("upload processing", () => {
     })).toEqual({ id: "v" });
 
     expect(mocks.copyFile).toHaveBeenCalledOnce();
-    expect(mocks.officeFileToPdf).toHaveBeenCalledTimes(generatePdf === false ? 0 : 1);
-    expect(mocks.uploadFileFromPath).toHaveBeenCalledTimes(generatePdf === false ? 0 : 1);
+    // A .docx never gets a new rendition, whatever the editor asked for.
+    expect(mocks.officeFileToPdf).not.toHaveBeenCalled();
+    expect(mocks.uploadFileFromPath).not.toHaveBeenCalled();
     expect(db.calls).toContainEqual(expect.objectContaining({
       table: "document_versions", operation: "update",
       payload: expect.objectContaining({
         storage_path: expect.stringMatching(/\/versions\/[^/]+\.docx$/),
         filename: "edited.docx",
         content_sha256: createHash("sha256").update(officeBytes).digest("hex"),
-        pdf_storage_path: generatePdf === false ? null : expect.stringContaining("converted-pdfs/"),
+        pdf_storage_path: null,
         page_count: null,
       }),
     }));
@@ -1285,6 +1448,8 @@ describe("upload processing", () => {
   it("keeps a PDF source as its own rendition when generation is disabled", async () => {
     const db = scriptedDb([
       { data: { id: "v", storage_path: "old/source.pdf" } },
+      ownDocument,
+      { data: currentVersion },
       { data: { id: "v" } },
     ]);
     await processUploadFile(db as never, {
@@ -1316,8 +1481,9 @@ describe("upload processing", () => {
   });
 
   it("reports a concurrent update during conversion and records orphaned replacement objects", async () => {
-    const db = fakeDb({ document_versions: [
+    const db = fakeDb({ documents: [ownDocument], document_versions: [
       { data: { id: "v", storage_path: "old/key", content_sha256: "a".repeat(64) } },
+      { data: currentVersion },
       { data: null, error: null },
     ] });
     const thrown = await processUploadFile(db as never, {
@@ -1330,8 +1496,9 @@ describe("upload processing", () => {
   });
 
   it("hashes legacy stored bytes when the version has no recorded checksum", async () => {
-    const db = fakeDb({ document_versions: [
+    const db = fakeDb({ documents: [ownDocument], document_versions: [
       { data: { id: "v", storage_path: "old/key", content_sha256: null } },
+      { data: currentVersion },
       { data: { id: "v" } },
     ] });
     const expected = createHash("sha256").update(pdfBytes).digest("hex");
@@ -1480,7 +1647,15 @@ describe("upload processing", () => {
       { error: null },
     ]);
 
+    const startedAt = Date.now();
     await processUploadJob(db as never, "job-1", "worker-1");
+
+    // The worker is told when the retry comes due (5 s after a first
+    // attempt), so an idle loop claims it then instead of at its next poll.
+    expect(mocks.notifyUploadJobDueAt).toHaveBeenCalledOnce();
+    const retryDueAt = mocks.notifyUploadJobDueAt.mock.calls[0][0] as number;
+    expect(retryDueAt).toBeGreaterThanOrEqual(startedAt + 5_000);
+    expect(retryDueAt).toBeLessThanOrEqual(Date.now() + 5_000);
 
     // The job names its flow once and marks the stages it passes, so the
     // failure above arrives in Sentry under documents.upload.complete with
@@ -1658,6 +1833,92 @@ describe("upload processing", () => {
     expect(db.remaining).toHaveLength(0);
   });
 
+  describe("queued version authorization", () => {
+    const job = { id: "job-1", session_id: baseSession.id, file_id: baseFile.id, attempts: 1, locked_by: "worker-1" };
+    const session = { ...baseSession, purpose: "document_version_create", destination: { document_id: uploadedAsset.id } };
+    const claimed = [{ data: job }, { data: session }, { data: baseFile }, { data: job }, { error: null }];
+
+    it.for([
+      { queue: "unavailable", alreadyCommitted: true },
+      { queue: "unavailable", alreadyCommitted: false },
+      { queue: "disabled", alreadyCommitted: false },
+    ])("only deletes unreferenced files with cleanup queue $queue (committed: $alreadyCommitted)", async ({ queue, alreadyCommitted }, { onTestFinished }) => {
+      vi.stubEnv("DB_JOBS_ENABLED", String(queue !== "disabled"));
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      if (queue === "unavailable") mocks.enqueueDbJob.mockRejectedValueOnce(new Error("queue offline"));
+      const privateSkill = { id: skill.id, user_id: "other" };
+      const db = scriptedDb([
+        ...claimed,
+        { data: uploadedAsset },
+        { data: privateSkill }, { data: { role: "editor" } },
+        { data: privateSkill }, { data: null },
+        { data: job }, { error: null }, { data: job },
+        { data: [baseFile] }, { data: job },
+      ]);
+      db.rpc.mockImplementationOnce(async () => ({
+        data: alreadyCommitted ? [{ key: mocks.copyFile.mock.calls[0][1] }] : [],
+        error: null,
+      }));
+      await processUploadJob(db as never, job.id, job.locked_by);
+      const key = mocks.copyFile.mock.calls[0][1];
+      expect(mocks.enqueueDbJob).toHaveBeenCalledTimes(queue === "disabled" ? 0 : 1);
+      expect(db.rpc).toHaveBeenCalledWith("document_cleanup_referenced_keys", { p_keys: [key] });
+      expect(mocks.deleteFile.mock.calls.some(([path]) => path === key)).toBe(!alreadyCommitted);
+      expect(mocks.deleteFile).toHaveBeenCalledWith(baseFile.sealed_storage_path);
+      expect(db.remaining).toHaveLength(0);
+    });
+
+    it("ends a revoked share's job and removes the sealed object without writing a version", async () => {
+      const db = scriptedDb([
+        ...claimed,
+        { data: uploadedAsset },
+        { data: { id: skill.id, user_id: "other" } },
+        { data: null }, // the direct grant was removed
+        { data: job }, { error: null }, { data: job },
+        { data: [baseFile] }, { data: job },
+      ]);
+      await processUploadJob(db as never, job.id, job.locked_by);
+      expect(db.calls).toContainEqual(expect.objectContaining({
+        table: "upload_session_files",
+        payload: expect.objectContaining({ status: "error", error_code: "upload_destination_changed" }),
+      }));
+      expect(db.calls).toContainEqual(expect.objectContaining({
+        table: "upload_processing_jobs",
+        payload: expect.objectContaining({ status: "completed", error_code: "partial_failure" }),
+      }));
+      expect(mocks.deleteFile).toHaveBeenCalledWith(baseFile.sealed_storage_path);
+      expect(mocks.copyFile).not.toHaveBeenCalled();
+      expect(mocks.reportError).not.toHaveBeenCalled();
+      expect(db.remaining).toHaveLength(0);
+    });
+
+    it("retains the sealed object when a transient destination lookup failure needs a retry", async () => {
+      const db = scriptedDb([
+        ...claimed,
+        { error: new Error("database unavailable") },
+        { data: job }, { error: null }, { data: job },
+        { data: job }, { error: null },
+      ]);
+      await processUploadJob(db as never, job.id, job.locked_by);
+      expect(db.calls).toContainEqual(expect.objectContaining({
+        table: "upload_processing_jobs", payload: expect.objectContaining({ status: "queued" }),
+      }));
+      expect(mocks.deleteFile).not.toHaveBeenCalled();
+      expect(mocks.copyFile).not.toHaveBeenCalled();
+      expect(db.remaining).toHaveLength(0);
+    });
+
+    it("does not reopen a completed file even if access has since changed", async () => {
+      const db = scriptedDb([
+        { data: job }, { data: session }, { data: { ...baseFile, status: "completed" } }, { data: job },
+      ]);
+      await processUploadJob(db as never, job.id, job.locked_by);
+      expect(db.from).not.toHaveBeenCalledWith("documents");
+      expect(mocks.createFileReadStream).not.toHaveBeenCalled();
+      expect(db.remaining).toHaveLength(0);
+    });
+  });
+
   it("removes stale temporary upload directories left by an interrupted worker", async () => {
     const staleDirectory = join(processingTempRoot, "mike-upload-stale");
     await mkdir(staleDirectory);
@@ -1669,36 +1930,124 @@ describe("upload processing", () => {
     expect(await readdir(processingTempRoot)).toEqual([]);
   });
 
-  it("starts the configured number of claim loops with the per-user cap", async () => {
+  it("claims for the whole pool from one loop, with the per-user cap", async () => {
     vi.useFakeTimers();
     const db = fakeDb();
     db.rpc.mockResolvedValue({ data: null, error: null });
     mocks.createServerSupabase.mockReturnValue(db);
+    const claimCalls = () =>
+      db.rpc.mock.calls.filter(
+        ([name]) => name === "claim_upload_processing_job",
+      );
 
     const stop = startUploadProcessingWorkers({
       concurrency: 16,
       maxRunningPerUser: 4,
     });
     try {
-      await vi.advanceTimersByTimeAsync(0);
-      await vi.waitFor(() => {
-        expect(
-          db.rpc.mock.calls.filter(
-            ([name]) => name === "claim_upload_processing_job",
-          ),
-        ).toHaveLength(16);
+      await withInstantTempSweep(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(claimCalls()).toHaveLength(1);
+        expect(claimCalls()[0]).toEqual([
+          "claim_upload_processing_job",
+          expect.objectContaining({ target_max_running_per_user: 4 }),
+        ]);
+        // Sixteen slots do not mean sixteen polls: the second claim is the
+        // idle loop's, a second later.
+        await vi.advanceTimersByTimeAsync(999);
+        expect(claimCalls()).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(claimCalls()).toHaveLength(2);
       });
-      const claimCalls = db.rpc.mock.calls.filter(
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("claims as soon as the API signals a queued job, not at the next idle poll", async () => {
+    vi.useFakeTimers();
+    const db = fakeDb();
+    db.rpc.mockResolvedValue({ data: null, error: null });
+    mocks.createServerSupabase.mockReturnValue(db);
+    const claims = () =>
+      db.rpc.mock.calls.filter(
         ([name]) => name === "claim_upload_processing_job",
-      );
-      expect(claimCalls).toEqual(
-        expect.arrayContaining([
-          [
-            "claim_upload_processing_job",
-            expect.objectContaining({ target_max_running_per_user: 4 }),
-          ],
-        ]),
-      );
+      ).length;
+
+    const stop = startUploadProcessingWorkers({
+      concurrency: 8,
+      maxRunningPerUser: 2,
+    });
+    try {
+      await withInstantTempSweep(async () => {
+        // Long idle: the loop is at its 15 s ceiling, and has just polled.
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        const before = claims();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(claims()).toBe(before);
+
+        notifyUploadJobQueued();
+        await vi.waitFor(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(claims()).toBe(before + 1);
+        });
+      });
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("polls an empty queue at a bounded rate however many jobs may run at once", async () => {
+    vi.useFakeTimers();
+    const db = fakeDb();
+    db.rpc.mockResolvedValue({ data: null, error: null });
+    mocks.createServerSupabase.mockReturnValue(db);
+
+    // The production default: 8 jobs at once, and nothing queued.
+    const stop = startUploadProcessingWorkers({
+      concurrency: 8,
+      maxRunningPerUser: 2,
+    });
+    try {
+      await withInstantTempSweep(async () => {
+        await vi.advanceTimersByTimeAsync(60 * 60_000);
+        const claims = db.rpc.mock.calls.filter(
+          ([name]) => name === "claim_upload_processing_job",
+        ).length;
+        // One claim per second per slot was 28,800 an hour (about 690,000
+        // requests a day against an idle database). One loop at the 15 s idle
+        // ceiling is 240, plus the few while it backs off.
+        expect(claims).toBeLessThanOrEqual(300);
+      });
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps polling every second in a standalone worker, which no API signal reaches", async () => {
+    vi.useFakeTimers();
+    const db = fakeDb();
+    db.rpc.mockResolvedValue({ data: null, error: null });
+    mocks.createServerSupabase.mockReturnValue(db);
+
+    const stop = startUploadProcessingWorkers({
+      concurrency: 8,
+      maxRunningPerUser: 2,
+      hearsQueueSignal: false,
+    });
+    try {
+      await withInstantTempSweep(async () => {
+        await vi.advanceTimersByTimeAsync(60 * 60_000);
+        const claims = db.rpc.mock.calls.filter(
+          ([name]) => name === "claim_upload_processing_job",
+        ).length;
+        // One loop at one claim a second, not one per slot.
+        expect(claims).toBeGreaterThanOrEqual(3_590);
+        expect(claims).toBeLessThanOrEqual(3_610);
+      });
     } finally {
       stop();
       vi.useRealTimers();
@@ -1739,46 +2088,50 @@ describe("upload processing", () => {
       maxRunningPerUser: 1,
     });
     try {
-      await vi.advanceTimersByTimeAsync(5 * 60_000);
-      // One report for the process, not one per tick per loop (~600).
-      expect(reports()).toHaveLength(1);
-      const [reported] = reports()[0];
-      expect(reported).toBeInstanceOf(Error);
-      expect(diagnosticErrorTags(reported).failure_code).toBe("PGRST202");
-      // The console copy carries the same object, so the bridge dedupes it.
-      const logged = consoleError.mock.calls.filter(
-        ([label]) => label === "[upload-worker] iteration failed",
-      );
-      expect(logged).toHaveLength(1);
-      expect((logged[0][1] as { error: unknown }).error).toBe(reported);
-      // Backed off to the 30 s ceiling instead of polling every second.
-      expect(claims()).toBeLessThan(40);
-      expect(consoleWarn).toHaveBeenCalledWith(
-        expect.stringMatching(/^\[upload-worker\] iteration still failing \(Error:PGRST202\)/),
-      );
+      await withInstantTempSweep(async () => {
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        // One report for the process, not one per failed claim.
+        expect(reports()).toHaveLength(1);
+        const [reported] = reports()[0];
+        expect(reported).toBeInstanceOf(Error);
+        expect(diagnosticErrorTags(reported).failure_code).toBe("PGRST202");
+        // The console copy carries the same object, so the bridge dedupes it.
+        const logged = consoleError.mock.calls.filter(
+          ([label]) => label === "[upload-worker] iteration failed",
+        );
+        expect(logged).toHaveLength(1);
+        expect((logged[0][1] as { error: unknown }).error).toBe(reported);
+        // Backed off to the 30 s ceiling instead of polling every second.
+        expect(claims()).toBeLessThan(40);
+        expect(consoleWarn).toHaveBeenCalledWith(
+          expect.stringMatching(/^\[upload-worker\] iteration still failing \(Error:PGRST202\)/),
+        );
 
-      claimError = null;
-      await vi.advanceTimersByTimeAsync(31_000);
-      expect(consoleLog).toHaveBeenCalledWith(
-        expect.stringMatching(/^\[upload-worker\] iteration recovered after \d+ consecutive failure/),
-      );
+        claimError = null;
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(consoleLog).toHaveBeenCalledWith(
+          expect.stringMatching(/^\[upload-worker\] iteration recovered after \d+ consecutive failure/),
+        );
 
-      // The same failure returning minutes after it was reported is a flap,
-      // not news: one event per class per window, however often it recurs.
-      claimError = missingRpc;
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(reports()).toHaveLength(1);
-      expect(consoleWarn).toHaveBeenCalledWith(
-        expect.stringMatching(/^\[upload-worker\] iteration failing again \(Error:PGRST202\)/),
-      );
+        // (16 s: a recovered loop may be up to its 15 s idle ceiling away
+        // from the next claim.)
+        // The same failure returning minutes after it was reported is a flap,
+        // not news: one event per class per window, however often it recurs.
+        claimError = missingRpc;
+        await vi.advanceTimersByTimeAsync(16_000);
+        expect(reports()).toHaveLength(1);
+        expect(consoleWarn).toHaveBeenCalledWith(
+          expect.stringMatching(/^\[upload-worker\] iteration failing again \(Error:PGRST202\)/),
+        );
 
-      // A different failure class is reported at once.
-      claimError = null;
-      await vi.advanceTimersByTimeAsync(31_000);
-      claimError = { ...missingRpc, code: "40P01", message: "deadlock detected" };
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(reports()).toHaveLength(2);
-      expect(diagnosticErrorTags(reports()[1][0]).failure_code).toBe("40P01");
+        // A different failure class is reported at once.
+        claimError = null;
+        await vi.advanceTimersByTimeAsync(31_000);
+        claimError = { ...missingRpc, code: "40P01", message: "deadlock detected" };
+        await vi.advanceTimersByTimeAsync(16_000);
+        expect(reports()).toHaveLength(2);
+        expect(diagnosticErrorTags(reports()[1][0]).failure_code).toBe("40P01");
+      });
     } finally {
       stop();
       vi.useRealTimers();
@@ -1804,6 +2157,7 @@ describe("upload processing", () => {
       },
       { error: null },
       { error: null },
+      { data: [], error: null },
       { data: [{ id: "session-clean" }], error: null },
       {
         data: [
@@ -1839,8 +2193,45 @@ describe("upload processing", () => {
     expect(db.remaining).toHaveLength(0);
   });
 
+  it("reports a job that stopped renewing its lease, once per job", async () => {
+    const now = Date.now();
+    const abandoned = {
+      id: "job-abandoned",
+      attempts: 1,
+      locked_at: new Date(now - 4 * 60_000).toISOString(),
+    };
+    const sweep = () =>
+      scriptedDb([
+        { error: null },
+        { error: null },
+        { data: [], error: null },
+        { data: [abandoned], error: null },
+        { data: [], error: null },
+        { data: [], error: null },
+      ]);
+
+    const db = sweep();
+    await cleanupUploadSessions(db as never);
+    await cleanupUploadSessions(sweep() as never);
+
+    expect(db.calls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ table: "upload_processing_jobs", operation: "select" }),
+      ]),
+    );
+    expect(mocks.reportError).toHaveBeenCalledTimes(1);
+    const [error, context] = mocks.reportError.mock.calls[0] as [Error & { kind: string }, Record<string, any>];
+    expect(error.kind).toBe("upload.job_abandoned");
+    expect(context).toMatchObject({
+      level: "warning",
+      fingerprint: ["upload-job-abandoned"],
+      extra: { job_id: "job-abandoned", attempts: 1 },
+    });
+    expect(context.extra.silent_seconds).toBeGreaterThanOrEqual(240);
+  });
+
   // A document uploaded on its own is filed under the workspace its session
-  // named; inside a project or a workflow, that decides.
+  // named; inside a project or a skill, that decides.
   describe("the organization a new document is filed under", () => {
     const ORG = "66666666-6666-4666-8666-666666666666";
     /** The row written to `documents` while one file is processed. */

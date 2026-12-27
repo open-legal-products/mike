@@ -3,7 +3,8 @@ import { createClient } from "@supabase/supabase-js";
 import {
     canManageOrgRole,
     checkProjectAccess,
-    checkWorkflowAccess,
+    checkSkillAccess,
+    createSharedRowAccessChecker,
     creatorScopedAllowed,
     ensureChatAccess,
     ensureDocAccess,
@@ -21,6 +22,7 @@ import {
     strongerOrgRole,
 } from "../access";
 import { ownerlessRpcResult } from "../../__tests__/helpers/ownerlessRpc";
+import { canDeleteChat, canDeleteTabularReview } from "../permissions";
 
 type Row = Record<string, unknown>;
 
@@ -162,10 +164,10 @@ describe("access helpers", () => {
             organizations: [{ id: "org", kind: "team" }],
             org_members: [{ org_id: "org", user_id: "owner", role: "owner" }],
             projects: [{ id: "p", org_id: "org", user_id: "owner", visibility: "organization", archived_at: "2026-10-13" }],
-            workflows: [{ id: "w", org_id: "org", user_id: "owner", visibility: "organization", archived_at: "2026-10-13" }],
+            skills: [{ id: "w", org_id: "org", user_id: "owner", visibility: "organization", archived_at: "2026-10-13" }],
         });
         expect(await checkProjectAccess("p", "owner", "owner@example.test", db)).toEqual({ ok: false });
-        expect(await checkWorkflowAccess("w", "owner", "owner@example.test", db)).toEqual({ ok: false });
+        expect(await checkSkillAccess("w", "owner", "owner@example.test", db)).toEqual({ ok: false });
         expect(await listAccessibleProjectIds("owner", "owner@example.test", db)).toEqual([]);
     });
 
@@ -195,26 +197,26 @@ describe("access helpers", () => {
                 project_id: "private-project",
             },
         ],
-        workflow_shares: [
+        skill_shares: [
             {
-                workflow_id: "shared-workflow",
+                skill_id: "shared-skill",
                 shared_with_email: "reviewer@example.com",
                 role: "viewer",
             },
             {
-                workflow_id: "editable-workflow",
+                skill_id: "editable-skill",
                 shared_with_email: "reviewer@example.com",
                 role: "editor",
             },
         ],
-        workflows: [
+        skills: [
             {
-                id: "shared-workflow",
+                id: "shared-skill",
                 user_id: "other-owner",
                 org_id: null,
             },
             {
-                id: "editable-workflow",
+                id: "editable-skill",
                 user_id: "other-owner",
                 org_id: null,
             },
@@ -277,7 +279,7 @@ describe("access helpers", () => {
         ).resolves.toEqual({ ok: false });
     });
 
-    // A document in no project or workflow is its uploader's alone — in
+    // A document in no project or skill is its uploader's alone — in
     // Personal, and in an organization's workspace, where it also needs them
     // to still be a member. The organization's owners have no standing on it.
     it("keeps a standalone document in an organization to its uploader, while they are a member", async () => {
@@ -357,13 +359,24 @@ describe("access helpers", () => {
         ).resolves.toEqual({ ok: false });
     });
 
-    it("applies workflow share edit permissions to workflow assets", async () => {
+    it("locks a published skill's assets even when the member uploaded the file", async () => {
+        const db = makeDb({
+            skills: [{ id: "public", org_id: "org", user_id: "creator", visibility: "organization" }],
+            org_members: [{ org_id: "org", user_id: "member", role: "member" }],
+        });
+        await expect(ensureDocAccess(
+            { user_id: "member", project_id: null, skill_id: "public" },
+            "member", null, db,
+        )).resolves.toMatchObject({ ok: true, isCreator: true, projectRole: "viewer" });
+    });
+
+    it("applies skill share edit permissions to skill assets", async () => {
         await expect(
             ensureDocAccess(
                 {
                     user_id: "other-owner",
                     project_id: null,
-                    workflow_id: "shared-workflow",
+                    skill_id: "shared-skill",
                 },
                 "reviewer",
                 " REVIEWER@EXAMPLE.COM ",
@@ -375,7 +388,7 @@ describe("access helpers", () => {
                 {
                     user_id: "other-owner",
                     project_id: null,
-                    workflow_id: "editable-workflow",
+                    skill_id: "editable-skill",
                 },
                 "reviewer",
                 "reviewer@example.com",
@@ -997,23 +1010,23 @@ describe("org role inheritance", () => {
                     role: "deny",
                 },
             ],
-            workflows: [
+            skills: [
                 {
-                    id: "workflow-overridden",
+                    id: "skill-overridden",
                     user_id: "founder",
                     org_id: "org-1",
                     visibility: "organization",
                 },
             ],
-            workflow_org_access_overrides: [
+            skill_org_access_overrides: [
                 {
-                    workflow_id: "workflow-overridden",
+                    skill_id: "skill-overridden",
                     org_id: "org-1",
                     user_id: "admin-editor",
                     role: "deny",
                 },
                 {
-                    workflow_id: "workflow-overridden",
+                    skill_id: "skill-overridden",
                     org_id: "org-1",
                     user_id: "owner-denied",
                     role: "deny",
@@ -1031,8 +1044,8 @@ describe("org role inheritance", () => {
             projectRole: "owner",
         });
         await expect(
-            checkWorkflowAccess(
-                "workflow-overridden",
+            checkSkillAccess(
+                "skill-overridden",
                 "owner-denied",
                 null,
                 overrideDb,
@@ -1051,8 +1064,8 @@ describe("org role inheritance", () => {
             projectRole: "editor",
         });
         await expect(
-            checkWorkflowAccess(
-                "workflow-overridden",
+            checkSkillAccess(
+                "skill-overridden",
                 "admin-editor",
                 null,
                 overrideDb,
@@ -2108,13 +2121,13 @@ describe("explicit private organization access", () => {
         const db = makeDb({
             organizations: [{ id: "org", kind: "team" }],
             org_members: [{ org_id: "org", user_id: "admin", role: "admin" }, { org_id: "org", user_id: "member", role: "member" }],
-            projects: [row], workflows: [row],
+            projects: [row], skills: [row],
         });
         let opened = false;
         db.rpc = vi.fn(async (name: string) => ({ data: name === "org_private_document_access" ? opened : opened ? "viewer" : null, error: null }));
         const checks = [
             () => checkProjectAccess("item", "admin", "admin@example.test", db),
-            () => checkWorkflowAccess("item", "admin", "admin@example.test", db),
+            () => checkSkillAccess("item", "admin", "admin@example.test", db),
             () => ensureChatAccess(row, "admin", "admin@example.test", db),
             () => ensureReviewAccess(row, "admin", "admin@example.test", db),
             () => ensureDocAccess(row, "admin", "admin@example.test", db),
@@ -2138,23 +2151,23 @@ describe("explicit private organization access", () => {
     });
 });
 
-it("checks each project/workflow once across document batches and never shares standalone verdicts", async () => {
+it("checks each project/skill once across document batches and never shares standalone verdicts", async () => {
     const docs = Array.from({ length: 120 }, (_, i) => ({
         id: `d${i}`, user_id: i % 2 ? "other" : "reader",
-        project_id: i < 60 ? "p" : null, workflow_id: i >= 60 ? "w" : null,
+        project_id: i < 60 ? "p" : null, skill_id: i >= 60 ? "w" : null,
     }));
     const db = makeDb({
         documents: [...docs,
             { id: "own", user_id: "reader", project_id: null },
             { id: "private", user_id: "other", project_id: null }],
         projects: [{ id: "p", user_id: "reader", org_id: null }],
-        workflows: [{ id: "w", user_id: "reader", org_id: null }],
+        skills: [{ id: "w", user_id: "reader", org_id: null }],
     });
     const from = vi.spyOn(db, "from");
     expect(await filterAccessibleDocumentIds([...docs.map(d => d.id), "own", "private"], "reader", null, db))
         .toEqual([...docs.map(d => d.id), "own"]);
     expect(from.mock.calls.filter(([table]) => table === "projects")).toHaveLength(1);
-    expect(from.mock.calls.filter(([table]) => table === "workflows")).toHaveLength(1);
+    expect(from.mock.calls.filter(([table]) => table === "skills")).toHaveLength(1);
 });
 
 it("bounds standalone private-document verdict concurrency and preserves per-document grants", async () => {
@@ -2180,4 +2193,61 @@ it("shares only an uploader's organisation-membership verdict within one documen
     expect(await filterAccessibleDocumentIds(docs.map(d => d.id), "reader", null, db)).toEqual(docs.map(d => d.id));
     expect(from.mock.calls.filter(([table]) => table === "organizations")).toHaveLength(1);
     expect(from.mock.calls.filter(([table]) => table === "org_members")).toHaveLength(1);
+});
+
+// Settings' "Delete all" runs this checker over a user's whole workspace, so
+// it must reach the single routes' verdicts while reading each project once.
+describe("createSharedRowAccessChecker for bulk deletes", () => {
+    const tables = {
+        projects: [
+            { id: "p-own", user_id: "u1", org_id: null },
+            { id: "p-edit", user_id: "u2", org_id: null },
+            { id: "p-view", user_id: "u2", org_id: null },
+        ],
+        project_access_grants: [
+            { project_id: "p-edit", email: "u1@example.com", role: "editor" },
+            { project_id: "p-view", email: "u1@example.com", role: "viewer" },
+        ],
+    };
+    const rows = [
+        ...["p-own", "p-edit", "p-view"].flatMap((project) =>
+            [1, 2, 3].map((n) => ({
+                id: `${project}-${n}`,
+                user_id: "u1",
+                project_id: project,
+                org_id: null,
+            })),
+        ),
+        { id: "standalone", user_id: "u1", project_id: null, org_id: null },
+    ];
+
+    it("lets an owner or editor-creator delete a chat, never a viewer-creator", async () => {
+        const db = makeDb(tables);
+        const check = createSharedRowAccessChecker("chat", "u1", "u1@example.com", db);
+        const verdicts: Record<string, boolean> = {};
+        for (const row of rows) {
+            const access = await check(row);
+            verdicts[row.id] = access.ok && canDeleteChat(access);
+        }
+        expect(verdicts).toMatchObject({
+            "p-own-1": true,
+            "p-edit-1": true,
+            "p-view-1": false,
+            "p-view-3": false,
+            standalone: true,
+        });
+    });
+
+    it("lets only an owner delete a review, and reads each project once", async () => {
+        const db = makeDb(tables);
+        const from = vi.spyOn(db, "from");
+        const check = createSharedRowAccessChecker("tabular_review", "u1", "u1@example.com", db);
+        const deletable: string[] = [];
+        for (const row of rows) {
+            const access = await check(row);
+            if (access.ok && canDeleteTabularReview(access.projectRole)) deletable.push(row.id);
+        }
+        expect(deletable).toEqual(["p-own-1", "p-own-2", "p-own-3", "standalone"]);
+        expect(from.mock.calls.filter(([table]) => table === "projects")).toHaveLength(3);
+    });
 });

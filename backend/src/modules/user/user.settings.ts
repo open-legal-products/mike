@@ -14,7 +14,7 @@ import {
 } from "./user.responseStyle";
 import { loadWebSearchSettings } from "./user.webSearch";
 import {
-    DEFAULT_WEB_SEARCH_SETTINGS,
+    defaultWebSearchSettings,
     type WebSearchSettings,
 } from "../../lib/webSearch";
 import { AppError } from "../../lib/appError";
@@ -87,7 +87,14 @@ function reportSettingsReadFailure(message: string, error: unknown): void {
 export async function getUserModelSettings(
     userId: string,
     db?: Db,
-    options: { orgId?: string | null } = {},
+    options: {
+        orgId?: string | null;
+        /**
+         * False when the settings are only read to check or save a choice
+         * and no key is handed to work (lib/providerCredentials/store.ts).
+         */
+        recordUse?: boolean;
+    } = {},
 ): Promise<UserModelSettings> {
     const client = db ?? createServerSupabase();
     const [
@@ -107,7 +114,9 @@ export async function getUserModelSettings(
             )
             .eq("user_id", userId)
             .single(),
-        getEffectiveApiKeys(userId, options.orgId, client),
+        getEffectiveApiKeys(userId, options.orgId, client, {
+            recordUse: options.recordUse,
+        }),
         getEffectiveRouterModels(userId, options.orgId, client),
         // Instructions are an enhancement: a failed read must not block chat.
         loadCustomInstructions(client, userId).catch((error: unknown) => {
@@ -120,7 +129,7 @@ export async function getUserModelSettings(
         }),
         loadWebSearchSettings(client, userId).catch((error: unknown) => {
             reportSettingsReadFailure("web search settings load failed", error);
-            return DEFAULT_WEB_SEARCH_SETTINGS;
+            return defaultWebSearchSettings();
         }),
         // The CourtListener switch is per workspace, like the connector.
         // Research is an enhancement: a failed read leaves it off.

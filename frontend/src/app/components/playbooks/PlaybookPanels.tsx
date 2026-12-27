@@ -1,6 +1,5 @@
 "use client";
 
-import { useOnPageSheet } from "@/app/components/shared/PageSheet";
 import {
   useEffect,
   useId,
@@ -10,9 +9,13 @@ import {
   type ReactNode,
 } from "react";
 
-const DIVIDER_WIDTH = 6;
+const DIVIDER_WIDTH = 1;
 
-/** The IDE's six-pixel panel gap doubles as a mouse, touch, and keyboard handle. */
+/**
+ * Two panes side by side, joined into one card: a hairline parts them, and
+ * doubles as a mouse, touch, and keyboard handle. Stacked, each is its own
+ * card. globals.css squares the edges that meet the line.
+ */
 export function PlaybookPanels({
   sidebar,
   children,
@@ -30,7 +33,6 @@ export function PlaybookPanels({
   resizeLabel?: string;
 }) {
   const isTrailing = variant === "trailing";
-  const onSheet = useOnPageSheet();
   const hasPane = sidebar != null;
   const minWidth = isTrailing ? 320 : 160;
   const defaultWidth = isTrailing ? 448 : 360;
@@ -93,29 +95,29 @@ export function PlaybookPanels({
 
   return (
     <div
-      className={`${isTrailing ? "@container/run-layout" : "@container"} flex min-h-0 min-w-0 flex-1 flex-col`}
+      className={`${isTrailing ? "@container/run-layout" : "@container/playbook-panels"} flex min-h-0 min-w-0 flex-1 flex-col`}
     >
       <div
         ref={layoutRef}
+        data-slot="playbook-panels"
+        data-variant={variant}
         style={{ "--panel-width": `${width}px` } as CSSProperties}
         // Outside the 2px that keeps the cards' shadows, the cards' edges line
-        // up with the page title: 16px in, and 24px from md up. On a page sheet
-        // (md up) the panes have no cards: the grid runs to the sheet's foot
-        // and sits 8px past its edges, so the panes' 20px inset puts their
-        // text 12px in, in line with the title. A line runs across the top
-        // of both panes there, under the toolbar.
+        // up with the page's title on the left and its header's buttons on
+        // the right, both 12px in.
         className={
           isTrailing
             ? hasPane
-              ? "grid min-h-0 flex-1 grid-cols-1 gap-1.5 overflow-y-auto @[41rem]/run-layout:grid-cols-[minmax(0,1fr)_6px_var(--panel-width)] @[41rem]/run-layout:gap-0 @[41rem]/run-layout:overflow-hidden"
+              ? "grid min-h-0 flex-1 grid-cols-1 gap-1.5 overflow-y-auto @[41rem]/run-layout:grid-cols-[minmax(0,1fr)_1px_var(--panel-width)] @[41rem]/run-layout:gap-0 @[41rem]/run-layout:overflow-hidden"
               : "grid min-h-0 flex-1 grid-cols-1"
-            : `${onSheet ? "mx-3.5 md:-mx-2 md:mb-0 md:border-t md:border-border md:p-0" : "mx-3.5 md:mx-[22px]"} mb-3 grid min-h-0 flex-1 grid-cols-1 gap-1.5 overflow-y-auto p-0.5 @[48rem]:grid-cols-[var(--panel-width)_6px_minmax(0,1fr)] @[48rem]:gap-0 @[48rem]:overflow-hidden`
+            : "mx-2.5 mb-3 grid min-h-0 flex-1 grid-cols-1 gap-1.5 overflow-y-auto p-0.5 @[48rem]:grid-cols-[var(--panel-width)_1px_minmax(0,1fr)] @[48rem]:gap-0 @[48rem]:overflow-hidden"
         }
       >
         {isTrailing ? children : adjustablePane}
         {hasPane && (
           <div
             role="separator"
+            data-slot="playbook-panels-divider"
             aria-label={resizeLabel}
             aria-orientation="vertical"
             aria-controls={sidebarId}
@@ -165,16 +167,13 @@ export function PlaybookPanels({
               event.preventDefault();
               resize(next);
             }}
-            className={`group relative z-10 hidden touch-none cursor-col-resize focus-visible:outline-none ${isTrailing ? "@[41rem]/run-layout:block" : "@[48rem]:block"}`}
+            // A hairline to look at, with a wider strip to grab, as between
+            // the Assistant's two chats.
+            className={`group relative z-10 hidden w-px touch-none cursor-col-resize bg-gray-200 focus-visible:outline-none ${isTrailing ? "@[41rem]/run-layout:block" : "@[48rem]:block"}`}
           >
-            <div className="absolute inset-y-0 -left-1 -right-1" />
+            <div className="absolute inset-y-0 -left-1.5 -right-1.5" />
             <div
-              className={`pointer-events-none absolute left-0.5 rounded-full transition-colors group-focus-visible:bg-blue-600 ${
-                // Flat panes on a sheet have no edges, so the line between
-                // them always shows there, full height, 1px like the line
-                // across their top.
-                onSheet ? "inset-y-0 w-0.5 md:w-px md:bg-border" : "inset-y-2 w-0.5"
-              } ${dragging ? "bg-blue-600 md:bg-blue-600" : "group-hover:bg-blue-600/60 md:group-hover:bg-blue-600/60"}`}
+              className={`pointer-events-none absolute inset-y-0 -left-px -right-px transition-colors group-focus-visible:bg-blue-600 ${dragging ? "bg-blue-600" : "group-hover:bg-blue-600/60"}`}
             />
           </div>
         )}

@@ -12,8 +12,8 @@ cd "$(dirname "$0")/../.."
 echo "==> backend (tsc)"
 (cd backend && npx tsc)
 
-echo "==> bundled workflow catalog (downloaded at build, installed offline)"
-node desktop/scripts/bundle-workflows.js
+echo "==> bundled skill catalog (downloaded at build, installed offline)"
+node desktop/scripts/bundle-skills.js
 
 echo "==> frontend (next build, standalone, local reporting disabled)"
 (cd frontend && rm -rf .next && \

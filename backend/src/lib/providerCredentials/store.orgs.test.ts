@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     getApiKeyStatusFor,
     getEffectiveApiKeyStatus,
@@ -10,6 +10,9 @@ import {
     saveCourtListenerConnection,
     userKeyOwner,
 } from "./store";
+import { recordStoredCredentialUse } from "../storedCredentials";
+
+vi.mock("../storedCredentials", () => ({ recordStoredCredentialUse: vi.fn() }));
 
 // Whose key a piece of work runs on. The tests go through the real store —
 // encryption included — against an in-memory copy of the four tables it
@@ -455,5 +458,62 @@ describe("keySources", () => {
         const keys = await getUserApiKeys(USER, db);
         expect(keys.claude).toBeNull();
         expect(keys.keySources?.claude).toBeUndefined();
+    });
+});
+
+describe("when a saved key counts as used", () => {
+    beforeEach(() => vi.mocked(recordStoredCredentialUse).mockClear());
+
+    it("records each key handed to work, and not a status read or a turned-off key", async () => {
+        const { db, tables } = firm();
+        await saveApiKeyFor(userKeyOwner(USER), "tavily", "user-tavily", db);
+        await saveApiKeyFor(userKeyOwner(USER), "brave", "user-brave", db);
+        await saveApiKeyFor(orgKeyOwner(ORG), "tavily", "org-tavily", db);
+        await saveCourtListenerConnection({ userId: USER, orgId: null }, { token: "personal-token" }, db);
+        tables.user_api_keys[0].id = "user-tavily-row";
+        tables.user_api_keys[1].id = "user-brave-row";
+        tables.user_api_keys[1].enabled = false;
+        tables.org_api_keys[0].id = "org-tavily-row";
+        tables.user_courtlistener_connections[0].id = "courtlistener-row";
+
+        await getApiKeyStatusFor(userKeyOwner(USER), db);
+        await getEffectiveApiKeyStatus(USER, ORG, db);
+        await loadCourtListenerConnection({ userId: USER, orgId: null }, db);
+        expect(recordStoredCredentialUse).not.toHaveBeenCalled();
+
+        await getUserApiKeys(USER, db);
+        expect(vi.mocked(recordStoredCredentialUse).mock.calls.map((call) => call.slice(1))).toEqual([
+            ["user_api_keys", "user-tavily-row"],
+            ["user_courtlistener_connections", "courtlistener-row"],
+        ]);
+
+        vi.mocked(recordStoredCredentialUse).mockClear();
+        await getEffectiveApiKeys(USER, ORG, db);
+        expect(vi.mocked(recordStoredCredentialUse).mock.calls.map((call) => call.slice(1))).toEqual([
+            ["org_api_keys", "org-tavily-row"],
+        ]);
+    });
+
+    it("does not record a read that hands no key to work, such as a model list", async () => {
+        const { db, tables } = firm();
+        await saveApiKeyFor(userKeyOwner(USER), "tavily", "user-tavily", db);
+        await saveApiKeyFor(orgKeyOwner(ORG), "tavily", "org-tavily", db);
+        await saveCourtListenerConnection({ userId: USER, orgId: null }, { token: "personal-token" }, db);
+        await saveCourtListenerConnection({ userId: USER, orgId: ORG }, { token: "firm-token" }, db);
+        tables.user_api_keys[0].id = "user-tavily-row";
+        tables.org_api_keys[0].id = "org-tavily-row";
+        tables.user_courtlistener_connections[0].id = "personal-courtlistener-row";
+        tables.user_courtlistener_connections[1].id = "firm-courtlistener-row";
+
+        const personal = await getUserApiKeys(USER, db, { recordUse: false });
+        const firmKeys = await getEffectiveApiKeys(USER, ORG, db, { recordUse: false });
+        // Personal work through the same entry point, and a non-member.
+        await getEffectiveApiKeys(USER, null, db, { recordUse: false });
+        await getEffectiveApiKeys("somebody-else", ORG, db, { recordUse: false });
+
+        // The same keys come back; only the recording is skipped.
+        expect([personal.tavily, personal.courtlistener]).toEqual(["user-tavily", "personal-token"]);
+        expect([firmKeys.tavily, firmKeys.courtlistener]).toEqual(["org-tavily", "firm-token"]);
+        expect(recordStoredCredentialUse).not.toHaveBeenCalled();
     });
 });

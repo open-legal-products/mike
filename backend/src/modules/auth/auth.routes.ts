@@ -7,6 +7,7 @@
 // in auth.service.ts.
 
 import { Router, type Request, type Response } from "express";
+import rateLimit from "express-rate-limit";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   clearRequestAuthCookies,
@@ -15,11 +16,18 @@ import {
 } from "../../lib/authSession";
 import { ssoConfiguration, ssoDomainSchema } from "../../lib/ssoConfig";
 import {
+  rateLimitedBody,
   sendInternalError,
   sendUpstreamUnavailable,
 } from "../../lib/httpError";
+import { envInt } from "../../lib/runtimeConfig";
+import { UPSTREAM_UNAVAILABLE_CODE } from "../../lib/reportedUpstreamCodes";
 import { isAuthUpstreamFailure } from "../../lib/authUpstream";
 import { AppError } from "../../lib/appError";
+import {
+  DISPOSABLE_EMAIL_DETAIL,
+  isDisposableEmail,
+} from "../../lib/disposableEmail";
 import { reportError, setOperation } from "../../lib/observability/sentry";
 import { requestOriginIsWordAddin } from "../../lib/origins";
 import { createServerSupabase } from "../../lib/supabase";
@@ -35,6 +43,7 @@ import {
   createFirstAccount,
   emailSignupOpen,
   SIGNUP_EMAIL_NOT_CONFIGURED_DETAIL,
+  SIGNUP_PASSWORD_PATH,
   credentialsSchema,
   currentUser,
   emailSchema,
@@ -49,10 +58,11 @@ import {
   mfaAssuranceLevel,
   passwordSchema,
   sendPasswordReset,
+  browserAuthUrl,
   signInWithPassword,
   signInOptions,
   signOut,
-  signUpWithPassword,
+  signUpWithEmail,
   startGoogleOAuth,
   ssoRequestSchema,
   startSsoSignIn,
@@ -61,6 +71,7 @@ import {
   updatePassword,
   verificationSchema,
   verifyMfaChallenge,
+  signupEmailSchema,
   signupSchema,
 } from "./auth.service";
 import {
@@ -69,6 +80,30 @@ import {
 } from "./auth.messages";
 
 export const authRouter = Router();
+
+// The per-IP MFA limiter in app.ts does not stop guesses spread over many
+// addresses, so wrong codes are also counted per user. It runs after
+// requireAuth, which is what establishes the user id. Every attempt holds a
+// place until it is answered, and only a code Auth rejected keeps it: a
+// malformed request or an Auth outage does not spend the user's budget.
+const mfaVerifyUserLimiter = rateLimit({
+  windowMs: envInt("RATE_LIMIT_AUTH_MFA_USER_WINDOW_MINUTES", 15) * 60 * 1000,
+  max: envInt("RATE_LIMIT_AUTH_MFA_USER_MAX", 10),
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req, res) => res.locals.mfaCodeRejected !== true,
+  keyGenerator: (_req, res) => `user:${String(res.locals.userId)}`,
+  message: rateLimitedBody(
+    "Too many verification attempts. Please try again later.",
+  ),
+});
+
+function mfaVerifyError(res: Response, error: unknown) {
+  res.locals.mfaCodeRejected =
+    describeAuthProviderError(error, "").code === "mfa_verification_failed";
+  return authError(res, error);
+}
 
 authRouter.use(requireTrustedOrigin);
 authRouter.use((_req, res, next) => {
@@ -111,6 +146,38 @@ function authError(
   );
   if (isAuthUpstreamFailure(error)) return sendUpstreamUnavailable(res, failure);
   return sendInternalError(res, failure);
+}
+
+const SESSIONS_NOT_REVOKED_MESSAGE =
+  "You are signed out on this device, but your other sessions could not be ended. Try again in a few minutes.";
+
+/**
+ * Ask Auth to end the session (or every session). auth-js returns a failed
+ * revoke as `{ error }` and throws only for what it does not recognise, so
+ * both are read here. A failure is reported once as a warning: a GoTrue that
+ * cannot revoke sessions is an outage worth seeing. Returns whether Auth
+ * accepted the request.
+ */
+async function revokeSessions(
+  client: Parameters<typeof signOut>[0],
+  scope: "global" | "local",
+  label: string,
+): Promise<boolean> {
+  let cause: unknown;
+  try {
+    cause = (await signOut(client, scope))?.error ?? null;
+  } catch (error) {
+    cause = error;
+  }
+  if (!cause) return true;
+  const failure = new AppError(
+    "auth.supabase_unavailable",
+    "upstream sign-out failed",
+    { cause },
+  );
+  reportError(failure, { level: "warning", tags: { component: "http" } });
+  console.error(`${label} upstream sign-out failed`, failure);
+  return false;
 }
 
 function invalidBody(
@@ -156,15 +223,23 @@ authRouter.post("/signup", asyncRoute(async (req, res) => {
       detail: SIGNUP_EMAIL_NOT_CONFIGURED_DETAIL,
     });
   }
-  const parsed = signupSchema.safeParse(req.body);
+  const parsed = signupEmailSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res, parsed.error.issues);
+  if (isDisposableEmail(parsed.data.email)) {
+    return res.status(400).json({
+      code: "disposable_email",
+      detail: DISPOSABLE_EMAIL_DETAIL,
+    });
+  }
 
   try {
     const client = createRequestSupabase(req, res);
-    const { data, error } = await signUpWithPassword(
+    // The mailed link returns to the page where the password is chosen,
+    // which then continues to wherever this sign-up was headed.
+    const { data, error } = await signUpWithEmail(
       client,
-      parsed.data,
-      callbackUrl(req, req.body?.next, "/onboarding/profile"),
+      parsed.data.email,
+      callbackUrl(req, SIGNUP_PASSWORD_PATH, SIGNUP_PASSWORD_PATH),
     );
     if (error || !data.user) return authError(res, error);
     res.status(201).json({
@@ -303,7 +378,9 @@ authRouter.post("/oauth", asyncRoute(async (req, res) => {
       ),
     );
     if (error || !data.url) return authError(res, error);
-    res.json({ url: data.url });
+    // The browser follows this URL, so it must name Auth where browsers
+    // reach it, not where this server does.
+    res.json({ url: browserAuthUrl(data.url) });
   } catch (error) {
     authError(res, error);
   }
@@ -433,21 +510,21 @@ authRouter.get("/session", requireAuth, asyncRoute(async (_req, res) => {
 
 authRouter.post("/logout", asyncRoute(async (req, res) => {
   setOperation("auth.session");
+  const scope = req.body?.scope === "global" ? "global" : "local";
+  let revoked = false;
   try {
-    const client = createRequestSupabase(req, res);
-    await signOut(client, req.body?.scope === "global" ? "global" : "local");
-  } catch (error) {
-    // Local cookie removal must not depend on the upstream revocation request,
-    // but a GoTrue that cannot revoke sessions is an outage worth seeing.
-    const failure = new AppError(
-      "auth.supabase_unavailable",
-      "upstream sign-out failed",
-      { cause: error },
-    );
-    reportError(failure, { level: "warning", tags: { component: "http" } });
-    console.error("[auth/logout] upstream sign-out failed", failure);
+    revoked = await revokeSessions(createRequestSupabase(req, res), scope, "[auth/logout]");
   } finally {
+    // Local cookie removal must not depend on the upstream revocation request.
     clearRequestAuthCookies(req, res);
+  }
+  // This browser is signed out either way. Someone who asked to end every
+  // session must not be told that it happened when it did not.
+  if (scope === "global" && !revoked) {
+    return res.status(503).json({
+      code: UPSTREAM_UNAVAILABLE_CODE,
+      detail: SESSIONS_NOT_REVOKED_MESSAGE,
+    });
   }
   res.status(204).end();
 }));
@@ -476,8 +553,15 @@ authRouter.patch("/password", requireAuth, asyncRoute(async (req, res) => {
   const { data, error } = await updatePassword(client, parsed.data.password);
   if (error || !data.user) return authError(res, error);
   if (parsed.data.signOut) {
-    await signOut(client, "global");
-    clearRequestAuthCookies(req, res);
+    let revoked = false;
+    try {
+      revoked = await revokeSessions(client, "global", "[auth/password]");
+    } finally {
+      clearRequestAuthCookies(req, res);
+    }
+    // The password did change, so this is not an error; the caller is told
+    // whether the other sessions were ended as well.
+    return res.json({ user: publicAuthUser(data.user), sessionsRevoked: revoked });
   }
   res.json({ user: publicAuthUser(data.user) });
 }));
@@ -522,7 +606,7 @@ authRouter.post("/mfa/challenge", requireAuth, asyncRoute(async (req, res) => {
   res.json(data);
 }));
 
-authRouter.post("/mfa/verify", requireAuth, asyncRoute(async (req, res) => {
+authRouter.post("/mfa/verify", requireAuth, mfaVerifyUserLimiter, asyncRoute(async (req, res) => {
   setOperation("auth.mfa");
   const parsed = verificationSchema.safeParse(req.body);
   if (!parsed.success || !parsed.data.challengeId) return invalidBody(res);
@@ -533,11 +617,11 @@ authRouter.post("/mfa/verify", requireAuth, asyncRoute(async (req, res) => {
     challengeId: parsed.data.challengeId,
     code: parsed.data.code,
   });
-  if (error) return authError(res, error);
+  if (error) return mfaVerifyError(res, error);
   res.json({ user: publicAuthUser(data.user) });
 }));
 
-authRouter.post("/mfa/challenge-and-verify", requireAuth, asyncRoute(async (req, res) => {
+authRouter.post("/mfa/challenge-and-verify", requireAuth, mfaVerifyUserLimiter, asyncRoute(async (req, res) => {
   setOperation("auth.mfa");
   const parsed = verificationSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res);
@@ -547,7 +631,7 @@ authRouter.post("/mfa/challenge-and-verify", requireAuth, asyncRoute(async (req,
     factorId: parsed.data.factorId,
     code: parsed.data.code,
   });
-  if (error) return authError(res, error);
+  if (error) return mfaVerifyError(res, error);
   res.json({ user: publicAuthUser(data.user) });
 }));
 

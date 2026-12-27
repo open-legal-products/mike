@@ -5,7 +5,7 @@ import type {
 } from "@mike/contracts";
 import { z } from "zod";
 import type { Db } from "../supabase";
-import type { ConnectorOwner } from "../connectorOwner";
+import { type ConnectorOwner, requiresWriteApproval } from "../connectorOwner";
 import type { ConnectorCallPlan, McpToolEvent } from "../mcp/types";
 import { withKind, type ErrorKind } from "../appError";
 import { reportError } from "../observability/sentry";
@@ -280,7 +280,7 @@ async function recheckWorkspaceWrite(
   const { grant } = await resolveCall(db, owner, name, input);
   if (grant.grant_id !== grantId)
     throw new GoogleWorkspaceError("The Google connection changed. Review the action again.");
-  if (!approved && grant.require_write_approval !== false)
+  if (!approved && requiresWriteApproval(owner, grant.require_write_approval))
     throw new GoogleWorkspaceError("This Google action requires approval in the assistant.");
 }
 
@@ -303,7 +303,7 @@ export async function planGoogleWorkspaceCall(
       name,
       input,
     );
-    if (!tool.write || grant.require_write_approval === false)
+    if (!tool.write || !requiresWriteApproval(owner, grant.require_write_approval))
       return { type: "run" };
     const token = await workspaceAccessToken(db, owner, provider);
     const action = await prepareWorkspaceAction(provider, name, args, token);

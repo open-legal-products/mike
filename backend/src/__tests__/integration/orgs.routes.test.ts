@@ -93,13 +93,13 @@ function resetState() {
                 created_at: "t3",
             },
         ],
-        workflows: [
+        skills: [
             {
-                id: "workflow-1",
+                id: "skill-1",
                 user_id: "owner-1",
                 org_id: "org-1",
                 visibility: "organization",
-                title: "Disclosure workflow",
+                title: "Disclosure skill",
                 type: "tabular",
                 created_at: "t4",
             },
@@ -492,6 +492,34 @@ describe("POST /orgs", () => {
     });
 });
 
+describe("PATCH /orgs/:orgId", () => {
+    it("records a rename with the old and new names", async () => {
+        const res = await request(app)
+            .patch("/orgs/org-1")
+            .set(...AUTH)
+            .send({ name: "  Acme Partners  " });
+        expect(res.status).toBe(200);
+        expect(tables.audit_events.at(-1)).toMatchObject({
+            action: "org.renamed",
+            org_id: "org-1",
+            user_id: "owner-1",
+            user_email: "owner@firm.example",
+            title: "Acme Partners",
+            surface: "organization",
+            detail: { previous_name: "Acme LLP", name: "Acme Partners" },
+        });
+    });
+
+    it("records nothing when the name is unchanged", async () => {
+        const res = await request(app)
+            .patch("/orgs/org-1")
+            .set(...AUTH)
+            .send({ name: "Acme LLP" });
+        expect(res.status).toBe(200);
+        expect(tables.audit_events).toEqual([]);
+    });
+});
+
 describe("org membership", () => {
     it("404s an org the caller does not belong to", async () => {
         as("stranger", "stranger@example.com");
@@ -579,7 +607,7 @@ describe("org membership", () => {
         expect(tables.org_members.map((m) => m.user_id)).toEqual(["owner-1"]);
     });
 
-    // A member's public projects and workflows that nobody else owns are
+    // A member's public projects and skills that nobody else owns are
     // handed to a named successor before they can go.
     describe("with work only they own", () => {
         beforeEach(() => {
@@ -605,7 +633,7 @@ describe("org membership", () => {
             expect(res.status).toBe(200);
             expect(res.body).toEqual({
                 projects: [{ id: "proj-public", title: "Public matter" }],
-                workflows: [],
+                skills: [],
                 chats: 1,
                 reviews: 0,
                 documents: 0,
@@ -613,7 +641,7 @@ describe("org membership", () => {
                 sharedReviews: 0,
                 sharedDocuments: 0,
                 privateProjects: 0,
-                privateWorkflows: 0,
+                privateSkills: 0,
             });
         });
 
@@ -677,7 +705,7 @@ describe("org membership", () => {
 });
 
 describe("organization workspace", () => {
-    it("lists only organization-scoped projects and workflows", async () => {
+    it("lists only organization-scoped projects and skills", async () => {
         as("member-1", "member@firm.example");
         const res = await request(app)
             .get("/orgs/org-1/resources")
@@ -686,8 +714,8 @@ describe("organization workspace", () => {
         expect(res.body.projects).toEqual([
             expect.objectContaining({ id: "proj-1", org_id: "org-1" }),
         ]);
-        expect(res.body.workflows).toEqual([
-            expect.objectContaining({ id: "workflow-1", org_id: "org-1" }),
+        expect(res.body.skills).toEqual([
+            expect.objectContaining({ id: "skill-1", org_id: "org-1" }),
         ]);
         expect(res.body).not.toHaveProperty("chats");
         expect(res.body).not.toHaveProperty("reviews");
@@ -722,6 +750,7 @@ describe("organization workspace", () => {
         ["tabular-reviews", "tabular_reviews"],
         ["projects", "projects"],
         ["playbooks", "playbooks"],
+        ["skills", "skills"],
     ])("lets an owner delete all organization %s", async (kind, table) => {
         expect(
             tables[table].filter((row) => row.org_id === "org-1").length,
@@ -734,6 +763,34 @@ describe("organization workspace", () => {
         expect(tables.organizations).toHaveLength(1);
         expect(tables.audit_events.at(-1)).toMatchObject({
             action: "org.data.deleted",
+        });
+    });
+
+    it("lets an owner delete the organization's library and nothing filed elsewhere", async () => {
+        tables.documents = [
+            { id: "library-file", user_id: "member-1", org_id: "org-1", project_id: null, skill_id: null, library_kind: "file" },
+            { id: "library-template", user_id: "owner-1", org_id: "org-1", project_id: null, skill_id: null, library_kind: "template" },
+            { id: "project-doc", user_id: "member-1", org_id: "org-1", project_id: "proj-1", skill_id: null, library_kind: "file" },
+            { id: "skill-asset", user_id: "owner-1", org_id: "org-1", project_id: null, skill_id: "skill-1", library_kind: "skill_asset" },
+            { id: "personal-file", user_id: "member-1", org_id: null, project_id: null, skill_id: null, library_kind: "file" },
+        ];
+        tables.library_folders = [
+            { id: "org-folder", user_id: "member-1", org_id: "org-1" },
+            { id: "personal-folder", user_id: "member-1", org_id: null },
+        ];
+        const res = await request(app)
+            .delete("/orgs/org-1/data/library")
+            .set(...AUTH);
+        expect(res.status).toBe(204);
+        expect(tables.documents.map((row) => row.id)).toEqual([
+            "project-doc",
+            "skill-asset",
+            "personal-file",
+        ]);
+        expect(tables.library_folders.map((row) => row.id)).toEqual(["personal-folder"]);
+        expect(tables.audit_events.at(-1)).toMatchObject({
+            action: "org.data.deleted",
+            detail: { org_id: "org-1", kind: "library" },
         });
     });
 
@@ -781,7 +838,7 @@ describe("organization workspace", () => {
         tables.projects = [];
         tables.chats = [];
         tables.tabular_reviews = [];
-        tables.workflows = [];
+        tables.skills = [];
         as("member-1", "member@firm.example");
         const res = await request(app)
             .delete("/orgs/org-1")

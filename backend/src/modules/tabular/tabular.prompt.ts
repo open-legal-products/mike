@@ -133,6 +133,7 @@ export async function draftColumnPrompt(
             user: userMessage,
             maxTokens: 512,
             apiKeys: api_keys,
+            usage: { userId, orgId: orgId ?? null, surface: "tabular_prompt" },
         });
         const parsed = JSON.parse(
             raw

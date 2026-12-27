@@ -35,11 +35,14 @@ export {
     playbookRunStatuses,
     deletePlaybookRun,
     deletePlaybook,
+    cancelPlaybookWork,
+    PlaybookWorkStoppedError,
     playbookConfiguration,
 } from "./playbooks.operations";
 export { type PlaybookImport } from "./playbooks.types";
 
 export { removePlaybookObjects } from "./playbooks.reporting";
+export { playbookImportJobKey, playbookReviewJobKey } from "./playbooks.jobKeys";
 
 export {
   queuePlaybookReview,

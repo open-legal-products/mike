@@ -67,7 +67,7 @@ describe("schema.sql can be installed top to bottom", () => {
         expect(functions.map((fn) => fn.name)).toEqual(
             expect.arrayContaining([
                 "project_access_role",
-                "workflow_is_ownerless",
+                "skill_is_ownerless",
                 "chat_access_role",
             ]),
         );

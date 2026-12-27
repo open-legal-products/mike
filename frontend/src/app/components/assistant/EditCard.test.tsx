@@ -36,6 +36,39 @@ describe("EditCard", () => {
         expect(container.querySelectorAll(".docx-edit-hidden, .docx-edit-kept")).toHaveLength(0);
         expect(container.querySelector('[data-revision-id="8"]')).not.toHaveStyle({ display: "none" });
     });
+    it("resolves an added paragraph's words, whose id is not the one its mark carries", () => {
+        const { container } = render(
+            <div data-document-id="document-1"><div className="docx-view-container">
+                <span data-revision-kind="insert" data-revision-id="3">Added clause</span>
+                <span data-revision-kind="insert" data-revision-id="4" data-revision-ids="4">{"\u00b6"}</span>
+                <span data-revision-kind="insert" data-revision-id="9">another change</span>
+            </div></div>,
+        );
+        applyOptimisticResolution(
+            { ...annotation, op: "insert_paragraph", deleted_text: "", ins_w_id: "4", w_ids: ["4", "3"] },
+            "reject",
+        );
+        expect(container.querySelector('[data-revision-id="3"]')).toHaveClass("docx-edit-hidden");
+        expect(container.querySelector('[data-revision-id="9"]')).not.toHaveClass("docx-edit-hidden");
+    });
+    it("previews a font change on the words themselves, with the change spelled out", () => {
+        render(<EditCard annotation={{
+            ...annotation, op: "format", deleted_text: "", inserted_text: "",
+            target_text: "Governing law", font: { family: "Times New Roman", size: 14, bold: true },
+        }} />);
+
+        expect(screen.getByText("Governing law")).toHaveClass("font-bold");
+        expect(screen.getByText("Times New Roman, 14 pt, Bold")).toBeInTheDocument();
+    });
+    it("leaves the page alone when a font change is resolved: it has no words to show or hide", () => {
+        const { container } = render(
+            <div data-document-id="document-1"><div className="docx-view-container">
+                <span data-revision-kind="insert" data-revision-id="8">unrelated insertion</span>
+            </div></div>,
+        );
+        applyOptimisticResolution({ ...annotation, op: "format", ins_w_id: "8", deleted_text: "", inserted_text: "" }, "reject");
+        expect(container.querySelectorAll(".docx-edit-hidden, .docx-edit-kept")).toHaveLength(0);
+    });
     beforeEach(() => {
         resolveDocumentEdit.mockReset();
     });

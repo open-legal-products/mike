@@ -5,6 +5,7 @@ import { PdfView } from "./views/PdfView";
 import { DocxView } from "./views/DocxView";
 import type { DocxCloseGuard, DocxSaveState } from "./views/DocxRenderer.types";
 import { SpreadsheetView } from "./views/SpreadsheetView";
+import { PptxView } from "./views/PptxView";
 import { expandDocumentQuoteEntry } from "./types";
 import { documentCapabilities } from "./documentCapabilities";
 import type { Citation, EditAnnotation, PanelDocument } from "./types";
@@ -165,6 +166,7 @@ export function DocumentContent({
             deleted_text: mode.edit.deleted_text,
             ins_w_id: mode.edit.ins_w_id ?? null,
             del_w_id: mode.edit.del_w_id ?? null,
+            w_ids: mode.edit.w_ids ?? null,
         };
     }, [mode]);
     const quoteFocusKey =
@@ -264,6 +266,18 @@ export function DocumentContent({
                         initialScrollTop={initialScrollTop ?? null}
                         onScrollChange={onScrollChange}
                     />
+                ) : viewType === "presentation" ? (
+                    <PptxView
+                        onDownloadReady={handleDownloadReady}
+                        cacheBytes={cacheBytes}
+                        refetchKey={refetchKey}
+                        filename={resolvedDocument.title}
+                        documentId={documentId}
+                        versionId={versionId}
+                        rounded={false}
+                        quotes={active ? activeViewerQuotes : undefined}
+                        quoteFocusKey={quoteFocusKey}
+                    />
                 ) : viewType === "spreadsheet" ? (
                     <SpreadsheetView
                         active={active}
@@ -291,7 +305,9 @@ export function DocumentContent({
                     <HighlightBubble
                         hostRef={canvasRef}
                         highlightKey={`citation:${mode.citation.ref}:${mode.focusKey ?? 0}:${documentId}:${versionId}`}
-                        hasMark={!!activeDocumentQuote}
+                        // A deck's quote is shown as the editor's own
+                        // selection, which carries no mark to sit above.
+                        hasMark={!!activeDocumentQuote && viewType !== "presentation"}
                         label={`Citation ${mode.citation.ref}`}
                         onPrevious={controls.onPrevious}
                         onNext={controls.onNext}

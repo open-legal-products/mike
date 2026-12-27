@@ -113,20 +113,20 @@ export function MemberDepartureDialog({
   );
 
   const projects = handover?.projects ?? [];
-  const workflows = handover?.workflows ?? [];
+  const skills = handover?.skills ?? [];
   const privateProjects = handover?.privateProjects ?? 0;
-  const privateWorkflows = handover?.privateWorkflows ?? 0;
+  const privateSkills = handover?.privateSkills ?? 0;
   const chats = handover?.chats ?? 0;
   const reviews = handover?.reviews ?? 0;
   const documents = handover?.documents ?? 0;
   const sharedChats = handover?.sharedChats ?? 0;
   const sharedReviews = handover?.sharedReviews ?? 0;
   const sharedDocuments = handover?.sharedDocuments ?? 0;
-  const owed = projects.length + workflows.length + sharedChats + sharedReviews + sharedDocuments;
+  const owed = projects.length + skills.length + sharedChats + sharedReviews + sharedDocuments;
   const defaultSuccessor = (roster ?? []).find((member) => member.role === "owner" &&
     !departing.some((gone) => gone.user_id === member.user_id))?.user_id ?? "";
   const selectedSuccessor = successor || defaultSuccessor;
-  const titles = [...projects, ...workflows]
+  const titles = [...projects, ...skills]
     .map((item) => item.title.trim()).filter(Boolean);
 
   const several = departing.length > 1;
@@ -142,14 +142,14 @@ export function MemberDepartureDialog({
       : `${who} will lose organization access.`;
   const owedSummary = joinCounts([
     ...(projects.length ? [count(projects.length, "project")] : []),
-    ...(workflows.length ? [count(workflows.length, "workflow")] : []),
+    ...(skills.length ? [count(skills.length, "skill")] : []),
     ...(sharedChats ? [count(sharedChats, "shared chat")] : []),
     ...(sharedReviews ? [count(sharedReviews, "shared tabular review")] : []),
     ...(sharedDocuments ? [count(sharedDocuments, "document")] : []),
   ]);
   const archivedSummary = joinCounts([
     ...(privateProjects ? [count(privateProjects, "private project")] : []),
-    ...(privateWorkflows ? [count(privateWorkflows, "private workflow")] : []),
+    ...(privateSkills ? [count(privateSkills, "private skill")] : []),
     ...(chats ? [count(chats, "private chat")] : []),
     ...(reviews ? [count(reviews, "tabular review")] : []),
     ...(documents ? [count(documents, "document")] : []),

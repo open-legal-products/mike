@@ -38,7 +38,9 @@ vi.mock("../../../lib/audit", () => ({ recordAudit: vi.fn() }));
 vi.mock("../../../lib/auditExport", () => ({ AUDIT_CSV_FILENAME: "audit.csv", buildAuditCsv: vi.fn() }));
 vi.mock("../buildJsonExport", () => ({
     buildUserAccountExport: vi.fn(), buildUserChatsExport: vi.fn(),
-    buildUserTabularReviewsExport: vi.fn(), userExportFilename: vi.fn(),
+    buildUserTabularReviewsExport: vi.fn(), buildUserProjectsExport: vi.fn(),
+    buildUserLibraryExport: vi.fn(), buildUserPlaybooksExport: vi.fn(),
+    buildUserSkillsExport: vi.fn(), userExportFilename: vi.fn(),
 }));
 vi.mock("../../../lib/memory/archive", () => ({ buildMemoryArchive: vi.fn() }));
 vi.mock("../../../lib/dbq/runner", () => ({ NonRetryableJobError: class extends Error {} }));

@@ -15,10 +15,10 @@ const OWNED = {
         key: "project_id",
         title: "name",
     },
-    workflow: {
-        table: "workflows",
-        overrides: "workflow_org_access_overrides",
-        key: "workflow_id",
+    skill: {
+        table: "skills",
+        overrides: "skill_org_access_overrides",
+        key: "skill_id",
         title: "title",
     },
 } as const;
@@ -73,7 +73,7 @@ function departureItems(tables: Tables, orgId: unknown, userIds: unknown[]) {
     });
     const documents = (tables.documents ?? [])
         .filter((item) => item.org_id === orgId && !item.project_id &&
-            !item.workflow_id && leaving(item.user_id))
+            !item.skill_id && leaving(item.user_id))
         .map((item) => ({ kind: "document", item_id: item.id, title: null, disposition: "archive" }));
     return [...projects, ...standalone, ...documents];
 }
@@ -103,11 +103,11 @@ export function handoverRpcResult(
         const items = departureItems(tables, orgId, [from]);
         handoverRpcResult(tables, "assign_org_member_items", { p_org_id: orgId, p_from_user_id: from, p_to_user_id: to, p_assigned_by: args?.p_actor_id });
         for (const item of items.filter((item) => item.disposition === "archive")) {
-            const table = item.kind === "project" ? "projects" : item.kind === "workflow" ? "workflows" : item.kind === "chat" ? "chats" : item.kind === "tabular_review" ? "tabular_reviews" : "documents";
+            const table = item.kind === "project" ? "projects" : item.kind === "skill" ? "skills" : item.kind === "chat" ? "chats" : item.kind === "tabular_review" ? "tabular_reviews" : "documents";
             const row = (tables[table] ?? []).find((row) => row.id === item.item_id);
             if (row) row.archived_at = new Date().toISOString();
         }
-        for (const table of ["projects", "workflows", "chats", "tabular_reviews", "documents"]) {
+        for (const table of ["projects", "skills", "chats", "tabular_reviews", "documents"]) {
             for (const row of tables[table] ?? []) if (row.org_id === orgId && row.user_id === from) row.user_id = null;
         }
         tables.org_members = (tables.org_members ?? []).filter((m) => m.org_id !== orgId || m.user_id !== from);

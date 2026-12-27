@@ -107,7 +107,8 @@ export async function listConfiguredModels(
     db: Db,
     userId: string,
 ): Promise<ConfiguredCatalogModel[]> {
-    const apiKeys = await getUserApiKeys(userId, db);
+    // A list of what is configured: no key is handed to any work.
+    const apiKeys = await getUserApiKeys(userId, db, { recordUse: false });
     return configuredEndpointSummaries(apiKeys).flatMap((model) =>
         model.available
             ? [
@@ -201,7 +202,11 @@ export async function listVercelModels(
     orgId?: string | null,
 ): Promise<CatalogResult> {
     try {
-        const apiKeys = await getEffectiveApiKeys(userId, orgId, db);
+        // The gateway's model list is public: the key is only checked for
+        // being there, never sent.
+        const apiKeys = await getEffectiveApiKeys(userId, orgId, db, {
+            recordUse: false,
+        });
         if (!apiKeys.vercel?.trim()) {
             return missingApiKey(
                 "A Vercel AI Gateway API key is required to list models.",

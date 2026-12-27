@@ -42,8 +42,8 @@ Per-area statement coverage from `npm run test:coverage`:
 | `lib/downloadTokens.ts`                                                                 |           87 |                  ✓                  |
 | `lib/access.ts`                                                                         |           76 |                  ✓                  |
 | `lib/storage.ts`, `lib/upload.ts`                                                       |           58 |               partial               |
-| `lib/workflowCatalog.ts`                                                                |           69 |               partial               |
-| `lib/workflowCatalogSource.ts`, `lib/workflowCatalogSync.ts`                            |        74–96 |                  ✓                  |
+| `lib/skillCatalog.ts`                                                                   |           69 |               partial               |
+| `lib/skillCatalogSource.ts`, `lib/skillCatalogSync.ts`                                  |        74–96 |                  ✓                  |
 | `application/exports/buildJsonExport.ts`                                                       |           43 |               partial               |
 | `modules/chat/engine/contextBuilders.ts`, `modules/chat/engine/tools/toolDispatcher.ts` |        37–38 |               partial               |
 | `lib/userApiKeys.ts`                                                                    |           13 | partial — provider/env helpers only |
@@ -96,8 +96,8 @@ Size is a rough guess: S ≈ an hour, M ≈ an afternoon.
       integrity. (M)
 - [ ] `lib/courtlistener.ts` — API client with mocked fetch: query building,
       pagination, and error paths. Legal-research correctness. (M)
-- [x] `lib/workflowCatalogSource.ts`, `lib/workflowCatalogSync.ts` — validate
-      downloaded workflow definitions, temporary-file cleanup, asset uploads,
+- [x] `lib/skillCatalogSource.ts`, `lib/skillCatalogSync.ts` — validate
+      downloaded skill definitions, temporary-file cleanup, asset uploads,
       and the transactional import payload. (M)
 - [ ] `lib/llm/aiSdk.ts` + `lib/llm/providers.ts` — provider-neutral tool plumbing
       and provider selection with mocked provider modules. (M)

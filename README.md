@@ -16,7 +16,7 @@ Website: [mikeoss.com](https://mikeoss.com)
 
 - Chat with legal documents and open matters
 - Review documents and apply suggested edits
-- Run reusable assistant and tabular-review workflows
+- Run reusable assistant and tabular-review skills
 - Organize projects, folders, and a document library
 - Verify citations and research US case law with CourtListener
 - Work from Microsoft Word with the task-pane add-in
@@ -34,12 +34,24 @@ and local email capture without requiring managed infrastructure.
    cp backend/.env.example backend/.env
    ```
 
-2. In `backend/.env`, set `DOWNLOAD_SIGNING_SECRET` and
-   `USER_API_KEYS_ENCRYPTION_SECRET` to separate values generated with:
+2. Generate the two secrets the backend refuses to start without
+   (`DOWNLOAD_SIGNING_SECRET` and `USER_API_KEYS_ENCRYPTION_SECRET` in
+   `backend/.env`):
 
    ```bash
-   openssl rand -hex 32
+   npm run setup:secrets
    ```
+
+   It also gives the bundled object store its own credentials
+   (`STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` in `.env`). It gives the
+   bundled Supabase its own JWT secret and the two keys signed with it
+   (`SUPABASE_JWT_SECRET`, `SUPABASE_PUBLISHABLE_KEY` and
+   `SUPABASE_SECRET_KEY` in `.env`), without which Compose will not start
+   Supabase. It fills in only values that are missing, empty or still a
+   template or published demo value, and never changes a secret that is
+   already set. To set the backend and storage secrets by hand, give each its
+   own `openssl rand -hex 32`. The Supabase keys must be signed with the
+   secret; see "The bundled Supabase's JWT secret" in `docs/deployment.md`.
 
 3. Add an Anthropic, Gemini, or OpenAI API key to `backend/.env`, unless you
    plan to use Ollama exclusively.
@@ -120,15 +132,15 @@ variables, and the [Sentry data audit](docs/sentry-data-audit.md).
 - [Open-source credits](CREDITS.md)
 - [Security policy](SECURITY.md)
 
-## System workflows
+## System skills
 
-Mike's system assistant and tabular-review workflows are maintained in the
-[`Open-Legal-Products/mike-workflows`](https://github.com/Open-Legal-Products/mike-workflows)
-repository. See [Contributing](CONTRIBUTING.md#mike-workflows) for how they are
+Mike's system assistant and tabular-review skills are maintained in the
+[`Open-Legal-Products/mike-skills`](https://github.com/Open-Legal-Products/mike-skills)
+repository. See [Contributing](CONTRIBUTING.md#mike-skills) for how they are
 packaged and synchronized with this application.
 
 ## License
 
-Mike is available under the [GNU Affero General Public License v3.0](LICENSE).
+Mike is available under the [MIT License](LICENSE).
 Bundled [public contract templates](docs/preset-templates.md#maintaining-the-catalog)
 retain their publishers' separate licenses and notices.

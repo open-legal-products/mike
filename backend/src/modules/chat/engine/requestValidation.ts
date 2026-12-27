@@ -157,12 +157,12 @@ function parseMessageFiles(
   return { ok: true, value: files };
 }
 
-/** A picked workflow or playbook: `{ id, title }`. */
-function parseMessageWorkflow(
+/** A picked skill or playbook: `{ id, title }`. */
+function parseMessageSkill(
   value: unknown,
   messageIndex: number,
-  field: "workflow" | "playbook" = "workflow",
-): ValidationResult<NonNullable<ChatMessage["workflow"]>> {
+  field: "skill" | "playbook" = "skill",
+): ValidationResult<NonNullable<ChatMessage["skill"]>> {
   if (!isRecord(value)) {
     return {
       ok: false,
@@ -219,16 +219,16 @@ export function parseChatMessages(
       files = parsedFiles.value;
     }
 
-    let workflow: ChatMessage["workflow"];
-    if (message.workflow !== undefined) {
-      const parsedWorkflow = parseMessageWorkflow(message.workflow, index);
-      if (!parsedWorkflow.ok) return parsedWorkflow;
-      workflow = parsedWorkflow.value;
+    let skill: ChatMessage["skill"];
+    if (message.skill !== undefined) {
+      const parsedSkill = parseMessageSkill(message.skill, index);
+      if (!parsedSkill.ok) return parsedSkill;
+      skill = parsedSkill.value;
     }
 
     let playbook: ChatMessage["playbook"];
     if (message.playbook !== undefined) {
-      const parsedPlaybook = parseMessageWorkflow(
+      const parsedPlaybook = parseMessageSkill(
         message.playbook,
         index,
         "playbook",
@@ -241,7 +241,7 @@ export function parseChatMessages(
       role,
       content: message.content,
       ...(files ? { files } : {}),
-      ...(workflow ? { workflow } : {}),
+      ...(skill ? { skill } : {}),
       ...(playbook ? { playbook } : {}),
     });
   }

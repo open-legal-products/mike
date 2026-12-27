@@ -167,11 +167,40 @@ export function useDocxAutosave(options: Options) {
         return () => window.removeEventListener("beforeunload", warn);
     }, [dirty]);
 
+    // An assistant edit replayed in the open editor: the editor now holds,
+    // with nothing of its own unsaved, what the server stores as `hash` in
+    // `versionId`. The next save replaces that file, and only that file.
+    const baseline = useCallback((): Promise<string> | null => {
+        const bytes = latest.current.bytes;
+        if (!expectedHash.current && bytes) expectedHash.current = sha256(bytes);
+        return expectedHash.current;
+    }, []);
+    /** Nothing unsaved, nothing in flight, and no failure the reader has yet to deal with. */
+    const settled = useCallback(() => latest.current.enabled && !pending.current && !failed.current
+        && !conflicted.current && !discarded.current && sequence.current === savedSequence.current, []);
+    const rebase = useCallback((hash: string, versionId: string) => {
+        clearTimeout(timer.current);
+        expectedHash.current = Promise.resolve(hash);
+        targetVersion.current = versionId;
+        savedSequence.current = sequence.current;
+        snapshotRevision.current += 1;
+        setDirty(false);
+        setStatus("idle");
+    }, []);
+    /** Whether fetched bytes are the stored file this editor already matches. */
+    const matchesBaseline = useCallback(async (bytes: ArrayBuffer) => {
+        const expected = expectedHash.current;
+        return !!expected && (await sha256(bytes)) === (await expected);
+    }, []);
+
     const hasUnsavedChanges = useCallback(() => sequence.current !== savedSequence.current, []);
     const prepareClose = useCallback(async () => {
         if (!conflicted.current) await save();
         return !hasUnsavedChanges();
     }, [save, hasUnsavedChanges]);
     const discard = useCallback(() => { discarded.current = true; clearTimeout(timer.current); }, []);
-    return { dirty, status, error, markChanged, save, adoptSnapshot, captureSnapshotRevision, hasUnsavedChanges, prepareClose, discard };
+    return {
+        dirty, status, error, markChanged, save, adoptSnapshot, captureSnapshotRevision, hasUnsavedChanges, prepareClose, discard,
+        baseline, settled, rebase, matchesBaseline,
+    };
 }

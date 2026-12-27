@@ -159,4 +159,28 @@ describe("generateDocx numbering", () => {
     expect(second).not.toContain("- Second item");
     expect(numberingXml).toContain('<w:numFmt w:val="bullet"/>');
   });
+
+  // A marker, a long run of spaces, then text broken by a line separator
+  // cannot match the list-marker expressions. They must say so in one pass,
+  // not retry from every split of the spaces: this runs on the API thread.
+  it.each([
+    ["numbered", "1."],
+    ["lettered", "(a)"],
+  ])("handles a %s marker followed by a long gap in linear time", async (_kind, marker) => {
+    const line = `${marker}${" ".repeat(256 * 1024)}x\u2028more`;
+    const started = performance.now();
+    await generatedXml({ sections: [{ heading: line, content: line }] });
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it("still strips a manual number and reads a lettered marker", async () => {
+    const { documentXml } = await generatedXml({
+      numberSections: true,
+      sections: [
+        { heading: "2.1   Payment terms", content: "(a)   The buyer pays first." },
+      ],
+    });
+    expect(documentXml).toContain(">Payment terms<");
+    expect(documentXml).toContain(">The buyer pays first.<");
+  });
 });

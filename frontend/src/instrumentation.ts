@@ -2,10 +2,15 @@
 // server runtime at boot; `onRequestError` catches errors thrown while
 // rendering a route or running a route handler (the /api gateway, sitemaps).
 import * as Sentry from "@sentry/nextjs";
+import { warnIfBackendOriginUnusable } from "@/app/lib/backendOrigin";
 
 export async function register() {
     if (process.env.NEXT_RUNTIME === "nodejs") {
         await import("../sentry.server.config");
+        // The variable is a runtime one; a build has no use for it.
+        if (process.env.NEXT_PHASE !== "phase-production-build") {
+            warnIfBackendOriginUnusable();
+        }
     }
     if (process.env.NEXT_RUNTIME === "edge") {
         await import("../sentry.edge.config");

@@ -1,9 +1,14 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { EditCardsSectionUI, PillButtonUI } from "@mike/ui";
 import { RESPONSE_GLASS_SURFACE } from "./messageStyles";
 import { resolveDocumentEdit } from "@/app/lib/mikeApi";
+import { onDocRevisionsResolved } from "@/app/lib/docxLiveEdit";
 import type { EditAnnotation } from "../../shared/types";
-import { applyOptimisticResolution } from "../editResolution";
+import {
+    applyOptimisticResolution,
+    resolveEdit,
+    type EditResolutionHandlers,
+} from "../editResolution";
 
 /**
  * Card rendered above the per-edit EditCards when a message produced
@@ -152,6 +157,49 @@ function BulkEditActions({
     );
 }
 
+/** Edits whose decision is on its way to the server, wherever it was made. */
+const recording = new Set<string>();
+
+/**
+ * Keeps this answer's cards in step with the document. A change the reader
+ * accepts or rejects in the editor itself (its right-click menu) is gone from
+ * the stored file by the time it is announced, so resolving its card records
+ * the decision without touching the file again.
+ */
+function useEditorDecisions(
+    pending: { annotation: EditAnnotation }[],
+    handlers: EditResolutionHandlers,
+) {
+    const latest = useRef({ pending, handlers });
+    useEffect(() => {
+        latest.current = { pending, handlers };
+    });
+    useEffect(
+        () =>
+            onDocRevisionsResolved(({ documentId, ids, verb }) => {
+                for (const { annotation } of latest.current.pending) {
+                    if (annotation.document_id !== documentId) continue;
+                    const own = [
+                        annotation.del_w_id,
+                        annotation.ins_w_id,
+                        ...(annotation.w_ids ?? []),
+                    ];
+                    if (!own.some((id) => id != null && ids.includes(id)))
+                        continue;
+                    // The same answer can be on screen twice.
+                    if (recording.has(annotation.edit_id)) continue;
+                    recording.add(annotation.edit_id);
+                    void resolveEdit(
+                        annotation,
+                        verb,
+                        latest.current.handlers,
+                    ).finally(() => recording.delete(annotation.edit_id));
+                }
+            }),
+        [],
+    );
+}
+
 /**
  * Wraps the bulk accept/reject card and the per-edit EditCards in a single
  * minimisable container. The bulk actions and summary stay visible in the
@@ -193,6 +241,8 @@ export function EditCardsSection({
         message: string;
     }) => void;
 }) {
+    // Here rather than with the bulk actions: a single edit has none.
+    useEditorDecisions(pending, { onResolveStart, onResolved, onError });
     if (cards.length === 0) return null;
 
     const docCount = filenameByDocId.size;

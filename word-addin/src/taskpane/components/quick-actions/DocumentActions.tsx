@@ -3,17 +3,17 @@ import { Search } from "lucide-react";
 import { ToggleSwitchUI } from "@mike/ui";
 import {
   createQuickAction,
-  listWorkflows,
+  listSkills,
   updateQuickAction,
 } from "../../api/mikeApi";
-import type { QuickAction, Workflow } from "../../types";
+import type { QuickAction, Skill } from "../../types";
 import {
   addQuickAction,
   replaceQuickAction,
   useQuickActions,
 } from "../../lib/quickActionStore";
 import {
-  isWordQuickActionWorkflow,
+  isWordQuickActionSkill,
   quickActionDisplayName,
 } from "../../lib/quickActions";
 import { Modal } from "../primitives/Modal";
@@ -41,31 +41,31 @@ export function DocumentActions({
   const [selectedAction, setSelectedAction] = useState<QuickAction | null>(
     null,
   );
-  const [workflows, setWorkflows] = useState<Workflow[]>([]);
-  const [workflowsError, setWorkflowsError] = useState<string | null>(null);
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [skillsError, setSkillsError] = useState<string | null>(null);
   // Bumped by the "Retry" on the failure toast; this list has no button of
   // its own to hang a retry on.
-  const [workflowsAttempt, setWorkflowsAttempt] = useState(0);
+  const [skillsAttempt, setSkillsAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  const [workflowId, setWorkflowId] = useState("");
+  const [skillId, setSkillId] = useState("");
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const actions = useQuickActions();
 
   useEffect(() => {
     let cancelled = false;
-    void listWorkflows("assistant", workspaceId)
+    void listSkills("assistant", workspaceId)
       .then((rows) => {
         if (cancelled) return;
-        setWorkflows(rows);
-        setWorkflowsError(null);
+        setSkills(rows);
+        setSkillsError(null);
       })
       .catch((reason: unknown) => {
         if (cancelled) return;
-        setWorkflowsError(
+        setSkillsError(
           reportFault(reason, {
             fallback: "Mike couldn't load your quick actions. Try again.",
             operation: "quick_actions.run",
@@ -76,34 +76,34 @@ export function DocumentActions({
           dedupeKey: "quick-actions",
           page: "Quick actions",
           operation: "quick_actions.run",
-          onRetry: () => setWorkflowsAttempt((count) => count + 1),
+          onRetry: () => setSkillsAttempt((count) => count + 1),
         });
       });
     return () => {
       cancelled = true;
     };
-  }, [workflowsAttempt, workspaceId]);
+  }, [skillsAttempt, workspaceId]);
 
   useEffect(() => {
     if (!createOpen) return;
-    setWorkflowId("");
+    setSkillId("");
     setName("");
     setPrompt("");
     setCreateError(null);
   }, [createOpen]);
 
-  const availableWorkflows = useMemo(() => {
-    const used = new Set(actions.map((action) => action.workflow_id));
-    return workflows.filter(
-      (workflow) =>
-        !used.has(workflow.id) && isWordQuickActionWorkflow(workflow),
+  const availableSkills = useMemo(() => {
+    const used = new Set(actions.map((action) => action.skill_id));
+    return skills.filter(
+      (skill) =>
+        !used.has(skill.id) && isWordQuickActionSkill(skill),
     );
-  }, [actions, workflows]);
+  }, [actions, skills]);
   const filteredActions = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return actions;
     return actions.filter((action) =>
-      `${quickActionDisplayName(action)} ${action.workflow.title}`
+      `${quickActionDisplayName(action)} ${action.skill.title}`
         .toLowerCase()
         .includes(query),
     );
@@ -113,7 +113,7 @@ export function DocumentActions({
     const original = actions.find((action) => action.id === selectedAction.id);
     if (!original) return false;
     return (
-      selectedAction.workflow_id !== original.workflow_id ||
+      selectedAction.skill_id !== original.skill_id ||
       quickActionDisplayName(selectedAction) !==
         quickActionDisplayName(original) ||
       selectedAction.prompt !== original.prompt ||
@@ -132,7 +132,7 @@ export function DocumentActions({
     setSaveError(null);
     try {
       const updated = await updateQuickAction(action.id, {
-        workflow_id: action.workflow_id,
+        skill_id: action.skill_id,
         name: action.name.trim(),
         prompt: action.prompt,
         enabled: action.enabled,
@@ -152,12 +152,12 @@ export function DocumentActions({
   }
 
   async function createAction(): Promise<void> {
-    if (!workflowId || !name.trim() || creating) return;
+    if (!skillId || !name.trim() || creating) return;
     setCreating(true);
     setCreateError(null);
     try {
       const created = await createQuickAction({
-        workflow_id: workflowId,
+        skill_id: skillId,
         name: name.trim(),
         prompt,
         document_upload: false,
@@ -254,15 +254,15 @@ export function DocumentActions({
         {selectedAction && (
           <QuickActionForm
             name={selectedAction.name ?? ""}
-            workflowId={selectedAction.workflow_id}
-            workflowOptions={[
+            skillId={selectedAction.skill_id}
+            skillOptions={[
               {
-                value: selectedAction.workflow_id,
-                label: selectedAction.workflow.title,
+                value: selectedAction.skill_id,
+                label: selectedAction.skill.title,
               },
-              ...availableWorkflows.map((workflow) => ({
-                value: workflow.id,
-                label: workflow.metadata.title,
+              ...availableSkills.map((skill) => ({
+                value: skill.id,
+                label: skill.metadata.title,
               })),
             ]}
             prompt={selectedAction.prompt}
@@ -270,15 +270,15 @@ export function DocumentActions({
             onNameChange={(value) =>
               setSelectedAction({ ...selectedAction, name: value })
             }
-            onWorkflowChange={(value) => {
-              const workflow = workflows.find((item) => item.id === value);
-              if (!workflow) return;
+            onSkillChange={(value) => {
+              const skill = skills.find((item) => item.id === value);
+              if (!skill) return;
               setSelectedAction({
                 ...selectedAction,
-                workflow_id: workflow.id,
-                workflow: {
-                  id: workflow.id,
-                  title: workflow.metadata.title,
+                skill_id: skill.id,
+                skill: {
+                  id: skill.id,
+                  title: skill.metadata.title,
                 },
               });
             }}
@@ -302,30 +302,30 @@ export function DocumentActions({
         title="New Quick Action"
         primaryAction={{
           label: creating ? "Creating…" : "Create",
-          disabled: creating || !workflowId || !name.trim(),
+          disabled: creating || !skillId || !name.trim(),
           onClick: () => void createAction(),
         }}
       >
         <QuickActionForm
           name={name}
-          workflowId={workflowId}
-          workflowOptions={availableWorkflows.map((workflow) => ({
-            value: workflow.id,
-            label: workflow.metadata.title,
+          skillId={skillId}
+          skillOptions={availableSkills.map((skill) => ({
+            value: skill.id,
+            label: skill.metadata.title,
           }))}
           prompt={prompt}
           onNameChange={setName}
-          onWorkflowChange={(value) => {
-            setWorkflowId(value);
+          onSkillChange={(value) => {
+            setSkillId(value);
             if (!name.trim()) {
               setName(
-                availableWorkflows.find((workflow) => workflow.id === value)
+                availableSkills.find((skill) => skill.id === value)
                   ?.metadata.title ?? "",
               );
             }
           }}
           onPromptChange={setPrompt}
-          error={createError ?? workflowsError}
+          error={createError ?? skillsError}
         />
       </Modal>
     </div>
@@ -334,23 +334,23 @@ export function DocumentActions({
 
 function QuickActionForm({
   name,
-  workflowId,
-  workflowOptions,
+  skillId,
+  skillOptions,
   prompt,
   enabled,
   onNameChange,
-  onWorkflowChange,
+  onSkillChange,
   onPromptChange,
   onEnabledChange,
   error,
 }: {
   name: string;
-  workflowId: string;
-  workflowOptions: { value: string; label: string }[];
+  skillId: string;
+  skillOptions: { value: string; label: string }[];
   prompt: string;
   enabled?: boolean;
   onNameChange: (value: string) => void;
-  onWorkflowChange: (value: string) => void;
+  onSkillChange: (value: string) => void;
   onPromptChange: (value: string) => void;
   onEnabledChange?: (value: boolean) => void;
   error: string | null;
@@ -369,15 +369,15 @@ function QuickActionForm({
         />
       </div>
       <div>
-        <ModalFieldLabel htmlFor="quick-action-workflow">
-          Workflow used
+        <ModalFieldLabel htmlFor="quick-action-skill">
+          Skill used
         </ModalFieldLabel>
         <ModalSelect
-          id="quick-action-workflow"
-          value={workflowId}
-          placeholder="Select an assistant workflow"
-          options={workflowOptions}
-          onChange={onWorkflowChange}
+          id="quick-action-skill"
+          value={skillId}
+          placeholder="Select an assistant skill"
+          options={skillOptions}
+          onChange={onSkillChange}
         />
       </div>
       <div>

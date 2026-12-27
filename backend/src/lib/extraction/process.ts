@@ -3,10 +3,10 @@ import { EXTRACTION_OPS, type ExtractionOp } from "./ops";
 import { EXTRACTION_MAX_TEXT_BYTES, ExtractionLimitError, isAllocationFailure } from "./limits";
 import { extractionFailureToWire } from "./failure";
 
-process.on("message", (request: { op: ExtractionOp; bytes: ArrayBuffer; fileType: string }) => {
+process.on("message", (request: { op: ExtractionOp; bytes: ArrayBuffer; fileType: string; maxExpandedBytes?: number }) => {
   void (async () => {
     try {
-      const result = await EXTRACTION_OPS[request.op](request.bytes, request.fileType);
+      const result = await EXTRACTION_OPS[request.op](request.bytes, request.fileType, request.maxExpandedBytes);
       const text = typeof result === "string" ? result : result.text;
       // Bound IPC output before it can allocate a large string in the parent.
       if (Buffer.byteLength(text) > EXTRACTION_MAX_TEXT_BYTES) {

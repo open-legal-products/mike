@@ -71,18 +71,18 @@ begin
 end;
 $$;
 
--- Batch creation and workflow cascades exercise callers outside documents.
+-- Batch creation and skill cascades exercise callers outside documents.
 do $$
 declare
   d1 uuid := gen_random_uuid();
   d2 uuid := gen_random_uuid();
   v1 uuid := gen_random_uuid();
   v2 uuid := gen_random_uuid();
-  workflow uuid := gen_random_uuid();
+  skill uuid := gen_random_uuid();
   result jsonb;
 begin
-  insert into public.workflows(id, title, type) values(workflow, 'Lifecycle asset test', 'assistant');
-  insert into public.documents(id, workflow_id) values(d1, workflow), (d2, workflow);
+  insert into public.skills(id, title, type) values(skill, 'Lifecycle asset test', 'assistant');
+  insert into public.documents(id, skill_id) values(d1, skill), (d2, skill);
   result := public.create_document_versions(jsonb_build_array(
     jsonb_build_object('id', v1, 'document_id', d1, 'storage_path', 'test/asset-one', 'version_number', 1),
     jsonb_build_object('id', v2, 'document_id', d2, 'storage_path', 'test/asset-two', 'version_number', 1)));
@@ -100,9 +100,9 @@ begin
   end;
   assert (select count(*) = 1 from public.document_versions where document_id = d1), 'whole batch rollback';
   assert (select current_version_id = v1 from public.documents where id = d1), 'batch pointer rollback';
-  delete from public.workflows where id = workflow;
-  assert not exists(select 1 from public.documents where id in (d1, d2)), 'workflow cascade';
-  assert exists(select 1 from public.db_jobs where kind = 'document.cleanup' and payload->>'versionId' = v1::text), 'workflow cleanup';
+  delete from public.skills where id = skill;
+  assert not exists(select 1 from public.documents where id in (d1, d2)), 'skill cascade';
+  assert exists(select 1 from public.db_jobs where kind = 'document.cleanup' and payload->>'versionId' = v1::text), 'skill cleanup';
 end;
 $$;
 

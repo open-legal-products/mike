@@ -646,10 +646,22 @@ export async function loadConversation(
   };
 }
 
-function fenced(label: string, content: string): string {
+const EVIDENCE_LABELS = [
+  "existing-memory",
+  "conversation-transcript",
+  "saved-personalisation",
+] as const;
+const EVIDENCE_TAG = new RegExp(`<(/?)(${EVIDENCE_LABELS.join("|")})`, "gi");
+
+/** As `spotlight` does: no literal evidence tag survives inside the content. */
+function fenced(label: (typeof EVIDENCE_LABELS)[number], content: string): string {
   const nonce = randomUUID();
   const close = `</${label}-${nonce}>`;
-  return `<${label}-${nonce}>\n${content.split(close).join("[redacted-boundary]")}\n${close}`;
+  const safe = content
+    .split(close)
+    .join("[redacted-boundary]")
+    .replace(EVIDENCE_TAG, "&lt;$1$2");
+  return `<${label}-${nonce}>\n${safe}\n${close}`;
 }
 
 function savedPersonalisationForPrompt(
@@ -870,6 +882,8 @@ export async function runMemoryCuratorScope(
     conversationId: string;
     turnId: string | null;
     jobId: string;
+    /** The conversation's workspace, which its model usage is recorded in. */
+    orgId: string | null;
   },
   services: CuratorScopeServices = defaultCuratorScopeServices,
 ): Promise<CuratorScopeOutcome> {
@@ -896,6 +910,7 @@ export async function runMemoryCuratorScope(
     await services.stream({
       model: args.model,
       apiKeys: args.apiKeys,
+      usage: { userId: args.actorUserId, orgId: args.orgId, surface: "memory" },
       maxIterations: 3,
       requireTools: true,
       tools: [MEMORY_CURATOR_WRITE_TOOL],
@@ -1571,6 +1586,7 @@ export async function handleMemoryConsolidation(
         conversationId: state.conversation_id,
         turnId: candidate.turnId,
         jobId: job.id,
+        orgId: conversation.orgId,
       });
       await recordResult({
         db,

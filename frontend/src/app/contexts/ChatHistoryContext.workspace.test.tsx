@@ -417,7 +417,7 @@ describe("leaving shared chats", () => {
     });
 });
 
-it("never hands pending workflow messages or stale creation callbacks to the next workspace", async () => {
+it("never hands pending skill messages or stale creation callbacks to the next workspace", async () => {
     let context!: ReturnType<typeof useChatHistoryContext>;
     function PendingProbe() {
         const value = useChatHistoryContext();

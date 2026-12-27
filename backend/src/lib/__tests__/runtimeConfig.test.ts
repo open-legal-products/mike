@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -188,10 +188,68 @@ describe("runtime authentication configuration", () => {
     expect(message).not.toContain("eyJ");
   });
 
-  // docker-compose.yml's backend service: NODE_ENV defaults to development,
-  // the bundled Supabase uses the demo keys, and the two app secrets are
+  // A development stack whose public URLs are not loopback is reachable by
+  // others, and so is its Supabase gateway: the demo keys would let anyone
+  // sign a service_role token. NODE_ENV alone must not be the switch.
+  describe("demo keys outside production", () => {
+    const development = (overrides: NodeJS.ProcessEnv) => ({
+      NODE_ENV: "development",
+      FRONTEND_URL: "http://localhost:3000",
+      API_PUBLIC_URL: "http://localhost:3000/api",
+      SUPABASE_URL: "http://gateway:8001",
+      SUPABASE_PUBLISHABLE_KEY: SUPABASE_DEMO_ANON_KEY,
+      SUPABASE_SECRET_KEY: SUPABASE_DEMO_SERVICE_ROLE_KEY,
+      ...overrides,
+    });
+
+    it.each([
+      ["FRONTEND_URL", { FRONTEND_URL: "https://mike.firm.example" }],
+      ["FRONTEND_URL", { FRONTEND_URL: "http://192.168.1.20:3000" }],
+      ["API_PUBLIC_URL", { API_PUBLIC_URL: "http://203.0.113.7:3000/api" }],
+    ])("refuses them when %s is not loopback", (publicName, overrides) => {
+      let message = "";
+      try {
+        validateRuntimeConfiguration(development(overrides));
+      } catch (err) {
+        message = (err as Error).message;
+      }
+      expect(message).toContain("SUPABASE_SECRET_KEY is a published Supabase demo key");
+      expect(message).toContain("SUPABASE_PUBLISHABLE_KEY is a published Supabase demo key");
+      expect(message).toContain(`${publicName} is not a loopback address`);
+      expect(message).toContain("npm run setup:secrets");
+      expect(message).not.toContain("eyJ");
+    });
+
+    it.each([
+      "http://localhost:3000",
+      "http://127.0.0.1:3000",
+      "http://[::1]:3000",
+    ])("accepts them while the app is served at %s", (url) => {
+      expect(() =>
+        validateRuntimeConfiguration(
+          development({ FRONTEND_URL: url, API_PUBLIC_URL: `${url}/api` }),
+        ),
+      ).not.toThrow();
+    });
+
+    it("accepts a public development deployment with its own keys", () => {
+      expect(() =>
+        validateRuntimeConfiguration(
+          development({
+            FRONTEND_URL: "https://mike.firm.example",
+            API_PUBLIC_URL: "https://mike.firm.example/api",
+            SUPABASE_PUBLISHABLE_KEY: "per-install-anon-key",
+            SUPABASE_SECRET_KEY: "per-install-service-role-key",
+          }),
+        ),
+      ).not.toThrow();
+    });
+  });
+
+  // `supabase start` (the e2e and local-development stack): NODE_ENV defaults
+  // to development, it uses the demo keys, and the two app secrets are
   // optional. That local stack must keep booting.
-  it("still boots the default local docker compose configuration", () => {
+  it("still boots the default local Supabase CLI configuration", () => {
     expect(() =>
       validateRuntimeConfiguration({
         NODE_ENV: "development",
@@ -202,6 +260,53 @@ describe("runtime authentication configuration", () => {
         SUPABASE_SECRET_KEY: SUPABASE_DEMO_SERVICE_ROLE_KEY,
       }),
     ).not.toThrow();
+  });
+
+  // The compose stack's object store falls back to RustFS's published default
+  // secret. Once browsers reach it anywhere but loopback (a public
+  // R2_PUBLIC_ENDPOINT_URL), anyone could sign S3 requests as its root user.
+  describe("RustFS default storage secret", () => {
+    const compose = (overrides: NodeJS.ProcessEnv) => ({
+      NODE_ENV: "development",
+      SUPABASE_URL: "http://gateway:8000",
+      SUPABASE_PUBLISHABLE_KEY: SUPABASE_DEMO_ANON_KEY,
+      SUPABASE_SECRET_KEY: SUPABASE_DEMO_SERVICE_ROLE_KEY,
+      R2_ENDPOINT_URL: "http://storage:9000",
+      R2_ACCESS_KEY_ID: "rustfsadmin",
+      R2_SECRET_ACCESS_KEY: "rustfsadmin",
+      ...overrides,
+    });
+
+    it.each([
+      "https://storage.firm.example",
+      "http://192.168.1.20:9000",
+      "not a url",
+    ])("refuses it with public storage %s", (endpoint) => {
+      expect(() =>
+        validateRuntimeConfiguration(
+          compose({ R2_PUBLIC_ENDPOINT_URL: endpoint }),
+        ),
+      ).toThrow(/R2_SECRET_ACCESS_KEY is RustFS's published default/);
+    });
+
+    it("refuses it without a public endpoint when the internal one is not loopback", () => {
+      expect(() => validateRuntimeConfiguration(compose({}))).toThrow(
+        /R2_SECRET_ACCESS_KEY/,
+      );
+    });
+
+    it.each([
+      ["http://localhost:9000", "rustfsadmin"],
+      ["http://127.0.0.1:9000", "rustfsadmin"],
+      ["http://[::1]:9000", "rustfsadmin"],
+      ["https://storage.firm.example", "a-generated-per-install-secret"],
+    ])("boots with public storage %s and secret %s", (endpoint, secret) => {
+      expect(() =>
+        validateRuntimeConfiguration(
+          compose({ R2_PUBLIC_ENDPOINT_URL: endpoint, R2_SECRET_ACCESS_KEY: secret }),
+        ),
+      ).not.toThrow();
+    });
   });
 
   it("accepts the legacy anon key name for the user-session client", () => {
@@ -366,6 +471,8 @@ it("identifies invalid configuration fields without sending their values", () =>
     failure_code: "configuration_invalid",
     configuration_fields:
       "API_PUBLIC_URL,DOWNLOAD_SIGNING_SECRET,FRONTEND_URL,SUPABASE_PUBLISHABLE_KEY,SUPABASE_URL,USER_API_KEYS_ENCRYPTION_SECRET",
+    configuration_reasons:
+      "API_PUBLIC_URL:missing,DOWNLOAD_SIGNING_SECRET:missing,FRONTEND_URL:missing,SUPABASE_PUBLISHABLE_KEY:missing,SUPABASE_URL:malformed,USER_API_KEYS_ENCRYPTION_SECRET:missing",
   });
   expect(JSON.stringify(event)).not.toContain("PRIVATE");
 });
@@ -416,20 +523,90 @@ describe("extractionLauncherWarnings", () => {
     ({ PATH, EXTRACTION_ISOLATION: isolation }) as NodeJS.ProcessEnv;
 
   it("warns once on Linux when prlimit is not on PATH", () => {
-    const warnings = extractionLauncherWarnings(env(empty), "linux");
+    const warnings = extractionLauncherWarnings(env(empty), "linux", 1000);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/prlimit.*util-linux/s);
   });
 
   it("is quiet when an executable prlimit is on PATH", () => {
-    expect(extractionLauncherWarnings(env(`${empty}${path.delimiter}${withLauncher}`), "linux")).toEqual([]);
+    expect(extractionLauncherWarnings(env(`${empty}${path.delimiter}${withLauncher}`), "linux", 1000)).toEqual([]);
   });
 
   it("is quiet off Linux, where the parser is not launched through prlimit", () => {
-    expect(extractionLauncherWarnings(env(empty), "darwin")).toEqual([]);
+    expect(extractionLauncherWarnings(env(empty), "darwin", 1000)).toEqual([]);
   });
 
   it("is quiet when parser isolation is off", () => {
-    expect(extractionLauncherWarnings(env(empty, "off"), "linux")).toEqual([]);
+    expect(extractionLauncherWarnings(env(empty, "off"), "linux", 0)).toEqual([]);
+  });
+  describe("the parser's own user", () => {
+    const onPath = `${empty}${path.delimiter}${withLauncher}`;
+    const withUser = (id: string) => ({ ...env(onPath), EXTRACTION_USER_ID: id }) as NodeJS.ProcessEnv;
+
+    it("warns when the backend runs as root and the parser would too", () => {
+      const warnings = extractionLauncherWarnings(env(onPath), "linux", 0);
+      expect(warnings).toEqual([expect.stringMatching(/runs as root.*EXTRACTION_USER_ID/s)]);
+    });
+
+    it("is quiet when a root backend starts the parser as another user", () => {
+      expect(extractionLauncherWarnings(withUser("10001"), "linux", 0)).toEqual([]);
+    });
+
+    it("treats an id too large for the operating system as no parser user", () => {
+      expect(extractionLauncherWarnings(withUser("2147483647"), "linux", 0)).toEqual([]);
+      expect(extractionLauncherWarnings(withUser("4294967296"), "linux", 0)).toEqual(
+        extractionLauncherWarnings(withUser("not-a-number"), "linux", 0),
+      );
+      expect(extractionLauncherWarnings(withUser("4294967296"), "linux", 0)).not.toEqual([]);
+    });
+
+    it("warns that extraction will fail when a backend that is neither root nor in the image is given a parser user", () => {
+      const warnings = extractionLauncherWarnings(withUser("10001"), "linux", 1000);
+      expect(warnings).toEqual([expect.stringMatching(/neither root nor has the backend image's helper.*will fail/s)]);
+    });
+
+    describe("in the backend image, which runs the backend as its own user", () => {
+      const image = (id = "10001") => ({ ...withUser(id), MIKE_PARSER_HELPER: "/usr/local/libexec/mike-as-parser", SOFFICE_JAIL_DIR: "/opt/mike-soffice-jail" }) as NodeJS.ProcessEnv;
+
+      it("is quiet when the helper can switch to the parser user", () => {
+        const check = vi.fn(() => null);
+        expect(extractionLauncherWarnings(image(), "linux", 10002, check)).toEqual([]);
+        expect(check).toHaveBeenCalledWith("/usr/local/libexec/mike-as-parser", 10001);
+      });
+
+      it("says why the helper cannot switch, and that parsing and conversion will fail", () => {
+        const check = () => "mike-as-parser: the container runs with no-new-privileges, so this setuid helper has no privilege.";
+        const warnings = extractionLauncherWarnings(image(), "linux", 10002, check);
+        expect(warnings).toEqual([expect.stringMatching(/cannot start the document parser or LibreOffice as user 10001.*will fail: mike-as-parser: the container runs with no-new-privileges/s)]);
+      });
+
+      it("warns when the image is run as root, without asking the helper", () => {
+        const check = vi.fn(() => "unused");
+        const warnings = extractionLauncherWarnings(image(), "linux", 0, check);
+        expect(warnings).toEqual([expect.stringMatching(/backend runs as root.*mike-backend/s)]);
+        expect(check).not.toHaveBeenCalled();
+      });
+
+      it("warns when the image is run as the parser user", () => {
+        const warnings = extractionLauncherWarnings(image(), "linux", 10001, () => null);
+        expect(warnings).toEqual([expect.stringMatching(/runs as the parser user.*could read the backend's secrets/s)]);
+      });
+    });
+
+    it.each(["0", "root", "-5", "10001x"])("rejects %s as the parser user", (id) => {
+      const warnings = extractionLauncherWarnings(withUser(id), "linux", 0);
+      expect(warnings).toEqual([expect.stringMatching(/must be the numeric id of a user other than root/)]);
+    });
+
+    it("warns when a LibreOffice jail is named but cannot be used", () => {
+      const jailed = (id?: string) => ({ ...env(onPath), SOFFICE_JAIL_DIR: "/opt/jail", ...(id ? { EXTRACTION_USER_ID: id } : {}) }) as NodeJS.ProcessEnv;
+      expect(extractionLauncherWarnings(jailed("10001"), "linux", 0)).toEqual([]);
+      expect(extractionLauncherWarnings(jailed(), "linux", 1000)).toEqual([expect.stringMatching(/SOFFICE_JAIL_DIR is set/)]);
+      expect(extractionLauncherWarnings(jailed(), "darwin", 501)).toEqual([]);
+    });
+
+    it("is quiet on Windows, where processes have no user ids", () => {
+      expect(extractionLauncherWarnings(env(empty), "win32", null)).toEqual([]);
+    });
   });
 });

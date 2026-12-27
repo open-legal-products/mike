@@ -12,6 +12,7 @@ import models from "../../../../public/icons/settings/models.svg";
 import personalisation from "../../../../public/icons/settings/personalisation.svg";
 import privacy from "../../../../public/icons/settings/privacy.svg";
 import security from "../../../../public/icons/settings/security.svg";
+import usage from "../../../../public/icons/settings/usage.svg";
 
 // The sections of a person's Settings and of an organization's, shown on
 // each area's overview page.
@@ -31,3 +32,4 @@ export const ActivitySkeuoIcon = (props: IconProps) => <SvgAssetIcon src={activi
 export const GeneralSkeuoIcon = (props: IconProps) => <SvgAssetIcon src={general} {...props} />;
 export const MembersSkeuoIcon = (props: IconProps) => <SvgAssetIcon src={members} {...props} />;
 export const AuditLogSkeuoIcon = (props: IconProps) => <SvgAssetIcon src={auditLog} {...props} />;
+export const UsageSkeuoIcon = (props: IconProps) => <SvgAssetIcon src={usage} {...props} />;

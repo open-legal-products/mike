@@ -29,7 +29,7 @@ import { ExtractionParseError } from "../../lib/extraction/failure";
 import { AppError } from "../../lib/appError";
 import { reportError } from "../../lib/observability/sentry";
 import { ExtractionBusyError, ExtractionLimitError } from "../../lib/extraction/limits";
-import { type UserApiKeys } from "../../lib/llm";
+import { type UsageContext, type UserApiKeys } from "../../lib/llm";
 import { queryTabularAllColumns } from "./tabular.extract";
 import { loadRowDocumentText, type ReviewRow } from "./tabular.rows";
 import { type CellResult, type Column, type Db } from "./tabular.shared";
@@ -113,6 +113,8 @@ export async function extractRowColumns(args: {
     existingByColumn: Map<number, Record<string, unknown>>;
     model: string;
     apiKeys: UserApiKeys;
+    /** The review's owner and workspace, whom the model usage is recorded against. */
+    usage: UsageContext;
     sink: CellSink;
     /** Generation this run belongs to; stamps and guards every cell write. */
     generationId?: string | null;
@@ -252,6 +254,7 @@ export async function extractRowColumns(args: {
                 if (generationId && !data?.length) return;
                 await sink.done(row.id, columnIndex, result);
             },
+            args.usage,
             apiKeys,
             abortSignal,
             sink.activity,

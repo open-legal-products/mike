@@ -754,10 +754,12 @@ export function parseSampleRate(
     return Math.min(Math.max(parsed, 0), 1);
 }
 
-/** Marks a build that did not come from the release workflow. */
+/** Marks a build whose version is unknown. */
 export const UNVERSIONED = "0.0.0";
 // Semver core plus optional prerelease; the commit is the build metadata.
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+// An abbreviated or full commit hash; anything else is not a commit.
+const COMMIT_PATTERN = /^[0-9a-f]{7,40}$/i;
 
 /** `MIKE_VERSION` as a semver string, or 0.0.0 when unset or malformed. */
 export function normalizeVersion(raw: string | undefined): string {
@@ -765,14 +767,39 @@ export function normalizeVersion(raw: string | undefined): string {
     return VERSION_PATTERN.test(trimmed) ? trimmed : UNVERSIONED;
 }
 
+/** `GIT_SHA` as a lowercase commit hash, or "" when unset or malformed. */
+export function normalizeCommit(raw: string | undefined): string {
+    const trimmed = (raw ?? "").trim();
+    return COMMIT_PATTERN.test(trimmed) ? trimmed.toLowerCase() : "";
+}
+
+/** The first candidate that is a real version, or "". */
+export function firstVersion(...candidates: (string | undefined)[]): string {
+    for (const candidate of candidates) {
+        const version = normalizeVersion(candidate);
+        if (version !== UNVERSIONED) return version;
+    }
+    return "";
+}
+
+/** The first candidate that is a commit hash, or "". */
+export function firstCommit(...candidates: (string | undefined)[]): string {
+    for (const candidate of candidates) {
+        const commit = normalizeCommit(candidate);
+        if (commit) return commit;
+    }
+    return "";
+}
+
 /**
  * The release every event is tagged with, and the one the build plugins
  * upload source maps under (releaseName.cjs is the CommonJS twin for the
- * build configs). An explicit SENTRY_RELEASE wins; otherwise
- * `mike@<version>+<sha12>` from the MIKE_VERSION and GIT_SHA build
- * arguments. Sentry reads `package@version+build` as semver, so releases
- * order by version while the build metadata keeps the exact commit. A build
- * without a version is `mike@0.0.0...`: valid, and visibly not a release.
+ * build configs, and resolves the version and commit a build is stamped
+ * with). An explicit SENTRY_RELEASE wins; otherwise
+ * `mike@<version>+<sha12>`. Sentry reads `package@version+build` as semver,
+ * so releases order by version while the build metadata keeps the exact
+ * commit. A commit that is not a hex hash is dropped, and a build whose
+ * version is unknown is `mike@0.0.0...`: valid, and visibly not a release.
  */
 export function releaseName(
     explicit: string | undefined,
@@ -781,7 +808,7 @@ export function releaseName(
 ): string {
     const named = explicit?.trim();
     if (named) return named;
-    const sha = gitSha?.trim().slice(0, 12);
+    const sha = normalizeCommit(gitSha).slice(0, 12);
     const base = `mike@${normalizeVersion(version)}`;
     return sha ? `${base}+${sha}` : base;
 }

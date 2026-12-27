@@ -95,7 +95,7 @@ type TurnEvent = {
   filename?: string;
   document_id?: string;
   title?: string;
-  workflow_id?: string;
+  skill_id?: string;
   // doc_replicated nests each produced copy under `copies` (see the
   // AssistantEvent union in chat/streaming.ts); the top-level `filename` is the
   // *source* document and there is no top-level document_id.
@@ -131,7 +131,7 @@ export type ChatTurnAuditBase = {
 /**
  * Map one chat turn to the audit rows it should produce: a chat.message row
  * plus one row per artifact (generated/edited/replicated documents, applied
- * workflows). Pure, so the direct path and the durable job handler cannot
+ * skills). Pure, so the direct path and the durable job handler cannot
  * drift apart on what a turn's audit trail looks like.
  */
 export function chatTurnAuditEvents(
@@ -184,8 +184,8 @@ export function chatTurnAuditEvents(
         ? "document.generated"
         : ev?.type === "doc_edited"
           ? "document.edited"
-          : ev?.type === "workflow_applied"
-            ? "workflow.applied"
+          : ev?.type === "skill_applied"
+            ? "skill.applied"
             : null;
     if (!action) continue;
     rows.push({
@@ -199,7 +199,7 @@ export function chatTurnAuditEvents(
       chatId: base.chatId,
       documentId: ev.document_id ?? null,
       model: base.model,
-      detail: ev.workflow_id ? { workflow_id: ev.workflow_id } : null,
+      detail: ev.skill_id ? { skill_id: ev.skill_id } : null,
     });
   }
   return rows;

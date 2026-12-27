@@ -11,7 +11,7 @@ import type {
   DocTableSelectionActions,
 } from "@/app/components/documents/DocTable";
 import { PageHeader } from "@/app/components/shared/PageHeader";
-import { PageSheet } from "@/app/components/shared/PageSheet";
+import { OpenPage } from "@/app/components/shared/PageSheet";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
 import type { RowAddStatus } from "@/app/components/shared/RowActions";
 import { SelectionActionsMenu } from "@/app/components/shared/SelectionActionsMenu";
@@ -124,7 +124,7 @@ export function PresetTemplatesPage({
         setError(
           userFacingApiError(
             caught,
-            "Could not add this preset. Please try again.",
+            "Something went wrong. Please try again.",
           ),
         );
       } finally {
@@ -176,7 +176,7 @@ export function PresetTemplatesPage({
   );
 
   return (
-    <PageSheet>
+    <OpenPage>
       <PageHeader
         breadcrumbs={[
           { label: "Library", onClick: () => router.push("/library") },
@@ -238,9 +238,10 @@ export function PresetTemplatesPage({
       </div>
       <WarningPopup
         open={error !== null}
+        title="Preset not added"
         message={error}
         onClose={() => setError(null)}
       />
-    </PageSheet>
+    </OpenPage>
   );
 }

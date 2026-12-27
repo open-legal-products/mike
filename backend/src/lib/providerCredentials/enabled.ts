@@ -14,20 +14,38 @@ export async function setApiKeyEnabledFor(
 ): Promise<ServiceResult<ApiKeyStatus>> {
     const { table, column } = OWNER_TABLE[owner.kind];
     try {
-        const { data, error } = await db
+        let update = db
             .from(table)
             .update({ enabled, updated_at: new Date().toISOString() })
             .eq(column, owner.id)
-            .eq("provider", provider)
-            .select("provider");
+            .eq("provider", provider);
+        // Only a row that still has its key can be turned on (see below).
+        if (enabled) update = update.not("encrypted_key", "is", null);
+        const { data, error } = await update.select("provider");
         if (error) return internalFailure(error);
-        if (!data?.length)
-            return failure(
-                "not_found",
-                owner.kind === "org"
-                    ? "Save an organization key before changing this provider's status."
-                    : "Save a personal key before changing this provider's status.",
-            );
+        if (!data?.length) {
+            // The idle cleanup erased this disabled key's secret and kept the
+            // row as the provider's "off" switch (lib/storedCredentials.ts).
+            // Turning the provider back on removes it: there is no saved key
+            // to enable, and whatever lies beneath applies again.
+            const erased = enabled
+                ? await db
+                      .from(table)
+                      .delete()
+                      .eq(column, owner.id)
+                      .eq("provider", provider)
+                      .is("encrypted_key", null)
+                      .select("provider")
+                : null;
+            if (erased?.error) return internalFailure(erased.error);
+            if (!erased?.data?.length)
+                return failure(
+                    "not_found",
+                    owner.kind === "org"
+                        ? "Save an organization key before changing this provider's status."
+                        : "Save a personal key before changing this provider's status.",
+                );
+        }
         return ok(await getApiKeyStatusFor(owner, db));
     } catch (error) {
         return internalFailure(error);

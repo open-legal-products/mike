@@ -13,7 +13,7 @@ async function gotoActions(addin: Addin): Promise<void> {
   ).toBeVisible();
 }
 
-test("matches the workflows page layout and lists the initial-view actions", async ({
+test("matches the skills page layout and lists the initial-view actions", async ({
   addin,
   page,
 }) => {
@@ -75,7 +75,7 @@ test("opens action details without leaving the Quick Actions page", async ({
   await expect(modal).toBeVisible();
   await expect(modal).toHaveAttribute("aria-label", "Proofread agreement");
   await expect(modal.getByLabel("Name")).toHaveValue("Proofread agreement");
-  await expect(modal.getByLabel("Workflow used")).toContainText("Proofread");
+  await expect(modal.getByLabel("Skill used")).toContainText("Proofread");
   await expect(modal.getByLabel("Prompt")).toHaveValue(
     "Review the current document for drafting quality, internal consistency, grammar, punctuation, formatting, numbering, defined terms, and cross-reference errors. List each issue with its location, severity, and a specific recommended fix.",
   );
@@ -98,7 +98,7 @@ test("creates a named quick action from the top bar", async ({
   addin,
   page,
 }) => {
-  const workflow = {
+  const skill = {
     id: "wf-review-clauses",
     metadata: {
       title: "Review clauses",
@@ -112,16 +112,16 @@ test("creates a named quick action from the top bar", async ({
   };
   const created = {
     id: "qa-review-clauses",
-    workflow_id: workflow.id,
+    skill_id: skill.id,
     name: "Clause check",
     prompt: "Focus on liability clauses.",
     document_upload: false,
     surface: "word",
     enabled: true,
     sort_order: 3,
-    workflow: { id: workflow.id, title: workflow.metadata.title },
+    skill: { id: skill.id, title: skill.metadata.title },
   };
-  await addin.mockApiJson("GET", "**/workflows**", [workflow]);
+  await addin.mockApiJson("GET", "**/skills**", [skill]);
   await addin.mockApiJson("POST", "**/quick-actions", created, {
     status: 201,
   });
@@ -131,7 +131,7 @@ test("creates a named quick action from the top bar", async ({
   await header.getByRole("button", { name: "New quick action" }).click();
   const modal = page.getByRole("dialog", { name: "New Quick Action" });
   await expect(modal).toBeVisible();
-  await modal.getByLabel("Workflow used").click();
+  await modal.getByLabel("Skill used").click();
   await page
     .getByRole("menuitem", { name: "Review clauses", exact: true })
     .click();
@@ -145,7 +145,7 @@ test("creates a named quick action from the top bar", async ({
   );
   await modal.getByRole("button", { name: "Create" }).click();
   expect((await requestPromise).postDataJSON()).toEqual({
-    workflow_id: workflow.id,
+    skill_id: skill.id,
     name: "Clause check",
     prompt: "Focus on liability clauses.",
     document_upload: false,

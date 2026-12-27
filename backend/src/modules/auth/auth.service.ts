@@ -12,6 +12,7 @@
 // The cookie/session primitives themselves stay in lib/authSession and
 // lib/authHandoff because middleware/auth depends on them.
 
+import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import {
   PASSWORD_MAX_LENGTH,
@@ -29,6 +30,21 @@ import { ssoConfiguration } from "../../lib/ssoConfig";
 // ---------------------------------------------------------------------------
 
 export const emailSchema = z.string().trim().email().max(320);
+
+/**
+ * A one-way key for the mailbox an anonymous request would have Auth mail,
+ * or null when `value` is not an address. Lower-cased as Auth stores it, and
+ * without a "+tag", which reaches the same mailbox. For rate limiting only:
+ * the address itself never enters a limiter store.
+ */
+export function authMailboxKey(value: unknown): string | null {
+  const parsed = emailSchema.safeParse(value);
+  if (!parsed.success) return null;
+  const address = parsed.data.toLowerCase();
+  const at = address.lastIndexOf("@");
+  const mailbox = address.slice(0, at).replace(/\+.*$/, "") + address.slice(at);
+  return createHash("sha256").update(mailbox).digest("hex");
+}
 
 /**
  * The 72 is bcrypt's limit on its INPUT IN BYTES, not in characters. A
@@ -73,10 +89,12 @@ export const credentialsSchema = z.object({
   email: emailSchema,
   password: z.string().min(1).max(4096),
 });
-/** Sign-up applies the length policy; login accepts whatever was set. */
+/** First-run setup applies the length policy; login accepts whatever was set. */
 export const signupSchema = credentialsSchema.extend({
   password: passwordField(PASSWORD_MIN_LENGTH),
 });
+/** Sign-up takes an address only; the password is set after confirming it. */
+export const signupEmailSchema = z.object({ email: emailSchema });
 export const handoffRequestIdSchema = z
   .string()
   .trim()
@@ -156,14 +174,29 @@ export function signInWithPassword(
   return client.auth.signInWithPassword(credentials);
 }
 
-export function signUpWithPassword(
+/** Where a sign-up's confirmation link lands: the page that sets the password. */
+export const SIGNUP_PASSWORD_PATH = "/signup/password";
+
+/**
+ * Start a sign-up for an address. Nobody chooses a password here.
+ *
+ * GoTrue keeps the first password of an unconfirmed account when the same
+ * address signs up again, so a password taken at sign-up could belong to
+ * someone who never saw the mailbox. The pending account instead gets a
+ * random password that is never returned or stored, and the person who opens
+ * the mailed link chooses theirs on /signup/password, signed in by that link.
+ * Until then no one can sign in to the account with a password.
+ */
+export function signUpWithEmail(
   client: SupabaseClient,
-  credentials: Credentials,
+  email: string,
   emailRedirectTo: string,
 ) {
   return client.auth.signUp({
-    ...credentials,
-    options: { emailRedirectTo },
+    email,
+    password: randomBytes(32).toString("base64url"),
+    // Sends the app back to /signup/password until one is chosen.
+    options: { emailRedirectTo, data: { password_pending: true } },
   });
 }
 
@@ -172,6 +205,62 @@ export function startGoogleOAuth(client: SupabaseClient, redirectTo: string) {
     provider: "google",
     options: { redirectTo, skipBrowserRedirect: true },
   });
+}
+
+/**
+ * The address a BROWSER uses for a URL Auth's client built.
+ *
+ * The client builds the Google start URL from SUPABASE_URL, which is where
+ * this server reaches Auth. In the bundled Compose stack that is the
+ * gateway's internal listener (http://gateway:8001), a name no browser can
+ * resolve. When SUPABASE_PUBLIC_URL says where browsers reach Auth, a URL
+ * under SUPABASE_URL is moved there, keeping its path and query (the PKCE
+ * challenge is in the query). Anything else is returned unchanged, as is
+ * everything when SUPABASE_PUBLIC_URL is unset: a hosted project has one
+ * address for both.
+ */
+export function browserAuthUrl(
+  url: string,
+  env: { SUPABASE_URL?: string; SUPABASE_PUBLIC_URL?: string } = process.env,
+): string {
+  const internal = httpBase(env.SUPABASE_URL);
+  const external = httpBase(env.SUPABASE_PUBLIC_URL);
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    return url;
+  }
+  if (!internal || !external || target.origin !== internal.origin) return url;
+  // Origins are compared parsed: the client drops a default port
+  // (https://auth.internal:443 becomes https://auth.internal), so the
+  // strings need not match.
+  const under =
+    target.pathname === internal.path ||
+    target.pathname.startsWith(`${internal.path}/`);
+  if (!under) return url;
+  if (internal.origin === external.origin && internal.path === external.path) {
+    return url;
+  }
+  return (
+    external.origin +
+    external.path +
+    target.pathname.slice(internal.path.length) +
+    target.search +
+    target.hash
+  );
+}
+
+/** An http(s) base address as its origin and its path without a trailing slash. */
+function httpBase(value: string | undefined): { origin: string; path: string } | null {
+  if (!value?.trim()) return null;
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return { origin: parsed.origin, path: parsed.pathname.replace(/\/+$/, "") };
+  } catch {
+    return null;
+  }
 }
 
 export const ssoRequestSchema = z.object({
@@ -251,7 +340,7 @@ export function updateEmail(
 }
 
 export function updatePassword(client: SupabaseClient, password: string) {
-  return client.auth.updateUser({ password });
+  return client.auth.updateUser({ password, data: { password_pending: false } });
 }
 
 export function listMfaFactors(client: SupabaseClient) {

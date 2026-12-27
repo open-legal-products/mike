@@ -947,6 +947,7 @@ describe("tabular.routes", () => {
                 id: "r1",
                 is_owner: true,
                 is_running: true,
+                hidden_document_count: 0,
             });
             expect(res.body.cells).toHaveLength(1);
             expect(res.body.documents).toEqual([
@@ -1002,6 +1003,25 @@ describe("tabular.routes", () => {
             expect(res.body.rows).toEqual([]);
             expect(res.body.cells).toEqual([]);
             expect(res.body.documents).toEqual([]);
+            // How many it withheld, so the grid can say so, and nothing more.
+            expect(res.body.review.hidden_document_count).toBe(1);
+            expect(JSON.stringify(res.body.rows)).not.toContain("d1");
+        });
+    });
+
+    describe("GET /tabular-review/:id hidden document count", () => {
+        it("does not count a deleted document that document_ids still lists", async () => {
+            supabaseState.tables.tabular_reviews = {
+                data: { id: "r1", user_id: "u1", project_id: null, document_ids: ["d-deleted"], columns_config: [] },
+                error: null,
+            };
+            supabaseState.tables.tabular_review_rows = { data: [], error: null };
+            filterAccessibleDocumentIds.mockResolvedValue([]);
+
+            const res = await request(app).get("/tabular-review/r1").set(...AUTH);
+
+            expect(res.status).toBe(200);
+            expect(res.body.review.hidden_document_count).toBe(0);
         });
     });
 

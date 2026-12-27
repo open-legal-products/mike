@@ -10,7 +10,7 @@ const { streamChatWithTools, runToolCalls, searchWeb } = vi.hoisted(() => ({
     docsFound: [],
     docsCreated: [],
     docsReplicated: [],
-    workflowsApplied: [],
+    skillsApplied: [],
     docsEdited: [],
     askInputsEvents: [],
     courtlistenerEvents: [],

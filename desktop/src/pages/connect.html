@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <title>Mike</title>
@@ -139,15 +139,14 @@
   </head>
   <body>
     <main>
-      <h1>Connect to Mike</h1>
+      <h1>Connect to a Mike server</h1>
       <p>
-        The Mike server isn't reachable. Check your internet connection, or
-        point the app at a self-hosted deployment.
+        Enter the address of a Mike server that you or your firm runs.
       </p>
       <label for="url">Server URL</label>
-      <input id="url" type="url" spellcheck="false" autofocus />
+      <input id="url" type="url" spellcheck="false" placeholder="https://mike.yourfirm.example" autofocus />
       <div class="row">
-        <button id="retry">Retry</button>
+        <button id="retry" hidden>Retry</button>
         <button id="save" class="primary">Save &amp; Connect</button>
       </div>
       <div class="status" id="status"></div>
@@ -166,9 +165,13 @@
     <script>
       const input = document.getElementById("url");
       const status = document.getElementById("status");
-      window.mikeDesktop.getServerUrl().then((url) => (input.value = url));
       const bootError = new URLSearchParams(location.search).get("error");
       if (bootError) status.textContent = bootError;
+      window.mikeDesktop.getServerUrl().then((url) => {
+        input.value = url;
+        // Retry reconnects to the saved server, so it needs one.
+        document.getElementById("retry").hidden = !url;
+      });
       if (window.mikeDesktop.localAvailable) {
         window.mikeDesktop.localAvailable().then((ok) => {
           if (ok) document.getElementById("local").style.display = "block";
@@ -180,7 +183,14 @@
       }
       const connect = async (save) => {
         status.textContent = "Connecting…";
-        if (save) await window.mikeDesktop.setServerUrl(input.value);
+        if (save) {
+          try {
+            await window.mikeDesktop.setServerUrl(input.value);
+          } catch {
+            status.textContent = "Enter the HTTP or HTTPS address of a self-hosted Mike server.";
+            return;
+          }
+        }
         await window.mikeDesktop.retry();
         // Still here after a beat → the server is still unreachable.
         setTimeout(() => (status.textContent = "Still unreachable."), 3500);

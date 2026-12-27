@@ -16,11 +16,11 @@ describe("SearchBar", () => {
             <SearchBar
                 value=""
                 onValueChange={() => {}}
-                aria-label="Search workflows"
+                aria-label="Search skills"
             />,
         );
         expect(
-            screen.getByRole("searchbox", { name: "Search workflows" }),
+            screen.getByRole("searchbox", { name: "Search skills" }),
         ).toBeInTheDocument();
     });
 

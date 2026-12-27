@@ -66,6 +66,8 @@ interface Props {
     savingColumnsConfig: boolean;
     selectedRowIds: string[];
     uploadingFilenames?: string[];
+    /** Documents in the review the reader cannot open; their rows are withheld. */
+    hiddenDocumentCount?: number;
     dragOverFiles?: boolean;
     highlightedCell?: { colIdx: number; rowIdx: number } | null;
     onSelectionChange: (ids: string[]) => void;
@@ -99,6 +101,7 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
         savingColumnsConfig,
         selectedRowIds,
         uploadingFilenames = [],
+        hiddenDocumentCount = 0,
         dragOverFiles = false,
         highlightedCell,
         onSelectionChange,
@@ -216,7 +219,7 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
                     {Array.from({ length: SKELETON_ROWS }).map((_, row) => (
                         <div
                             key={row}
-                            className="flex h-8"
+                            className="flex h-10"
                             style={{ minWidth: skeletonContentWidth }}
                         >
                             <div className={`${TR_STICKY_CELL_CLASS} sticky left-0 z-[60] ${DOC_COL_W} flex items-center border-b border-r border-gray-200 py-2 pl-3 pr-2`}>
@@ -242,7 +245,8 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
     if (
         columns.length === 0 &&
         rows.length === 0 &&
-        uploadingFilenames.length === 0
+        uploadingFilenames.length === 0 &&
+        hiddenDocumentCount === 0
     ) {
         return (
             <TableScrollArea
@@ -355,7 +359,7 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
                     {uploadingFilenames.map((filename) => (
                     <div
                         key={`uploading-${filename}`}
-                        className="flex h-8"
+                        className="flex h-10"
                         style={{ minWidth: totalContentWidth }}
                     >
                         <div
@@ -375,7 +379,7 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
                         {sortedColumns.map((col) => (
                             <div
                                 key={col.index}
-                                className={`${COL_W} border-b border-r border-gray-200 p-2`}
+                                className={`${COL_W} flex items-center border-b border-r border-gray-200 p-2`}
                             >
                                 <SkeletonLine className="h-4 w-20" />
                             </div>
@@ -402,7 +406,7 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
                             interactive={false}
                             selected={isSelected}
                             rightClickDropdown={rightClickDropdown ? (close) => rightClickDropdown(row, close) : undefined}
-                            className={`h-auto items-stretch pr-0 ${rowBg}`}
+                            className={`items-stretch pr-0 ${rowBg}`}
                             style={{ minWidth: totalContentWidth }}
                         >
                             <TRFirstColumnCell
@@ -443,6 +447,13 @@ export const TRTable = forwardRef<TRTableHandle, Props>(function TRTable(
                         </TableRow>
                     );
                     })}
+                    {hiddenDocumentCount > 0 && (
+                        <p className="sticky left-0 px-3 py-2 text-xs text-gray-500">
+                            {hiddenDocumentCount === 1
+                                ? "1 document in this review is not shared with you."
+                                : `${hiddenDocumentCount} documents in this review are not shared with you.`}
+                        </p>
+                    )}
                 </div>
         </TableScrollArea>
     );

@@ -7,6 +7,7 @@ import {
     describeError,
     isNetworkError,
 } from "./userError";
+import { GATEWAY_MISCONFIGURED_MESSAGE } from "./reportedUpstream";
 
 class FakeApiError extends Error {
     status: number;
@@ -155,6 +156,19 @@ describe("describeError", () => {
         expect(described.retryable).toBe(true);
         // The backend's own wording still wins for a 4xx.
         expect(described.message).toBe("Slow down.");
+    });
+
+    it("does not offer Retry for a gateway with no usable API_BASE_URL", () => {
+        const described = describeError(
+            new FakeApiError({
+                status: 503,
+                code: "gateway_misconfigured",
+                message: "API error: 503",
+            }),
+        );
+        expect(described.kind).toBe("server");
+        expect(described.retryable).toBe(false);
+        expect(described.message).toBe(GATEWAY_MISCONFIGURED_MESSAGE);
     });
 
     it("prefers a call-site codeMessages entry over everything", () => {

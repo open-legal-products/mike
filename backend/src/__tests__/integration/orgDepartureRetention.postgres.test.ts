@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { shippedMigration } from "../helpers/shippedMigration";
 import { buildUserAccountExport, buildUserChatsExport } from "../../application/exports/buildJsonExport";
 import { makeExportDb, type Row } from "../../application/exports/__tests__/exportDb.fixture";
 
@@ -29,10 +30,10 @@ describe.skipIf(!container)("organization offboarding retention in PostgreSQL", 
         sql(`create schema auth;
             create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb default '{}',created_at timestamptz default now());`);
         sql(readFileSync(resolve(process.cwd(), "schema.sql"), "utf8"));
-        const migration = readFileSync(resolve(process.cwd(), "migrations/20261013_05_org_departure_retention.sql"), "utf8");
+        const migration = shippedMigration("20261013_05_org_departure_retention.sql");
         sql(migration);
         sql(migration);
-        const listing = readFileSync(resolve(process.cwd(), "migrations/20261013_06_org_departure_listing.sql"), "utf8");
+        const listing = shippedMigration("20261013_06_org_departure_listing.sql");
         sql(listing);
         sql(listing);
     }, 60_000);
@@ -162,8 +163,8 @@ describe.skipIf(!container)("organization offboarding retention in PostgreSQL", 
     });
 
     it("expires after 30 days and queues durable file cleanup, but keeps recovered work", () => {
-        sql(`insert into public.workflows(id,org_id,user_id,title,type) values (${q(30)},${q(10)},${q(2)},'Private','chat');
-            insert into public.documents(id,org_id,user_id,workflow_id,library_kind) values (${q(60)},${q(10)},${q(2)},${q(30)},'workflow_asset');
+        sql(`insert into public.skills(id,org_id,user_id,title,type) values (${q(30)},${q(10)},${q(2)},'Private','chat');
+            insert into public.documents(id,org_id,user_id,skill_id,library_kind) values (${q(60)},${q(10)},${q(2)},${q(30)},'skill_asset');
             insert into public.document_versions(document_id,storage_path) values (${q(60)},'test/expired.pdf');
             insert into public.projects(id,org_id,user_id,name) values (${q(20)},${q(10)},${q(2)},'Kept');`);
         depart();
@@ -172,7 +173,7 @@ describe.skipIf(!container)("organization offboarding retention in PostgreSQL", 
         sql(`update public.org_departure_archives set expires_at=now()-interval '1 second';`);
         expect(() => recover(30)).toThrow();
         expect(sql(`select public.expire_org_departure_archives(100)`)).toBe("1");
-        expect(count("workflows")).toBe(0);
+        expect(count("skills")).toBe(0);
         expect(count("projects")).toBe(1);
         expect(count("document_versions")).toBe(0);
         expect(sql(`select count(*) from public.db_jobs where kind='document.cleanup'`)).toBe("1");

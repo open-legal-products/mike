@@ -17,8 +17,9 @@ export const TURN_MAY_BE_RUNNING_MESSAGE =
     "The answer may still be running. Check chat history before sending the question again.";
 
 /** A Retry raised for one thread fired after the view moved to another. */
+export const CHAT_CHANGED_TITLE = "This chat has changed";
 export const CHAT_CHANGED_MESSAGE =
-    "This chat has changed. Send the message again from the chat it belongs to.";
+    "Send the message again from the chat it belongs to.";
 
 /**
  * The failure a server `error` frame stands for. `safe_to_display` marks text

@@ -35,6 +35,10 @@ import { mkdirSync, rmSync, readFileSync, readdirSync, writeFileSync, existsSync
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  FILE_ACCESS_CONTINUE,
+  FILE_ACCESS_HEADING,
+  LAUNCH_ARGS,
+  OPEN_AT_LOGIN,
   completeOnboardingIfRequired,
   dismissFirstRunOverlay,
   packagedAppBinary,
@@ -53,6 +57,7 @@ const DOWNLOAD_DIR = path.join(ARTIFACTS, "local-downloads");
 const CAPTURE_FILE = path.join(ARTIFACTS, "local-external-urls.txt");
 const USER_DATA_DIR = path.join(ARTIFACTS, "local-userdata");
 const DOWNLOAD_LOG = path.join(ARTIFACTS, "local-download-log.jsonl");
+const LOGIN_ITEM = path.join(ARTIFACTS, "local-login-item.json");
 const PDF_FIXTURE = path.join(here, "..", "..", "e2e", "fixtures", "test.pdf");
 const CDP_PORT = 9224;
 // desktop/src/local/config.js PORTS.postgres; secrets.json holds its password.
@@ -68,6 +73,7 @@ const DOC_NAME = `${DOC_BASE}.pdf`;
 // Fresh first-run every time.
 rmSync(USER_DATA_DIR, { recursive: true, force: true });
 rmSync(DOWNLOAD_LOG, { force: true });
+rmSync(LOGIN_ITEM, { force: true });
 mkdirSync(ARTIFACTS, { recursive: true });
 mkdirSync(DOWNLOAD_DIR, { recursive: true });
 
@@ -164,6 +170,7 @@ const args = [
   ...(DEV ? ["."] : []),
   `--remote-debugging-port=${CDP_PORT}`,
   "--local",
+  ...LAUNCH_ARGS,
 ];
 const launchApp = () =>
   spawn(APP_BINARY, args, {
@@ -173,6 +180,8 @@ const launchApp = () =>
     env: {
       ...process.env,
       MIKE_DOWNLOAD_DIR: DOWNLOAD_DIR,
+      // The login item stub: never the real one on the test machine.
+      MIKE_E2E_LOGIN_ITEM: LOGIN_ITEM,
       MIKE_E2E_CAPTURE_EXTERNAL: CAPTURE_FILE,
       MIKE_E2E_DOWNLOAD_LOG: DOWNLOAD_LOG,
       MIKE_USER_DATA_DIR: USER_DATA_DIR,
@@ -208,14 +217,26 @@ let app = launchApp();
 try {
   let { browser, page } = await connectApp();
 
-  // 1. First-run boot: the window shows the local-boot progress page while
-  //    the supervisor initdbs and starts six services, then lands on the
-  //    LOCAL frontend's /login. Generous timeout — this is a cold initdb.
+  // 1. First-run boot: the set-up screen opens first and the stack boots
+  //    behind it. It proposes MIKE_DOWNLOAD_DIR as the folder for saved
+  //    files; Continue records it and goes on to the local-boot progress page
+  //    while the supervisor initdbs and starts six services, then lands on
+  //    the LOCAL frontend's /login. Generous timeout — this is a cold initdb.
+  await page.getByRole("heading", { name: FILE_ACCESS_HEADING }).waitFor({ timeout: 60_000 });
+  await shot(page, "local-00-file-access");
+  assert(await page.getByRole("checkbox", { name: OPEN_AT_LOGIN }).isChecked(), "open at login starts on");
+  assert((await page.locator("#save-folder").textContent()) === DOWNLOAD_DIR, "the screen proposes MIKE_DOWNLOAD_DIR");
+  await page.getByRole("button", { name: FILE_ACCESS_CONTINUE, exact: true }).click();
   await page.waitForURL((url) => url.href.startsWith(FRONTEND_URL), {
     timeout: 180_000,
   });
   await page.waitForURL(/\/login/, { timeout: 30_000 });
-  console.log("✓ local stack booted from scratch; app routed to /login");
+  const { saveFolder, openAtLogin } = JSON.parse(readFileSync(path.join(USER_DATA_DIR, "settings.json"), "utf8"));
+  assert(saveFolder?.path === DOWNLOAD_DIR, `expected the save folder ${DOWNLOAD_DIR}, got ${JSON.stringify(saveFolder)}`);
+  assert(openAtLogin?.choice === true, `expected open at login confirmed, got ${JSON.stringify(openAtLogin)}`);
+  const loginItem = JSON.parse(readFileSync(LOGIN_ITEM, "utf8"));
+  assert(loginItem.openAtLogin === true && loginItem.changes.length === 1, `expected one login item change to on, got ${JSON.stringify(loginItem)}`);
+  console.log("✓ local stack booted from scratch behind the set-up screen; app routed to /login");
   await shot(page, "local-01-login");
 
   // 2. Sign up — GoTrue autoconfirms, entirely offline. Because it
@@ -327,6 +348,8 @@ try {
     if (!entry) await sleep(400);
   }
   assert(entry, "download never completed via the shell handler");
+  assert(entry.via === "folder", `a download saves to the chosen folder without a dialog, got via=${entry.via}`);
+  assert(path.dirname(entry.savePath) === DOWNLOAD_DIR, `expected the download in ${DOWNLOAD_DIR}, got ${entry.savePath}`);
   assert(
     entry.url.includes("/download/signed/"),
     `expected a blob-token signed URL, got: ${entry.url}`,

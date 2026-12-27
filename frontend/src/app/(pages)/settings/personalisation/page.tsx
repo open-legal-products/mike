@@ -12,9 +12,7 @@ import {
   usePersonalisationFields,
 } from "@/app/components/settings/PersonalisationFields";
 import { SettingsPersonalisationFields } from "@/app/components/settings/SettingsPersonalisationFields";
-import { SettingsRow } from "@/app/components/settings/SettingsRow";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
-import type { PersonalisationDetails } from "@/app/lib/mikeApi";
 
 function fieldStatus(
   field: PersonalisationField,
@@ -66,31 +64,13 @@ function PersonalisationForm({
   const flushRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    // A half-finished "Other …" box (ticked but empty) must not block
-    // saves of unrelated fields, and must never overwrite the stored
-    // value for its own group with a transient empty state — so those
-    // groups fall back to their last persisted values here.
-    const persisted = JSON.parse(
-      persistedSnapshotRef.current,
-    ) as PersonalisationDetails;
-    const details: PersonalisationDetails = {
-      ...form.details,
-      ...(form.invalidGroups.includes("jurisdiction")
-        ? { jurisdiction: persisted.jurisdiction }
-        : {}),
-      ...(form.invalidGroups.includes("practiceAreas")
-        ? { practiceAreas: persisted.practiceAreas }
-        : {}),
-    };
+    // An Other value is added whole from its dropdown screen, so the
+    // details are never half-finished: the snapshot comparison alone
+    // decides whether to save.
+    const details = form.details;
     const snapshot = JSON.stringify(details);
     latestSnapshotRef.current = snapshot;
     flushRef.current = null;
-    // No per-field "is the edited group invalid" guard here: the
-    // substitution above already neutralises invalid groups, so the
-    // snapshot comparison alone decides. A guard keyed on the LAST
-    // edited field would drop an earlier still-pending change (edit
-    // Title, then tick an empty "Other" inside the debounce window —
-    // the Title edit must still be saved).
     if (!pendingField || snapshot === persistedSnapshotRef.current) {
       return;
     }
@@ -119,12 +99,7 @@ function PersonalisationForm({
     flushRef.current = fire;
 
     return () => clearTimeout(timeout);
-  }, [
-    form.details,
-    form.invalidGroups,
-    pendingField,
-    updatePersonalisation,
-  ]);
+  }, [form.details, pendingField, updatePersonalisation]);
 
   useEffect(
     () => () => {
@@ -151,18 +126,6 @@ function PersonalisationForm({
             statusFor={(field) => fieldStatus(field, savingField, savedField)}
           />
 
-          {form.validationError && (
-            <SettingsRow layout="stacked">
-              <div
-                className="flex items-center justify-end text-xs"
-                aria-live="polite"
-              >
-                <span className="text-red-600" role="alert">
-                  {form.validationError}
-                </span>
-              </div>
-            </SettingsRow>
-          )}
         </GlassCardUI>
       </section>
 

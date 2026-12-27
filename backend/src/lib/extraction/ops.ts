@@ -5,10 +5,11 @@
 import { validateDocxPackage } from "../docxpackagevalidation";
 import { extractDocxBodyText } from "../docxTrackedChanges";
 import { extractPresentationText } from "../officeText";
-import { extractLegacyOfficeText, extractPdfTextForModel } from "../pdfText";
+import { extractLegacyOfficeText, extractPdfText, extractPdfTextForModel } from "../pdfText";
 import { spreadsheetToLLMText } from "../spreadsheet";
 import { extractDocumentMarkdown } from "./documentMarkdown";
 import { extractDocumentText } from "./documentText";
+import { assertZipExpansionWithin } from "./zipExpansion";
 
 async function mammothRawText(bytes: ArrayBuffer): Promise<string> {
   const mammoth = await import("mammoth");
@@ -34,7 +35,16 @@ export const EXTRACTION_OPS = {
   presentation: (bytes: ArrayBuffer) =>
     extractPresentationText(Buffer.from(bytes)),
   legacyOfficeText: (bytes: ArrayBuffer) => extractLegacyOfficeText(bytes),
+  // legacyOfficeText's second half, for a PDF the backend converted itself
+  // (isolated.ts: LibreOffice in its jail is started by the backend).
+  pdfText: (bytes: ArrayBuffer) => extractPdfText(bytes),
   rawText: (bytes: ArrayBuffer) => mammothRawText(bytes),
+  /** google_drive_read_file views (lib/integrations/googleDriveExtract.ts). */
+  drivePdfText: (bytes: ArrayBuffer) => extractPdfText(bytes),
+  driveDocxText: async (bytes: ArrayBuffer, _fileType: string, maxExpandedBytes?: number) => {
+    await assertZipExpansionWithin(Buffer.from(bytes), maxExpandedBytes ?? NaN);
+    return mammothRawText(bytes);
+  },
 };
 
 export type ExtractionOps = typeof EXTRACTION_OPS;

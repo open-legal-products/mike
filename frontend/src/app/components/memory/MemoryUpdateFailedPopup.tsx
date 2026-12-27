@@ -75,7 +75,8 @@ export function MemoryUpdateFailedPopup({
         currentFailureId !== sessionDismissedFailureId
       }
       onClose={dismiss}
-      message="The latest automatic update failed. Existing memory is unchanged."
+      title="Memory update failed"
+      message="The latest automatic update didn't finish. Existing memory is unchanged."
     />
   );
 }

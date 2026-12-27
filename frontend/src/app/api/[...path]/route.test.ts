@@ -382,28 +382,92 @@ describe("same-origin API gateway", () => {
         expect(response.status).toBe(204);
     });
 
-    it("fails safely when production runtime configuration is missing", async () => {
-        vi.stubEnv("NODE_ENV", "production");
-        vi.stubEnv("API_BASE_URL", "");
-        const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-        const request = new NextRequest("https://app.example.test/api/health");
+    // MIKE-FRONTEND-6D/96: a production server started without API_BASE_URL
+    // answered every request 502 "temporarily unavailable" and filed an
+    // error-level issue per route. It is the operator's to fix, and waiting
+    // does not help.
+    describe("missing or unusable API_BASE_URL", () => {
+        it("answers 503 with a code that says the server is not configured", async () => {
+            vi.stubEnv("NODE_ENV", "production");
+            vi.stubEnv("API_BASE_URL", "");
+            const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+            const request = new NextRequest("https://app.example.test/api/auth/session");
 
-        const response = await GET(request, context(["health"]));
+            const response = await GET(request, context(["auth", "session"]));
 
-        expect(fetchMock).not.toHaveBeenCalled();
-        expect(response.status).toBe(502);
-        await expect(response.json()).resolves.toEqual({
-            detail: "The API is temporarily unavailable.",
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(response.status).toBe(503);
+            // Nothing to wait for: a client that honours retry-after would
+            // poll a server that cannot answer until it is restarted.
+            expect(response.headers.get("retry-after")).toBeNull();
+            await expect(response.json()).resolves.toEqual({
+                detail: "This server isn't set up to reach the Mike API yet. Please contact your administrator.",
                 reporting_owner: "backend",
-            request_id: response.headers.get("x-request-id"),
+                code: "gateway_misconfigured",
+                request_id: response.headers.get("x-request-id"),
+            });
+            expect(errorSpy).toHaveBeenCalledWith(
+                "[api-gateway] upstream request failed",
+                expect.objectContaining({ message: "API_BASE_URL is required at runtime." }),
+                expect.objectContaining({
+                    stage: "gateway-config",
+                    requestId: response.headers.get("x-request-id"),
+                }),
+            );
         });
-        expect(errorSpy).toHaveBeenCalledWith(
-            "[api-gateway] upstream request failed",
-            expect.any(Error),
-            expect.objectContaining({
-                stage: "gateway-config",
-                requestId: response.headers.get("x-request-id"),
-            }),
+
+        it("reports one pinned warning per cause per minute, across methods and routes", async () => {
+            vi.stubEnv("NODE_ENV", "production");
+            vi.stubEnv("API_BASE_URL", "");
+            vi.spyOn(console, "error").mockImplementation(() => {});
+
+            await GET(new NextRequest("https://app.example.test/api/auth/session"), context(["auth", "session"]));
+            await GET(new NextRequest("https://app.example.test/api/auth/providers"), context(["auth", "providers"]));
+            await POST(new NextRequest("https://app.example.test/api/chat", { method: "POST", body: "{}" }), context(["chat"]));
+
+            expect(reportError).toHaveBeenCalledTimes(1);
+            expect(reportError.mock.calls[0]?.[1]).toMatchObject({
+                level: "warning",
+                fingerprint: ["upstream-unavailable"],
+                tags: {
+                    component: "api-gateway",
+                    stage: "gateway-config",
+                    http_status: 503,
+                    failure_code: "api_base_url_missing",
+                },
+            });
+
+            // A value that cannot be used is a different mistake to fix.
+            vi.stubEnv("API_BASE_URL", "localhost:3001");
+            const response = await GET(new NextRequest("https://app.example.test/api/auth/session"), context(["auth", "session"]));
+            expect(response.status).toBe(503);
+            expect((await response.json()).code).toBe("gateway_misconfigured");
+            expect(reportError).toHaveBeenCalledTimes(2);
+            expect(reportError.mock.calls[1]?.[1]).toMatchObject({
+                level: "warning",
+                tags: { stage: "gateway-config", failure_code: "api_base_url_invalid" },
+            });
+        });
+
+        // Node's fetch refuses a URL with credentials, so this value passed
+        // the boot check and then failed every request with a 502.
+        it.each(["http://ops-login:s3cret@backend:3001", "http://backend:3001/?tenant=a"])(
+            "answers 503 for an address fetch cannot use, without repeating it: %s",
+            async (url) => {
+                vi.stubEnv("API_BASE_URL", url);
+                const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+                const response = await GET(new NextRequest("https://app.example.test/api/auth/session"), context(["auth", "session"]));
+
+                expect(fetchMock).not.toHaveBeenCalled();
+                expect(response.status).toBe(503);
+                const body = await response.json();
+                expect(body.code).toBe("gateway_misconfigured");
+                const failure = errorSpy.mock.calls[0]?.[1] as Error & { code: string };
+                expect(failure.code).toBe("api_base_url_invalid");
+                const written = JSON.stringify([body, errorSpy.mock.calls, reportError.mock.calls, failure.message]);
+                expect(written).not.toMatch(/ops-login|s3cret|tenant/);
+            },
         );
     });
 

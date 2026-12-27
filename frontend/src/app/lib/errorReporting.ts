@@ -14,6 +14,8 @@ import {
     type Operation,
     MIKE_SENTRY_DSN,
     createEventScrubber,
+    firstCommit,
+    firstVersion,
     sentryEnvironment,
     installKind,
     normalizeApiPath,
@@ -531,7 +533,13 @@ export function serverSentryOptions(
         enabled: dsn.length > 0,
         environment: sentryEnvironment(env.SENTRY_ENVIRONMENT, env.NODE_ENV === "development"),
         integrations: [privacyBoundaryIntegration({ acceptEvent: eventBudget(eventBudgetLimits(env.SENTRY_MAX_REPEAT_EVENTS_PER_DAY, dsn, Object.values(MIKE_SENTRY_DSN))) })],
-        release: releaseName(env.SENTRY_RELEASE, env.MIKE_VERSION, env.GIT_SHA),
+        // Runtime MIKE_VERSION and GIT_SHA win over the identity next.config.ts
+        // stamped into the build (the literal references are inlined).
+        release: releaseName(
+            env.SENTRY_RELEASE,
+            firstVersion(env.MIKE_VERSION, process.env.NEXT_PUBLIC_MIKE_VERSION),
+            firstCommit(env.GIT_SHA, process.env.NEXT_PUBLIC_GIT_SHA),
+        ),
         tracesSampleRate: parseSampleRate(env.SENTRY_TRACES_SAMPLE_RATE, 0),
         dataCollection: {
             userInfo: false,

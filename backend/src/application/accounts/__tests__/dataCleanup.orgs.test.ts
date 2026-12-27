@@ -351,13 +351,13 @@ describe("deleteUserOrganizations", () => {
         expect(db._tables.org_members).toHaveLength(1);
     });
 
-    it("keeps a projectless org that still owns workflows", async () => {
-        // Workflows (and documents, and tabular reviews) are filed under an
+    it("keeps a projectless org that still owns skills", async () => {
+        // Skills (and documents, and tabular reviews) are filed under an
         // org independently of any project, and the cleanup detaches them —
         // user_id → NULL, kept for the firm — a few steps before this
         // decision. Judging "the org owns nothing" on projects alone deleted
         // the org anyway; its ON DELETE SET NULL FK then blanked org_id on
-        // the just-detached workflows, leaving rows with no creator and no
+        // the just-detached skills, leaving rows with no creator and no
         // org: invisible to every list, reachable by no access branch,
         // deletable by nobody.
         const db = makeDb({
@@ -366,7 +366,7 @@ describe("deleteUserOrganizations", () => {
                 { id: "m1", org_id: "o1", user_id: "u1", role: "owner", created_at: 1 },
             ],
             projects: [],
-            workflows: [{ id: "w1", org_id: "o1", user_id: null }],
+            skills: [{ id: "w1", org_id: "o1", user_id: null }],
         });
         const error = await rejection(deleteUserOrganizations(db, "u1"));
         // NonRetryableJobError, not Error: no number of retries gives an
@@ -375,7 +375,7 @@ describe("deleteUserOrganizations", () => {
         expect(error).toBeInstanceOf(NonRetryableJobError);
         expect((error as Error).message).toMatch(/only owner of organization o1/);
         expect(db._tables.organizations).toHaveLength(1);
-        expect(db._tables.workflows).toEqual([
+        expect(db._tables.skills).toEqual([
             { id: "w1", org_id: "o1", user_id: null },
         ]);
     });

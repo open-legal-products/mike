@@ -209,6 +209,20 @@ describe("backend-managed auth cookies", () => {
       email: "lawyer@example.com",
       pendingEmail: "new@example.com",
       createdWithGoogle: true,
+      passwordPending: false,
+    });
+    // Only the literal flag counts, and it is all that is read from metadata.
+    expect(
+      publicAuthUser({
+        id: "user-2",
+        user_metadata: { password_pending: true, private: "hidden" },
+      } as never),
+    ).toEqual({
+      id: "user-2",
+      email: "",
+      pendingEmail: null,
+      createdWithGoogle: false,
+      passwordPending: true,
     });
   });
 });

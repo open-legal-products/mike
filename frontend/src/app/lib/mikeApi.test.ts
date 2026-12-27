@@ -6,6 +6,7 @@ import { getCourtListenerConnector, setCourtListenerConnectorEnabled, saveCourtL
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssistantEvent, Chat } from "@/app/components/shared/types";
 import { subscribeTabularReviewChanges } from "./tabularReviewChanges";
+import { subscribeProjectChanges } from "./projectChanges";
 import { getTabularReviewHistoryStatuses } from "./mikeApi";
 
 // Backend 5xx responses are reported to Sentry from the client with the
@@ -32,7 +33,7 @@ import {
     clearTabularCells,
     completeUserOnboarding,
     copyDocumentVersionFromDocument,
-    copyDocumentsToWorkflowAssets,
+    copyDocumentsToSkillAssets,
     createChat,
     createQuickAction,
     createLibraryFolder,
@@ -40,12 +41,16 @@ import {
     createProject,
     createProjectFolder,
     createTabularReview,
-    createWorkflow,
+    createSkill,
     deleteAccount,
     deleteAllChats,
+    deleteAllData,
+    deleteAllLibrary,
     deleteAllMemories,
+    deleteAllPlaybooks,
     setOrgMemberDataPolicy,
     deleteAllProjects,
+    deleteAllSkills,
     deleteAllTabularReviews,
     deleteChat,
     leaveChat,
@@ -57,9 +62,9 @@ import {
     deleteProjectFolder,
     deleteTabularChat,
     deleteTabularReview,
-    deleteWorkflow,
-    deleteWorkflowAsset,
-    deleteWorkflowShare,
+    deleteSkill,
+    deleteSkillAsset,
+    deleteSkillShare,
     cancelGoogleDriveOAuth,
     disconnectGoogleDrive,
     downloadDocumentsZip,
@@ -70,6 +75,7 @@ import {
     getChatPeople,
     getAuditHistory,
     getAuditActors,
+    getApiKeyUsage,
     getPanelDocument,
     getDocument,
     getDocumentStatuses,
@@ -107,10 +113,10 @@ import {
     getWebSearchSettings,
     getUserMemory,
     getUserProfile,
-    getWorkflow,
-    getWorkflowPeople,
-    getWorkflowAddon,
-    getWorkflowFilterOptions,
+    getSkill,
+    getSkillPeople,
+    getSkillAddon,
+    getSkillFilterOptions,
     isMfaRequiredError,
     acceptOrgInvitation,
     cancelOrgInvitation,
@@ -154,24 +160,24 @@ import {
     listProjectSummaries,
     listProjects,
     listProjectsPage,
-    listSystemWorkflows,
+    listSystemSkills,
     listTabularReviewIds,
     listTabularReviews,
     listProjectReviewCreators,
-    listWorkflowIds,
-    listWorkflowAddons,
-    listWorkflowAssets,
-    listWorkflowShares,
-    listWorkflows,
-    listWorkflowsPage,
+    listSkillIds,
+    listSkillAddons,
+    listSkillAssets,
+    listSkillShares,
+    listSkills,
+    listSkillsPage,
     lookupUserByEmail,
     mapTRMessages,
-    workflowAddonAssetDisplayUrl,
+    skillAddonAssetDisplayUrl,
     moveDocumentToFolder,
     moveLibraryDocument,
     moveLibraryFolder,
     moveSubfolderToFolder,
-    openSourceWorkflow,
+    openSourceSkill,
     refreshMcpConnectorTools,
     regenerateTabularCell,
     renameChat,
@@ -192,7 +198,7 @@ import {
     setMcpToolEnabled,
     setProjectMemoryEnabled,
     setUserMemoryEnabled,
-    shareWorkflow,
+    shareSkill,
     startGoogleDriveOAuth,
     startMcpConnectorOAuth,
     startUserExport,
@@ -220,13 +226,13 @@ import {
     updateTabularReview,
     updateUserMfaOnLogin,
     updateUserProfile,
-    updateWorkflow,
+    updateSkill,
     updateQuickAction,
     updateCustomInstructions,
     updateResponseStyle,
     updateWebSearchSettings,
     updateUserMemory,
-    importWorkflowAddon,
+    importSkillAddon,
     listQuickActions,
 } from "./mikeApi";
 
@@ -840,6 +846,82 @@ describe("audit history", () => {
         expect(lastFetchCall().url).toBe("/api/audit?org_id=org-1&actor_user_id=actor-1");
     });
 
+    it("asks for API key usage by organization and range, and reads the answer into the page's shape", async () => {
+        const totals = {
+            key: "total",
+            label: "Total",
+            requests: 3,
+            input_tokens: 100,
+            output_tokens: 20,
+            cache_read_tokens: 5,
+            cache_write_tokens: 1,
+            cost_micros: 400,
+            cost_partial: false,
+        };
+        const wire = {
+            org_id: "org-1",
+            own_only: true,
+            from: "2026-12-01T00:00:00.000Z",
+            to: "2026-12-08T00:00:00.000Z",
+            totals,
+            by_day: [],
+            by_model: [],
+            by_provider: [],
+            by_key_source: [],
+            by_feature: [],
+            by_member: [],
+        };
+        const controller = new AbortController();
+        fetchMock.mockResolvedValueOnce(jsonResponse(wire));
+        const usage = await getApiKeyUsage(
+            {
+                orgId: "org-1",
+                from: "2026-12-01T00:00:00.000Z",
+                to: "2026-12-08T00:00:00.000Z",
+            },
+            controller.signal,
+        );
+        const { url, init } = lastFetchCall();
+        expect(url).toBe(
+            "/api/usage?org_id=org-1&from=2026-12-01T00%3A00%3A00.000Z&to=2026-12-08T00%3A00%3A00.000Z",
+        );
+        expect(init.signal).toBe(controller.signal);
+        expect(usage).toMatchObject({
+            orgId: "org-1",
+            ownOnly: true,
+            totals: {
+                requests: 3,
+                inputTokens: 100,
+                outputTokens: 20,
+                cacheReadTokens: 5,
+                cacheWriteTokens: 1,
+                costMicros: 400,
+            },
+        });
+    });
+
+    it("asks for Personal API key usage in the current period with no query", async () => {
+        fetchMock.mockResolvedValueOnce(
+            jsonResponse({
+                org_id: null,
+                own_only: false,
+                from: "2026-12-01T00:00:00.000Z",
+                to: "2027-01-01T00:00:00.000Z",
+                totals: { key: "total", label: "Total", requests: 0 },
+                by_day: [],
+                by_model: [],
+                by_provider: [],
+                by_key_source: [],
+                by_feature: [],
+                by_member: [],
+            }),
+        );
+        const usage = await getApiKeyUsage({ orgId: null });
+        expect(lastFetchCall().url).toBe("/api/usage");
+        expect(usage.orgId).toBeNull();
+        expect(usage.totals.requests).toBe(0);
+    });
+
     it("encodes the organization username filter", async () => {
         fetchMock.mockResolvedValueOnce(jsonResponse({ events: [], total: 0, page: 1, pageSize: 50 }));
         await getAuditHistory({ orgId: "org-1", username: "Alex & Pat" });
@@ -937,7 +1019,7 @@ describe("getChat message mapping", () => {
         created_at: "2026-01-01",
     };
 
-    it("maps user messages, keeping files and workflow", async () => {
+    it("maps user messages, keeping files and skill", async () => {
         fetchMock.mockResolvedValue(
             jsonResponse({
                 chat,
@@ -955,7 +1037,7 @@ describe("getChat message mapping", () => {
                                 version_number: 2,
                             },
                         ],
-                        workflow: { id: "w1", title: "NDA review" },
+                        skill: { id: "w1", title: "NDA review" },
                         created_at: "2026-01-01",
                     },
                     {
@@ -983,7 +1065,7 @@ describe("getChat message mapping", () => {
                     version_number: 2,
                 },
             ],
-            workflow: { id: "w1", title: "NDA review" },
+            skill: { id: "w1", title: "NDA review" },
         });
         // Non-string user content degrades to an empty string.
         expect(messages[1].content).toBe("");
@@ -1783,32 +1865,32 @@ describe("getProjectFilterOptions", () => {
     });
 });
 
-describe("listWorkflows", () => {
+describe("listSkills", () => {
     it("sends only the type param, never a pagination knob", async () => {
         fetchMock.mockResolvedValue(jsonResponse([]));
 
-        await listWorkflows("assistant");
+        await listSkills("assistant");
 
-        expect(lastFetchCall().url).toBe("/api/workflows?type=assistant");
+        expect(lastFetchCall().url).toBe("/api/skills?type=assistant");
     });
 
     it("requests the unfiltered collection when type is omitted", async () => {
         fetchMock.mockResolvedValue(jsonResponse([]));
 
-        await listWorkflows();
+        await listSkills();
 
-        expect(lastFetchCall().url).toBe("/api/workflows");
+        expect(lastFetchCall().url).toBe("/api/skills");
     });
 });
 
-describe("listWorkflowsPage", () => {
+describe("listSkillsPage", () => {
     it("requests the bare collection when no filters are given", async () => {
         fetchMock.mockResolvedValue(jsonResponse([]));
 
-        await listWorkflowsPage();
+        await listSkillsPage();
 
         const { url, init } = lastFetchCall();
-        expect(url).toBe("/api/workflows");
+        expect(url).toBe("/api/skills");
         expect(init.signal).toBeUndefined();
     });
 
@@ -1816,7 +1898,7 @@ describe("listWorkflowsPage", () => {
         fetchMock.mockResolvedValue(jsonResponse([]));
         const controller = new AbortController();
 
-        await listWorkflowsPage({
+        await listSkillsPage({
             limit: 30,
             offset: 60,
             search: "nda",
@@ -1832,7 +1914,7 @@ describe("listWorkflowsPage", () => {
 
         const { url, init } = lastFetchCall();
         expect(url).toBe(
-            "/api/workflows" +
+            "/api/skills" +
                 "?type=assistant&limit=30&offset=60&search=nda" +
                 "&sort_key=name&sort_direction=desc&scope=owned" +
                 "&practice=Litigation&language=English&jurisdiction=NSW",
@@ -1843,19 +1925,19 @@ describe("listWorkflowsPage", () => {
     it('omits the scope param for "all" — the backend default', async () => {
         fetchMock.mockResolvedValue(jsonResponse([]));
 
-        await listWorkflowsPage({ scope: "all", limit: 10 });
+        await listSkillsPage({ scope: "all", limit: 10 });
 
-        expect(lastFetchCall().url).toBe("/api/workflows?limit=10");
+        expect(lastFetchCall().url).toBe("/api/skills?limit=10");
     });
 });
 
-describe("listWorkflowIds", () => {
+describe("listSkillIds", () => {
     it("requests the bare id list when no filters are given", async () => {
         fetchMock.mockResolvedValue(jsonResponse([]));
 
-        await listWorkflowIds();
+        await listSkillIds();
 
-        expect(lastFetchCall().url).toBe("/api/workflows/ids");
+        expect(lastFetchCall().url).toBe("/api/skills/ids");
     });
 
     it("scopes ids by every active filter so select-all matches the visible list", async () => {
@@ -1863,7 +1945,7 @@ describe("listWorkflowIds", () => {
             jsonResponse([{ id: "w1", user_id: "u1" }]),
         );
 
-        const ids = await listWorkflowIds({
+        const ids = await listSkillIds({
             search: "nda",
             scope: "owned",
             type: "tabular",
@@ -1874,38 +1956,38 @@ describe("listWorkflowIds", () => {
 
         expect(ids).toEqual([{ id: "w1", user_id: "u1" }]);
         expect(lastFetchCall().url).toBe(
-            "/api/workflows/ids?type=tabular&search=nda" +
+            "/api/skills/ids?type=tabular&search=nda" +
                 "&scope=owned&practice=Litigation&language=English&jurisdiction=NSW",
         );
     });
 });
 
-describe("listSystemWorkflows", () => {
+describe("listSystemSkills", () => {
     it("requests the unfiltered system list when no type is given", async () => {
         fetchMock.mockResolvedValue(jsonResponse([]));
 
-        await listSystemWorkflows();
+        await listSystemSkills();
 
-        expect(lastFetchCall().url).toBe("/api/workflows/system");
+        expect(lastFetchCall().url).toBe("/api/skills/system");
     });
 
     it("appends the type filter when given", async () => {
         fetchMock.mockResolvedValue(jsonResponse([]));
 
-        await listSystemWorkflows("tabular");
+        await listSystemSkills("tabular");
 
-        expect(lastFetchCall().url).toBe("/api/workflows/system?type=tabular");
+        expect(lastFetchCall().url).toBe("/api/skills/system?type=tabular");
     });
 });
 
-describe("getWorkflowFilterOptions", () => {
-    it("scopes workflow facets by type and ownership", async () => {
+describe("getSkillFilterOptions", () => {
+    it("scopes skill facets by type and ownership", async () => {
         fetchMock.mockResolvedValue(
             jsonResponse({ practices: [], languages: [], jurisdictions: [] }),
         );
         const controller = new AbortController();
 
-        await getWorkflowFilterOptions({
+        await getSkillFilterOptions({
             type: "assistant",
             scope: "shared",
             signal: controller.signal,
@@ -1913,7 +1995,7 @@ describe("getWorkflowFilterOptions", () => {
 
         const { url, init } = lastFetchCall();
         expect(url).toBe(
-            "/api/workflows/filter-options?type=assistant&scope=shared",
+            "/api/skills/filter-options?type=assistant&scope=shared",
         );
         expect(init.signal).toBe(controller.signal);
     });
@@ -1923,10 +2005,10 @@ describe("getWorkflowFilterOptions", () => {
             jsonResponse({ practices: [], languages: [], jurisdictions: [] }),
         );
 
-        await getWorkflowFilterOptions();
+        await getSkillFilterOptions();
 
         const { url, init } = lastFetchCall();
-        expect(url).toBe("/api/workflows/filter-options");
+        expect(url).toBe("/api/skills/filter-options");
         expect(init.signal).toBeUndefined();
     });
 });
@@ -2114,6 +2196,22 @@ describe("tabular review CRUD", () => {
             fetchMock.mockResolvedValueOnce(jsonResponse({ detail: "Forbidden" }, { status: 403 }));
             await expect(updateTabularReview("r1", { title: "Refused" })).rejects.toThrow();
             expect(listener).toHaveBeenCalledTimes(5);
+        } finally { unsubscribe(); }
+    });
+
+    it("refreshes project lists after successful project writes, but not a refused one", async () => {
+        const listener = vi.fn();
+        const unsubscribe = subscribeProjectChanges(listener);
+        try {
+            fetchMock.mockImplementation(async () => jsonResponse({ id: "p1" }));
+            await createProject("Matter");
+            await updateProject("p1", { name: "Renamed" });
+            await deleteProject("p1");
+            await deleteAllProjects();
+            expect(listener).toHaveBeenCalledTimes(4);
+            fetchMock.mockResolvedValueOnce(jsonResponse({ detail: "Forbidden" }, { status: 403 }));
+            await expect(updateProject("p1", { name: "Refused" })).rejects.toThrow();
+            expect(listener).toHaveBeenCalledTimes(4);
         } finally { unsubscribe(); }
     });
 
@@ -2472,18 +2570,18 @@ describe("query and payload defaults", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Workflows. The slash-command menu (PR #280) is fed by listWorkflows, and
+// Skills. The slash-command menu (PR #280) is fed by listSkills, and
 // hide/unhide controls which ones it offers — a wrong route here silently
 // empties the menu rather than erroring.
 // ---------------------------------------------------------------------------
 
-describe("workflow endpoints", () => {
-    it("listWorkflows filters by type via the query string", async () => {
+describe("skill endpoints", () => {
+    it("listSkills filters by type via the query string", async () => {
         fetchMock.mockResolvedValue(jsonResponse([]));
 
-        await listWorkflows("assistant");
+        await listSkills("assistant");
 
-        expect(lastFetchCall().url).toBe("/api/workflows?type=assistant");
+        expect(lastFetchCall().url).toBe("/api/skills?type=assistant");
     });
 
 });
@@ -2579,6 +2677,30 @@ describe("thin endpoint wrappers", () => {
             name: "deleteAllMemories in an organization workspace",
             call: () => deleteAllMemories("org-1"),
             url: "/user/memories?workspace=org-1",
+            method: "DELETE",
+        },
+        {
+            name: "deleteAllLibrary",
+            call: () => deleteAllLibrary(),
+            url: "/user/library",
+            method: "DELETE",
+        },
+        {
+            name: "deleteAllPlaybooks in an organization workspace",
+            call: () => deleteAllPlaybooks("org-1"),
+            url: "/user/playbooks?workspace=org-1",
+            method: "DELETE",
+        },
+        {
+            name: "deleteAllSkills in Personal",
+            call: () => deleteAllSkills("personal"),
+            url: "/user/skills?workspace=personal",
+            method: "DELETE",
+        },
+        {
+            name: "deleteAllData in an organization workspace",
+            call: () => deleteAllData("org-1"),
+            url: "/user/data?workspace=org-1",
             method: "DELETE",
         },
         {
@@ -3188,20 +3310,20 @@ describe("thin endpoint wrappers", () => {
             url: "/tabular-review/r1/access/a%2Bb%40example.com",
             method: "DELETE",
         },
-        // Workflows
+        // Skills
         {
-            name: "getWorkflow",
-            call: () => getWorkflow("w1"),
-            url: "/workflows/w1",
+            name: "getSkill",
+            call: () => getSkill("w1"),
+            url: "/skills/w1",
         },
         {
-            name: "createWorkflow",
+            name: "createSkill",
             call: () =>
-                createWorkflow({
+                createSkill({
                     metadata: { title: "NDA review", type: "assistant" },
                     skill_md: "# Steps",
                 }),
-            url: "/workflows",
+            url: "/skills",
             method: "POST",
             body: {
                 metadata: { title: "NDA review", type: "assistant" },
@@ -3209,23 +3331,23 @@ describe("thin endpoint wrappers", () => {
             },
         },
         {
-            name: "updateWorkflow",
+            name: "updateSkill",
             call: () =>
-                updateWorkflow("w1", { metadata: { title: "Renamed" } }),
-            url: "/workflows/w1",
+                updateSkill("w1", { metadata: { title: "Renamed" } }),
+            url: "/skills/w1",
             method: "PATCH",
             body: { metadata: { title: "Renamed" } },
         },
         {
-            name: "deleteWorkflow",
-            call: () => deleteWorkflow("w1"),
-            url: "/workflows/w1",
+            name: "deleteSkill",
+            call: () => deleteSkill("w1"),
+            url: "/skills/w1",
             method: "DELETE",
         },
         {
-            name: "openSourceWorkflow",
+            name: "openSourceSkill",
             call: () =>
-                openSourceWorkflow("w1", {
+                openSourceSkill("w1", {
                     contributor_mode: "named",
                     contributor: {
                         name: "Amal",
@@ -3234,7 +3356,7 @@ describe("thin endpoint wrappers", () => {
                         linkedin: null,
                     },
                 }),
-            url: "/workflows/w1/open-source",
+            url: "/skills/w1/open-source",
             method: "POST",
             body: {
                 contributor_mode: "named",
@@ -3247,27 +3369,27 @@ describe("thin endpoint wrappers", () => {
             },
         },
         {
-            name: "shareWorkflow",
+            name: "shareSkill",
             call: () =>
-                shareWorkflow("w1", { emails: ["a@b.c"], role: "viewer" }),
-            url: "/workflows/w1/share",
+                shareSkill("w1", { emails: ["a@b.c"], role: "viewer" }),
+            url: "/skills/w1/share",
             method: "POST",
             body: { emails: ["a@b.c"], role: "viewer" },
         },
         {
-            name: "listWorkflowShares",
-            call: () => listWorkflowShares("w1"),
-            url: "/workflows/w1/shares",
+            name: "listSkillShares",
+            call: () => listSkillShares("w1"),
+            url: "/skills/w1/shares",
         },
         {
-            name: "getWorkflowPeople",
-            call: () => getWorkflowPeople("w1"),
-            url: "/workflows/w1/people",
+            name: "getSkillPeople",
+            call: () => getSkillPeople("w1"),
+            url: "/skills/w1/people",
         },
         {
-            name: "deleteWorkflowShare",
-            call: () => deleteWorkflowShare("w1", "s1"),
-            url: "/workflows/w1/shares/s1",
+            name: "deleteSkillShare",
+            call: () => deleteSkillShare("w1", "s1"),
+            url: "/skills/w1/shares/s1",
             method: "DELETE",
         },
         {
@@ -3279,7 +3401,7 @@ describe("thin endpoint wrappers", () => {
             name: "createQuickAction",
             call: () =>
                 createQuickAction({
-                    workflow_id: "w1",
+                    skill_id: "w1",
                     name: "Review agreement",
                     prompt: "Review this",
                     document_upload: true,
@@ -3290,7 +3412,7 @@ describe("thin endpoint wrappers", () => {
             url: "/quick-actions",
             method: "POST",
             body: {
-                workflow_id: "w1",
+                skill_id: "w1",
                 name: "Review agreement",
                 prompt: "Review this",
                 document_upload: true,
@@ -3303,7 +3425,7 @@ describe("thin endpoint wrappers", () => {
             name: "updateQuickAction",
             call: () =>
                 updateQuickAction("qa1", {
-                    workflow_id: "w2",
+                    skill_id: "w2",
                     name: "Proofread agreement",
                     prompt: "Proofread this",
                     document_upload: true,
@@ -3313,7 +3435,7 @@ describe("thin endpoint wrappers", () => {
             url: "/quick-actions/qa1",
             method: "PATCH",
             body: {
-                workflow_id: "w2",
+                skill_id: "w2",
                 name: "Proofread agreement",
                 prompt: "Proofread this",
                 document_upload: true,
@@ -3322,38 +3444,38 @@ describe("thin endpoint wrappers", () => {
             },
         },
         {
-            name: "listWorkflowAddons",
-            call: () => listWorkflowAddons(),
-            url: "/workflow-addons",
+            name: "listSkillAddons",
+            call: () => listSkillAddons(),
+            url: "/skill-addons",
         },
         {
-            name: "getWorkflowAddon",
-            call: () => getWorkflowAddon("addon-1"),
-            url: "/workflow-addons/addon-1",
+            name: "getSkillAddon",
+            call: () => getSkillAddon("addon-1"),
+            url: "/skill-addons/addon-1",
         },
         {
-            name: "importWorkflowAddon",
-            call: () => importWorkflowAddon("addon-1"),
-            url: "/workflow-addons/addon-1/import",
+            name: "importSkillAddon",
+            call: () => importSkillAddon("addon-1"),
+            url: "/skill-addons/addon-1/import",
             method: "POST",
         },
         {
-            name: "listWorkflowAssets",
-            call: () => listWorkflowAssets("w1"),
-            url: "/workflows/w1/assets",
+            name: "listSkillAssets",
+            call: () => listSkillAssets("w1"),
+            url: "/skills/w1/assets",
         },
         {
-            name: "copyDocumentsToWorkflowAssets",
+            name: "copyDocumentsToSkillAssets",
             call: () =>
-                copyDocumentsToWorkflowAssets("w1", ["document-1", "document-2"]),
-            url: "/workflows/w1/assets/from-documents",
+                copyDocumentsToSkillAssets("w1", ["document-1", "document-2"]),
+            url: "/skills/w1/assets/from-documents",
             method: "POST",
             body: { document_ids: ["document-1", "document-2"] },
         },
         {
-            name: "deleteWorkflowAsset",
-            call: () => deleteWorkflowAsset("w1", "asset-1"),
-            url: "/workflows/w1/assets/asset-1",
+            name: "deleteSkillAsset",
+            call: () => deleteSkillAsset("w1", "asset-1"),
+            url: "/skills/w1/assets/asset-1",
             method: "DELETE",
         },
         // Organizations (multi-tenant RBAC)
@@ -3583,9 +3705,9 @@ describe("thin endpoint wrappers", () => {
 // ---------------------------------------------------------------------------
 
 describe("unwrapping and blob wrappers", () => {
-    it("builds an encoded workflow add-on asset display URL", () => {
-        expect(workflowAddonAssetDisplayUrl("workflow/1", "asset 1")).toBe(
-            "/api/workflow-addons/workflow%2F1/assets/asset%201/display",
+    it("builds an encoded skill add-on asset display URL", () => {
+        expect(skillAddonAssetDisplayUrl("skill/1", "asset 1")).toBe(
+            "/api/skill-addons/skill%2F1/assets/asset%201/display",
         );
     });
 
@@ -3766,14 +3888,14 @@ describe("workspace parameter on list requests", () => {
             (workspace) => listTabularReviewIds(undefined, { workspace }),
             "/api/tabular-review/ids",
         ],
-        ["listWorkflows", (workspace) => listWorkflows("assistant", workspace), "/api/workflows"],
+        ["listSkills", (workspace) => listSkills("assistant", workspace), "/api/skills"],
         ["listQuickActions", (workspace) => listQuickActions("app", workspace), "/api/quick-actions"],
-        ["listWorkflowsPage", (workspace) => listWorkflowsPage({ workspace }), "/api/workflows"],
-        ["listWorkflowIds", (workspace) => listWorkflowIds({ workspace }), "/api/workflows/ids"],
+        ["listSkillsPage", (workspace) => listSkillsPage({ workspace }), "/api/skills"],
+        ["listSkillIds", (workspace) => listSkillIds({ workspace }), "/api/skills/ids"],
         [
-            "getWorkflowFilterOptions",
-            (workspace) => getWorkflowFilterOptions({ workspace }),
-            "/api/workflows/filter-options",
+            "getSkillFilterOptions",
+            (workspace) => getSkillFilterOptions({ workspace }),
+            "/api/skills/filter-options",
         ],
     ];
 

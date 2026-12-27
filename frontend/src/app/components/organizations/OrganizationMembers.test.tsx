@@ -56,7 +56,7 @@ vi.mock("@/app/lib/mikeApi", async (importOriginal) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   // Nothing of theirs to hand over or delete, unless a test says otherwise.
-  mocks.getOrgMemberHandover.mockResolvedValue({ projects: [], workflows: [], chats: 0, reviews: 0 });
+  mocks.getOrgMemberHandover.mockResolvedValue({ projects: [], skills: [], chats: 0, reviews: 0 });
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: true,
     media: query,
@@ -191,9 +191,9 @@ describe("OrganizationMembers", () => {
     expect(peopleRow).toHaveClass("liquid-glass-hover");
     expect(peopleRow).not.toHaveClass("cursor-pointer");
 
-    // An organization's projects and workflows are in the main lists once
+    // An organization's projects and skills are in the main lists once
     // its workspace is active; they are not repeated here.
-    for (const name of ["People", "Projects", "Workflows"])
+    for (const name of ["People", "Projects", "Skills"])
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
   });
 

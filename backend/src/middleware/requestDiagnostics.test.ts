@@ -47,12 +47,12 @@ it.each(["community", "official"] as const)("gives console captures private-free
   app.use(requestDiagnostics);
   app.use(express.json());
   let releaseDocuments!: () => void;
-  const workflowStarted = new Promise<void>(resolve => { releaseDocuments = resolve; });
+  const skillStarted = new Promise<void>(resolve => { releaseDocuments = resolve; });
   let nestedPosition: ReturnType<typeof sourcePosition>;
   let plainPosition: ReturnType<typeof sourcePosition>;
   app.post("/documents/:documentId", async (_req, res) => {
     // A different request changes operation while this request is suspended.
-    await workflowStarted;
+    await skillStarted;
     const failure = new AppError("db.query_failed", PRIVATE_FILE, { cause: { code: "42501", message: PRIVATE_EMAIL } });
     nestedPosition = sourcePosition(failure);
     console.error("private label " + PRIVATE_FILE, { error: failure, email: PRIVATE_EMAIL });
@@ -61,11 +61,11 @@ it.each(["community", "official"] as const)("gives console captures private-free
     plainPosition = { ...sourcePosition(marker), lineno: sourcePosition(marker).lineno + 1 };
     res.sendStatus(204);
   });
-  app.get("/workflows/:workflowId", async (_req, res) => {
-    setOperation("workflows.run");
+  app.get("/skills/:skillId", async (_req, res) => {
+    setOperation("skills.run");
     releaseDocuments();
     await new Promise<void>(resolve => setImmediate(resolve));
-    console.error("private workflow " + PRIVATE_FILE, new Error(PRIVATE_EMAIL));
+    console.error("private skill " + PRIVATE_FILE, new Error(PRIVATE_EMAIL));
     res.sendStatus(204);
   });
   const handleError: ErrorRequestHandler = (error, _req, res, _next) => {
@@ -73,17 +73,17 @@ it.each(["community", "official"] as const)("gives console captures private-free
     res.sendStatus(400);
   };
   app.use(handleError);
-  const [documents, workflow] = await Promise.all([
+  const [documents, skill] = await Promise.all([
     request(app).post(`/documents/${PRIVATE_FILE}?email=${PRIVATE_EMAIL}`).set("x-request-id", "11111111-1111-4111-8111-111111111111").set("Authorization", "Bearer PRIVATE_TOKEN").send({ content: PRIVATE_FILE }),
-    request(app).get(`/workflows/${PRIVATE_FILE}?email=${PRIVATE_EMAIL}`).set("x-request-id", PRIVATE_EMAIL),
+    request(app).get(`/skills/${PRIVATE_FILE}?email=${PRIVATE_EMAIL}`).set("x-request-id", PRIVATE_EMAIL),
   ]);
   // Fails before a route is selected, so a req.route-based solution cannot help.
   const malformed = await request(app).post(`/documents/${PRIVATE_FILE}`).set("Content-Type", "application/json").send(`{"private":"${PRIVATE_EMAIL}"`);
   await Sentry.flush(2000);
   expect(documents.status).toBe(204);
   expect(documents.headers["x-request-id"]).toBe("11111111-1111-4111-8111-111111111111");
-  expect(workflow.headers["x-request-id"]).toMatch(/^[0-9a-f-]{36}$/);
-  expect(workflow.status).toBe(204);
+  expect(skill.headers["x-request-id"]).toMatch(/^[0-9a-f-]{36}$/);
+  expect(skill.status).toBe(204);
   expect(malformed.status).toBe(400);
   expect(events).toHaveLength(4);
   const documentEvents = events.filter(event => event.tags?.request_id === documents.headers["x-request-id"]);
@@ -96,8 +96,8 @@ it.each(["community", "official"] as const)("gives console captures private-free
   expect(frames(nested)).toContainEqual(expect.objectContaining({ filename: expect.stringContaining("requestDiagnostics.test.ts"), ...nestedPosition! }));
   const plain = documentEvents.find(event => event.tags?.failure_code === "ECONNRESET")!;
   expect(frames(plain)).toContainEqual(expect.objectContaining({ filename: expect.stringContaining("requestDiagnostics.test.ts"), lineno: plainPosition!.lineno, colno: expect.any(Number) }));
-  expect(events.find(event => event.tags?.request_id === workflow.headers["x-request-id"])?.tags).toMatchObject({
-    operation: "workflows.run", component: "http", http_method: "GET", http_route: "/workflows/:id",
+  expect(events.find(event => event.tags?.request_id === skill.headers["x-request-id"])?.tags).toMatchObject({
+    operation: "skills.run", component: "http", http_method: "GET", http_route: "/skills/:id",
   });
   expect(events.find(event => event.tags?.request_id === malformed.headers["x-request-id"])?.tags).toMatchObject({
     operation: "http.request", component: "http", http_method: "POST", http_route: "/documents/:id",

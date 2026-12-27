@@ -95,7 +95,7 @@ test.describe("unauthenticated", () => {
         const protectedRoutes = [
             "/projects",
             "/tabular-reviews",
-            "/workflows",
+            "/skills",
             "/settings",
         ];
 

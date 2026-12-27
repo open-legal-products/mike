@@ -1124,6 +1124,16 @@ describe("projects.routes", () => {
                 p_org_id: null,
                 p_memory_enabled: true,
             });
+            expect(supabaseState.inserts).toContainEqual({
+                table: "audit_events",
+                payload: expect.objectContaining({
+                    action: "project.created",
+                    title: "Gamma",
+                    surface: "project",
+                    project_id: "p9",
+                    org_id: null,
+                }),
+            });
         });
 
         it("applies the creator's saved project-memory default", async () => {
@@ -1188,7 +1198,9 @@ describe("projects.routes", () => {
                 "create_project_with_memory",
                 expect.objectContaining({ p_memory_enabled: false }),
             );
-            expect(supabaseState.inserts).toEqual([]);
+            expect(
+                supabaseState.inserts.filter((insert) => insert.table !== "audit_events"),
+            ).toEqual([]);
         });
 
         it("returns 500 when the insert errors", async () => {
@@ -1679,6 +1691,26 @@ describe("projects.routes", () => {
             expect(res.status).toBe(200);
             expect(res.body).toEqual([{ id: "d1" }, { id: "d2" }]);
             expect(checkProjectAccess).toHaveBeenCalledTimes(1);
+        });
+
+        it("names each document's uploader, as GET /projects/:projectId does", async () => {
+            supabaseState.tables.documents = {
+                data: [{ id: "d1", user_id: "u-alice" }],
+                error: null,
+            };
+            supabaseState.tables.user_profiles = {
+                data: [{ user_id: "u-alice", display_name: "Alice Example", email: "alice@example.com" }],
+                error: null,
+            };
+
+            const res = await request(app)
+                .get("/projects/p1/documents")
+                .set(...AUTH);
+
+            expect(res.status).toBe(200);
+            expect(res.body).toEqual([
+                { id: "d1", user_id: "u-alice", owner_display_name: "Alice Example", owner_email: null },
+            ]);
         });
     });
 

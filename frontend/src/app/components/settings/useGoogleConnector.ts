@@ -99,7 +99,7 @@ export type GoogleConnector = ReturnType<typeof useGoogleConnector>;
 /**
  * One Google connector's state and actions in one workspace ("personal" or
  * an organization id; undefined is read as Personal). Every action throws on
- * failure so the page can route errors (and MFA challenges) the same way it
+ * failure so the page can route errors the same way it
  * does for MCP connectors; only a user cancel throws
  * GoogleAuthorizationCancelledError.
  *

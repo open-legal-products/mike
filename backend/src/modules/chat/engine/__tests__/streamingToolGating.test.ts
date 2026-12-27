@@ -18,7 +18,7 @@ const { streamChatWithTools, runToolCalls } = vi.hoisted(() => ({
     docsFound: [],
     docsCreated: [],
     docsReplicated: [],
-    workflowsApplied: [],
+    skillsApplied: [],
     docsEdited: [],
     askInputsEvents: [],
     courtlistenerEvents: [],
@@ -129,7 +129,7 @@ describe("runLLMStream document-mutation gating", () => {
       docsFound: [],
       docsCreated: [],
       docsReplicated: [],
-      workflowsApplied: [],
+      skillsApplied: [],
       docsEdited: [],
       askInputsEvents: [askInputsEvent],
       courtlistenerEvents: [],
@@ -184,7 +184,7 @@ describe("runLLMStream document-mutation gating", () => {
       "ask_inputs",
       "list_documents",
       "fetch_documents",
-      "list_workflows",
+      "list_skills",
     ]) {
       expect(names).toContain(reader);
     }
@@ -245,7 +245,7 @@ it.each([
   const search = { type: "doc_search" as const, search_id: "search", scope: "library", query: "assignment", offset: 0, ...details };
   runToolCalls.mockResolvedValueOnce({
     toolResults: [], docsRead: [], docsFound: [], docsCreated: [], docsReplicated: [],
-    workflowsApplied: [], docsEdited: [], askInputsEvents: [], courtlistenerEvents: [],
+    skillsApplied: [], docsEdited: [], askInputsEvents: [], courtlistenerEvents: [],
     caseCitationEvents: [], mcpEvents: [],
     documentSearchEvents: [details.error ? { ...search, error: "private database details" } : search],
   } as never);

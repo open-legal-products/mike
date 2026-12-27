@@ -13,7 +13,7 @@ import {
 
 const KINDS = new Set<OrgPrivateContentKind>([
   "project",
-  "workflow",
+  "skill",
   "chat",
   "tabular_review",
   "document",

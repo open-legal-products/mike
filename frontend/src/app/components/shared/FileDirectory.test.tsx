@@ -131,6 +131,51 @@ describe("FileDirectory", () => {
         );
     });
 
+    // Selected rows look like a table's: the same fill and rounded ends,
+    // squared where two selected rows meet so a run reads as one block.
+    it("styles selected rows like table rows and joins the ones that meet", async () => {
+        const documents = ["One.pdf", "Two.pdf", "Three.pdf"].map(
+            (filename, index) =>
+                ({
+                    id: `document-${index + 1}`,
+                    filename,
+                    file_type: "pdf",
+                    folder_id: null,
+                }) as Document,
+        );
+        const rowNamed = (name: string) =>
+            screen.getByText(name).closest('[data-slot="directory-row"]');
+        const joins = (name: string) =>
+            [
+                rowNamed(name)?.hasAttribute("data-joined-above") && "above",
+                rowNamed(name)?.hasAttribute("data-joined-below") && "below",
+            ].filter(Boolean);
+        const directory = (selected: Document[]) => (
+            <FileDirectory
+                documents={documents}
+                folders={[]}
+                selectedDocuments={selected}
+                onChange={vi.fn()}
+                showTabs={false}
+            />
+        );
+
+        const { rerender } = render(directory(documents.slice(0, 2)));
+        expect(rowNamed("One.pdf")).toHaveAttribute("data-selected", "true");
+        expect(rowNamed("One.pdf")).toHaveClass("rounded-md", "liquid-glass-selected");
+        expect(rowNamed("Three.pdf")).not.toHaveAttribute("data-selected");
+        expect(rowNamed("Three.pdf")).toHaveClass("liquid-glass-hover");
+        expect(joins("One.pdf")).toEqual(["below"]);
+        expect(joins("Two.pdf")).toEqual(["above"]);
+        expect(joins("Three.pdf")).toEqual([]);
+
+        rerender(directory(documents));
+        await vi.waitFor(() =>
+            expect(joins("Two.pdf")).toEqual(["above", "below"]),
+        );
+        expect(joins("Three.pdf")).toEqual(["above"]);
+    });
+
     it("renders folder selection and expansion as sibling controls", () => {
         const onChange = vi.fn();
         const folder = {
@@ -246,6 +291,11 @@ describe("FileDirectory", () => {
         expect(
             screen.queryByRole("button", { name: "Templates" }),
         ).not.toBeInTheDocument();
+        // The tabs look like a table toolbar's: plain text pills.
+        expect(screen.getByRole("button", { name: "Documents" })).toHaveAttribute(
+            "data-surface",
+            "plain",
+        );
     });
 
     it("keeps already-attached documents checked and disabled", () => {

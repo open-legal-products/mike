@@ -306,7 +306,7 @@ interface PlannedChange {
  * "replace this substring with that substring" card per edit, so only the
  * common prefix and suffix are trimmed and the rest is one span.
  */
-function collapseDiff(find: string, replace: string): { deleted: string; inserted: string; leadingEq: number; trailingEq: number } {
+export function collapseDiff(find: string, replace: string): { deleted: string; inserted: string; leadingEq: number; trailingEq: number } {
     // Find leading/trailing common substrings so the tracked range is minimal
     let leading = 0;
     const minLen = Math.min(find.length, replace.length);
@@ -644,6 +644,119 @@ function mapNormRangeToOriginal(
     return { start: origStart, end: origEnd };
 }
 
+/** Where a `find` string sits: the paragraph and its [start, end) text range. */
+export type EditLocation = { paraIdx: number; start: number; end: number };
+
+/**
+ * Build the anchor matcher over a document's paragraph texts (the accepted
+ * view `readDocxParagraphTexts` returns). Both edit engines locate with this,
+ * so an edit lands on the same characters whichever one applies it.
+ *
+ * Strategy, strictest first:
+ *   1) find + full context
+ *   2) find + half context  (drop whichever context side is shorter)
+ *   3) find alone           (only if globally unique across the document)
+ * "Unique across the document" means exactly one paragraph yields exactly one
+ * match. Edits themselves must stay inside a single paragraph.
+ */
+export function createEditLocator(
+    paraTexts: readonly string[],
+): (
+    find: string,
+    contextBefore: string,
+    contextAfter: string,
+) => EditLocation | { error: string } {
+    // Precompute normalized forms per paragraph for reuse across edits.
+    const paraNorms: Normalized[] = paraTexts.map((text) => normalizeWs(text));
+    return (find, ctxBefore, ctxAfter) => {
+        const findNorm = normalizeWs(find).norm;
+        const ctxBeforeNorm = normalizeWs(ctxBefore).norm;
+        const ctxAfterNorm = normalizeWs(ctxAfter).norm;
+
+        type Hit = { paraIdx: number; normStart: number; normEnd: number };
+
+        /**
+         * Search every paragraph with the given context sides. If any
+         * paragraph returns a match AND no paragraph is internally ambiguous,
+         * return the collected hits; otherwise signal ambiguous.
+         */
+        const tryStrategy = (
+            cb: string,
+            ca: string,
+        ): { kind: "ok"; hits: Hit[] } | { kind: "ambiguous" } => {
+            const hits: Hit[] = [];
+            let ambiguous = false;
+            for (let pi = 0; pi < paraNorms.length; pi++) {
+                const r = findUniqueAnchor(paraNorms[pi].norm, findNorm, cb, ca);
+                if ("error" in r) {
+                    if (r.error === "ambiguous") ambiguous = true;
+                    continue;
+                }
+                hits.push({ paraIdx: pi, normStart: r.start, normEnd: r.end });
+            }
+            if (ambiguous || hits.length > 1) return { kind: "ambiguous" };
+            return { kind: "ok", hits };
+        };
+
+        let selected: Hit | null = null;
+        const attempts = [
+            { cb: ctxBeforeNorm, ca: ctxAfterNorm },
+            { cb: ctxBeforeNorm, ca: "" },
+            { cb: "", ca: ctxAfterNorm },
+            { cb: "", ca: "" }, // find-only
+        ];
+        let sawAmbiguous = false;
+        for (const { cb, ca } of attempts) {
+            const r = tryStrategy(cb, ca);
+            if (r.kind === "ambiguous") {
+                sawAmbiguous = true;
+                continue;
+            }
+            if (r.hits.length === 1) {
+                selected = r.hits[0];
+                break;
+            }
+        }
+
+        if (!selected) {
+            return {
+                error: sawAmbiguous
+                    ? `Ambiguous match for find="${truncate(find, 80)}". Add longer context_before / context_after so the anchor is unique.`
+                    : `Could not locate find="${truncate(find, 80)}" in the document. Re-read the document and copy context verbatim (including punctuation & whitespace).`,
+            };
+        }
+
+        const { start, end } = mapNormRangeToOriginal(
+            paraNorms[selected.paraIdx],
+            paraTexts[selected.paraIdx].length,
+            selected.normStart,
+            selected.normEnd,
+        );
+        return { paraIdx: selected.paraIdx, start, end };
+    };
+}
+
+/**
+ * Build a function that names the one paragraph containing some quoted text.
+ * How often the text occurs inside that paragraph does not matter, as it does
+ * to `createEditLocator`: the caller wants the paragraph, not a place in it.
+ */
+export function createParagraphLocator(
+    paraTexts: readonly string[],
+): (quote: string) => number | "none" | "ambiguous" {
+    const paraNorms = paraTexts.map((text) => normalizeWs(text).norm);
+    return (quote) => {
+        const quoteNorm = normalizeWs(quote).norm;
+        let found = -1;
+        for (let pi = 0; pi < paraNorms.length; pi++) {
+            if (!paraNorms[pi].includes(quoteNorm)) continue;
+            if (found >= 0) return "ambiguous";
+            found = pi;
+        }
+        return found >= 0 ? found : "none";
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Main: applyTrackedEdits
 // ---------------------------------------------------------------------------
@@ -712,14 +825,23 @@ function maxTrackedId(doc: XNode[]): number {
  * anchor matcher operates against.
  */
 export async function extractDocxBodyText(bytes: Buffer): Promise<string> {
+    return (await readDocxParagraphTexts(bytes)).join("\n");
+}
+
+/**
+ * The accepted-view text of every body paragraph, in document order
+ * (descending into tables and block-level content controls). This is the
+ * coordinate space `createEditLocator` answers in.
+ */
+export async function readDocxParagraphTexts(bytes: Buffer): Promise<string[]> {
     const zip = await JSZip.loadAsync(bytes);
     const docXmlFile = getZipEntry(zip, "word/document.xml");
-    if (!docXmlFile) return "";
+    if (!docXmlFile) return [];
     const docXmlRaw = await docXmlFile.async("string");
     const parser = createParser();
     const tree = parser.parse(docXmlRaw) as XNode[];
     const bodyChildren = findBody(tree);
-    if (!bodyChildren) return "";
+    if (!bodyChildren) return [];
 
     const lines: string[] = [];
     const collect = (nodes: XNode[]) => {
@@ -741,7 +863,7 @@ export async function extractDocxBodyText(bytes: Buffer): Promise<string> {
         }
     };
     collect(bodyChildren);
-    return lines.join("\n");
+    return lines;
 }
 
 /**
@@ -833,10 +955,7 @@ export async function applyTrackedEdits(
         }
     }
 
-    // Precompute normalized forms per paragraph for reuse across edits.
-    const paraNorms: Normalized[] = paragraphs.map((p) =>
-        normalizeWs(p.flat.paraText),
-    );
+    const locate = createEditLocator(paragraphs.map((p) => p.flat.paraText));
 
     let nextWId = maxTrackedId(tree) + 1;
     const plansPerParagraph = new Map<number, PlannedChange[]>();
@@ -862,86 +981,12 @@ export async function applyTrackedEdits(
             continue;
         }
 
-        const findNorm = normalizeWs(find).norm;
-        const ctxBeforeNorm = normalizeWs(ctxBefore).norm;
-        const ctxAfterNorm = normalizeWs(ctxAfter).norm;
-
-        // Strategy:
-        //   1) find + full context  (strictest — preferred)
-        //   2) find + half context  (drop whichever context side is shorter)
-        //   3) find alone           (only if globally unique across doc)
-        // At each stage we scan every paragraph. "Unique across the doc"
-        // means exactly one paragraph yields exactly one match.
-        type Hit = { paraIdx: number; normStart: number; normEnd: number };
-
-        /**
-         * Search every paragraph with the given context sides. If any
-         * paragraph returns a match AND no paragraph is internally ambiguous,
-         * return the collected hits; otherwise signal ambiguous.
-         */
-        const tryStrategy = (
-            cb: string,
-            ca: string,
-        ): { kind: "ok"; hits: Hit[] } | { kind: "ambiguous" } => {
-            const hits: Hit[] = [];
-            let ambiguous = false;
-            for (let pi = 0; pi < paragraphs.length; pi++) {
-                const r = findUniqueAnchor(
-                    paraNorms[pi].norm,
-                    findNorm,
-                    cb,
-                    ca,
-                );
-                if ("error" in r) {
-                    if (r.error === "ambiguous") ambiguous = true;
-                    continue;
-                }
-                hits.push({ paraIdx: pi, normStart: r.start, normEnd: r.end });
-            }
-            if (ambiguous || hits.length > 1) return { kind: "ambiguous" };
-            return { kind: "ok", hits };
-        };
-
-        let selected: Hit | null = null;
-        const attempts = [
-            { cb: ctxBeforeNorm, ca: ctxAfterNorm },
-            { cb: ctxBeforeNorm, ca: "" },
-            { cb: "", ca: ctxAfterNorm },
-            { cb: "", ca: "" }, // find-only
-        ];
-        let sawAmbiguous = false;
-        for (const { cb, ca } of attempts) {
-            const r = tryStrategy(cb, ca);
-            if (r.kind === "ambiguous") {
-                sawAmbiguous = true;
-                continue;
-            }
-            if (r.hits.length === 1) {
-                selected = r.hits[0];
-                break;
-            }
-        }
-
-        if (!selected) {
-            errors.push({
-                index: editIdx,
-                reason: sawAmbiguous
-                    ? `Ambiguous match for find="${truncate(find, 80)}". Add longer context_before / context_after so the anchor is unique.`
-                    : `Could not locate find="${truncate(find, 80)}" in the document. Re-read the document and copy context verbatim (including punctuation & whitespace).`,
-            });
+        const located = locate(find, ctxBefore, ctxAfter);
+        if ("error" in located) {
+            errors.push({ index: editIdx, reason: located.error });
             continue;
         }
-
-        const hit = selected;
-        const paraIdx = hit.paraIdx;
-        const paraNorm = paraNorms[paraIdx];
-        const origLen = paragraphs[paraIdx].flat.paraText.length;
-        const { start: findStart, end: findEnd } = mapNormRangeToOriginal(
-            paraNorm,
-            origLen,
-            hit.normStart,
-            hit.normEnd,
-        );
+        const { paraIdx, start: findStart, end: findEnd } = located;
 
         // Use the actual original text in that range as `deletedText` —
         // this preserves the document's whitespace/quote style rather than

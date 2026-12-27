@@ -35,7 +35,7 @@ describe("AppToasts", () => {
         });
         expect(screen.queryByRole("alert")).toBeNull();
         expect(screen.getByRole("status")).toHaveTextContent(
-            "You're back online.",
+            "You're back online",
         );
     });
 
@@ -45,7 +45,7 @@ describe("AppToasts", () => {
 
         act(() => {
             for (let i = 0; i < 4; i += 1) {
-                showToast({ tone: "success", message: `Saved ${i}` });
+                showToast({ tone: "success", title: `Saved ${i}` });
             }
         });
         expect(screen.getByRole("alert")).toHaveTextContent("You're offline");
@@ -56,7 +56,7 @@ describe("AppToasts", () => {
             window.dispatchEvent(new Event("online"));
         });
         expect(screen.queryByRole("alert")).toBeNull();
-        expect(screen.getByText("You're back online.")).toBeVisible();
+        expect(screen.getByText("You're back online")).toBeVisible();
     });
 
     it("draws an error as a WarningPopup in the notification column, with its actions", () => {
@@ -72,7 +72,7 @@ describe("AppToasts", () => {
                 actions: [{ label: "Retry", onClick: onRetry }],
                 supportHref: "mailto:support@example.com",
             });
-            showToast({ tone: "success", message: "Changes saved" });
+            showToast({ tone: "success", title: "Changes saved" });
         });
 
         const region = screen.getByRole("region", { name: "Notifications" });
@@ -83,10 +83,10 @@ describe("AppToasts", () => {
         expect(
             within(warning).getByRole("link", { name: "Contact support" }),
         ).toHaveAttribute("href", "mailto:support@example.com");
-        // Retry is the primary action, so Contact support is the white pill.
+        // Retry is the primary action, so Contact support is plain text.
         expect(
             within(warning).getByRole("link", { name: "Contact support" }),
-        ).toHaveClass("liquid-glass-flat");
+        ).not.toHaveClass("bg-gray-950/88");
         expect(
             within(warning).getByRole("button", { name: "Retry" }),
         ).toHaveClass("bg-gray-950/88");
@@ -107,7 +107,7 @@ describe("AppToasts", () => {
         vi.stubGlobal("navigator", { ...navigator, onLine: true });
         render(<AppToasts />);
         act(() => {
-            showToast({ tone: "error", message: "Upload failed." });
+            showToast({ tone: "error", title: "Upload failed." });
         });
 
         fireEvent.click(screen.getByRole("button", { name: "Dismiss warning" }));

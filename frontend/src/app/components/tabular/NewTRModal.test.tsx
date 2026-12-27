@@ -5,7 +5,7 @@ import {
     getProjectPeople,
     listOrgMembers,
     getProject,
-    listWorkflows,
+    listSkills,
     uploadProjectDocuments,
     uploadStandaloneDocuments,
     type OrgMember,
@@ -32,7 +32,7 @@ vi.mock("@/app/lib/mikeApi", async () => {
         getProject: vi.fn(),
         getProjectPeople: vi.fn(async () => ({ owner: null, members: [] })),
         listOrgMembers: vi.fn(async () => []),
-        listWorkflows: vi.fn(async () => []),
+        listSkills: vi.fn(async () => []),
         uploadProjectDocuments: vi.fn(),
         uploadStandaloneDocuments: vi.fn(),
     };
@@ -594,8 +594,8 @@ describe("NewTRModal load failures", () => {
         vi.clearAllMocks();
     });
 
-    it("says when the workflow templates could not be loaded", async () => {
-        vi.mocked(listWorkflows).mockRejectedValue(
+    it("says when the skill templates could not be loaded", async () => {
+        vi.mocked(listSkills).mockRejectedValue(
             new TypeError("Failed to fetch"),
         );
 
@@ -608,18 +608,18 @@ describe("NewTRModal load failures", () => {
 
         const alert = await screen.findByRole("alert");
         expect(alert).toHaveTextContent(
-            "Couldn't load the workflow templates",
+            "Couldn't load the skill templates",
         );
         expect(alert).not.toHaveTextContent("Failed to fetch");
 
-        vi.mocked(listWorkflows).mockResolvedValue([]);
+        vi.mocked(listSkills).mockResolvedValue([]);
         fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-        await waitFor(() => expect(listWorkflows).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(listSkills).toHaveBeenCalledTimes(2));
     });
 
     it("says when the chosen project's files could not be loaded", async () => {
         const user = userEvent.setup();
-        vi.mocked(listWorkflows).mockResolvedValue([]);
+        vi.mocked(listSkills).mockResolvedValue([]);
         vi.mocked(getProject).mockRejectedValue(
             Object.assign(new Error("API error: 500"), { status: 500 }),
         );
@@ -649,7 +649,7 @@ describe("NewTRModal load failures", () => {
 
     it("ignores a project's file load that fails after another project was chosen", async () => {
         const user = userEvent.setup();
-        vi.mocked(listWorkflows).mockResolvedValue([]);
+        vi.mocked(listSkills).mockResolvedValue([]);
         let failFirst!: (error: unknown) => void;
         vi.mocked(getProject)
             .mockImplementationOnce(

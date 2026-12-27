@@ -183,6 +183,18 @@ describe("getUserModelSettings keys", () => {
             "user-1",
             undefined,
             db,
+            { recordUse: undefined },
+        );
+    });
+
+    it("does not count as use of the keys when only a choice is being checked", async () => {
+        const db = profileDb({});
+        await getUserModelSettings("user-1", db, { orgId: "org-1", recordUse: false });
+        expect(getEffectiveApiKeys).toHaveBeenCalledExactlyOnceWith(
+            "user-1",
+            "org-1",
+            db,
+            { recordUse: false },
         );
     });
 
@@ -195,6 +207,7 @@ describe("getUserModelSettings keys", () => {
             "user-1",
             "org-1",
             db,
+            { recordUse: undefined },
         );
         expect(settings.api_keys).toBe(NO_KEYS);
     });

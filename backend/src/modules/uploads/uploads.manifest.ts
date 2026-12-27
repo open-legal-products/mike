@@ -46,7 +46,7 @@ const clientFileSchema = z
 
 // A document uploaded on its own — attached to a chat, or added to the
 // library — belongs to the workspace it is uploaded in: `org_id` names that
-// organization, and its absence is Personal. A project or workflow decides
+// organization, and its absence is Personal. A project or skill decides
 // for the documents uploaded into it.
 const workspaceOrgId = z.string().uuid().nullable().optional();
 
@@ -71,8 +71,8 @@ const documentDestinationSchema = z.discriminatedUnion("scope", [
     .strict(),
   z
     .object({
-      scope: z.literal("workflow"),
-      workflow_id: z.string().uuid(),
+      scope: z.literal("skill"),
+      skill_id: z.string().uuid(),
     })
     .strict(),
 ]);
@@ -111,21 +111,21 @@ const requestSchema = z.discriminatedUnion("purpose", [
       files: z.tuple([clientFileSchema]),
     })
     .strict(),
-  // Rollout compatibility for upload sessions created before workflow assets
+  // Rollout compatibility for upload sessions created before skill assets
   // moved to the standard document/version purposes.
   z
     .object({
-      purpose: z.literal("workflow_reference_create"),
-      destination: z.object({ workflow_id: z.string().uuid() }).strict(),
+      purpose: z.literal("skill_reference_create"),
+      destination: z.object({ skill_id: z.string().uuid() }).strict(),
       files: z.array(clientFileSchema).min(1).max(MAX_UPLOAD_SESSION_FILES),
     })
     .strict(),
   z
     .object({
-      purpose: z.literal("workflow_reference_replace"),
+      purpose: z.literal("skill_reference_replace"),
       destination: z
         .object({
-          workflow_id: z.string().uuid(),
+          skill_id: z.string().uuid(),
           reference_id: z.string().uuid(),
         })
         .strict(),

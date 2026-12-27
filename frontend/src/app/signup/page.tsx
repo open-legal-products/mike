@@ -1,7 +1,7 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { signup } from "@/app/lib/authApi";
 import {
     InputUI,
@@ -19,20 +19,9 @@ import { cn } from "@/app/lib/utils";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
 import {
     reportFault,
-    UserVisibleError,
-    describeError,
     supportMailtoFor,
     type UserFacingError,
 } from "@/app/lib/userFacingError";
-
-
-/** A failure the form found itself, so the text is already user-facing. */
-function localSignupError(message: string): UserFacingError {
-    return describeError(
-        new UserVisibleError(message, { kind: "validation" }),
-        { action: "create your account" },
-    );
-}
 
 /**
  * Shown instead of the form while this deployment cannot send confirmation
@@ -46,17 +35,26 @@ const SIGNUP_CLOSED_MESSAGE =
     "log in if you already have an account.";
 
 /**
+ * Shown when the API refuses a disposable (throwaway) address.
+ * Same sentence as the API's `disposable_email` refusal.
+ */
+const DISPOSABLE_EMAIL_MESSAGE =
+    "Temporary or disposable email addresses can't be used to create an " +
+    "account. Sign up with an address you'll keep.";
+
+/**
  * The shared auth table with this screen's deltas. Anything not listed
  * falls through to `describeError` so a 429, a 5xx, or a dropped connection
  * still says what actually happened.
  */
 const SIGNUP_ERROR_MESSAGES = authMessages({
-    validation_failed: "Check your email address and password and try again.",
-    invalid_request: "Check your email address and password and try again.",
+    validation_failed: "Check your email address and try again.",
+    invalid_request: "Check your email address and try again.",
     over_email_send_rate_limit:
         "Too many signup emails have been requested. Wait a few minutes and try again.",
     request_timeout: "The signup request timed out. Try again.",
     signup_email_not_configured: SIGNUP_CLOSED_MESSAGE,
+    disposable_email: DISPOSABLE_EMAIL_MESSAGE,
 });
 
 /** Classify a signup failure into text a person can act on. */
@@ -67,34 +65,34 @@ function describeSignupError(error: unknown): UserFacingError {
         fallback: "Unable to create your account right now. Try again.",
         operation: "auth.signup",
     });
-    return described.kind === "rate_limited"
+    // Mike's own limits (code `rate_limited`) send a sentence that says
+    // which limit was reached and that it lasts a while, such as the
+    // hour-long cap on mail to one address; show it. Any other 429 still
+    // means "you tried too often".
+    return described.kind === "rate_limited" &&
+        described.code !== "rate_limited"
         ? { ...described, message: TOO_MANY_ATTEMPTS_MESSAGE }
         : described;
 }
-import {
-    MIN_PASSWORD_LENGTH,
-    isPasswordTooLong,
-    maximumPasswordMessage,
-    minimumPasswordMessage,
-} from "@/app/components/auth/passwordPolicy";
 import { TOO_MANY_ATTEMPTS_MESSAGE, authMessages } from "@/app/lib/authMessages";
 import { GoogleAuthButton } from "@/app/components/auth/GoogleAuthButton";
 import { useSignInOptions } from "@/app/hooks/useSignInOptions";
 import { FieldLabel } from "@/app/components/ui/form-field";
 
-function SignupContent() {
+/**
+ * Sign-up asks for an email address only. The password is chosen on
+ * /signup/password by whoever opens the confirmation link, so an account
+ * can never carry a password picked by someone without the mailbox.
+ */
+export default function SignupPage() {
     const router = useRouter();
-    const searchParams = useSearchParams();
     const { isAuthenticated, authLoading, refreshSession } = useAuth();
     const [email, setEmail] = useState("");
-    const [password, setPassword] = useState("");
-    const [confirmPassword, setConfirmPassword] = useState("");
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<UserFacingError | null>(null);
-    const [success, setSuccess] = useState(false);
-    const isAccountCreatedPreview =
-        process.env.NODE_ENV !== "production" &&
-        searchParams.get("preview") === "account-created";
+    // Set once sign-up hands over to the password page, so the redirect
+    // for an already signed-in visitor below does not race it.
+    const [settingPassword, setSettingPassword] = useState(false);
     const {
         options: signInOptions,
         loaded: signInOptionsLoaded,
@@ -109,63 +107,25 @@ function SignupContent() {
     }, [router, signInOptions.setupRequired]);
 
     useEffect(() => {
-        if (isAccountCreatedPreview) return;
-        if (!authLoading && isAuthenticated && !loading && !success) {
+        if (!authLoading && isAuthenticated && !loading && !settingPassword) {
             router.replace("/onboarding/profile");
         }
-    }, [
-        authLoading,
-        isAccountCreatedPreview,
-        isAuthenticated,
-        loading,
-        router,
-        success,
-    ]);
-
-    useEffect(() => {
-        if (!success) return;
-        const timer = setTimeout(() => {
-            router.push("/onboarding/profile");
-        }, 2000);
-        return () => clearTimeout(timer);
-    }, [router, success]);
+    }, [authLoading, isAuthenticated, loading, router, settingPassword]);
 
     const handleSignup = async (e: React.FormEvent) => {
         e.preventDefault();
         setLoading(true);
         setError(null);
 
-        // Validate passwords match
-        if (password !== confirmPassword) {
-            setError(localSignupError("The two passwords don't match."));
-            setLoading(false);
-            return;
-        }
-
-        // Validate password length. The upper bound is bcrypt's 72 BYTES:
-        // GoTrue rejects anything longer, so say so before the round trip.
-        if (password.length < MIN_PASSWORD_LENGTH) {
-            setError(localSignupError(`${minimumPasswordMessage}.`));
-            setLoading(false);
-            return;
-        }
-        if (isPasswordTooLong(password)) {
-            setError(localSignupError(maximumPasswordMessage));
-            setLoading(false);
-            return;
-        }
-
         try {
-            const trimmedEmail = email.trim();
-            const result = await signup(
-                trimmedEmail,
-                password,
-                "/onboarding/profile",
-            );
+            const result = await signup(email.trim());
 
             if (!result.requiresEmailConfirmation) {
+                // This deployment confirms addresses itself (local mode), so
+                // there is no link to open: go straight to the password.
+                setSettingPassword(true);
                 await refreshSession();
-                setSuccess(true);
+                router.replace("/signup/password");
             } else {
                 router.push("/signup/check-email");
             }
@@ -175,37 +135,6 @@ function SignupContent() {
             setLoading(false);
         }
     };
-
-    // Success View
-    if (success || isAccountCreatedPreview) {
-        return (
-            <div className="relative flex min-h-dvh items-center justify-center bg-gray-50/80 px-6 py-10">
-                <div className="absolute top-4 md:top-8 left-1/2 -translate-x-1/2">
-                    <SiteLogo size="lg" asLink />
-                </div>
-                <div className="w-full max-w-md">
-                    <div className={authGlassCardUIClassName}>
-                        <h1 className="font-serif text-2xl font-medium text-gray-950">
-                            Account created!
-                        </h1>
-                        <p className="mt-3 text-sm leading-relaxed text-gray-600">
-                            Redirecting you to finish setting up your account...
-                        </p>
-                        <Link
-                            href="/onboarding/profile"
-                            className={pillButtonUIClassName({
-                                tone: "black",
-                                size: "normal",
-                                className: "mt-6",
-                            })}
-                        >
-                            Continue
-                        </Link>
-                    </div>
-                </div>
-            </div>
-        );
-    }
 
     if (signInOptionsLoaded && !signInOptions.signup) {
         return (
@@ -248,9 +177,13 @@ function SignupContent() {
             </div>
             <div className="w-full max-w-md">
                 <div className={cn(authGlassCardUIClassName, "mb-4")}>
-                    <h2 className="mb-6 text-left text-2xl font-medium font-serif text-gray-950">
+                    <h2 className="text-left text-2xl font-medium font-serif text-gray-950">
                         Sign Up
                     </h2>
+                    <p className="mb-6 mt-2 text-sm text-gray-500">
+                        We&apos;ll email you a link to confirm your address
+                        and choose a password.
+                    </p>
 
                     <form onSubmit={handleSignup} className="space-y-4">
                         <div>
@@ -262,37 +195,6 @@ function SignupContent() {
                                 type="email"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
-                                required
-                                className={`w-full ${authInputUIClassName}`}
-                            />
-                        </div>
-
-                        <div>
-                            <FieldLabel htmlFor="password">
-                                Password
-                            </FieldLabel>
-                            <InputUI
-                                id="password"
-                                type="password"
-                                value={password}
-                                onChange={(e) => setPassword(e.target.value)}
-                                placeholder={`Min. ${MIN_PASSWORD_LENGTH} Characters`}
-                                required
-                                className={`w-full ${authInputUIClassName}`}
-                            />
-                        </div>
-
-                        <div>
-                            <FieldLabel htmlFor="confirmPassword">
-                                Confirm Password
-                            </FieldLabel>
-                            <InputUI
-                                id="confirmPassword"
-                                type="password"
-                                value={confirmPassword}
-                                onChange={(e) =>
-                                    setConfirmPassword(e.target.value)
-                                }
                                 required
                                 className={`w-full ${authInputUIClassName}`}
                             />
@@ -326,7 +228,7 @@ function SignupContent() {
                                 disabled={loading}
                                 className="w-full"
                             >
-                                {loading ? "Creating account..." : "Sign up"}
+                                {loading ? "Signing up..." : "Sign up"}
                             </PillButtonUI>
                             {showGoogle && (
                                 <>
@@ -371,13 +273,5 @@ function SignupContent() {
                 }
             />
         </div>
-    );
-}
-
-export default function SignupPage() {
-    return (
-        <Suspense fallback={null}>
-            <SignupContent />
-        </Suspense>
     );
 }

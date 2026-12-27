@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "dotenv";
 
@@ -67,8 +69,14 @@ import {
   redactUrl,
   isSentryEnabled,
   releaseName,
+  firstCommit,
+  firstVersion,
+  normalizeCommit,
+  stampedBuildIdentity,
+  type BuildIdentity,
   reportError,
   reportMessage,
+  reportsToMikeAsCommunity,
   resetSentryForTests,
   scrubEvent,
   isDevelopmentBuild,
@@ -91,6 +99,21 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks();
+});
+
+describe("reportsToMikeAsCommunity", () => {
+  it.each([
+    ["a community install on the built-in DSN", {}, true],
+    ["a community install that set the Mike DSN itself", { SENTRY_DSN: MIKE_SENTRY_DSN.backend }, true],
+    ["a community install on another key for the Mike project", { SENTRY_DSN: MIKE_SENTRY_DSN.backend.replace(/\/\/[^@]+@/, "//otherkey@") + "/" }, true],
+    ["the official deployment", { SENTRY_INSTALL: "official" }, false],
+    ["an install with its own Sentry", { SENTRY_DSN: "https://own@self.example/9" }, false],
+    ["an install with Sentry off", { SENTRY_DISABLED: "true" }, false],
+  ])("is %s → %s", (_label, env, expected) => {
+    expect(
+      reportsToMikeAsCommunity({ NODE_ENV: "production", ...env } as NodeJS.ProcessEnv, false),
+    ).toBe(expected);
+  });
 });
 
 describe("sentryConfiguration", () => {
@@ -240,6 +263,66 @@ describe("sentryConfiguration", () => {
         SENTRY_RELEASE: "mike@2.0.0",
       } as NodeJS.ProcessEnv).release,
     ).toBe("mike@2.0.0");
+  });
+
+  it("falls back to the identity the build stamped, after MIKE_VERSION and GIT_SHA", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    const stamp = { version: "2.1.0", gitSha: sha };
+    const release = (env: Record<string, string>, stamped: BuildIdentity = stamp) =>
+      sentryConfiguration({ ...quietEnv, ...env } as NodeJS.ProcessEnv, false, stamped).release;
+    // The stamp alone: a build with no arguments still names its version.
+    expect(release({})).toBe("mike@2.1.0+0123456789ab");
+    expect(release({}, { version: "2.1.0" })).toBe("mike@2.1.0");
+    // Arguments (build or runtime) win over the stamp; an explicit release wins over both.
+    expect(release({ MIKE_VERSION: "2.2.0", GIT_SHA: "fedcba9876543210" })).toBe(
+      "mike@2.2.0+fedcba987654",
+    );
+    expect(release({ MIKE_VERSION: "2.2.0", SENTRY_RELEASE: "myfork@1.0.0" })).toBe("myfork@1.0.0");
+    // Malformed values are skipped, not reported.
+    expect(release({ MIKE_VERSION: "latest", GIT_SHA: "main" })).toBe("mike@2.1.0+0123456789ab");
+    expect(release({ GIT_SHA: "not-a-commit" }, { version: "2.1.0", gitSha: "abc" })).toBe("mike@2.1.0");
+    // Nothing available: visibly unversioned.
+    expect(release({}, {})).toBe("mike@0.0.0");
+  });
+
+  it("reads the stamp the build wrote, and nothing when there is none", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mike-stamp-"));
+    try {
+      const file = path.join(dir, "build-identity.json");
+      writeFileSync(file, JSON.stringify({ version: "2.1.0", gitSha: "abcdef1234567890" }));
+      expect(stampedBuildIdentity(file)).toEqual({ version: "2.1.0", gitSha: "abcdef1234567890" });
+      writeFileSync(file, "not json");
+      expect(stampedBuildIdentity(file)).toEqual({});
+      writeFileSync(file, JSON.stringify({ version: 2, gitSha: null }));
+      expect(stampedBuildIdentity(file)).toEqual({ version: undefined, gitSha: undefined });
+      expect(stampedBuildIdentity(path.join(dir, "missing.json"))).toEqual({});
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    // A source run (this test) has no stamp.
+    expect(stampedBuildIdentity()).toEqual({});
+  });
+
+  it("agrees with the CommonJS rule the builds stamp with", () => {
+    const cjs = createRequire(__filename)(
+      path.resolve(__dirname, "../../../../packages/client/src/releaseName.cjs"),
+    ) as {
+      releaseName: typeof releaseName;
+      firstVersion: typeof firstVersion;
+      firstCommit: typeof firstCommit;
+    };
+    const cases: [string | undefined, string | undefined, string | undefined][] = [
+      ["mike@1.4.0", "2.1.0", "abcdef1234567890"],
+      [undefined, "v2.1.0-dev.3", "ABCDEF1234567890"],
+      [undefined, "garbage", "abc"],
+      [undefined, "2.1.0", "not-a-commit"],
+      [undefined, undefined, undefined],
+    ];
+    for (const args of cases) expect(cjs.releaseName(...args)).toBe(releaseName(...args));
+    const candidates = ["", "latest", "v2.1.0", "abcdef1", "HEAD", "0.0.0", undefined];
+    expect(cjs.firstVersion(...candidates)).toBe(firstVersion(...candidates));
+    expect(cjs.firstCommit(...candidates)).toBe(firstCommit(...candidates));
+    expect(normalizeCommit("ABCDEF1")).toBe("abcdef1");
   });
 
   it("ignores a non-numeric sample rate", () => {
@@ -914,7 +997,7 @@ describe("Node process warnings", () => {
     expect(consoleEvent(printed)).toBeNull();
     expect(consoleEvent("(node:1) ExperimentalWarning: SQLite is an experimental feature")).toBeNull();
     expect(consoleEvent("[dbq] tick failed")).not.toBeNull();
-    expect(consoleEvent("Mike workflow sync failed")).not.toBeNull();
+    expect(consoleEvent("Mike skill sync failed")).not.toBeNull();
   });
 
   it("stays silent when the operator set NODE_NO_WARNINGS=1", () => {
@@ -1046,7 +1129,7 @@ describe("development builds", () => {
   it("are the TypeScript source, not the compiled image", () => {
     expect(isDevelopmentBuild(["node", "/home/dev/mike/backend/src/index.ts"])).toBe(true);
     expect(isDevelopmentBuild(["node", "/app/dist/index.js"])).toBe(false);
-    expect(isDevelopmentBuild(["node", "/app/dist/jobs/syncWorkflows.js"])).toBe(false);
+    expect(isDevelopmentBuild(["node", "/app/dist/jobs/syncSkills.js"])).toBe(false);
   });
 
   it("do not fall back to the Mike project, even with the example's SENTRY_DISABLED=false", () => {

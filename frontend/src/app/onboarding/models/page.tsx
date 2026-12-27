@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { OnboardingShell } from "@/app/components/auth/OnboardingShell";
 import { WarningPopup } from "@/app/components/popups/WarningPopup";
@@ -16,6 +16,7 @@ import {
 import { apiKeyStateFromStatus } from "@/app/lib/apiKeyState";
 import { getOrgApiKeys, listOrgs, type ApiKeyState } from "@/app/lib/mikeApi";
 import { PillButtonUI } from "@mike/ui";
+import { onboardingStepLabel, useInvitationsStep } from "@/app/onboarding/invitationsStep";
 
 export default function OnboardingModelsPage() {
     const router = useRouter();
@@ -114,9 +115,23 @@ function ModelStep({ userId }: { userId: string }) {
     const joined = useJoinedOrganization(userId);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState(false);
+    // Back skips the invitations step when there were none to answer.
+    const { stepCount, invitationsStepOr } = useInvitationsStep(userId);
+    // The latest press says where the person wants to go. A Back still
+    // waiting to learn whether there is an invitations step is dropped once
+    // Finish starts (or Back is pressed again), so its late answer cannot
+    // take them off the step while setup is finishing.
+    const latestPress = useRef(0);
+
+    async function back() {
+        const press = ++latestPress.current;
+        const path = await invitationsStepOr("/onboarding/practice");
+        if (path && press === latestPress.current) router.push(path);
+    }
 
     async function finish() {
         if (submitting) return;
+        latestPress.current += 1;
         setSubmitting(true);
         setError(false);
         const saved = await completeOnboarding();
@@ -130,12 +145,11 @@ function ModelStep({ userId }: { userId: string }) {
 
     return (
         <OnboardingShell
-            step="Step 4 of 4"
+            step={onboardingStepLabel(stepCount ?? 4, stepCount)}
             title="Connect a model"
             description={stepDescription(profile?.apiKeys, joined)}
-            width="wide"
         >
-            <PersonalProviderKeys intro={null} />
+            <PersonalProviderKeys variant="step" />
             <WarningPopup
                 open={error}
                 onClose={() => setError(false)}
@@ -148,7 +162,7 @@ function ModelStep({ userId }: { userId: string }) {
                     tone="white"
                     size="normal"
                     disabled={submitting}
-                    onClick={() => router.push("/onboarding/invitations")}
+                    onClick={() => void back()}
                 >
                     Back
                 </PillButtonUI>

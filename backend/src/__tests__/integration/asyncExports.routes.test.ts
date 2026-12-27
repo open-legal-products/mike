@@ -20,8 +20,7 @@ import request from "supertest";
 // Env is set inside vi.hoisted so it lands before app.ts reads it at import.
 // ---------------------------------------------------------------------------
 const { insertedJobs, dbJobsEnabled } = vi.hoisted(() => {
-    // 3, not 2: the no-runner test below spends one before the budget test.
-    process.env.RATE_LIMIT_EXPORT_MAX = "3";
+    process.env.RATE_LIMIT_EXPORT_MAX = "2";
     process.env.RATE_LIMIT_EXPORT_WINDOW_HOURS = "1";
     process.env.RATE_LIMIT_GENERAL_MAX = "500";
     return { insertedJobs: [] as unknown[], dbJobsEnabled: vi.fn(() => true) };
@@ -113,7 +112,17 @@ describe("async exports", () => {
     });
 
     it("POST /user/exports is under the export budget; the poll is not", async () => {
-        // The budget is 3/hour for this suite; one was spent above.
+        // The budget is 2/hour for this suite. Refused requests spend none
+        // of it: the limiter runs before authentication and is keyed by
+        // address, so counting them would let requests that never reach an
+        // export lock out everyone behind that address.
+        for (let i = 0; i < 5; i++) {
+            const refused = await request(app)
+                .post("/user/exports")
+                .set(...AUTH)
+                .send({ type: "no-such-export" });
+            expect(refused.status).toBe(400);
+        }
         const first = await request(app)
             .post("/user/exports")
             .set(...AUTH)

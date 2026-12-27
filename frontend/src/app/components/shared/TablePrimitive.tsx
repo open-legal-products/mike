@@ -2,6 +2,8 @@
 
 import {
     useEffect,
+    useLayoutEffect,
+    useRef,
     useState,
     type CSSProperties,
     type HTMLAttributes,
@@ -12,7 +14,7 @@ import {
 } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "@/app/lib/utils";
-import { useOnPageSheet } from "./PageSheet";
+import { usePageSurface } from "./PageSheet";
 import {
     Dropdown,
     DropdownAtPoint,
@@ -268,6 +270,74 @@ export function SkeletonCheckbox({ className }: { className?: string }) {
     );
 }
 
+const TABLE_ROW_SELECTOR = '[data-slot="table-row"]';
+
+/**
+ * A row's hover and selected fills have rounded ends (globals.css), except
+ * where a selected row meets another: this marks each such join, so the two
+ * read as one block. Rows are found at any depth, as a table may nest them
+ * in folders or wrappers, and taken in the order they are shown, which CSS
+ * `order` can make differ from the document's (DocTable interleaves its
+ * folders and documents so). Only rows that touch join: one with something
+ * between them, such as an open version list, keeps its corners.
+ * `rowSelector` picks the rows: table rows by default, or another list's
+ * (FileDirectory's) that marks its rows the same way.
+ */
+export function markJoinedSelectedRows(
+    root: ParentNode,
+    rowSelector = TABLE_ROW_SELECTOR,
+) {
+    const placed = Array.from(
+        root.querySelectorAll<HTMLElement>(rowSelector),
+        (row) => ({ row, rect: row.getBoundingClientRect() }),
+    )
+        // Stable, so rows drawn at the same place keep the document's order.
+        .sort((a, b) => a.rect.top - b.rect.top);
+    const joinedAbove = new Set<HTMLElement>();
+    const joinedBelow = new Set<HTMLElement>();
+    for (let index = 1; index < placed.length; index++) {
+        const above = placed[index - 1];
+        const current = placed[index];
+        if (
+            !above.row.hasAttribute("data-selected") ||
+            !current.row.hasAttribute("data-selected")
+        ) {
+            continue;
+        }
+        const gap = current.rect.top - above.rect.bottom;
+        if (Math.abs(gap) > 0.5) continue;
+        joinedBelow.add(above.row);
+        joinedAbove.add(current.row);
+    }
+    for (const { row } of placed) {
+        row.toggleAttribute("data-joined-above", joinedAbove.has(row));
+        row.toggleAttribute("data-joined-below", joinedBelow.has(row));
+    }
+}
+
+/**
+ * Marks the joins in `root` now, and again whenever its rows come and go or
+ * are selected, before the browser paints the change. Returns the function
+ * that stops watching.
+ */
+export function watchJoinedSelectedRows(
+    root: HTMLElement,
+    rowSelector = TABLE_ROW_SELECTOR,
+): () => void {
+    markJoinedSelectedRows(root, rowSelector);
+    if (typeof MutationObserver === "undefined") return () => {};
+    const observer = new MutationObserver(() =>
+        markJoinedSelectedRows(root, rowSelector),
+    );
+    observer.observe(root, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ["data-selected"],
+    });
+    return () => observer.disconnect();
+}
+
 export function TableScrollArea({
     children,
     className,
@@ -284,32 +354,43 @@ export function TableScrollArea({
 }) {
     // On a page sheet the table runs to the sheet's edges: its first cell's
     // own padding lines its checkboxes up with the header's title.
-    const onSheet = useOnPageSheet();
+    const pageSurface = usePageSurface();
+    const onSheet = pageSurface === "sheet";
+    // Rows come and go, and are selected, after the table mounts; joins are
+    // marked again on each change, before the browser paints it.
+    const surfaceRef = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        const root = surfaceRef.current;
+        return root ? watchJoinedSelectedRows(root) : undefined;
+    }, []);
     return (
         <div
+            ref={surfaceRef}
             className={cn(
                 "min-h-0 min-w-0 flex-1",
                 onSheet
                     ? // On a page sheet (md up) the table runs to the sheet's
                       // edges, one with drawn grid lines too: globals.css
                       // drops its side and foot lines there. Below md there
-                      // is no sheet, and it lines up with the top bar's 16px.
+                      // is no sheet, and it lines up with the top bar's 12px.
                       preserveGridBorder
-                        ? "mx-4 mb-2 rounded-2xl md:mx-0 md:mb-0 md:rounded-none"
-                        : "mx-[3px] mb-2 md:mx-0 md:mb-0"
+                        ? "mx-3 mb-2 rounded-2xl md:mx-0 md:mb-0 md:rounded-none"
+                        : "mb-2 md:mb-0"
                     : cn(
                           "mb-2 md:mb-3",
                           preserveGridBorder
                               ? // A table with drawn grid lines lines its
                                 // outer border up with the page header: the
-                                // title on the left (16px, 24px from md up)
-                                // and the header's buttons on the right (16px,
-                                // 20px from md up).
-                                "mx-4 rounded-2xl md:ml-6 md:mr-5"
-                              : // Otherwise the first column's checkbox or
-                                // text (1px border plus 12px padding in)
-                                // lines up with the title.
-                                "mx-[3px] md:mx-[11px]",
+                                // title on the left and the header's buttons
+                                // on the right, both 12px in.
+                                "mx-3 rounded-2xl"
+                              : // Otherwise the first column's own 12px
+                                // padding puts its checkbox or text in line
+                                // with the title; the surface's clear 1px
+                                // border is let past the page's edge.
+                                "-mx-px",
+                          // An open page runs to the window's edge.
+                          pageSurface === "open" && "md:mr-3",
                       ),
                 className,
             )}
@@ -410,6 +491,8 @@ export function TableRow({
     return (
         <>
             <div
+                data-slot="table-row"
+                data-selected={selected ? "true" : undefined}
                 className={cn(
                     "group flex h-10 min-w-max items-center pr-3 transition-colors",
                     interactive && "cursor-pointer",

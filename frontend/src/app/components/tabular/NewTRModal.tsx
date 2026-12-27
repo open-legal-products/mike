@@ -4,12 +4,12 @@ import { useWorkspaceIdentity } from "@/app/hooks/useWorkspaceIdentity";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Upload } from "lucide-react";
-import type { Document, Folder, Project, Workflow } from "../shared/types";
+import type { Document, Folder, Project, Skill } from "../shared/types";
 import {
     UploadBatchError,
     failedUploadMessage,
     getProject,
-    listWorkflows,
+    listSkills,
     uploadProjectDocuments,
     uploadStandaloneDocuments,
 } from "@/app/lib/mikeApi";
@@ -70,7 +70,7 @@ interface Props {
         title: string,
         projectId: string | undefined,
         documentIds: string[] | undefined,
-        columnsConfig: Workflow["columns_config"] | undefined,
+        columnsConfig: Skill["columns_config"] | undefined,
         documentGrouping: "document" | "folder" | undefined,
         model: string,
         accessAssignments: { email: string; role: AccessAssignmentRole }[],
@@ -157,12 +157,12 @@ function NewTRModalForWorkspace({
     // The project whose files the picker is loading; see handleSelectProject.
     const projectRequestRef = useRef<string | null>(null);
 
-    // Workflow templates
-    const [workflows, setWorkflows] = useState<Workflow[]>([]);
+    // Skill templates
+    const [skills, setSkills] = useState<Skill[]>([]);
     // Bumped by the "Retry" on a failed template load so the effect refetches.
-    const [workflowReloadKey, setWorkflowReloadKey] = useState(0);
-    const [loadingWorkflows, setLoadingWorkflows] = useState(false);
-    const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(
+    const [skillReloadKey, setSkillReloadKey] = useState(0);
+    const [loadingSkills, setLoadingSkills] = useState(false);
+    const [selectedSkillId, setSelectedSkillId] = useState<string | null>(
         null,
     );
     const formId = "new-tabular-review-modal-form";
@@ -185,40 +185,40 @@ function NewTRModalForWorkspace({
     useEffect(() => {
         if (!open) return;
 
-        setLoadingWorkflows(true);
-        listWorkflows("tabular", workspace ?? "personal")
-            .then((workflows) => {
-                devLog("[workflows/ui:tabular-review-modal] loaded", {
-                    workflowCount: workflows.length,
-                    systemCount: workflows.filter(
-                        (workflow) => workflow.is_system,
+        setLoadingSkills(true);
+        listSkills("tabular", workspace ?? "personal")
+            .then((skills) => {
+                devLog("[skills/ui:tabular-review-modal] loaded", {
+                    skillCount: skills.length,
+                    systemCount: skills.filter(
+                        (skill) => skill.is_system,
                     ).length,
-                    sample: workflows.slice(0, 5).map((workflow) => ({
-                        id: workflow.id,
-                        title: workflow.metadata.title,
-                        type: workflow.metadata.type,
-                        user_id: workflow.user_id,
-                        is_system: workflow.is_system,
-                        is_owner: workflow.is_owner,
+                    sample: skills.slice(0, 5).map((skill) => ({
+                        id: skill.id,
+                        title: skill.metadata.title,
+                        type: skill.metadata.type,
+                        user_id: skill.user_id,
+                        is_system: skill.is_system,
+                        is_owner: skill.is_owner,
                     })),
                 });
-                setWorkflows(workflows);
+                setSkills(skills);
             })
             .catch((error) => {
-                devLog("[workflows/ui:tabular-review-modal] failed", error);
-                setWorkflows([]);
+                devLog("[skills/ui:tabular-review-modal] failed", error);
+                setSkills([]);
                 // An empty list reads as "this firm has no templates", so a
                 // failed load has to say that it failed.
                 notifyError(error, {
-                    action: "load the workflow templates",
-                    dedupeKey: "new-review-workflows",
-                    onRetry: () => setWorkflowReloadKey((key) => key + 1),
+                    action: "load the skill templates",
+                    dedupeKey: "new-review-skills",
+                    onRetry: () => setSkillReloadKey((key) => key + 1),
                 });
             })
-            .finally(() => setLoadingWorkflows(false));
+            .finally(() => setLoadingSkills(false));
 
         if (isProjectMode) preselectedProjectDocsRef.current = false;
-    }, [open, workflowReloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [open, skillReloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
     useEffect(() => {
         if (!open || !workspaceTabularModel) return;
@@ -286,7 +286,7 @@ function NewTRModalForWorkspace({
         setNoModelsWarning(null);
         setExtraStandaloneDocs([]);
         setGroupBySubfolder(false);
-        setSelectedWorkflowId(null);
+        setSelectedSkillId(null);
         setUploadError(null);
         onClose();
     }
@@ -314,8 +314,8 @@ function NewTRModalForWorkspace({
         creatingRef.current = true;
         setCreating(true);
         setUploadError(null);
-        const selectedWorkflow = workflows.find(
-            (w) => w.id === selectedWorkflowId,
+        const selectedSkill = skills.find(
+            (w) => w.id === selectedSkillId,
         );
         const effectiveProjectId = isProjectMode
             ? projectId
@@ -344,7 +344,7 @@ function NewTRModalForWorkspace({
                 selectedDocuments.length > 0
                     ? selectedDocuments.map((document) => document.id)
                     : undefined,
-                selectedWorkflow?.columns_config ?? undefined,
+                selectedSkill?.columns_config ?? undefined,
                 groupBySubfolder ? "folder" : "document",
                 selectedModel,
                 assignments,
@@ -477,16 +477,16 @@ function NewTRModalForWorkspace({
         }
     }
 
-    const workflowOptions = [
+    const skillOptions = [
         {
             value: "",
-            label: loadingWorkflows
+            label: loadingSkills
                 ? "Loading templates..."
                 : "No template - start from scratch",
         },
-        ...workflows.map((workflow) => ({
-            value: workflow.id,
-            label: workflow.metadata.title,
+        ...skills.map((skill) => ({
+            value: skill.id,
+            label: skill.metadata.title,
         })),
     ];
     const projectOptions = projects.length
@@ -669,17 +669,17 @@ function NewTRModalForWorkspace({
                             />
                         </div>
 
-                        {/* Workflow template */}
+                        {/* Skill template */}
                         <div>
-                            <FieldLabel as="p">Workflow template</FieldLabel>
+                            <FieldLabel as="p">Skill template</FieldLabel>
                             <ModalSelect
-                                id="new-tr-workflow-template"
-                                value={selectedWorkflowId ?? ""}
-                                options={workflowOptions}
+                                id="new-tr-skill-template"
+                                value={selectedSkillId ?? ""}
+                                options={skillOptions}
                                 onChange={(value) =>
-                                    setSelectedWorkflowId(value || null)
+                                    setSelectedSkillId(value || null)
                                 }
-                                disabled={loadingWorkflows}
+                                disabled={loadingSkills}
                             />
                         </div>
 

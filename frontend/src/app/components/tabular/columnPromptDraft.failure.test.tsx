@@ -19,7 +19,7 @@ vi.mock("@/app/lib/userFacingError", () => ({
 
 import { AddColumnModal } from "./AddColumnModal";
 import { TREditColumnMenu } from "./TREditColumnMenu";
-import { WFEditColumnModal } from "../workflows/WFEditColumnModal";
+import { SkillEditColumnModal } from "../skills/SkillEditColumnModal";
 
 const COLUMN = {
     index: 0,
@@ -71,9 +71,9 @@ describe("a failed column prompt draft", () => {
         await expectReportedWithRetry();
     });
 
-    it("is reported by a workflow's column editor", async () => {
+    it("is reported by a skill's column editor", async () => {
         render(
-            <WFEditColumnModal
+            <SkillEditColumnModal
                 column={COLUMN}
                 onClose={() => {}}
                 onSave={() => {}}

@@ -17,6 +17,8 @@
 //      into an event so nothing is silently dropped. Errors already reported
 //      explicitly are remembered so the bridge does not double-report them.
 
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { isDevelopmentBuild } from "../buildMode";
 import * as Sentry from "@sentry/node";
 import { restoreDomExceptionType, retainExceptionTypes, diagnosticRoute, diagnosticErrorTags, privacyBoundaryIntegration, type Operation, type Stage, type TelemetryBudget, type TelemetryItemType } from "./sentryPrivacy";
@@ -50,7 +52,9 @@ const CONSOLE_MECHANISM = "auto.core.capture_console";
  * travels the same `tool-error` path and is not a failure at all.
  * @sentry 11.10 renamed the mechanism from `auto.vercelai.channel` to
  * `auto.ai.vercelai`; match both, and let sentry.transport.test.ts catch the
- * next rename against the real integration.
+ * next rename against the real integration. initSentry leaves the integration
+ * out (withoutVercelAI); this drop still applies if it is installed again, for
+ * example after a rename defeats that name check.
  */
 const VERCEL_AI_TOOL_ERROR_MECHANISM = /^auto\.(?:ai\.)?vercelai(?:\.|$)/;
 const NESTED_SEARCH_DEPTH = 2;
@@ -563,9 +567,11 @@ export function minimiseForCommunity<T extends CommunityEvent>(event: T): T {
 }
 // END shared-redaction
 
-/** Marks a build that did not come from the release workflow. */
+/** Marks a build whose version is unknown. */
 export const UNVERSIONED = "0.0.0";
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+// An abbreviated or full commit hash; anything else is not a commit.
+const COMMIT_PATTERN = /^[0-9a-f]{7,40}$/i;
 
 /** `MIKE_VERSION` as a semver string, or 0.0.0 when unset or malformed. */
 export function normalizeVersion(raw: string | undefined): string {
@@ -573,11 +579,36 @@ export function normalizeVersion(raw: string | undefined): string {
   return VERSION_PATTERN.test(trimmed) ? trimmed : UNVERSIONED;
 }
 
+/** `GIT_SHA` as a lowercase commit hash, or "" when unset or malformed. */
+export function normalizeCommit(raw: string | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  return COMMIT_PATTERN.test(trimmed) ? trimmed.toLowerCase() : "";
+}
+
+/** The first candidate that is a real version, or "". */
+export function firstVersion(...candidates: (string | undefined)[]): string {
+  for (const candidate of candidates) {
+    const version = normalizeVersion(candidate);
+    if (version !== UNVERSIONED) return version;
+  }
+  return "";
+}
+
+/** The first candidate that is a commit hash, or "". */
+export function firstCommit(...candidates: (string | undefined)[]): string {
+  for (const candidate of candidates) {
+    const commit = normalizeCommit(candidate);
+    if (commit) return commit;
+  }
+  return "";
+}
+
 /**
  * `mike@<version>+<sha12>`: the release every runtime tags events with. Same
  * rule as packages/client/src/sentryEvent.ts (this module cannot import
- * it). An explicit SENTRY_RELEASE wins; a build without MIKE_VERSION is
- * `mike@0.0.0...`, valid and visibly not a release.
+ * it). An explicit SENTRY_RELEASE wins; a commit that is not a hex hash is
+ * dropped, and a build whose version is unknown is `mike@0.0.0...`, valid
+ * and visibly not a release.
  */
 export function releaseName(
   explicit: string | undefined,
@@ -586,9 +617,36 @@ export function releaseName(
 ): string {
   const named = explicit?.trim();
   if (named) return named;
-  const sha = gitSha?.trim().slice(0, 12);
+  const sha = normalizeCommit(gitSha).slice(0, 12);
   const base = `mike@${normalizeVersion(version)}`;
   return sha ? `${base}+${sha}` : base;
+}
+
+/** The version and commit `npm run build` stamped into dist/. */
+export interface BuildIdentity {
+  version?: string;
+  gitSha?: string;
+}
+
+/**
+ * dist/build-identity.json, written by the backend build
+ * (packages/client/src/releaseName.cjs): the checked-in VERSION and the
+ * commit the build could see. Empty for a source run, which has no stamp.
+ */
+export function stampedBuildIdentity(
+  file = path.resolve(__dirname, "..", "..", "build-identity.json"),
+): BuildIdentity {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (!parsed || typeof parsed !== "object") return {};
+    const { version, gitSha } = parsed as Record<string, unknown>;
+    return {
+      version: typeof version === "string" ? version : undefined,
+      gitSha: typeof gitSha === "string" ? gitSha : undefined,
+    };
+  } catch {
+    return {};
+  }
 }
 
 /** Errors already sent via reportError(); the console bridge skips them. */
@@ -675,6 +733,7 @@ export function sourceRunIsInstall(env: NodeJS.ProcessEnv): boolean {
 export function sentryConfiguration(
   env: NodeJS.ProcessEnv = process.env,
   sourceRun: boolean = isDevelopmentBuild(),
+  stamp: BuildIdentity = stampedBuildIdentity(),
 ) {
   // ON BY DEFAULT for installs: without SENTRY_DISABLED or a DSN of your own,
   // errors go to the Mike project's Sentry as a community install (see the
@@ -704,9 +763,15 @@ export function sentryConfiguration(
       (!isTestProcess || env.SENTRY_ALLOW_IN_TESTS === "true"),
     environment: sentryEnvironment(env.SENTRY_ENVIRONMENT, development),
     // An explicit SENTRY_RELEASE wins; otherwise mike@<version>+<sha12> from
-    // the MIKE_VERSION and GIT_SHA build arguments — what lets Sentry say
-    // "regressed in this release" and resolve an issue until the next.
-    release: releaseName(env.SENTRY_RELEASE, env.MIKE_VERSION, env.GIT_SHA),
+    // the MIKE_VERSION and GIT_SHA build arguments or variables, else from
+    // the identity the build stamped (VERSION and the commit it could see) —
+    // what lets Sentry say "regressed in this release" and resolve an issue
+    // until the next.
+    release: releaseName(
+      env.SENTRY_RELEASE,
+      firstVersion(env.MIKE_VERSION, stamp.version),
+      firstCommit(env.GIT_SHA, stamp.gitSha),
+    ),
     // Performance tracing is opt-in: error tracking is the goal of this
     // integration and traces cost quota. 0 keeps the OpenTelemetry request
     // instrumentation (needed for request context on errors) without
@@ -715,6 +780,21 @@ export function sentryConfiguration(
     debug: env.SENTRY_DEBUG === "true",
     ...eventBudgetLimits(env.SENTRY_MAX_REPEAT_EVENTS_PER_DAY, dsn, Object.values(MIKE_SENTRY_DSN)),
   };
+}
+
+/**
+ * Whether this process reports to the Mike project's Sentry as a community
+ * install, rather than as the official deployment or to a project the
+ * operator configured. A DSN set to the Mike project's own counts as the
+ * Mike project, the same rule the event budget uses.
+ */
+export function reportsToMikeAsCommunity(
+  env: NodeJS.ProcessEnv = process.env,
+  sourceRun: boolean = isDevelopmentBuild(),
+): boolean {
+  const config = sentryConfiguration(env, sourceRun);
+  // eventBudgetLimits caps only a destination that is a Mike project.
+  return config.install === "community" && config.eventsPerDay !== Infinity;
 }
 
 /** True once init() ran with a DSN in this process (or thread). */
@@ -935,6 +1015,21 @@ export function telemetryBudget(perDay: number, now: () => number = Date.now): T
   };
 }
 
+type Integrations = Extract<Sentry.NodeOptions["integrations"], unknown[]>;
+
+/**
+ * Sentry's VercelAI integration, a default whenever tracesSampleRate is set
+ * (0 included), taps each streamed model call on the AI SDK's `ai:telemetry`
+ * channel. When the SDK publishes a redacted copy of the call's result, as it
+ * does for an OpenAI request with tools, the tap locks the stream the caller
+ * still reads: "The ReadableStream is locked". Nothing it records leaves the
+ * process here (spans are dropped by the transport, its tool-error events by
+ * scrubEvent), so it is left out.
+ */
+function withoutVercelAI(own: Integrations): (defaults: Integrations) => Integrations {
+  return (defaults) => [...defaults.filter(({ name }) => name !== "VercelAI"), ...own];
+}
+
 /**
  * Initialise Sentry for this process. Safe to call more than once; returns
  * whether tracking is active. MUST run before Express/HTTP modules load so
@@ -985,7 +1080,7 @@ export function initSentry(
     attachStacktrace: true,
     // Bodies are stripped in beforeSend as well; not collecting them at all
     // means they never sit in memory on the event either.
-    integrations: [
+    integrations: withoutVercelAI([
       privacyBoundaryIntegration({
         acceptEvent: eventBudget({ repeatEventsPerDay: config.repeatEventsPerDay, eventsPerDay: config.eventsPerDay }),
         ...(sentryLogsEnabled(env) ? { telemetry: telemetryBudget(sentryLogsPerDay(env)) } : {}),
@@ -999,7 +1094,7 @@ export function initSentry(
       // exactly as an install without Sentry would (the API is restarted by
       // its supervisor, the worker thread is respawned by index.ts).
       Sentry.onUnhandledRejectionIntegration({ mode: "strict" }),
-    ],
+    ]),
     initialScope: {
       tags: { service: "mike-backend", role, install: config.install, build_mode: backendBuildMode(env, config.development), diagnostics_version: "2" },
     },
@@ -1026,10 +1121,10 @@ export function initSentry(
     );
   }
   if (config.release.startsWith(`mike@${UNVERSIONED}`) && env.NODE_ENV === "production") {
-    // An unversioned release cannot be told apart from any other local build;
-    // the images get MIKE_VERSION and GIT_SHA as build args (docs/observability.md).
+    // Only a build that found neither MIKE_VERSION nor the VERSION file gets
+    // here (docs/observability.md); its events cannot be told apart.
     console.warn(
-      "[sentry] unversioned release: build the images with MIKE_VERSION=$(cat VERSION) GIT_SHA=$(git rev-parse HEAD) or set SENTRY_RELEASE",
+      "[sentry] unversioned release: no MIKE_VERSION and no VERSION file at build time; rebuild from a full checkout, or set MIKE_VERSION or SENTRY_RELEASE",
     );
   }
   return true;
@@ -1199,6 +1294,18 @@ export function bestEffort<T>(
 export function setOperation(operation: Operation): void {
   if (!initialized) return;
   Sentry.getIsolationScope().setTag("operation", operation);
+}
+
+/**
+ * Facts about the current request or job, for every event captured until it
+ * finishes. Each value must be one of a fixed set of words: the privacy
+ * boundary keeps a tag only when its key and value are both in
+ * DIAGNOSTIC_VOCABULARY (sentryPrivacy.ts) and drops anything else.
+ */
+export function setDiagnosticTags(tags: Readonly<Record<string, string>>): void {
+  if (!initialized) return;
+  const scope = Sentry.getIsolationScope();
+  for (const [key, value] of Object.entries(tags)) scope.setTag(key, value);
 }
 
 /**

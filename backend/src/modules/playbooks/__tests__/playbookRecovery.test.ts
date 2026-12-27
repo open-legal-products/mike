@@ -143,7 +143,7 @@ async function seed(directory: string) {
     status: "running", summary: null, findings_json: [], error: null,
     started_at: old, updated_at: old, completed_at: null,
   }];
-  tables.documents = [{ id: "doc", user_id: "owner", project_id: null, org_id: null, workflow_id: null, current_version_id: "original" }];
+  tables.documents = [{ id: "doc", user_id: "owner", project_id: null, org_id: null, skill_id: null, current_version_id: "original" }];
   tables.document_versions = [{
     id: "original", document_id: "doc", storage_path: "original.docx", source: "upload",
     filename: "Synthetic.docx", file_type: "docx", version_number: 1,

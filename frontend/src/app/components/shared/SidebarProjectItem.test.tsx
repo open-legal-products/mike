@@ -49,7 +49,7 @@ function review(id: string, title: string, updatedAt: string): TabularReview {
     project_id: "p",
     user_id: "u",
     columns_config: null,
-    workflow_id: null,
+    skill_id: null,
     created_at: "2026-01-01T00:00:00Z",
     updated_at: updatedAt,
   };

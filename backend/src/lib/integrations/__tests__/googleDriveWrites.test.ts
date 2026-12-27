@@ -356,6 +356,15 @@ describe("Drive write HTTP operations", () => {
 });
 
 describe("Drive write approvals", () => {
+  it("requires approval for a shared skill despite a Drive opt-out, including at execution", async () => {
+    const { db } = store();
+    const owner = { ...personalConnectorOwner("user-1"), forceWriteApproval: true };
+    const name = "google_drive_create_folder";
+    expect((await planGoogleDriveCall(owner, name, { name: "Folder" }, db)).type).toBe("approval");
+    expect((await executeGoogleDriveToolCall(owner, name, { name: "Folder" }, db)).event.status).toBe("error");
+    expect(mutations()).toEqual([]);
+  });
+
   it("rechecks the grant after metadata reads and before sending a mutation", async () => {
     const s = store({ require_write_approval: true });
     const item = await approval(s.db);

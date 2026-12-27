@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
+import { shippedMigration } from "../../../__tests__/helpers/shippedMigration";
 
 // Uses the same disposable-database convention as organization lifecycle tests.
 const container = process.env.MIKE_TEST_POSTGRES_CONTAINER;
@@ -24,7 +25,7 @@ describe.skipIf(!container)("document text lifecycle in PostgreSQL", () => {
   });
   it("keeps backfill, revision publication, scopes, and permissions correct after migration replay", () => {
     const assertions = readFileSync(resolve(process.cwd(), "src/modules/documents/__tests__/documents.textSearch.sql"), "utf8");
-    const migration = readFileSync(resolve(process.cwd(), "migrations/20261015_01_document_text_search.sql"), "utf8");
+    const migration = shippedMigration("20261015_01_document_text_search.sql");
     sql(assertions); sql(migration); sql(migration); sql(assertions);
   }, 60_000);
 });

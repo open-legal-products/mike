@@ -54,7 +54,7 @@ import {
 } from "./errorReporting";
 import { MIKE_SENTRY_DSN } from "@mike/client";
 import { diagnosticEvent } from "@mike/client";
-import { MikeApiError, downloadDocumentsZip, updateWorkflow } from "./mikeApi";
+import { MikeApiError, downloadDocumentsZip, updateSkill } from "./mikeApi";
 import { notifyError } from "./userFacingError";
 
 afterEach(() => {
@@ -214,17 +214,17 @@ describe("API operation identity before capture", () => {
         vi.useFakeTimers();
         state.enabled = true;
         vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: "internal_error" }), {
-            status: 500, headers: { "x-request-id": "req-workflow" },
+            status: 500, headers: { "x-request-id": "req-skill" },
         })));
-        const error = await updateWorkflow("workflow-id", { skill_md: "# Workflow" }).catch((error: unknown) => error);
+        const error = await updateSkill("skill-id", { skill_md: "# Skill" }).catch((error: unknown) => error);
         expect(error).toBeInstanceOf(MikeApiError);
         expect(Sentry.captureException).toHaveBeenCalledTimes(1);
-        expect(state.scopes[0].setTag).toHaveBeenCalledWith("operation", "workflows.run");
+        expect(state.scopes[0].setTag).toHaveBeenCalledWith("operation", "skills.run");
         await vi.advanceTimersByTimeAsync(1000);
-        notifyError(error, { operation: "workflows.run" });
+        notifyError(error, { operation: "skills.run" });
         expect(Sentry.captureException).toHaveBeenCalledTimes(1);
         expect(Sentry.captureMessage).not.toHaveBeenCalled();
-        expect(state.scopes[0].setTag).toHaveBeenCalledWith("request_id", "req-workflow");
+        expect(state.scopes[0].setTag).toHaveBeenCalledWith("request_id", "req-skill");
     });
 
     it("does not require a screen to report and deduplicates the same API error", () => {
@@ -419,6 +419,28 @@ describe("development builds", () => {
 });
 
 describe("release tagging", () => {
+    it("falls back on the server to the identity next.config.ts stamped into the build", () => {
+        const server = (env: Record<string, string>) =>
+            serverSentryOptions("server", {
+                NODE_ENV: "test",
+                SENTRY_DSN: "https://k@o.ingest.sentry.io/1",
+                ...env,
+            } as NodeJS.ProcessEnv).release;
+        vi.stubEnv("NEXT_PUBLIC_MIKE_VERSION", "2.1.0");
+        vi.stubEnv("NEXT_PUBLIC_GIT_SHA", "abcdef1234567890");
+        try {
+            expect(server({})).toBe("mike@2.1.0+abcdef123456");
+            expect(server({ MIKE_VERSION: "", GIT_SHA: "" })).toBe("mike@2.1.0+abcdef123456");
+            expect(server({ MIKE_VERSION: "2.2.0", GIT_SHA: "0123456789abcdef" })).toBe(
+                "mike@2.2.0+0123456789ab",
+            );
+            expect(server({ MIKE_VERSION: "latest", GIT_SHA: "main" })).toBe("mike@2.1.0+abcdef123456");
+        } finally {
+            vi.unstubAllEnvs();
+        }
+        expect(server({})).toBe("mike@0.0.0");
+    });
+
     it("builds mike@<version>+<sha12> for both the browser and the server options", () => {
         expect(
             browserSentryOptions({

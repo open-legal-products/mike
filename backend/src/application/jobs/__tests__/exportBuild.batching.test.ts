@@ -17,6 +17,7 @@ it("exports a 120-document selection with batched lookups instead of two reads p
   const fake = tableDb({
     documents: ids.map((id) => ({ id, user_id: "u1", project_id: null, current_version_id: `v-${id}` })),
     document_versions: ids.map((id) => ({ id: `v-${id}`, document_id: id, storage_path: `${id}.docx`, filename: `${id}.docx`, version_number: 1, deleted_at: null })),
+    db_jobs: [{ id: "export-1", payload: {} }],
   });
   const upload = vi.fn(async () => {});
   setStorageAdapter({ enabled: true, configurationHint: "test", downloadFile: async () => new Uint8Array([1]).buffer, uploadFile: upload } as never);
@@ -31,5 +32,5 @@ it("exports a 120-document selection with batched lookups instead of two reads p
   // document): every id list fits the gateway, and the round trips are a
   // handful for 120 documents, whatever the exact batching.
   expect(Math.max(...fake.calls.flatMap((call) => call.inSizes))).toBeLessThanOrEqual(50);
-  expect(fake.calls.length).toBeLessThanOrEqual(10);
+  expect(fake.calls.length).toBeLessThanOrEqual(11);
 });

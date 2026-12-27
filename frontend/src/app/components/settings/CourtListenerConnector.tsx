@@ -37,8 +37,8 @@ export function CourtListenerIcon() {
  * Discover. The on/off switch and the user's own token are kept per
  * workspace; the token is managed in CourtListenerTokenModal.
  *
- * Every action throws on failure, so the caller can route errors and MFA
- * challenges as it does for the other connectors.
+ * Every action throws on failure, so the caller can route errors as it does
+ * for the other connectors.
  */
 export function useCourtListenerConnector(workspace?: string) {
   const [status, setStatus] = useState<CourtListenerConnectorStatus | null>(

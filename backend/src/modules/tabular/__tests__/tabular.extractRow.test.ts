@@ -102,7 +102,7 @@ describe("extractRowColumns", () => {
             const complete = await streamTabularGenerateSync({
                 db: db as never, reviewId: "rev-1", columns: COLUMNS,
                 rows: Array.from({ length: 5 }, (_, index) => ({ ...ROW, id: `row-${index}` })),
-                cellMap: new Map(), model: "m", apiKeys: {}, generationId: "gen-1",
+                cellMap: new Map(), model: "m", apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" }, generationId: "gen-1",
                 abortSignal: new AbortController().signal, onError,
                 write: (line) => { frames.push(JSON.parse(line.slice(6))); return true; },
             });
@@ -122,8 +122,9 @@ describe("extractRowColumns", () => {
     it("passes reporting ownership to the query for queue work", async () => {
         const cause = new Error("provider unavailable");
         queryTabularAllColumns.mockRejectedValue(cause);
-        const result = await extractRowColumns({ db: makeDb() as never, reviewId: "rev-1", row: ROW, columns: COLUMNS, existingByColumn: new Map(), model: "m", apiKeys: {}, sink: sinkSpy(), reportFailure: false });
-        expect(queryTabularAllColumns.mock.calls[0]?.[8]).toBe(false);
+        const result = await extractRowColumns({ db: makeDb() as never, reviewId: "rev-1", row: ROW, columns: COLUMNS, existingByColumn: new Map(), model: "m", apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" }, sink: sinkSpy(), reportFailure: false });
+        expect(queryTabularAllColumns.mock.calls[0]?.[5]).toEqual({ userId: "user-1", orgId: null, surface: "tabular_extract" });
+        expect(queryTabularAllColumns.mock.calls[0]?.[9]).toBe(false);
         expect(result.error).toBe(cause);
         expect(result.missing.length).toBeGreaterThan(0);
     });
@@ -144,7 +145,7 @@ describe("extractRowColumns", () => {
             columns: COLUMNS,
             existingByColumn: new Map(), // no cells yet
             model: "m",
-            apiKeys: {},
+            apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" },
             sink,
         });
 
@@ -182,7 +183,7 @@ describe("extractRowColumns", () => {
                 [1, { id: "c1", status: "done", content: "{}" }],
             ]),
             model: "m",
-            apiKeys: {},
+            apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" },
             sink,
         });
 
@@ -211,7 +212,7 @@ describe("extractRowColumns", () => {
                 [1, { id: "c1", status: "pending", content: null }],
             ]),
             model: "m",
-            apiKeys: {},
+            apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" },
             sink,
         });
 
@@ -235,7 +236,7 @@ describe("extractRowColumns", () => {
                 columns: COLUMNS,
                 existingByColumn: new Map(),
                 model: "m",
-                apiKeys: {},
+                apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" },
                 sink: sinkSpy(),
             });
 
@@ -267,7 +268,7 @@ describe("extractRowColumns generation isolation", () => {
         await extractRowColumns({
             db: db as never, reviewId: "rev-1", row: ROW, columns,
             existingByColumn: new Map(columns.slice(0, 5).map((col) => [col.index, { id: `c${col.index}`, status: "pending" }])),
-            model: "m", apiKeys: {}, sink: sinkSpy(), generationId: "gen-1",
+            model: "m", apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" }, sink: sinkSpy(), generationId: "gen-1",
         });
         expect(writesBeforeModel).toBe(2);
         expect(db.calls[0].filters).toMatchObject({ id: ["c0", "c1", "c2", "c3", "c4"], generation_id: "gen-1" });
@@ -292,7 +293,7 @@ describe("extractRowColumns generation isolation", () => {
                 [0, { id: "c0", status: "pending", content: null }],
             ]),
             model: "m",
-            apiKeys: {},
+            apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" },
             sink,
             generationId: "gen-1",
         });
@@ -332,7 +333,7 @@ describe("extractRowColumns generation isolation", () => {
             columns: COLUMNS,
             existingByColumn: new Map(),
             model: "m",
-            apiKeys: {},
+            apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" },
             sink,
             abortSignal: aborted,
         });
@@ -384,7 +385,7 @@ describe("extractRowColumns generation isolation", () => {
                 [0, { id: "c0", status: "pending", content: null }],
             ]),
             model: "m",
-            apiKeys: {},
+            apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" },
             sink,
             generationId: "gen-1",
         });
@@ -420,7 +421,7 @@ describe("extractRowColumns generation isolation", () => {
             columns: [COLUMNS[0]],
             existingByColumn: new Map([[0, { id: "c0", status: "pending", content: null }]]),
             model: "m",
-            apiKeys: {},
+            apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" },
             sink,
             generationId: "gen-1",
         });
@@ -451,7 +452,7 @@ describe("extractRowColumns generation isolation", () => {
             columns: COLUMNS,
             existingByColumn: new Map(),
             model: "m",
-            apiKeys: {},
+            apiKeys: {}, usage: { userId: "user-1", orgId: null, surface: "tabular_extract" },
             sink,
             generationId: "gen-1",
             abortSignal: controller.signal,

@@ -651,7 +651,7 @@ describe("outside a WorkspaceProvider", () => {
     });
 });
 
-// Pickers and uploads inside a chat, review, project or workflow use that
+// Pickers and uploads inside a chat, review, project or skill use that
 // item's workspace: it takes documents from nowhere else, whichever
 // workspace happens to be active.
 describe("the workspace documents are offered from", () => {

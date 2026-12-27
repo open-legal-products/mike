@@ -53,15 +53,24 @@ setInterval(() => {}, 1000);
 `, { mode: 0o755 });
     vi.stubEnv("SOFFICE_BINARY_PATH", binary);
     vi.stubEnv("EXTRACTION_ISOLATION", "on");
-    vi.stubEnv("EXTRACTION_TIMEOUT_MS", "2500");
-    const outcome = runIsolatedExtraction("legacyOfficeText", async () => new TextEncoder().encode("synthetic legacy file").buffer).catch((error: unknown) => error);
+    // On a busy machine the parser can take longer to start than the deadline
+    // lasts, and then there is no LibreOffice to have killed: try a longer one.
+    let outcome: unknown;
     let pids: number[] = [];
-    const until = Date.now() + 2200;
-    while (Date.now() < until) {
-      try { pids = JSON.parse(await readFile(pidFile, "utf8")); break; } catch { await new Promise((resolve) => setTimeout(resolve, 20)); }
+    for (const timeoutMs of [2500, 10_000, 30_000]) {
+      vi.stubEnv("EXTRACTION_TIMEOUT_MS", String(timeoutMs));
+      const run = runIsolatedExtraction("legacyOfficeText", async () => new TextEncoder().encode("{\\rtf1 synthetic legacy file}").buffer).catch((error: unknown) => error);
+      const until = Date.now() + timeoutMs - 300;
+      while (Date.now() < until) {
+        try { pids = JSON.parse(await readFile(pidFile, "utf8")); break; } catch { await new Promise((resolve) => setTimeout(resolve, 20)); }
+      }
+      outcome = await run;
+      // Started in the deadline's last moments, after the polling stopped.
+      if (pids.length === 0) pids = await readFile(pidFile, "utf8").then(JSON.parse, () => []);
+      if (pids.length > 0) break;
     }
     try {
-      expect(await outcome).toBeInstanceOf(ExtractionLimitError);
+      expect(outcome).toBeInstanceOf(ExtractionLimitError);
       expect(pids).toHaveLength(2);
       for (const pid of pids) {
         await expect.poll(async () => {
@@ -76,5 +85,5 @@ setInterval(() => {}, 1000);
     } finally {
       for (const pid of pids) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
     }
-  });
+  }, 60_000);
 });

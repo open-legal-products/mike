@@ -1,10 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import {
-  createGoogleDrivePickerSession,
-  isMfaRequiredError,
-} from "@/app/lib/mikeApi";
+import { createGoogleDrivePickerSession } from "@/app/lib/mikeApi";
 import { openGoogleDrivePicker } from "@/app/lib/googlePicker";
 import { userFacingApiError } from "@/app/lib/userFacingError";
 
@@ -16,8 +13,7 @@ import { userFacingApiError } from "@/app/lib/userFacingError";
  * `workspace` is the workspace whose Drive connection is used ("personal"
  * or an organization id): the one the files are being added for.
  *
- * An MFA challenge is rethrown so the page's step-up flow can retry the
- * action; every other failure becomes the status message.
+ * A failure becomes the status message.
  */
 export function useGoogleDrivePicker(workspace?: string) {
   const [message, setMessage] = useState<string | null>(null);
@@ -34,7 +30,6 @@ export function useGoogleDrivePicker(workspace?: string) {
           : "No files added.",
       );
     } catch (error) {
-      if (isMfaRequiredError(error)) throw error;
       setMessage(
         userFacingApiError(
           error,

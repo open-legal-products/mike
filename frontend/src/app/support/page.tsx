@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { FieldLabel } from "@/app/components/ui/form-field";
 import { authenticatedFetch } from "@/app/lib/authEvents";
-import { textButtonUIClassName } from "@mike/ui";
+import { NoticeCardUI, noticeActionClassName } from "@mike/ui";
 import {
     describeError,
     supportMailtoFor,
@@ -260,24 +260,24 @@ export default function SupportPage() {
 
                             {/* Error Message */}
                             {error && (
-                                <div
+                                <NoticeCardUI
                                     role="alert"
-                                    className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700"
-                                >
-                                    {error.message}
-                                    <a
-                                        href={supportMailtoFor(
-                                            error,
-                                            `Support form failed. Subject: ${subject}`,
-                                        )}
-                                        className={textButtonUIClassName({
-                                            size: "normal",
-                                            className: "ml-2 px-0",
-                                        })}
-                                    >
-                                        Email support directly
-                                    </a>
-                                </div>
+                                    title={error.title}
+                                    message={error.message}
+                                    onDismiss={() => setError(null)}
+                                    dismissLabel="Dismiss warning"
+                                    actions={
+                                        <a
+                                            href={supportMailtoFor(
+                                                error,
+                                                `Support form failed. Subject: ${subject}`,
+                                            )}
+                                            className={noticeActionClassName()}
+                                        >
+                                            Email support directly
+                                        </a>
+                                    }
+                                />
                             )}
 
                             {/* Submit Button */}

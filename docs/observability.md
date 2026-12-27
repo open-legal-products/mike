@@ -99,7 +99,7 @@ cannot stop that sender. The controls below protect different things:
 
 | Control | Current implementation / verified state | Limit |
 | --- | --- | --- |
-| Repeat budget after privacy filtering | Pinned fingerprints use their complete controlled fingerprint and severity; fingerprints containing `{{ default }}` also use exception type and top frame. Only the first accepted observation of an issue/severity that day bypasses the repeat allowance; repeats send at power-of-two occurrences. One quiet hour resets occurrence sampling, never first-observation eligibility. Mike's projects have a hard ceiling of **50 total events/day** per budget, including new issues, escalations and diagnostic probes. Repeats use at most 25 slots, reserving the rest for new failures/escalations. Matching uses the resolved host/project, even for explicitly configured DSNs or rotated keys. Other projects have no daily cap by default. | SDK budgets are per process/thread/task pane. Browser budgets live in each Next tunnel process, where the runtime destination is known. Occurrence and daily-identity caches are each bounded to 1,000 issue/severity keys; daily-identity overflow conservatively uses repeat capacity. Quiet resets and eviction never reset daily counters or restore new-issue capacity; process restarts do. A fixed local warning is emitted once when the daily ceiling rejects an event. This is not a hard account quota or protection against direct public-DSN submissions. |
+| Repeat budget after privacy filtering | Pinned fingerprints use their complete controlled fingerprint and severity; fingerprints containing `{{ default }}` also use exception type and top frame. Only the first accepted observation of an issue/severity that day bypasses the repeat allowance; repeats send at power-of-two occurrences. One quiet hour resets occurrence sampling, never first-observation eligibility. Mike's projects have a hard ceiling of **50 total events/day** per budget, including new issues, escalations and diagnostic probes. Repeats use at most 25 slots, reserving the rest for new failures/escalations. Matching uses the resolved host/project, even for explicitly configured DSNs or rotated keys. Other projects have no daily cap by default. | SDK budgets are per process/thread/task pane. Browser budgets live in each Next tunnel process, where the runtime destination is known. Occurrence and daily-identity caches are each bounded to 1,000 issue/severity keys; daily-identity overflow conservatively uses repeat capacity. Quiet resets and eviction never reset daily counters or restore new-issue capacity; process restarts do. A boot failure is the exception to restarts: the backend records the failures it reported (stage, code and configuration field names, no values) in `mike-backend-boot-failure-reports-<hash>.json` in the OS temp directory, one file per install (the hash is of its working directory, entry script and dotenv path, which are not stored), and does not report the same one again for 24 hours, so a supervisor restarting a backend that refuses to start sends one event a day rather than one per restart; the log line and exit code are unchanged, and a failure is reported as before when that file cannot be read or written. A fixed local warning is emitted once when the daily ceiling rejects an event. This is not a hard account quota or protection against direct public-DSN submissions. |
 | Duplicate and expected-error suppression | Explicit reports mark the same error object to prevent a later console/unhandled duplicate. API 4xx and deliberate client cancellations are excluded from the API reporting paths. | New error objects or independent console messages can still produce events. Grouping several events into one issue does not make them one quota unit. |
 | Non-error telemetry | The final transport rejects sessions, transactions, spans, logs, replay, attachments and every other non-error item. | Adding a new telemetry category requires an explicit privacy-reviewed policy change. |
 | Sentry spike protection | Enabled on all three projects of the `open-legal-products` organization when checked on 2026-10-20 UTC; no project notification actions are attached. | Uses historical volume; Sentry explicitly says it must not be the sole defense. |
@@ -206,7 +206,7 @@ however many users hit it.
   still invalid after the automatic recompile, timeouts, and provider errors
   are warnings; crashes and storage or database failures are errors.
 - Process lifecycle: boot configuration failures, worker-thread crashes and
-  respawns, graceful-shutdown errors, workflow-sync job failures. Unhandled
+  respawns, graceful-shutdown errors, skill-sync job failures. Unhandled
   promise rejections are reported and then still exit the process, exactly
   as Node does with reporting disabled; enabling Sentry never changes how
   the process lives or dies.
@@ -347,10 +347,25 @@ the backend, Next server/edge, browser, and all Word add-in entries.
   so 403/404/405/413 are the deployment's storage or proxy, not the file.
   Online means the browser reports connectivity, not that a server is reachable. Arbitrary
   codes/names/messages and dependency metadata are not transmitted.
+- A document text job that cannot read its source file adds
+  `storage_failure` (not_found/ambiguous_404/bucket_not_found/access_denied/storage_unconfigured/timeout/other;
+  `not_found` only for the store's own missing-object answer, which fails the
+  job once; a 404 that does not name the object is `ambiguous_404` and retried),
+  `storage_backend` (s3/fs/supabase/custom), `text_job_origin`
+  (new_version/requeue_or_backfill/unknown), `file_type_class`
+  (pdf/word/spreadsheet/presentation/other) and `size_bucket`
+  (under_1mb/1mb_to_10mb/10mb_to_50mb/over_50mb/unknown). Never the
+  storage key, file name, exact size or a document ID.
 - Queue diagnostics retain static `queue` labels and bounded numeric
   `network_failure_count` and `outage_minutes`. Parser retry verdicts stay local;
   event kinds identify deterministic parse failures without transmitting parser
   input or output.
+- The skill sync job reports GitHub's HTTP status as `dependency_status`
+  (none when the response was cut off after a 200; the transport's code is
+  `failure_code`, such as `UND_ERR_SOCKET`), the kind `skills.source_rate_limited` or `skills.source_unavailable`,
+  `skill_source_auth` (`token` or `anonymous`; never the token) and
+  `skill_catalog` (`kept` when the install went on with the catalog it had,
+  `missing` when there was none and the job failed).
 - Process warnings retain finite `warning_name`, Node `DEPnnnn` or reviewed
   SDK `warning_code`, finite `warning_emitter`/`warning_event`, and bounded
   numeric `warning_listener_count`. SDK deprecation codes distinguish known
@@ -462,7 +477,8 @@ and `MIKE_BUILD_SENTRY_DISABLED`. A non-empty runtime `SENTRY_DSN` or
 `SENTRY_DISABLED` overrides the corresponding default; empty values preserve
 it. Leave `MIKE_VERSION` and `GIT_SHA` commented in the sample `.env` when
 using published images so their baked release identity survives `env_file`.
-Without a version the release is `mike@0.0.0` (plus `+<sha12>` if available).
+Without `MIKE_VERSION` the release uses the version from `/VERSION` stamped at
+build time; only a build that found neither is `mike@0.0.0`.
 
 Web app. One runtime setting on the Next server decides where every web-app
 report goes, the server's own and the browser's: the browser SDK always starts
@@ -510,19 +526,43 @@ produced by every runtime (`packages/client/src/sentryEvent.ts`,
 (`packages/client/src/releaseName.cjs`), so uploaded maps attach to the
 release the events carry.
 
+Every build resolves the parts itself, so a build with no arguments still
+reports a real version (`packages/client/src/releaseName.cjs`,
+`resolveBuildIdentity`; the backend's `npm run build` stamps the result into
+`dist/build-identity.json`, and `next.config.ts` and the add-in's
+`webpack.config.js` inline it into their bundles). In order:
+
+1. An explicit `SENTRY_RELEASE` names the whole release.
+2. `MIKE_VERSION` and `GIT_SHA`, given as build arguments or, for the backend
+   and the Next server, at runtime.
+3. The version in the checked-in `/VERSION` file, and the commit the build
+   platform exposes (`VERCEL_GIT_COMMIT_SHA`, `CF_PAGES_COMMIT_SHA`,
+   `WORKERS_CI_COMMIT_SHA`, `RENDER_GIT_COMMIT`, `RAILWAY_GIT_COMMIT_SHA`,
+   `GITHUB_SHA`, `SOURCE_COMMIT`) or, in a git checkout, its `HEAD` read from
+   `.git`.
+4. `0.0.0`, with no commit.
+
+A version that is not semver and a commit that is not a 7 to 40 character hex
+hash are ignored, and the next source is tried. The Docker build contexts have
+no `.git`, so an image built without `GIT_SHA` is `mike@<version>` with no
+commit.
+
 Where the parts come from:
 
 | Build | Release | Image tags |
 | --- | --- | --- |
-| `v<VERSION>` tag, published by CI | `mike@2.1.0+<sha12>` | `2.1.0`, `latest` |
-| push to `main`, published by CI | `mike@2.1.0-dev.<run>+<sha12>` | `2.1.0-dev.<run>`, `main` |
-| your own `docker compose build` with `MIKE_VERSION=$(cat VERSION) GIT_SHA=$(git rev-parse HEAD)` | `mike@2.1.0+<sha12>` | local |
-| your own build without them | `mike@0.0.0+<sha12>` or `mike@0.0.0` | local |
+| `v<VERSION>` tag, published by CI | `mike@2.3.0+<sha12>` | `2.3.0`, `latest` |
+| push to `main`, published by CI | `mike@2.3.0-dev.<run>+<sha12>` | `2.3.0-dev.<run>`, `main` |
+| your own `docker compose build` with `MIKE_VERSION=$(cat VERSION) GIT_SHA=$(git rev-parse HEAD)` | `mike@2.3.0+<sha12>` | local |
+| your own `docker compose build` without them | `mike@2.3.0` (from `/VERSION`; no commit in the context) | local |
+| a platform build from the repository (Vercel and similar) | `mike@2.3.0+<sha12>` (platform commit variable) | n/a |
+| `npm run build` in a git checkout | `mike@2.3.0+<sha12>` (checkout `HEAD`) | n/a |
+| a build with no `/VERSION` and no version argument | `mike@0.0.0` | local |
 
-`0.0.0` is deliberate: a build that did not come from the release workflow is
-valid but visibly not a release, and the backend warns about it at boot in
-production. Set `MIKE_VERSION` and `GIT_SHA` as build arguments for images you
-build yourself; leave them unset at runtime when using published images so
+`0.0.0` means the version is unknown: valid but visibly not a release, and the
+backend warns about it at boot in production. Set `GIT_SHA` as a build
+argument for images you build yourself to add the commit; leave
+`MIKE_VERSION` and `GIT_SHA` unset at runtime when using published images so
 the baked identity is preserved. Runtime `SENTRY_RELEASE` overrides the whole
 string for the backend and Next server only. In a pulled web image the browser
 keeps its build-time release (`NEXT_PUBLIC_SENTRY_RELEASE`, or the baked
@@ -591,7 +631,7 @@ and `NODE_OPTIONS` in the Dockerfile), so backend frames already read
 
 The build plugin stamps each bundle with a debug ID and uploads the maps
 under it, so frames resolve regardless of the release name; the release tag on
-events still comes from `MIKE_VERSION` and `GIT_SHA`, or the explicit
+events still comes from the version and commit, or the explicit
 `SENTRY_RELEASE` override, as described above.
 
 #### Setting it up in Sentry

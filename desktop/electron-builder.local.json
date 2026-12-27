@@ -1,11 +1,12 @@
 {
   "appId": "com.openlegalproducts.mike",
-  "productName": "Mike",
+  "productName": "MikeOSS",
   "directories": {
     "output": "dist"
   },
   "files": [
     "src/**/*",
+    "!src/**/*.test.*",
     "package.json"
   ],
   "extraResources": [
@@ -20,7 +21,7 @@
     "target": [
       "dir"
     ],
-    "identity": null,
+    "identity": "-",
     "icon": "assets/icon.icns"
   }
 }

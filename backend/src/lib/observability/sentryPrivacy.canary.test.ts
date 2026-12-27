@@ -6,7 +6,7 @@
 // install mode. The unit tests check each rule; this checks the whole path.
 import { afterEach, expect, it, vi } from 'vitest';
 import * as Sentry from '@sentry/node';
-import { bestEffort, markStage, reportError, reportProcessWarning, resetSentryForTests, scrubEvent, setOperation } from './sentry';
+import { bestEffort, markStage, reportError, reportProcessWarning, resetSentryForTests, scrubEvent, setDiagnosticTags, setOperation } from './sentry';
 import { diagnosticEvent, privacyBoundaryIntegration } from './sentryPrivacy';
 import { AppError } from '../appError';
 import { StorageOperationError } from '../storage';
@@ -36,6 +36,7 @@ it.each(['community', 'official'] as const)('lets no planted client data reach t
   setOperation('documents.upload.complete');
   const scope = Sentry.getIsolationScope();
   for (const [key, value] of Object.entries({ request_id: 'Jane_Doe_NDA.pdf', error_kind: 'Jane_Doe_NDA.pdf', error_code: 'Jane_Doe_NDA.pdf', warning_code: 'DEP1234 Jane_Doe_NDA.pdf', http_route: '/documents/Jane_Doe_NDA.pdf', what: 'Jane_Doe_NDA.pdf', filename: 'Jane_Doe_NDA.pdf' })) scope.setTag(key, value);
+  setDiagnosticTags({ storage_failure: 'documents/u1/d1/source.pdf', storage_backend: 'jane@acme-law.example', text_job_origin: 'Acme Corp v. Doe', file_type_class: 'Jane_Doe_NDA.pdf', size_bucket: 'Jane Doe', filename: 'Jane_Doe_NDA.pdf' });
   Sentry.addBreadcrumb({ category: 'mike.stage', message: 'Jane_Doe_NDA.pdf', data: { filename: 'Jane_Doe_NDA.pdf' } });
   Sentry.addBreadcrumb({ category: 'http', message: 'GET /documents/Jane_Doe_NDA.pdf' });
   markStage('process-file');
@@ -116,4 +117,25 @@ it.each(['community', 'official'] as const)('retains new authored diagnostics bu
   expect(wire).not.toContain('JaneDoeClaim');
   expect(wire).not.toContain('jane_doe');
   expect(wire).not.toContain('private customer response');
+});
+
+it('carries document-text source facts set on the job scope through the real SDK', async () => {
+  const events: Array<Record<string, unknown>> = [];
+  resetSentryForTests('community', { initialized: true });
+  Sentry.init({
+    dsn: 'https://test@sentry.invalid/1', defaultIntegrations: false,
+    integrations: [privacyBoundaryIntegration()], beforeSend: scrubEvent,
+    transport: () => ({
+      send: async envelope => { for (const [header, payload] of envelope[1]) if (header.type === 'event') events.push(payload as Record<string, unknown>); return { statusCode: 200 }; },
+      flush: async () => true,
+    }),
+  });
+  await Sentry.withIsolationScope(async () => {
+    setDiagnosticTags({ storage_failure: 'not_found', storage_backend: 's3', text_job_origin: 'requeue_or_backfill', file_type_class: 'pdf', size_bucket: 'under_1mb' });
+    reportError(new AppError('extraction.source_unavailable', 'document source file is not in storage'), { level: 'warning' });
+  });
+  await Sentry.flush(2000);
+  expect(events).toHaveLength(1);
+  expect(events[0]?.tags).toMatchObject({ error_kind: 'extraction.source_unavailable', storage_failure: 'not_found', storage_backend: 's3', text_job_origin: 'requeue_or_backfill', file_type_class: 'pdf', size_bucket: 'under_1mb' });
+  expect(events[0]?.level).toBe('warning');
 });

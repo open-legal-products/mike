@@ -12,8 +12,8 @@ returns setof public.audit_events language sql stable set search_path = public, 
       or public.review_access_role(v.id,v.user_id,v.project_id,v.org_id,p_actor_id::text,p_actor_email) is not null
       or (d.id is not null and (
         public.project_access_role(dp.id,dp.user_id,dp.org_id,p_actor_id::text,p_actor_email) is not null
-        or public.workflow_access_role(w.id,w.user_id,w.org_id,p_actor_id::text,p_actor_email) is not null
-        or (d.project_id is null and d.workflow_id is null and d.user_id=p_actor_id and d.archived_at is null)
+        or public.skill_access_role(w.id,w.user_id,w.org_id,p_actor_id::text,p_actor_email) is not null
+        or (d.project_id is null and d.skill_id is null and d.user_id=p_actor_id and d.archived_at is null)
         or public.org_private_document_access(d.org_id,d.id,p_actor_id::text)
       ))
     ) as can_view
@@ -23,7 +23,7 @@ returns setof public.audit_events language sql stable set search_path = public, 
     left join public.tabular_reviews v on v.id=a.review_id and v.org_id=p_org_id and v.archived_at is null
     left join public.documents d on d.id=a.document_id and d.org_id=p_org_id and d.archived_at is null
     left join public.projects dp on dp.id=d.project_id and dp.org_id=p_org_id
-    left join public.workflows w on w.id=d.workflow_id and w.org_id=p_org_id
+    left join public.skills w on w.id=d.skill_id and w.org_id=p_org_id
     left join lateral (
       select jsonb_build_object('kind',item.kind,'item_id',item.item_id,'has_access',
         public.org_private_access_role(p_org_id,item.kind,item.item_id,p_actor_id::text) is not null) as access
@@ -35,20 +35,20 @@ returns setof public.audit_events language sql stable set search_path = public, 
         -- the old event. Catalog membership enforces current organization scope.
         and (item.kind,item.item_id::text) = (
           case
-            when a.document_id is not null then case when d.project_id is not null then 'project' when d.workflow_id is not null then 'workflow' else 'document' end
+            when a.document_id is not null then case when d.project_id is not null then 'project' when d.skill_id is not null then 'skill' else 'document' end
             when a.review_id is not null then case when v.project_id is not null then 'project' else 'tabular_review' end
             when a.chat_id is not null then case when c.project_id is not null then 'project' else 'chat' end
             when a.project_id is not null then 'project'
             when a.action in ('org.private_content.opened','org.private_content.closed') then a.detail->>'kind'
-            when a.detail->>'workflow_id' is not null then 'workflow'
+            when a.detail->>'skill_id' is not null then 'skill'
           end,
           case
-            when a.document_id is not null then coalesce(d.project_id,d.workflow_id,d.id)::text
+            when a.document_id is not null then coalesce(d.project_id,d.skill_id,d.id)::text
             when a.review_id is not null then coalesce(v.project_id,v.id)::text
             when a.chat_id is not null then coalesce(c.project_id,c.id)::text
             when a.project_id is not null then p.id::text
             when a.action in ('org.private_content.opened','org.private_content.closed') then a.detail->>'item_id'
-            else a.detail->>'workflow_id'
+            else a.detail->>'skill_id'
           end
         )
     ) private_item on true

@@ -1,73 +1,59 @@
-import { fork } from "node:child_process";
-import path from "node:path";
+import { readFile } from "node:fs/promises";
+import { AppError } from "../appError";
+import { ExtractionBusyError, withExtractionSlot } from "../extraction/isolated";
 import { googleDriveLimits } from "./googleDriveLimits";
 import { GoogleDriveUserError } from "./googleDriveHttp";
 
-let activeParsers = 0;
+const BUSY_MESSAGE = "Google Drive file readers are busy. Please try again.";
+const UNREADABLE_MESSAGE =
+    "This Drive file could not be read within the processing limits. Open it in Google Drive.";
 
-/** Parse untrusted binaries off the API event loop, with bounded concurrency,
- * a V8 heap limit and a wall-clock kill. Download and DOCX expansion limits are
- * enforced separately; V8's heap limit is not a total process RSS limit. */
+let activeReads = 0;
+
+/** Parse an untrusted Drive binary on the isolated parser process
+ * (lib/extraction/isolated.ts): off the API event loop, without application
+ * credentials, under its memory limit and, where EXTRACTION_USER_ID is set
+ * (the backend image), as the parser user, which cannot read the backend's
+ * environment from /proc. At most two files are held in memory at once, and a
+ * read gives up after the parse deadline, waiting or parsing. */
 export async function extractGoogleDriveBinary(
     filename: string,
     mimeType: string,
 ): Promise<string> {
-    if (activeParsers >= 2) {
-        throw new GoogleDriveUserError(
-            "Google Drive file readers are busy. Please try again.",
-        );
-    }
-    activeParsers++;
+    if (activeReads >= 2) throw new GoogleDriveUserError(BUSY_MESSAGE);
+    activeReads++;
     const limits = googleDriveLimits();
     try {
-        return await new Promise<string>((resolve, reject) => {
-            const extension = __filename.endsWith(".ts") ? "ts" : "js";
-            const child = fork(
-                path.join(__dirname, `googleDriveExtractChild.${extension}`),
-                [],
-                {
-                    execArgv: [
-                        ...(extension === "ts" ? ["--import", "tsx"] : []),
-                        `--max-old-space-size=${limits.parserHeapMb}`,
-                    ],
-                    stdio: ["ignore", "ignore", "ignore", "ipc"],
-                    serialization: "advanced",
-                    // Parsers never need deployment secrets or network credentials.
-                    env: {
-                        NODE_ENV: process.env.NODE_ENV,
-                        PATH: process.env.PATH,
-                    },
-                },
-            );
-            let settled = false;
-            const finish = (text?: string) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                child.kill("SIGKILL");
-                if (text !== undefined) resolve(text);
-                else
-                    reject(
-                        new GoogleDriveUserError(
-                            "This Drive file could not be read within the processing limits. Open it in Google Drive.",
-                        ),
-                    );
-            };
-            const timer = setTimeout(() => finish(), limits.parseMs);
-            child.once("error", () => finish());
-            child.once("exit", () => finish());
-            child.once("message", (message: unknown) => {
-                const text = (message as { text?: unknown } | null)?.text;
-                finish(typeof text === "string" ? text : undefined);
-            });
-            child.send(
-                { filename, mimeType, expandedBytes: limits.expandedBytes },
-                (error) => {
-                    if (error) finish();
-                },
-            );
-        });
+        const file = await readFile(filename);
+        const bytes = file.buffer.slice(
+            file.byteOffset,
+            file.byteOffset + file.byteLength,
+        ) as ArrayBuffer;
+        const text = await withExtractionSlot(
+            { interactive: true, waitMs: limits.parseMs },
+            (extract) =>
+                mimeType === "application/pdf"
+                    ? extract("drivePdfText", bytes, {
+                          timeoutMs: limits.parseMs,
+                      })
+                    : extract("driveDocxText", bytes, {
+                          timeoutMs: limits.parseMs,
+                          maxExpandedBytes: limits.expandedBytes,
+                      }),
+        );
+        // Include one extra character so the caller can report truncation.
+        return text.slice(0, 60_001);
+    } catch (error) {
+        if (error instanceof ExtractionBusyError)
+            throw new GoogleDriveUserError(BUSY_MESSAGE);
+        // The operator's to fix, not the file's: report it as it is.
+        if (
+            error instanceof AppError &&
+            error.kind === "extraction.parser_unavailable"
+        )
+            throw error;
+        throw new GoogleDriveUserError(UNREADABLE_MESSAGE);
     } finally {
-        activeParsers--;
+        activeReads--;
     }
 }

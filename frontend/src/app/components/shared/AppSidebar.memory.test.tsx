@@ -223,7 +223,21 @@ describe("AppSidebar account dropdown", () => {
       // does not push everything below it down for a moment.
       expect(header).toHaveClass("h-7", "shrink-0");
       // One inset all round: the header needs no height of its own.
-      expect(container.querySelector(".p-1\\.5")).toContainElement(header);
+      const sidebar = container.querySelector(".p-1")!;
+      expect(sidebar).toContainElement(header);
+      // Collapsed, it is one 28px control wide inside that 4px inset and
+      // the 1px border on each side, its ends semicircles of half that.
+      expect(sidebar).toHaveClass(
+        ...(isOpen ? ["w-60", "rounded-2xl"] : ["w-[38px]", "rounded-[19px]"]),
+      );
+      // Every page sits 8px from it from md up, open or collapsed, so no
+      // page sets a gap of its own. Below md it floats over the page.
+      expect(sidebar).toHaveClass("md:ml-3", "md:mr-2", "mr-0");
+      // The toggle's corner is concentric with it: the sidebar's radius less
+      // the 5px of border and inset between them.
+      expect(screen.getByRole("button", { name: toggleName })).toHaveClass(
+        isOpen ? "rounded-[11px]" : "rounded-[14px]",
+      );
     },
   );
 
@@ -291,6 +305,10 @@ describe("AppSidebar account dropdown", () => {
     rerender(<AppSidebar isOpen onToggle={vi.fn()} />);
 
     expect(screen.getByText("Assistant")).toHaveClass("sidebar-fade-in-2");
+    // The logo too, or it sits over the toggle while the sidebar is narrow.
+    expect(
+      document.querySelector('[data-slot="sidebar-logo"]'),
+    ).toHaveClass("sidebar-fade-in");
     expect(screen.getByText("Recent Projects").closest("button")).toHaveClass(
       "sidebar-fade-in",
     );
@@ -300,5 +318,8 @@ describe("AppSidebar account dropdown", () => {
     render(<AppSidebar isOpen onToggle={vi.fn()} />);
 
     expect(screen.getByText("Assistant")).not.toHaveClass("sidebar-fade-in-2");
+    expect(
+      document.querySelector('[data-slot="sidebar-logo"]'),
+    ).not.toHaveClass("sidebar-fade-in");
   });
 });

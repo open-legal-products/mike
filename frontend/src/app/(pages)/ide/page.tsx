@@ -31,7 +31,8 @@ export default function IdePage() {
         <div className="flex h-full min-h-0">
             <div
                 className={cn(
-                    "my-2 ml-2 mr-3 flex min-h-0 flex-1 items-center justify-center rounded-2xl px-8 pb-[76px] md:my-3",
+                    // From md up the sidebar's own margin keeps it 8px away.
+                    "my-2 ml-2 mr-3 flex min-h-0 flex-1 items-center justify-center rounded-2xl px-8 pb-[76px] md:my-3 md:ml-0",
                     LIQUID_GLASS_FLAT_CLASS,
                 )}
             >

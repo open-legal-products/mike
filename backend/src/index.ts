@@ -4,6 +4,10 @@ import type { Server } from "node:http";
 import { Worker as ThreadWorker } from "node:worker_threads";
 import path from "node:path";
 import { app } from "./app";
+import { createServerSupabase } from "./lib/supabase";
+import { preloadDesktopJournal, recoverDesktopChatTurns } from "./modules/chat/chat.service";
+import { preloadPiModelLayer } from "./lib/llm/pi/load";
+import { isDesktopBackend } from "./lib/desktop";
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
 import { manifestPublicKey } from "./lib/manifestSigning";
 import {
@@ -20,6 +24,7 @@ import {
 import { reportError } from "./lib/observability/sentry";
 import { drainStdout } from "./lib/log";
 import { flushToolActivity } from "./lib/toolActivity";
+import { flushModelUsage } from "./lib/llm/usageRecorder";
 import {
   closeHttpServer,
   createShutdown,
@@ -27,6 +32,7 @@ import {
   listenOrFail,
 } from "./lib/processLifecycle";
 import { log, tpl } from "./lib/log";
+import { enforceAuthGatewayRules } from "./lib/authGatewayGuard";
 
 const PORT = process.env.PORT ?? 3001;
 const HOST = process.env.HOST?.trim() || undefined;
@@ -58,6 +64,22 @@ async function validateBootConfiguration(): Promise<void> {
   } catch (err) {
     await failBoot(err, stage);
   }
+}
+
+function refuseStaleAuthGateway(error: Error): Promise<void> {
+  return failBoot(error, "auth-gateway");
+}
+
+// A later recheck found the stale gateway while this process is serving:
+// drain and stop the usual way instead of cutting requests off. The restart
+// meets the same gateway at boot and is refused, and reported, there.
+function stopForStaleAuthGateway(error: Error): Promise<void> {
+  // Found before the port was bound (the first recheck can beat a slow
+  // database check): this is still a boot refusal.
+  if (!server?.listening) return failBoot(error, "auth-gateway");
+  // A warning, not an error: the refused restart reports it once.
+  console.warn(error.message);
+  return shutdown("auth-gateway");
 }
 
 /**
@@ -133,6 +155,14 @@ let server: Server | null = null;
 
 async function main(): Promise<void> {
   await validateBootConfiguration();
+  // An upgrade that changed the image tag alone leaves the Compose gateway on
+  // its old rules, with Auth's password sign-in open past the per-account
+  // limit — see authGatewayGuard. Awaited before the port is bound, like the
+  // checks around it.
+  await enforceAuthGatewayRules({
+    refuse: refuseStaleAuthGateway,
+    refuseWhileServing: stopForStaleAuthGateway,
+  });
   // Deploying this code against a database that has not run the
   // document-lifecycle migrations leaks storage silently and fails every
   // upload — see lifecycleGuard. The probe is AWAITED before the port is
@@ -142,6 +172,9 @@ async function main(): Promise<void> {
   // provably absent and only warns when the answer is unavailable, so the
   // cost of gating is one round trip of boot latency, never a crash loop.
   await enforceDocumentLifecycleMigration();
+  if (process.env.MIKE_DESKTOP_PI_JOURNAL_DIR) {
+    await recoverDesktopChatTurns(createServerSupabase(), process.env.MIKE_DESKTOP_PI_JOURNAL_DIR);
+  }
 
   server = listenOrFail(
     app,
@@ -157,6 +190,13 @@ async function main(): Promise<void> {
       }
       // WORKERS_MODE === "none": a standalone worker process owns background
       // work (node dist/worker.js).
+      if (isDesktopBackend()) {
+        // Best effort: a turn loads these itself if this has not finished.
+        void Promise.all([
+          preloadPiModelLayer(),
+          preloadDesktopJournal(),
+        ]).catch(() => {});
+      }
     },
     undefined,
     HOST,
@@ -176,9 +216,12 @@ async function stopBackgroundWork(): Promise<void> {
     await stopAllWorkers();
     // Inline jobs make tool calls too; log what they counted while stopping.
     flushToolActivity();
+    await flushModelUsage();
     await drainStdout();
     return;
   }
+  // The model usage this process recorded; worker threads write their own.
+  await flushModelUsage();
   await drainStdout();
   await Promise.all(
     [...workerThreads.values()].map(

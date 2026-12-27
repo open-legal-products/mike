@@ -103,6 +103,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     if (ORIGINAL_API_PUBLIC_URL === undefined) delete process.env.API_PUBLIC_URL;
     else process.env.API_PUBLIC_URL = ORIGINAL_API_PUBLIC_URL;
@@ -223,6 +224,26 @@ describe("POST /user/mcp-connectors/:id/oauth/start", () => {
         expect(res.body.code).toBe("connector_setup_required");
         expect(res.body.detail).toContain("administrator setup");
         expect(res.body.detail).not.toContain("localhost");
+    });
+
+    it("expects the popup result from the web app's origin, where the finish page is served", async () => {
+        vi.stubEnv("FRONTEND_URL", "https://app.mike.test");
+        vi.stubEnv("API_PUBLIC_URL", "https://api.mike.test");
+        startUserMcpConnectorOAuth.mockResolvedValue({
+            authorizationUrl: "https://auth.example.test/authorize",
+            alreadyAuthorized: false,
+        });
+
+        const res = await request(app).post("/user/mcp-connectors/c1/oauth/start");
+
+        expect(res.status).toBe(200);
+        expect(res.body.callbackOrigin).toBe("https://app.mike.test");
+        expect(startUserMcpConnectorOAuth).toHaveBeenCalledWith(
+            "u1",
+            "c1",
+            "https://api.mike.test/user/mcp-connectors/oauth/callback",
+            expect.anything(),
+        );
     });
 
     it("keeps every other failure sanitized", async () => {
@@ -445,7 +466,7 @@ describe("Google Drive callback and disconnect", () => {
 it.each([
     "/user/integrations/google-drive/oauth/start",
     "/user/integrations/google-drive/oauth/cancel",
-])("requires authentication and MFA on %s", async (path) => {
+])("requires authentication on %s", async (path) => {
     authState.allowed = false;
     expect(
         (
@@ -454,29 +475,15 @@ it.each([
                 .send({ state: "a".repeat(32) })
         ).status,
     ).toBe(401);
-    authState.allowed = true;
-    authState.mfa = false;
-    expect(
-        (
-            await request(app)
-                .post(path)
-                .send({ state: "a".repeat(32) })
-        ).status,
-    ).toBe(403);
     expect(startGoogleDriveOAuth).not.toHaveBeenCalled();
     expect(cancelGoogleDriveOAuth).not.toHaveBeenCalled();
 });
 
-it("requires authentication and MFA to disconnect Drive", async () => {
+it("requires authentication to disconnect Drive", async () => {
     authState.allowed = false;
     expect(
         (await request(app).delete("/user/integrations/google-drive")).status,
     ).toBe(401);
-    authState.allowed = true;
-    authState.mfa = false;
-    expect(
-        (await request(app).delete("/user/integrations/google-drive")).status,
-    ).toBe(403);
     expect(disconnectGoogleDrive).not.toHaveBeenCalled();
 });
 
@@ -492,12 +499,9 @@ describe("MCP read-only settings route", () => {
         expect(updateUserMcpConnector).toHaveBeenCalledWith("u1", "c1", { readOnly: true }, {});
     });
 
-    it("requires authentication and MFA before changing the mode", async () => {
+    it("requires authentication before changing the mode", async () => {
         authState.allowed = false;
         expect((await request(app).patch("/user/mcp-connectors/c1").send({ readOnly: false })).status).toBe(401);
-        authState.allowed = true;
-        authState.mfa = false;
-        expect((await request(app).patch("/user/mcp-connectors/c1").send({ readOnly: false })).status).toBe(403);
         expect(updateUserMcpConnector).not.toHaveBeenCalled();
     });
 });

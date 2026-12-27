@@ -180,7 +180,8 @@ describe("OpenAI Responses requests ask OpenAI not to store them", () => {
     expect(sentBodies(fetchMock)[0]).toMatchObject({ store: false });
   });
 
-  it("carries the reasoning itself, not a stored reference, into the next tool step", async () => {
+  it.each(["server", "desktop"])("carries reasoning into the next tool step through the %s transport", async (runtime) => {
+    vi.stubEnv("MIKE_DESKTOP_BACKEND", runtime === "desktop" ? "1" : "");
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(responsesToolCallStream("gpt-6.1-sol"))
@@ -212,6 +213,11 @@ describe("OpenAI Responses requests ask OpenAI not to store them", () => {
     });
 
     expect(result.fullText).toBe("Done.");
+    for (const [, init] of fetchMock.mock.calls) {
+      const headers = new Headers(init.headers);
+      expect(headers.get("user-agent") === "pi").toBe(runtime === "desktop");
+      expect(headers.get("authorization")).toBe("Bearer test-key");
+    }
     const [first, second] = sentBodies(fetchMock);
     for (const body of [first, second]) {
       expect(body.store).toBe(false);
@@ -266,6 +272,26 @@ describe("OpenAI Responses requests ask OpenAI not to store them", () => {
     });
 
     expect(sentBodies(fetchMock)[0]).toMatchObject({ store: false });
+  });
+});
+
+describe("desktop Ollama transport", () => {
+  it("streams from the selected model and preserves the endpoint's keyless request", async () => {
+    vi.stubEnv("MIKE_DESKTOP_BACKEND", "1");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://127.0.0.1:12345/v1");
+    vi.stubEnv("OLLAMA_API_KEY", "");
+    const fetchMock = vi.fn().mockResolvedValueOnce(chatCompletionsStream("Reviewed."));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const answer = await streamTurn("ollama/custom:local", { openai: "different-account-key" });
+    expect(answer.fullText).toBe("Reviewed.");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url.toString()).toBe("http://127.0.0.1:12345/v1/chat/completions");
+    const headers = new Headers(init.headers);
+    expect(headers.get("authorization")).toBeNull();
+    expect(headers.get("user-agent")).toBe("pi");
+    expect(sentBodies(fetchMock)[0]).toMatchObject({ model: "custom:local", stream: true });
   });
 });
 
