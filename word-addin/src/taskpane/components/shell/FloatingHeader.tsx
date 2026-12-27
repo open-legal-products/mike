@@ -192,7 +192,7 @@ export function FloatingHeader({
       </div>
 
       {section === "chat" ? (
-        <HeaderButtonsUI className="pointer-events-auto relative z-10 backdrop-blur-2xl">
+        <HeaderButtonsUI className="pointer-events-auto relative z-10">
           {hasActiveChat && (
             <HeaderButtonUI
               iconOnly
@@ -212,7 +212,7 @@ export function FloatingHeader({
           />
         </HeaderButtonsUI>
       ) : skillDetailOpen ? (
-        <HeaderButtonsUI className="pointer-events-auto relative z-10 backdrop-blur-2xl">
+        <HeaderButtonsUI className="pointer-events-auto relative z-10">
           <Dropdown
             open={skillActionsOpen}
             onOpenChange={setSkillActionsOpen}
@@ -247,7 +247,7 @@ export function FloatingHeader({
           </LiquidTextButton>
         </HeaderButtonsUI>
       ) : section === "history" ? (
-        <HeaderButtonsUI className="pointer-events-auto relative z-10 backdrop-blur-2xl">
+        <HeaderButtonsUI className="pointer-events-auto relative z-10">
           <HeaderButtonUI
             iconOnly
             onClick={onNewChat}
@@ -258,7 +258,7 @@ export function FloatingHeader({
           </HeaderButtonUI>
         </HeaderButtonsUI>
       ) : section === "skills" ? (
-        <HeaderButtonsUI className="pointer-events-auto relative z-10 backdrop-blur-2xl">
+        <HeaderButtonsUI className="pointer-events-auto relative z-10">
           <HeaderButtonUI
             iconOnly
             onClick={onNewSkill}
@@ -269,7 +269,7 @@ export function FloatingHeader({
           </HeaderButtonUI>
         </HeaderButtonsUI>
       ) : section === "actions" ? (
-        <HeaderButtonsUI className="pointer-events-auto relative z-10 backdrop-blur-2xl">
+        <HeaderButtonsUI className="pointer-events-auto relative z-10">
           <HeaderButtonUI
             iconOnly
             onClick={onNewQuickAction}

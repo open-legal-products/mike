@@ -6,30 +6,35 @@ import {
     type ReactNode,
     type Ref,
 } from "react";
+import { GlassBackdropUI } from "./GlassBackdropUI";
 import {
+    LIQUID_GLASS_CLEAR_CLASS,
     LIQUID_GLASS_HOVER_CLASS,
     LIQUID_GLASS_PRESSED_CLASS,
     LIQUID_GLASS_SUBTLE_CLASS,
 } from "./LiquidGlassUI";
 
 /**
- * A group of header buttons. The fill is translucent, so a caller that floats
- * the group over scrolling content adds its own `backdrop-blur-*`; in-flow
- * groups on the solid page background do not need one. A group already on a
- * glass surface (a page sheet) is `plain`: no pill of its own, only the
- * buttons' hover fills, at the same size.
+ * A group of header buttons on one capsule of clear glass, which blurs and
+ * bends whatever scrolls beneath it; callers add no `backdrop-blur-*`. A group
+ * already on a glass surface (a page sheet) is `plain`: no pill of its own,
+ * only the buttons' hover fills, at the same size.
  */
 export function HeaderButtonsUI({
     className = "",
     surface = "subtle",
+    children,
     ...props
 }: ComponentProps<"div"> & { surface?: "subtle" | "plain" }) {
     return (
         <div
             data-surface={surface}
-            className={`flex shrink-0 items-center gap-2 rounded-full px-1 py-1 ${surface === "subtle" ? LIQUID_GLASS_SUBTLE_CLASS : ""} ${className}`}
+            className={`flex shrink-0 items-center gap-2 rounded-full px-1 py-1 ${surface === "subtle" ? `relative isolate ${LIQUID_GLASS_SUBTLE_CLASS} ${LIQUID_GLASS_CLEAR_CLASS}` : ""} ${className}`}
             {...props}
-        />
+        >
+            {surface === "subtle" && <GlassBackdropUI lens />}
+            {children}
+        </div>
     );
 }
 

@@ -33,6 +33,7 @@ import {
     DropdownContent,
     DropdownItem,
     DropdownTrigger,
+    GlassBackdropUI,
     WorkspaceMenuUI,
 } from "@mike/ui";
 import { SidebarHeading } from "@/app/components/shared/SidebarHeading";
@@ -67,6 +68,7 @@ import { useViewedPlaybookRun } from "@/app/lib/playbookRunActivity";
 import { SidebarPlaybookRunItem } from "@/app/components/shared/SidebarPlaybookRunItem";
 import { notifyWorkspaceSwitched } from "@/app/hooks/useItemWorkspace";
 import {
+    LIQUID_GLASS_CLEAR_CLASS,
     LIQUID_GLASS_FLOAT_CLASS,
     LIQUID_GLASS_SELECTED_CLASS,
     LIQUID_GLASS_HOVER_CLASS,
@@ -522,6 +524,17 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                     aria-hidden="true"
                 />
             )}
+            {/* From md up the page sits beside the sidebar, not beneath it, so
+                this soft light is what its glass has to pick up. It ends at
+                the sidebar's own edge, before the page. */}
+            <div
+                aria-hidden="true"
+                data-slot="sidebar-ambient"
+                className={cn(
+                    "app-sidebar-ambient pointer-events-none absolute h-(--app-viewport-height) transition-[width] duration-300 max-md:hidden motion-reduce:transition-none",
+                    isOpen ? "w-[260px]" : "w-[58px]",
+                )}
+            />
             <div
                 className={cn(
                     // Collapsed, it is as wide as one 28px control inside
@@ -538,6 +551,7 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                     // pages do not set a gap of their own on that side.
                     "my-2 ml-2 mr-0 md:my-3 md:ml-3 md:mr-2 overflow-visible",
                     LIQUID_GLASS_FLOAT_CLASS,
+                    LIQUID_GLASS_CLEAR_CLASS,
                     // The one inset for everything in the sidebar. The header
                     // and the account button are their 28px controls' height,
                     // so the header's middle sits 18px down: level with the
@@ -545,6 +559,7 @@ export function AppSidebar({ isOpen, onToggle }: AppSidebarProps) {
                     "absolute z-[99] flex shrink-0 flex-col p-1 transition-all duration-300 motion-reduce:transition-none md:relative",
                 )}
             >
+                <GlassBackdropUI density="panel" />
                 {/* Toggle + Logo */}
                 {/* Fixed at the controls' height: while the sidebar opens, the
                     name briefly drops to its two-line setting (35px), and a row

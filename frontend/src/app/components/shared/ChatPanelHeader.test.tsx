@@ -335,7 +335,7 @@ describe("ChatPanelHeader", () => {
             screen.getByRole("button", { name: "New Chat" }).parentElement,
         ).toHaveClass(
             "liquid-glass-subtle",
-            "backdrop-blur-xl",
+            "liquid-glass-clear",
             "rounded-full",
         );
     });

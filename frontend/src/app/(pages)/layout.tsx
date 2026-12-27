@@ -124,14 +124,7 @@ export default function MikeLayout({
                                                 : "relative shrink-0 pb-2 pt-3",
                                         )}
                                     >
-                                        <HeaderButtonsUI
-                                            className={cn(
-                                                "pointer-events-auto",
-                                                // Only the chat page floats this
-                                                // bar over scrolling content.
-                                                isChatPage && "backdrop-blur-2xl",
-                                            )}
-                                        >
+                                        <HeaderButtonsUI className="pointer-events-auto">
                                             <HeaderButtonUI
                                                 iconOnly
                                                 onClick={handleSidebarToggle}

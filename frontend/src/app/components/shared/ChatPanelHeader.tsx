@@ -7,9 +7,11 @@ import { ChatSkeuoIcon } from "@/app/components/shared/AppSidebarSkeuoIcons";
 import { FormTextInput } from "@/app/components/ui/form-field";
 import {
     ChatHistoryDropdownUI,
+    GlassBackdropUI,
     type ChatHistoryDropdownItemUI,
 } from "@mike/ui";
 import {
+    LIQUID_GLASS_CLEAR_CLASS,
     LIQUID_GLASS_HOVER_CLASS,
     LIQUID_GLASS_SUBTLE_CLASS,
 } from "@/app/components/ui/liquid-surface";
@@ -17,7 +19,7 @@ import { cn } from "@/app/lib/utils";
 import { formatElapsedTime } from "@/app/lib/formatElapsedTime";
 import { chatActivityAt, sortChatsByActivity } from "@/app/lib/chatActivity";
 
-const HEADER_PILL_CLASS = `flex shrink-0 items-center gap-1 rounded-full px-1 py-0.5 ${LIQUID_GLASS_SUBTLE_CLASS} backdrop-blur-xl`;
+const HEADER_PILL_CLASS = `relative isolate flex shrink-0 items-center gap-1 rounded-full px-1 py-0.5 ${LIQUID_GLASS_SUBTLE_CLASS} ${LIQUID_GLASS_CLEAR_CLASS}`;
 const HEADER_PILL_BUTTON_CLASS = `flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-gray-500 transition-colors hover:text-gray-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${LIQUID_GLASS_HOVER_CLASS}`;
 
 type HistoryChat = Pick<Chat, "id" | "title"> &
@@ -172,6 +174,7 @@ export function ChatPanelHeader({
             <div className="pointer-events-auto relative min-w-0 shrink">
                 {titleEdit ? (
                     <div className={cn(HEADER_PILL_CLASS, "min-w-0")}>
+                        <GlassBackdropUI lens />
                         <FormTextInput
                             ref={titleInputRef}
                             variant="minimal"
@@ -197,6 +200,7 @@ export function ChatPanelHeader({
                     </div>
                 ) : (
                     <div className={cn(HEADER_PILL_CLASS, "min-w-0")}>
+                        <GlassBackdropUI lens />
                         <ChatHistoryDropdownUI
                             // The header's other buttons stay clickable
                             // while this is open, so opening another menu
@@ -245,6 +249,7 @@ export function ChatPanelHeader({
             {(currentChatId || actions || onClose) && (
                 <div className="pointer-events-auto flex shrink-0 items-center">
                     <div className={cn(HEADER_PILL_CLASS, "px-0.5")}>
+                        <GlassBackdropUI lens />
                         {currentChatId && (
                             <button
                                 type="button"

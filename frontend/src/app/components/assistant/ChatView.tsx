@@ -829,7 +829,7 @@ export function AssistantChatColumn({
                 />
             ) : null;
         return (
-            <HeaderButtonsUI className="pointer-events-auto backdrop-blur-2xl">
+            <HeaderButtonsUI className="pointer-events-auto">
                 {isNewChat ? (
                     // Nothing to leave yet, so the slot offers past chats.
                     historyMenu(

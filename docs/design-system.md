@@ -326,7 +326,8 @@ properties—background, border, and shadow—through light/dark CSS variables i
 flat tier uses a solid fill so broad surfaces and sticky table cells render as
 one continuous plane. The float tier is also solid so menus and persistent
 chrome fully obscure content beneath them; subtle and overlay tiers retain
-their translucency where depth or underlying content matters.
+their translucency where depth or underlying content matters. Every tier is lit
+from the top left: a bright hairline on that edge, a softer one on the opposite.
 Elevation is centralized in
 `packages/ui/styles/LiquidGlassUI.css`, with class-name constants exported
 from `@mike/ui` (`packages/ui/src/LiquidGlassUI.ts`). Do not write a new
@@ -338,6 +339,7 @@ Use the lowest tier that communicates the required depth:
 | Material | Class | Use for |
 | --- | --- | --- |
 | Flat | `liquid-glass-flat` | Solid-fill assistant response/message surfaces, tables, glass cards, and signup/login/onboarding cards. |
+| Clear modifier | `liquid-glass-clear` | Chrome that content shows through: header button groups (`HeaderButtonsUI`, `ChatPanelHeader`) and `AppSidebar`. See "Clear glass" below. |
 | Subtle | `liquid-glass-subtle` | Modal inputs, dropdown triggers, tab pills, PageHeader actions, and search/select controls. |
 | Float | `liquid-glass-float` | Solid-fill open dropdowns/submenus, `AppSidebar`, the tabular review's sheet (`PageSheet`), and persistent app/assistant/document/tabular side panels. Uses the original AppSidebar shadow depth. |
 | Modal | `liquid-glass-modal` | The modal frame only; modal contents use the appropriate general tier. |
@@ -380,6 +382,26 @@ Compose the material classes through the established primitives and constants:
   `components/ui/liquid-surface.ts` — panels and tables
 - `DropdownContent` / `DropdownSurface` — menus
 - `GlassIconButtonUI` — circular icon buttons
+
+### Clear glass
+
+Clear glass blurs lightly, deepens the colour behind it and, on compact
+controls, bends it at the rim. Add `LIQUID_GLASS_CLEAR_CLASS` to a tier's class
+on a positioned element that is its own stacking context, and make
+`GlassBackdropUI` its first child; that child draws the fill, rim and blur.
+
+- Do not add a `backdrop-blur-*` to the surface. It would leave the child
+  nothing to sample, and would re-anchor any `position: fixed` descendant.
+- `lens` turns the bending on. It is for compact pills: the map is redrawn
+  whenever the surface changes size. Only Chromium (including Word on Windows)
+  draws it; Safari and Firefox show the same glass without it.
+- `density="panel"` is thicker glass for a surface that holds rows of text.
+- Hover and selected fills inside the surface become translucent on their own.
+- With `prefers-reduced-transparency` the surface is solid.
+
+From md up the sidebar sits beside the page, with nothing beneath it, so
+`AppSidebar` draws a faint light behind itself (`--app-sidebar-ambient`). It
+fades out before the page, whose sticky table cells are opaque.
 
 ### Dropdowns
 

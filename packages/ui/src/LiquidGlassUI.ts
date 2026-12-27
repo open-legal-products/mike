@@ -18,6 +18,12 @@ export const LIQUID_GLASS_TRANSLUCENT_EVEN_CLASS =
     `${LIQUID_GLASS_TRANSLUCENT_CLASS} liquid-glass-translucent-even`;
 export const LIQUID_GLASS_TRANSLUCENT_ACTION_CLASS =
     `${LIQUID_GLASS_TRANSLUCENT_CLASS} liquid-glass-translucent-action`;
+/**
+ * Clear glass, for chrome that content shows through: header button groups
+ * and the app sidebar. Added to a tier's class, on a positioned element whose
+ * first child is `GlassBackdropUI`, which draws the glass itself.
+ */
+export const LIQUID_GLASS_CLEAR_CLASS = "liquid-glass-clear";
 export const LIQUID_GLASS_HOVER_CLASS = "liquid-glass-hover";
 export const LIQUID_GLASS_SELECTED_CLASS = "liquid-glass-selected";
 export const LIQUID_GLASS_PRESSED_CLASS = "liquid-glass-pressed";

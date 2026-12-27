@@ -11,19 +11,21 @@
     /* Tier 1: broad, relatively flat surfaces such as tables and messages. */
     --liquid-glass-shadow-flat:
         0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1),
-        inset 0 1px 0 rgba(255, 255, 255, 0.55);
+        inset 1px 1px 0.5px -0.25px #fff,
+        inset -1px -1px 0.5px -0.25px rgba(255, 255, 255, 0.8);
 
     /* Tier 2: compact controls that need a soft, tactile bevel. */
     --liquid-glass-shadow-subtle:
-        0 3px 9px rgba(15, 23, 42, 0.052),
-        inset 0 1px 0 rgba(255, 255, 255, 0.86),
-        inset 0 -1px 0 rgba(255, 255, 255, 0.58);
+        0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 3px 9px rgba(15, 23, 42, 0.06),
+        inset 1px 1px 0.5px -0.25px #fff,
+        inset -1px -1px 0.5px -0.25px rgba(255, 255, 255, 0.85);
 
-    /* Tier 3: persistent app chrome, using the original AppSidebar depth. */
+    /* Tier 3: menus, side panels and other persistent app chrome. */
     --liquid-glass-shadow-float:
         0 -1px 6px rgba(15, 23, 42, 0.034),
-        0 4px 9px rgba(15, 23, 42, 0.074),
-        inset 0 1px 0 rgba(255, 255, 255, 0.85);
+        0 0 0 0.5px rgba(15, 23, 42, 0.07), 0 6px 20px rgba(15, 23, 42, 0.09),
+        inset 1px 1px 0.5px -0.25px #fff,
+        inset -1px -1px 0.5px -0.25px rgba(255, 255, 255, 0.9);
 
     /* Modal frames sit above every general elevation tier. */
     --liquid-glass-shadow-modal:
@@ -36,21 +38,54 @@
     --liquid-glass-translucent-background-action-hover: rgba(255, 255, 255, 0.45);
     --liquid-glass-translucent-border: rgba(255, 255, 255, 0.65);
     --liquid-glass-shadow-translucent:
-        0 4px 10px rgba(15, 23, 42, 0.09),
-        inset 0 1px 0 rgba(255, 255, 255, 0.85),
-        inset 0 -6px 14px rgba(255, 255, 255, 0.18);
+        var(--liquid-glass-clear-shadow), var(--liquid-glass-clear-rim);
     /* No insets, and the same edge all round: buttons that fill a small
        surface would otherwise look closer to its top than to its bottom. */
     --liquid-glass-shadow-translucent-even:
         0 0 0 1px rgba(15, 23, 42, 0.05), 0 2px 10px rgba(15, 23, 42, 0.09);
     --liquid-glass-shadow-translucent-action:
-        0 5px 16px rgba(15, 23, 42, 0.13),
-        inset 0 1px 0 rgba(255, 255, 255, 0.75),
-        inset 0 -8px 18px rgba(255, 255, 255, 0.26);
+        var(--liquid-glass-clear-shadow), var(--liquid-glass-clear-rim);
     --liquid-glass-shadow-translucent-action-hover:
-        0 7px 20px rgba(15, 23, 42, 0.16),
-        inset 0 1px 0 rgba(255, 255, 255, 0.85),
-        inset 0 -8px 18px rgba(255, 255, 255, 0.32);
+        0 7px 22px rgba(15, 23, 42, 0.16), var(--liquid-glass-clear-rim);
+
+    /* Clear glass: header button groups and the app sidebar. A thin fill, a
+       tight blur that keeps the shapes behind it, and richer colour. */
+    --liquid-glass-clear-fill: linear-gradient(
+        160deg,
+        rgba(255, 255, 255, 0.62),
+        rgba(255, 255, 255, 0.34) 45%,
+        rgba(255, 255, 255, 0.5)
+    );
+    --liquid-glass-clear-blur: blur(7px);
+    /* Less blur under the lens, or the bent content could not be seen. */
+    --liquid-glass-clear-lens-blur: blur(3px);
+    --liquid-glass-clear-tone: saturate(1.6);
+    /* A panel of text over the page (the sidebar on a small screen): thicker,
+       so its rows stay readable whatever is behind them. */
+    --liquid-glass-clear-panel-fill: linear-gradient(
+        165deg,
+        rgba(255, 255, 255, 0.74),
+        rgba(255, 255, 255, 0.54) 40%,
+        rgba(255, 255, 255, 0.64)
+    );
+    --liquid-glass-clear-panel-blur: blur(16px);
+    /* Light falls from the top left: it catches that edge, leaves by the
+       opposite one, and spreads a little inside both. */
+    --liquid-glass-clear-rim:
+        inset 1px 1px 0.5px -0.25px #fff,
+        inset -1px -1px 0.5px -0.25px rgba(255, 255, 255, 0.9),
+        inset 0 0 0 0.5px rgba(255, 255, 255, 0.7),
+        inset 2px 3px 6px -2px rgba(255, 255, 255, 0.9),
+        inset -2px -3px 6px -3px rgba(15, 23, 42, 0.12);
+    --liquid-glass-clear-shadow:
+        0 0 0 0.5px rgba(15, 23, 42, 0.09), 0 1px 2px rgba(15, 23, 42, 0.05),
+        0 6px 20px rgba(15, 23, 42, 0.1);
+    --liquid-glass-clear-hover: rgba(15, 23, 42, 0.055);
+    --liquid-glass-clear-selected: rgba(15, 23, 42, 0.08);
+    --liquid-glass-clear-solid: #fdfdfe;
+    --app-sidebar-ambient:
+        radial-gradient(130% 45% at 0% 0%, rgba(0, 136, 255, 0.11), transparent),
+        radial-gradient(130% 50% at 0% 100%, rgba(99, 102, 241, 0.1), transparent);
 }
 
 .dark {
@@ -65,13 +100,15 @@
 
     --liquid-glass-shadow-flat:
         0 1px 3px rgba(0, 0, 0, 0.24), 0 1px 2px rgba(0, 0, 0, 0.18),
-        inset 0 1px 0 rgba(255, 255, 255, 0.04);
+        inset 1px 1px 0.5px -0.25px rgba(255, 255, 255, 0.12),
+        inset -1px -1px 0.5px -0.25px rgba(255, 255, 255, 0.06);
     --liquid-glass-shadow-subtle:
-        0 4px 10px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.07),
-        inset 0 -1px 0 rgba(0, 0, 0, 0.32);
+        0 4px 10px rgba(0, 0, 0, 0.3), inset 1px 1px 0.5px -0.25px rgba(255, 255, 255, 0.2),
+        inset -1px -1px 0.5px -0.25px rgba(255, 255, 255, 0.1);
     --liquid-glass-shadow-float:
         0 -1px 6px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.28),
-        inset 0 1px 0 rgba(255, 255, 255, 0.05);
+        inset 1px 1px 0.5px -0.25px rgba(255, 255, 255, 0.2),
+        inset -1px -1px 0.5px -0.25px rgba(255, 255, 255, 0.1);
     --liquid-glass-shadow-modal:
         0 22px 64px rgba(0, 0, 0, 0.52), 0 8px 20px rgba(0, 0, 0, 0.34),
         inset 0 1px 0 rgba(255, 255, 255, 0.06);
@@ -80,15 +117,40 @@
     --liquid-glass-translucent-background-action-hover: rgba(31, 41, 54, 0.78);
     --liquid-glass-translucent-border: rgba(148, 163, 184, 0.2);
     --liquid-glass-shadow-translucent:
-        0 8px 22px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.08),
-        inset 0 -6px 14px rgba(0, 0, 0, 0.18);
+        var(--liquid-glass-clear-shadow), var(--liquid-glass-clear-rim);
     --liquid-glass-shadow-translucent-even: 0 2px 14px rgba(0, 0, 0, 0.34);
     --liquid-glass-shadow-translucent-action:
-        0 8px 22px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.07),
-        inset 0 -8px 18px rgba(0, 0, 0, 0.24);
+        var(--liquid-glass-clear-shadow), var(--liquid-glass-clear-rim);
     --liquid-glass-shadow-translucent-action-hover:
-        0 10px 28px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.1),
-        inset 0 -8px 18px rgba(0, 0, 0, 0.3);
+        0 10px 28px rgba(0, 0, 0, 0.46), var(--liquid-glass-clear-rim);
+
+    --liquid-glass-clear-fill: linear-gradient(
+        160deg,
+        rgba(148, 163, 184, 0.2),
+        rgba(51, 65, 85, 0.22) 45%,
+        rgba(100, 116, 139, 0.2)
+    );
+    --liquid-glass-clear-panel-fill: linear-gradient(
+        165deg,
+        rgba(38, 48, 63, 0.78),
+        rgba(20, 27, 37, 0.74) 40%,
+        rgba(27, 35, 47, 0.76)
+    );
+    --liquid-glass-clear-tone: saturate(1.8) brightness(0.8);
+    --liquid-glass-clear-rim:
+        inset 1px 1px 0.5px -0.25px rgba(255, 255, 255, 0.42),
+        inset -1px -1px 0.5px -0.25px rgba(255, 255, 255, 0.26),
+        inset 0 0 0 0.5px rgba(255, 255, 255, 0.12),
+        inset 2px 3px 6px -2px rgba(255, 255, 255, 0.12),
+        inset -2px -3px 6px -3px rgba(0, 0, 0, 0.4);
+    --liquid-glass-clear-shadow:
+        0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 8px 24px rgba(0, 0, 0, 0.38);
+    --liquid-glass-clear-hover: rgba(255, 255, 255, 0.08);
+    --liquid-glass-clear-selected: rgba(255, 255, 255, 0.13);
+    --liquid-glass-clear-solid: #171e28;
+    --app-sidebar-ambient:
+        radial-gradient(130% 45% at 0% 0%, rgba(0, 136, 255, 0.15), transparent),
+        radial-gradient(130% 50% at 0% 100%, rgba(99, 102, 241, 0.14), transparent);
 }
 
 .liquid-glass-flat {
@@ -129,7 +191,7 @@
 
 .liquid-glass-translucent {
     box-shadow: var(--liquid-glass-shadow-translucent);
-    backdrop-filter: blur(40px);
+    backdrop-filter: blur(14px) saturate(1.8);
 }
 
 .liquid-glass-translucent-even {
@@ -144,7 +206,7 @@
 .liquid-glass-translucent-action {
     background: var(--liquid-glass-translucent-background-action);
     box-shadow: var(--liquid-glass-shadow-translucent-action);
-    backdrop-filter: blur(24px);
+    backdrop-filter: blur(6px) saturate(1.8);
 }
 
 :where(.liquid-glass-translucent-action) {
@@ -154,4 +216,46 @@
 .liquid-glass-translucent-action:hover {
     background: var(--liquid-glass-translucent-background-action-hover);
     box-shadow: var(--liquid-glass-shadow-translucent-action-hover);
+}
+
+/* Clear glass. The surface keeps only its shadow; its GlassBackdropUI child
+   draws the rest. Unlayered and after the tiers, so it wins over them. */
+.liquid-glass-clear {
+    --liquid-glass-hover-background: var(--liquid-glass-clear-hover);
+    --liquid-glass-selected-background: var(--liquid-glass-clear-selected);
+    border-color: transparent;
+    background: transparent;
+    box-shadow: var(--liquid-glass-clear-shadow);
+}
+
+/* Behind the contents and over the surface's own 1px border. */
+.liquid-glass-backdrop {
+    position: absolute;
+    z-index: -1;
+    inset: -1px;
+    border-radius: inherit;
+    pointer-events: none;
+    background: var(--liquid-glass-clear-fill);
+    box-shadow: var(--liquid-glass-clear-rim);
+    backdrop-filter: var(--liquid-glass-clear-blur) var(--liquid-glass-clear-tone);
+}
+
+.liquid-glass-backdrop[data-density="panel"] {
+    background: var(--liquid-glass-clear-panel-fill);
+    backdrop-filter: var(--liquid-glass-clear-panel-blur) var(--liquid-glass-clear-tone);
+}
+
+/* No glass for those who ask for less of it. */
+@media (prefers-reduced-transparency: reduce) {
+    .liquid-glass-backdrop,
+    .liquid-glass-backdrop[data-density="panel"] {
+        background: var(--liquid-glass-clear-solid);
+        /* The lens is an inline style. */
+        backdrop-filter: none !important;
+    }
+}
+
+.app-sidebar-ambient {
+    background: var(--app-sidebar-ambient);
+    mask-image: linear-gradient(to right, black 80%, transparent);
 }
