@@ -17,31 +17,44 @@ import { getRedisProducerConnection, withRedisTimeout, watchQueueErrors } from "
  */
 export const APP_JOBS_QUEUE = "app-jobs";
 
+/**
+ * Text extraction has a queue and a worker of its own. A process reads one
+ * document at a time, so a bulk upload's deliveries would fill every slot of
+ * the shared worker waiting for that turn, and hold up exports and deletions.
+ */
+export const TEXT_JOBS_QUEUE = "app-jobs-text";
+
+function queueNameFor(kind: string | undefined): string {
+    return kind === "document.extract_text" ? TEXT_JOBS_QUEUE : APP_JOBS_QUEUE;
+}
+
 export interface AppJobDelivery {
     /** db_jobs.id to claim and run. */
     dbJobId: string;
 }
 
-let queue: Queue<AppJobDelivery> | null = null;
-let queueConnection: IORedis | null = null;
+const queues = new Map<
+    string,
+    { queue: Queue<AppJobDelivery>; connection: IORedis }
+>();
 
-export function getAppJobsQueue(): Queue<AppJobDelivery> {
+export function getAppJobsQueue(
+    name: string = APP_JOBS_QUEUE,
+): Queue<AppJobDelivery> {
     // The producer connection is replaced when it wedges (see connection.ts);
     // a Queue still holding the dead client can never deliver again, so
     // compare identity on every call and rebuild on a fresh connection.
     const connection = getRedisProducerConnection();
-    if (queue && queueConnection !== connection) {
-        const stale = queue;
-        queue = null;
+    const current = queues.get(name);
+    if (current?.connection === connection) return current.queue;
+    if (current) {
         void Promise.resolve()
-            .then(() => stale.close())
+            .then(() => current.queue.close())
             .catch(() => {});
     }
-    if (!queue) {
-        queue = new Queue<AppJobDelivery>(APP_JOBS_QUEUE, { connection });
-        watchQueueErrors(queue, "producer", APP_JOBS_QUEUE);
-        queueConnection = connection;
-    }
+    const queue = new Queue<AppJobDelivery>(name, { connection });
+    watchQueueErrors(queue, "producer", name);
+    queues.set(name, { queue, connection });
     return queue;
 }
 
@@ -49,16 +62,17 @@ export function getAppJobsQueue(): Queue<AppJobDelivery> {
  * Deliver one db_jobs row id, optionally delayed (used to redeliver a retry
  * at its backoff time). The jobId carries the attempt so a retry's delivery
  * never dedupes against a still-draining earlier delivery of the same row.
+ * Pass the row's `kind` where it may be one with a queue of its own.
  */
 export function enqueueAppJobDelivery(
     dbJobId: string,
-    opts?: { delayMs?: number; attempt?: number },
+    opts?: { delayMs?: number; attempt?: number; kind?: string },
 ) {
     // Deadline-bounded: this runs on request threads (chat audit fan-out,
     // account deletion, export scheduling). The db_jobs row is already
     // committed, so a timeout here costs latency on the job, never the job.
     return withRedisTimeout("app-jobs delivery", () =>
-        getAppJobsQueue().add(
+        getAppJobsQueue(queueNameFor(opts?.kind)).add(
             "deliver",
             { dbJobId },
             {
@@ -76,8 +90,7 @@ export function enqueueAppJobDelivery(
 }
 
 export async function closeAppJobsQueue(): Promise<void> {
-    if (queue) {
-        await queue.close();
-        queue = null;
-    }
+    const open = [...queues.values()];
+    queues.clear();
+    await Promise.all(open.map(({ queue }) => queue.close()));
 }

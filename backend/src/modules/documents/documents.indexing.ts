@@ -3,7 +3,7 @@ import { downloadFile, storageBackendKind, storageFailureClass } from "../../lib
 import { EXTRACTION_MAX_BYTES, ExtractionLimitError, ExtractionBusyError, ExtractionParseError, withBackgroundExtraction } from "../../lib/extraction/isolated";
 import { selectInBatches } from "../../lib/batchedQuery";
 import { redisEnabled } from "../../lib/dbq/driver";
-import { deliverDbJobs } from "../../lib/dbq/enqueue";
+import { enqueueAppJobDelivery } from "../../lib/queue/appJobsQueue";
 import { DbJobDeferredError, type Db, type DbJob } from "../../lib/dbq/types";
 import { NonRetryableJobError } from "../../lib/dbq/runner";
 import { AppError } from "../../lib/appError";
@@ -176,17 +176,29 @@ const TEXT_JOB_DELIVERY_DELAY_MS = 2_250;
  * leaves a new document unindexed for up to a minute. Never throws.
  */
 export async function startDocumentTextWork(db: Db, versionIds: string[]): Promise<void> {
+  if (process.env.DB_JOBS_ENABLED === "false") {
+    await processDocumentTextInline(db, versionIds)
+      .catch((err) => logError("document-text", safeError(err)));
+  } else if (redisEnabled()) {
+    // Not awaited: the version is saved, and a Redis that does not answer
+    // must not hold up the request that saved it, let alone one saving many.
+    void deliverTextJobs(db, versionIds);
+  }
+}
+
+async function deliverTextJobs(db: Db, versionIds: string[]): Promise<void> {
   try {
-    if (process.env.DB_JOBS_ENABLED === "false") return await processDocumentTextInline(db, versionIds);
-    if (!redisEnabled()) return;
     const jobs = await selectInBatches<{ id: string }>("document text jobs", versionIds, (batch) =>
       db.from("db_jobs").select("id")
         .eq("kind", "document.extract_text").eq("status", "pending")
         // One that has run before waits for its retry, which is delivered already.
         .eq("attempts", 0)
         .in("payload->>versionId", batch));
-    await deliverDbJobs("document.extract_text", jobs.map((job) => job.id), TEXT_JOB_DELIVERY_DELAY_MS);
+    await Promise.all(jobs.map((job) => enqueueAppJobDelivery(job.id, {
+      delayMs: TEXT_JOB_DELIVERY_DELAY_MS, kind: "document.extract_text",
+    })));
   } catch (err) {
+    // The poller runs what was not delivered.
     logError("document-text", safeError(err));
   }
 }

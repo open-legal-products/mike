@@ -9,9 +9,7 @@ import { contentSha256 } from "../../lib/documentVersions";
 import { deleteFileBestEffort, downloadFile, uploadFile } from "../../lib/storage";
 import type { Db } from "../../lib/supabase";
 import { profileAttributionName } from "../../lib/userLookup";
-import { processDocumentTextInline } from "./documents.indexing";
-import { logError } from "../../lib/log";
-import { safeError } from "../../lib/safeError";
+import { startDocumentTextWork } from "./documents.indexing";
 
 /**
  * The publication RPC was called and its commit outcome is unknown. Nothing
@@ -214,10 +212,9 @@ export async function publishDocumentReview(db: Db, args: {
   // without this upload, and `missing`/`terminal` wrote nothing.
   if (!reconciled && result.disposition !== "published") await discardUpload();
   if (result.run?.status === "completed" && typeof result.run.edited_version_id === "string") {
-    // The SQL transaction queues extraction. Inline installations still need
-    // to perform it, but an indexing fault cannot undo a saved review.
-    await processDocumentTextInline(db, [result.run.edited_version_id])
-      .catch((error) => logError("document-text", safeError(error)));
+    // The SQL transaction queues extraction. An indexing fault cannot undo a
+    // saved review: this never throws.
+    await startDocumentTextWork(db, [result.run.edited_version_id]);
   }
   return result;
 }

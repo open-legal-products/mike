@@ -185,6 +185,7 @@ describe("retry redelivery", () => {
         expect(enqueueAppJobDelivery).toHaveBeenCalledWith("row-1", {
             delayMs: 30_000,
             attempt: 1,
+            kind: "test.kind",
         });
     });
 });

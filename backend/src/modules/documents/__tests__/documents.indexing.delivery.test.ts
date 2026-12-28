@@ -1,15 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { scriptedDb } from "../../../__tests__/helpers/scriptedDb";
 
-const { enqueueAppJobDelivery, reportError } = vi.hoisted(() => ({
-  enqueueAppJobDelivery: vi.fn(),
-  reportError: vi.fn(),
-}));
+const enqueueAppJobDelivery = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/queue/appJobsQueue", () => ({ enqueueAppJobDelivery }));
-vi.mock("../../../lib/observability/sentry", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../lib/observability/sentry")>()),
-  reportError,
-}));
 
 import { createDocumentVersion, createDocumentVersions, updateDocumentVersion } from "../documents.lifecycle";
 
@@ -20,7 +13,6 @@ beforeEach(() => {
   vi.stubEnv("QUEUE_DRIVER", "redis");
   vi.spyOn(console, "error").mockImplementation(() => {});
   enqueueAppJobDelivery.mockReset().mockResolvedValue(undefined);
-  reportError.mockReset();
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -31,6 +23,7 @@ describe("delivery of the text jobs the database queues", () => {
   it("delivers a new version's job, after the two seconds the database holds it", async () => {
     const fake = scriptedDb([created, { table: "db_jobs", data: [{ id: "job-1" }] }]);
     await createDocumentVersion(fake.db, version);
+    await vi.waitFor(() => expect(enqueueAppJobDelivery).toHaveBeenCalledTimes(1));
     expect(fake.calls[1].filters).toEqual(
       expect.arrayContaining([
         ["eq", "kind", "document.extract_text"],
@@ -39,7 +32,7 @@ describe("delivery of the text jobs the database queues", () => {
         ["in", "payload->>versionId", ["v1"]],
       ]),
     );
-    expect(enqueueAppJobDelivery).toHaveBeenCalledExactlyOnceWith("job-1", { delayMs: 2_250 });
+    expect(enqueueAppJobDelivery).toHaveBeenCalledWith("job-1", { delayMs: 2_250, kind: "document.extract_text" });
     fake.done();
   });
 
@@ -49,7 +42,8 @@ describe("delivery of the text jobs the database queues", () => {
       { table: "db_jobs", data: [{ id: "job-1" }, { id: "job-2" }] },
     ]);
     await createDocumentVersions(fake.db, [version, version]);
-    expect(enqueueAppJobDelivery.mock.calls.map(([id]) => id)).toEqual(["job-1", "job-2"]);
+    await vi.waitFor(() =>
+      expect(enqueueAppJobDelivery.mock.calls.map(([id]) => id)).toEqual(["job-1", "job-2"]));
     fake.done();
   });
 
@@ -61,7 +55,7 @@ describe("delivery of the text jobs the database queues", () => {
       { table: "db_jobs", data: [{ id: "job-1" }] },
     ]);
     await updateDocumentVersion(replaced.db, "doc", "v1", { content_sha256: "new" });
-    expect(enqueueAppJobDelivery).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(enqueueAppJobDelivery).toHaveBeenCalledTimes(1));
     replaced.done();
 
     const renamed = scriptedDb([
@@ -81,19 +75,28 @@ describe("delivery of the text jobs the database queues", () => {
     fake.done();
   });
 
-  it("still reports the version created when the delivery fails", async () => {
-    enqueueAppJobDelivery.mockRejectedValue(new Error("Connection is closed."));
+  it("does not hold up the write for a Redis that never answers", async () => {
+    enqueueAppJobDelivery.mockReturnValue(new Promise(() => {}));
     const fake = scriptedDb([created, { table: "db_jobs", data: [{ id: "job-1" }] }]);
     expect(await createDocumentVersion(fake.db, version)).toEqual({ data: { id: "v1" }, error: null });
-    expect(reportError).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "queue.enqueue_failed" }),
-      expect.objectContaining({ tags: expect.objectContaining({ job_kind: "document.extract_text" }) }),
-    );
+    await vi.waitFor(() => expect(enqueueAppJobDelivery).toHaveBeenCalledTimes(1));
   });
 
-  it("still reports the version created when its job cannot be looked up", async () => {
-    const fake = scriptedDb([created, { table: "db_jobs", error: { code: "57014", message: "timeout" } }]);
+  it.each([
+    ["the delivery fails", { data: [{ id: "job-1" }] }],
+    ["the job cannot be looked up", { error: { code: "57014", message: "timeout" } }],
+  ])("logs it, and leaves the job to the poller, when %s", async (_what, lookup) => {
+    enqueueAppJobDelivery.mockRejectedValue(new Error("Connection is closed."));
+    const fake = scriptedDb([created, { table: "db_jobs", ...lookup }]);
     expect(await createDocumentVersion(fake.db, version)).toEqual({ data: { id: "v1" }, error: null });
-    expect(enqueueAppJobDelivery).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(console.error).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps the version when reading it inline fails, for a deployment without workers", async () => {
+    vi.stubEnv("DB_JOBS_ENABLED", "false");
+    const fake = scriptedDb([created, { table: "db_jobs", error: { code: "57014", message: "sensitive detail" } }]);
+    expect(await createDocumentVersion(fake.db, version)).toEqual({ data: { id: "v1" }, error: null });
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain("sensitive detail");
+    fake.done();
   });
 });

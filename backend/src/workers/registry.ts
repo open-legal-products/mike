@@ -62,7 +62,7 @@ export const WORKER_REGISTRY: WorkerDescriptor[] = [
         // those jobs otherwise.
         name: "app-jobs",
         enabled: redisEnabled,
-        create: () => void createAppJobsWorker(),
+        create: createAppJobsWorker,
         stop: stopAppJobsWorker,
         closeQueue: closeAppJobsQueue,
     },
