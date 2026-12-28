@@ -83,7 +83,8 @@ export const duckduckgo: SearchService<null> = {
     maxQueryChars: 400,
     rejectedStatuses: [],
     // DuckDuckGo answers quick successive requests from one address with its
-    // bot check, so a person's searches are spaced well apart.
+    // bot check, so a person's searches are spaced well apart. The
+    // spacing is a cautious guess, not a limit DuckDuckGo has stated.
     requestSpacingMs: 2_000,
 
     async search(query, _apiKey, deps) {

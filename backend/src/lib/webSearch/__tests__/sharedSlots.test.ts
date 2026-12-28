@@ -42,6 +42,22 @@ beforeEach(() => {
 });
 
 describe("search pacing shared through Redis", () => {
+    it("holds the other processes back too after a refusal, by the limit it stated", async () => {
+        evalScript.mockImplementation(async (...args: unknown[]) => args.at(-1));
+        const { search, fetch } = await harness();
+        fetch.mockResolvedValueOnce(
+            new Response(JSON.stringify({ error: { code: "RATE_LIMITED" } }), {
+                status: 429,
+                headers: { "x-ratelimit-limit": "1, 0", "x-ratelimit-reset": "2, 0" },
+            }),
+        );
+        await search();
+        // Spacing, longest wait, not before.
+        expect(evalScript.mock.calls.map((args) => args.slice(-3))).toEqual([
+            [22, 10_000, 0], [1_100, 10_000, 2_000],
+        ]);
+    });
+
     it("waits for the turn Redis gives, though this process has not searched", async () => {
         evalScript.mockResolvedValue(3_300);
         const { search, sleep, fetch } = await harness();
@@ -62,7 +78,7 @@ describe("search pacing shared through Redis", () => {
         evalScript.mockRejectedValue(new Error("Stream isn't writeable"));
         const { search, sleep } = await harness();
         for (let i = 0; i < 3; i++) await search();
-        expect(slept(sleep)).toEqual([1_100, 2_200]);
+        expect(slept(sleep)).toEqual([22, 44]);
         expect(evalScript).toHaveBeenCalledTimes(1);
     });
 
@@ -71,7 +87,7 @@ describe("search pacing shared through Redis", () => {
         const { search, sleep } = await harness();
         await search();
         await search();
-        expect(slept(sleep)).toEqual([2_000, 3_100]);
+        expect(slept(sleep)).toEqual([2_000, 2_022]);
     });
 
     it("asks Redis nothing when it is not in use", async () => {
@@ -79,7 +95,7 @@ describe("search pacing shared through Redis", () => {
         const { search, sleep } = await harness();
         await search();
         await search();
-        expect(slept(sleep)).toEqual([1_100]);
+        expect(slept(sleep)).toEqual([22]);
         expect(evalScript).not.toHaveBeenCalled();
     });
 
@@ -89,10 +105,10 @@ describe("search pacing shared through Redis", () => {
         await Promise.all([search(), search(), search()]);
         redisEnabled.mockReturnValue(true);
         evalScript.mockImplementation(async (...args: unknown[]) => args.at(-1));
-        clock += 100;
+        clock += 10;
         await search();
-        // Three turns, 1.1 s apart, of which the first began 100 ms ago.
-        expect(slept(sleep)).toEqual([1_100, 2_200, 3_200]);
+        // Three turns, 22 ms apart, of which the first began 10 ms ago.
+        expect(slept(sleep)).toEqual([22, 44, 56]);
     });
 
     it("paces in this process when no connection is made in time", async () => {
@@ -100,7 +116,7 @@ describe("search pacing shared through Redis", () => {
         const { search, sleep } = await harness();
         await search();
         await search();
-        expect(slept(sleep)).toEqual([1_100]);
+        expect(slept(sleep)).toEqual([22]);
         expect(evalScript).not.toHaveBeenCalled();
         expect(connected).toHaveBeenCalledTimes(1);
     });
@@ -111,7 +127,7 @@ describe("search pacing shared through Redis", () => {
         await search();
         await search();
         expect(evalScript).toHaveBeenCalledTimes(1);
-        expect(slept(sleep)).toEqual([1_100]);
+        expect(slept(sleep)).toEqual([22]);
     });
 
     it("counts the wait for the searches ahead towards the limit", async () => {
@@ -124,8 +140,8 @@ describe("search pacing shared through Redis", () => {
         expect(settled.map(({ status }) => status)).toEqual([
             "fulfilled", "fulfilled", "rejected", "rejected",
         ]);
-        // 2 s were left for the third, whose turn was 2.2 s away: not asked.
-        expect(evalScript.mock.calls.map((args) => args.at(-2))).toEqual([10_000, 6_000]);
+        // The third's answer came after its ten seconds; the fourth never asked.
+        expect(evalScript.mock.calls.map((args) => args.at(-2))).toEqual([10_000, 6_000, 2_000]);
     });
 
     it("takes no turn for a search canceled while it queued", async () => {

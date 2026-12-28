@@ -19,8 +19,7 @@ const TIMEOUT_MS = 500;
 /**
  * How late the answer may be. The wait it gives runs from when Redis wrote it,
  * so a search goes out that much late and the next one, booked by the same
- * clock, too soon after it. Services are spaced this much wider than their
- * limit (requestSpacingMs), so up to here that does no harm.
+ * clock, too soon after it.
  */
 const MAX_REPLY_MS = 100;
 /** After a failure, how long searches pace locally instead of each waiting. */
@@ -46,8 +45,9 @@ const outage = createPollFailureGate({
 
 /**
  * Take the next turn at a service, `notBeforeMs` from now at the earliest: how
- * many milliseconds away it is, "full" when that is more than `maxWaitMs`, or null when Redis is not in use or did
- * not answer and the caller must pace itself. Never throws.
+ * many milliseconds away it is, "full" when that is more than `maxWaitMs`, or
+ * null when Redis is not in use or did not answer and the caller must pace
+ * itself. Never throws.
  */
 export async function reserveSharedSlot(
     slotKey: string,

@@ -30,48 +30,82 @@ type Deps = {
     reserveShared?: typeof reserveSharedSlot;
 };
 
+/** The searches of this process that share a limit: a key's, or a keyless service's. */
+type Line = {
+    spacingMs: number;
+    /** When the next one may go, as far as this process knows. */
+    nextAt: number;
+    /** Those that have not gone yet, and the last of them. */
+    waiting: number;
+    last: Promise<void>;
+};
+
+const NOBODY = Promise.resolve();
+
+/** Settles as `work` does, or as soon as `signal` aborts. */
+async function unlessAborted(work: Promise<void>, signal?: AbortSignal): Promise<void> {
+    if (!signal) return work;
+    const settled = new AbortController();
+    const aborted = new Promise<never>((_, reject) => {
+        const stop = () => reject(signal.reason);
+        if (signal.aborted) stop();
+        else signal.addEventListener("abort", stop, { once: true, signal: settled.signal });
+    });
+    try {
+        await Promise.race([work, aborted]);
+    } finally {
+        settled.abort();
+    }
+}
+
 export function createWebSearch(deps: Deps) {
     // Keyed by API key, or by the service for one without a key.
-    const nextSlotAt = new Map<string, number>();
+    const lines = new Map<string, Line>();
 
-    // Turns are taken one at a time, so that each is after all those before
-    // it, whether Redis or this process gave them.
-    const lastTaken = new Map<string, Promise<unknown>>();
-
-    async function takeSlot(
-        slotKey: string,
-        spacingMs: number,
-        deadline: number,
-    ): Promise<number> {
-        const own = () => Math.max(0, (nextSlotAt.get(slotKey) ?? 0) - deps.now());
-        // What is left after waiting for the searches ahead of this one.
+    /** How long the next search has to wait for its turn, which it then holds. */
+    async function takeTurn(line: Line, slotKey: string, deadline: number): Promise<number> {
+        const own = () => Math.max(0, line.nextAt - deps.now());
+        const { spacingMs } = line;
         const maxWait = deadline - deps.now();
         const wait =
             maxWait < own()
                 ? "full"
                 : ((await deps.reserveShared?.(slotKey, spacingMs, maxWait, own())) ?? own());
-        if (wait === "full" || wait > maxWait) {
+        if (wait === "full" || deps.now() + wait > deadline) {
             throw new WebSearchUnavailableError("failed");
         }
         // Kept for shared turns too, so pacing carries on if Redis goes away.
-        nextSlotAt.set(slotKey, deps.now() + wait + spacingMs);
+        line.nextAt = deps.now() + wait + spacingMs;
         return wait;
     }
 
-    async function waitForSlot(
+    /**
+     * Searches take their turns one at a time, each after the one before it
+     * has gone: a canceled answer then leaves no turns behind that nobody
+     * uses, and a limit learned meanwhile holds for all that still wait.
+     */
+    async function waitForTurn(
+        line: Line,
         slotKey: string,
-        spacingMs: number,
-        signal?: AbortSignal,
-    ) {
-        const deadline = deps.now() + MAX_QUEUE_WAIT_MS;
-        const taken = (lastTaken.get(slotKey) ?? Promise.resolve()).then(() => {
-            // Somebody else can have the turn of a search canceled meanwhile.
+        deadline: number,
+        signal: AbortSignal | undefined,
+    ): Promise<void> {
+        if (deps.now() + line.waiting * line.spacingMs > deadline) {
+            throw new WebSearchUnavailableError("failed");
+        }
+        line.waiting++;
+        const turn = line.last.then(async () => {
             signal?.throwIfAborted();
-            return takeSlot(slotKey, spacingMs, deadline);
+            const wait = await takeTurn(line, slotKey, deadline);
+            if (wait > 0) await deps.sleep(wait, signal);
         });
-        lastTaken.set(slotKey, taken.catch(() => {}));
-        const wait = await taken;
-        if (wait > 0) await deps.sleep(wait, signal);
+        line.last = turn
+            .catch(() => {})
+            .then(() => {
+                // A settled promise would keep the request that made it alive.
+                if (--line.waiting === 0) line.last = NOBODY;
+            });
+        await unlessAborted(turn, signal);
     }
 
     async function searchWith<Key extends string | null>(
@@ -81,20 +115,53 @@ export function createWebSearch(deps: Deps) {
         query: string,
         signal: AbortSignal | undefined,
     ): Promise<WebSearchResult[]> {
-        if (service.requestSpacingMs) {
-            await waitForSlot(slotKey, service.requestSpacingMs, signal);
+        const { requestSpacingMs } = service;
+        let line = lines.get(slotKey);
+        if (!line && requestSpacingMs) {
+            line = { spacingMs: requestSpacingMs, nextAt: 0, waiting: 0, last: NOBODY };
+            lines.set(slotKey, line);
         }
+        const deadline = deps.now() + MAX_QUEUE_WAIT_MS;
+        if (line) await waitForTurn(line, slotKey, deadline, signal);
+
+        let headers = new Headers();
+        const send = () =>
+            service.search(query.slice(0, service.maxQueryChars), apiKey, {
+                fetch: async (...request) => {
+                    const response = await deps.fetch(...request);
+                    headers = response.headers;
+                    if (line) line.spacingMs = service.statedSpacingMs?.(headers) ?? line.spacingMs;
+                    return response;
+                },
+                signal,
+            });
         try {
-            return await service.search(
-                query.slice(0, service.maxQueryChars),
-                apiKey,
-                { fetch: deps.fetch, signal },
-            );
+            try {
+                return await send();
+            } catch (error) {
+                const retryAfter =
+                    error instanceof SearchApiError
+                        ? service.retryAfterMs?.(error.apiCode, headers)
+                        : null;
+                if (!line || !retryAfter || signal?.aborted) throw error;
+                // Holds back every search with this key, in other processes
+                // too: they take their turns after the one that waits here.
+                line.nextAt = Math.max(line.nextAt, deps.now() + retryAfter);
+                try {
+                    await waitForTurn(line, slotKey, deadline, signal);
+                } catch {
+                    // No turn left in time: the refusal is what went wrong.
+                    throw error;
+                }
+                return await send();
+            }
         } catch (error) {
             if (signal?.aborted) throw error;
             const rejected =
                 error instanceof SearchApiError &&
-                service.rejectedStatuses.includes(error.status);
+                (service.rejectedStatuses.includes(error.status) ||
+                    (error.apiCode !== undefined &&
+                        !!service.rejectedCodes?.includes(error.apiCode)));
             throw new WebSearchUnavailableError(rejected ? "rejected" : "failed", {
                 cause: error,
             });
