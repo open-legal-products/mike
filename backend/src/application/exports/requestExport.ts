@@ -115,11 +115,6 @@ export async function startUserExport(
             };
         return { ok: true, exportId: out.id };
     } catch (err) {
-        // refuse_export_of_closing_account: the deletion was asked for after
-        // this request was let in.
-        const cause = err instanceof Error ? (err.cause as { code?: unknown } | undefined) : undefined;
-        if (cause?.code === "55000")
-            return { ok: false, forbidden: true, detail: "This account is being deleted." };
         // One event, from the route's sendInternalError: the kind names the
         // flow, the cause keeps the enqueue error's own code.
         return {
