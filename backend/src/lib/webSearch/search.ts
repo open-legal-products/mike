@@ -75,7 +75,8 @@ export function createWebSearch(deps: Deps) {
             throw new WebSearchUnavailableError("failed");
         }
         // Kept for shared turns too, so pacing carries on if Redis goes away.
-        line.nextAt = deps.now() + wait + spacingMs;
+        // Unless a refusal has put it further off meanwhile.
+        line.nextAt = Math.max(line.nextAt, deps.now() + wait + spacingMs);
         return wait;
     }
 
@@ -99,13 +100,18 @@ export function createWebSearch(deps: Deps) {
             const wait = await takeTurn(line, slotKey, deadline);
             if (wait > 0) await deps.sleep(wait, signal);
         });
-        line.last = turn
+        const last = turn
             .catch(() => {})
             .then(() => {
                 // A settled promise would keep the request that made it alive.
-                if (--line.waiting === 0) line.last = NOBODY;
+                if (line.last === last) line.last = NOBODY;
             });
-        await unlessAborted(turn, signal);
+        line.last = last;
+        try {
+            await unlessAborted(turn, signal);
+        } finally {
+            line.waiting--;
+        }
     }
 
     async function searchWith<Key extends string | null>(
@@ -125,12 +131,34 @@ export function createWebSearch(deps: Deps) {
         if (line) await waitForTurn(line, slotKey, deadline, signal);
 
         let headers = new Headers();
-        const send = () =>
+        let retryAfter: number | null | undefined;
+        const send = async () => {
+            try {
+                return await request();
+            } catch (error) {
+                retryAfter =
+                    error instanceof SearchApiError
+                        ? service.retryAfterMs?.(error.apiCode, headers)
+                        : null;
+                // Holds back every search with this key, in other processes
+                // too: they take their turns after the next one here.
+                if (line && retryAfter) {
+                    line.nextAt = Math.max(line.nextAt, deps.now() + retryAfter);
+                }
+                throw error;
+            }
+        };
+        const request = () =>
             service.search(query.slice(0, service.maxQueryChars), apiKey, {
-                fetch: async (...request) => {
-                    const response = await deps.fetch(...request);
+                fetch: async (...args) => {
+                    const response = await deps.fetch(...args);
                     headers = response.headers;
-                    if (line) line.spacingMs = service.statedSpacingMs?.(headers) ?? line.spacingMs;
+                    const stated = service.statedSpacingMs?.(headers);
+                    if (line && stated) {
+                        // The last turn was given out with the old spacing.
+                        line.nextAt += Math.max(0, stated - line.spacingMs);
+                        line.spacingMs = stated;
+                    }
                     return response;
                 },
                 signal,
@@ -139,14 +167,7 @@ export function createWebSearch(deps: Deps) {
             try {
                 return await send();
             } catch (error) {
-                const retryAfter =
-                    error instanceof SearchApiError
-                        ? service.retryAfterMs?.(error.apiCode, headers)
-                        : null;
                 if (!line || !retryAfter || signal?.aborted) throw error;
-                // Holds back every search with this key, in other processes
-                // too: they take their turns after the one that waits here.
-                line.nextAt = Math.max(line.nextAt, deps.now() + retryAfter);
                 try {
                     await waitForTurn(line, slotKey, deadline, signal);
                 } catch {

@@ -143,8 +143,7 @@ describe("Mike's web search", () => {
             json(BRAVE_RESULTS),
         ]);
         for (const query of ["one", "two", "three"]) await search(query, brave);
-        // The first request went out before the limit was known.
-        expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([22, 22 + spacing]);
+        expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([spacing, 2 * spacing]);
     });
 
     it("gets a whole answer's searches through on a key of one a second", async () => {
@@ -179,7 +178,62 @@ describe("Mike's web search", () => {
             cause: { status: 429 },
         });
         expect(fetch).toHaveBeenCalledTimes(2);
-        expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([1_000]);
+        expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([1_100]);
+    });
+
+    it("holds the next search back after a second refusal too", async () => {
+        const { search, sleep } = harness([
+            refused("RATE_LIMITED", "50, 0"), refused("RATE_LIMITED", "50, 0"), json(BRAVE_RESULTS),
+        ]);
+        await expect(search("q", brave)).rejects.toMatchObject({ code: "failed" });
+        sleep.mockClear();
+        await search("next", brave);
+        expect(sleep.mock.calls[0]![0]).toBeGreaterThanOrEqual(1_000);
+    });
+
+    it("keeps a refusal's wait when a turn asked for earlier is given after it", async () => {
+        let give = (_wait: number) => {};
+        const reserveShared = vi.fn(async (..._args: unknown[]) => 0 as number);
+        const sleep = vi.fn(async (_ms: number) => {});
+        const responses = [refused("RATE_LIMITED", "50, 0"), json(BRAVE_RESULTS), json(BRAVE_RESULTS)];
+        let answer = () => {};
+        const fetch = vi.fn(async () => {
+            if (fetch.mock.calls.length === 1) await new Promise<void>((resolve) => (answer = resolve));
+            return responses.shift()!;
+        });
+        const search = createWebSearch({
+            fetch: fetch as never, now: () => 1_000_000, sleep, reserveShared: reserveShared as never,
+        });
+        const first = search("first", brave);
+        await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+        reserveShared.mockImplementationOnce(() => new Promise((resolve) => (give = resolve)));
+        const second = search("second", brave);
+        await vi.waitFor(() => expect(reserveShared).toHaveBeenCalledTimes(2));
+        answer();
+        await new Promise((resolve) => setImmediate(resolve));
+        give(22);
+        await Promise.all([first, second]);
+        // The first's second try: not before the second Brave asked for.
+        expect(reserveShared.mock.calls[2]![3]).toBe(1_000);
+    });
+
+    it("counts no canceled searches among those that wait", async () => {
+        const { search, sleep } = harness([
+            json(BRAVE_RESULTS, 200, { "x-ratelimit-limit": "1, 0" }), json(BRAVE_RESULTS), json(BRAVE_RESULTS),
+        ]);
+        await search("first", brave);
+        let wake = () => {};
+        sleep.mockImplementationOnce(() => new Promise((resolve) => (wake = resolve)));
+        const second = search("second", brave);
+        const canceled = new AbortController();
+        const batch = Promise.allSettled(Array.from({ length: 9 }, () =>
+            search("q", { ...brave, signal: canceled.signal })));
+        await vi.waitFor(() => expect(sleep).toHaveBeenCalledTimes(1));
+        canceled.abort();
+        await batch;
+        const next = search("next", brave);
+        wake();
+        await expect(Promise.all([second, next])).resolves.toHaveLength(2);
     });
 
     it("does not try again when the month's requests are used up", async () => {

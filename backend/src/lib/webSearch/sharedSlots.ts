@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { redisEnabled } from "../dbq/driver";
-import { createPollFailureGate } from "../observability/pollFailureGate";
+import { createPollFailureGate, pollFailureClass } from "../observability/pollFailureGate";
 import { log } from "../log";
 import {
     getRedisProducerConnection,
@@ -84,7 +84,7 @@ export async function reserveSharedSlot(
     } catch (error) {
         // An unreachable Redis is reported by the queue listeners.
         if (outage.failure(error).report) {
-            log.warn("web-search", "pacing searches in this process until Redis answers again", error);
+            log.warn("web-search", "pacing searches in this process until Redis answers again", pollFailureClass(error));
         }
         return null;
     }
