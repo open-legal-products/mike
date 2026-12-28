@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { downloadFile, storageBackendKind, storageFailureClass } from "../../lib/storage";
 import { EXTRACTION_MAX_BYTES, ExtractionLimitError, ExtractionBusyError, ExtractionParseError, withBackgroundExtraction } from "../../lib/extraction/isolated";
 import { selectInBatches } from "../../lib/batchedQuery";
@@ -165,9 +166,9 @@ export async function markDocumentTextFailed(db: Db, job: DbJob): Promise<void> 
  * How long after the version is written its text job is delivered. The
  * database makes the job due two seconds after that write (queue_document_text),
  * so an edit made in quick steps is read once, and a claim before then finds
- * nothing and leaves the job to the poller, a minute later. Counted from after
- * the commit, on one clock, so a clock that differs from the database's cannot
- * make it early; the rest is margin for timers.
+ * nothing and leaves the job to the poller, a minute later. Waited out here,
+ * from after the commit, and not in BullMQ, which goes by the worker's clock;
+ * the rest is margin for timers.
  */
 const TEXT_JOB_DELIVERY_DELAY_MS = 2_250;
 
@@ -188,11 +189,14 @@ export async function startDocumentTextWork(db: Db, versionIds: string[]): Promi
   }
 }
 
+type TextJobRow = { id: string; payload: { versionId: string }; created_at: string };
+
 const CONNECT_TIMEOUT_MS = 5_000;
 let connecting: Promise<boolean> | null = null;
 
 async function deliverTextJobs(db: Db, versionIds: string[]): Promise<void> {
   try {
+    await sleep(TEXT_JOB_DELIVERY_DELAY_MS, undefined, { ref: false });
     // One wait for all, and nothing handed to BullMQ before it is over: nobody
     // waits for these deliveries, so in an outage BullMQ would hold every one
     // of them until Redis returned, long after the poller had run the jobs.
@@ -200,15 +204,20 @@ async function deliverTextJobs(db: Db, versionIds: string[]): Promise<void> {
       connecting = null;
     });
     if (!(await connecting)) return;
-    const jobs = await selectInBatches<{ id: string }>("document text jobs", versionIds, (batch) =>
-      db.from("db_jobs").select("id")
+    const jobs = await selectInBatches<TextJobRow>("document text jobs", versionIds, (batch) =>
+      db.from("db_jobs").select("id, payload, created_at")
         .eq("kind", "document.extract_text").eq("status", "pending")
         // One that has run before waits for its retry, which is delivered already.
         .eq("attempts", 0)
         .in("payload->>versionId", batch));
-    await Promise.all(jobs.map((job) => enqueueAppJobDelivery(job.id, {
-      delayMs: TEXT_JOB_DELIVERY_DELAY_MS, kind: "document.extract_text",
-    })));
+    // Each edit queues a job, and those before it were delivered with theirs.
+    const newest = new Map<string, TextJobRow>();
+    for (const job of jobs) {
+      const other = newest.get(job.payload.versionId);
+      if (!other || other.created_at < job.created_at) newest.set(job.payload.versionId, job);
+    }
+    await Promise.all([...newest.values()].map((job) =>
+      enqueueAppJobDelivery(job.id, { kind: "document.extract_text" })));
   } catch (err) {
     reportDeliveryFailure("text delivery failed", "document.extract_text", err);
   }
