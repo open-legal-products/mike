@@ -74,7 +74,10 @@ Keys come from the same places as model API keys, chosen the same way:
 Each search asks for up to ten results and is billed by the service to
 whichever key is used, as are the pages Tavily and DeepSeek read. Brave
 requests made with the same key are spaced a little over a second apart,
-because Brave's free plan allows one request per second.
+because Brave's free plan allows one request per second. With Redis in
+use ([Background jobs and Redis](deployment.md#background-jobs-and-redis)) that
+spacing, and the one between DuckDuckGo searches, holds across every API and
+worker process; without it each process spaces its own.
 
 ## Safety
 

@@ -152,8 +152,8 @@ export function getRedisProducerConnection(): IORedis {
 export async function withRedisTimeout<T>(
     label: string,
     run: () => Promise<T>,
+    budget = redisProducerTimeoutMs(),
 ): Promise<T> {
-    const budget = redisProducerTimeoutMs();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
         return await Promise.race([

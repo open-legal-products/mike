@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AppError } from "../appError";
 import { SearchApiError } from "./http";
 import { KEYLESS_SEARCH_SERVICES, SEARCH_SERVICES } from "./services";
+import { reserveSharedSlot } from "./sharedSlots";
 import type { SearchService, WebSearchAccount, WebSearchResult } from "./types";
 
 export class WebSearchUnavailableError extends AppError {
@@ -25,6 +26,8 @@ type Deps = {
     fetch: typeof fetch;
     now: () => number;
     sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+    /** Turns shared with other processes; without it this one paces itself. */
+    reserveShared?: typeof reserveSharedSlot;
 };
 
 export function createWebSearch(deps: Deps) {
@@ -36,13 +39,20 @@ export function createWebSearch(deps: Deps) {
         spacingMs: number,
         signal?: AbortSignal,
     ) {
+        const shared =
+            (await deps.reserveShared?.(slotKey, spacingMs, MAX_QUEUE_WAIT_MS)) ?? null;
         const now = deps.now();
-        const slot = Math.max(now, nextSlotAt.get(slotKey) ?? now);
-        if (slot - now > MAX_QUEUE_WAIT_MS) {
+        const wait =
+            shared ?? Math.max(0, (nextSlotAt.get(slotKey) ?? now) - now);
+        if (wait === "full" || wait > MAX_QUEUE_WAIT_MS) {
             throw new WebSearchUnavailableError("failed");
         }
-        nextSlotAt.set(slotKey, slot + spacingMs);
-        if (slot > now) await deps.sleep(slot - now, signal);
+        // Kept for shared turns too, so pacing carries on if Redis goes away.
+        nextSlotAt.set(
+            slotKey,
+            Math.max(nextSlotAt.get(slotKey) ?? 0, now + wait + spacingMs),
+        );
+        if (wait > 0) await deps.sleep(wait, signal);
     }
 
     async function searchWith<Key extends string | null>(
@@ -106,4 +116,5 @@ export const searchWeb = createWebSearch({
     fetch,
     now: Date.now,
     sleep: (ms, signal) => sleep(ms, undefined, { signal }),
+    reserveShared: reserveSharedSlot,
 });

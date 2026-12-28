@@ -40,6 +40,18 @@ jobs:
     if: (github.repository == 'open-legal-products/mike' || github.event.repository.fork) && github.event.action != 'closed' && !github.event.pull_request.draft
     name: Backend build and tests
     runs-on: ubuntu-latest
+    # For src/__tests__/integration/*.redis.test.ts, which skip without
+    # REDIS_TEST_URL. The image is the one docker-compose.yml runs.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 127.0.0.1:6390:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
     defaults:
       run:
         working-directory: backend
@@ -73,6 +85,8 @@ jobs:
       # backend ratchet existed but was never enforced — the floors below
       # were re-measured and raised when this gate was wired up.
       - run: npm run test:coverage
+        env:
+          REDIS_TEST_URL: redis://127.0.0.1:6390
 
       - run: npm run build
 
