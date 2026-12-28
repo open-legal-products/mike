@@ -77,7 +77,8 @@ requests made with the same key are spaced a little over a second apart,
 because Brave's free plan allows one request per second. With Redis in
 use ([Background jobs and Redis](deployment.md#background-jobs-and-redis)) that
 spacing, and the one between DuckDuckGo searches, holds across every API and
-worker process; without it each process spaces its own.
+worker process; without it, or while it does not answer within a tenth of a
+second, each process spaces its own.
 
 ## Safety
 

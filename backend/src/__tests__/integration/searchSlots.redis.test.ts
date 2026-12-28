@@ -15,15 +15,11 @@ const url = vi.hoisted(() => {
 
 const closers: (() => Promise<void>)[] = [];
 
-/** Fresh modules and a fresh connection: a process of its own, for pacing. */
+/** Fresh modules, and no connection yet: a process that has just started. */
 async function replica() {
   vi.resetModules();
   const connection = await import("../../lib/queue/connection.js");
   closers.push(connection.closeRedisConnection);
-  const client = connection.getRedisProducerConnection();
-  if (client.status !== "ready") {
-    await new Promise<void>((resolve) => client.once("ready", () => resolve()));
-  }
   return (await import("../../lib/webSearch/sharedSlots.js")).reserveSharedSlot;
 }
 

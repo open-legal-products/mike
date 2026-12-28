@@ -34,24 +34,33 @@ export function createWebSearch(deps: Deps) {
     // Keyed by API key, or by the service for one without a key.
     const nextSlotAt = new Map<string, number>();
 
+    // Turns are taken one at a time, so that each is after all those before
+    // it, whether Redis or this process gave them.
+    const lastTaken = new Map<string, Promise<unknown>>();
+
+    async function takeSlot(slotKey: string, spacingMs: number): Promise<number> {
+        const own = () => Math.max(0, (nextSlotAt.get(slotKey) ?? 0) - deps.now());
+        const wait =
+            (await deps.reserveShared?.(slotKey, spacingMs, MAX_QUEUE_WAIT_MS, own())) ??
+            own();
+        if (wait === "full" || wait > MAX_QUEUE_WAIT_MS) {
+            throw new WebSearchUnavailableError("failed");
+        }
+        // Kept for shared turns too, so pacing carries on if Redis goes away.
+        nextSlotAt.set(slotKey, deps.now() + wait + spacingMs);
+        return wait;
+    }
+
     async function waitForSlot(
         slotKey: string,
         spacingMs: number,
         signal?: AbortSignal,
     ) {
-        const shared =
-            (await deps.reserveShared?.(slotKey, spacingMs, MAX_QUEUE_WAIT_MS)) ?? null;
-        const now = deps.now();
-        const wait =
-            shared ?? Math.max(0, (nextSlotAt.get(slotKey) ?? now) - now);
-        if (wait === "full" || wait > MAX_QUEUE_WAIT_MS) {
-            throw new WebSearchUnavailableError("failed");
-        }
-        // Kept for shared turns too, so pacing carries on if Redis goes away.
-        nextSlotAt.set(
-            slotKey,
-            Math.max(nextSlotAt.get(slotKey) ?? 0, now + wait + spacingMs),
+        const taken = (lastTaken.get(slotKey) ?? Promise.resolve()).then(() =>
+            takeSlot(slotKey, spacingMs),
         );
+        lastTaken.set(slotKey, taken.catch(() => {}));
+        const wait = await taken;
         if (wait > 0) await deps.sleep(wait, signal);
     }
 
