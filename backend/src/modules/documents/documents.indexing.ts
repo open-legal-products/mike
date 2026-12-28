@@ -3,7 +3,9 @@ import { downloadFile, storageBackendKind, storageFailureClass } from "../../lib
 import { EXTRACTION_MAX_BYTES, ExtractionLimitError, ExtractionBusyError, ExtractionParseError, withBackgroundExtraction } from "../../lib/extraction/isolated";
 import { selectInBatches } from "../../lib/batchedQuery";
 import { redisEnabled } from "../../lib/dbq/driver";
+import { reportDeliveryFailure } from "../../lib/dbq/enqueue";
 import { enqueueAppJobDelivery } from "../../lib/queue/appJobsQueue";
+import { waitForRedisProducer } from "../../lib/queue/connection";
 import { DbJobDeferredError, type Db, type DbJob } from "../../lib/dbq/types";
 import { NonRetryableJobError } from "../../lib/dbq/runner";
 import { AppError } from "../../lib/appError";
@@ -186,8 +188,18 @@ export async function startDocumentTextWork(db: Db, versionIds: string[]): Promi
   }
 }
 
+const CONNECT_TIMEOUT_MS = 5_000;
+let connecting: Promise<boolean> | null = null;
+
 async function deliverTextJobs(db: Db, versionIds: string[]): Promise<void> {
   try {
+    // One wait for all, and nothing handed to BullMQ before it is over: nobody
+    // waits for these deliveries, so in an outage BullMQ would hold every one
+    // of them until Redis returned, long after the poller had run the jobs.
+    connecting ??= waitForRedisProducer(CONNECT_TIMEOUT_MS).finally(() => {
+      connecting = null;
+    });
+    if (!(await connecting)) return;
     const jobs = await selectInBatches<{ id: string }>("document text jobs", versionIds, (batch) =>
       db.from("db_jobs").select("id")
         .eq("kind", "document.extract_text").eq("status", "pending")
@@ -198,8 +210,7 @@ async function deliverTextJobs(db: Db, versionIds: string[]): Promise<void> {
       delayMs: TEXT_JOB_DELIVERY_DELAY_MS, kind: "document.extract_text",
     })));
   } catch (err) {
-    // The poller runs what was not delivered.
-    logError("document-text", safeError(err));
+    reportDeliveryFailure("text delivery failed", "document.extract_text", err);
   }
 }
 

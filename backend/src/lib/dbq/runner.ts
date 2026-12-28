@@ -302,9 +302,9 @@ async function runClaimedJob(
             // covers a failed redelivery.
             try {
                 await enqueueAppJobDelivery(job.id, {
+                    kind: job.kind,
                     delayMs,
                     attempt: job.attempts,
-                    kind: job.kind,
                 });
             } catch (redeliverErr) {
                 console.error(

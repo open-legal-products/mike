@@ -64,4 +64,12 @@ describe("the delivery queues", () => {
         await stopAppJobsWorker();
         for (const worker of started) expect(worker.close).toHaveBeenCalledOnce();
     });
+
+    it("leaves text extraction to the requests when DB jobs are off", async () => {
+        vi.stubEnv("DB_JOBS_ENABLED", "false");
+        createAppJobsWorker();
+        await stopAppJobsWorker();
+        vi.unstubAllEnvs();
+        expect(started.map(({ queue }) => queue)).toEqual(["app-jobs"]);
+    });
 });

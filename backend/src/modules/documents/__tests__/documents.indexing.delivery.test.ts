@@ -1,7 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { scriptedDb } from "../../../__tests__/helpers/scriptedDb";
 
-const enqueueAppJobDelivery = vi.hoisted(() => vi.fn());
+const { enqueueAppJobDelivery, waitForRedisProducer, reportError } = vi.hoisted(() => ({
+  enqueueAppJobDelivery: vi.fn(),
+  waitForRedisProducer: vi.fn(),
+  reportError: vi.fn(),
+}));
+vi.mock("../../../lib/queue/connection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../lib/queue/connection")>()),
+  waitForRedisProducer,
+}));
+vi.mock("../../../lib/observability/sentry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../lib/observability/sentry")>()),
+  reportError,
+}));
 vi.mock("../../../lib/queue/appJobsQueue", () => ({ enqueueAppJobDelivery }));
 
 import { createDocumentVersion, createDocumentVersions, updateDocumentVersion } from "../documents.lifecycle";
@@ -13,6 +25,8 @@ beforeEach(() => {
   vi.stubEnv("QUEUE_DRIVER", "redis");
   vi.spyOn(console, "error").mockImplementation(() => {});
   enqueueAppJobDelivery.mockReset().mockResolvedValue(undefined);
+  waitForRedisProducer.mockReset().mockResolvedValue(true);
+  reportError.mockReset();
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -82,14 +96,29 @@ describe("delivery of the text jobs the database queues", () => {
     await vi.waitFor(() => expect(enqueueAppJobDelivery).toHaveBeenCalledTimes(1));
   });
 
+  it("holds nothing back for a Redis that is away: one wait, no job looked up", async () => {
+    let connected = (_ready: boolean) => {};
+    waitForRedisProducer.mockReturnValue(new Promise((resolve) => (connected = resolve)));
+    const fake = scriptedDb([created, created, created]);
+    for (let i = 0; i < 3; i++) await createDocumentVersion(fake.db, version);
+    connected(false);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(waitForRedisProducer).toHaveBeenCalledTimes(1);
+    expect(enqueueAppJobDelivery).not.toHaveBeenCalled();
+    fake.done();
+  });
+
   it.each([
     ["the delivery fails", { data: [{ id: "job-1" }] }],
     ["the job cannot be looked up", { error: { code: "57014", message: "timeout" } }],
-  ])("logs it, and leaves the job to the poller, when %s", async (_what, lookup) => {
+  ])("reports it, and leaves the job to the poller, when %s", async (_what, lookup) => {
     enqueueAppJobDelivery.mockRejectedValue(new Error("Connection is closed."));
     const fake = scriptedDb([created, { table: "db_jobs", ...lookup }]);
     expect(await createDocumentVersion(fake.db, version)).toEqual({ data: { id: "v1" }, error: null });
-    await vi.waitFor(() => expect(console.error).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(reportError).toHaveBeenCalledTimes(1));
+    const [error, context] = reportError.mock.calls[0];
+    expect(error).toMatchObject({ kind: "queue.enqueue_failed", cause: expect.anything() });
+    expect(context).toMatchObject({ level: "warning", tags: { job_kind: "document.extract_text" } });
   });
 
   it("keeps the version when reading it inline fails, for a deployment without workers", async () => {

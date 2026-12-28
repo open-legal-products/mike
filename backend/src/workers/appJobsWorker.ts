@@ -7,7 +7,7 @@ import {
     TEXT_JOBS_QUEUE,
     type AppJobDelivery,
 } from "../lib/queue/appJobsQueue";
-import { processClaimedJob } from "../lib/dbq/runner";
+import { dbJobsEnabled, processClaimedJob } from "../lib/dbq/runner";
 import { DB_JOB_HANDLERS, DB_JOB_FAILURE_HOOKS } from "../jobs/registry";
 import { createServerSupabase } from "../lib/supabase";
 import type { Db, DbJob } from "../lib/dbq/types";
@@ -63,8 +63,9 @@ export function createAppJobsWorker(): void {
     if (workers.length) return;
     workers = [
         createWorker(APP_JOBS_QUEUE, 5),
-        // One: a process reads one document at a time (lib/extraction).
-        createWorker(TEXT_JOBS_QUEUE, 1),
+        // One: a process reads one document at a time (lib/extraction). None
+        // where requests read documents themselves, without claiming the job.
+        ...(dbJobsEnabled() ? [createWorker(TEXT_JOBS_QUEUE, 1)] : []),
     ];
 }
 
