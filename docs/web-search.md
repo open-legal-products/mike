@@ -79,10 +79,7 @@ answer; until the first answer Mike assumes the Search plan's 50 requests a
 second. A request Brave refuses for its pace is sent once more after the wait
 Brave gives. DuckDuckGo searches are spaced two seconds apart, a cautious guess
 that keeps clear of its bot check. A search that would wait over ten seconds
-for its turn is not made. With Redis in use
-([Background jobs and Redis](deployment.md#background-jobs-and-redis)) the
-spacing holds across every API and worker process; without it, or while it
-does not answer within a tenth of a second, each process spaces its own.
+for its turn is not made. Each API process spaces its own searches.
 
 ## Safety
 

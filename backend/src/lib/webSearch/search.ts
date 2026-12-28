@@ -3,7 +3,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { AppError } from "../appError";
 import { SearchApiError } from "./http";
 import { KEYLESS_SEARCH_SERVICES, SEARCH_SERVICES } from "./services";
-import { reserveSharedSlot } from "./sharedSlots";
 import type { SearchService, WebSearchAccount, WebSearchResult } from "./types";
 
 export class WebSearchUnavailableError extends AppError {
@@ -26,92 +25,25 @@ type Deps = {
     fetch: typeof fetch;
     now: () => number;
     sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
-    /** Turns shared with other processes; without it this one paces itself. */
-    reserveShared?: typeof reserveSharedSlot;
 };
 
-/** The searches of this process that share a limit: a key's, or a keyless service's. */
-type Line = {
+/** The pace of the searches that share a limit: a key's, or a keyless service's. */
+type Pace = {
     spacingMs: number;
-    /** When the next one may go, as far as this process knows. */
+    /** When the next search may go. */
     nextAt: number;
-    /** Those that have not gone yet, and the last of them. */
-    waiting: number;
-    last: Promise<void>;
 };
-
-const NOBODY = Promise.resolve();
-
-/** Settles as `work` does, or as soon as `signal` aborts. */
-async function unlessAborted(work: Promise<void>, signal?: AbortSignal): Promise<void> {
-    if (!signal) return work;
-    const settled = new AbortController();
-    const aborted = new Promise<never>((_, reject) => {
-        const stop = () => reject(signal.reason);
-        if (signal.aborted) stop();
-        else signal.addEventListener("abort", stop, { once: true, signal: settled.signal });
-    });
-    try {
-        await Promise.race([work, aborted]);
-    } finally {
-        settled.abort();
-    }
-}
 
 export function createWebSearch(deps: Deps) {
     // Keyed by API key, or by the service for one without a key.
-    const lines = new Map<string, Line>();
+    const paces = new Map<string, Pace>();
 
-    /** How long the next search has to wait for its turn, which it then holds. */
-    async function takeTurn(line: Line, slotKey: string, deadline: number): Promise<number> {
-        const own = () => Math.max(0, line.nextAt - deps.now());
-        const { spacingMs } = line;
-        const maxWait = deadline - deps.now();
-        const wait =
-            maxWait < own()
-                ? "full"
-                : ((await deps.reserveShared?.(slotKey, spacingMs, maxWait, own())) ?? own());
-        if (wait === "full" || deps.now() + wait > deadline) {
-            throw new WebSearchUnavailableError("failed");
-        }
-        // Kept for shared turns too, so pacing carries on if Redis goes away.
-        // Unless a refusal has put it further off meanwhile.
-        line.nextAt = Math.max(line.nextAt, deps.now() + wait + spacingMs);
-        return wait;
-    }
-
-    /**
-     * Searches take their turns one at a time, each after the one before it
-     * has gone: a canceled answer then leaves no turns behind that nobody
-     * uses, and a limit learned meanwhile holds for all that still wait.
-     */
-    async function waitForTurn(
-        line: Line,
-        slotKey: string,
-        deadline: number,
-        signal: AbortSignal | undefined,
-    ): Promise<void> {
-        if (deps.now() + line.waiting * line.spacingMs > deadline) {
-            throw new WebSearchUnavailableError("failed");
-        }
-        line.waiting++;
-        const turn = line.last.then(async () => {
-            signal?.throwIfAborted();
-            const wait = await takeTurn(line, slotKey, deadline);
-            if (wait > 0) await deps.sleep(wait, signal);
-        });
-        const last = turn
-            .catch(() => {})
-            .then(() => {
-                // A settled promise would keep the request that made it alive.
-                if (line.last === last) line.last = NOBODY;
-            });
-        line.last = last;
-        try {
-            await unlessAborted(turn, signal);
-        } finally {
-            line.waiting--;
-        }
+    async function waitForTurn(pace: Pace, deadline: number, signal?: AbortSignal) {
+        const now = deps.now();
+        const turn = Math.max(now, pace.nextAt);
+        if (turn > deadline) throw new WebSearchUnavailableError("failed");
+        pace.nextAt = turn + pace.spacingMs;
+        if (turn > now) await deps.sleep(turn - now, signal);
     }
 
     async function searchWith<Key extends string | null>(
@@ -122,13 +54,13 @@ export function createWebSearch(deps: Deps) {
         signal: AbortSignal | undefined,
     ): Promise<WebSearchResult[]> {
         const { requestSpacingMs } = service;
-        let line = lines.get(slotKey);
-        if (!line && requestSpacingMs) {
-            line = { spacingMs: requestSpacingMs, nextAt: 0, waiting: 0, last: NOBODY };
-            lines.set(slotKey, line);
+        let pace = paces.get(slotKey);
+        if (!pace && requestSpacingMs) {
+            pace = { spacingMs: requestSpacingMs, nextAt: 0 };
+            paces.set(slotKey, pace);
         }
         const deadline = deps.now() + MAX_QUEUE_WAIT_MS;
-        if (line) await waitForTurn(line, slotKey, deadline, signal);
+        if (pace) await waitForTurn(pace, deadline, signal);
 
         let headers = new Headers();
         let retryAfter: number | null | undefined;
@@ -140,10 +72,9 @@ export function createWebSearch(deps: Deps) {
                     error instanceof SearchApiError
                         ? service.retryAfterMs?.(error.apiCode, headers)
                         : null;
-                // Holds back every search with this key, in other processes
-                // too: they take their turns after the next one here.
-                if (line && retryAfter) {
-                    line.nextAt = Math.max(line.nextAt, deps.now() + retryAfter);
+                // Holds back every later search with this key.
+                if (pace && retryAfter) {
+                    pace.nextAt = Math.max(pace.nextAt, deps.now() + retryAfter);
                 }
                 throw error;
             }
@@ -154,10 +85,10 @@ export function createWebSearch(deps: Deps) {
                     const response = await deps.fetch(...args);
                     headers = response.headers;
                     const stated = service.statedSpacingMs?.(headers);
-                    if (line && stated) {
+                    if (pace && stated) {
                         // The last turn was given out with the old spacing.
-                        line.nextAt += Math.max(0, stated - line.spacingMs);
-                        line.spacingMs = stated;
+                        pace.nextAt += Math.max(0, stated - pace.spacingMs);
+                        pace.spacingMs = stated;
                     }
                     return response;
                 },
@@ -167,9 +98,9 @@ export function createWebSearch(deps: Deps) {
             try {
                 return await send();
             } catch (error) {
-                if (!line || !retryAfter || signal?.aborted) throw error;
+                if (!pace || !retryAfter || signal?.aborted) throw error;
                 try {
-                    await waitForTurn(line, slotKey, deadline, signal);
+                    await waitForTurn(pace, deadline, signal);
                 } catch {
                     // No turn left in time: the refusal is what went wrong.
                     throw error;
@@ -223,5 +154,4 @@ export const searchWeb = createWebSearch({
     fetch,
     now: Date.now,
     sleep: (ms, signal) => sleep(ms, undefined, { signal }),
-    reserveShared: reserveSharedSlot,
 });

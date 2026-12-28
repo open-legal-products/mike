@@ -152,8 +152,8 @@ export function getRedisProducerConnection(): IORedis {
 export async function withRedisTimeout<T>(
     label: string,
     run: () => Promise<T>,
-    budget = redisProducerTimeoutMs(),
 ): Promise<T> {
+    const budget = redisProducerTimeoutMs();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
         return await Promise.race([
@@ -174,27 +174,6 @@ export async function withRedisTimeout<T>(
     } finally {
         if (timer) clearTimeout(timer);
     }
-}
-
-/**
- * Give the producer connection up to `timeoutMs` to become usable. It refuses
- * commands until then, so an API that started serving first would treat its
- * own start as a Redis outage. False when Redis did not answer in time; the
- * connection goes on trying.
- */
-export async function waitForRedisProducer(timeoutMs: number): Promise<boolean> {
-    const client = getRedisProducerConnection();
-    if (client.status === "ready") return true;
-    return new Promise((resolve) => {
-        const settle = (ready: boolean) => {
-            clearTimeout(timer);
-            client.off("ready", onReady);
-            resolve(ready);
-        };
-        const onReady = () => settle(true);
-        const timer = setTimeout(() => settle(false), timeoutMs);
-        client.once("ready", onReady);
-    });
 }
 
 export async function closeRedisConnection(): Promise<void> {
