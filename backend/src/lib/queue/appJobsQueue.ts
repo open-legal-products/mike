@@ -25,7 +25,11 @@ export const APP_JOBS_QUEUE = "app-jobs";
 export const TEXT_JOBS_QUEUE = "app-jobs-text";
 
 function queueNameFor(kind: string | undefined): string {
-    return kind === "document.extract_text" ? TEXT_JOBS_QUEUE : APP_JOBS_QUEUE;
+    // Its worker does not run where requests read documents themselves; a retry
+    // left over from before that was set stays with the shared one.
+    return kind === "document.extract_text" && process.env.DB_JOBS_ENABLED !== "false"
+        ? TEXT_JOBS_QUEUE
+        : APP_JOBS_QUEUE;
 }
 
 export interface AppJobDelivery {

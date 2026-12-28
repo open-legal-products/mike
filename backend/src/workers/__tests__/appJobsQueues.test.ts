@@ -56,6 +56,13 @@ describe("the delivery queues", () => {
         ]);
     });
 
+    it("keeps a text retry on the shared queue where the text worker does not run", async () => {
+        vi.stubEnv("DB_JOBS_ENABLED", "false");
+        await enqueueAppJobDelivery("text", { kind: "document.extract_text" });
+        vi.unstubAllEnvs();
+        expect(added).toEqual([{ queue: "app-jobs", id: "text" }]);
+    });
+
     it("replaces a queue whose first connection failed", async () => {
         await enqueueAppJobDelivery("unnamed");
         const working = getAppJobsQueue("app-jobs");
