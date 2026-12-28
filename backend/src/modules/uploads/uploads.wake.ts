@@ -66,7 +66,7 @@ async function publish(): Promise<void> {
   connecting ??= waitForRedisProducer(CONNECT_TIMEOUT_MS).finally(() => {
     connecting = null;
   });
-  if (!(await connecting)) return;
+  if (!(await connecting)) throw new Error("Redis did not accept a connection in time");
   await withRedisTimeout("upload signal", () =>
     getRedisProducerConnection().publish(UPLOAD_JOB_QUEUED_CHANNEL, "queued"),
   );

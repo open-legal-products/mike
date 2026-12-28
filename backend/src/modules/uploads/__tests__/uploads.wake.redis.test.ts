@@ -15,9 +15,14 @@ vi.mock("ioredis", () => ({
     }
   },
 }));
+const { waitForRedisProducer } = vi.hoisted(() => ({ waitForRedisProducer: vi.fn() }));
+vi.mock("../../../lib/queue/connection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../lib/queue/connection")>()),
+  waitForRedisProducer,
+}));
 vi.mock("../../../lib/dbq/driver", () => ({ redisEnabled: () => true }));
 
-import { listenForRemoteUploadJobs, SUBSCRIBE_RETRY_MS } from "../uploads.wake";
+import { listenForRemoteUploadJobs, notifyUploadJobQueued, SUBSCRIBE_RETRY_MS } from "../uploads.wake";
 
 const refusal = new Error("NOPERM this user has no permissions to access one of the channels");
 
@@ -67,5 +72,18 @@ describe("listenForRemoteUploadJobs", () => {
       autoResubscribe: false,
       autoResendUnfulfilledCommands: false,
     });
+  });
+});
+
+describe("notifyUploadJobQueued", () => {
+  it("logs an outage once, and no recovery while there is no connection", async () => {
+    const recovered = vi.spyOn(console, "log").mockImplementation(() => {});
+    waitForRedisProducer.mockResolvedValue(false);
+    for (let i = 0; i < 3; i++) {
+      notifyUploadJobQueued();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(recovered).not.toHaveBeenCalled();
   });
 });
