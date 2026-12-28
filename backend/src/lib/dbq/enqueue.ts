@@ -115,6 +115,24 @@ export async function enqueueDbJob(
 }
 
 /**
+ * Hand rows that the database inserted itself to BullMQ, the way enqueueDbJob
+ * does for the rows it inserts. Call it once their transaction has committed.
+ * Best-effort: without Redis, or when a delivery fails, the poller runs them.
+ */
+export async function deliverDbJobs(
+    jobKind: string,
+    ids: readonly string[],
+    delayMs = 0,
+): Promise<void> {
+    if (process.env.DB_JOBS_ENABLED === "false" || !redisEnabled()) return;
+    try {
+        await Promise.all(ids.map((id) => enqueueAppJobDelivery(id, { delayMs })));
+    } catch (err) {
+        reportDeliveryFailure("redis delivery failed", jobKind, err);
+    }
+}
+
+/**
  * Liveness probe by dedupe key: does a pending/running job exist? The
  * stale-work reaper uses this in Postgres-driver mode exactly like it uses
  * Queue#getJob in Redis mode — job existence is the ownership signal for a
