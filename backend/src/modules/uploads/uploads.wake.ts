@@ -19,6 +19,8 @@
 import { BroadcastChannel } from "node:worker_threads";
 import IORedis from "ioredis";
 import { redisEnabled } from "../../lib/dbq/driver";
+import { log } from "../../lib/log";
+import { createPollFailureGate } from "../../lib/observability/pollFailureGate";
 import {
   getRedisProducerConnection,
   REDIS_URL,
@@ -36,8 +38,23 @@ export function notifyUploadJobQueued(): void {
   wakeThisProcess();
   // Not awaited: the caller is answering a request, and the poll covers a
   // signal that Redis did not take.
-  if (redisEnabled()) void publish().catch(() => {});
+  if (redisEnabled()) {
+    void publish().then(
+      () => publishing.success(),
+      (error) => {
+        if (publishing.failure(error).report) {
+          log.warn("upload-signal", "Redis did not take a signal; uploads may wait for a poll", error);
+        }
+      },
+    );
+  }
 }
+
+const publishing = createPollFailureGate({
+  label: "[upload-signal] publish",
+  baseDelayMs: 0,
+  maxDelayMs: 0,
+});
 
 /** How long a signal may wait for this process's connection to be made. */
 const CONNECT_TIMEOUT_MS = 5_000;
@@ -76,6 +93,9 @@ export function onUploadJobQueued(listener: () => void): () => void {
   return () => channel.close();
 }
 
+/** How long a refused subscription waits before it is tried again. */
+export const SUBSCRIBE_RETRY_MS = 60_000;
+
 export type RemoteUploadSignals = {
   /** True while a signal published now would be heard. */
   readonly listening: boolean;
@@ -101,26 +121,40 @@ export function listenForRemoteUploadJobs(onChange: () => void): RemoteUploadSig
     maxRetriesPerRequest: null,
     // Subscribed below on every connect, to know when it has taken effect.
     autoResubscribe: false,
+    // Or each reconnect would repeat the unanswered ones as well.
+    autoResendUnfulfilledCommands: false,
   });
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const subscribe = () => {
+    clearTimeout(retry);
+    subscriber.subscribe(UPLOAD_JOB_QUEUED_CHANNEL).then(
+      () => set(true),
+      (error) => {
+        // A dropped connection subscribes again when it is ready.
+        if (stopped || subscriber.status !== "ready") return;
+        // Refused: until that is put right, the worker polls every second.
+        log.warn("upload-signal", "Redis refused the subscription; polling every second", error);
+        retry = setTimeout(subscribe, SUBSCRIBE_RETRY_MS);
+        retry.unref();
+      },
+    );
+  };
   watchQueueErrors(subscriber, "connection");
   subscriber.on("message", () => {
     if (!stopped) onChange();
   });
-  subscriber.on("ready", () => {
-    subscriber.subscribe(UPLOAD_JOB_QUEUED_CHANNEL).then(
-      () => set(true),
-      // The connection dropped again, or Redis refuses subscriptions: the
-      // worker keeps polling every second.
-      () => set(false),
-    );
+  subscriber.on("ready", subscribe);
+  subscriber.on("close", () => {
+    clearTimeout(retry);
+    set(false);
   });
-  subscriber.on("close", () => set(false));
   return {
     get listening() {
       return listening;
     },
     stop() {
       stopped = true;
+      clearTimeout(retry);
       subscriber.disconnect();
     },
   };
