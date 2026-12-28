@@ -25,6 +25,8 @@ const { auth, url } = vi.hoisted(() => {
   process.env.SUPABASE_PUBLISHABLE_KEY = "test-publishable-key";
   process.env.SUPABASE_SECRET_KEY = "test-service-key";
   process.env.RATE_LIMIT_AUTH_MAIL_RECIPIENT_MAX_PER_HOUR = "2";
+  // By client address, which every run against this Redis shares.
+  process.env.RATE_LIMIT_AUTH_EMAIL_MAX = "1000000";
   return { url, auth: { resetPasswordForEmail: vi.fn() } };
 });
 

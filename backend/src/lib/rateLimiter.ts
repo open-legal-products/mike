@@ -60,11 +60,11 @@ function redisFailed(error: unknown): void {
   if (!outage.failure(error).report) return;
   log.warn(tpl`[rate-limit] counting in this process until Redis answers again`, error);
   // An unreachable Redis is reported by the queue listeners
-  // (queue/consumerErrors.ts). A Redis that answers with a refusal (no
-  // scripting, read-only, out of memory) is a setup nobody else would name.
-  if (error instanceof Error && error.name === "ReplyError") {
+  // (queue/consumerErrors.ts). One that is connected and refuses (no
+  // scripting, read-only, out of memory) or is too slow, nobody else would name.
+  if (getRedisProducerConnection().status === "ready") {
     reportError(
-      new AppError("rate_limit.redis_refused", "Redis refused a rate limit command", {
+      new AppError("rate_limit.redis_unusable", "Redis is connected but gave no rate limit count", {
         cause: error,
       }),
       { level: "warning", tags: { component: "rate-limit" } },
@@ -92,6 +92,9 @@ class SharedStore implements Store {
   private window = 0;
   /** The current window's counts, by client. */
   private counts = new Map<string, Count>();
+  /** Clients whose hits here Redis has not been told, or not confirmed. */
+  private unsent = new Set<string>();
+  private resend: ReturnType<typeof setTimeout> | null = null;
 
   constructor(name: string) {
     this.prefix = `${KEY_PREFIX}${name}:`;
@@ -135,12 +138,38 @@ class SharedStore implements Store {
     if (window === this.window) return;
     this.window = window;
     this.counts = new Map();
+    this.unsent = new Set();
+  }
+
+  /**
+   * Try again later. The client's next request may go to another process,
+   * which would otherwise not know of its hits here until the window ends.
+   */
+  private notSent(key: string): void {
+    this.unsent.add(key);
+    this.resend ??= setTimeout(() => void this.sendUnsent(), RATE_LIMIT_REDIS_RETRY_MS).unref();
+  }
+
+  private async sendUnsent(): Promise<void> {
+    this.enterWindow();
+    for (const key of [...this.unsent]) {
+      if (!outage.ready()) break;
+      const count = this.counts.get(key);
+      if (count) await this.write(key, count);
+    }
+    this.resend = null;
+    const [left] = this.unsent;
+    if (left !== undefined) this.notSent(left);
   }
 
   /** Tell Redis this process's hits and learn the others', or go by what it
    * last said. Never throws. */
   private async write(key: string, count: Count): Promise<number> {
-    if (!outage.ready()) return count.others;
+    if (!outage.ready()) {
+      this.notSent(key);
+      return count.others;
+    }
+    const { own } = count;
     // Hashed: keys are client addresses and user ids, which have no business
     // being readable in Redis, and a digest bounds their length.
     const digest = createHash("sha256").update(key).digest("base64url");
@@ -152,15 +181,17 @@ class SharedStore implements Store {
           // Kept a whole window more than needed, for processes whose clocks
           // run behind.
           getRedisProducerConnection().eval(
-            WRITE, 1, redisKey, PROCESS_ID, count.own, this.windowMs * 2,
+            WRITE, 1, redisKey, PROCESS_ID, own, this.windowMs * 2,
           ),
         RATE_LIMIT_REDIS_TIMEOUT_MS,
       );
       outage.success();
+      if (own === count.own) this.unsent.delete(key);
       // Returned as well as kept: a later request's reply may come first.
       return (count.others = Number(reply));
     } catch (error) {
       redisFailed(error);
+      this.notSent(key);
       return count.others;
     }
   }

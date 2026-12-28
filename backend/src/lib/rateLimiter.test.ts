@@ -5,7 +5,8 @@ import type { Options } from "express-rate-limit";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { evalScript, redisEnabled, reportError } = vi.hoisted(() => ({
+const { connection, evalScript, redisEnabled, reportError } = vi.hoisted(() => ({
+  connection: { status: "ready" },
   evalScript: vi.fn(),
   redisEnabled: vi.fn(() => true),
   reportError: vi.fn(),
@@ -15,7 +16,7 @@ vi.mock("./dbq/driver", () => ({ redisEnabled }));
 vi.mock("./observability/sentry", () => ({ reportError }));
 vi.mock("./queue/connection", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getRedisProducerConnection: () => ({ eval: evalScript }),
+  getRedisProducerConnection: () => Object.assign(connection, { eval: evalScript }),
 }));
 
 let module: typeof import("./rateLimiter");
@@ -29,8 +30,14 @@ const answer = async (_script: string, _keys: number, key: string, field: string
   hashes.set(key, hash.set(field, own));
   return [...hash.values()].reduce((sum, hits) => sum + hits, 0) - own;
 };
-const up = () => evalScript.mockImplementation(answer);
-const down = () => evalScript.mockRejectedValue(new Error("Stream isn't writeable"));
+const up = () => {
+  connection.status = "ready";
+  evalScript.mockImplementation(answer);
+};
+const down = () => {
+  connection.status = "reconnecting";
+  evalScript.mockRejectedValue(new Error("Stream isn't writeable"));
+};
 /** Everybody's hits, as Redis has them. */
 const inRedis = () => [...hashes.values()].flatMap((hash) => [...hash.values()]).reduce((a, b) => a + b, 0);
 
@@ -121,6 +128,41 @@ describe("rateLimiter", () => {
     expect(inRedis()).toBe(5);
   });
 
+  it("tells Redis of an outage's hits although their client does not come back here", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      down();
+      const first = limited();
+      const other = limited("other", { keyGenerator: () => "somebody else" });
+      await statuses(first, 2);
+      await other();
+      up();
+      now += module.RATE_LIMIT_REDIS_RETRY_MS;
+      await vi.advanceTimersByTimeAsync(module.RATE_LIMIT_REDIS_RETRY_MS);
+      expect(inRedis()).toBe(3);
+      await replica();
+      expect(await statuses(limited(), 2)).toEqual([200, 429]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives back in Redis a hit taken back during an outage", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const get = limited("test", { skipSuccessfulRequests: true }, down);
+      await get();
+      await vi.waitFor(() => expect(evalScript).toHaveBeenCalledTimes(2));
+      expect(inRedis()).toBe(1);
+      up();
+      now += module.RATE_LIMIT_REDIS_RETRY_MS;
+      await vi.advanceTimersByTimeAsync(module.RATE_LIMIT_REDIS_RETRY_MS);
+      expect(inRedis()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("counts a hit once although its command reached Redis twice", async () => {
     evalScript.mockImplementation(async (...args: Parameters<typeof answer>) => {
       await answer(...args);
@@ -153,6 +195,8 @@ describe("rateLimiter", () => {
     expect((await get()).left).toBe(1);
     expect((await limited("other")()).left).toBe(2);
     expect(evalScript).toHaveBeenCalledTimes(1);
+    // Connected, so no queue listener names it.
+    expect(reportError).toHaveBeenCalledTimes(1);
 
     up();
     now += module.RATE_LIMIT_REDIS_RETRY_MS;
@@ -182,7 +226,7 @@ describe("rateLimiter", () => {
   });
 
   it("takes a hit back once Redis returns, when it went away before the request ended", async () => {
-    let onRequest = () => void down();
+    let onRequest = down;
     const get = limited("test", { skipSuccessfulRequests: true }, () => onRequest());
     await get();
     onRequest = () => {};
@@ -216,7 +260,7 @@ describe("rateLimiter", () => {
     expect(evalScript).toHaveBeenCalledTimes(2);
     expect(reportError).toHaveBeenCalledTimes(1);
     expect(reportError.mock.calls[0][0]).toMatchObject({
-      kind: "rate_limit.redis_refused",
+      kind: "rate_limit.redis_unusable",
       cause: refusal,
     });
   });
