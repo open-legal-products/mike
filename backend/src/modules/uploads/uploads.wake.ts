@@ -154,6 +154,7 @@ export function listenForRemoteUploadJobs(onChange: () => void): RemoteUploadSig
     },
     stop() {
       stopped = true;
+      listening = false;
       clearTimeout(retry);
       subscriber.disconnect();
     },
