@@ -170,13 +170,13 @@ class SharedStore implements Store {
     if (left !== undefined) this.notSent(left);
   }
 
-  /** Send what is unsent now; false once Redis does not take it. */
-  async flush(): Promise<boolean> {
+  /** Send what is unsent now; false once Redis does not take it or time is up. */
+  async flush(until: number): Promise<boolean> {
     this.enterWindow();
     for (const key of [...this.unsent]) {
       const count = this.counts.get(key);
       if (count) await this.write(key, count, true);
-      if (this.unsent.has(key)) return false;
+      if (this.unsent.has(key) || performance.now() > until) return false;
     }
     return true;
   }
@@ -225,10 +225,12 @@ class SharedStore implements Store {
 
 /**
  * Give Redis the hits it has not been told of, before this process and its
- * memory of them end. Stops at the first it does not take. Never throws.
+ * memory of them end. Stops at the first it does not take, and
+ * after two seconds, which a shutdown can spare. Never throws.
  */
 export async function flushRateLimits(): Promise<void> {
-  for (const store of stores) if (!(await store.flush())) return;
+  const until = performance.now() + 2_000;
+  for (const store of stores) if (!(await store.flush(until))) return;
 }
 
 /**

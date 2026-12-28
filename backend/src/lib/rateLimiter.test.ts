@@ -174,6 +174,17 @@ describe("rateLimiter", () => {
     expect(inRedis()).toBe(2);
   });
 
+  it("does not hold a shutdown up for a Redis that takes hits slowly", async () => {
+    const [one, two] = [limited("one"), limited("two")];
+    down();
+    await Promise.all([one(), two()]);
+    up();
+    evalScript.mockClear();
+    vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(2_001);
+    await module.flushRateLimits();
+    expect(evalScript).toHaveBeenCalledTimes(1);
+  });
+
   it("asks a Redis that is still away once when it shuts down", async () => {
     const [one, two] = [limited("one"), limited("two")];
     down();

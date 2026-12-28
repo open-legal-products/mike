@@ -1702,13 +1702,15 @@ again on a restart, so run a single API replica or accept that each one adds its
 own budget.
 
 To lift a limit early, for example after somebody locked themselves out, delete
-that limiter's counts and restart the API, which remembers its own share of them
-(this clears it for everybody):
+that limiter's counts while the API is stopped, as it remembers its own share of
+them and would write it back (this clears the limit for everybody; with several
+API replicas, stop them all):
 
 ```bash
+docker compose stop backend
 docker compose exec redis sh -c \
   "redis-cli --scan --pattern 'mike:ratelimit:auth-login-account:*' | xargs -r redis-cli del"
-docker compose restart backend
+docker compose start backend
 ```
 
 By default, workers run in a worker thread inside the backend process, so no
