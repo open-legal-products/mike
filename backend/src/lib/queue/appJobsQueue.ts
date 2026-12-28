@@ -55,6 +55,13 @@ export function getAppJobsQueue(
     const queue = new Queue<AppJobDelivery>(name, { connection });
     watchQueueErrors(queue, "producer", name);
     queues.set(name, { queue, connection });
+    // BullMQ keeps a first connection that failed for good: every later add
+    // would fail with it, on a connection that has long recovered.
+    queue.waitUntilReady().catch(() => {
+        if (queues.get(name)?.queue !== queue) return;
+        queues.delete(name);
+        void queue.close().catch(() => {});
+    });
     return queue;
 }
 

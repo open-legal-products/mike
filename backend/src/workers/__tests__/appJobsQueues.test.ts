@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // BullMQ as far as routing goes: which queue a job is put in, and how many
 // jobs of each queue a process runs at once.
-const { added, started } = vi.hoisted(() => ({
+const { added, started, ready } = vi.hoisted(() => ({
+    ready: vi.fn(async () => {}),
     added: [] as { queue: string; id: string }[],
     started: [] as { queue: string; concurrency: number; close: ReturnType<typeof vi.fn> }[],
 }));
@@ -11,6 +12,7 @@ vi.mock("bullmq", () => ({
         constructor(private readonly name: string) {}
         on() {}
         async close() {}
+        waitUntilReady = ready;
         async add(_name: string, data: { dbJobId: string }) {
             added.push({ queue: this.name, id: data.dbJobId });
         }
@@ -34,7 +36,7 @@ vi.mock("../../lib/queue/connection", async (importOriginal) => {
     };
 });
 
-import { enqueueAppJobDelivery } from "../../lib/queue/appJobsQueue";
+import { enqueueAppJobDelivery, getAppJobsQueue } from "../../lib/queue/appJobsQueue";
 import { createAppJobsWorker, stopAppJobsWorker } from "../appJobsWorker";
 
 beforeEach(() => {
@@ -52,6 +54,15 @@ describe("the delivery queues", () => {
             { queue: "app-jobs", id: "export" },
             { queue: "app-jobs", id: "unnamed" },
         ]);
+    });
+
+    it("replaces a queue whose first connection failed", async () => {
+        await enqueueAppJobDelivery("unnamed");
+        const working = getAppJobsQueue("app-jobs");
+        ready.mockRejectedValueOnce(new Error("Command timed out"));
+        const failed = getAppJobsQueue("fresh");
+        await vi.waitFor(() => expect(getAppJobsQueue("fresh")).not.toBe(failed));
+        expect(getAppJobsQueue("app-jobs")).toBe(working);
     });
 
     it("works both queues, reading one document at a time, and stops both", async () => {
