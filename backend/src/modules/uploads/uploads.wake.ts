@@ -22,6 +22,7 @@ import { redisEnabled } from "../../lib/dbq/driver";
 import {
   getRedisProducerConnection,
   REDIS_URL,
+  waitForRedisProducer,
   watchQueueErrors,
   withRedisTimeout,
 } from "../../lib/queue/connection";
@@ -33,12 +34,25 @@ let sender: BroadcastChannel | null = null;
 /** Tell the upload workers, here and in other processes, that a job is ready to claim. */
 export function notifyUploadJobQueued(): void {
   wakeThisProcess();
-  if (!redisEnabled()) return;
   // Not awaited: the caller is answering a request, and the poll covers a
   // signal that Redis did not take.
-  void withRedisTimeout("upload signal", () =>
+  if (redisEnabled()) void publish().catch(() => {});
+}
+
+/** How long a signal may wait for this process's connection to be made. */
+const CONNECT_TIMEOUT_MS = 5_000;
+let connecting: Promise<boolean> | null = null;
+
+async function publish(): Promise<void> {
+  // A connection still being made refuses commands, and an API's first upload
+  // is what makes it. Signals share the wait: it can be a long outage.
+  connecting ??= waitForRedisProducer(CONNECT_TIMEOUT_MS).finally(() => {
+    connecting = null;
+  });
+  if (!(await connecting)) return;
+  await withRedisTimeout("upload signal", () =>
     getRedisProducerConnection().publish(UPLOAD_JOB_QUEUED_CHANNEL, "queued"),
-  ).catch(() => {});
+  );
 }
 
 function wakeThisProcess(): void {

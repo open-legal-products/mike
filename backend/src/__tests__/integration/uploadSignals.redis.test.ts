@@ -22,10 +22,6 @@ async function anotherProcess() {
   vi.resetModules();
   const connection = await import("../../lib/queue/connection.js");
   cleanups.push(connection.closeRedisConnection);
-  const producer = connection.getRedisProducerConnection();
-  if (producer.status !== "ready") {
-    await new Promise<void>((resolve) => producer.once("ready", () => resolve()));
-  }
   return import("../../modules/uploads/uploads.wake.js");
 }
 
@@ -48,13 +44,18 @@ describe.skipIf(!url)("upload signals through Redis", () => {
   });
 
   it("says so when the connection drops, and subscribes again by itself", async () => {
+    const admin = new IORedis(url!);
+    cleanups.push(() => admin.quit());
+    const subscribers = async () =>
+      [...String(await admin.client("LIST", "TYPE", "PUBSUB")).matchAll(/^id=(\d+)/gm)].map(([, id]) => id);
+    const before = new Set(await subscribers());
     const { remote, changed } = await worker();
     const seen: boolean[] = [];
     changed.mockReset().mockImplementation(() => seen.push(remote.listening));
-    const admin = new IORedis(url!);
-    cleanups.push(() => admin.quit());
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    await admin.call("CLIENT", "KILL", "TYPE", "pubsub");
+    // This worker's connection only: the server may have other subscribers.
+    const [own] = (await subscribers()).filter((id) => !before.has(id));
+    await admin.client("KILL", "ID", own);
     await vi.waitFor(() => expect(seen).toEqual([false, true]), { timeout: 5_000 });
 
     const api = await anotherProcess();
