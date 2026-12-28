@@ -3,7 +3,53 @@ import { deleteUserAccountData, listOrgsBlockingAccountDeletion, } from "../acco
 import { NonRetryableJobError } from "../../lib/dbq/runner";
 import { mapWithConcurrency } from "../../lib/concurrency";
 import { deleteFile } from "../../lib/storage";
-import { type Db, type DbJob } from "../../lib/dbq/types";
+import { exportArtifactPaths } from "../../lib/dbq/exportJob";
+import { DbJobDeferredError, type Db, type DbJob } from "../../lib/dbq/types";
+/** How long the deletion waits before looking again whether an export ended. */
+const RUNNING_EXPORT_RECHECK_MS = 10_000;
+
+/**
+ * End the user's unfinished exports before anything is erased. One still
+ * building would store its copy of their data after the purge below had
+ * removed the only record of it, so that copy would never be deleted. A build
+ * told to cancel removes its files (exportBuild.ts); this job runs again once
+ * it has. No new export can start: the account is closed to requests by now.
+ */
+async function endUnfinishedExports(db: Db, userId: string): Promise<void> {
+    const { error: pendingError } = await db
+        .from("db_jobs")
+        .delete()
+        .eq("kind", "export.build")
+        .eq("status", "pending")
+        .eq("payload->>userId", userId);
+    if (pendingError) {
+        throw new Error(`Failed to end queued exports: ${pendingError.message}`);
+    }
+    const { data, error } = await db
+        .from("db_jobs")
+        .select("id, payload")
+        .eq("kind", "export.build")
+        .eq("status", "running")
+        .eq("payload->>userId", userId);
+    if (error) throw new Error(`Failed to load running exports: ${error.message}`);
+    const running = (data ?? []) as Pick<DbJob, "id" | "payload">[];
+    if (running.length === 0) return;
+    for (const row of running) {
+        const { error: cancelError } = await db
+            .from("db_jobs")
+            .update({ payload: { ...row.payload, canceled: true } })
+            .eq("id", row.id)
+            .eq("status", "running");
+        if (cancelError) {
+            throw new Error(`Failed to cancel an export: ${cancelError.message}`);
+        }
+    }
+    throw new DbJobDeferredError(
+        new Date(Date.now() + RUNNING_EXPORT_RECHECK_MS).toISOString(),
+        "account_export_running",
+    );
+}
+
 export async function handleAccountDelete(db: Db, job: DbJob): Promise<void> {
     const userId = job.payload.userId as string | undefined;
     if (!userId) return;
@@ -26,6 +72,8 @@ export async function handleAccountDelete(db: Db, job: DbJob): Promise<void> {
                 .join(", ")}`,
         );
     }
+
+    await endUnfinishedExports(db, userId);
 
     // The whole cascade is deletes — idempotent by nature, so a crash midway
     // simply re-runs. The user's sessions were revoked by the route, so no new
@@ -58,8 +106,7 @@ export async function handleAccountDelete(db: Db, job: DbJob): Promise<void> {
     const exportRows = (exportJobs ?? []) as Pick<DbJob, "id" | "result">[];
     let artifactFailures = 0;
     await mapWithConcurrency(exportRows, 8, async (row) => {
-        const path = row.result?.storage_path;
-        if (typeof path === "string" && path.length > 0) {
+        for (const path of exportArtifactPaths(row.result)) {
             try {
                 await deleteFile(path);
             } catch {
