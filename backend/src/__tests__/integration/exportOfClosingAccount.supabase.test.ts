@@ -63,6 +63,16 @@ describe.skipIf(!url || !serviceKey || !dbUrl)("exports of an account being dele
         expect(await requestExport(id)).toMatchObject(refused);
     });
 
+    it("are refused to an account without a profile only once its deletion is requested", async () => {
+        const { id, email } = await person();
+        await sql(`delete from public.user_profiles where user_id = '${id}'`);
+        expect(await requestExport(id)).toMatchObject({ ok: true });
+        await admin.from("db_jobs").delete().eq("payload->>userId", id);
+        const { error } = await admin.rpc("request_account_deletion", { p_user_id: id, p_user_email: email });
+        expect(error).toBeNull();
+        expect(await requestExport(id)).toMatchObject(refused);
+    });
+
     it("wait for a deletion request that has not committed yet", async () => {
         const { id, email } = await person();
         const deletion = sql(

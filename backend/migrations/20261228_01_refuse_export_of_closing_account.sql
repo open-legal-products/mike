@@ -17,8 +17,14 @@ begin
   -- makes one that comes later wait until this export can be seen.
   select account_deletion_requested_at into requested_at
     from public.user_profiles where user_id = owner_id for share;
+  -- An account without a profile has nowhere to note the request: its deletion
+  -- is known by the job alone.
   if requested_at is not null
-     or (not found and not exists (select 1 from auth.users where id = owner_id)) then
+     or (not found and (
+       not exists (select 1 from auth.users where id = owner_id)
+       or exists (select 1 from public.db_jobs
+                  where dedupe_key = 'account.delete:' || owner_id
+                    and status in ('pending', 'running')))) then
     raise exception 'The account is being deleted' using errcode = '55000';
   end if;
   return new;

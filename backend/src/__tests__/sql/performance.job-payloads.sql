@@ -3,6 +3,8 @@
 -- Statements are prepared the way PostgREST sends them (parameterized) and
 -- checked under a generic plan.
 begin;
+-- These jobs belong to nobody, and exports of accounts that are gone are refused.
+alter table public.db_jobs disable trigger refuse_export_of_closing_account;
 insert into public.db_jobs(kind,status,payload)
   select (array['export.build','memory.consolidate','document.extract_text','document.precompute_text','other'])[1+n%5],
     (array['pending','running','done','failed'])[1+n%4],
