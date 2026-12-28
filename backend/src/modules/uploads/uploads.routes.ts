@@ -16,6 +16,7 @@ import { Router, type Response } from "express";
 
 import { sendInternalError } from "../../lib/httpError";
 import { setOperation } from "../../lib/observability/sentry";
+import { rateLimitStore } from "../../lib/rateLimitStore";
 import { uploadSessionRateLimitConfiguration } from "../../lib/runtimeConfig";
 import { storageEnabled } from "../../lib/storage";
 import { createServerSupabase } from "../../lib/supabase";
@@ -43,6 +44,7 @@ export const uploadSessionsRouter = Router();
 const uploadRateLimits = uploadSessionRateLimitConfiguration();
 
 const uploadSessionMutationLimiter = rateLimit({
+  store: rateLimitStore("upload-session-mutation"),
   windowMs: uploadRateLimits.mutationWindowMinutes * 60 * 1000,
   max: uploadRateLimits.mutationMax,
   standardHeaders: true,
@@ -58,6 +60,7 @@ const uploadSessionMutationLimiter = rateLimit({
 // path segments cannot create unlimited limiter buckets. The client backs off
 // status polling, while this independent ceiling protects the API from abuse.
 const uploadSessionPollingLimiter = rateLimit({
+  store: rateLimitStore("upload-session-polling"),
   windowMs: uploadRateLimits.pollingWindowMinutes * 60 * 1000,
   max: uploadRateLimits.pollingMax,
   standardHeaders: true,

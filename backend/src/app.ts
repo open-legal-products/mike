@@ -39,6 +39,7 @@ import {
   protectInternalErrorResponses,
 } from "./middleware/internalErrorResponse";
 import { configuredAllowedOrigins } from "./lib/origins";
+import { rateLimitStore } from "./lib/rateLimitStore";
 import { envInt } from "./lib/runtimeConfig";
 import { stripApiPathPrefix } from "./middleware/apiPathPrefix";
 import { requestDiagnostics } from "./middleware/requestDiagnostics";
@@ -59,6 +60,8 @@ function hours(value: number): number {
 }
 
 function makeLimiter(options: {
+  /** Names the limiter's counts in Redis: unique, and kept between releases. */
+  name: string;
   windowMs: number;
   max: number;
   message?: string;
@@ -71,6 +74,7 @@ function makeLimiter(options: {
   handler?: (req: express.Request, res: express.Response) => void;
 }) {
   return rateLimit({
+    store: rateLimitStore(options.name),
     windowMs: options.windowMs,
     max: options.max,
     standardHeaders: options.headers ?? true,
@@ -99,6 +103,7 @@ const TOOL_RESULT_PATH = "/word-chat/tool-result";
 const BLOB_UPLOAD_PREFIX = "/download/signed/";
 
 const generalLimiter = makeLimiter({
+  name: "general",
   windowMs: minutes(envInt("RATE_LIMIT_GENERAL_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_GENERAL_MAX", 300),
   // Upload status polling has its own authenticated per-user limiter. Keep it
@@ -118,29 +123,34 @@ const generalLimiter = makeLimiter({
 // same way the upload-session endpoints do. Still bounded: a stolen or replayed
 // token cannot be used to hammer the disk indefinitely.
 const blobUploadLimiter = makeLimiter({
+  name: "blob-upload",
   windowMs: minutes(envInt("RATE_LIMIT_BLOB_UPLOAD_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_BLOB_UPLOAD_MAX", 1000),
   message: "Too many uploads. Please try again later.",
 });
 
 const toolResultLimiter = makeLimiter({
+  name: "tool-result",
   windowMs: minutes(envInt("RATE_LIMIT_TOOL_RESULT_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_TOOL_RESULT_MAX", 2000),
   message: "Too many tool results. Please try again later.",
 });
 
 const chatLimiter = makeLimiter({
+  name: "chat",
   windowMs: minutes(envInt("RATE_LIMIT_CHAT_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_CHAT_MAX", 30),
   message: "Too many chat requests. Please try again later.",
 });
 
 const chatCreateLimiter = makeLimiter({
+  name: "chat-create",
   windowMs: minutes(envInt("RATE_LIMIT_CHAT_CREATE_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_CHAT_CREATE_MAX", 60),
 });
 
 const exportLimiter = makeLimiter({
+  name: "export",
   windowMs: hours(envInt("RATE_LIMIT_EXPORT_WINDOW_HOURS", 1)),
   max: envInt("RATE_LIMIT_EXPORT_MAX", 10),
   message: "Too many export requests. Please try again later.",
@@ -151,24 +161,28 @@ const exportLimiter = makeLimiter({
 });
 
 const skillImportLimiter = makeLimiter({
+  name: "skill-import",
   windowMs: hours(envInt("RATE_LIMIT_UPLOAD_WINDOW_HOURS", 1)),
   max: envInt("RATE_LIMIT_UPLOAD_MAX", 50),
   message: "Too many skill imports. Please try again later.",
 });
 
 const playbookImportLimiter = makeLimiter({
+  name: "playbook-import",
   windowMs: hours(envInt("RATE_LIMIT_UPLOAD_WINDOW_HOURS", 1)),
   max: envInt("RATE_LIMIT_UPLOAD_MAX", 50),
   message: "Too many playbook imports. Please try again later.",
 });
 
 const dataDeleteLimiter = makeLimiter({
+  name: "data-delete",
   windowMs: hours(envInt("RATE_LIMIT_DATA_DELETE_WINDOW_HOURS", 1)),
   max: envInt("RATE_LIMIT_DATA_DELETE_MAX", 20),
   message: "Too many data deletion requests. Please try again later.",
 });
 
 const authLoginIpLimiter = makeLimiter({
+  name: "auth-login-ip",
   windowMs: minutes(envInt("RATE_LIMIT_AUTH_LOGIN_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_AUTH_LOGIN_MAX", 30),
   message: "Too many login attempts. Please try again later.",
@@ -176,6 +190,7 @@ const authLoginIpLimiter = makeLimiter({
 });
 
 const authLoginAccountLimiter = makeLimiter({
+  name: "auth-login-account",
   windowMs: minutes(envInt("RATE_LIMIT_AUTH_ACCOUNT_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_AUTH_ACCOUNT_MAX", 10),
   message: "Too many login attempts. Please try again later.",
@@ -195,18 +210,21 @@ const authLoginAccountLimiter = makeLimiter({
 });
 
 const authEmailLimiter = makeLimiter({
+  name: "auth-email",
   windowMs: hours(envInt("RATE_LIMIT_AUTH_EMAIL_WINDOW_HOURS", 1)),
   max: envInt("RATE_LIMIT_AUTH_EMAIL_MAX", 10),
   message: "Too many authentication requests. Please try again later.",
 });
 
 const authFlowLimiter = makeLimiter({
+  name: "auth-flow",
   windowMs: minutes(envInt("RATE_LIMIT_AUTH_FLOW_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_AUTH_FLOW_MAX", 30),
   message: "Too many authentication requests. Please try again later.",
 });
 
 const authMfaLimiter = makeLimiter({
+  name: "auth-mfa",
   windowMs: minutes(envInt("RATE_LIMIT_AUTH_MFA_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_AUTH_MFA_MAX", 20),
   message: "Too many verification attempts. Please try again later.",
@@ -231,6 +249,7 @@ const answersEveryRequestAlike: express.RequestHandler = (_req, res, next) => {
 };
 
 const authMailRecipientLimiter = makeLimiter({
+  name: "auth-mail-recipient",
   windowMs: hours(1),
   max: envInt("RATE_LIMIT_AUTH_MAIL_RECIPIENT_MAX_PER_HOUR", 5),
   headers: false,

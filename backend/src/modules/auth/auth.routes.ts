@@ -21,6 +21,7 @@ import {
   sendUpstreamUnavailable,
 } from "../../lib/httpError";
 import { envInt } from "../../lib/runtimeConfig";
+import { rateLimitStore } from "../../lib/rateLimitStore";
 import { UPSTREAM_UNAVAILABLE_CODE } from "../../lib/reportedUpstreamCodes";
 import { isAuthUpstreamFailure } from "../../lib/authUpstream";
 import { AppError } from "../../lib/appError";
@@ -87,6 +88,7 @@ export const authRouter = Router();
 // place until it is answered, and only a code Auth rejected keeps it: a
 // malformed request or an Auth outage does not spend the user's budget.
 const mfaVerifyUserLimiter = rateLimit({
+  store: rateLimitStore("auth-mfa-user"),
   windowMs: envInt("RATE_LIMIT_AUTH_MFA_USER_WINDOW_MINUTES", 15) * 60 * 1000,
   max: envInt("RATE_LIMIT_AUTH_MFA_USER_MAX", 10),
   standardHeaders: true,

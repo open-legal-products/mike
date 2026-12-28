@@ -1687,6 +1687,25 @@ of two interchangeable transports:
 The transport is selected automatically; `QUEUE_DRIVER=postgres` forces the
 database queue even when `REDIS_URL` is set.
 
+Redis also holds the API's rate limit counts (the `RATE_LIMIT_*` settings) when
+it is the selected transport. API replicas then share one budget per client, and
+restarting or redeploying the API does not reset a limit somebody has reached,
+including the ones on sign-in and verification codes. Keys start with
+`mike:ratelimit:`, name clients by digest only, and expire with their window. If
+Redis stops answering, each API process counts in its own memory until it is
+back: requests are still served and still limited, but per process. Without
+Redis, or with `QUEUE_DRIVER=postgres`, counting is always per process and starts
+again on a restart, so run a single API replica or accept that each one adds its
+own budget.
+
+To lift a limit early, for example after somebody locked themselves out, delete
+that limiter's counts (this clears it for everybody):
+
+```bash
+docker compose exec redis sh -c \
+  "redis-cli --scan --pattern 'mike:ratelimit:auth-login-account:*' | xargs -r redis-cli del"
+```
+
 By default, workers run in a worker thread inside the backend process, so no
 extra process management is needed. To run them on separate hardware, start
 `bash scripts/run-role.sh worker node dist/worker.js` (any number of
