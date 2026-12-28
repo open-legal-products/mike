@@ -47,7 +47,8 @@ async function replica() {
   return (name: string, options: Partial<Options> = {}) => {
     const app = express();
     app.use(rateLimiter(name, {
-      windowMs: 60_000,
+      // Long, so that no test crosses into the next window by chance.
+      windowMs: 24 * 60 * 60_000,
       limit: LIMIT,
       keyGenerator: (req) => String(req.query.client),
       ...options,
@@ -91,13 +92,17 @@ describe.skipIf(!url)("rate limits in Redis", () => {
     expect(counted.sort((a, b) => a - b)).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
   });
 
-  it("starts the window at the first hit and does not extend it", async () => {
-    const hits = (await replica())(name("window"), { windowMs: 600 });
-    expect(await hits("a")).toBe(1);
-    await new Promise((resolve) => setTimeout(resolve, 350));
-    expect(await hits("a")).toBe(2);
-    await new Promise((resolve) => setTimeout(resolve, 350));
-    expect(await hits("a")).toBe(1);
+  it("starts again for every replica when the window ends", async () => {
+    const windowMs = 1_500;
+    const [first, second] = [await replica(), await replica()].map((of) => of(name("window"), { windowMs }));
+    const nextWindow = () =>
+      new Promise((resolve) => setTimeout(resolve, windowMs - (Date.now() % windowMs) + 20));
+    await nextWindow();
+    expect(await first("a")).toBe(1);
+    expect(await second("a")).toBe(2);
+    await nextWindow();
+    expect(await second("a")).toBe(1);
+    expect(await first("a")).toBe(2);
   });
 
   it("takes a successful request back, and leaves no count without an expiry", async () => {
@@ -105,7 +110,7 @@ describe.skipIf(!url)("rate limits in Redis", () => {
     await hits("a", "/fail");
     await hits("a");
     const [key] = await redis.keys(`mike:ratelimit:${name("refund")}:*`);
-    await vi.waitFor(async () => expect(await redis.get(key)).toBe("1"));
+    await vi.waitFor(async () => expect(await redis.hvals(key)).toEqual(["1"]));
     expect(await redis.pttl(key)).toBeGreaterThan(0);
   });
 

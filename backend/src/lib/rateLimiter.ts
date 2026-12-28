@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { RequestHandler } from "express";
 import rateLimit, {
   MemoryStore,
@@ -21,8 +21,13 @@ import { getRedisProducerConnection, withRedisTimeout } from "./queue/connection
 // including somebody guessing passwords, a fresh one.
 //
 // Redis is never allowed to decide whether the API answers. When it fails,
-// this process counts in its own memory until Redis is back: requests go on,
-// and they are still limited, per process.
+// this process goes on from the last total it knew, adding its own hits.
+//
+// Each process writes its own number of hits, not "one more": the count is
+// the sum of them. So a write that is sent twice (ioredis repeats commands
+// whose reply a dropped connection lost), or late, or that first has to wait
+// for Redis to return, changes nothing it should not, and the next one brings
+// Redis up to date with everything counted here meanwhile.
 
 const KEY_PREFIX = "mike:ratelimit:";
 
@@ -31,27 +36,17 @@ export const RATE_LIMIT_REDIS_TIMEOUT_MS = 500;
 /** After a failure, how long requests skip Redis instead of each waiting. */
 export const RATE_LIMIT_REDIS_RETRY_MS = 5_000;
 
-// One step, so that a count can never be left without an expiry: a process
-// that died between INCR and PEXPIRE would lock its client out for good.
-// The window starts at the first hit, as in express-rate-limit's MemoryStore.
-const INCREMENT = `
-local hits = redis.call('INCR', KEYS[1])
-local ttl = redis.call('PTTL', KEYS[1])
-if ttl < 0 then
-  redis.call('PEXPIRE', KEYS[1], ARGV[1])
-  ttl = tonumber(ARGV[1])
-end
-return {hits, ttl}
-`;
+/** This process's field in the counts: a restarted one adds to what it left. */
+const PROCESS_ID = randomUUID();
 
-// Only takes back a hit that is still counted. DECR on an expired key would
-// create one at -1 that never expires.
-const DECREMENT = `
-local hits = tonumber(redis.call('GET', KEYS[1]) or '0')
-if hits > 0 then
-  return redis.call('DECR', KEYS[1])
-end
-return 0
+// Sets this process's hits and answers with everybody else's. In one step, so
+// that no two requests see the same total and no count is left to live forever.
+const WRITE = `
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+redis.call('PEXPIRE', KEYS[1], ARGV[3])
+local others = -tonumber(ARGV[2])
+for _, hits in ipairs(redis.call('HVALS', KEYS[1])) do others = others + tonumber(hits) end
+return others
 `;
 
 // Shared by every limiter: they use one Redis, so its outage is one outage.
@@ -77,13 +72,26 @@ function redisFailed(error: unknown): void {
   }
 }
 
-/** Thrown to the limiter below, never to a caller: Redis gave no count. */
-class NoSharedCount extends Error {}
+type Count = {
+  /** Hits this process took and has not given back. */
+  own: number;
+  /** The other processes' hits, when Redis last answered. */
+  others: number;
+};
 
-class RedisStore implements Store {
+/**
+ * Windows are the same for everybody and for every process: they are cut from
+ * the clock, not from a client's first hit. So a hit belongs to one window
+ * whichever process counts it, and express-rate-limit, which does not take a
+ * hit back once its window is over, can tell that exactly.
+ */
+class SharedStore implements Store {
   readonly localKeys = false;
   readonly prefix: string;
   private windowMs = 0;
+  private window = 0;
+  /** The current window's counts, by client. */
+  private counts = new Map<string, Count>();
 
   constructor(name: string) {
     this.prefix = `${KEY_PREFIX}${name}:`;
@@ -97,47 +105,64 @@ class RedisStore implements Store {
   }
 
   async increment(key: string): Promise<ClientRateLimitInfo> {
-    const reply = await this.run(INCREMENT, key, this.windowMs);
-    if (!reply) throw new NoSharedCount();
-    const [totalHits, ttlMs] = reply.value as [number, number];
-    return { totalHits, resetTime: new Date(Date.now() + ttlMs) };
+    this.enterWindow();
+    const resetTime = new Date((this.window + 1) * this.windowMs);
+    let count = this.counts.get(key);
+    if (!count) this.counts.set(key, (count = { own: 0, others: 0 }));
+    const own = ++count.own;
+    const others = await this.write(key, count);
+    return { totalHits: own + others, resetTime };
   }
 
-  // Lost when Redis is away by now: the hit then stays counted until its
-  // window ends, rather than being taken off a count it was never part of.
   async decrement(key: string): Promise<void> {
-    await this.run(DECREMENT, key);
+    this.enterWindow();
+    const count = this.counts.get(key);
+    if (!count || count.own === 0) return;
+    count.own--;
+    await this.write(key, count);
   }
 
   async resetKey(key: string): Promise<void> {
-    await this.run("return redis.call('DEL', KEYS[1])", key);
+    this.enterWindow();
+    const count = this.counts.get(key);
+    if (!count) return;
+    count.own = 0;
+    await this.write(key, count);
   }
 
-  /** The script's reply, or null when Redis did not give one. Never throws. */
-  private async run(
-    script: string,
-    key: string,
-    ...args: number[]
-  ): Promise<{ value: unknown } | null> {
-    if (!outage.ready()) return null;
+  private enterWindow(): void {
+    const window = Math.floor(Date.now() / this.windowMs);
+    if (window === this.window) return;
+    this.window = window;
+    this.counts = new Map();
+  }
+
+  /** Tell Redis this process's hits and learn the others', or go by what it
+   * last said. Never throws. */
+  private async write(key: string, count: Count): Promise<number> {
+    if (!outage.ready()) return count.others;
+    // Hashed: keys are client addresses and user ids, which have no business
+    // being readable in Redis, and a digest bounds their length.
+    const digest = createHash("sha256").update(key).digest("base64url");
+    const redisKey = `${this.prefix}${digest}:${this.window}`;
     try {
-      const value = await withRedisTimeout(
+      const reply = await withRedisTimeout(
         "rate limit",
-        () => getRedisProducerConnection().eval(script, 1, this.redisKey(key), ...args),
+        () =>
+          // Kept a whole window more than needed, for processes whose clocks
+          // run behind.
+          getRedisProducerConnection().eval(
+            WRITE, 1, redisKey, PROCESS_ID, count.own, this.windowMs * 2,
+          ),
         RATE_LIMIT_REDIS_TIMEOUT_MS,
       );
       outage.success();
-      return { value };
+      // Returned as well as kept: a later request's reply may come first.
+      return (count.others = Number(reply));
     } catch (error) {
       redisFailed(error);
-      return null;
+      return count.others;
     }
-  }
-
-  // Hashed: keys are client addresses and user ids, which have no business
-  // being readable in Redis, and a digest bounds their length.
-  private redisKey(key: string): string {
-    return this.prefix + createHash("sha256").update(key).digest("base64url");
   }
 }
 
@@ -146,21 +171,10 @@ class RedisStore implements Store {
  * limiter's counts apart from every other limiter's there, so it must be
  * unique and stay the same between releases (rateLimiter.test.ts checks the
  * names in use).
- *
- * With Redis this is two limiters: the shared one, and one in this process
- * that takes a request the shared one could not count. A limiter that skips
- * successful or failed requests takes their hit back once they are answered,
- * and only the limiter that counted a request can do that for it. One store
- * switching between the two would take a hit counted here off the shared
- * count when Redis returned meanwhile: a guesser's failed attempt, forgotten.
  */
 export function rateLimiter(name: string, options: Partial<Options>): RequestHandler {
-  const local = rateLimit({ ...options, store: new MemoryStore() });
-  if (!redisEnabled()) return local;
-  const shared = rateLimit({ ...options, store: new RedisStore(name) });
-  return (req, res, next) =>
-    void shared(req, res, (error?: unknown) => {
-      if (error instanceof NoSharedCount) void local(req, res, next);
-      else next(error);
-    });
+  return rateLimit({
+    ...options,
+    store: redisEnabled() ? new SharedStore(name) : new MemoryStore(),
+  });
 }
