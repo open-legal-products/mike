@@ -76,6 +76,16 @@ describe("listenForRemoteUploadJobs", () => {
 });
 
 describe("notifyUploadJobQueued", () => {
+  it("does not print the Redis URL, which can hold a password", async () => {
+    const error = Object.assign(new TypeError("Invalid URL"), { input: "redis://:hunter2@bad host" });
+    waitForRedisProducer.mockRejectedValue(error);
+    notifyUploadJobQueued();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(console.warn).mock.calls.flat().some((part) => part === error)).toBe(false);
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("hunter2");
+  });
+
   it("logs an outage once, and no recovery while there is no connection", async () => {
     const recovered = vi.spyOn(console, "log").mockImplementation(() => {});
     waitForRedisProducer.mockResolvedValue(false);

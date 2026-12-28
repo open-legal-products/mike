@@ -20,7 +20,7 @@ import { BroadcastChannel } from "node:worker_threads";
 import IORedis from "ioredis";
 import { redisEnabled } from "../../lib/dbq/driver";
 import { log } from "../../lib/log";
-import { createPollFailureGate } from "../../lib/observability/pollFailureGate";
+import { createPollFailureGate, pollFailureClass } from "../../lib/observability/pollFailureGate";
 import {
   getRedisProducerConnection,
   REDIS_URL,
@@ -43,7 +43,7 @@ export function notifyUploadJobQueued(): void {
       () => publishing.success(),
       (error) => {
         if (publishing.failure(error).report) {
-          log.warn("upload-signal", "Redis did not take a signal; uploads may wait for a poll", error);
+          log.warn("upload-signal", "Redis did not take a signal; uploads may wait for a poll", pollFailureClass(error));
         }
       },
     );
@@ -133,7 +133,7 @@ export function listenForRemoteUploadJobs(onChange: () => void): RemoteUploadSig
         // A dropped connection subscribes again when it is ready.
         if (stopped || subscriber.status !== "ready") return;
         // Refused: until that is put right, the worker polls every second.
-        log.warn("upload-signal", "Redis refused the subscription; polling every second", error);
+        log.warn("upload-signal", "Redis refused the subscription; polling every second", pollFailureClass(error));
         retry = setTimeout(subscribe, SUBSCRIBE_RETRY_MS);
         retry.unref();
       },
