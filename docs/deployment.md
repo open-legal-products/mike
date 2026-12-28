@@ -969,7 +969,9 @@ the worker share a process (`WORKERS_MODE=thread` or `inline`), the API signals
 the worker as it queues a job and the worker signals itself when a retry comes
 due, so jobs are claimed at once and the empty queue is only polled as a
 backstop, slowing from once a second to once every 15 seconds. A standalone
-worker process (`WORKERS_MODE=none`) hears no signal and polls once a second.
+worker process (`WORKERS_MODE=none`) hears the API through Redis, when that is
+the selected transport, and works the same way; without Redis, or while its
+connection is down, it polls once a second.
 With several replicas, a job is claimed at once by the replica that queued it;
 only when that replica's pool is full does it wait for another replica's next
 poll, at most 15 seconds. Workers claim jobs

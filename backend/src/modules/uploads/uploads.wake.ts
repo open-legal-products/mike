@@ -9,18 +9,39 @@
 // The worker also signals itself, for the time a job it put back in the queue
 // (a retry, a parser-busy deferral) becomes claimable again.
 //
+// A standalone worker process hears no BroadcastChannel of the API's. With
+// Redis the API also publishes the signal there, and that worker subscribes.
+//
 // It is a latency shortcut, never the delivery mechanism. A standalone worker
-// process hears no API, so it keeps polling every second instead (see
+// polls every second whenever it is not subscribed (see
 // startUploadProcessingWorkers); a lost signal costs seconds, not the job.
 
 import { BroadcastChannel } from "node:worker_threads";
+import IORedis from "ioredis";
+import { redisEnabled } from "../../lib/dbq/driver";
+import {
+  getRedisProducerConnection,
+  REDIS_URL,
+  watchQueueErrors,
+  withRedisTimeout,
+} from "../../lib/queue/connection";
 
 export const UPLOAD_JOB_QUEUED_CHANNEL = "mike:upload-job-queued";
 
 let sender: BroadcastChannel | null = null;
 
-/** Tell this process's upload worker that a job is ready to claim. */
+/** Tell the upload workers, here and in other processes, that a job is ready to claim. */
 export function notifyUploadJobQueued(): void {
+  wakeThisProcess();
+  if (!redisEnabled()) return;
+  // Not awaited: the caller is answering a request, and the poll covers a
+  // signal that Redis did not take.
+  void withRedisTimeout("upload signal", () =>
+    getRedisProducerConnection().publish(UPLOAD_JOB_QUEUED_CHANNEL, "queued"),
+  ).catch(() => {});
+}
+
+function wakeThisProcess(): void {
   try {
     if (!sender) {
       sender = new BroadcastChannel(UPLOAD_JOB_QUEUED_CHANNEL);
@@ -41,7 +62,57 @@ export function onUploadJobQueued(listener: () => void): () => void {
   return () => channel.close();
 }
 
+export type RemoteUploadSignals = {
+  /** True while a signal published now would be heard. */
+  readonly listening: boolean;
+  stop(): void;
+};
+
+/**
+ * Hear the jobs that API processes elsewhere queue. `onChange` is called for
+ * each one, and whenever `listening` changes: a job may have been queued while
+ * nobody listened, and the caller's own polling has to pick up or slow down.
+ */
+export function listenForRemoteUploadJobs(onChange: () => void): RemoteUploadSignals {
+  if (!redisEnabled()) return { listening: false, stop() {} };
+  let listening = false;
+  let stopped = false;
+  const set = (next: boolean) => {
+    if (stopped || listening === next) return;
+    listening = next;
+    onChange();
+  };
+  // Its own connection: one that is subscribed can send no other command.
+  const subscriber = new IORedis(REDIS_URL, {
+    maxRetriesPerRequest: null,
+    // Subscribed below on every connect, to know when it has taken effect.
+    autoResubscribe: false,
+  });
+  watchQueueErrors(subscriber, "connection");
+  subscriber.on("message", () => {
+    if (!stopped) onChange();
+  });
+  subscriber.on("ready", () => {
+    subscriber.subscribe(UPLOAD_JOB_QUEUED_CHANNEL).then(
+      () => set(true),
+      // The connection dropped again, or Redis refuses subscriptions: the
+      // worker keeps polling every second.
+      () => set(false),
+    );
+  });
+  subscriber.on("close", () => set(false));
+  return {
+    get listening() {
+      return listening;
+    },
+    stop() {
+      stopped = true;
+      subscriber.disconnect();
+    },
+  };
+}
+
 /** Signal when a job this process requeued becomes claimable, at `dueAtMs`. */
 export function notifyUploadJobDueAt(dueAtMs: number): void {
-  setTimeout(notifyUploadJobQueued, Math.max(0, dueAtMs - Date.now())).unref();
+  setTimeout(wakeThisProcess, Math.max(0, dueAtMs - Date.now())).unref();
 }
