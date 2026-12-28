@@ -10,6 +10,7 @@ import { preloadPiModelLayer } from "./lib/llm/pi/load";
 import { isDesktopBackend } from "./lib/desktop";
 import { redisEnabled } from "./lib/dbq/driver";
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
+import { flushRateLimits } from "./lib/rateLimiter";
 import { getAppJobsQueue } from "./lib/queue/appJobsQueue";
 import { waitForRedisProducer } from "./lib/queue/connection";
 import { manifestPublicKey } from "./lib/manifestSigning";
@@ -260,7 +261,10 @@ const shutdown = createShutdown({
   onStart: () => {
     shuttingDown = true;
   },
-  closeServer: () => closeHttpServer(server),
+  closeServer: async () => {
+    await closeHttpServer(server);
+    await flushRateLimits();
+  },
   stopBackgroundWork,
 });
 

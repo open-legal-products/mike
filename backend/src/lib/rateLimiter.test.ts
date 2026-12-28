@@ -163,6 +163,34 @@ describe("rateLimiter", () => {
     }
   });
 
+  it("gives a Redis that is back the outstanding hits before it shuts down", async () => {
+    const get = limited();
+    down();
+    await get();
+    await get();
+    up();
+    expect(inRedis()).toBe(0);
+    await module.flushRateLimits();
+    expect(inRedis()).toBe(2);
+  });
+
+  it("asks a Redis that is still away once when it shuts down", async () => {
+    const [one, two] = [limited("one"), limited("two")];
+    down();
+    await Promise.all([one(), two()]);
+    evalScript.mockClear();
+    await module.flushRateLimits();
+    expect(evalScript).toHaveBeenCalledTimes(1);
+  });
+
+  it("forgets no hits when the clock is set back across the start of a window", async () => {
+    const get = limited();
+    await statuses(get, 3);
+    now -= 100;
+    expect((await get()).status).toBe(429);
+    expect(inRedis()).toBe(4);
+  });
+
   it("keeps the new window's hit when Redis answers for the old one late", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

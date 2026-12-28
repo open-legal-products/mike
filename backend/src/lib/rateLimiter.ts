@@ -9,7 +9,7 @@ import rateLimit, {
 import { AppError } from "./appError";
 import { redisEnabled } from "./dbq/driver";
 import { log, tpl } from "./log";
-import { createPollFailureGate } from "./observability/pollFailureGate";
+import { createPollFailureGate, pollFailureClass } from "./observability/pollFailureGate";
 import { reportError } from "./observability/sentry";
 import { getRedisProducerConnection, withRedisTimeout } from "./queue/connection";
 
@@ -61,7 +61,7 @@ let probing = false;
 
 function redisFailed(error: unknown): void {
   if (!outage.failure(error).report) return;
-  log.warn(tpl`[rate-limit] counting in this process until Redis answers again`, error);
+  log.warn(tpl`[rate-limit] counting in this process until Redis answers again`, pollFailureClass(error));
   // An unreachable Redis is reported by the queue listeners
   // (queue/consumerErrors.ts). One that is connected and refuses (no
   // scripting, read-only, out of memory) or is too slow, nobody else would name.
@@ -82,6 +82,8 @@ type Count = {
   others: number;
 };
 
+const stores = new Set<SharedStore>();
+
 /**
  * Windows are the same for everybody and for every process: they are cut from
  * the clock, not from a client's first hit. So a hit belongs to one window
@@ -101,6 +103,7 @@ class SharedStore implements Store {
 
   constructor(name: string) {
     this.prefix = `${KEY_PREFIX}${name}:`;
+    stores.add(this);
   }
 
   init(options: Options): void {
@@ -138,7 +141,9 @@ class SharedStore implements Store {
 
   private enterWindow(): void {
     const window = Math.floor(Date.now() / this.windowMs);
-    if (window === this.window) return;
+    // A clock set back a little stays in the window it had reached: counting
+    // the last one again from nothing would erase its hits in Redis.
+    if (window === this.window || window === this.window - 1) return;
     this.window = window;
     this.counts = new Map();
     this.unsent = new Set();
@@ -165,13 +170,24 @@ class SharedStore implements Store {
     if (left !== undefined) this.notSent(left);
   }
 
+  /** Send what is unsent now; false once Redis does not take it. */
+  async flush(): Promise<boolean> {
+    this.enterWindow();
+    for (const key of [...this.unsent]) {
+      const count = this.counts.get(key);
+      if (count) await this.write(key, count, true);
+      if (this.unsent.has(key)) return false;
+    }
+    return true;
+  }
+
   /** Tell Redis this process's hits and learn the others', or go by what it
    * last said. Never throws. */
-  private async write(key: string, count: Count): Promise<number> {
+  private async write(key: string, count: Count, now = false): Promise<number> {
     // One command at a time tries a failed Redis again. A connection that has
     // gone silent keeps every command it was given, answered or not.
     const probe = outage.failing;
-    if (!outage.ready() || (probe && probing)) {
+    if (!now && (!outage.ready() || (probe && probing))) {
       this.notSent(key);
       return count.others;
     }
@@ -205,6 +221,14 @@ class SharedStore implements Store {
       if (probe) probing = false;
     }
   }
+}
+
+/**
+ * Give Redis the hits it has not been told of, before this process and its
+ * memory of them end. Stops at the first it does not take. Never throws.
+ */
+export async function flushRateLimits(): Promise<void> {
+  for (const store of stores) if (!(await store.flush())) return;
 }
 
 /**
