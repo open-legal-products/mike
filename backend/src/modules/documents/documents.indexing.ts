@@ -1,11 +1,16 @@
 import { createHash } from "node:crypto";
 import { downloadFile, storageBackendKind, storageFailureClass } from "../../lib/storage";
 import { EXTRACTION_MAX_BYTES, ExtractionLimitError, ExtractionBusyError, ExtractionParseError, withBackgroundExtraction } from "../../lib/extraction/isolated";
+import { selectInBatches } from "../../lib/batchedQuery";
+import { redisEnabled } from "../../lib/dbq/driver";
+import { deliverDbJobs } from "../../lib/dbq/enqueue";
 import { DbJobDeferredError, type Db, type DbJob } from "../../lib/dbq/types";
 import { NonRetryableJobError } from "../../lib/dbq/runner";
 import { AppError } from "../../lib/appError";
 import { markErrorHandled, reportError, setDiagnosticTags, setOperation } from "../../lib/observability/sentry";
 import { runIsolated } from "../../lib/dbq/jobScope";
+import { logError } from "../../lib/log";
+import { safeError } from "../../lib/safeError";
 
 export { extractDocumentText } from "../../lib/extraction/documentText";
 
@@ -152,6 +157,38 @@ async function markTextFailed(db: Db, job: DbJob, errorCode = "extraction_failed
 /** The runner's failure hook for exhausted text work. */
 export async function markDocumentTextFailed(db: Db, job: DbJob): Promise<void> {
   await markTextFailed(db, job);
+}
+
+/**
+ * How long after the version is written its text job is delivered. The
+ * database makes the job due two seconds after that write (queue_document_text),
+ * so an edit made in quick steps is read once, and a claim before then finds
+ * nothing and leaves the job to the poller, a minute later. Counted from after
+ * the commit, on one clock, so a clock that differs from the database's cannot
+ * make it early; the rest is margin for timers.
+ */
+const TEXT_JOB_DELIVERY_DELAY_MS = 2_250;
+
+/**
+ * Get the text of versions that were just written read. A database trigger
+ * queues that job, so nothing has delivered it: call this once the write has
+ * committed. Without it a Redis deployment, whose poller is only a backstop,
+ * leaves a new document unindexed for up to a minute. Never throws.
+ */
+export async function startDocumentTextWork(db: Db, versionIds: string[]): Promise<void> {
+  try {
+    if (process.env.DB_JOBS_ENABLED === "false") return await processDocumentTextInline(db, versionIds);
+    if (!redisEnabled()) return;
+    const jobs = await selectInBatches<{ id: string }>("document text jobs", versionIds, (batch) =>
+      db.from("db_jobs").select("id")
+        .eq("kind", "document.extract_text").eq("status", "pending")
+        // One that has run before waits for its retry, which is delivered already.
+        .eq("attempts", 0)
+        .in("payload->>versionId", batch));
+    await deliverDbJobs("document.extract_text", jobs.map((job) => job.id), TEXT_JOB_DELIVERY_DELAY_MS);
+  } catch (err) {
+    logError("document-text", safeError(err));
+  }
 }
 
 /** Escape-hatch deployments still process durable text work without a runner. */
