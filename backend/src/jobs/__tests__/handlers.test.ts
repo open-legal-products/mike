@@ -228,7 +228,7 @@ function makeDb(selectData: unknown[] = []) {
             then(onF: (v: unknown) => unknown) {
                 // The account deletion's look at unfinished exports: none
                 // here (accountDelete.exports.test.ts has them).
-                const unfinished = "status" in state.filters;
+                const unfinished = "status" in state.filters || "in:status" in state.filters;
                 if (state.op === "delete" && !unfinished) {
                     deletes.push({ ...state.filters });
                     trace.push("db.delete");

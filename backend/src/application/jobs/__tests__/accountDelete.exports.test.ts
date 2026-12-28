@@ -35,11 +35,13 @@ describe("exports still being built when an account is deleted", () => {
         const deferred = await handleAccountDelete(fake.db, job).catch((error) => error);
         expect(deferred).toBeInstanceOf(DbJobDeferredError);
         expect(Date.parse(deferred.runAt) - before).toBeLessThan(60_000);
+        // One that failed after the first statement is pending again by now.
+        expect(fake.calls[1].filters).toContainEqual(["in", "status", ["pending", "running"]]);
         expect(fake.calls[2].payload).toEqual({
             payload: { userId: "u1", type: "account", canceled: true },
         });
         expect(fake.calls[2].filters).toEqual(
-            expect.arrayContaining([["eq", "id", "export-1"], ["eq", "status", "running"]]),
+            expect.arrayContaining([["eq", "id", "export-1"], ["in", "status", ["pending", "running"]]]),
         );
         expect(deleteUserAccountData).not.toHaveBeenCalled();
         fake.done();

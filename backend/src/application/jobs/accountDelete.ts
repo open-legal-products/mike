@@ -13,7 +13,8 @@ const RUNNING_EXPORT_RECHECK_MS = 10_000;
  * building would store its copy of their data after the purge below had
  * removed the only record of it, so that copy would never be deleted. A build
  * told to cancel removes its files (exportBuild.ts); this job runs again once
- * it has. No new export can start: the account is closed to requests by now.
+ * it has. No new export can start: a request already under way when the
+ * deletion was asked for takes its export back (requestExport.ts).
  */
 async function endUnfinishedExports(db: Db, userId: string): Promise<void> {
     const { error: pendingError } = await db
@@ -29,17 +30,19 @@ async function endUnfinishedExports(db: Db, userId: string): Promise<void> {
         .from("db_jobs")
         .select("id, payload")
         .eq("kind", "export.build")
-        .eq("status", "running")
+        // Pending too: a build that failed since the delete above waits to
+        // run again, and has to be gone before anything is erased.
+        .in("status", ["pending", "running"])
         .eq("payload->>userId", userId);
-    if (error) throw new Error(`Failed to load running exports: ${error.message}`);
-    const running = (data ?? []) as Pick<DbJob, "id" | "payload">[];
-    if (running.length === 0) return;
-    for (const row of running) {
+    if (error) throw new Error(`Failed to load unfinished exports: ${error.message}`);
+    const unfinished = (data ?? []) as Pick<DbJob, "id" | "payload">[];
+    if (unfinished.length === 0) return;
+    for (const row of unfinished) {
         const { error: cancelError } = await db
             .from("db_jobs")
             .update({ payload: { ...row.payload, canceled: true } })
             .eq("id", row.id)
-            .eq("status", "running");
+            .in("status", ["pending", "running"]);
         if (cancelError) {
             throw new Error(`Failed to cancel an export: ${cancelError.message}`);
         }

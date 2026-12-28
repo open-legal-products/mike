@@ -113,6 +113,21 @@ export async function startUserExport(
                 detail: "Failed to schedule export",
                 error: new AppError("export.failed", "export enqueue returned no job id"),
             };
+        // The account may have been closed since this request was let in. Its
+        // deletion ends the exports it finds, so one queued after it looked is
+        // taken back here; a build under way finds its row gone and removes
+        // its files.
+        const { data: profile, error: profileError } = await db
+            .from("user_profiles")
+            .select("account_deletion_requested_at")
+            .eq("user_id", userId)
+            .maybeSingle();
+        if (profileError) throw profileError;
+        if (profile?.account_deletion_requested_at) {
+            const { error } = await db.from("db_jobs").delete().eq("id", out.id);
+            if (error) throw error;
+            return { ok: false, forbidden: true, detail: "This account is being deleted." };
+        }
         return { ok: true, exportId: out.id };
     } catch (err) {
         // One event, from the route's sendInternalError: the kind names the
