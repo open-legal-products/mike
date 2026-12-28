@@ -56,6 +56,9 @@ const outage = createPollFailureGate({
   maxDelayMs: RATE_LIMIT_REDIS_RETRY_MS,
 });
 
+/** Whether the one command that tries Redis again after a failure is out. */
+let probing = false;
+
 function redisFailed(error: unknown): void {
   if (!outage.failure(error).report) return;
   log.warn(tpl`[rate-limit] counting in this process until Redis answers again`, error);
@@ -165,10 +168,14 @@ class SharedStore implements Store {
   /** Tell Redis this process's hits and learn the others', or go by what it
    * last said. Never throws. */
   private async write(key: string, count: Count): Promise<number> {
-    if (!outage.ready()) {
+    // One command at a time tries a failed Redis again. A connection that has
+    // gone silent keeps every command it was given, answered or not.
+    const probe = outage.failing;
+    if (!outage.ready() || (probe && probing)) {
       this.notSent(key);
       return count.others;
     }
+    if (probe) probing = true;
     const { own } = count;
     // Hashed: keys are client addresses and user ids, which have no business
     // being readable in Redis, and a digest bounds their length.
@@ -186,13 +193,16 @@ class SharedStore implements Store {
         RATE_LIMIT_REDIS_TIMEOUT_MS,
       );
       outage.success();
-      if (own === count.own) this.unsent.delete(key);
+      // Not when the window has ended meanwhile: the count is another one now.
+      if (own === count.own && this.counts.get(key) === count) this.unsent.delete(key);
       // Returned as well as kept: a later request's reply may come first.
       return (count.others = Number(reply));
     } catch (error) {
       redisFailed(error);
-      this.notSent(key);
+      if (this.counts.get(key) === count) this.notSent(key);
       return count.others;
+    } finally {
+      if (probe) probing = false;
     }
   }
 }

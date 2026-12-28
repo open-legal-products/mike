@@ -10,6 +10,7 @@ import { preloadPiModelLayer } from "./lib/llm/pi/load";
 import { isDesktopBackend } from "./lib/desktop";
 import { redisEnabled } from "./lib/dbq/driver";
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
+import { getAppJobsQueue } from "./lib/queue/appJobsQueue";
 import { waitForRedisProducer } from "./lib/queue/connection";
 import { manifestPublicKey } from "./lib/manifestSigning";
 import {
@@ -182,8 +183,13 @@ async function main(): Promise<void> {
   }
   // Bounded: Redis carries deliveries and shared counts, both of which have a
   // fallback, so an unreachable one delays the start but never prevents it.
-  if (redisEnabled() && !(await waitForRedisProducer(REDIS_BOOT_WAIT_MS))) {
-    log.warn("redis", "not reachable at start; serving without it until it is");
+  if (redisEnabled()) {
+    // A queue's listeners report the connection's outages. Made here, because
+    // an API without workers would otherwise have none until its first job.
+    getAppJobsQueue();
+    if (!(await waitForRedisProducer(REDIS_BOOT_WAIT_MS))) {
+      log.warn("redis", "not reachable at start; serving without it until it is");
+    }
   }
 
   server = listenOrFail(

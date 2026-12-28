@@ -163,6 +163,38 @@ describe("rateLimiter", () => {
     }
   });
 
+  it("keeps the new window's hit when Redis answers for the old one late", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let late = () => {};
+      evalScript.mockImplementationOnce(() => new Promise((resolve) => (late = () => resolve(0))));
+      const get = limited();
+      const old = get();
+      await vi.waitFor(() => expect(evalScript).toHaveBeenCalledTimes(1));
+      now += WINDOW_MS;
+      down();
+      await get();
+      late();
+      await old;
+      up();
+      now += module.RATE_LIMIT_REDIS_RETRY_MS;
+      await vi.advanceTimersByTimeAsync(module.RATE_LIMIT_REDIS_RETRY_MS);
+      expect(inRedis()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives a Redis that has gone silent one command per retry, however many requests come", async () => {
+    evalScript.mockReturnValue(new Promise(() => {}));
+    const get = limited("test", { limit: 100 });
+    await get();
+    now += module.RATE_LIMIT_REDIS_RETRY_MS;
+    const answers = await Promise.all(Array.from({ length: 20 }, () => get()));
+    expect(evalScript).toHaveBeenCalledTimes(2);
+    expect(Math.min(...answers.map(({ left }) => left))).toBe(79);
+  });
+
   it("counts a hit once although its command reached Redis twice", async () => {
     evalScript.mockImplementation(async (...args: Parameters<typeof answer>) => {
       await answer(...args);
