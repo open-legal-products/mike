@@ -30,7 +30,7 @@ async function harness() {
         sleep,
         reserveShared: reserveSharedSlot,
     });
-    return { search: () => search("s172", { account }), sleep, fetch };
+    return { search: (signal?: AbortSignal) => search("s172", { account, signal }), sleep, fetch };
 }
 const slept = (sleep: { mock: { calls: unknown[][] } }) => sleep.mock.calls.map(([ms]) => ms);
 
@@ -105,25 +105,38 @@ describe("search pacing shared through Redis", () => {
         expect(connected).toHaveBeenCalledTimes(1);
     });
 
-    it("takes another turn when it hears of one too late to keep its distance", async () => {
-        evalScript
-            .mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve(0), 200)))
-            .mockResolvedValue(900);
-        const { search, sleep } = await harness();
-        await search();
-        expect(evalScript).toHaveBeenCalledTimes(2);
-        expect(slept(sleep)).toEqual([900]);
-    });
-
-    it("paces in this process when Redis is always late, without holding a search for long", async () => {
+    it("paces in this process once Redis answers late, and takes no second turn from it", async () => {
         evalScript.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve(0), 200)));
         const { search, sleep } = await harness();
-        const started = performance.now();
         await search();
-        expect(performance.now() - started).toBeLessThan(900);
-        const asked = evalScript.mock.calls.length;
         await search();
-        expect(evalScript).toHaveBeenCalledTimes(asked);
+        expect(evalScript).toHaveBeenCalledTimes(1);
         expect(slept(sleep)).toEqual([1_100]);
+    });
+
+    it("counts the wait for the searches ahead towards the limit", async () => {
+        const { search } = await harness();
+        evalScript.mockImplementation(async (...args: unknown[]) => {
+            clock += 4_000;
+            return args.at(-1);
+        });
+        const settled = await Promise.allSettled([search(), search(), search(), search()]);
+        expect(settled.map(({ status }) => status)).toEqual([
+            "fulfilled", "fulfilled", "rejected", "rejected",
+        ]);
+        // 2 s were left for the third, whose turn was 2.2 s away: not asked.
+        expect(evalScript.mock.calls.map((args) => args.at(-2))).toEqual([10_000, 6_000]);
+    });
+
+    it("takes no turn for a search canceled while it queued", async () => {
+        evalScript.mockResolvedValue(0);
+        const { search, fetch } = await harness();
+        const canceled = new AbortController();
+        const [first, second, third] = [search(), search(canceled.signal), search()];
+        canceled.abort();
+        await expect(second).rejects.toThrow();
+        await Promise.all([first, third]);
+        expect(evalScript).toHaveBeenCalledTimes(2);
+        expect(fetch).toHaveBeenCalledTimes(2);
     });
 });

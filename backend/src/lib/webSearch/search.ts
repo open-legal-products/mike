@@ -38,12 +38,19 @@ export function createWebSearch(deps: Deps) {
     // it, whether Redis or this process gave them.
     const lastTaken = new Map<string, Promise<unknown>>();
 
-    async function takeSlot(slotKey: string, spacingMs: number): Promise<number> {
+    async function takeSlot(
+        slotKey: string,
+        spacingMs: number,
+        deadline: number,
+    ): Promise<number> {
         const own = () => Math.max(0, (nextSlotAt.get(slotKey) ?? 0) - deps.now());
+        // What is left after waiting for the searches ahead of this one.
+        const maxWait = deadline - deps.now();
         const wait =
-            (await deps.reserveShared?.(slotKey, spacingMs, MAX_QUEUE_WAIT_MS, own())) ??
-            own();
-        if (wait === "full" || wait > MAX_QUEUE_WAIT_MS) {
+            maxWait < own()
+                ? "full"
+                : ((await deps.reserveShared?.(slotKey, spacingMs, maxWait, own())) ?? own());
+        if (wait === "full" || wait > maxWait) {
             throw new WebSearchUnavailableError("failed");
         }
         // Kept for shared turns too, so pacing carries on if Redis goes away.
@@ -56,9 +63,12 @@ export function createWebSearch(deps: Deps) {
         spacingMs: number,
         signal?: AbortSignal,
     ) {
-        const taken = (lastTaken.get(slotKey) ?? Promise.resolve()).then(() =>
-            takeSlot(slotKey, spacingMs),
-        );
+        const deadline = deps.now() + MAX_QUEUE_WAIT_MS;
+        const taken = (lastTaken.get(slotKey) ?? Promise.resolve()).then(() => {
+            // Somebody else can have the turn of a search canceled meanwhile.
+            signal?.throwIfAborted();
+            return takeSlot(slotKey, spacingMs, deadline);
+        });
         lastTaken.set(slotKey, taken.catch(() => {}));
         const wait = await taken;
         if (wait > 0) await deps.sleep(wait, signal);

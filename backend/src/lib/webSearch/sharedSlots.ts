@@ -58,29 +58,29 @@ export async function reserveSharedSlot(
     if (!redisEnabled() || !outage.ready()) return null;
     // The slot key is a provider's API key; Redis is told only its digest.
     const key = KEY_PREFIX + createHash("sha256").update(slotKey).digest("base64url");
-    const deadline = performance.now() + TIMEOUT_MS;
     try {
         // A connection still being made refuses commands, and a process's
         // first search is what makes it.
         if (!(await waitForRedisProducer(TIMEOUT_MS))) {
             throw new Error("Redis did not accept a connection in time");
         }
-        for (;;) {
-            const asked = performance.now();
-            const wait = Number(
-                await withRedisTimeout(
-                    "search slot",
-                    () => getRedisProducerConnection().eval(
-                        RESERVE, 1, key, spacingMs, maxWaitMs, notBeforeMs,
-                    ),
-                    Math.max(1, deadline - asked),
+        const asked = performance.now();
+        const wait = Number(
+            await withRedisTimeout(
+                "search slot",
+                () => getRedisProducerConnection().eval(
+                    RESERVE, 1, key, spacingMs, maxWaitMs, notBeforeMs,
                 ),
-            );
-            // A turn heard of too late is left unused, and another taken.
-            if (wait >= 0 && performance.now() - asked > MAX_REPLY_MS) continue;
-            outage.success();
-            return wait < 0 ? "full" : wait;
+                TIMEOUT_MS,
+            ),
+        );
+        // Not asked for another: that too would be late, and each one taken
+        // and left unused is a turn nobody else can have.
+        if (wait >= 0 && performance.now() - asked > MAX_REPLY_MS) {
+            throw new Error("Redis answered too late to keep searches apart");
         }
+        outage.success();
+        return wait < 0 ? "full" : wait;
     } catch (error) {
         // An unreachable Redis is reported by the queue listeners.
         if (outage.failure(error).report) {
