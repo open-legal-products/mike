@@ -8,8 +8,8 @@
 //
 // Every name, address and mailbox is this run's own, so it can share a Redis.
 import { randomUUID } from "node:crypto";
-import type express from "express";
-import type { Options, Store } from "express-rate-limit";
+import express from "express";
+import type { Options } from "express-rate-limit";
 import IORedis from "ioredis";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -33,6 +33,7 @@ vi.mock("../../lib/authSession", async (importOriginal) => ({
   createRequestSupabase: () => ({ auth }),
 }));
 
+const LIMIT = 1_000;
 const closers: (() => Promise<void>)[] = [];
 
 /** A process of its own as far as counting goes: fresh modules, fresh connection. */
@@ -40,20 +41,24 @@ async function replica() {
   vi.resetModules();
   const connection = await import("../../lib/queue/connection.js");
   closers.push(connection.closeRedisConnection);
-  const { rateLimitStore } = await import("../../lib/rateLimitStore.js");
-  await new Promise<void>((resolve) => {
-    const client = connection.getRedisProducerConnection();
-    if (client.status === "ready") resolve();
-    else client.once("ready", () => resolve());
-  });
-  return (name: string, windowMs = 60_000): Store => {
-    const store = rateLimitStore(name);
-    void store.init?.({ windowMs } as Options);
-    return store;
+  const { rateLimiter } = await import("../../lib/rateLimiter.js");
+  expect(await connection.waitForRedisProducer(5_000)).toBe(true);
+  /** The hits counted for `client`, this request's included. */
+  return (name: string, options: Partial<Options> = {}) => {
+    const app = express();
+    app.use(rateLimiter(name, {
+      windowMs: 60_000,
+      limit: LIMIT,
+      keyGenerator: (req) => String(req.query.client),
+      ...options,
+    }));
+    app.use((req, res) => void res.status(req.path === "/fail" ? 400 : 200).end());
+    return async (client: string, path = "/") => {
+      const response = await request(app).get(path).query({ client });
+      return LIMIT - Number(response.headers["x-ratelimit-remaining"]);
+    };
   };
 }
-
-const hits = async (store: Store, key: string) => (await store.increment(key)).totalHits;
 
 describe.skipIf(!url)("rate limits in Redis", () => {
   let redis: IORedis;
@@ -74,40 +79,34 @@ describe.skipIf(!url)("rate limits in Redis", () => {
 
   it("gives replicas one count, and each limiter its own", async () => {
     const [first, second] = [await replica(), await replica()];
-    expect(await hits(first(name("shared")), "a")).toBe(1);
-    expect(await hits(second(name("shared")), "a")).toBe(2);
-    expect(await hits(second(name("shared")), "b")).toBe(1);
-    expect(await hits(second(name("other")), "a")).toBe(1);
+    expect(await first(name("shared"))("a")).toBe(1);
+    expect(await second(name("shared"))("a")).toBe(2);
+    expect(await second(name("shared"))("b")).toBe(1);
+    expect(await second(name("other"))("a")).toBe(1);
   });
 
   it("loses no hit when replicas count at the same time", async () => {
-    const stores = [(await replica())(name("race")), (await replica())(name("race"))];
-    const counted = await Promise.all(
-      Array.from({ length: 100 }, (_, i) => hits(stores[i % 2], "a")),
-    );
-    expect(counted.sort((a, b) => a - b)).toEqual(Array.from({ length: 100 }, (_, i) => i + 1));
+    const hits = [(await replica())(name("race")), (await replica())(name("race"))];
+    const counted = await Promise.all(Array.from({ length: 60 }, (_, i) => hits[i % 2]("a")));
+    expect(counted.sort((a, b) => a - b)).toEqual(Array.from({ length: 60 }, (_, i) => i + 1));
   });
 
   it("starts the window at the first hit and does not extend it", async () => {
-    const store = (await replica())(name("window"), 400);
-    const { resetTime } = await store.increment("a");
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    const second = await store.increment("a");
-    expect(second.totalHits).toBe(2);
-    expect(Math.abs(second.resetTime!.getTime() - resetTime!.getTime())).toBeLessThan(100);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(await hits(store, "a")).toBe(1);
+    const hits = (await replica())(name("window"), { windowMs: 600 });
+    expect(await hits("a")).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(await hits("a")).toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(await hits("a")).toBe(1);
   });
 
-  it("takes a hit back, and leaves nothing behind for a window that is over", async () => {
-    const store = (await replica())(name("decrement"));
-    await store.increment("a");
-    await store.increment("a");
-    await store.decrement("a");
-    expect(await hits(store, "a")).toBe(2);
-    await store.resetKey("a");
-    await store.decrement("a");
-    expect(await redis.keys(`mike:ratelimit:${name("decrement")}:*`)).toEqual([]);
+  it("takes a successful request back, and leaves no count without an expiry", async () => {
+    const hits = (await replica())(name("refund"), { skipSuccessfulRequests: true });
+    await hits("a", "/fail");
+    await hits("a");
+    const [key] = await redis.keys(`mike:ratelimit:${name("refund")}:*`);
+    await vi.waitFor(async () => expect(await redis.get(key)).toBe("1"));
+    expect(await redis.pttl(key)).toBeGreaterThan(0);
   });
 
   it("keeps a mailbox's budget spent across a restart of the API", async () => {

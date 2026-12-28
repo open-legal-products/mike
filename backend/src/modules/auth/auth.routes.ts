@@ -7,7 +7,6 @@
 // in auth.service.ts.
 
 import { Router, type Request, type Response } from "express";
-import rateLimit from "express-rate-limit";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   clearRequestAuthCookies,
@@ -21,7 +20,7 @@ import {
   sendUpstreamUnavailable,
 } from "../../lib/httpError";
 import { envInt } from "../../lib/runtimeConfig";
-import { rateLimitStore } from "../../lib/rateLimitStore";
+import { rateLimiter } from "../../lib/rateLimiter";
 import { UPSTREAM_UNAVAILABLE_CODE } from "../../lib/reportedUpstreamCodes";
 import { isAuthUpstreamFailure } from "../../lib/authUpstream";
 import { AppError } from "../../lib/appError";
@@ -87,8 +86,7 @@ export const authRouter = Router();
 // requireAuth, which is what establishes the user id. Every attempt holds a
 // place until it is answered, and only a code Auth rejected keeps it: a
 // malformed request or an Auth outage does not spend the user's budget.
-const mfaVerifyUserLimiter = rateLimit({
-  store: rateLimitStore("auth-mfa-user"),
+const mfaVerifyUserLimiter = rateLimiter("auth-mfa-user", {
   windowMs: envInt("RATE_LIMIT_AUTH_MFA_USER_WINDOW_MINUTES", 15) * 60 * 1000,
   max: envInt("RATE_LIMIT_AUTH_MFA_USER_MAX", 10),
   standardHeaders: true,

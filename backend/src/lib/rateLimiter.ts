@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import {
+import type { RequestHandler } from "express";
+import rateLimit, {
   MemoryStore,
   type ClientRateLimitInfo,
   type Options,
@@ -76,10 +77,12 @@ function redisFailed(error: unknown): void {
   }
 }
 
-class RedisRateLimitStore implements Store {
+/** Thrown to the limiter below, never to a caller: Redis gave no count. */
+class NoSharedCount extends Error {}
+
+class RedisStore implements Store {
   readonly localKeys = false;
   readonly prefix: string;
-  private readonly fallback = new MemoryStore();
   private windowMs = 0;
 
   constructor(name: string) {
@@ -88,7 +91,6 @@ class RedisRateLimitStore implements Store {
 
   init(options: Options): void {
     this.windowMs = options.windowMs;
-    this.fallback.init(options);
     // Commands are refused, not queued, while a connection is being made
     // (queue/connection.ts), so start before the first request needs it.
     getRedisProducerConnection();
@@ -96,23 +98,19 @@ class RedisRateLimitStore implements Store {
 
   async increment(key: string): Promise<ClientRateLimitInfo> {
     const reply = await this.run(INCREMENT, key, this.windowMs);
-    if (!reply) return this.fallback.increment(key);
+    if (!reply) throw new NoSharedCount();
     const [totalHits, ttlMs] = reply.value as [number, number];
     return { totalHits, resetTime: new Date(Date.now() + ttlMs) };
   }
 
+  // Lost when Redis is away by now: the hit then stays counted until its
+  // window ends, rather than being taken off a count it was never part of.
   async decrement(key: string): Promise<void> {
-    if (!(await this.run(DECREMENT, key))) await this.fallback.decrement(key);
+    await this.run(DECREMENT, key);
   }
 
   async resetKey(key: string): Promise<void> {
-    await this.fallback.resetKey(key);
     await this.run("return redis.call('DEL', KEYS[1])", key);
-  }
-
-  shutdown(): void {
-    // The connection belongs to queue/connection.ts.
-    this.fallback.shutdown();
   }
 
   /** The script's reply, or null when Redis did not give one. Never throws. */
@@ -144,10 +142,25 @@ class RedisRateLimitStore implements Store {
 }
 
 /**
- * The store for one limiter. `name` keeps its counts apart from every other
- * limiter's in the shared Redis, so it must be unique and stay the same
- * between releases (rateLimitStore.test.ts checks the names in use).
+ * express-rate-limit, counting in Redis when it is in use. `name` keeps the
+ * limiter's counts apart from every other limiter's there, so it must be
+ * unique and stay the same between releases (rateLimiter.test.ts checks the
+ * names in use).
+ *
+ * With Redis this is two limiters: the shared one, and one in this process
+ * that takes a request the shared one could not count. A limiter that skips
+ * successful or failed requests takes their hit back once they are answered,
+ * and only the limiter that counted a request can do that for it. One store
+ * switching between the two would take a hit counted here off the shared
+ * count when Redis returned meanwhile: a guesser's failed attempt, forgotten.
  */
-export function rateLimitStore(name: string): Store {
-  return redisEnabled() ? new RedisRateLimitStore(name) : new MemoryStore();
+export function rateLimiter(name: string, options: Partial<Options>): RequestHandler {
+  const local = rateLimit({ ...options, store: new MemoryStore() });
+  if (!redisEnabled()) return local;
+  const shared = rateLimit({ ...options, store: new RedisStore(name) });
+  return (req, res, next) =>
+    void shared(req, res, (error?: unknown) => {
+      if (error instanceof NoSharedCount) void local(req, res, next);
+      else next(error);
+    });
 }

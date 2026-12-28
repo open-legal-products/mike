@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { ipKeyGenerator } from "express-rate-limit";
 import { chatRouter } from "./modules/chat/chat.routes";
 import { wordChatRouter } from "./modules/word-chat/wordChat.routes";
 import { projectsRouter } from "./modules/projects/projects.routes";
@@ -39,7 +39,7 @@ import {
   protectInternalErrorResponses,
 } from "./middleware/internalErrorResponse";
 import { configuredAllowedOrigins } from "./lib/origins";
-import { rateLimitStore } from "./lib/rateLimitStore";
+import { rateLimiter } from "./lib/rateLimiter";
 import { envInt } from "./lib/runtimeConfig";
 import { stripApiPathPrefix } from "./middleware/apiPathPrefix";
 import { requestDiagnostics } from "./middleware/requestDiagnostics";
@@ -73,8 +73,7 @@ function makeLimiter(options: {
   headers?: boolean;
   handler?: (req: express.Request, res: express.Response) => void;
 }) {
-  return rateLimit({
-    store: rateLimitStore(options.name),
+  return rateLimiter(options.name, {
     windowMs: options.windowMs,
     max: options.max,
     standardHeaders: options.headers ?? true,
