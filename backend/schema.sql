@@ -8234,6 +8234,34 @@ grant execute on function public.prepare_account_org_departures(uuid) to service
 revoke all on function public.request_account_deletion(uuid,text) from public,anon,authenticated;
 grant execute on function public.request_account_deletion(uuid,text) to service_role;
 
+-- No export is queued for an account whose deletion has been requested: its
+-- file would outlive the account, with nothing pointing at it.
+create or replace function public.refuse_export_of_closing_account()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  owner_id uuid := (new.payload->>'userId')::uuid;
+  requested_at timestamptz;
+begin
+  -- Waits for a request_account_deletion under way, which locks this row, and
+  -- makes one that comes later wait until this export can be seen.
+  select account_deletion_requested_at into requested_at
+    from public.user_profiles where user_id = owner_id for share;
+  if requested_at is not null
+     or (not found and not exists (select 1 from auth.users where id = owner_id)) then
+    raise exception 'The account is being deleted' using errcode = '55000';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.refuse_export_of_closing_account() from public, anon, authenticated;
+
+drop trigger if exists refuse_export_of_closing_account on public.db_jobs;
+create trigger refuse_export_of_closing_account
+  before insert on public.db_jobs
+  for each row when (new.kind = 'export.build')
+  execute function public.refuse_export_of_closing_account();
+
 revoke all on function public.project_access_role(uuid,uuid,uuid,text,text) from public,anon,authenticated;
 grant execute on function public.project_access_role(uuid,uuid,uuid,text,text) to service_role;
 
@@ -12898,5 +12926,6 @@ insert into public.schema_migrations (filename) values
   ('20261215_02_upload_claim_skips_capped_users.sql'),
   ('20261215_03_enable_rls_backend_only_tables.sql'),
   ('20261215_07_stored_credential_last_used.sql'),
-  ('20261222_01_retain_audit_actor.sql')
+  ('20261222_01_retain_audit_actor.sql'),
+  ('20261228_01_refuse_export_of_closing_account.sql')
 on conflict (filename) do nothing;

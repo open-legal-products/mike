@@ -13,8 +13,8 @@ const RUNNING_EXPORT_RECHECK_MS = 10_000;
  * building would store its copy of their data after the purge below had
  * removed the only record of it, so that copy would never be deleted. A build
  * told to cancel removes its files (exportBuild.ts); this job runs again once
- * it has. No new export can start: a request already under way when the
- * deletion was asked for takes its export back (requestExport.ts).
+ * it has. No new export can start: the database refuses one once the deletion
+ * has been asked for (refuse_export_of_closing_account).
  */
 async function endUnfinishedExports(db: Db, userId: string): Promise<void> {
     const { error: pendingError } = await db
