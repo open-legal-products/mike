@@ -1,0 +1,140 @@
+import { randomUUID } from "node:crypto";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { literal, ownerSql, undone } from "../helpers/ownerSql";
+
+// What follows an account to a new address (handle_user_email_updated in
+// schema.sql), changed the way whoever runs the deployment changes one:
+// GoTrue's admin API.
+// Gated like the other suites: it runs only against a real (local) stack.
+const url = process.env.SUPABASE_TEST_URL;
+const serviceKey = process.env.SUPABASE_TEST_SERVICE_ROLE_KEY;
+const ready = url && serviceKey && process.env.SUPABASE_TEST_DB_URL;
+
+/** Every table that shares something with an address: its key, and the column the address is in. */
+const SHARES = [
+  { table: "project_access_grants", key: "project_id", email: "email", by: "created_by" },
+  { table: "chat_access_grants", key: "chat_id", email: "email", by: "created_by" },
+  { table: "tabular_review_access_grants", key: "tabular_review_id", email: "email", by: "created_by" },
+  { table: "skill_shares", key: "skill_id", email: "shared_with_email", by: "shared_by_user_id" },
+  { table: "playbook_shares", key: "playbook_id", email: "shared_with_email", by: "shared_by_user_id" },
+] as const;
+
+(ready ? describe : describe.skip)("a changed address and what was shared with the old one", () => {
+  let db: SupabaseClient;
+  let sharer = "";
+  const things: Record<string, string> = {};
+  const made: string[] = [];
+  const address = (name: string) => `${name}-${randomUUID().slice(0, 8)}@example.test`;
+
+  async function account(email: string, confirmed: boolean): Promise<string> {
+    const { data, error } = await db.auth.admin.createUser({ email, password: "StackTest1!", email_confirm: confirmed });
+    if (error || !data.user) throw error ?? new Error("No account was created");
+    made.push(data.user.id);
+    return data.user.id;
+  }
+  async function changeAddress(id: string, to: string) {
+    const { error } = await db.auth.admin.updateUserById(id, { email: to });
+    if (error) throw error;
+  }
+  const share = async (email: string, role: string) => {
+    for (const { table, key, email: column, by } of SHARES) {
+      const { error } = await db.from(table).insert({ [key]: things[key], [column]: email, role, [by]: sharer });
+      if (error) throw new Error(`${table}: ${error.message}`);
+    }
+  };
+  /** Table by table, the role each of these addresses has. */
+  const rolesOf = async (...emails: string[]) => {
+    const found: Record<string, Record<string, string>> = Object.fromEntries(emails.map((email) => [email, {}]));
+    for (const { table, email: column } of SHARES) {
+      const { data, error } = await db.from(table).select(`${column}, role`).in(column, emails);
+      if (error) throw new Error(`${table}: ${error.message}`);
+      for (const row of data as unknown as Record<string, string>[]) found[row[column]][table] = row.role;
+    }
+    return found;
+  };
+  const everywhere = (role: string) => Object.fromEntries(SHARES.map(({ table }) => [table, role]));
+
+  beforeAll(async () => {
+    db = createClient(url!, serviceKey!, { auth: { persistSession: false, autoRefreshToken: false } });
+    sharer = await account(address("sharer"), true);
+    const one = async (table: string, row: Record<string, unknown>) => {
+      const { data, error } = await db.from(table).insert({ user_id: sharer, ...row }).select("id").single();
+      if (error) throw new Error(`${table}: ${error.message}`);
+      return data.id as string;
+    };
+    things.project_id = await one("projects", { name: "Lease" });
+    things.chat_id = await one("chats", { title: "Lease" });
+    things.tabular_review_id = await one("tabular_reviews", { title: "Lease", columns_config: [] });
+    things.skill_id = await one("skills", { title: "Lease", type: "assistant" });
+    things.playbook_id = await one("playbooks", { name: "Lease", content_json: {} });
+  });
+  afterAll(async () => {
+    for (const id of made.reverse()) await db.auth.admin.deleteUser(id);
+  });
+
+  it("covers every table that shares by address", () => {
+    // Not invitations, which are answered by whoever has the address then, nor
+    // the copies of an address kept with what somebody did.
+    const rows = ownerSql(`
+      select c.table_name from information_schema.columns c
+      join information_schema.columns r on r.table_schema = c.table_schema and r.table_name = c.table_name and r.column_name = 'role'
+      where c.table_schema = 'public' and c.column_name in ('email', 'shared_with_email') and c.table_name <> 'org_invitations'
+      order by 1`);
+    expect(rows.flat()).toEqual(SHARES.map(({ table }) => table).sort());
+  });
+
+  it("goes with an account that had confirmed it, and the stronger role is kept", async () => {
+    const [from, to] = [address("ada"), address("ada-new")];
+    const id = await account(from, true);
+    await share(from, "editor");
+    await changeAddress(id, to);
+    expect(await rolesOf(from, to)).toEqual({ [from]: {}, [to]: everywhere("editor") });
+
+    // Somebody had shared all of it with the third address too, for less.
+    const third = address("ada-third");
+    await share(third, "viewer");
+    await changeAddress(id, third);
+    expect(await rolesOf(to, third)).toEqual({ [to]: {}, [third]: everywhere("editor") });
+  });
+
+  it("goes on with it when the new address is corrected, and is not left at the one in between", async () => {
+    // GoTrue leaves an account confirmed when an administrator changes its
+    // address, so nothing is ever moved to an address and then stuck there.
+    const [from, mistyped, right] = [address("eve"), address("eve-mistyped"), address("eve-right")];
+    const id = await account(from, true);
+    await share(from, "owner");
+    await changeAddress(id, mistyped);
+    expect(ownerSql(`select email_confirmed_at is not null from auth.users where id = ${literal(id)}`)).toEqual([["t"]]);
+    await changeAddress(id, right);
+    await account(mistyped, true);
+    expect(await rolesOf(from, mistyped, right)).toEqual({ [from]: {}, [mistyped]: {}, [right]: everywhere("owner") });
+  });
+
+  it("stays with the address when the account only claimed it", async () => {
+    const [claimed, own] = [address("partner"), address("mallory")];
+    const id = await account(claimed, false);
+    await share(claimed, "owner");
+    await changeAddress(id, own);
+    expect(await rolesOf(claimed, own)).toEqual({ [claimed]: everywhere("owner"), [own]: {} });
+    expect((await db.from("user_profiles").select("email").eq("user_id", id).single()).data).toEqual({ email: own });
+    // Whoever really has the address finds it all there.
+    const real = await account(claimed, true);
+    expect(real).not.toBe(id);
+    expect((await rolesOf(claimed))[claimed]).toEqual(everywhere("owner"));
+  });
+
+  it("is not deleted either when an account that only claimed the address loses it", async () => {
+    const [claimed, confirmed] = [address("claimed"), address("confirmed")];
+    const [claimant, holder] = [await account(claimed, false), await account(confirmed, true)];
+    await share(claimed, "viewer");
+    await share(confirmed, "viewer");
+    // GoTrue does this to an account that goes on with a phone number alone.
+    const { rows, code } = undone(`
+      update auth.users set email = null where id in (${literal(claimant)}, ${literal(holder)});
+      ${SHARES.map(({ table, email }) =>
+        `select '${table}', ${email} from public.${table} where ${email} in (${literal(claimed)}, ${literal(confirmed)})`).join(";\n")}`);
+    expect(code).toBeNull();
+    expect(rows).toEqual(SHARES.map(({ table }) => [table, claimed]));
+  });
+});

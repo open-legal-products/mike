@@ -175,6 +175,7 @@ export async function sharePlaybook(
       db,
       playbook.orgId,
       emails,
+      role,
       playbook.userId,
       playbook.visibility,
     );
@@ -227,9 +228,14 @@ export async function revokePlaybookShare(
     const result = await deleteOrgAccessOverride(db, {
       kind: "playbook",
       resourceId: playbook.id,
+      orgId: playbook.orgId,
       userId: shareId,
+      visibility: playbook.visibility,
     });
-    if (!result.ok) throw new Error(result.detail);
+    if (!result.ok) {
+      if (result.kind === "db_error") throw result.error;
+      throw new PlaybookRequestError(result.detail);
+    }
     if (!result.removed)
       throw new PlaybookRequestError("That person's access was not found.", 404);
     return;

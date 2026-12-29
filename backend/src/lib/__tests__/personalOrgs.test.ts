@@ -118,6 +118,11 @@ const migration = readFileSync(
     "utf8",
 );
 const schema = readFileSync(resolve(ROOT, "schema.sql"), "utf8");
+// Has redefined handle_new_user since.
+const triggerMigration = readFileSync(
+    resolve(ROOT, "migrations/20261222_02_owner_rights_triggers.sql"),
+    "utf8",
+);
 
 /** `create or replace function public.<name>(…) … $$;`, as written. */
 function functionSource(sql: string, name: string): string {
@@ -138,7 +143,7 @@ describe("personal organizations in SQL", () => {
         "a fresh install defines %s exactly as the migration does",
         (name) => {
             expect(functionSource(schema, name)).toBe(
-                functionSource(migration, name),
+                functionSource(name === "handle_new_user" ? triggerMigration : migration, name),
             );
         },
     );

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { checkProjectAccess, creatorCanReachWorkspace, ensureChatAccess, ensureReviewAccess, projectHasSharedAudience } from "../../lib/access";
+import { confirmedEmail } from "../../lib/auth/confirmedEmail";
 import { hasDirectContentGrants } from "../../lib/contentAccess";
 import { findNewAttachmentsOutsideWorkspace } from "../../lib/documentWorkspace";
 import { streamChatWithTools, type OpenAIToolSchema, type UserApiKeys } from "../../lib/llm";
@@ -366,10 +367,11 @@ function timestampMicros(value: string): bigint | null {
   return BigInt(seconds) * 1_000n + micros;
 }
 
+/** The same address requireAuth would match this account's grants by, or none. */
 async function actorEmail(db: Db, userId: string): Promise<string | null> {
   const { data, error } = await db.auth.admin.getUserById(userId);
   if (error) throw new Error("Memory curator could not resolve the actor");
-  return data.user?.email?.trim().toLowerCase() ?? null;
+  return confirmedEmail(data.user);
 }
 
 /**

@@ -679,7 +679,7 @@ describe("skills.routes", () => {
     // batch back rather than stopping half way.
     function orgShareDb(options: { upsertError?: string } = {}) {
       const upserts: { payload: unknown; options: unknown }[] = [];
-      const reads: string[] = [];
+      const lookups: string[] = [];
       const build = (resolve: (filters: Record<string, unknown>) => unknown) => {
         const filters: Record<string, unknown> = {};
         const b: Record<string, unknown> = {};
@@ -714,41 +714,31 @@ describe("skills.routes", () => {
       };
       const db = {
         from: (table: string) => {
-          reads.push(table);
           if (table === "skills")
             return build(() => ({
               id: "w-org",
               user_id: "u1",
               org_id: "org-1",
             }));
-          if (table === "user_profiles")
-            return build((filters) => {
-              const row = (email: string) => ({ user_id: `u-${email.split("@")[0]}`, email });
-              return Array.isArray(filters.email)
-                ? (filters.email as string[]).map(row)
-                : filters.email ? row(String(filters.email)) : null;
-            });
-          if (table === "org_members")
-            return build((filters) => {
-              // The third address belongs to a real user who is not in this
-              // organization.
-              const ids = Array.isArray(filters.user_id)
-                ? (filters.user_id as string[])
-                : [String(filters.user_id)];
-              const rows = ids
-                .filter((userId) => userId !== "u-third")
-                .map((userId) => ({ user_id: userId, role: "member" }));
-              return Array.isArray(filters.user_id) ? rows : rows[0] ?? null;
-            });
           return build(() => null);
         },
-        rpc: () => Promise.resolve({ data: null, error: null }),
+        rpc: (name: string, args: { p_emails: string[] }) => {
+          lookups.push(name);
+          // The third address belongs to a real user who is not in this
+          // organization.
+          const data = args.p_emails
+            .filter((email) => email !== "third@firm.test")
+            .map((email) => ({
+              email, user_id: `u-${email.split("@")[0]}`, role: "member", confirmed: email !== "unconfirmed@firm.test",
+            }));
+          return Promise.resolve({ data, error: null });
+        },
         auth: {
           getUser: () =>
             Promise.resolve({ data: { user: { id: "u1" } }, error: null }),
         },
       } as unknown as ReturnType<typeof createServerSupabase>;
-      return { db, upserts, reads };
+      return { db, upserts, lookups };
     }
 
     function shareOrgSkill(emails: string[]) {
@@ -780,16 +770,24 @@ describe("skills.routes", () => {
       expect.soft(upserts).toEqual([]);
     });
 
+    it("writes no org override when a member has not confirmed their address", async () => {
+      const { db, upserts } = orgShareDb();
+      vi.mocked(createServerSupabase).mockImplementationOnce(() => db);
+      const res = await shareOrgSkill(["first@firm.test", "unconfirmed@firm.test"]);
+      expect.soft(res.status).toBe(400);
+      expect.soft(res.body.detail).toMatch(/hasn't confirmed their email address/);
+      expect.soft(upserts).toEqual([]);
+    });
+
     it("resolves a whole share request's members in one batched lookup, not two per address", async () => {
-      const { db, reads } = orgShareDb();
+      const { db, lookups } = orgShareDb();
       vi.mocked(createServerSupabase).mockImplementationOnce(() => db);
       const emails = Array.from({ length: 30 }, (_, i) => `person${i}@firm.test`);
 
       const res = await shareOrgSkill(emails);
 
       expect(res.status).toBe(204);
-      expect(reads.filter((table) => table === "user_profiles")).toHaveLength(1);
-      expect(reads.filter((table) => table === "org_members").length).toBeLessThanOrEqual(2);
+      expect(lookups).toEqual(["org_members_by_email"]);
     });
 
     it("writes the whole batch in exactly one upsert", async () => {

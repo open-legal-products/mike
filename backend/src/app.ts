@@ -40,7 +40,7 @@ import {
 } from "./middleware/internalErrorResponse";
 import { configuredAllowedOrigins } from "./lib/origins";
 import { rateLimiter } from "./lib/rateLimiter";
-import { envInt } from "./lib/runtimeConfig";
+import { envInt, trustProxyHops } from "./lib/runtimeConfig";
 import { stripApiPathPrefix } from "./middleware/apiPathPrefix";
 import { requestDiagnostics } from "./middleware/requestDiagnostics";
 
@@ -271,7 +271,7 @@ const authMailRecipientLimiter = makeLimiter({
 });
 
 app.disable("x-powered-by");
-app.set("trust proxy", envInt("TRUST_PROXY_HOPS", 1));
+app.set("trust proxy", trustProxyHops());
 app.use(stripApiPathPrefix(process.env.API_PATH_PREFIX));
 app.use(requestDiagnostics);
 app.use(protectInternalErrorResponses);

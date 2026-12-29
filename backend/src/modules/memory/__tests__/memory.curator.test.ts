@@ -1047,17 +1047,25 @@ describe("memory curator Word conversation", () => {
     latest_turn_id: "turn",
     status: "running",
   };
-  const withActor = (db: ReturnType<typeof scriptedDb>["db"]) =>
+  const confirmed = { email: "Actor@Example.com", email_confirmed_at: "2026-01-01T00:00:00Z" };
+  const withActor = (db: ReturnType<typeof scriptedDb>["db"], user: object = confirmed) =>
     Object.assign(db, {
-      auth: {
-        admin: {
-          getUserById: async () => ({
-            data: { user: { email: "actor@example.com" } },
-            error: null,
-          }),
-        },
-      },
+      auth: { admin: { getUserById: async () => ({ data: { user }, error: null }) } },
     });
+
+  it("matches nobody's grants by an address the actor has not confirmed", async () => {
+    const steps = () => [
+      { table: "word_chats", data: { id: "word-chat", user_id: "actor", org_id: null, model: "m" } },
+      { table: "word_chat_messages", data: [] },
+      { table: "word_chat_messages", data: [] },
+    ];
+    const as = async (user: object) =>
+      (await loadConversation(withActor(scriptedDb(steps()).db, user), state))?.actorEmail;
+    expect(await as(confirmed)).toBe("actor@example.com");
+    for (const email_confirmed_at of [undefined, null, ""]) {
+      expect(await as({ email: "actor@example.com", email_confirmed_at })).toBeNull();
+    }
+  });
 
   it("learns an organization's Word chat into its author's memory for that workspace", async () => {
     const fake = scriptedDb([

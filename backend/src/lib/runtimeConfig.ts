@@ -22,6 +22,18 @@ export function envInt(
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+/**
+ * How many proxies stand between the API and whoever calls it: TRUST_PROXY_HOPS,
+ * 1 when it is not set. Express takes the caller's address from that far back
+ * in X-Forwarded-For, and everything limited by network goes by it. An explicit
+ * 0 is a count too: nothing in front, so the header is only what a caller
+ * claims. envInt would make it 1, and believe them.
+ */
+export function trustProxyHops(env: NodeJS.ProcessEnv = process.env): number {
+  if (/^0+$/.test(env.TRUST_PROXY_HOPS?.trim() ?? "")) return 0;
+  return envInt("TRUST_PROXY_HOPS", 1, env);
+}
+
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), maximum);
 }

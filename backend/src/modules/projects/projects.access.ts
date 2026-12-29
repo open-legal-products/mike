@@ -145,6 +145,7 @@ export async function grantProjectAccess(
       db,
       access.project.org_id,
       email,
+      role,
       access.project.user_id,
       access.project.visibility,
     );
@@ -234,14 +235,16 @@ export async function revokeProjectAccess(
           kind: "not_found",
           detail: "Access override not found",
         };
-      return { ok: false, kind: "db_error", error: target.detail };
+      return target;
     }
     const result = await deleteOrgAccessOverride(db, {
       kind: "project",
       resourceId: projectId,
+      orgId: access.project.org_id,
       userId: target.member.userId,
+      visibility: access.project.visibility,
     });
-    if (!result.ok) return { ok: false, kind: "db_error", error: result.detail };
+    if (!result.ok) return result;
     if (!result.removed)
       return {
         ok: false,
