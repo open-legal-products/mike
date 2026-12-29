@@ -162,7 +162,7 @@ authRouter.get("/callback/google", builtinOnly, asyncRoute(async (req, res) => {
   await sendOn(res, query.success ? { google: query.data } : null);
 }));
 
-authRouter.post("/sso/saml2/sp/acs/:providerId", builtinOnly, urlencoded({ extended: false, limit: "400kb" }), asyncRoute(async (req, res) => {
+authRouter.post("/sso/saml2/sp/acs/:providerId", builtinOnly, urlencoded({ extended: false, limit: "400kb", inflate: false }), asyncRoute(async (req, res) => {
   const providerId = samlProviderSchema.safeParse(req.params.providerId);
   const response = samlResponseSchema.safeParse(req.body);
   await sendOn(res, providerId.success && response.success ? { saml: providerId.data, response: response.data } : null);
