@@ -22,10 +22,13 @@ export function makeFakeOAuthDb(seed: Record<string, Row[]> = {}) {
         const matching = () => table(name).filter((row) => filters.every((f) => f(row)));
         const run = () => {
             if (action === "update") {
-                for (const row of matching()) Object.assign(row, patch);
+                const updated = matching();
+                for (const row of updated) Object.assign(row, patch);
+                return { data: updated, error: null };
             } else if (action === "delete") {
-                const keep = table(name).filter((row) => !filters.every((f) => f(row)));
-                tables[name] = keep;
+                const removed = matching();
+                tables[name] = table(name).filter((row) => !removed.includes(row));
+                return { data: removed, error: null };
             }
             return { data: null, error: null };
         };

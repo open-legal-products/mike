@@ -941,6 +941,17 @@ create table if not exists public.user_mcp_connectors (
   encrypted_auth_config text,
   auth_config_iv text,
   auth_config_tag text,
+  -- The OAuth client the person entered for a server that does not let Mike
+  -- register itself; the secret only for a confidential client
+  -- (20261225_01_mcp_connector_oauth_client.sql).
+  oauth_client_id text,
+  encrypted_oauth_client_secret text,
+  oauth_client_secret_iv text,
+  oauth_client_secret_tag text,
+  -- The scopes the person entered, asked for exactly as given at sign-in;
+  -- null asks for the server's own (20261225_01_mcp_connector_oauth_client.sql).
+  oauth_scopes text
+    constraint user_mcp_connectors_oauth_scopes_length check (oauth_scopes is null or char_length(oauth_scopes) <= 1024),
   -- When the credential was last used to call the third party, written at
   -- most hourly (20261215_07_stored_credential_last_used.sql).
   last_used_at timestamptz default now(),
@@ -12898,5 +12909,6 @@ insert into public.schema_migrations (filename) values
   ('20261215_02_upload_claim_skips_capped_users.sql'),
   ('20261215_03_enable_rls_backend_only_tables.sql'),
   ('20261215_07_stored_credential_last_used.sql'),
-  ('20261222_01_retain_audit_actor.sql')
+  ('20261222_01_retain_audit_actor.sql'),
+  ('20261225_01_mcp_connector_oauth_client.sql')
 on conflict (filename) do nothing;

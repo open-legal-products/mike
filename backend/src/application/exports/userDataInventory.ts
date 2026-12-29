@@ -106,7 +106,14 @@ export const USER_DATA_INVENTORY: InventoryEntry[] = [
         table: "public.user_mcp_connectors",
         exported: {
             in: ["account"],
-            secretColumns: ["encrypted_auth_config", "auth_config_iv", "auth_config_tag"],
+            secretColumns: [
+                "encrypted_auth_config",
+                "auth_config_iv",
+                "auth_config_tag",
+                "encrypted_oauth_client_secret",
+                "oauth_client_secret_iv",
+                "oauth_client_secret_tag",
+            ],
         },
         deleted: { kept: ACCOUNT_SETTING },
     },
