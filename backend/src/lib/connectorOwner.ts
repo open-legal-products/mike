@@ -11,13 +11,21 @@ export type ConnectorOwner = {
     userId: string;
     /** A team organization's id, or null for Personal. */
     orgId: string | null;
-    /** Set by the server for a turn using someone else's skill. */
-    readonly forceWriteApproval?: boolean;
 };
 
-/** The same rule at planning and immediately before the external write. */
-export function requiresWriteApproval(owner: ConnectorOwner, setting: unknown): boolean {
-    return owner.forceWriteApproval === true || setting !== false;
+/** What the person chose for one tool: run it, ask first, or the default. */
+export type ToolPermission = "allow" | "ask" | null;
+
+/**
+ * Whether a call to a tool waits for the person's approval. The rule is the
+ * same in every turn: "Always allow" runs it, "Ask" waits,
+ * and without a choice a write waits and a read runs. "Never" is the tool's
+ * off switch and never reaches this check.
+ */
+export function toolNeedsApproval(tool: { write: boolean; permission: ToolPermission }): boolean {
+    if (tool.permission === "allow") return false;
+    if (tool.permission === "ask") return true;
+    return tool.write;
 }
 
 export function personalConnectorOwner(userId: string): ConnectorOwner {

@@ -22,6 +22,7 @@ export {
     planMcpToolCall,
     refreshUserMcpConnectorTools,
     setUserMcpToolEnabled,
+    setUserMcpToolPermission,
     startUserMcpConnectorOAuth,
     updateUserMcpConnector,
 } from "./mcp/servers";

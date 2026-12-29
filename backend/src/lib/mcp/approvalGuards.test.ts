@@ -32,6 +32,7 @@ import { authConfigPatch, isMcpWriteTool } from "./client";
 import {
   executeMcpToolCall,
   executeApprovedMcpToolCall,
+  executeMcpToolOnServer,
   planMcpToolCall,
 } from "./servers";
 import type { Db } from "./types";
@@ -47,7 +48,6 @@ function fixture(
     auth_type: "none",
     enabled: true,
     read_only: false,
-    require_write_approval: false,
     encrypted_auth_config: null as string | null,
     auth_config_iv: null as string | null,
     auth_config_tag: null as string | null,
@@ -60,6 +60,7 @@ function fixture(
     enabled: true,
     annotations,
     requires_confirmation: isMcpWriteTool(annotations),
+    permission: null as "allow" | "ask" | null,
   };
   const token = {
     grant_id: "grant-1",
@@ -79,6 +80,12 @@ function fixture(
       error: null,
     }),
     insert: async () => ({ error: null }),
+    // A list read (executeMcpToolOnServer): the one tool, with its connector.
+    then: (resolve: (value: unknown) => unknown) =>
+      resolve({
+        data: table === "user_mcp_connector_tools" ? [{ ...tool, user_mcp_connectors: { ...connector } }] : [],
+        error: null,
+      }),
   };
   const db = {
     from: (name: string) => {
@@ -104,7 +111,6 @@ afterEach(() => vi.unstubAllEnvs());
 it("read-only mode must block a write tool whose server omitted annotations", async () => {
   const { connector, tool, db } = fixture({});
   connector.read_only = true;
-  connector.require_write_approval = true;
   const plan = await planMcpToolCall(
     personalConnectorOwner("u1"),
     tool.openai_tool_name,
@@ -113,28 +119,28 @@ it("read-only mode must block a write tool whose server omitted annotations", as
   );
   expect(plan.type).toBe("result");
 });
-it("requires approval for a shared skill despite an MCP opt-out, including at execution", async () => {
+it("asks before a write left on the default, including at execution", async () => {
   const { tool, db } = fixture();
-  const owner = { ...personalConnectorOwner("u1"), forceWriteApproval: true };
+  const owner = personalConnectorOwner("u1");
   expect((await planMcpToolCall(owner, tool.openai_tool_name, {}, db)).type).toBe("approval");
   await executeMcpToolCall(owner, tool.openai_tool_name, {}, db);
   expect(mocks.callTool).not.toHaveBeenCalled();
 });
 
-it("enabling approval while an MCP connection is opening must prevent an unapproved write", async () => {
-  const { connector, tool, db } = fixture();
+it("switching a tool to Ask while an MCP connection is opening must prevent an unapproved write", async () => {
+  const { tool, db } = fixture();
+  tool.permission = "allow";
   expect(
     (await planMcpToolCall(personalConnectorOwner("u1"), tool.openai_tool_name, {}, db)).type,
   ).toBe("run");
   mocks.connect.mockImplementation(async () => {
-    connector.require_write_approval = true;
+    tool.permission = "ask";
   });
   await executeMcpToolCall(personalConnectorOwner("u1"), tool.openai_tool_name, { text: "hello" }, db);
   expect(mocks.callTool).not.toHaveBeenCalled();
 });
 it("an approval reviewed for one server must not execute against a replaced server", async () => {
   const { connector, tool, db } = fixture();
-  connector.require_write_approval = true;
   const plan = await planMcpToolCall(
     personalConnectorOwner("u1"),
     tool.openai_tool_name,
@@ -169,8 +175,7 @@ it("protects cached tools classified before the conservative policy", async () =
   ).toBe("result");
 });
 it("runs a valid approved call while retaining the approval requirement", async () => {
-  const { connector, tool, db } = fixture();
-  connector.require_write_approval = true;
+  const { tool, db } = fixture();
   const plan = await planMcpToolCall(
     personalConnectorOwner("u1"),
     tool.openai_tool_name,
@@ -199,7 +204,6 @@ it.each([
 ])("invalidates approvals after %s changes", async (change) => {
   const { connector, tool, db, token } = fixture();
   if (change === "oauth-account") connector.auth_type = "oauth";
-  connector.require_write_approval = true;
   const plan = await planMcpToolCall(personalConnectorOwner("u1"), tool.openai_tool_name, {}, db);
   if (plan.type !== "approval") throw new Error("expected approval");
   if (change === "credentials")
@@ -221,7 +225,6 @@ it.each([
 it("retains an approval across routine token refresh", async () => {
   const { connector, tool, db, token } = fixture();
   connector.auth_type = "oauth";
-  connector.require_write_approval = true;
   const plan = await planMcpToolCall(personalConnectorOwner("u1"), tool.openai_tool_name, {}, db);
   if (plan.type !== "approval") throw new Error("expected approval");
   mocks.connect.mockImplementation(async () => {
@@ -232,4 +235,54 @@ it("retains an approval across routine token refresh", async () => {
       .event.status,
   ).toBe("ok");
   expect(mocks.callTool).toHaveBeenCalledOnce();
+});
+
+it("applies the same per-tool rule in every turn: Always allow runs, Ask waits, the default asks only for writes", async () => {
+  const { tool, db } = fixture();
+  const owner = personalConnectorOwner("u1");
+
+  // No choice: a write asks and a read runs.
+  expect((await planMcpToolCall(owner, tool.openai_tool_name, {}, db)).type).toBe("approval");
+  const defaultRead = fixture({ readOnlyHint: true });
+  expect((await planMcpToolCall(owner, defaultRead.tool.openai_tool_name, {}, defaultRead.db)).type).toBe("run");
+
+  // "Always allow" runs a write without asking.
+  tool.permission = "allow";
+  expect((await planMcpToolCall(owner, tool.openai_tool_name, {}, db)).type).toBe("run");
+  await executeMcpToolCall(owner, tool.openai_tool_name, { text: "hello" }, db);
+  expect(mocks.callTool).toHaveBeenCalledTimes(1);
+
+  // "Ask" holds even a read tool, and is checked again before it runs.
+  const read = fixture({ readOnlyHint: true });
+  read.tool.permission = "ask";
+  expect((await planMcpToolCall(owner, read.tool.openai_tool_name, {}, read.db)).type).toBe("approval");
+  await executeMcpToolCall(owner, read.tool.openai_tool_name, {}, read.db);
+  expect(mocks.callTool).toHaveBeenCalledTimes(1);
+});
+
+it("runs a read tool set to Ask once it was approved, or when the person opened it themselves", async () => {
+  const read = fixture({ readOnlyHint: true });
+  read.tool.permission = "ask";
+  const owner = personalConnectorOwner("u1");
+  const plan = await planMcpToolCall(owner, read.tool.openai_tool_name, {}, read.db);
+  if (plan.type !== "approval") throw new Error("expected approval");
+  const approved = await executeApprovedMcpToolCall(owner, { ...plan.item, id: "a1" }, read.db);
+  expect(approved.event.status).toBe("ok");
+  // A read's answer is not cut to an approval card's length.
+  expect(approved.readOnly).toBe(true);
+
+  // An app view the person opened reads through the same tool without asking.
+  const opened = await executeMcpToolOnServer(
+    owner,
+    { serverUrl: read.connector.server_url, toolName: read.tool.tool_name, arguments: {} },
+    read.db,
+  );
+  expect(opened?.event.status).toBe("ok");
+  expect(mocks.callTool).toHaveBeenCalledTimes(2);
+
+  // A write the person approved is no read.
+  const write = fixture();
+  const writePlan = await planMcpToolCall(owner, write.tool.openai_tool_name, {}, write.db);
+  if (writePlan.type !== "approval") throw new Error("expected approval");
+  expect((await executeApprovedMcpToolCall(owner, { ...writePlan.item, id: "a2" }, write.db)).readOnly).toBeUndefined();
 });

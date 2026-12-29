@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     buildGoogleDriveTools,
     completeGoogleDriveOAuth,
-    setGoogleDriveToolEnabled,
+    setGoogleDriveToolPermission,
     updateGoogleDriveSettings,
     cancelGoogleDriveOAuth,
     disconnectGoogleDrive,
@@ -478,10 +478,10 @@ describe("Google Drive OAuth lifecycle", () => {
         const store = await connected();
         const fetchMock = vi.fn(async () => json({ files: [] }));
         vi.stubGlobal("fetch", fetchMock);
-        await setGoogleDriveToolEnabled(
+        await setGoogleDriveToolPermission(
             personalConnectorOwner("u1"),
             "google_drive_read_file",
-            false,
+            "never",
             store.db,
         );
         const names = (
@@ -524,7 +524,7 @@ describe("Google Drive OAuth lifecycle", () => {
             updateGoogleDriveSettings(personalConnectorOwner("u2"), { enabled: false }, store.db),
         ).rejects.toThrow("Connect Google Drive first");
         await expect(
-            setGoogleDriveToolEnabled(personalConnectorOwner("u1"), "google_drive_delete", false, store.db),
+            setGoogleDriveToolPermission(personalConnectorOwner("u1"), "google_drive_delete", "never", store.db),
         ).rejects.toThrow("Unknown");
     });
     it("keeps a connection made with the earlier read-only permission working", async () => {

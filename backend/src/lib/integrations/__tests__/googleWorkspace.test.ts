@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import type { ConnectorApprovalItem } from "@mike/contracts";
+import type { Db } from "../../supabase";
 import { workspaceDb } from "./googleWorkspaceDb";
 import { ConnectorSetupError } from "../../mcp/errors";
 import {
@@ -13,7 +14,7 @@ import {
   requestedScopes,
   decryptFields,
   updateWorkspaceSettings,
-  setWorkspaceToolEnabled,
+  setWorkspaceToolPermission,
 } from "../googleWorkspaceAuth";
 import {
   buildGoogleWorkspaceTools,
@@ -102,8 +103,15 @@ const email = {
   subject: "Test email",
   body: "Test body",
 };
+/** Every write of the connection set to "Always allow". */
+function allowWrites(store: ReturnType<typeof workspaceDb>) {
+  const grant = store.tables.user_google_workspace_tokens[0];
+  grant.tool_permissions = Object.fromEntries(
+    WORKSPACE_TOOLS.filter((t) => t.provider === grant.provider && t.write).map((t) => [t.name, "allow"]),
+  );
+}
 async function approvalFor(store: ReturnType<typeof workspaceDb>) {
-  store.tables.user_google_workspace_tokens[0].require_write_approval = true;
+  store.tables.user_google_workspace_tokens[0].tool_permissions = {};
   const plan = await planGoogleWorkspaceCall(personalConnectorOwner("u1"), "gmail_send", email, store.db);
   if (plan.type !== "approval") throw new Error(`expected approval: ${plan.type}`);
   return { ...plan.item, id: "approval-1" } as ConnectorApprovalItem;
@@ -362,7 +370,7 @@ describe("Google connector settings", () => {
     const definitions = WORKSPACE_TOOLS.filter(t => t.provider === provider);
     const write = definitions.find(t => t.write)!;
     const read = definitions.find(t => !t.write)!;
-    await setWorkspaceToolEnabled(s.db, personalConnectorOwner("u1"), provider, write.name, false);
+    await setWorkspaceToolPermission(s.db, personalConnectorOwner("u1"), provider, write.name, "never");
     await updateWorkspaceSettings(s.db, personalConnectorOwner("u1"), provider, { readOnly: true });
     const status = await workspaceConnectorStatus(s.db, personalConnectorOwner("u1"), provider);
     expect(status.readOnly).toBe(true);
@@ -386,7 +394,7 @@ describe("Google connector settings", () => {
     await updateWorkspaceSettings(s.db, personalConnectorOwner("u1"), "gmail", { readOnly: true });
     expect(Date.parse(String(grant.updated_at))).toBeGreaterThan(Date.parse(longAgo));
     grant.updated_at = longAgo;
-    await setWorkspaceToolEnabled(s.db, personalConnectorOwner("u1"), "gmail", "gmail_send", false);
+    await setWorkspaceToolPermission(s.db, personalConnectorOwner("u1"), "gmail", "gmail_send", "never");
     expect(Date.parse(String(grant.updated_at))).toBeGreaterThan(Date.parse(longAgo));
   });
   it("blocks direct Gmail writes when read-only is set", async () => {
@@ -401,17 +409,27 @@ describe("Google connector settings", () => {
 
   it("lists every tool with its write flag and on/off state", async () => {
     const s = await connected(true);
-    await setWorkspaceToolEnabled(s.db, personalConnectorOwner("u1"), "gmail", "gmail_send", false);
+    await setWorkspaceToolPermission(s.db, personalConnectorOwner("u1"), "gmail", "gmail_send", "never");
     const status = await workspaceConnectorStatus(s.db, personalConnectorOwner("u1"), "gmail");
-    expect(status).toMatchObject({ enabled: true, requireWriteApproval: true });
+    expect(status).toMatchObject({ enabled: true });
     expect(status.tools.find((t) => t.name === "gmail_send")).toMatchObject({
       title: "Send email",
       write: true,
       enabled: false,
+      permission: "never",
+      permissionChosen: true,
     });
     expect(status.tools.find((t) => t.name === "gmail_search")).toMatchObject({
       write: false,
       enabled: true,
+      permission: "allow",
+      permissionChosen: false,
+    });
+    expect(status.tools.find((t) => t.name === "gmail_save_draft")).toMatchObject({
+      write: true,
+      enabled: true,
+      permission: "ask",
+      permissionChosen: false,
     });
     expect(status.tools.every((t) => !t.name.startsWith("google_calendar"))).toBe(
       true,
@@ -452,7 +470,7 @@ describe("Google connector settings", () => {
   });
   it("hides and refuses a turned-off connection or tool", async () => {
     const s = await connected(true);
-    await setWorkspaceToolEnabled(s.db, personalConnectorOwner("u1"), "gmail", "gmail_send", false);
+    await setWorkspaceToolPermission(s.db, personalConnectorOwner("u1"), "gmail", "gmail_send", "never");
     const names = JSON.stringify(await buildGoogleWorkspaceTools(personalConnectorOwner("u1"), s.db));
     expect(names).not.toContain("gmail_send");
     expect(names).toContain("gmail_search");
@@ -476,6 +494,7 @@ describe("Google connector settings", () => {
   });
   it("rechecks read-only after Calendar metadata loads and before mutation", async () => {
     const s = await connected(true, "google-calendar");
+    allowWrites(s);
     fetchMock.mockImplementationOnce(async () => {
       s.tables.user_google_workspace_tokens[0].read_only = true;
       return json({ id: "event-1", etag: '"v1"', summary: "Before", start: { date: "2026-10-03" }, end: { date: "2026-10-04" } });
@@ -549,7 +568,7 @@ describe("Google write access", () => {
   });
   it("asks before a write when the connection has no recorded choice, but not before a read", async () => {
     const s = await connected(true);
-    delete s.tables.user_google_workspace_tokens[0].require_write_approval;
+    delete s.tables.user_google_workspace_tokens[0].tool_permissions;
     expect(
       (await planGoogleWorkspaceCall(personalConnectorOwner("u1"), "gmail_send", email, s.db)).type,
     ).toBe("approval");
@@ -557,9 +576,9 @@ describe("Google write access", () => {
       await planGoogleWorkspaceCall(personalConnectorOwner("u1"), "gmail_search", { query: "x" }, s.db),
     ).toEqual({ type: "run" });
   });
-  it("runs a write directly when the user turned approval off", async () => {
+  it("runs a write directly when the person set it to Always allow", async () => {
     const s = await connected(true);
-    s.tables.user_google_workspace_tokens[0].require_write_approval = false;
+    await setWorkspaceToolPermission(s.db, personalConnectorOwner("u1"), "gmail", "gmail_send", "allow");
     expect(
       await planGoogleWorkspaceCall(personalConnectorOwner("u1"), "gmail_send", email, s.db),
     ).toEqual({ type: "run" });
@@ -629,7 +648,7 @@ describe("Google write access", () => {
   );
   it("reports an uncertain send instead of retrying it or leaking provider text", async () => {
     const s = await connected(true);
-    s.tables.user_google_workspace_tokens[0].require_write_approval = false;
+    allowWrites(s);
     const cause = new Error("provider response lost with secret");
     fetchMock.mockRejectedValueOnce(cause);
     const result = await executeGoogleWorkspaceToolCall(
@@ -651,7 +670,7 @@ describe("Google write access", () => {
     "reports uncertain HTTP %i writes while keeping definite rejections quiet",
     async (status) => {
       const s = await connected(true);
-      s.tables.user_google_workspace_tokens[0].require_write_approval = false;
+      allowWrites(s);
       fetchMock.mockResolvedValueOnce(json({ error: "private upstream details" }, status));
       const result = await executeGoogleWorkspaceToolCall(
         personalConnectorOwner("u1"),
@@ -1177,3 +1196,125 @@ describe("additional Google service regression coverage", () => {
       expect(word.length).toBeLessThanOrEqual(75);
   });
 });
+
+describe("Gmail and Calendar per-tool permissions", () => {
+  const owner = personalConnectorOwner("u1");
+  const reads = [
+    ["gmail", "gmail_list_labels", "List labels", { labels: [] }],
+    ["google-calendar", "google_calendar_list_calendars", "List calendars", { items: [] }],
+  ] as const;
+
+  it.each(reads)("asks before a %s read set to Ask, then runs it once approved", async (provider, name, title, body) => {
+    const s = await connected(true, provider);
+    await setWorkspaceToolPermission(s.db, owner, provider, name, "ask");
+    const plan = await planGoogleWorkspaceCall(owner, name, {}, s.db);
+    expect(plan.type).toBe("approval");
+    if (plan.type !== "approval") throw new Error("Expected approval");
+    expect(plan.item).not.toHaveProperty("before");
+    expect(plan.item).toMatchObject({
+      kind: "approval",
+      tool_name: name,
+      title,
+      account: "different-google-account@example.com",
+      binding: { type: "google", provider, grant_id: s.tables.user_google_workspace_tokens[0].grant_id },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(json(body));
+    const result = await executeApprovedGoogleWorkspaceCall(owner, { ...plan.item, id: "approval-1" }, s.db);
+    expect(result.event).toMatchObject({ status: "ok", approval_id: "approval-1" });
+    // A read's answer: kept at its full length, not cut like a write's receipt.
+    expect(result).toHaveProperty("readOnly", true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1]?.method ?? "GET").toBe("GET");
+  });
+
+  it.each(reads)("refuses a %s read set to Ask that was not approved", async (provider, name) => {
+    const s = await connected(false, provider);
+    await setWorkspaceToolPermission(s.db, owner, provider, name, "ask");
+    const result = await executeGoogleWorkspaceToolCall(owner, name, {}, s.db);
+    expect(result.event.status).toBe("error");
+    expect(result.content).toContain("requires approval");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses an approved read once the connection was replaced", async () => {
+    const s = await connected(false);
+    await setWorkspaceToolPermission(s.db, owner, "gmail", "gmail_list_labels", "ask");
+    const plan = await planGoogleWorkspaceCall(owner, "gmail_list_labels", {}, s.db);
+    if (plan.type !== "approval") throw new Error("Expected approval");
+    s.tables.user_google_workspace_tokens[0].grant_id = "replacement";
+    const result = await executeApprovedGoogleWorkspaceCall(owner, { ...plan.item, id: "approval-1" }, s.db);
+    expect(result.event.status).toBe("error");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("runs a read on the default and a write set to Always allow without asking, and asks for a write on the default", async () => {
+    const s = await connected(true);
+    expect(await planGoogleWorkspaceCall(owner, "gmail_list_labels", {}, s.db)).toEqual({ type: "run" });
+    expect((await planGoogleWorkspaceCall(owner, "gmail_save_draft", email, s.db)).type).toBe("approval");
+    await setWorkspaceToolPermission(s.db, owner, "gmail", "gmail_save_draft", "allow");
+    expect(await planGoogleWorkspaceCall(owner, "gmail_save_draft", email, s.db)).toEqual({ type: "run" });
+  });
+
+  it("keeps another tool's choice saved at the same time", async () => {
+    const s = await connected(true);
+    const grant = s.tables.user_google_workspace_tokens[0];
+    grant.updated_at = "2026-01-01T00:00:00.000Z";
+    raceFirstUpdate(s.db, () =>
+      Object.assign(grant, {
+        tool_permissions: { gmail_list_labels: "ask" },
+        updated_at: "2026-01-01T00:00:01.000Z",
+      }),
+    );
+    await setWorkspaceToolPermission(s.db, owner, "gmail", "gmail_save_draft", "allow");
+    expect(grant.tool_permissions).toEqual({ gmail_list_labels: "ask", gmail_save_draft: "allow" });
+  });
+
+  it("returns an approved call's token only from the reviewed connection", async () => {
+    const s = await connected(true);
+    const grantId = String(s.tables.user_google_workspace_tokens[0].grant_id);
+    expect(await workspaceAccessToken(s.db, owner, "gmail", grantId)).toBe("access-secret");
+    await expect(workspaceAccessToken(s.db, owner, "gmail", "replaced-grant")).rejects.toThrow("changed");
+  });
+
+  it("saves a choice, turns a tool off with never, forgets it with default, and keeps the choice under read-only", async () => {
+    const s = await connected(true);
+    const grant = s.tables.user_google_workspace_tokens[0];
+    await setWorkspaceToolPermission(s.db, owner, "gmail", "gmail_send", "allow");
+    expect(grant).toMatchObject({ tool_permissions: { gmail_send: "allow" }, disabled_tools: [] });
+    await updateWorkspaceSettings(s.db, owner, "gmail", { readOnly: true });
+    const tool = async () =>
+      (await workspaceConnectorStatus(s.db, owner, "gmail")).tools.find((t) => t.name === "gmail_send");
+    expect(await tool()).toMatchObject({ enabled: false, permission: "never", permissionChosen: false });
+    await updateWorkspaceSettings(s.db, owner, "gmail", { readOnly: false });
+    expect(await tool()).toMatchObject({ enabled: true, permission: "allow", permissionChosen: true });
+    await setWorkspaceToolPermission(s.db, owner, "gmail", "gmail_send", "never");
+    expect(grant).toMatchObject({ tool_permissions: {}, disabled_tools: ["gmail_send"] });
+    await setWorkspaceToolPermission(s.db, owner, "gmail", "gmail_send", "default");
+    expect(grant).toMatchObject({ tool_permissions: {}, disabled_tools: [] });
+    expect(await tool()).toMatchObject({ enabled: true, permission: "ask", permissionChosen: false });
+  });
+});
+
+/**
+ * Runs `change` just before the first update reaches the fake table, as a
+ * concurrent request would: the update was computed from the older row.
+ */
+function raceFirstUpdate(db: Db, change: () => void) {
+  const from = db.from.bind(db);
+  let raced = false;
+  (db as unknown as { from: unknown }).from = (table: string) => {
+    const query = from(table) as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const update = query.update, then = query.then;
+    let updating = false;
+    query.update = (...args) => ((updating = true), update(...args));
+    query.then = (...args) => {
+      if (updating && !raced) {
+        raced = true;
+        change();
+      }
+      return then(...args);
+    };
+    return query;
+  };
+}

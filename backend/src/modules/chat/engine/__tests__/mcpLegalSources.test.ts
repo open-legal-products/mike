@@ -57,7 +57,7 @@ function fixture() {
   const connector = {
     id: "c1", user_id: "u1", org_id: null as string | null, name: "Legal Data Hunter",
     server_url: "https://legaldatahunter.com/mcp", auth_type: "none",
-    enabled: true, read_only: true, require_write_approval: true,
+    enabled: true, read_only: true,
     encrypted_auth_config: null, auth_config_iv: null, auth_config_tag: null,
   };
   const tool = {

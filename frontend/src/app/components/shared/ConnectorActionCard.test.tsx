@@ -14,3 +14,17 @@ it("renders prototype-named MCP argument keys literally at every depth", () => {
     expect(screen.getByText(/constructor: nested/)).toHaveTextContent("toString: inner");
     expect(screen.getByText(/constructor: nested/)).toHaveTextContent("__proto__: literal");
 });
+
+it("warns about attendee notices for a Calendar change but not for a Calendar read set to Ask", () => {
+    const binding = { type: "google", provider: "google-calendar", grant_id: "g" } as const;
+    const { rerender } = render(<ConnectorActionCard item={{
+        id: "a", kind: "approval", title: "Update event", connector_name: "Google Calendar",
+        tool_name: "google_calendar_update_event", binding, arguments: { event_id: "e" },
+    }} />);
+    expect(screen.getByText(/notify attendees/)).toBeInTheDocument();
+    rerender(<ConnectorActionCard item={{
+        id: "b", kind: "approval", title: "List events", connector_name: "Google Calendar",
+        tool_name: "google_calendar_list_events", binding, arguments: { calendar_id: "primary" },
+    }} />);
+    expect(screen.queryByText(/notify attendees/)).not.toBeInTheDocument();
+});

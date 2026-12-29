@@ -21,9 +21,10 @@ import { ConnectorSetupError } from "../mcp/errors";
 import { googleDriveRequest } from "./googleDriveHttp";
 import { AppError, type ErrorKind } from "../appError";
 import {
+  applyNativeToolChoice,
   connectorSettingsPatch,
-  toggleDisabledTool,
   type NativeConnectorSettings,
+  type NativeToolChoice,
 } from "./connectorSettings";
 
 export type GoogleProvider = GoogleWorkspaceProvider;
@@ -198,7 +199,6 @@ export async function workspaceStatus(
       connected: !!row,
       writeEnabled: row?.write_enabled === true,
       enabled: row?.enabled !== false,
-      requireWriteApproval: row?.require_write_approval !== false,
       readOnly: row?.read_only === true,
       grantId: row?.grant_id as string | undefined,
       accountEmail: row?.account_email as string | undefined,
@@ -213,7 +213,6 @@ export async function workspaceStatus(
         connected: false,
         writeEnabled: false,
         enabled: true,
-        requireWriteApproval: true,
         readOnly: false,
       };
     throw error;
@@ -244,32 +243,59 @@ export async function updateWorkspaceSettings(
       { kind: "google.user_error" },
     );
 }
-export async function setWorkspaceToolEnabled(
+/**
+ * Sets what a call to one tool does: "allow" runs it, "ask" waits for
+ * approval, "never" turns it off, and "default" goes back to the default (a
+ * write waits, a read runs).
+ */
+export async function setWorkspaceToolPermission(
   db: Db,
   owner: ConnectorOwner,
   provider: GoogleProvider,
   toolName: string,
-  enabled: boolean,
+  choice: NativeToolChoice,
 ) {
-  const row = await loadWorkspaceGrant(db, owner, provider);
-  if (!row)
-    throw new GoogleWorkspaceError(
-      `Connect ${GOOGLE_PROVIDERS[provider].name} first.`,
-      { kind: "google.user_error" },
-    );
-  const next = toggleDisabledTool(
-    Array.isArray(row.disabled_tools) ? (row.disabled_tools as string[]) : [],
-    toolName,
-    enabled,
+  // The maps are rewritten whole, so the save only lands on the row it was
+  // computed from (same grant, same `updated_at`); a concurrent change to
+  // another tool makes it start again from the current row instead of
+  // erasing that change.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await loadWorkspaceGrant(db, owner, provider);
+    if (!row)
+      throw new GoogleWorkspaceError(
+        `Connect ${GOOGLE_PROVIDERS[provider].name} first.`,
+        { kind: "google.user_error" },
+      );
+    const { data, error } = await db
+      .from("user_google_workspace_tokens")
+      .update({
+        ...applyNativeToolChoice(
+          {
+            disabled_tools: Array.isArray(row.disabled_tools) ? (row.disabled_tools as string[]) : [],
+            tool_permissions:
+              row.tool_permissions && typeof row.tool_permissions === "object"
+                ? (row.tool_permissions as Record<string, unknown>)
+                : {},
+          },
+          toolName,
+          choice,
+        ),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("user_id", owner.userId)
+      .filter(...workspaceFilter(owner))
+      .eq("provider", provider)
+      .eq("grant_id", row.grant_id)
+      .eq("updated_at", row.updated_at)
+      .select("user_id")
+      .maybeSingle();
+    if (error) throw error;
+    if (data) return;
+  }
+  throw new GoogleWorkspaceError(
+    `${GOOGLE_PROVIDERS[provider].name} settings changed at the same time. Try again.`,
+    { kind: "google.user_error" },
   );
-  const { error } = await db
-    .from("user_google_workspace_tokens")
-    .update({ disabled_tools: next, updated_at: new Date().toISOString() })
-    .eq("user_id", owner.userId)
-    .filter(...workspaceFilter(owner))
-    .eq("provider", provider)
-    .eq("grant_id", row.grant_id);
-  if (error) throw error;
 }
 export async function startWorkspaceOAuth(
   db: Db,
@@ -463,13 +489,19 @@ export async function disconnectWorkspace(
   });
   if (error) throw error;
 }
+/**
+ * The access token of the current connection. With `grantId` (an approved
+ * call), only that reviewed connection's token is returned: a connection
+ * replaced in between is refused, and a refresh stays scoped to the grant.
+ */
 export async function workspaceAccessToken(
   db: Db,
   owner: ConnectorOwner,
   provider: GoogleProvider,
+  grantId?: string,
 ): Promise<string> {
   const row = await loadWorkspaceGrant(db, owner, provider);
-  if (!row)
+  if (!row || (grantId !== undefined && row.grant_id !== grantId))
     throw new GoogleWorkspaceError(
       "Google connection changed or is disconnected. Reconnect it in Settings → Connectors.",
       { kind: "google.auth_failed" },

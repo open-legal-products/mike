@@ -10,7 +10,7 @@ test("LDH Discover preset uses the shared OAuth popup and Installed controls", a
     const connector = () => ({
         id: "ldh-browser", name: "Legal Data Hunter",
         serverUrl: "https://legaldatahunter.com/mcp", transport: "streamable_http",
-        authType: "oauth", enabled: true, readOnly: false, requireWriteApproval: false,
+        authType: "oauth", enabled: true, readOnly: false,
         hasAuthConfig: connected, customHeaderKeys: [], oauthConnected: connected,
         toolPolicy: {}, toolCount: connected ? 1 : 0,
         createdAt: "2026-10-13T00:00:00Z", updatedAt: "2026-10-13T00:00:00Z",

@@ -1,8 +1,8 @@
 import { teamOrgIdOf } from "../../../../lib/personalOrgs";
 // Connector write approvals inside the assistant turn.
 //
-// A connector whose "Ask for permission for write actions" setting is on does
-// not run a write tool when the model calls it. The dispatcher turns the call
+// A tool whose permission asks (a write on Default, or any tool set to "Ask")
+// does not run when the model calls it. The dispatcher turns the call
 // into an `approval` item on an ask_inputs event and the turn pauses, exactly
 // like a question. The user's decision arrives as an ask_inputs_response; the
 // same one-step append that makes answers single-use records it, and only
@@ -162,7 +162,9 @@ export async function runApprovedConnectorActions(args: {
       ...event,
       ...(event.error ? { error: TOOL_ERROR_MESSAGE } : {}),
       approval_id: item.id,
-      result: stored.slice(0, MAX_APPROVAL_RESULT_CHARS),
+      // A read tool set to "Ask" answered: its result is kept like any read's,
+      // already cut to the call's cap.
+      result: execution.readOnly ? stored : stored.slice(0, MAX_APPROVAL_RESULT_CHARS),
     });
   }
   if (events.length) {

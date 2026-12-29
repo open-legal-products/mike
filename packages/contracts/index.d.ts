@@ -738,7 +738,6 @@ export interface GoogleDriveStatus {
     enabled: boolean;
     /** A Drive write scope (drive.file or legacy full drive) was granted and connection binding is available. */
     writeEnabled: boolean;
-    requireWriteApproval: boolean;
     /** Disables write tools while preserving individual tool choices. */
     readOnly?: boolean;
     grantId?: string;
@@ -777,8 +776,6 @@ export interface GoogleWorkspaceStatus {
     writeEnabled: boolean;
     /** Whether the assistant may use this connection at all. */
     enabled: boolean;
-    /** Whether each write action waits for the user's approval in the conversation. */
-    requireWriteApproval: boolean;
     /** Disables write tools while preserving individual tool choices. */
     readOnly?: boolean;
     tools: NativeConnectorTool[];
@@ -803,13 +800,21 @@ export interface CourtListenerConnectorStatus {
     /** The deployment answers lookups from its bulk index. */
     bulkData: boolean;
 }
-/** A built-in connector tool and whether the user has switched it on. */
+/** A built-in connector tool and what a call to it does. */
 export interface NativeConnectorTool {
     name: string;
     title: string;
     description: string;
     write: boolean;
+    /** False when the tool is off, or a write on a read-only connection. */
     enabled: boolean;
+    /**
+     * "allow" runs a call, "ask" waits for the person's approval, "never" is
+     * off. Without a choice a write asks and a read runs.
+     */
+    permission: "allow" | "ask" | "never";
+    /** The person chose the permission; false when it is the default. */
+    permissionChosen: boolean;
 }
 
 /** Organization departure preview: only public transfer items expose titles. */

@@ -12,12 +12,13 @@ import {
   disconnectGoogleWorkspace,
   getGoogleDriveStatus,
   getGoogleWorkspaceStatus,
-  setGoogleDriveToolEnabled,
-  setGoogleWorkspaceToolEnabled,
+  setGoogleDriveToolPermission,
+  setGoogleWorkspaceToolPermission,
   startGoogleDriveOAuth,
   startGoogleWorkspaceOAuth,
   updateGoogleDriveSettings,
   updateGoogleWorkspaceSettings,
+  type ToolPermission,
 } from "@/app/lib/mikeApi";
 import { reportFault, type Operation } from "@/app/lib/userFacingError";
 
@@ -31,7 +32,6 @@ export type GoogleConnectorStatus = {
   available?: boolean;
   schemaReady?: boolean;
   enabled: boolean;
-  requireWriteApproval?: boolean;
   readOnly?: boolean;
   accountEmail?: string;
   /** Drive only: the server can open the Google Picker. */
@@ -52,7 +52,6 @@ export class GoogleConnectorFlowError extends Error {}
 
 type GoogleConnectorSettings = {
   enabled?: boolean;
-  requireWriteApproval?: boolean;
   readOnly?: boolean;
 };
 
@@ -76,8 +75,8 @@ function connectorApi(
       disconnect: () => disconnectGoogleDrive(workspace),
       updateSettings: (settings: GoogleConnectorSettings) =>
         updateGoogleDriveSettings(settings, workspace),
-      setToolEnabled: (name: string, enabled: boolean) =>
-        setGoogleDriveToolEnabled(name, enabled, workspace),
+      setToolPermission: (name: string, permission: ToolPermission | "default") =>
+        setGoogleDriveToolPermission(name, permission, workspace),
     };
   return {
     status: () => getGoogleWorkspaceStatus(provider, workspace),
@@ -87,8 +86,8 @@ function connectorApi(
     disconnect: () => disconnectGoogleWorkspace(provider, workspace),
     updateSettings: (settings: GoogleConnectorSettings) =>
       updateGoogleWorkspaceSettings(provider, settings, workspace),
-    setToolEnabled: (name: string, enabled: boolean) =>
-      setGoogleWorkspaceToolEnabled(provider, name, enabled, workspace),
+    setToolPermission: (name: string, permission: ToolPermission | "default") =>
+      setGoogleWorkspaceToolPermission(provider, name, permission, workspace),
   };
 }
 
@@ -253,8 +252,8 @@ export function useGoogleConnector(
     setStatus(await api.updateSettings(settings));
   };
 
-  const setToolEnabled = async (toolName: string, enabled: boolean) => {
-    setStatus(await api.setToolEnabled(toolName, enabled));
+  const setToolPermission = async (toolName: string, permission: ToolPermission | "default") => {
+    setStatus(await api.setToolPermission(toolName, permission));
   };
 
   return {
@@ -269,6 +268,6 @@ export function useGoogleConnector(
     refresh,
     disconnect,
     updateSettings,
-    setToolEnabled,
+    setToolPermission,
   };
 }

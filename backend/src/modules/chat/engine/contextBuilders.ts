@@ -1711,8 +1711,6 @@ export async function buildSkillStore(
   db: Db,
   orgId: string | null = null,
   selectedSkillId?: string,
-  /** The paused answer an ask_inputs_response resumes. */
-  resumedAnswer?: { chatId: string; messageId: string },
 ): Promise<SkillStore> {
   const store: SkillStore = new Map();
   const workspace = (await teamOrgIdOf(db, orgId)) ?? "personal";
@@ -1787,24 +1785,7 @@ export async function buildSkillStore(
       });
     }
   }
-  // Protect even calls made before the model reads the selected skill.
-  if (selectedSkillId) {
-    store.selectedSkillId = selectedSkillId;
-    if (!store.get(selectedSkillId)?.privateToUser) store.sharedSkillUsed = true;
-  }
-  // Rebuild the guard from the server's paused answer, including delegated
-  // work. Losing access to the template cannot lift the restriction.
-  if (resumedAnswer && !store.sharedSkillUsed) {
-    const row = await loadAssistantMessage(db, resumedAnswer.chatId, resumedAnswer.messageId)
-      .catch(() => null);
-    const events = Array.isArray(row?.content) ? (row.content as Record<string, unknown>[]) : null;
-    if (!events || withDelegationEvents(events).some((event) =>
-      event?.type === "skill_applied" &&
-      (event.shared !== false ||
-        typeof event.skill_id !== "string" ||
-        !store.get(event.skill_id)?.privateToUser)
-    )) store.sharedSkillUsed = true;
-  }
+  if (selectedSkillId) store.selectedSkillId = selectedSkillId;
 
   const databaseSkillIds = [...store.entries()]
     .filter(([, skill]) => skill.listed !== false)
