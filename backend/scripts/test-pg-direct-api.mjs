@@ -3,6 +3,8 @@
 // default driver on a stack with it.
 //
 //   npm run test:pg-direct:api --prefix backend
+//   ... -- --auth=builtin         compare the two sign-ins instead: GoTrue, then
+//                                 the built-in one with only Postgres running
 //   ... -- --driver=postgres      one driver only, no comparison
 //   ... -- --verbose              print every request
 //   ... -- --routes               print each route's result
@@ -13,17 +15,58 @@
 // its own stack on ports from PG_DIRECT_TEST_PORT_BASE (default 29830) and
 // deletes it. Exits non-zero if a flow fails, the server answers 5xx, a log
 // names PostgREST, or the two drivers answer differently.
+//
+// With --auth=builtin an operator creates the accounts of both runs, and both
+// sign-ins mail their links to a catcher in this process, so that one flow can
+// take each of them through a sign-up, a reset and a change of address by mail.
+//
+// What the built-in sign-in does differently, on purpose. ANSWERS_THAT_DIFFER
+// allows the first three; the others are asserted where they happen, for each:
+//   - its accounts say that a new password, address or authenticator takes the
+//     current password: GoTrue asks for less (a recent login, or nothing);
+//   - its list of authenticators leaves out the kinds that Mike does not offer;
+//   - a request with a session that was ended has a `code` beside its 401;
+//   - a mailed link carries a token that its page posts, to a route of its own,
+//     together with the new password. GoTrue's is used up by opening it, by a
+//     mail scanner too, and comes back as a code for the browser that asked;
+//   - a reset signs nobody in. GoTrue signs in whoever opens the link and lets
+//     them choose the password then;
+//   - a change of address is confirmed at the new one only, by whoever is
+//     logged in to the account; the old one is told. GoTrue has both confirm;
+//   - that an address belongs to someone else is said to its mailbox, and not to
+//     the account that asked for it. GoTrue answers email_exists;
+//   - a sign-up may be asked for again at once, and so may a reset. GoTrue has
+//     people wait a minute, and answers 429 only where there is an account;
+//   - without a mail server it has none of the above: the flows that only it has
+//     assert what it refuses. Google, SAML and the first-run setup are covered by
+//     providers.pgdirect.test.ts.
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { docx, openApp, sleep, suspiciousLines, until } from "./lib/pg-direct-app.mjs";
+import { docx, NO_MAIL, openApp, sleep, suspiciousLines, until } from "./lib/pg-direct-app.mjs";
 import { differences, Person, Recorder, registeredRoutes, startModelProvider, totp, unordered } from "./lib/pg-direct-client.mjs";
+import { startSmtpSink } from "./lib/smtp-sink.mjs";
 
 const flag = (name) => process.argv.includes(`--${name}`);
 const only = process.argv.find((argument) => argument.startsWith("--driver="))?.slice(9);
 const drivers = only ? [only] : ["postgres", "supabase"];
+/** Accounts come from an operator, not from sign-up; and the two sign-ins are compared. */
+const provisioned = flag("auth=builtin");
+const variants = provisioned
+  ? [{ driver: "postgres", auth: "supabase" }, { driver: "postgres", auth: "builtin" }]
+  : drivers.map((driver) => ({ driver, auth: "supabase" }));
+const label = ({ driver, auth }) => (provisioned ? `AUTH_DRIVER=${auth}` : driver);
+/** Between GoTrue and the built-in sign-in, on purpose. */
+const ANSWERS_THAT_DIFFER = [
+  // Tells the screens to ask for it.
+  /^\.body\.user\.currentPasswordRequired: absent \| true$/,
+  // Empty lists of factors that Mike does not offer.
+  /^\.body\.(?:phone|webauthn|recovery_code): \[\] \| absent$/,
+  // Supabase's client answers as if there had been no session at all.
+  /^\.body\.code: absent \| "session_expired"$/,
+];
 const portBase = Number(process.env.PG_DIRECT_TEST_PORT_BASE ?? 29830);
 const PASSWORD = "pg-direct Passw0rd!";
 const MODEL = "claude-sonnet-5-5";
@@ -40,7 +83,7 @@ const files = {
 };
 
 /** Everything a person can do over HTTP that does not need a live model. */
-async function runFlows({ app, api, model, recorder, failures }) {
+async function runFlows({ app, api, model, mail, recorder, failures }) {
   let awkwardLog = [0, 0];
   const { sql } = app;
   const person = (name) => new Person(name, app.apiUrl, recorder);
@@ -61,11 +104,23 @@ async function runFlows({ app, api, model, recorder, failures }) {
   }
 
   const email = (name) => `${name}@example.com`;
+  // Better Auth's column says it; the built-in sign-in's own follows.
+  const setConfirmed = (id, confirmed) => sql(app.auth === "builtin"
+    ? `update auth.users set email_verified = ${confirmed} where id = $1`
+    : `update auth.users set email_confirmed_at = ${confirmed ? "now()" : "null"} where id = $1`, [id]);
   const grant = (address) => app.bearerToken({ email: address, password: PASSWORD });
+  /** `someone`, for requests that only one of two sign-ins has: they are in no comparison. */
+  const aside = (someone) => Object.assign(new Person(someone.name, app.apiUrl, new Recorder()), { cookies: someone.cookies, bearer: someone.bearer });
 
-  /** Sign up in the browser: an address first, then a password. */
+  /** Sign up in the browser: an address first, then a password. Or be given an account, and log in. */
   async function signUp(name) {
     const someone = person(name);
+    if (provisioned) {
+      someone.id = await app.createAccount({ email: email(name), password: PASSWORD });
+      await someone.post("/auth/login", { json: { email: email(name), password: PASSWORD } });
+      await someone.post("/user/security/password-set");
+      return someone;
+    }
     const answer = await someone.post("/auth/signup", { json: { email: email(name) }, expect: 201 });
     assert.equal(answer.requiresEmailConfirmation, false);
     await someone.patch("/auth/password", { json: { password: PASSWORD } });
@@ -119,15 +174,19 @@ async function runFlows({ app, api, model, recorder, failures }) {
   const world = {};
 
   await flow("first-run setup and browser sign-in", async () => {
-    const ada = person("ada");
+    let ada = person("ada");
     await ada.get("/user/profile", { expect: 401 });
-    const options = await ada.get("/auth/options");
-    assert.equal(options.setupRequired, true);
-    const { user } = await ada.post("/auth/setup", { json: { email: email("ada"), password: PASSWORD }, expect: 201 });
-    ada.id = user.id;
-    assert.ok(ada.cookies.size > 0, "setup signs the first account in with cookies");
-    await person("late").post("/auth/setup", { json: { email: email("late"), password: PASSWORD }, expect: 409 });
-    assert.equal((await ada.get("/auth/options")).setupRequired, false);
+    if (provisioned) {
+      ada = await signUp("ada");
+    } else {
+      const options = await ada.get("/auth/options");
+      assert.equal(options.setupRequired, true);
+      const { user } = await ada.post("/auth/setup", { json: { email: email("ada"), password: PASSWORD }, expect: 201 });
+      ada.id = user.id;
+      assert.ok(ada.cookies.size > 0, "setup signs the first account in with cookies");
+      await person("late").post("/auth/setup", { json: { email: email("late"), password: PASSWORD }, expect: 409 });
+      assert.equal((await ada.get("/auth/options")).setupRequired, false);
+    }
     await ada.get("/auth/session");
     await ada.post("/auth/logout", { json: {}, expect: 204 });
     await ada.get("/auth/session", { expect: 401 });
@@ -185,7 +244,8 @@ async function runFlows({ app, api, model, recorder, failures }) {
     await mia.get("/auth/mfa/factors");
     await mia.patch("/user/security/mfa-login", { json: { enabled: true }, expect: 400 });
     const factor = await mia.post("/auth/mfa/enroll", {
-      json: { friendlyName: "Phone" },
+      // The built-in sign-in asks for it; GoTrue has no use for it.
+      json: { friendlyName: "Phone", currentPassword: PASSWORD },
       expect: 201,
       keep: ({ totp: _secret, ...rest }) => rest,
     });
@@ -379,13 +439,13 @@ async function runFlows({ app, api, model, recorder, failures }) {
     const una = await signUp("una");
     await ada.post(`/orgs/${org}/invitations`, { json: { email: email("una"), role: "member" }, expect: 201 });
     await ben.post(`/projects/${project}/access`, { json: { email: email("una"), role: "viewer" }, expect: 201 });
-    await sql("update auth.users set email_confirmed_at = null where id = $1", [una.id]);
+    await setConfirmed(una.id, false);
     assert.deepEqual(await una.get("/user/invitations"), []);
     const [{ id }] = await sql("select id from public.org_invitations where email = $1", [email("una")]);
     await una.post(`/user/invitations/${id}/accept`, { expect: [403, 404] });
     await una.get(`/projects/${project}`, { expect: 404 });
     assert.deepEqual(await una.get("/projects"), []);
-    await sql("update auth.users set email_confirmed_at = now() where id = $1", [una.id]);
+    await setConfirmed(una.id, true);
     assert.equal((await una.get("/user/invitations")).length, 1);
     await una.get(`/projects/${project}`, { keep: unordered });
     world.una = una;
@@ -950,18 +1010,21 @@ async function runFlows({ app, api, model, recorder, failures }) {
   await flow("remaining account routes", async () => {
     const { ben, cyd } = world;
     const fay = await signUp("fay");
-    await fay.patch("/auth/email", { json: { email: "Fay.New@example.com" } });
+    if (!provisioned) await fay.patch("/auth/email", { json: { email: "Fay.New@example.com" } });
     // There is no mail to follow a link in, so the change is confirmed here.
-    await app.gotrue(`/admin/users/${fay.id}`, { method: "PUT", json: { email: "fay.new@example.com", email_confirm: true } });
+    if (app.auth === "builtin") await app.authAdmin(["set-email", email("fay"), "Fay.New@example.com", "--confirmed"]);
+    else await app.gotrue(`/admin/users/${fay.id}`, { method: "PUT", json: { email: "fay.new@example.com", email_confirm: true } });
     const [{ email: address }] = await sql("select email from public.user_profiles where user_id = $1", [fay.id]);
     assert.equal(address, "fay.new@example.com", "the profile follows a changed address");
     await fay.get("/auth/session");
     await fay.patch("/auth/password", { json: { password: "short" }, expect: [400, 422] });
-    await fay.post("/auth/oauth", { json: { provider: "carrier pigeon" }, expect: 400 });
-    await fay.post("/auth/exchange", { json: { code: "not-a-code" }, expect: 404 });
-    const addin = person("Word add-in");
-    addin.origin = "https://localhost:3200";
-    await addin.post("/auth/handoff", { json: { ticket: "A".repeat(43), requestId: randomUUID() }, expect: 400 });
+    if (!provisioned) {
+      await fay.post("/auth/oauth", { json: { provider: "carrier pigeon" }, expect: 400 });
+      await fay.post("/auth/exchange", { json: { code: "not-a-code" }, expect: 404 });
+      const addin = person("Word add-in");
+      addin.origin = "https://localhost:3200";
+      await addin.post("/auth/handoff", { json: { ticket: "A".repeat(43), requestId: randomUUID() }, expect: 400 });
+    }
     await fay.put("/user/web-search", { json: { enabled: true, claude: "provider", openai: "provider", other: "off" } });
     await fay.get("/user/web-search");
     await fay.get("/health");
@@ -1052,6 +1115,248 @@ async function runFlows({ app, api, model, recorder, failures }) {
     say(`     rows that still name a deleted account: ${left.join(", ") || "none"}`);
   });
 
+  if (provisioned) {
+    /**
+     * Open a mailed link as the browser that asked for it does. GoTrue uses it
+     * up when it is opened and hands the web app a code, or, for the first of
+     * the two that a change of address takes, a sentence.
+     */
+    const openGotrueLink = async (someone, { link }) => {
+      // The stack's gateway wants a key of everybody.
+      const opened = await fetch(link, { redirect: "manual", headers: { apikey: app.settings.SUPABASE_PUBLISHABLE_KEY } });
+      await opened.body?.cancel();
+      assert.equal(opened.status, 303, "GoTrue's link opens the web app");
+      const code = new URL(opened.headers.get("location")).searchParams.get("code");
+      if (code) await aside(someone).post("/auth/exchange", { json: { code } });
+    };
+    const builtin = app.auth === "builtin";
+
+    await flow("a sign-up, a reset and a new address, by mail", async () => {
+      const { ada, org } = world;
+      const noa = person("noa");
+      const elsewhere = person("noa elsewhere");
+      const password = "another Passw0rd!";
+      const login = (someone, address, its, expect = 200) => someone.post("/auth/login", { json: { email: address, password: its }, expect });
+      await noa.get("/auth/options");
+      const { id: invitation } = await ada.post(`/orgs/${org}/invitations`, { json: { email: email("noa"), role: "member" }, expect: 201 });
+
+      // The same answer for an address nobody has and for one of an account.
+      for (const address of [email("noa"), email("ada")]) {
+        const { user, ...answer } = await person("stranger").post("/auth/signup", {
+          json: { email: address },
+          expect: 201,
+          // The account's own from GoTrue where it has just made one; otherwise nobody's.
+          keep: ({ user: { id: _id, ...its }, ...rest }) => ({ ...rest, user: its }),
+        });
+        assert.deepEqual([answer, user.email], [{ requiresEmailConfirmation: true }, address]);
+      }
+      await noa.post("/auth/signup", { json: { email: "noa@mailinator.com" }, expect: 400 });
+      await login(noa, email("noa"), PASSWORD, 400);
+      assert.equal((await sql("select email_confirmed_at from auth.users where email = $1", [email("noa")]))[0].email_confirmed_at, null);
+
+      if (builtin) {
+        const { token } = await mail.waitFor(email("noa"));
+        await aside(noa).post("/auth/signup/confirm", { json: { token, password: PASSWORD } });
+        assert.match((await mail.waitFor(email("ada"))).subject, /already have/);
+      } else {
+        // Its link works only in the browser that asked, and it lets that ask again after a minute.
+        await sql("update auth.users set confirmation_sent_at = now() - interval '2 minutes' where email = $1", [email("noa")]);
+        const after = mail.messages.length;
+        await aside(noa).post("/auth/signup", { json: { email: email("noa") }, expect: 201 });
+        await openGotrueLink(noa, await mail.waitFor(email("noa"), "", { after }));
+        await aside(noa).patch("/auth/password", { json: { password: PASSWORD } });
+      }
+      await noa.get("/auth/session");
+      await noa.post("/user/security/password-set");
+      await noa.get("/user/profile");
+      // Confirmed by the mailbox, so what was sent to the address is there.
+      assert.deepEqual((await noa.get("/user/invitations")).map(({ id }) => id), [invitation]);
+      await noa.post(`/user/invitations/${invitation}/accept`, { expect: [200, 201] });
+
+      await login(elsewhere, email("noa"), PASSWORD);
+      await person("stranger").post("/auth/password-reset", { json: { email: email("nobody") }, expect: 204 });
+      let after = mail.messages.length;
+      await noa.post("/auth/password-reset", { json: { email: email("noa") }, expect: 204 });
+      const reset = await mail.waitFor(email("noa"), "", { after });
+      if (builtin) {
+        await aside(noa).post("/auth/password-reset/confirm", { json: { token: reset.token, password }, expect: 204 });
+      } else {
+        await openGotrueLink(noa, reset);
+        await aside(noa).patch("/auth/password", { json: { password, signOut: true } });
+      }
+      await elsewhere.get("/user/profile", { expect: 401 });
+      await login(noa, email("noa"), PASSWORD, 400);
+      await login(noa, email("noa"), password);
+
+      after = mail.messages.length;
+      const { user: asked } = await noa.patch("/auth/email", { json: { email: email("noa.new"), currentPassword: password } });
+      assert.deepEqual([asked.email, asked.pendingEmail], [email("noa"), email("noa.new")]);
+      await noa.get("/auth/session");
+      await login(elsewhere, email("noa.new"), password, 400);
+      const messages = await Promise.all([email("noa"), email("noa.new")].map((address) => mail.waitFor(address, "", { after })));
+      if (builtin) {
+        assert.equal(messages[0].token, null, "the old address is told, and given nothing to use");
+        await aside(noa).post("/auth/email/confirm", { json: { token: messages[1].token } });
+      } else {
+        for (const message of messages) await openGotrueLink(noa, message);
+      }
+      const { user: changed } = await noa.get("/auth/session");
+      assert.deepEqual([changed.email, changed.pendingEmail], [email("noa.new"), null]);
+      await login(elsewhere, email("noa"), password, 400);
+      await login(elsewhere, email("noa.new"), password);
+      await elsewhere.get(`/orgs/${org}`);
+
+      // An address that is somebody else's.
+      const taken = { email: email("ada"), currentPassword: password };
+      if (!builtin) assert.equal((await aside(noa).patch("/auth/email", { json: taken, expect: 422 })).code, "email_exists");
+      else {
+        after = mail.messages.length;
+        assert.equal((await aside(noa).patch("/auth/email", { json: taken })).user.pendingEmail, email("ada"));
+        assert.equal((await mail.waitFor(email("ada"), "", { after })).token, null);
+      }
+    });
+  }
+
+  // Last, so that every flow above meets the same database in both runs.
+  if (app.auth === "builtin") {
+    await flow("what a link of the built-in sign-in does not do", async () => {
+      const { ada } = world;
+      const nia = person("nia");
+      const [address, password] = [email("nia"), "another Passw0rd!"];
+      const spent = async (someone, url, json) => assert.equal((await someone.post(url, { json, expect: 403 })).code, "otp_expired", url);
+      const next = async (someone, method, url, json, status, to, subject) => {
+        const after = mail.messages.length;
+        await someone[method](url, { json, expect: status });
+        return mail.waitFor(to, subject, { after });
+      };
+
+      // The operator made it, with a password but no proof of the address. It is
+      // somebody's, who may not read that mailbox: the operator says, not a link.
+      const olga = person("olga");
+      const made = { email: email("olga"), password: PASSWORD };
+      await app.createAccount({ ...made, confirmed: false });
+      assert.equal((await olga.post("/auth/login", { json: made, expect: 403 })).code, "account_not_confirmed");
+      for (const [url, status] of [["/auth/signup", 201], ["/auth/password-reset", 204]]) {
+        const notice = await next(olga, "post", url, { email: made.email }, status, made.email);
+        assert.deepEqual([notice.token, notice.link], [null, null], `${url} mails it no link`);
+      }
+      assert.match(await app.authAdmin(["list", "--unconfirmed"]), new RegExp(`\\t${made.email}\\tunconfirmed\\t`));
+      await app.authAdmin(["confirm", made.email]);
+      await olga.post("/auth/login", { json: made });
+
+      const first = await next(nia, "post", "/auth/signup", { email: address }, 201, address);
+      assert.match(await app.authAdmin(["list"]), new RegExp(`\\t${address}\\tsigning up\\t`));
+      const { token, link } = await next(nia, "post", "/auth/signup", { email: address }, 201, address);
+      assert.ok(link.startsWith("http://localhost:3000/signup/password#token="), "it opens the configured web app");
+      await spent(nia, "/auth/signup/confirm", { token: first.token, password });
+      await spent(ada, "/auth/email/confirm", { token });
+      // Opening it asks the server nothing it would be used up by.
+      await nia.get(`/auth/signup/confirm?token=${token}`, { expect: 404 });
+      assert.equal((await nia.post("/auth/signup/confirm", { json: { token, password: "short" }, expect: 400 })).code, "password_too_short");
+      const answers = await Promise.all(Array.from({ length: 5 }, () =>
+        person("nia many").request("POST", "/auth/signup/confirm", { json: { token, password }, expect: [200, 403] })));
+      assert.equal(answers.filter(({ user }) => user).length, 1, "used once, whoever is first");
+      await nia.post("/auth/login", { json: { email: address, password: PASSWORD }, expect: 400 });
+      await nia.post("/auth/login", { json: { email: address, password } });
+
+      // With an authenticator, a reset is no way around it, and no end of it.
+      const factor = await nia.post("/auth/mfa/enroll", { json: { friendlyName: "Phone", currentPassword: password }, expect: 201 });
+      await nia.post("/auth/mfa/challenge-and-verify", { json: { factorId: factor.id, code: totp(factor.totp.secret) } });
+      await nia.patch("/user/security/mfa-login", { json: { enabled: true } });
+      const bearer = Object.assign(person("nia bearer"), { bearer: await app.bearerToken({ email: address, password }) });
+      const change = await next(nia, "patch", "/auth/email", { email: email("nia.new"), currentPassword: password }, 200, email("nia.new"));
+      const forgotten = await next(person("anyone"), "post", "/auth/password-reset", { email: address }, 204, address);
+      await spent(ada, "/auth/email/confirm", { token: change.token });
+      await nia.post("/auth/password-reset/confirm", { json: { token: forgotten.token, password: PASSWORD }, expect: 204 });
+      await spent(nia, "/auth/password-reset/confirm", { token: forgotten.token, password: PASSWORD });
+      for (const someone of [nia, bearer]) await someone.get("/user/profile", { expect: 401 });
+      await nia.post("/auth/login", { json: { email: address, password: PASSWORD } });
+      assert.equal((await nia.get("/projects", { expect: 403 })).code, "mfa_verification_required");
+      assert.deepEqual((await nia.get("/auth/mfa/factors")).totp.map(({ id }) => id), [factor.id]);
+      await nia.post("/auth/email/confirm", { json: { token: change.token }, expect: 403 });
+      assert.equal((await nia.get("/auth/session")).user.pendingEmail, null, "and the change that was under way is off");
+      const [{ n }] = await sql("select count(*)::int as n from auth.verifications v join auth.users u on starts_with(v.value, u.id::text) where u.email = $1", [address]);
+      assert.equal(n, 0);
+    });
+
+    await flow("what the built-in sign-in refuses, with no mail server", async () => {
+      const without = await app.startApi({ PORT: String(portBase + 6), ...NO_MAIL }, "api-no-mail");
+      const there = (someone) => Object.assign(new Person(someone.name, `http://localhost:${portBase + 6}`, recorder), { cookies: someone.cookies });
+      const ada = there(world.ada);
+      const nobody = there(person("nobody"));
+      const accounts = async () => (await sql("select count(*)::int as n from auth.users"))[0].n;
+      const before = await accounts();
+      // Although this run asks for first-run setup and says that mail is configured.
+      const options = await nobody.get("/auth/options");
+      assert.deepEqual(options, { google: false, sso: false, setupRequired: false, signup: false, emailLinks: false });
+      const refused = async (someone, method, url, json, code) => {
+        const answer = await someone[method](url, { json, expect: 403 });
+        assert.equal(answer.code, code, url);
+        assert.ok(answer.detail.length > 20, "and says why");
+      };
+      assert.equal((await nobody.post("/auth/setup", { json: { email: email("late"), password: PASSWORD }, expect: 409 })).code, "setup_complete");
+      await refused(nobody, "post", "/auth/signup", { email: email("late") }, "signup_disabled");
+      await refused(nobody, "post", "/auth/oauth", { provider: "google" }, "provider_disabled");
+      await refused(nobody, "post", "/auth/exchange", { code: "not-a-code" }, "bad_oauth_state");
+      await refused(nobody, "post", "/auth/handoff", { ticket: "A".repeat(43), requestId: randomUUID() }, "word_handoff_origin_required");
+      await refused(nobody, "post", "/auth/password-reset", { email: email("ada") }, "email_links_unavailable");
+      await refused(ada, "patch", "/auth/email", { email: email("ada.new"), currentPassword: PASSWORD }, "email_links_unavailable");
+      const link = { token: "A".repeat(43), password: PASSWORD };
+      await refused(nobody, "post", "/auth/signup/confirm", link, "email_links_unavailable");
+      await refused(nobody, "post", "/auth/password-reset/confirm", link, "email_links_unavailable");
+      await refused(ada, "post", "/auth/email/confirm", link, "email_links_unavailable");
+      assert.equal(await accounts(), before, "and none of it made an account");
+      assert.equal((await ada.get("/auth/session")).user.emailLinks, false, "which the screens are told");
+      // An address nobody has proved signs in there: only the operator could confirm it.
+      await app.createAccount({ email: email("ivy"), password: PASSWORD, confirmed: false });
+      const ivy = there(person("ivy"));
+      await ivy.post("/auth/login", { json: { email: email("ivy"), password: PASSWORD } });
+      await ivy.get("/projects");
+      await app.stop(without);
+
+      // With one, a provider that is not set up is refused as well, and the first-run setup is over.
+      const visitor = person("visitor");
+      assert.deepEqual(await visitor.get("/auth/options"), { google: false, sso: false, setupRequired: false, signup: true });
+      assert.equal((await visitor.post("/auth/setup", { json: { email: email("late"), password: PASSWORD }, expect: 409 })).code, "setup_complete");
+      await refused(visitor, "post", "/auth/oauth", { provider: "google" }, "provider_disabled");
+      await refused(visitor, "post", "/auth/exchange", { code: "not-a-code" }, "bad_oauth_state");
+      await refused(visitor, "post", "/auth/handoff", { ticket: "A".repeat(43), requestId: randomUUID() }, "word_handoff_origin_required");
+    });
+
+    await flow("a session alone does not change how an account signs in", async () => {
+      const kai = await signUp("kai");
+      const password = "another Passw0rd!";
+      for (const [currentPassword, code] of [[undefined, "current_password_required"], ["not the password", "current_password_incorrect"]]) {
+        for (const answer of [
+          await kai.patch("/auth/password", { json: { password, currentPassword }, expect: 400 }),
+          await kai.post("/auth/mfa/enroll", { json: { friendlyName: "Phone", currentPassword }, expect: 400 }),
+        ]) assert.equal(answer.code, code);
+      }
+      await kai.patch("/auth/password", { json: { password, currentPassword: PASSWORD } });
+      await kai.get("/user/profile");
+      await person("kai").post("/auth/login", { json: { email: email("kai"), password } });
+    });
+
+    await flow("an operator locks an account out", async () => {
+      const zoe = await signUp("zoe");
+      const bearer = person("zoe bearer");
+      bearer.bearer = await grant(email("zoe"));
+      await app.authAdmin(["set-password", email("zoe")], "another Passw0rd!");
+      // At once: no token outlives its session.
+      await zoe.get("/user/profile", { expect: 401 });
+      await bearer.get("/user/profile", { expect: 401 });
+      await zoe.post("/auth/login", { json: { email: email("zoe"), password: PASSWORD }, expect: 400 });
+      await zoe.post("/auth/login", { json: { email: email("zoe"), password: "another Passw0rd!" } });
+      await app.authAdmin(["sign-out", email("zoe")]);
+      // What it does not reach is said when it is done, not only in the docs.
+      const unconfirmed = await app.authAdmin(["unconfirm", email("zoe")]);
+      assert.match(unconfirmed, /is now unconfirmed\n/);
+      assert.match(unconfirmed, /already asked for[^]*export[^]*24 hours/);
+      assert.doesNotMatch(await app.authAdmin(["confirm", email("zoe")]), /already asked for/);
+      await zoe.get("/user/profile", { expect: 401 });
+    });
+  }
+
   return awkwardLog;
 }
 
@@ -1060,15 +1365,50 @@ async function checkProcess(app, api) {
   const direct = app.driver === "postgres";
   const names = await app.environmentOf(api);
   for (const name of ["DATABASE_URL", "SUPABASE_TEST_DB_URL"]) assert.ok(!names.has(name), `the API was given ${name}`);
+  // Neither is left to backend/.env.
+  for (const name of ["DB_DRIVER", "AUTH_DRIVER"]) assert.ok(names.has(name), `the API was not told ${name}`);
   assert.equal(names.has("MIKE_DATABASE_URL"), direct);
+  const supabase = [...names].filter((name) => name.startsWith("SUPABASE"));
+  if (app.auth === "builtin") assert.deepEqual(supabase, [], "Supabase settings the API was given");
+  for (const name of ["AUTH_SESSION_SECRET", "MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL"]) {
+    assert.equal(names.has(name), app.auth === "builtin", name);
+  }
   assert.match(api.text(), /\[sentry\] disabled/);
   const sessions = await app.sql("select distinct usename, application_name from pg_stat_activity where application_name = 'mike-backend'");
-  assert.deepEqual(sessions.map((session) => session.usename), direct ? ["mike_app"] : []);
+  // The sign-in's own logins are there when they have been used lately.
+  const logins = sessions.map((session) => session.usename).filter((name) => app.auth !== "builtin" || !["mike_auth", "mike_accounts"].includes(name));
+  assert.deepEqual(logins, direct ? ["mike_app"] : []);
   if (direct) {
     await refusesToStart(app, "api-superuser", { MIKE_DATABASE_URL: app.ownerUrl });
   }
   console.log(`  ok   the API's environment${direct ? ", its role in the database, and its refusal to run as a superuser" : ""}`);
+  if (!provisioned) return;
+  // Neither sign-in may be pointed at the other's accounts.
+  if (app.auth === "builtin") {
+    await refusesToStart(app, "api-other-auth", { AUTH_DRIVER: "supabase", SUPABASE_URL: "http://127.0.0.1:9", SUPABASE_SECRET_KEY: "unused", SUPABASE_PUBLISHABLE_KEY: "unused" }, /AUTH_DRIVER=builtin/);
+    await refusesToStart(app, "api-no-secret", { AUTH_SESSION_SECRET: "" }, /AUTH_SESSION_SECRET/);
+    await refusesToStart(app, "api-weak-secret", { AUTH_SESSION_SECRET: "a".repeat(64) }, /AUTH_SESSION_SECRET/);
+    await refusesToStart(app, "api-no-proxy-count", { TRUST_PROXY_HOPS: "" }, /TRUST_PROXY_HOPS is required/);
+    await refusesToStart(app, "api-no-auth-login", { MIKE_AUTH_DATABASE_URL: "" }, /MIKE_AUTH_DATABASE_URL/);
+    for (const [name, settings, reason] of HALF_A_MAIL_SETTING) await refusesToStart(app, `api-mail-${name}`, settings, reason);
+    await refusesToStart(app, "api-wrong-auth-login", { MIKE_AUTH_DATABASE_URL: app.settings.MIKE_DATABASE_URL }, /The database role in MIKE_AUTH_DATABASE_URL cannot run the backend/);
+  } else {
+    await refusesToStart(app, "api-other-auth", {
+      AUTH_DRIVER: "builtin", AUTH_SESSION_SECRET: "0123456789abcdef0123456789abcdef", TRUST_PROXY_HOPS: "0", // gitleaks:allow
+      MIKE_AUTH_DATABASE_URL: app.settings.MIKE_DATABASE_URL, MIKE_ACCOUNTS_DATABASE_URL: app.settings.MIKE_DATABASE_URL,
+    }, /builtin-auth\.sql/);
+  }
+  console.log("  ok   its refusal to serve the other sign-in's database, or to run without a proper secret or with half a mail setting");
 }
+
+/** What was left out or got wrong, and the variable that the refusal names. */
+const HALF_A_MAIL_SETTING = [
+  ["no-host", { SMTP_HOST: "" }, /SMTP_HOST is required when SMTP_PORT or SMTP_FROM or SMTP_TLS is set/],
+  ["no-sender", { SMTP_FROM: "" }, /SMTP_FROM is required/],
+  ["no-password", { SMTP_TLS: "starttls", SMTP_USER: "mike" }, /SMTP_PASSWORD is required/],
+  ["password-in-clear", { SMTP_USER: "mike", SMTP_PASSWORD: "unused" }, /SMTP_TLS must not be none/],
+  ["no-web-app", { FRONTEND_URL: "" }, /FRONTEND_URL is required/],
+];
 
 async function refusesToStart(app, name, env, reason = /./) {
   const refused = await app.startApi({ PORT: String(portBase + 6), ...env }, name).then(() => null, (error) => error);
@@ -1076,9 +1416,11 @@ async function refusesToStart(app, name, env, reason = /./) {
   assert.match(readFileSync(path.join(app.logs, `${name}.log`), "utf8"), reason, `why ${name} did not start`);
 }
 
-async function runDriver(driver) {
-  console.log(`DB_DRIVER=${driver}`);
+async function runDriver({ driver, auth }) {
+  console.log(`DB_DRIVER=${driver}${provisioned ? ` AUTH_DRIVER=${auth}` : ""}`);
   const model = await startModelProvider(portBase + 5);
+  // Only where two sign-ins are compared: the drivers' accounts need no mailbox.
+  const mail = provisioned ? await startSmtpSink() : null;
   const recorder = new Recorder();
   const failures = [];
   const limits = [
@@ -1087,7 +1429,9 @@ async function runDriver(driver) {
   ];
   const app = await openApp({
     driver,
+    auth,
     portBase,
+    smtpPort: mail?.port,
     extraEnv: {
       ...Object.fromEntries(limits.map((name) => [`RATE_LIMIT_${name}_MAX`, "100000"])),
       RATE_LIMIT_UPLOAD_SESSION_CREATE_MAX_PER_HOUR: "100000",
@@ -1109,7 +1453,7 @@ async function runDriver(driver) {
     await app.assertDriver();
     const api = await app.startApi();
     await checkProcess(app, api);
-    const awkwardLog = await runFlows({ app, api, model, recorder, failures });
+    const awkwardLog = await runFlows({ app, api, model, mail, recorder, failures });
     await app.assertDriver();
     await app.stop(api);
     for (const entry of recorder.entries.filter(({ status, note, flow }) => status >= 500 && note !== PAST_THE_END && flow !== AWKWARD)) {
@@ -1122,13 +1466,16 @@ async function runDriver(driver) {
     // connector routes log it when one person asks for another's connector.
     const lines = suspiciousLines(log.slice(0, awkwardLog[0]) + log.slice(awkwardLog[1])).filter((line) => !/code: 'PGRST116'|PGRST103/.test(line));
     if (lines.length > 0) failures.push(`${lines.length} suspicious log lines, first: ${lines[0].slice(0, 200)}`);
-    // Nobody's password, address or access token.
-    const personal = log.split("\n").filter((line) => line.includes(PASSWORD) || /@example\.com|eyJ[\w-]+\.[\w-]+\./i.test(line));
+    // Nobody's password, address, access token, refresh token or mailed link (whichever sign-in made it).
+    const mailed = mail?.messages.flatMap(({ token }) => token ?? []) ?? [];
+    const personal = log.split("\n").filter((line) =>
+      line.includes(PASSWORD) || /@example\.com|eyJ[\w-]+\.[\w-]+\.|~[\w-]{43}|token=/i.test(line) || mailed.some((token) => line.includes(token)));
     if (personal.length > 0) failures.push(`${personal.length} log lines hold a password, an address or a token`);
   } catch (error) {
     failures.push(error.stack);
   } finally {
     await model.close();
+    await mail?.close();
     const kept = await app.close({ keep: failures.length > 0 || flag("keep") });
     if (kept) console.log(`  Logs are in ${kept}`);
   }
@@ -1137,11 +1484,11 @@ async function runDriver(driver) {
       console.log(`    ${status} ${who} ${method} ${url} ${JSON.stringify(body)?.slice(0, 400)}`);
     }
   }
-  return { driver, entries: recorder.entries, failures };
+  return { driver: label({ driver, auth }), entries: recorder.entries, failures };
 }
 
 const runs = [];
-for (const driver of drivers) runs.push(await runDriver(driver));
+for (const variant of variants) runs.push(await runDriver(variant));
 
 /** Which routes the flows reached, and what each answered. */
 function coverage(entries) {
@@ -1154,7 +1501,8 @@ function coverage(entries) {
 }
 
 console.log("Routes reached, by module");
-const routes = coverage(runs[0].entries);
+// The last run is the one with the extra flows, where there are any.
+const routes = coverage((provisioned ? runs.at(-1) : runs[0]).entries);
 for (const module of [...new Set(routes.map((route) => route.module))].sort()) {
   const own = routes.filter((route) => route.module === module);
   const reached = own.filter((route) => route.statuses.size > 0);
@@ -1164,9 +1512,10 @@ for (const module of [...new Set(routes.map((route) => route.module))].sort()) {
 }
 
 let differing = 0;
+let expected = 0;
 if (runs.length === 2) {
-  const [left, right] = runs.map((run) => run.entries);
-  console.log(`Answers compared: ${Math.min(left.length, right.length)} (${drivers.join(" | ")})`);
+  const [left, right] = runs.map((run) => run.entries.filter(({ flow }) => !provisioned || runs.every((other) => other.entries.some((entry) => entry.flow === flow))));
+  console.log(`Answers compared: ${Math.min(left.length, right.length)} (${variants.map(label).join(" | ")})`);
   if (left.length !== right.length) {
     differing += 1;
     console.log(`  DIFF ${left.length} | ${right.length} requests`);
@@ -1177,13 +1526,13 @@ if (runs.length === 2) {
     const found = differences(
       { url: entry.url, status: entry.status, type: entry.type, body: entry.body },
       { url: other.url, status: other.status, type: other.type, body: other.body },
-    );
+    ).filter((line) => !(provisioned && ANSWERS_THAT_DIFFER.some((known) => known.test(line)) && (expected += 1)));
     if (found.length === 0) continue;
     differing += 1;
     console.log(`  DIFF ${entry.flow}: ${entry.who} ${entry.method} ${entry.url}`);
     for (const line of found.slice(0, 6)) console.log(`         ${line}`);
   }
-  if (differing === 0) console.log("  no differences");
+  if (differing === 0) console.log(expected ? `  no differences but ${expected} on purpose` : "  no differences");
 }
 
 const failed = runs.flatMap((run) => run.failures.map((failure) => `${run.driver}: ${failure}`));

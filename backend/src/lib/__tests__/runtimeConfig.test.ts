@@ -46,6 +46,54 @@ describe("proxies in front of the API", () => {
   it("assumes one when nothing usable is said, as before", () => {
     for (const value of [undefined, "", " ", "-1", "two"]) expect(trustProxyHops({ TRUST_PROXY_HOPS: value }), String(value)).toBe(1);
   });
+
+  it("is refused at startup when it is not a count, or not said, only with the built-in sign-in", () => {
+    const refusal = /TRUST_PROXY_HOPS must be the number of proxies in front of the backend, 0 for none/;
+    const required = /TRUST_PROXY_HOPS is required when AUTH_DRIVER=builtin/;
+    const problems = (env: NodeJS.ProcessEnv) => {
+      try {
+        validateRuntimeConfiguration(env);
+        return "";
+      } catch (error) {
+        return (error as Error).message;
+      }
+    };
+    for (const value of ["-1", "two", "1.5", "1 2", "true", "100"]) {
+      expect(problems({ ...validProduction, AUTH_DRIVER: "builtin", TRUST_PROXY_HOPS: value }), value).toMatch(refusal);
+      expect(problems({ ...validProduction, TRUST_PROXY_HOPS: value }), value).toBe("");
+    }
+    // Assuming one proxy where there is none lets a caller choose its network.
+    for (const value of [undefined, "", " "]) {
+      for (const NODE_ENV of ["production", "development"] as const) {
+        expect(problems({ ...validProduction, NODE_ENV, AUTH_DRIVER: "builtin", TRUST_PROXY_HOPS: value }), String(value)).toMatch(required);
+      }
+      expect(problems({ ...validProduction, TRUST_PROXY_HOPS: value }), String(value)).toBe("");
+    }
+    for (const value of ["0", "1", "3"]) {
+      expect(problems({ ...validProduction, AUTH_DRIVER: "builtin", TRUST_PROXY_HOPS: value }), value).not.toMatch(/TRUST_PROXY_HOPS/);
+    }
+  });
+
+  it("wants all of what Google and company logins need, only with the built-in sign-in", () => {
+    const problems = (env: NodeJS.ProcessEnv) => {
+      try {
+        validateRuntimeConfiguration({ ...validProduction, NODE_ENV: "development", ...env });
+        return "";
+      } catch (error) {
+        return (error as Error).message;
+      }
+    };
+    const [id, secret] = [{ GOOGLE_SIGN_IN_OAUTH_CLIENT_ID: "a-client" }, { GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET: "a-secret" }];
+    const builtin = { AUTH_DRIVER: "builtin" };
+    expect(problems({ ...builtin, ...id })).toMatch(/GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET is required with/);
+    expect(problems({ ...builtin, ...secret })).toMatch(/GOOGLE_SIGN_IN_OAUTH_CLIENT_ID is required with/);
+    expect(problems(id)).toBe("");
+    expect(problems({ ...builtin, ...id, ...secret })).not.toMatch(/GOOGLE|API_PUBLIC_URL/);
+    for (const provider of [{ ...id, ...secret }, { SSO_ENABLED: "true" }]) {
+      expect(problems({ ...builtin, ...provider, API_PUBLIC_URL: "" })).toMatch(/API_PUBLIC_URL is required for Google sign-in and single sign-on/);
+    }
+    expect(problems({ ...builtin, API_PUBLIC_URL: "" })).not.toMatch(/API_PUBLIC_URL/);
+  });
 });
 
 describe("runtime authentication configuration", () => {

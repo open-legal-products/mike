@@ -60,8 +60,30 @@ export interface RequestAuth {
   endSessions(token: string): Promise<{ error: AuthFailure | null }>;
 }
 
-/** Operator rights over accounts. Callers authorize the action first. */
+/**
+ * Where the login that deletes accounts is one the data handle's cannot act as,
+ * a job in the data handle's own table is not enough to have it done: the
+ * request is recorded out of that login's reach, and the worker checks it.
+ */
+export interface DeletionRequests {
+  /** Queue the account's deletion (`request_account_deletion`) and record that it was asked for. Answers as `db.rpc` does. */
+  record(userId: string): PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>;
+  /**
+   * Null unless this job is that account's own request, and else the address it
+   * has confirmed: null for none, and once the account is gone, because the
+   * address may be another's by then. Rejects when nobody could say.
+   */
+  verify(request: { userId: string; jobId: string }): Promise<{ email: string | null } | null>;
+}
+
+/**
+ * Operator rights over accounts. Callers authorize the action first. The
+ * built-in driver creates the first account only, and lists no more than one:
+ * first-run setup asks for no more (modules/auth).
+ */
 export interface AdminAuth {
+  /** Absent where the data handle's credential could delete an account as well. */
+  deletionRequests?: DeletionRequests;
   createUser(account: { email: string; password: string; email_confirm: true }): Promise<{ error: AuthFailure | null }>;
   listUsers(page: { page: number; perPage: number }): Promise<{ data: { users: AuthUser[] }; error: AuthFailure | null }>;
   getUserById(userId: string): Promise<{ data: { user: AuthUser | null }; error: AuthFailure | null }>;
@@ -70,9 +92,11 @@ export interface AdminAuth {
 
 /** An account as its own owner sees it. */
 export interface SessionUser extends AuthUser {
-  /** The address waiting for confirmation. */
-  new_email?: string;
+  /** The address waiting for confirmation, where addresses can be changed. */
+  new_email?: string | null;
   app_metadata?: { provider?: string };
+  /** The built-in driver's alone: whether there is a password to ask for. */
+  password_set?: boolean;
   user_metadata?: Record<string, unknown>;
 }
 
@@ -89,15 +113,17 @@ type MaybeRedirect = { data: { url: string | null } | null; error: AuthFailure |
 
 /**
  * One request's own session: sign-in, password, authenticators and sign-out.
- * The names and shapes are those of supabase-js's `auth`, narrowed to what
- * modules/auth uses.
+ * The names and shapes are those of supabase-js's `auth`, which is the first
+ * driver, narrowed to what modules/auth uses. A driver that cannot do one of
+ * these refuses it with an error; `modules/auth` does not offer it either.
  */
 export interface SessionAuth {
   getUser(): Promise<MaybeUser>;
   signInWithPassword(credentials: { email: string; password: string }): Promise<MaybeSession>;
   signOut(options: { scope: "global" | "local" }): Promise<{ error: AuthFailure | null }>;
   updateUser(
-    changes: { email?: string; password?: string; data?: { password_pending: false } },
+    // `currentPassword`: the built-in driver's alone, which changes neither without it.
+    changes: { email?: string; password?: string; currentPassword?: string; data?: { password_pending: false } },
     options?: { emailRedirectTo?: string },
   ): Promise<MaybeUser>;
 
@@ -117,11 +143,23 @@ export interface SessionAuth {
   exchangeCodeForSession(code: string): Promise<MaybeSession>;
   setSession(tokens: SessionTokens): Promise<MaybeSession>;
   resetPasswordForEmail(email: string, options: { redirectTo: string }): Promise<{ error: AuthFailure | null }>;
+  /**
+   * What the links a driver mails itself are for, by the token in them; each
+   * works once. Absent where Supabase Auth mails them: those come back as a
+   * `code` for exchangeCodeForSession.
+   */
+  mailed?: {
+    completeSignUp(chosen: { token: string; password: string }): Promise<MaybeSession>;
+    resetPassword(chosen: { token: string; password: string }): Promise<{ error: AuthFailure | null }>;
+    /** Only in a session of the account that asked for the change. */
+    confirmEmailChange(token: string): Promise<MaybeUser>;
+  };
 
   mfa: {
     listFactors(): Promise<Provided<{ all: AuthFactor[]; totp: AuthFactor[] }>>;
     getAuthenticatorAssuranceLevel(): Promise<Provided<{ currentLevel: string | null; nextLevel: string | null }>>;
-    enroll(factor: { factorType: "totp"; friendlyName: string }): Promise<
+    // `currentPassword`: as in updateUser.
+    enroll(factor: { factorType: "totp"; friendlyName: string; currentPassword?: string }): Promise<
       Provided<{ id: string; totp: { qr_code: string; secret: string; uri: string } }>
     >;
     challenge(factor: { factorId: string }): Promise<Provided<{ id: string; expires_at: number }>>;

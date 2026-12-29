@@ -162,4 +162,23 @@ describe("signInOptions", () => {
     ).resolves.toMatchObject({ setupRequired: false });
     expect(listUsers).not.toHaveBeenCalled();
   });
+
+  it("asks nobody else what the built-in sign-in offers", async () => {
+    vi.stubEnv("AUTH_DRIVER", "builtin");
+    vi.stubEnv("MIKE_SIGNUP_EMAIL_CONFIGURED", "true");
+    vi.stubEnv("SMTP_HOST", "");
+    const fetchImpl = settingsFetch({ external: { google: true } });
+    const { auth } = fakeAuth();
+    await expect(signInOptions(auth, fetchImpl)).resolves.toEqual({
+      google: false, sso: false, setupRequired: true, signup: false, emailLinks: false,
+    });
+    for (const [name, value] of Object.entries({
+      GOOGLE_SIGN_IN_OAUTH_CLIENT_ID: "a-client", GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET: "a-secret", SSO_ENABLED: "true", SMTP_HOST: "smtp.example.test",
+    })) vi.stubEnv(name, value);
+    await expect(signInOptions(fakeAuth({ accounts: 1 }).auth, fetchImpl)).resolves.toEqual({
+      google: true, sso: true, setupRequired: false, signup: true,
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
 });

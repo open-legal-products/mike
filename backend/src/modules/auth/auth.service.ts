@@ -7,21 +7,24 @@
 // handed in, and every function returns GoTrue's own `{ data, error }` shape
 // so the route keeps mapping failures exactly as it always has.
 //
-// Auth talks to Supabase GoTrue, not to the application database. First-run
-// setup uses GoTrue's admin half (`auth: AdminAuth`). The cookie/session
-// primitives themselves stay in lib/authSession and lib/authHandoff because
-// middleware/auth depends on them.
+// The client comes from `lib/auth/`: Supabase GoTrue, or the built-in driver
+// (AUTH_DRIVER), which cannot do everything GoTrue does (signInRefusal).
+// First-run setup uses the admin half (`auth: AdminAuth`). The cookie/session
+// primitives themselves stay in lib/ because middleware/auth depends on them.
 
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import {
+  CODE_DETAILS,
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
   PASSWORD_TOO_LONG_DETAIL,
 } from "./auth.messages";
+import { authDriver, sendsAuthMail } from "../../lib/auth/driver";
+import { providerLandings } from "../../lib/auth/session";
 import type { AdminAuth, SessionClient, SessionTokens, SessionUser } from "../../lib/auth/types";
 import { consumeAuthHandoff, issueAuthHandoff } from "../../lib/authHandoff";
-import { supabaseSessionConfiguration } from "../../lib/runtimeConfig";
+import { googleSignIn, signUpClosed, supabaseSessionConfiguration } from "../../lib/runtimeConfig";
 import { ssoConfiguration } from "../../lib/ssoConfig";
 
 // ---------------------------------------------------------------------------
@@ -117,6 +120,9 @@ export const passwordSchema = z.object({
   password: passwordField(PASSWORD_MIN_LENGTH),
   signOut: z.boolean().optional(),
 });
+/** A link the built-in sign-in mailed, traded in with the password it is for. */
+export const mailedTokenSchema = z.object({ token: z.string().min(1).max(256) });
+export const mailedPasswordSchema = mailedTokenSchema.extend({ password: passwordField(PASSWORD_MIN_LENGTH) });
 export const factorSchema = z.object({ factorId: z.string().uuid() });
 export const verificationSchema = factorSchema.extend({
   code: z
@@ -126,6 +132,8 @@ export const verificationSchema = factorSchema.extend({
   challengeId: z.string().uuid().optional(),
 });
 export const friendlyNameSchema = z.string().trim().min(1).max(100);
+/** Checked like the one at login: whatever was set, and the driver judges it. */
+export const currentPasswordSchema = credentialsSchema.shape.password;
 
 export type Credentials = z.infer<typeof credentialsSchema>;
 
@@ -334,12 +342,42 @@ export function updateEmail(
   client: SessionClient,
   email: string,
   emailRedirectTo: string,
+  currentPassword?: string,
 ) {
-  return client.auth.updateUser({ email }, { emailRedirectTo });
+  return client.auth.updateUser({ email, ...withCurrentPassword(currentPassword) }, { emailRedirectTo });
 }
 
-export function updatePassword(client: SessionClient, password: string) {
-  return client.auth.updateUser({ password, data: { password_pending: false } });
+/** What a link is answered with that this deployment's sign-in never mailed. */
+const NOT_OUR_LINK = { message: "No such link", status: 403, code: "otp_expired" };
+
+/** Confirm a sign-up with its mailed link, choose the account's password, and sign in. */
+export async function completeSignUp(client: SessionClient, chosen: z.infer<typeof mailedPasswordSchema>) {
+  return (await client.auth.mailed?.completeSignUp(chosen)) ?? { data: { user: null, session: null }, error: NOT_OUR_LINK };
+}
+
+/**
+ * Choose a new password with a mailed link. Nobody is signed in by it: this
+ * browser, whoever was using it, is signed out along with the account's others.
+ */
+export async function completePasswordReset(client: SessionClient, chosen: z.infer<typeof mailedPasswordSchema>) {
+  return (await client.auth.mailed?.resetPassword(chosen)) ?? { error: NOT_OUR_LINK };
+}
+
+/** Make the change of address its mailed link is for. */
+export async function confirmEmailChange(client: SessionClient, token: string) {
+  return (await client.auth.mailed?.confirmEmailChange(token)) ?? { data: { user: null }, error: NOT_OUR_LINK };
+}
+
+/**
+ * Where the backend signs people in itself, a new password, address or
+ * authenticator takes the current password (lib/auth/builtin/session.ts, proveOwner). GoTrue
+ * has its own rules, and is not sent it.
+ */
+const withCurrentPassword = (currentPassword: string | undefined) =>
+  authDriver() === "builtin" ? { currentPassword } : {};
+
+export function updatePassword(client: SessionClient, password: string, currentPassword?: string) {
+  return client.auth.updateUser({ password, data: { password_pending: false }, ...withCurrentPassword(currentPassword) });
 }
 
 export function listMfaFactors(client: SessionClient) {
@@ -353,8 +391,9 @@ export function mfaAssuranceLevel(client: SessionClient) {
 export function enrollMfaFactor(
   client: SessionClient,
   friendlyName: string,
+  currentPassword?: string,
 ) {
-  return client.auth.mfa.enroll({ factorType: "totp", friendlyName });
+  return client.auth.mfa.enroll({ factorType: "totp", friendlyName, ...withCurrentPassword(currentPassword) });
 }
 
 export function challengeMfaFactor(
@@ -404,10 +443,12 @@ export function firstRunSetupEnabled(env: NodeJS.ProcessEnv = process.env): bool
  * working confirmation email (no Site URL for this deployment, and a mailer
  * that delivers only to the project's own team), so sign-up stays closed
  * there until the operator configures email and sets
- * MIKE_SIGNUP_EMAIL_CONFIGURED=true (docs/vercel.md). Every other install is
- * unchanged.
+ * MIKE_SIGNUP_EMAIL_CONFIGURED=true (docs/vercel.md). The built-in sign-in
+ * mails its own links, so there SMTP_HOST decides, and AUTH_SIGNUP_DISABLED.
+ * Every other install is unchanged.
  */
 export function emailSignupOpen(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (authDriver(env) === "builtin") return sendsAuthMail(env) && !signUpClosed(env);
   if (!firstRunSetupEnabled(env)) return true;
   return env.MIKE_SIGNUP_EMAIL_CONFIGURED?.trim().toLowerCase() === "true";
 }
@@ -461,15 +502,47 @@ export type SignInOptions = {
   setupRequired: boolean;
   /** False while email sign-up cannot work (see emailSignupOpen). */
   signup: boolean;
+  /** False where the deployment cannot email links: no password reset. Absent otherwise. */
+  emailLinks?: false;
 };
+
+const CREATED_BY_THE_OPERATOR = {
+  code: "signup_disabled",
+  detail: "Accounts on this Mike deployment are created by the person who runs it. Ask them to create yours.",
+} as const;
+
+/**
+ * What the built-in sign-in does only where the operator has set it up
+ * (docs/plain-postgres.md): mail links, once it has a mail server, and with them
+ * let people sign up, unless that is closed; and sign in through Google.
+ */
+const BUILTIN_REFUSALS = {
+  signup: CREATED_BY_THE_OPERATOR,
+  google: { code: "provider_disabled", detail: CODE_DETAILS.provider_disabled },
+  emailLinks: { code: "email_links_unavailable", detail: CODE_DETAILS.email_links_unavailable },
+} as const;
+const SET_UP: Record<keyof typeof BUILTIN_REFUSALS, () => boolean> = {
+  signup: () => emailSignupOpen(),
+  google: () => googleSignIn() !== null,
+  emailLinks: () => sendsAuthMail(),
+};
+
+/** Why this deployment's sign-in does not offer `feature`, or null when it does. */
+export function signInRefusal(
+  feature: keyof typeof BUILTIN_REFUSALS,
+): { code: string; detail: string } | null {
+  if (authDriver() !== "builtin" || SET_UP[feature]()) return null;
+  return BUILTIN_REFUSALS[feature];
+}
 
 /** Which sign-in routes the login page should offer, and whether this instance still needs its first account. */
 export async function signInOptions(
   auth: AdminAuth,
   fetchImpl: typeof fetch = fetch,
 ): Promise<SignInOptions> {
+  const builtin = authDriver() === "builtin";
   const [google, setupRequired] = await Promise.all([
-    googleSignInEnabled(fetchImpl),
+    builtin ? googleSignIn() !== null : googleSignInEnabled(fetchImpl),
     instanceSetupAvailable(auth),
   ]);
   return {
@@ -477,7 +550,47 @@ export async function signInOptions(
     sso: ssoConfiguration().enabled,
     setupRequired,
     signup: emailSignupOpen(),
+    ...(builtin && !sendsAuthMail() ? { emailLinks: false as const } : {}),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Back from Google or a company login (the built-in sign-in)
+// ---------------------------------------------------------------------------
+
+/** What an identity provider posts. Bounded by the route's body parser. */
+export const samlResponseSchema = z.object({ SAMLResponse: z.string().min(1), RelayState: z.string().max(512).optional() });
+export const samlProviderSchema = z.string().max(300).regex(/^[a-z0-9][a-z0-9-]*$/);
+/** What Google adds to the address, one value each. */
+export const providerQuerySchema = z.record(z.string(), z.string());
+
+type Arrival = { google: z.infer<typeof providerQuerySchema> } | { saml: string; response: z.infer<typeof samlResponseSchema> };
+
+/**
+ * The page to send somebody on to who is back from a provider: the one their
+ * sign-in began at, with a code for POST /auth/exchange, or with why not, in the
+ * words the Word add-in's window shows. The web app has its own for the code.
+ */
+export async function finishAtProvider(arrival: Arrival): Promise<string> {
+  const landed = "google" in arrival
+    ? await providerLandings.google(arrival.google)
+    : await providerLandings.saml(arrival.saml, arrival.response);
+  if ("code" in landed && landed.to) return withQuery(landed.to, { code: landed.code });
+  return providerFailureUrl("refusal" in landed ? landed.refusal : "bad_oauth_callback", landed.to);
+}
+
+/** Null when there is no such company login. */
+export const samlServiceProviderMetadata = (providerId: string) => providerLandings.samlMetadata(providerId);
+
+export function providerFailureUrl(code: string, to: string | null = null): string {
+  const page = to ?? new URL("/auth/callback", process.env.FRONTEND_URL?.trim() || "http://localhost:3000").toString();
+  return withQuery(page, { error: "sign_in_failed", error_code: code, error_description: CODE_DETAILS[code] ?? CODE_DETAILS.bad_oauth_callback });
+}
+
+function withQuery(page: string, values: Record<string, string>): string {
+  const url = new URL(page);
+  for (const [name, value] of Object.entries(values)) url.searchParams.set(name, value);
+  return url.toString();
 }
 
 /** True while first-run setup is enabled and nobody has an account yet. */
@@ -504,9 +617,9 @@ export type FirstAccountResult =
  * anyone outside its own team, so this one account is confirmed directly;
  * every later sign-up goes through the normal confirmation email.
  *
- * Offered only while the instance has no account. Two requests arriving in
- * the same instant on a brand-new deployment could both pass that check and
- * each create an account. That is accepted: the first account has no
+ * Offered only while the instance has no account. With Supabase Auth, two
+ * requests arriving in the same instant on a brand-new deployment could both
+ * pass that check and each create an account. That is accepted: the first account has no
  * special rights, and closing the gap would need a database claim that
  * every Mike deployment would carry for a one-time Vercel step.
  */
@@ -522,6 +635,8 @@ export async function createFirstAccount(
     password: credentials.password,
     email_confirm: true,
   });
-  if (error) return { ok: false, reason: "auth_error", error };
-  return { ok: true };
+  if (!error) return { ok: true };
+  // Two at once: the built-in sign-in lets one of them make it.
+  if (await instanceHasAccounts(auth)) return { ok: false, reason: "taken" };
+  return { ok: false, reason: "auth_error", error };
 }

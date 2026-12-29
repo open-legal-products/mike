@@ -1,14 +1,14 @@
 {
   "generatedBy": "backend/tools/db-surface-inventory.mjs",
   "handleMembers": {
-    "from": 746,
-    "rpc": 104
+    "from": 747,
+    "rpc": 112
   },
   "builderMethods": {
     "verbs": {
       "delete": 100,
       "insert": 50,
-      "select": 535,
+      "select": 536,
       "update": 141,
       "upsert": 21
     },
@@ -27,7 +27,7 @@
       "or": 14
     },
     "modifiers": {
-      "limit": 36,
+      "limit": 37,
       "maybeSingle": 159,
       "order": 70,
       "range": 12,
@@ -134,7 +134,7 @@
     "user_mcp_oauth_states": 6,
     "user_mcp_oauth_tokens": 9,
     "user_mcp_tool_audit_logs": 2,
-    "user_profiles": 51,
+    "user_profiles": 52,
     "user_router_models": 2,
     "word_chat_messages": 14,
     "word_chats": 10,
@@ -1143,6 +1143,52 @@
         "target_review_id"
       ]
     },
+    "builtin_auth_create_first_account": {
+      "calls": 1,
+      "args": [
+        "p_email",
+        "p_password_hash"
+      ]
+    },
+    "builtin_auth_delete_user": {
+      "calls": 1,
+      "args": [
+        "p_user_id"
+      ]
+    },
+    "builtin_auth_deletion_requested": {
+      "calls": 1,
+      "args": [
+        "p_job_id",
+        "p_user_id"
+      ]
+    },
+    "builtin_auth_first_account": {
+      "calls": 1,
+      "args": []
+    },
+    "builtin_auth_get_user": {
+      "calls": 1,
+      "args": [
+        "p_user_id"
+      ]
+    },
+    "builtin_auth_release_address": {
+      "calls": 1,
+      "args": [
+        "p_email"
+      ]
+    },
+    "builtin_auth_request_deletion": {
+      "calls": 1,
+      "args": [
+        "p_user_id"
+      ]
+    },
+    "builtin_auth_version": {
+      "calls": 1,
+      "args": []
+    },
     "cancel_db_jobs": {
       "calls": 3,
       "args": [
@@ -1916,13 +1962,13 @@
   },
   "responseFields": {
     "count": 3,
-    "data": 513,
-    "error": 674,
-    "status": 2
+    "data": 515,
+    "error": 678,
+    "status": 3
   },
   "errorFields": {
     "cause": 5,
-    "code": 59,
+    "code": 61,
     "details": 1,
     "hint": 1,
     "message": 117,
@@ -1934,6 +1980,7 @@
       "src/modules/uploads/uploads.processing.ts"
     ],
     "23505": [
+      "src/jobs/authAdmin.ts",
       "src/lib/dbq/enqueue.ts",
       "src/lib/orgs.ts",
       "src/modules/playbooks/playbooks.operations.ts"
@@ -1949,12 +1996,14 @@
       "src/lib/orgs.ts"
     ],
     "42501": [
+      "src/jobs/authAdmin.ts",
       "src/lib/orgs.ts",
       "src/modules/orgs/orgs.lifecycle.ts",
       "src/modules/orgs/orgs.privateContent.ts",
       "src/modules/orgs/orgs.retention.ts"
     ],
     "42703": [
+      "src/lib/auth/verify.ts",
       "src/lib/memory/files.ts",
       "src/lib/orgPreferences.ts",
       "src/lib/personalOrgs.ts",
@@ -1969,6 +2018,7 @@
       "src/modules/user/user.webSearch.ts"
     ],
     "42883": [
+      "src/jobs/authAdmin.ts",
       "src/lib/dbq/lifecycleGuard.ts",
       "src/lib/memory/files.ts",
       "src/modules/user/user.responseStyle.ts",
@@ -1976,6 +2026,12 @@
     ],
     "53300": [
       "src/modules/chat/engine/tools/documentSearchErrors.ts"
+    ],
+    "55000": [
+      "src/jobs/authAdmin.ts"
+    ],
+    "55006": [
+      "src/jobs/authAdmin.ts"
     ],
     "57014": [
       "src/modules/chat/engine/tools/documentSearchErrors.ts"
@@ -1996,10 +2052,14 @@
       "src/modules/orgs/orgs.privateContent.ts",
       "src/modules/orgs/orgs.retention.ts"
     ],
+    "3F000": [
+      "src/jobs/authAdmin.ts"
+    ],
     "40P01": [
       "src/lib/orgs.ts"
     ],
     "42P01": [
+      "src/jobs/authAdmin.ts",
       "src/lib/integrations/googleDrive.ts",
       "src/lib/integrations/googleWorkspaceAuth.ts",
       "src/lib/providerCredentials/store.ts",
@@ -2039,6 +2099,7 @@
       "src/modules/documents/documents.access.ts"
     ],
     "PGRST202": [
+      "src/lib/auth/verify.ts",
       "src/lib/dbq/lifecycleGuard.ts",
       "src/lib/memory/files.ts",
       "src/lib/schemaOutOfDate.ts",
@@ -2210,6 +2271,21 @@
       "kind": "builder method replaced",
       "at": "src/modules/documents/documents.reviewPublication.ts:62",
       "detail": "query.select = (...args) => select(...args).throwOnError() as ReadBuilder"
+    },
+    {
+      "kind": "error code outside a comparison",
+      "at": "src/lib/auth/builtin/errors.ts:68",
+      "detail": "23505 in \"23505\": () => refused(422, \"email_exists\", \"Another account has this address\")"
+    },
+    {
+      "kind": "error code outside a comparison",
+      "at": "src/lib/auth/builtin/errors.ts:70",
+      "detail": "55006 in \"55006\": sessionOver"
+    },
+    {
+      "kind": "error code outside a comparison",
+      "at": "src/lib/auth/builtin/errors.ts:71",
+      "detail": "23503 in \"23503\": sessionOver"
     },
     {
       "kind": "order() column",

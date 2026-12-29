@@ -57,7 +57,7 @@ const WRONG_CREDENTIALS_MESSAGE =
  * connection dropped), so no login failure can collapse into "please try
  * again" without saying what happened.
  */
-const LOGIN_ERROR_MESSAGES = authMessages({
+const LOGIN_ERRORS = {
     invalid_credentials: WRONG_CREDENTIALS_MESSAGE,
     // Same text as invalid_credentials: saying "no such account" would let
     // anyone test which addresses are registered.
@@ -67,16 +67,25 @@ const LOGIN_ERROR_MESSAGES = authMessages({
     validation_failed: "Enter your email address and password.",
     invalid_request: "Enter your email address and password.",
     request_timeout: "The login request timed out. Try again.",
+};
+const LOGIN_ERROR_MESSAGES = authMessages(LOGIN_ERRORS);
+/** Where no reset link can be sent, the help is a person (see the footer). */
+const LOGIN_ERROR_MESSAGES_WITHOUT_EMAIL = authMessages({
+    ...LOGIN_ERRORS,
+    invalid_credentials: AUTH_ERROR_MESSAGES.invalid_credentials,
+    user_not_found: AUTH_ERROR_MESSAGES.invalid_credentials,
 });
 
 /** The title `notifyError` gives the same warning away from this page. */
 const SESSION_WARNING_TITLE = "Couldn't check your session";
 
 /** Classify a login failure into text a person can act on. */
-function describeLoginError(error: unknown): UserFacingError {
+function describeLoginError(error: unknown, emailLinks: boolean): UserFacingError {
     const described = reportFault(error, {
         action: "log in",
-        codeMessages: LOGIN_ERROR_MESSAGES,
+        codeMessages: emailLinks
+            ? LOGIN_ERROR_MESSAGES
+            : LOGIN_ERROR_MESSAGES_WITHOUT_EMAIL,
         fallback: "Unable to log in right now. Try again.",
         operation: "auth.signin",
     });
@@ -152,6 +161,7 @@ export default function LoginPage() {
     // paint, which keeps the card from growing once the browser has asked.
     const showGoogle = providersKnown && signInOptions.google;
     const showSso = providersKnown && signInOptions.sso;
+    const emailLinks = signInOptions.emailLinks !== false;
 
     useEffect(() => {
         let cancelled = false;
@@ -177,7 +187,7 @@ export default function LoginPage() {
             await refreshSession();
             router.push("/onboarding/profile");
         } catch (caught: unknown) {
-            setError(describeLoginError(caught));
+            setError(describeLoginError(caught, emailLinks));
         } finally {
             setLoading(false);
         }
@@ -342,12 +352,14 @@ export default function LoginPage() {
                                     <FieldLabel htmlFor="password">
                                         Password
                                     </FieldLabel>
-                                    <Link
-                                        href="/forgot-password"
-                                        className="text-xs font-medium text-gray-500 transition-colors hover:text-gray-950"
-                                    >
-                                        Forgot password?
-                                    </Link>
+                                    {emailLinks && (
+                                        <Link
+                                            href="/forgot-password"
+                                            className="text-xs font-medium text-gray-500 transition-colors hover:text-gray-950"
+                                        >
+                                            Forgot password?
+                                        </Link>
+                                    )}
                                 </div>
                                 <InputUI
                                     id="password"
@@ -393,15 +405,22 @@ export default function LoginPage() {
                         </form>
                     </details>
                 </div>
-                <div className="text-center text-sm text-gray-500">
-                    Don&apos;t have an account?{" "}
-                    <Link
-                        href="/signup"
-                        className="font-medium transition-colors hover:text-gray-950"
-                    >
-                        Sign up
-                    </Link>
-                </div>
+                {emailLinks ? (
+                    <div className="text-center text-sm text-gray-500">
+                        Don&apos;t have an account?{" "}
+                        <Link
+                            href="/signup"
+                            className="font-medium transition-colors hover:text-gray-950"
+                        >
+                            Sign up
+                        </Link>
+                    </div>
+                ) : (
+                    <p className="text-center text-sm text-gray-500">
+                        No account, or forgot your password? Ask the person who
+                        runs this Mike deployment.
+                    </p>
+                )}
             </div>
             <WarningPopup
                 open={!!error || sessionWarningOpen}

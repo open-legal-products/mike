@@ -53,11 +53,12 @@ const connection = (rows: (text: string) => object[]) => ({
 type Seam = typeof import("../index");
 let closeDb: Seam["closeDb"];
 let createDb: Seam["createDb"];
+let defineLogin: Seam["defineLogin"];
 let verifyDatabase: Seam["verifyDatabase"];
 let createServerSupabase: typeof import("../../supabase").createServerSupabase;
 beforeEach(async () => {
   vi.resetModules();
-  ({ closeDb, createDb, verifyDatabase } = await import("../index.js"));
+  ({ closeDb, createDb, defineLogin, verifyDatabase } = await import("../index.js"));
   ({ createServerSupabase } = await import("../../supabase.js"));
   vi.stubEnv("SUPABASE_URL", "https://project.supabase.test");
   vi.stubEnv("SUPABASE_SECRET_KEY", "service-role");
@@ -73,19 +74,39 @@ afterEach(async () => {
 });
 
 describe("createDb", () => {
-  it.each(["", "supabase", " Supabase "])("uses Supabase for DB_DRIVER=%j, and does not load pg", async (driver) => {
+  // Which settings choose which driver: driver.test.ts.
+  it.each([
+    ["", "", "supabase (MIKE_DATABASE_URL is not set)"],
+    ["supabase", URL_WITH_PASSWORD, "supabase (DB_DRIVER)"],
+  ])("uses Supabase for DB_DRIVER=%j with URL %j, says so, and does not load pg", async (driver, url, chosen) => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
     vi.stubEnv("DB_DRIVER", driver);
-    vi.stubEnv("MIKE_DATABASE_URL", URL_WITH_PASSWORD);
+    vi.stubEnv("MIKE_DATABASE_URL", url);
     expect(createDb().from).toBeTypeOf("function");
     expect(createServerSupabase()).toBe(createDb());
     await verifyDatabase();
     await closeDb();
     expect(pg.loaded).toBe(0);
+    expect(log.mock.calls).toEqual([[`[startup] Database driver: ${chosen}`]]);
   });
 
-  it("refuses an unknown driver", () => {
+  it("connects directly when there is only a URL to go by", async () => {
+    vi.stubEnv("MIKE_DATABASE_URL", URL_WITH_PASSWORD);
+    pg.connect = refusing("ECONNREFUSED");
+    await createDb().from("projects").select("id");
+    expect(pg.pools.map((pool) => pool.settings.connectionString)).toEqual([URL_WITH_PASSWORD]);
+  });
+
+  it("refuses an unknown driver, and one without its URL, at once", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const wait = vi.fn();
     vi.stubEnv("DB_DRIVER", "mysql");
-    expect(() => createDb()).toThrow('DB_DRIVER must be "supabase" (the default) or "postgres"');
+    expect(() => createDb()).toThrow('DB_DRIVER must be "postgres" or "supabase", or left out to go by MIKE_DATABASE_URL');
+    await expect(verifyDatabase(wait)).rejects.toMatchObject({ code: "configuration_invalid", configurationFields: ["DB_DRIVER"] });
+    vi.stubEnv("DB_DRIVER", "postgres");
+    await expect(verifyDatabase(wait)).rejects.toMatchObject({ code: "configuration_invalid", configurationReasons: { MIKE_DATABASE_URL: "missing" } });
+    // Waiting mends neither.
+    expect(wait).not.toHaveBeenCalled();
   });
 
   it("shares one direct connection pool, opened by the first statement", async () => {
@@ -132,6 +153,27 @@ describe("createDb", () => {
     for (const [name, value] of Object.entries(expected)) expect(settings[name]).toBe(value);
     expect(settings.connectionString).not.toMatch(/statement_timeout|query_timeout/);
     expect(settings.connectionString.includes("sslmode=verify-full")).toBe(query.includes("sslmode"));
+  });
+});
+
+describe("defineLogin", () => {
+  it("connects apart from the data handle, on first use, and is closed with it", async () => {
+    vi.stubEnv("DB_DRIVER", "postgres");
+    vi.stubEnv("MIKE_DATABASE_URL", URL_WITH_PASSWORD);
+    pg.connect = refusing("ECONNREFUSED");
+    const connectionString = "postgres://mike_auth:another@db.internal:5432/mike";
+    const settings = vi.fn(() => ({ connectionString, poolMax: 2 }));
+    const login = defineLogin({ variable: "MIKE_AUTH_DATABASE_URL", login: "mike_auth", data: false, signIn: [] }, settings);
+    await createDb().rpc("anything");
+    expect(settings).not.toHaveBeenCalled();
+    await login.db().rpc("anything");
+    expect(login.db()).toBe(login.db());
+    expect(settings).toHaveBeenCalledOnce();
+    expect(pg.pools.map((pool) => pool.settings.connectionString)).toEqual([URL_WITH_PASSWORD, connectionString]);
+    await closeDb();
+    expect(pg.pools.map((pool) => pool.ended)).toEqual([true, true]);
+    expect(await login.db().rpc("anything")).toMatchObject({ data: null, status: 503 });
+    expect(pg.pools).toHaveLength(2);
   });
 });
 
@@ -187,7 +229,7 @@ describe("startup with the direct driver", () => {
     expect(failureOf(configured)).toBeNull();
     expect(failureOf({ ...configured, MIKE_DATABASE_POOL_MAX: "20" })).toBeNull();
     expect(failureOf({ ...configured, DB_DRIVER: "", MIKE_DATABASE_URL: "" })).toBeNull();
-    expect(failureOf({ ...configured, DB_DRIVER: "", MIKE_DATABASE_URL: "nonsense" })).toBeNull();
+    expect(failureOf({ ...configured, DB_DRIVER: "supabase", MIKE_DATABASE_URL: "nonsense" })).toBeNull();
   });
 
   it.each<[string, NodeJS.ProcessEnv, Record<string, string>]>([

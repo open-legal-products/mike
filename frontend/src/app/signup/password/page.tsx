@@ -22,8 +22,13 @@ import {
     PASSWORD_LENGTH_MESSAGE,
     authMessages,
 } from "@/app/lib/authMessages";
-import { getAuthSession, updateAuthPassword } from "@/app/lib/authApi";
+import {
+    confirmSignup,
+    getAuthSession,
+    updateAuthPassword,
+} from "@/app/lib/authApi";
 import { useAuth } from "@/app/contexts/AuthContext";
+import { useMailedToken } from "@/app/hooks/useMailedToken";
 import { FieldLabel } from "@/app/components/ui/form-field";
 import {
     describeError,
@@ -47,13 +52,17 @@ const SET_PASSWORD_ERROR_MESSAGES = authMessages({
 
 /**
  * Where a sign-up's confirmation link lands. Sign-up takes no password, so
- * the person who opened the link from their mailbox chooses it here, signed
- * in by that link, and then continues to onboarding.
+ * the person who opened the link from their mailbox chooses it here, and then
+ * continues to onboarding. Supabase Auth's link has signed them in by now. Where
+ * Mike signs people in itself the link is used with the password: a token in it
+ * confirms the address, and either both happen or neither does.
  */
 export default function SignupPasswordPage() {
     const router = useRouter();
     const { refreshSession } = useAuth();
-    const [ready, setReady] = useState(false);
+    const token = useMailedToken();
+    const [sessionChecked, setSessionChecked] = useState(false);
+    const ready = Boolean(token) || sessionChecked;
     const [linkError, setLinkError] = useState<string | null>(null);
     const [password, setPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
@@ -62,12 +71,13 @@ export default function SignupPasswordPage() {
     const [failure, setFailure] = useState<UserFacingError | null>(null);
 
     useEffect(() => {
+        if (token !== null) return;
         let cancelled = false;
         void getAuthSession()
             .then((session) => {
                 if (cancelled) return;
                 if (!session) setLinkError(LINK_UNUSABLE);
-                setReady(true);
+                setSessionChecked(true);
             })
             .catch((caught: unknown) => {
                 if (cancelled) return;
@@ -84,12 +94,12 @@ export default function SignupPasswordPage() {
                         ? LINK_UNUSABLE
                         : described.message,
                 );
-                setReady(true);
+                setSessionChecked(true);
             });
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [token]);
 
     async function handleSubmit(event: React.FormEvent) {
         event.preventDefault();
@@ -110,20 +120,33 @@ export default function SignupPasswordPage() {
 
         setLoading(true);
         try {
-            await updateAuthPassword(password);
-            // The session still says "no password yet" until re-read, and
-            // the gate would send the next page straight back here.
-            await refreshSession();
-            router.replace("/onboarding/profile");
+            if (token) await confirmSignup(token, password);
+            else await updateAuthPassword(password);
         } catch (caught) {
             const described = describeError(caught, {
                 action: "set your password",
                 codeMessages: SET_PASSWORD_ERROR_MESSAGES,
                 fallback: "Unable to set your password. Try again.",
             });
+            // Nothing entered here can make a spent link work.
+            if (token && described.code === "otp_expired") {
+                setLinkError(LINK_UNUSABLE);
+            }
             setFailure(described);
             setError(described.message);
             setLoading(false);
+            return;
+        }
+        try {
+            // The session still says "no password yet" until re-read, and
+            // the gate would send the next page straight back here.
+            await refreshSession();
+            router.replace("/onboarding/profile");
+        } catch {
+            // The password is set and the link is used, so there is nothing
+            // to submit again. The login page offers to check the session
+            // once more, and takes the new password.
+            router.replace("/login");
         }
     }
 
@@ -169,8 +192,10 @@ export default function SignupPasswordPage() {
                                 Choose a password
                             </h1>
                             <p className="mt-2 text-sm text-gray-500">
-                                Your email address is confirmed. Use at least{" "}
-                                {MIN_PASSWORD_LENGTH} characters.
+                                {token
+                                    ? "This confirms your email address."
+                                    : "Your email address is confirmed."}{" "}
+                                Use at least {MIN_PASSWORD_LENGTH} characters.
                             </p>
                             <form
                                 onSubmit={handleSubmit}

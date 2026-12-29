@@ -332,6 +332,81 @@ describe("handleAccountDelete", () => {
         expect(db.deletes).toHaveLength(0);
     });
 
+    // With the built-in sign-in the queue can be written by a login that may not
+    // delete accounts, so the row alone authorizes nothing.
+    it("touches nothing for a job the account did not ask for, where requests are on record", async () => {
+        const db = makeDb([]);
+        const verify = vi.fn(async () => null);
+        const auth = { ...db.auth, deletionRequests: { verify, record: vi.fn() } };
+
+        await expect(
+            handleAccountDelete(
+                db as never,
+                JOB("account.delete", { userId: "u1", userEmail: "u@x.test" }),
+                auth as never,
+            ),
+        ).rejects.toThrow(NonRetryableJobError);
+
+        expect(verify).toHaveBeenCalledWith({ userId: "u1", jobId: "job-1" });
+        expect(listOrgsBlockingAccountDeletion).not.toHaveBeenCalled();
+        expect(deleteUserAccountData).not.toHaveBeenCalled();
+        expect(db.auth.deleteUser).not.toHaveBeenCalled();
+        expect(db.deletes).toHaveLength(0);
+    });
+
+    it("retries, touching nothing, when the request cannot be looked up", async () => {
+        const db = makeDb([]);
+        const verify = vi.fn(async () => {
+            throw new Error("accounts login unavailable");
+        });
+        const failure = await handleAccountDelete(
+            db as never,
+            JOB("account.delete", { userId: "u1" }),
+            { ...db.auth, deletionRequests: { verify, record: vi.fn() } } as never,
+        ).catch((error: unknown) => error);
+
+        expect(failure).toBeInstanceOf(Error);
+        expect(failure).not.toBeInstanceOf(NonRetryableJobError);
+        expect(deleteUserAccountData).not.toHaveBeenCalled();
+        expect(db.auth.deleteUser).not.toHaveBeenCalled();
+    });
+
+    it("runs a requested deletion, again if it has to", async () => {
+        const db = makeDb([]);
+        const verify = vi.fn(async () => ({ email: null }));
+        const auth = { ...db.auth, deletionRequests: { verify, record: vi.fn() } };
+        db.auth.deleteUser.mockResolvedValueOnce({ error: { message: "database unavailable" } });
+        const run = () =>
+            handleAccountDelete(db as never, JOB("account.delete", { userId: "u1" }), auth as never);
+
+        await expect(run()).rejects.toThrow(/database unavailable/);
+        await expect(run()).resolves.toBeUndefined();
+        expect(verify).toHaveBeenCalledTimes(2);
+        expect(db.auth.deleteUser).toHaveBeenCalledTimes(2);
+    });
+
+    // Shares go by address, and the row can say any: written by somebody else,
+    // or left from an account that is gone and whose address has a new owner.
+    it("takes the shares of the address on record, and none once the account is gone", async () => {
+        const db = makeDb([]);
+        const verify = vi.fn()
+            .mockResolvedValueOnce({ email: "u@x.test" })
+            .mockResolvedValueOnce({ email: null });
+        const auth = { ...db.auth, deletionRequests: { verify, record: vi.fn() } };
+        const run = () =>
+            handleAccountDelete(
+                db as never,
+                JOB("account.delete", { userId: "u1", userEmail: "somebody.else@x.test" }),
+                auth as never,
+            );
+
+        await run();
+        expect(deleteUserAccountData).toHaveBeenLastCalledWith(db, "u1", "u@x.test");
+        db.auth.deleteUser.mockResolvedValueOnce({ error: { message: "User not found" } });
+        await run();
+        expect(deleteUserAccountData).toHaveBeenLastCalledWith(db, "u1", null);
+    });
+
     it("runs the cascade and purges the user's other queue rows (not itself)", async () => {
         const db = makeDb([]);
         await handleAccountDelete(

@@ -42,6 +42,10 @@ export const CODE_DETAILS: Readonly<Record<string, string>> = {
   invalid_credentials: "The email or password is incorrect.",
   email_not_confirmed:
     "Confirm your email address before signing in. Check your inbox for the confirmation link.",
+  // The built-in sign-in's own, for an account that has a password: no link
+  // confirms it, because whoever reads the mailbox may not be who uses it.
+  account_not_confirmed:
+    "This account isn't confirmed yet. Ask the person who runs this Mike deployment to confirm it.",
   phone_not_confirmed: "Confirm your phone number before signing in.",
   user_already_exists:
     "An account with this email already exists. Sign in instead.",
@@ -50,6 +54,9 @@ export const CODE_DETAILS: Readonly<Record<string, string>> = {
   password_too_short: PASSWORD_TOO_SHORT_DETAIL,
   password_too_long: PASSWORD_TOO_LONG_DETAIL,
   same_password: "The new password must be different from your current one.",
+  // The built-in sign-in's own, for a new password or authenticator.
+  current_password_required: "Enter your current password to make this change.",
+  current_password_incorrect: "Your current password is incorrect.",
   email_address_invalid: "Enter a valid email address.",
   email_address_not_authorized:
     "This email address can't be used to sign up. Contact support if you think this is a mistake.",
@@ -84,6 +91,16 @@ export const CODE_DETAILS: Readonly<Record<string, string>> = {
   too_many_enrolled_mfa_factors:
     "You have reached the maximum number of authenticators. Remove one first.",
   provider_disabled: "This sign-in method is not enabled.",
+  // The built-in sign-in's own, not GoTrue's: it sends no mail.
+  email_links_unavailable:
+    "This Mike deployment can't send email. Ask the person who runs it to reset your password or change your email address.",
+  // The built-in sign-in's own, for somebody back from Google or a company login.
+  access_denied: "Sign-in was cancelled.",
+  bad_oauth_state: "This sign-in attempt is no longer valid. Start again.",
+  bad_oauth_callback: "Sign-in could not be completed. Start again.",
+  sso_address_not_allowed:
+    "Your company login gave an email address that this Mike deployment doesn't accept from it. Ask your administrator.",
+  user_sso_managed: "Your company manages how you sign in to this account.",
   provider_email_needs_verification:
     "Verify the email address on your sign-in provider first.",
   identity_already_exists: "That sign-in method is already linked to another account.",

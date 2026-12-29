@@ -24,6 +24,7 @@ export function OnboardingGate({ children }: { children: ReactNode }) {
         pathname === "/signup/password" ||
         pathname === "/setup" ||
         pathname === "/auth/callback" ||
+        pathname === "/auth/confirm-email" ||
         pathname === "/forgot-password" ||
         pathname === "/reset-password" ||
         pathname === "/verify-mfa";

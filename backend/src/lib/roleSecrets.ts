@@ -18,8 +18,9 @@
 // it can load reads it, and withheld only if no code it can load does.
 //
 // This file is loaded before Sentry and before any other module has read the
-// environment. It imports one thing, a table as plain as its own.
+// environment. What it imports is as plain as itself and imports nothing.
 
+import { needsSupabaseProject } from "./auth/driver";
 import { DEPLOYMENT_SECRET_GRANTS } from "./roleSecrets.deployment";
 
 export const BACKEND_ROLES = [
@@ -66,14 +67,24 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
 
   // Database and object storage.
   SUPABASE_SECRET_KEY: [...DATA, "bootstrap"],
-  // The runtime role's connection, used when DB_DRIVER=postgres.
+  // The runtime role's connection. Set, it also chooses the direct driver.
   MIKE_DATABASE_URL: DATA,
+  // The built-in sign-in's own logins, which can do what that role cannot:
+  // sign people in and change how they do, and find and delete an account.
+  MIKE_AUTH_DATABASE_URL: API,
+  MIKE_ACCOUNTS_DATABASE_URL: SERVING,
   R2_ACCESS_KEY_ID: DATA,
   R2_SECRET_ACCESS_KEY: DATA,
   REDIS_URL: SERVING,
 
   // Browser sessions and the Word add-in sign-in handoff: only the API
-  // authenticates a request.
+  // authenticates a request. AUTH_SESSION_SECRET hashes the built-in sign-in's.
+  AUTH_SESSION_SECRET: API,
+  GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET: API,
+  // The mail server's password, for the links the built-in sign-in mails. The
+  // API sends them itself: a job would have to carry the link, and so its token,
+  // through a table that mike_app can read.
+  SMTP_PASSWORD: API,
   SUPABASE_PUBLISHABLE_KEY: [...API, "bootstrap"],
   SUPABASE_ANON_KEY: [...API, "bootstrap"],
   AUTH_HANDOFF_ENCRYPTION_SECRET: API,
@@ -153,6 +164,7 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
 /**
  * The secrets a role cannot start without. `production` ones are optional in
  * development, where the code falls back to an unsigned or unencrypted path.
+ * SUPABASE_SECRET_KEY is asked for only where Supabase is used.
  * The API's own list is enforced, with format checks, by
  * validateRuntimeConfiguration (lib/runtimeConfig.ts); a test keeps the two in
  * step.
@@ -242,10 +254,17 @@ export function scopeEnvironment(
   return removed;
 }
 
-/** The connection `role` opens itself. lib/db/driver.ts validates the settings; this file loads before it may. */
+/**
+ * The connections `role` opens itself. lib/db/driver.ts validates the settings.
+ * MIKE_DATABASE_URL can only be missing where DB_DRIVER asks for the direct
+ * driver: without either, the data goes through Supabase.
+ */
 function connections(role: BackendRole, env: NodeJS.ProcessEnv): string[] {
-  const direct = env.DB_DRIVER?.trim().toLowerCase() === "postgres";
-  return direct && SECRET_GRANTS.MIKE_DATABASE_URL.includes(role) ? ["MIKE_DATABASE_URL"] : [];
+  const names = [
+    ...(env.DB_DRIVER?.trim().toLowerCase() === "postgres" ? ["MIKE_DATABASE_URL"] : []),
+    ...(env.AUTH_DRIVER?.trim().toLowerCase() === "builtin" ? ["MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL"] : []),
+  ];
+  return names.filter((name) => SECRET_GRANTS[name].includes(role));
 }
 
 /** The secrets `role` needs that `env` does not have. */
@@ -255,7 +274,7 @@ export function missingRoleSecrets(
 ): string[] {
   const { always, production } = REQUIRED_SECRETS[role];
   const names = [
-    ...always,
+    ...always.filter((name) => name !== "SUPABASE_SECRET_KEY" || needsSupabaseProject(env)),
     ...(env.NODE_ENV === "production" ? production : []),
     ...connections(role, env),
   ];

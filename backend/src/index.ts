@@ -4,6 +4,8 @@ import type { Server } from "node:http";
 import { Worker as ThreadWorker } from "node:worker_threads";
 import path from "node:path";
 import { app } from "./app";
+import { finishSignInMail, verifySignIn } from "./lib/auth/session";
+import { verifyAuth } from "./lib/auth/verify";
 import { closeDb, verifyDatabase } from "./lib/db";
 import { createServerSupabase } from "./lib/supabase";
 import { preloadDesktopJournal, recoverDesktopChatTurns } from "./modules/chat/chat.service";
@@ -11,6 +13,7 @@ import { preloadPiModelLayer } from "./lib/llm/pi/load";
 import { isDesktopBackend } from "./lib/desktop";
 import { redisEnabled } from "./lib/dbq/driver";
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
+import { validateMailConfiguration } from "./lib/mail/settings";
 import { flushRateLimits } from "./lib/rateLimiter";
 import { getAppJobsQueue } from "./lib/queue/appJobsQueue";
 import { waitForRedisProducer } from "./lib/queue/connection";
@@ -55,6 +58,7 @@ async function validateBootConfiguration(): Promise<void> {
   let stage = "runtime-config";
   try {
     validateRuntimeConfiguration();
+    validateMailConfiguration();
     for (const warning of storagePublicEndpointWarnings()) {
       log.warn(tpl`[storage] ${warning}`);
     }
@@ -68,6 +72,9 @@ async function validateBootConfiguration(): Promise<void> {
     }
     stage = "database-role";
     await verifyDatabase();
+    stage = "auth-driver";
+    await verifyAuth();
+    await verifySignIn();
   } catch (err) {
     await failBoot(err, stage);
   }
@@ -264,8 +271,9 @@ const shutdown = createShutdown({
   onStart: () => {
     shuttingDown = true;
   },
+  // A message is sent after its request was answered: it is still that request's work.
   closeServer: async () => {
-    await closeHttpServer(server);
+    await closeHttpServer(server).finally(finishSignInMail);
     await flushRateLimits();
   },
   // Last: everything above may still write.

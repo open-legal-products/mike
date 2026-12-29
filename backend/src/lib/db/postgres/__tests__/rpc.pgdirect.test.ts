@@ -159,6 +159,8 @@ describeStack("every database function the backend calls, through both drivers",
 
   it("calls each of them", () => {
     const called = new Set(CALLS.map(([name]) => name));
-    expect(Object.keys(inventory.rpcs).filter((name) => !called.has(name))).toEqual([]);
+    // The built-in sign-in's exist only in a database set up for it, which has no
+    // PostgREST to compare with. lib/auth calls those: authContract, builtinAuth.
+    expect(Object.keys(inventory.rpcs).filter((name) => !called.has(name) && !name.startsWith("builtin_auth_"))).toEqual([]);
   });
 });

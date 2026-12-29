@@ -15,7 +15,7 @@ const state = vi.hoisted(() => ({
         email: "alex@example.com",
         pendingEmail: null,
         createdWithGoogle: true,
-    },
+    } as { id: string; email: string; pendingEmail: null; createdWithGoogle: boolean; currentPasswordRequired?: true },
     passwordSet: false,
     setPassword: vi.fn(),
     syncPasswordSet: vi.fn(),
@@ -122,6 +122,8 @@ describe("PasswordSettingsSection", () => {
         render(<PasswordSettingsSection />);
         await user.click(screen.getByRole("button", { name: "Set password" }));
         const dialog = screen.getByRole("dialog", { name: "Set password" });
+        // Only where Mike signs people in itself.
+        expect(within(dialog).queryByLabelText("Current password")).toBeNull();
         // Set the value in one event: typing character by character into a
         // controlled field inside the modal's focus trap is needlessly slow.
         fireEvent.change(within(dialog).getByLabelText("Password"), {
@@ -209,5 +211,38 @@ describe("PasswordSettingsSection", () => {
                 ),
             ).toBeVisible(),
         );
+    });
+
+    // Somebody who came with Google and has chosen a password since is asked for it too.
+    it.each([false, true])("changes the password in place where Mike signs people in itself (made with Google: %s)", async (createdWithGoogle) => {
+        state.setPassword.mockClear();
+        state.user = { ...state.user, createdWithGoogle, currentPasswordRequired: true };
+        state.passwordSet = true;
+        const user = userEvent.setup();
+        render(<PasswordSettingsSection />);
+
+        await user.click(screen.getByRole("button", { name: "Change password" }));
+        const dialog = screen.getByRole("dialog", { name: "Change password" });
+        const submit = within(dialog).getByRole("button", { name: "Change password" });
+        await user.type(within(dialog).getByLabelText("New password"), "a new password");
+        await user.type(within(dialog).getByLabelText("Confirm new password"), "a new password");
+        expect(submit).toBeDisabled();
+        await user.type(within(dialog).getByLabelText("Current password"), "not my password");
+        state.setPassword.mockRejectedValueOnce(
+            Object.assign(new Error("The current password is not correct"), { status: 400, code: "current_password_incorrect" }),
+        );
+        await user.click(submit);
+        expect(await within(dialog).findByRole("alert")).toHaveTextContent("Your current password is incorrect.");
+
+        await user.clear(within(dialog).getByLabelText("Current password"));
+        await user.type(within(dialog).getByLabelText("Current password"), "my password");
+        await user.click(submit);
+        expect(await screen.findByText("Password changed. Your other sessions were logged out.")).toBeVisible();
+        expect(state.setPassword.mock.calls).toEqual([
+            ["a new password", "not my password"],
+            ["a new password", "my password"],
+        ]);
+        expect(state.requestPasswordReset).not.toHaveBeenCalled();
+        delete state.user.currentPasswordRequired;
     });
 });

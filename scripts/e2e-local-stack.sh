@@ -15,7 +15,7 @@
 # Playwright — playwright.config.ts uses this in the backend webServer command
 # so a plain `npm run test:e2e` also boots against a ready local stack.
 #
-# The first run rewrites the Supabase lines in your env files; the previous
+# The first run rewrites the Supabase and driver lines in your env files; the previous
 # (e.g. hosted) versions are kept once as .env.hosted.bak / .env.local.hosted.bak.
 # Restore those backups to point back at the hosted project.
 set -euo pipefail
@@ -77,7 +77,7 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
 NOTIFY pgrst, 'reload schema';
 SQL
 
-# Rewrite only the Supabase lines of the env files, preserving everything else
+# Rewrite only the Supabase and driver lines of the env files, preserving everything else
 # (API keys, R2 storage, …). Keep a one-time backup of the pre-local versions.
 # set_kv and fill_placeholder_secrets live in scripts/lib/local-secrets.sh so
 # scripts/local-secrets.test.sh can exercise them without a stack.
@@ -94,6 +94,12 @@ fill_placeholder_secrets .env
 set_kv .env SUPABASE_URL "$API_URL"
 set_kv .env SUPABASE_PUBLISHABLE_KEY "$ANON_KEY"
 set_kv .env SUPABASE_SECRET_KEY "$SERVICE_KEY"
+# All of it on that stack. A MIKE_DATABASE_URL in .env or in the shell would have
+# the skill sync and the backend write to the database it names; the shell's
+# settings win over the file's, so they are set in both.
+export DB_DRIVER=supabase AUTH_DRIVER=supabase
+set_kv .env DB_DRIVER "$DB_DRIVER"
+set_kv .env AUTH_DRIVER "$AUTH_DRIVER"
 # The suite fires well over the backend's default 300-requests/15-min general
 # cap in one run; once tripped every call 429s and profile/list waits time out.
 # Same overrides CI uses — e2e is not testing throttling.

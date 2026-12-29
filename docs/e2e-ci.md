@@ -186,7 +186,8 @@ flows; CI rejects that incomplete configuration.
 
 `npm run test:e2e:local` prepares the rest the way this workflow does. It
 loads the schema into a fresh Supabase CLI database and syncs the skill
-catalog from GitHub. When `backend/.env` still has the template's placeholder
+catalog from GitHub. It sets `DB_DRIVER` and `AUTH_DRIVER` to `supabase`, so that
+a `MIKE_DATABASE_URL` of yours is not what the run writes to. When `backend/.env` still has the template's placeholder
 storage endpoint, it also starts a RustFS container named `mike-e2e-storage`
 on port 9000 and creates the bucket with the deployment's CORS policy. A
 `.env` that names real storage, or sets `STORAGE_DRIVER`, is left alone.

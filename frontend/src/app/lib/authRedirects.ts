@@ -1,3 +1,5 @@
+import { authMessages } from "./authMessages";
+
 const AUTH_REDIRECT_PATHS = new Set([
     "/assistant",
     "/login",
@@ -42,6 +44,13 @@ export function authErrorDescription(
 ): string | null {
     const query = new URLSearchParams(search);
     const fragment = new URLSearchParams(hash.replace(/^#/, ""));
+    // Mike's own API says what went wrong at Google or a company login by a
+    // code. Its sentence is taken from the table, never from the address.
+    if (query.get("error") === "sign_in_failed") {
+        const code = query.get("error_code") ?? "";
+        const messages = authMessages();
+        return Object.hasOwn(messages, code) ? messages[code] : messages.bad_oauth_callback;
+    }
     const error = (
         query.get("error_description") ||
         query.get("error") ||

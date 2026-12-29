@@ -4,6 +4,8 @@ import { backendOrigin } from "@/app/lib/backendOrigin";
 export interface SignInProviderHint {
     google: boolean;
     sso: boolean;
+    /** False when "Forgot password?" and sign-up have nothing to offer. */
+    emailLinks?: false;
 }
 
 /** How long a rendered sign-in screen may keep its hint before it is re-read. */
@@ -27,11 +29,15 @@ export async function readSignInProviderHint(): Promise<SignInProviderHint | nul
             signal: AbortSignal.timeout(3_000),
         });
         if (!response.ok) return null;
-        const body = (await response.json()) as { google?: unknown; sso?: unknown };
+        const body = (await response.json()) as { google?: unknown; sso?: unknown; emailLinks?: unknown };
         if (typeof body.google !== "boolean" || typeof body.sso !== "boolean") {
             return null;
         }
-        return { google: body.google, sso: body.sso };
+        return {
+            google: body.google,
+            sso: body.sso,
+            ...(body.emailLinks === false ? { emailLinks: false } : {}),
+        };
     } catch {
         // The browser's own check reports a failing API; this one stays quiet.
         return null;

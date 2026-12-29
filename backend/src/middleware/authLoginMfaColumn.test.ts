@@ -13,6 +13,11 @@ import { resetSchemaOutOfDateReportsForTests } from "../lib/schemaOutOfDate";
 const mocks = vi.hoisted(() => ({
   reportError: vi.fn((..._args: unknown[]) => "event-1"),
   mfaLookup: vi.fn(),
+  builtinUser: vi.fn(),
+}));
+vi.mock("../lib/auth/builtin/session", () => ({
+  builtinRequestAuth: () => ({ verifyToken: mocks.builtinUser, assuranceLevel: vi.fn() }),
+  createBuiltinSession: vi.fn(),
 }));
 vi.mock("../lib/observability/sentry", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -84,6 +89,7 @@ describe("login MFA preference column missing (pre-migration database)", () => {
   afterEach(() => {
     vi.clearAllMocks();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it("lets the request through and reports the degraded state once, through the schema-out-of-date gate", async () => {
@@ -122,6 +128,21 @@ describe("login MFA preference column missing (pre-migration database)", () => {
     resetSchemaOutOfDateReportsForTests();
     await get();
     expect(mocks.reportError).toHaveBeenCalledTimes(2);
+  });
+
+  // Its startup check requires the column (lib/auth/verify.ts), so there a
+  // missing one is a fault, not an older deployment.
+  it("lets nobody through with the built-in sign-in, which is never older than the preference", async () => {
+    vi.stubEnv("DB_DRIVER", "postgres");
+    vi.stubEnv("AUTH_DRIVER", "builtin");
+    mocks.builtinUser.mockResolvedValue({ user: USER, error: null });
+    mocks.mfaLookup.mockResolvedValue({ data: null, error: COLUMN_MISSING });
+    const refused = await get();
+    // As for any other column a migration has yet to add.
+    expect({ status: refused.status, code: refused.body.code }).toEqual({ status: 503, code: "schema_out_of_date" });
+    expect(mocks.mfaLookup).toHaveBeenCalledOnce();
+    mocks.mfaLookup.mockResolvedValue({ data: { mfa_on_login: false }, error: null });
+    expect((await get()).status).toBe(200);
   });
 
   it("still answers 500 for any other preference lookup failure", async () => {

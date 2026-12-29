@@ -19,6 +19,7 @@
 // Sentry can hook the HTTP client and queue libraries this process uses.
 import "./instrument";
 
+import { verifyAuth } from "./lib/auth/verify";
 import { closeDb, verifyDatabase } from "./lib/db";
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
 import {
@@ -49,6 +50,8 @@ async function main(): Promise<void> {
     validateWorkerConfiguration();
     stage = "database-role";
     await verifyDatabase();
+    stage = "auth-driver";
+    await verifyAuth();
   } catch (err) {
     await failBoot(err, stage);
     return;

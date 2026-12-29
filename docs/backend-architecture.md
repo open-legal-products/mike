@@ -299,8 +299,12 @@ message reservation and persistence belong to the chat module.
 
 ### The data and auth seams
 
-`createDb()` picks the driver behind `Db` from `DB_DRIVER`: `supabase`, the
-default, or `postgres`, a prototype described below. `createServerSupabase()` in
+`createDb()` picks the driver behind `Db`: `supabase`, or `postgres`, described
+below. `lib/db/driver.ts` decides which: `DB_DRIVER` when it is set, otherwise
+`postgres` exactly when there is a `MIKE_DATABASE_URL`
+([the whole table](plain-postgres.md#which-driver-runs)). New Compose installs have
+one and older installs do not, so both are in use, and a change to a query has to
+work on both. `createServerSupabase()` in
 `lib/supabase.ts` is the older name of the same call. `Db` declares only the
 query-builder methods this backend uses, so a method that is missing from it has
 to be added to every driver first.
@@ -311,18 +315,80 @@ uses, which is what a driver has to support. It is generated: after changing a
 query, run `npm run inventory:db --prefix backend` and commit the result;
 `dbSurfaceInventory.test.ts` fails while it is out of date.
 
-Sign-in is Supabase Auth (GoTrue) whichever driver is behind `Db`, reached
-through seams of its own:
+Three calls pick the driver behind sign-in from `AUTH_DRIVER` (`lib/auth/driver.ts`):
+`supabase`, which unset means, is GoTrue, and `builtin`, which new installs set, is
+described below.
 
 | Call | Gives | Used by |
 | --- | --- | --- |
 | `createRequestAuth()` in `lib/auth/request.ts` | `RequestAuth`: who a bearer token or cookie belongs to, and ending all their sessions | `middleware/auth.ts`, account deletion |
-| `createRequestSupabase()` in `lib/authSession.ts` | `SessionClient`: login, logout, password and authenticators for the browser of this request | `modules/auth/` |
+| `createSessionClient()` in `lib/auth/session.ts` | `SessionClient`: login, logout, password and authenticators for the browser of this request | `modules/auth/`, `modules/user/` |
 | `createAdminAuth()` in `lib/auth/admin.ts` | `AdminAuth`: look up and delete accounts | Services take it next to `db` |
 
 They are separate modules because the worker administers accounts but may not
 load the session keys (`roleSecrets.contract.test.ts`). `lib/auth/types.ts`
 declares only what the backend uses, in the shapes `supabase-js` answers with.
+`authContract.supabase.test.ts` holds both drivers to the same behaviour: add a
+case there when you use something new.
+
+### The built-in sign-in
+
+`lib/auth/builtin/` keeps accounts in the `auth` schema that
+`scripts/builtin-auth.sql` creates in GoTrue's place
+([Plain Postgres](plain-postgres.md#built-in-sign-in) is the operator's guide).
+[Better Auth](https://better-auth.com) does the work, called in this process.
+
+| File | What it does |
+| --- | --- |
+| `session.ts` | The flows, for `SessionClient` and `RequestAuth` |
+| `betterAuth.ts` | Better Auth's configuration, its connection as `mike_auth`, and the hashing of tokens and links before they reach the database. The API only |
+| `providers.ts` | Google and company logins: where they start, where they land, and the one-time code that turns a landing into a session |
+| `users.ts` | An account as `supabase-js` would show it |
+| `links.ts`, `messages.ts` | What is mailed, when, and how long its links work; every sentence of it. `lib/mail/` has the `SMTP_*` settings and sends |
+| `admin.ts` | `AdminAuth`: finds and deletes an account, as `mike_accounts`. The worker loads this one |
+| `operator.ts` | What `npm run auth:admin` does, as the database's owner |
+| `qr.ts` | The picture of an authenticator's setup key |
+| `errors.ts` | Refusals, with the codes GoTrue uses for the same ones |
+
+Rules to keep when changing it:
+
+- **Leave to Better Auth what it does, and close what it leaves open here.** Three
+  things are ours: a token or link is hashed under `AUTH_SESSION_SECRET` before it is
+  stored, an authenticator's code is taken once (`auth.used_totp_codes`), and a session's
+  level (`aal`) decides what it may do. Each has a test in
+  `builtinAuth.pgdirect.test.ts` that has to pass after every upgrade of the library.
+- **Keep it up to date.** It is pinned to an exact version. Read its advisories, and
+  compare the tables in `builtin-auth.sql` with its schema, when you change that.
+- **What two requests could race for is one statement**: an insert that conflicts, or
+  a delete that returns its row, not a read and then a write.
+- **What a new password ends, the database ends** (`builtin_password_changed`), so that
+  the operator's commands do the same as the web app. So does a removed authenticator.
+- **No HTTP endpoint of Better Auth's is mounted.** Its limits and its checks of the
+  origin belong to those, so ours apply.
+- **`auth.users.pending_sign_up` says whose an unconfirmed account is.** Nobody's while
+  it is set: a link may claim it, and its address goes to whoever proves it. Every other
+  account is somebody's, and no link opens it unless its address was confirmed. Only
+  the sign-up sets it. Do not work it out from the other columns.
+- **A company login's answer is checked twice.** Better Auth checks the signature, the
+  audience, the time and the request it answers; `providers.ts` first refuses a document
+  type and every algorithm but SHA-256 and better, which the library lets through.
+- **An address counts only when it is confirmed.** Take it from
+  `lib/auth/confirmedEmail.ts` for anything matched against grants, with either
+  driver. The trigger that moves grants to a new address asks the same, and so
+  does `org_members_by_email`, which finds the member somebody shares with.
+  `user_profiles.email` is for display: it may not be confirmed.
+- **The queue authorizes nothing.** `mike_app` can write a job. One that uses
+  another login has to find its authorization where `mike_app` cannot write, as
+  `account.delete` does (`AdminAuth.deletionRequests`). The same record says whose
+  shares go, not the job's payload.
+- **One token is the session**, in the cookie and as a bearer token alike. Each login,
+  and each session that replaces another, has a cookie name of its own, and the latest
+  counts, so a late answer puts no older one in its place (`lib/authSession.ts`).
+- **What `auth.users` must have** comes from `schema.sql`: its foreign keys, and
+  the columns its triggers and functions read. The comment on the table lists
+  them.
+- **A change to a function's signature or answer** raises the version in
+  `builtin-auth.sql` and `lib/auth/verify.ts` together.
 
 ### The Postgres driver
 
@@ -337,7 +403,7 @@ through these files in order:
 | `compile.ts` | Writes one SQL statement. A name must pass the grammar and be in the catalog, and is quoted; everything else is a bind parameter |
 | `session.ts` | Runs it and words the answer: status, count, row-count refusals |
 | `pool.ts`, `errors.ts` | Connections, and every failure in the codes callers already branch on |
-| `role.ts` | The check of the database role, made at startup and in any case before the first statement |
+| `role.ts` | The check of the database role, made at startup and in any case before the first statement. At startup `lib/db/index.ts` also checks that all logins of a process reach one database |
 
 Rules to keep when changing it:
 
