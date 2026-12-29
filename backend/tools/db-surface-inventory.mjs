@@ -859,7 +859,7 @@ const inventory = {
 };
 
 function markdown() {
-  const code = (value) => `\`${String(value).replace(/\|/g, "\\|")}\``;
+  const code = (value) => `\`${String(value).replace(/[\\|]/g, "\\$&")}\``;
   const total = (record) => Object.values(record).reduce((sum, n) => sum + n, 0);
   const inline = (record) => Object.entries(record).map(([key, n]) => `${code(key)} ${n}`).join(", ") || "none";
   const bullets = (record) => Object.entries(record).map(([key, where]) => `- ${code(key)}: ${where.join(", ")}`).join("\n") || "- none";
