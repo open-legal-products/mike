@@ -27,22 +27,23 @@ type Deps = {
     sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
 };
 
+/** The pace of the searches that share a limit: a key's, or a keyless service's. */
+type Pace = {
+    spacingMs: number;
+    /** When the next search may go. */
+    nextAt: number;
+};
+
 export function createWebSearch(deps: Deps) {
     // Keyed by API key, or by the service for one without a key.
-    const nextSlotAt = new Map<string, number>();
+    const paces = new Map<string, Pace>();
 
-    async function waitForSlot(
-        slotKey: string,
-        spacingMs: number,
-        signal?: AbortSignal,
-    ) {
+    async function waitForTurn(pace: Pace, deadline: number, signal?: AbortSignal) {
         const now = deps.now();
-        const slot = Math.max(now, nextSlotAt.get(slotKey) ?? now);
-        if (slot - now > MAX_QUEUE_WAIT_MS) {
-            throw new WebSearchUnavailableError("failed");
-        }
-        nextSlotAt.set(slotKey, slot + spacingMs);
-        if (slot > now) await deps.sleep(slot - now, signal);
+        const turn = Math.max(now, pace.nextAt);
+        if (turn > deadline) throw new WebSearchUnavailableError("failed");
+        pace.nextAt = turn + pace.spacingMs;
+        if (turn > now) await deps.sleep(turn - now, signal);
     }
 
     async function searchWith<Key extends string | null>(
@@ -52,20 +53,67 @@ export function createWebSearch(deps: Deps) {
         query: string,
         signal: AbortSignal | undefined,
     ): Promise<WebSearchResult[]> {
-        if (service.requestSpacingMs) {
-            await waitForSlot(slotKey, service.requestSpacingMs, signal);
+        const { requestSpacingMs } = service;
+        let pace = paces.get(slotKey);
+        if (!pace && requestSpacingMs) {
+            pace = { spacingMs: requestSpacingMs, nextAt: 0 };
+            paces.set(slotKey, pace);
         }
+        const deadline = deps.now() + MAX_QUEUE_WAIT_MS;
+        if (pace) await waitForTurn(pace, deadline, signal);
+
+        let headers = new Headers();
+        let retryAfter: number | null | undefined;
+        const send = async () => {
+            try {
+                return await request();
+            } catch (error) {
+                retryAfter =
+                    error instanceof SearchApiError
+                        ? service.retryAfterMs?.(error.apiCode, headers)
+                        : null;
+                // Holds back every later search with this key.
+                if (pace && retryAfter) {
+                    pace.nextAt = Math.max(pace.nextAt, deps.now() + retryAfter);
+                }
+                throw error;
+            }
+        };
+        const request = () =>
+            service.search(query.slice(0, service.maxQueryChars), apiKey, {
+                fetch: async (...args) => {
+                    const response = await deps.fetch(...args);
+                    headers = response.headers;
+                    const stated = service.statedSpacingMs?.(headers);
+                    if (pace && stated) {
+                        // The last turn was given out with the old spacing.
+                        pace.nextAt += Math.max(0, stated - pace.spacingMs);
+                        pace.spacingMs = stated;
+                    }
+                    return response;
+                },
+                signal,
+            });
         try {
-            return await service.search(
-                query.slice(0, service.maxQueryChars),
-                apiKey,
-                { fetch: deps.fetch, signal },
-            );
+            try {
+                return await send();
+            } catch (error) {
+                if (!pace || !retryAfter || signal?.aborted) throw error;
+                try {
+                    await waitForTurn(pace, deadline, signal);
+                } catch {
+                    // No turn left in time: the refusal is what went wrong.
+                    throw error;
+                }
+                return await send();
+            }
         } catch (error) {
             if (signal?.aborted) throw error;
             const rejected =
                 error instanceof SearchApiError &&
-                service.rejectedStatuses.includes(error.status);
+                (service.rejectedStatuses.includes(error.status) ||
+                    (error.apiCode !== undefined &&
+                        !!service.rejectedCodes?.includes(error.apiCode)));
             throw new WebSearchUnavailableError(rejected ? "rejected" : "failed", {
                 cause: error,
             });

@@ -2,10 +2,17 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createWebSearch } from "../search";
 
-const json = (body: unknown, status = 200) =>
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), {
         status,
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...headers },
+    });
+
+/** A 429 as Brave documents it, for a plan of so many requests a second. */
+const refused = (code: string, limit = "1, 2000") =>
+    json({ type: "ErrorResponse", error: { code, status: 429 } }, 429, {
+        "x-ratelimit-limit": limit,
+        "x-ratelimit-reset": "1, 1419704",
     });
 
 const BRAVE_RESULTS = {
@@ -88,6 +95,7 @@ describe("Mike's web search", () => {
 
     it.each([
         ["brave", 401, "rejected"],
+        ["brave", 402, "rejected"],
         ["brave", 422, "rejected"],
         ["brave", 429, "failed"],
         ["tavily", 432, "rejected"],
@@ -119,6 +127,73 @@ describe("Mike's web search", () => {
 
         expect(fetch).toHaveBeenCalledTimes(2);
         expect(sleep).toHaveBeenCalledOnce();
-        expect(sleep).toHaveBeenCalledWith(1_100, signal);
+        expect(sleep).toHaveBeenCalledWith(22, signal);
+    });
+
+    it.each([
+        ["1, 2000", 1_100],
+        ["20, 0", 55],
+        ["50, 0, 10", 110],
+        ["0, 0", 22],
+        ["nonsense", 22],
+    ])("spaces requests by the limit Brave states: %s", async (limit, spacing) => {
+        const { search, sleep } = harness([
+            json(BRAVE_RESULTS, 200, { "x-ratelimit-limit": limit }),
+            json(BRAVE_RESULTS),
+            json(BRAVE_RESULTS),
+        ]);
+        for (const query of ["one", "two", "three"]) await search(query, brave);
+        expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([spacing, 2 * spacing]);
+    });
+
+    it("gets a whole answer's searches through on a key of one a second", async () => {
+        vi.useFakeTimers();
+        try {
+            const sent: number[] = [];
+            const fetch = vi.fn(async () => {
+                const now = Date.now();
+                const free = !sent.some((at) => now - at < 1_000);
+                if (free) sent.push(now);
+                await new Promise((resolve) => setTimeout(resolve, 300));
+                return free ? json(BRAVE_RESULTS) : refused("RATE_LIMITED");
+            });
+            const search = createWebSearch({
+                fetch: fetch as never,
+                now: Date.now,
+                sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+            });
+            const all = Promise.allSettled(Array.from({ length: 8 }, () => search("q", brave)));
+            await vi.advanceTimersByTimeAsync(20_000);
+            expect((await all).map(({ status }) => status)).toEqual(Array(8).fill("fulfilled"));
+            expect(fetch).toHaveBeenCalledTimes(15);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("tries a request refused for its pace once more, and only once", async () => {
+        const { search, fetch, sleep } = harness([refused("RATE_LIMITED"), refused("RATE_LIMITED")]);
+        await expect(search("q", brave)).rejects.toMatchObject({
+            code: "failed",
+            cause: { status: 429 },
+        });
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([1_100]);
+    });
+
+    it("holds the next search back after a second refusal too", async () => {
+        const { search, sleep } = harness([
+            refused("RATE_LIMITED", "50, 0"), refused("RATE_LIMITED", "50, 0"), json(BRAVE_RESULTS),
+        ]);
+        await expect(search("q", brave)).rejects.toMatchObject({ code: "failed" });
+        sleep.mockClear();
+        await search("next", brave);
+        expect(sleep.mock.calls[0]![0]).toBeGreaterThanOrEqual(1_000);
+    });
+
+    it("does not try again when the month's requests are used up", async () => {
+        const { search, fetch } = harness([refused("QUOTA_LIMITED")]);
+        await expect(search("q", brave)).rejects.toMatchObject({ code: "rejected" });
+        expect(fetch).toHaveBeenCalledTimes(1);
     });
 });
