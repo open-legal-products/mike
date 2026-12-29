@@ -27,6 +27,61 @@ export function resolveRequestTimeZone(requested: unknown): string {
     return normalizeTimeZone(requested) ?? DEFAULT_TIME_ZONE;
 }
 
+/** How far a zone's clocks are ahead of UTC at one moment, in milliseconds. */
+function zoneOffsetMs(at: Date, timeZone: string): number {
+    const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone,
+        year: "numeric",
+        month: "numeric",
+        day: "numeric",
+        hour: "numeric",
+        minute: "numeric",
+        second: "numeric",
+        hourCycle: "h23",
+    }).formatToParts(at);
+    const num = (type: Intl.DateTimeFormatPartTypes) =>
+        Number(parts.find((p) => p.type === type)?.value ?? 0);
+    const wall = Date.UTC(
+        num("year"), num("month") - 1, num("day"),
+        num("hour") % 24, num("minute"), num("second"),
+    );
+    return wall - Math.floor(at.getTime() / 1000) * 1000;
+}
+
+const CALENDAR_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * The moment a calendar day (YYYY-MM-DD) begins in a zone, or null when the
+ * day does not exist. A date somebody picks is a day on their own calendar:
+ * 28 December in Los Angeles runs from 08:00 UTC that day to 08:00 UTC the
+ * next, so comparing it with stored times as a UTC day loses their evening.
+ * `plusDays` moves by calendar days, which are 23 or 25 hours long where the
+ * clocks change.
+ */
+export function startOfZonedDay(day: string, timeZone: string, plusDays = 0): Date | null {
+    const match = CALENDAR_DAY.exec(day);
+    if (!match) return null;
+    const [year, month, date] = [Number(match[1]), Number(match[2]), Number(match[3])];
+    const named = new Date(Date.UTC(year, month - 1, date));
+    if (
+        named.getUTCFullYear() !== year ||
+        named.getUTCMonth() !== month - 1 ||
+        named.getUTCDate() !== date
+    )
+        return null;
+    const wall = Date.UTC(year, month - 1, date + plusDays);
+    // The offset in force at local midnight is not known until the moment is:
+    // estimate with the offset at the same UTC time, then correct once, which
+    // settles any day the clocks change.
+    const estimate = wall - zoneOffsetMs(new Date(wall), timeZone);
+    const start = wall - zoneOffsetMs(new Date(estimate), timeZone);
+    if (start + zoneOffsetMs(new Date(start), timeZone) === wall) return new Date(start);
+    // Midnight is skipped that day (the clocks go from 24:00 to 01:00): the two
+    // offsets straddle the change, and the day begins at the change itself,
+    // which is the later of the two moments.
+    return new Date(Math.max(estimate, start));
+}
+
 const WEEKDAYS = [
     "Sunday",
     "Monday",

@@ -26,6 +26,7 @@ import {
   useWorkspace,
 } from "@/app/contexts/WorkspaceContext";
 import { HistoryActorFilter } from "./HistoryActorFilter";
+import { browserTimeZone } from "@/app/lib/browserTimeZone";
 import { runUserExport } from "@/app/lib/asyncExport";
 import { appendUniqueRows } from "@/app/lib/paginatedRows";
 import { Modal } from "@/app/components/modals/Modal";
@@ -337,6 +338,7 @@ export function AuditHistory({
               surface: surface || undefined,
               from: range.from,
               to: range.to,
+              time_zone: browserTimeZone(),
             }),
         sort_by: sort?.key,
         sort_dir: sort?.direction,
