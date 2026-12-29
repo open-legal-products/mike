@@ -48,7 +48,7 @@ export function describeAccountDeletionBlockers(
 }
 export async function deleteUserAccount(
     db: Db,
-    accounts: Pick<AdminAuth, "deleteUser">,
+    accounts: Pick<AdminAuth, "deleteUser" | "deletionRequests">,
     sessions: Pick<RequestAuth, "endSessions">,
     userId: string,
     userEmail: string | undefined,
@@ -80,10 +80,12 @@ export async function deleteUserAccount(
         // Queue insertion, organization handover, membership removal and the
         // authentication fence commit together. No accepted request leaves a
         // usable account waiting for a background worker.
-        const { data: jobId, error: requestError } = await db.rpc("request_account_deletion", {
-            p_user_id: userId,
-            p_user_email: userEmail ?? null,
-        });
+        const { data: jobId, error: requestError } = await (accounts.deletionRequests
+            ? accounts.deletionRequests.record(userId)
+            : db.rpc("request_account_deletion", {
+                  p_user_id: userId,
+                  p_user_email: userEmail ?? null,
+              }));
         if (requestError) {
             if (requestError.code === "23514") {
                 const currentBlockers = await listOrgsBlockingAccountDeletion(db, userId);
@@ -95,7 +97,16 @@ export async function deleteUserAccount(
             };
         }
         if (!dbJobsEnabled()) {
-            await deleteUserAccountData(db, userId, userEmail);
+            // Shares go by the address on record with the request, as in the
+            // worker: the one this HTTP request came with may have been replaced
+            // before the deletion was recorded. Since then it cannot be.
+            let address: string | null | undefined = userEmail;
+            if (accounts.deletionRequests) {
+                const request = await accounts.deletionRequests.verify({ userId, jobId: jobId as string });
+                if (!request) throw new Error("The deletion just recorded is not on record");
+                address = request.email;
+            }
+            await deleteUserAccountData(db, userId, address);
             const { error } = await accounts.deleteUser(userId);
             if (error)
                 return {

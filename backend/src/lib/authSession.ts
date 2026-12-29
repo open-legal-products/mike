@@ -1,11 +1,13 @@
 import type { Request, Response } from "express";
 import {
   createServerClient,
+  DEFAULT_COOKIE_OPTIONS,
   parseCookieHeader,
   serializeCookieHeader,
   type CookieOptions,
 } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { authDriver, sendsAuthMail } from "./auth/driver";
 import type { SessionUser } from "./auth/types";
 import { requestOriginIsWordAddin } from "./origins";
 import { supabaseSessionConfiguration } from "./runtimeConfig";
@@ -53,6 +55,10 @@ function appendCookie(
   res.append("Set-Cookie", serializeCookieHeader(name, value, options));
 }
 
+/** The cookies this response sets so far. */
+const writtenCookies = (res: Response) =>
+  [res.getHeader("Set-Cookie") ?? []].flat().map((line) => ({ line: String(line), name: String(line).split("=", 1)[0] }));
+
 function requestCookieOptions(
   req: Request,
 ): Pick<
@@ -78,6 +84,12 @@ function belongsToAuthStorage(name: string, baseName: string): boolean {
 }
 
 export function clearRequestAuthCookies(req: Request, res: Response): void {
+  // A session cookie this response was about to set goes too. The built-in
+  // driver's has another name than the one that came with the request, once the
+  // request has changed the password.
+  const written = writtenCookies(res);
+  const kept = written.filter(({ name }) => sessionCookieNamed(name) === null);
+  if (kept.length < written.length) res.setHeader("Set-Cookie", kept.map(({ line }) => line));
   const baseName = authCookieName();
   const cookies = parseCookieHeader(req.headers.cookie ?? "");
   const cookieOptions = requestCookieOptions(req);
@@ -93,6 +105,75 @@ export function clearRequestAuthCookies(req: Request, res: Response): void {
     "Cache-Control",
     "private, no-cache, no-store, must-revalidate, max-age=0",
   );
+}
+
+/**
+ * The built-in driver's session cookie, whose name says which login it is from:
+ * answers can arrive in another order than the requests were sent in, and under
+ * one name whichever arrived last would stay. A sign-in, a new password and a
+ * code each begin a login, later than any the browser had (nextLogin). So the
+ * answer to a request sent before it can neither take the browser back to the
+ * session it had then nor, by clearing that, sign it out of the new one.
+ */
+const sessionCookieName = (login: number) => `${authCookieName()}-${login}`;
+/** The login such a name says; null for any other cookie's. */
+function sessionCookieNamed(name: string): number | null {
+  const base = `${authCookieName()}-`;
+  const login = name.startsWith(base) && /^[1-9]\d{0,14}$/.exec(name.slice(base.length))?.[0];
+  return login ? Number(login) : null;
+}
+
+/** The built-in driver's session cookie, of the latest login the client sent. */
+export function readSessionCookie(req: Request): { login: number; value: string } | null {
+  return parseCookieHeader(req.headers.cookie ?? "")
+    .flatMap(({ name, value }) => {
+      const login = sessionCookieNamed(name);
+      return login ? [{ login, value: value ?? "" }] : [];
+    })
+    .sort((a, b) => b.login - a.login)[0] ?? null;
+}
+/** The number of a login that is happening now. Clocks differ between instances, so not by the clock alone. */
+export function nextLogin(req: Request): number {
+  return Math.max(Date.now(), (readSessionCookie(req)?.login ?? 0) + 1);
+}
+
+/**
+ * What the built-in driver leaves in a browser it sends to Google or a company
+ * login, so that only that browser can finish (lib/auth/builtin/providers.ts).
+ */
+const proofCookieName = () => `${authCookieName()}-sign-in-proof`;
+export const readProofCookie = (req: Request): string | null =>
+  parseCookieHeader(req.headers.cookie ?? "").find(({ name }) => name === proofCookieName())?.value || null;
+export const writeProofCookie = (req: Request, res: Response, proof: string, seconds: number): void =>
+  appendCookie(res, proofCookieName(), proof, { ...requestCookieOptions(req), maxAge: seconds });
+export const clearProofCookie = (req: Request, res: Response): void =>
+  appendCookie(res, proofCookieName(), "", { ...requestCookieOptions(req), maxAge: 0, expires: new Date(0) });
+
+/** Nothing can still reach a response that has started, so its cookies stay as they are. */
+function warnCookieNotWritten(req: Request): void {
+  log.warn("auth", "session cookies changed after the response was sent",
+    { route: requestRoutePattern(req) },
+    new AppError("auth.cookie_write_after_response", "session cookie write skipped: response already sent"),
+  );
+}
+
+/**
+ * Keep a session of the built-in driver's in the browser, with the attributes and
+ * the caching rule `@supabase/ssr` gives GoTrue's. It replaces every other the
+ * request came with, or this response was about to set.
+ */
+export function writeSessionCookie(req: Request, res: Response, login: number, value: string): void {
+  if (res.headersSent) return warnCookieNotWritten(req);
+  const options = requestCookieOptions(req);
+  const name = sessionCookieName(login);
+  const others = writtenCookies(res).filter((written) => sessionCookieNamed(written.name) === null).map(({ line }) => line);
+  const over = parseCookieHeader(req.headers.cookie ?? "").filter((sent) => sent.name !== name && sessionCookieNamed(sent.name) !== null);
+  res.setHeader("Set-Cookie", [
+    ...others,
+    ...over.map((sent) => serializeCookieHeader(sent.name, "", { ...options, maxAge: 0, expires: new Date(0) })),
+    serializeCookieHeader(name, value, { maxAge: DEFAULT_COOKIE_OPTIONS.maxAge, ...options }),
+  ]);
+  res.setHeader("Cache-Control", "private, no-cache, no-store, must-revalidate, max-age=0");
 }
 
 /**
@@ -160,13 +241,7 @@ export function createRequestSupabase(
         // after that GoTrue refuses it and the user signs in again. Still
         // better than the 500 it replaces. The route is logged so operators
         // can see how often a session is lost this way.
-        if (res.headersSent) {
-          log.warn("auth", "session cookies changed after the response was sent",
-            { route: requestRoutePattern(req) },
-            new AppError("auth.cookie_write_after_response", "session cookie write skipped: response already sent"),
-          );
-          return;
-        }
+        if (res.headersSent) return warnCookieNotWritten(req);
         if (sessionRejected) return;
         for (const { name, value, options } of cookiesToSet) {
           appendCookie(res, name, value, {
@@ -197,6 +272,10 @@ export interface PublicAuthUser {
   createdWithGoogle: boolean;
   /** Signed up by email and has not chosen a password yet. */
   passwordPending: boolean;
+  /** Present, and false, where no mail is sent: an address is changed by an operator. */
+  emailLinks?: false;
+  /** Present where the current password is asked for again before a new password, address or authenticator. */
+  currentPasswordRequired?: true;
 }
 
 export function publicAuthUser(user: SessionUser): PublicAuthUser {
@@ -207,5 +286,7 @@ export function publicAuthUser(user: SessionUser): PublicAuthUser {
     createdWithGoogle: user.app_metadata?.provider === "google",
     // Only steers the user's own screens; nothing is authorized by it.
     passwordPending: user.user_metadata?.password_pending === true,
+    ...(authDriver() === "builtin" && user.password_set !== false ? { currentPasswordRequired: true as const } : {}),
+    ...(authDriver() === "builtin" && !sendsAuthMail() ? { emailLinks: false as const } : {}),
   };
 }

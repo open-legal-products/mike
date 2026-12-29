@@ -1,9 +1,15 @@
 import { createRequestSupabase } from "../authSession";
 import { supabaseServiceClient } from "../supabaseServiceClient";
+import { builtinRequestAuth } from "./builtin/session";
+import { authDriver } from "./driver";
 import type { RequestAuth } from "./types";
 
-/** Request auth from GoTrue. Throws when it is not configured. */
+/** Request auth from the driver `AUTH_DRIVER` names. Throws when it is not configured. */
 export function createRequestAuth(): RequestAuth {
+  return authDriver() === "builtin" ? builtinRequestAuth() : gotrueRequestAuth();
+}
+
+function gotrueRequestAuth(): RequestAuth {
   const { auth } = supabaseServiceClient();
   return {
     async verifyToken(token) {

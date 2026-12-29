@@ -81,9 +81,108 @@ select
 from pg_catalog.pg_roles r
 where r.rolname = current_user`;
 
+/**
+ * What a login other than mike_app can do to Mike's own data: read or change a
+ * table, or run a function that does so as the owner. It should be nothing.
+ */
+const DATA_SQL = `
+with ${MEMBER_OF}
+select
+  (select pg_catalog.bool_or(rolname = 'service_role') from member_of) as service,
+  (select pg_catalog.count(*) from pg_catalog.pg_class c
+   where c.relnamespace = pg_catalog.to_regnamespace('public') and c.relkind in ('r', 'p', 'v', 'm', 'f') and exists (
+     select from member_of r where pg_catalog.has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE')
+       or pg_catalog.has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE'))) as tables,
+  (select pg_catalog.string_agg(distinct p.proname, ', ') from pg_catalog.pg_proc p
+   where p.pronamespace = pg_catalog.to_regnamespace('public') and p.prosecdef
+     and p.proname not like 'builtin\\_auth\\_%' and p.prorettype <> 'pg_catalog.trigger'::pg_catalog.regtype
+     and exists (select from member_of r where pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE'))) as functions`;
+
+/**
+ * What the login can do to the accounts of the built-in sign-in, whether it was
+ * given that itself, through a role it can become, or as everybody was.
+ * Asked of the catalogs, since the login has no business in the schema itself.
+ */
+const SIGN_IN_SQL = `
+with ${MEMBER_OF},
+accounts as (
+  select n.oid, n.nspowner from pg_catalog.pg_namespace n where n.nspname = 'auth'
+)
+select
+  (select pg_catalog.string_agg(what, ', ' order by what)
+   from (
+     select 'the schema auth' as what from accounts n
+     where exists (
+       select from member_of r where n.nspowner = r.oid
+         or pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE, CREATE'))
+     union all
+     select 'auth.' || c.relname from pg_catalog.pg_class c join accounts n on n.oid = c.relnamespace
+     where c.relkind in ('r', 'p', 'v', 'm', 'f') and exists (
+       select from member_of r where c.relowner = r.oid
+         or pg_catalog.has_table_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+         or pg_catalog.has_any_column_privilege(r.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
+   ) reached) as reaches,
+  (select coalesce(pg_catalog.json_agg(distinct p.proname), '[]')::text
+   from pg_catalog.pg_proc p
+   where (p.pronamespace = pg_catalog.to_regnamespace('public') and p.proname like 'builtin\\_auth\\_%'
+       or p.pronamespace in (select oid from accounts) and p.proname like 'builtin\\_%')
+     and p.proname <> 'builtin_auth_version'
+     and exists (
+       select from member_of r where p.proowner = r.oid or pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE'))
+  ) as functions`;
+
+/**
+ * The same for the login that keeps the accounts' rows: that it can, and that
+ * it has no more than that. An account is not its to delete, and neither are the
+ * tables: a trigger of its own there would run as whoever writes them.
+ */
+const ACCOUNT_ROWS_SQL = `
+with ${MEMBER_OF},
+wanted (name, privileges) as (values
+  ('users', '{SELECT,INSERT,UPDATE}'::text[]), ('accounts', '{SELECT,INSERT,UPDATE}'),
+  ('sessions', '{SELECT,INSERT,UPDATE,DELETE}'), ('verifications', '{SELECT,INSERT,UPDATE,DELETE}'),
+  ('two_factors', '{SELECT,INSERT,UPDATE,DELETE}'), ('used_totp_codes', '{SELECT,INSERT,UPDATE,DELETE}'),
+  ('account_deletions', '{SELECT}'), ('sso_providers', '{SELECT}')
+),
+held as (
+  select c.relname::text as name, privilege, coalesce(privilege = any (w.privileges), false) as wanted,
+    exists (select from member_of r where pg_catalog.has_table_privilege(r.oid, c.oid, privilege)) as has
+  from pg_catalog.pg_class c
+  left join wanted w on w.name = c.relname
+  cross join pg_catalog.unnest('{SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER}'::text[]) privilege
+  where c.relnamespace = pg_catalog.to_regnamespace('auth') and c.relkind in ('r', 'p', 'v', 'm', 'f')
+)
+select
+  (select pg_catalog.string_agg(privilege || ' on auth.' || name, ', ' order by name, privilege) from held where wanted and not has) as missing,
+  (select pg_catalog.string_agg(privilege || ' on auth.' || name, ', ' order by name, privilege) from held where has and not wanted) as excess,
+  exists (select from member_of r where pg_catalog.has_schema_privilege(r.oid, pg_catalog.to_regnamespace('auth'), 'CREATE')) as creates`;
+
+/** One of the backend's logins, and what it is for. */
+export type LoginPurpose = {
+  /** The setting its URL is in, and the login the prelude makes for it. */
+  variable: string;
+  login: string;
+  /** Whether it reads and writes Mike's own tables. */
+  data: boolean;
+  /**
+   * Where the backend signs people in itself: which functions of
+   * scripts/builtin-auth.sql this login runs. It must be allowed every one of
+   * these, and no other. Null where the accounts are GoTrue's.
+   */
+  signIn: readonly string[] | null;
+  /** Whether it is the one login that reads and writes the accounts' tables themselves, as Better Auth does. */
+  accountRows?: true;
+};
+
+/** The data handle's, while the accounts are GoTrue's. */
+export const DATA_LOGIN: LoginPurpose = { variable: "MIKE_DATABASE_URL", login: "mike_app", data: true, signIn: null };
+
 const UTC = new Set(["UTC", "ETC/UTC", "GMT", "ETC/GMT", "UCT", "ETC/UCT", "ZULU"]);
-/** What takes back what the backend does not need on Mike's own objects. */
+/** What takes back what no login of the backend needs on Mike's own objects. */
 const RESTORE_GRANTS = "run backend/scripts/migrate.sh up, as the database's owner, and revoke what is still there after it";
+/** What sets the accounts' privileges back to what they should be. */
+const RESTORE_SIGN_IN = "run backend/scripts/plain-postgres-prelude.sql and then backend/scripts/builtin-auth.sql again, as the database's owner";
+
 /**
  * Refuse a role the application cannot run as, or should not. The first kind
  * would otherwise surface as wrong data rather than as an error: row-level
@@ -98,12 +197,12 @@ const RESTORE_GRANTS = "run backend/scripts/migrate.sh up, as the database's own
  * Refuse a server that takes no writes, too. Everything read above looks the
  * same there, and the first login or job would be what finds out.
  */
-export async function verifyRole(connections: Connections): Promise<void> {
+export async function verifyRole(connections: Connections, purpose: LoginPurpose): Promise<void> {
   const [role] = await connections.read(ROLE_SQL);
   const name = `"${role.name}"`;
   // The command for this depends on what else the role is for, so the way out
   // is the role made for it.
-  const useAnother = "connect as mike_app, which backend/scripts/plain-postgres-prelude.sql creates";
+  const useAnother = `connect as ${purpose.login}, which backend/scripts/plain-postgres-prelude.sql creates`;
   const problems: string[] = [];
   if (role.login !== role.name) {
     problems.push(
@@ -147,14 +246,16 @@ export async function verifyRole(connections: Connections): Promise<void> {
         `it can create objects in ${role.creates_in}, where the names in Mike's own functions are looked up; as the owner of each: revoke create on that schema from public, or from whom else it has that`,
       );
     }
-    if (role.bypasses !== "t" && Number(role.hidden) > 0) {
+    if (!purpose.data) problems.push(...(await dataProblems(connections, useAnother)));
+    if (purpose.signIn) problems.push(...(await signInProblems(connections, purpose, purpose.signIn, useAnother)));
+    if (purpose.data && role.bypasses !== "t" && Number(role.hidden) > 0) {
       problems.push(
         `row-level security hides ${role.hidden} of ${role.tables} tables from it; run as a superuser: alter role ${name} bypassrls`,
       );
     }
   }
   if (role.standby === "t") {
-    problems.push("it reaches a standby server, which takes no writes; point MIKE_DATABASE_URL at the primary");
+    problems.push(`it reaches a standby server, which takes no writes; point ${purpose.variable} at the primary`);
   } else if (role.read_only === "on") {
     problems.push(
       `its transactions are read-only (default_transaction_read_only); switch that off where it was set: in the URL, or for the role, the database or the server`,
@@ -172,12 +273,50 @@ export async function verifyRole(connections: Connections): Promise<void> {
   if (problems.length === 0) return;
   throw Object.assign(
     new Error(
-      `The database role in MIKE_DATABASE_URL cannot run the backend:\n- ${problems.join("\n- ")}\n\nSee docs/plain-postgres.md.`,
+      `The database role in ${purpose.variable} cannot run the backend:\n- ${problems.join("\n- ")}\n\nSee docs/plain-postgres.md.`,
     ),
     {
       code: "configuration_invalid",
-      configurationFields: ["MIKE_DATABASE_URL"],
-      configurationReasons: { MIKE_DATABASE_URL: "invalid" },
+      configurationFields: [purpose.variable],
+      configurationReasons: { [purpose.variable]: "invalid" },
     },
   );
+}
+
+/** The logins that reach the accounts hold nothing of Mike's own data, so that neither they nor mike_app is both. */
+async function dataProblems(connections: Connections, useAnother: string): Promise<string[]> {
+  const [{ service, tables, functions }] = await connections.read(DATA_SQL);
+  const problems: string[] = [];
+  if (service === "t") problems.push(`it is a member of service_role, which holds Mike's own data; ${useAnother}`);
+  else if (Number(tables) > 0) problems.push(`it can read or change ${tables} of Mike's own tables; ${useAnother}`);
+  if (functions) problems.push(`it may run ${functions}, which act as the owner; ${useAnother}`);
+  return problems;
+}
+
+/**
+ * Whoever can write to the accounts' tables, or run another login's functions,
+ * can sign in as anybody, or make and confirm an account and be given what is
+ * shared with its address. The SQL files leave that to one login, which has none
+ * of Mike's own data; a GRANT made since, to another or to a role it is a member
+ * of, would not show in any other way.
+ */
+async function signInProblems(
+  connections: Connections, { accountRows }: LoginPurpose, needed: readonly string[], useAnother: string,
+): Promise<string[]> {
+  const [{ reaches, functions }] = await connections.read(SIGN_IN_SQL);
+  const allowed = JSON.parse(functions ?? "[]") as string[];
+  const excess = allowed.filter((name) => !needed.includes(name));
+  const missing = needed.filter((name) => !allowed.includes(name));
+  const problems: string[] = [];
+  if (accountRows) {
+    const [rows] = await connections.read(ACCOUNT_ROWS_SQL);
+    if (rows.missing) problems.push(`it does not have ${rows.missing}; ${useAnother}, or ${RESTORE_SIGN_IN}`);
+    if (rows.excess) problems.push(`it has ${rows.excess}, which is not its job; ${RESTORE_SIGN_IN}`);
+    if (rows.creates === "t") problems.push(`it can create objects in the schema auth; ${RESTORE_SIGN_IN}`);
+  } else if (reaches) {
+    problems.push(`it can reach people's accounts directly (${reaches}), itself or as a member of another role; revoke that, or ${RESTORE_SIGN_IN}`);
+  }
+  if (excess.length > 0) problems.push(`it may run ${excess.join(", ")}, which is not its job; ${RESTORE_SIGN_IN}`);
+  if (missing.length > 0) problems.push(`it may not run ${missing.join(", ")}; ${useAnother}, or ${RESTORE_SIGN_IN}`);
+  return problems;
 }

@@ -26,7 +26,7 @@ import { sourceDocumentsRouter } from "./modules/source-documents/sourceDocument
 import { auditRouter } from "./modules/audit/audit.routes";
 import { usageRouter } from "./modules/usage/usage.routes";
 import { authRouter } from "./modules/auth/auth.routes";
-import { authMailboxKey } from "./modules/auth/auth.service";
+import { authMailboxKey, providerFailureUrl } from "./modules/auth/auth.service";
 import { uploadSessionsRouter } from "./modules/uploads/uploads.routes";
 import {
   projectMemoryRouter,
@@ -188,6 +188,7 @@ const authLoginIpLimiter = makeLimiter({
   skipSuccessfulRequests: true,
 });
 
+// Guesses at one address, whoever makes them.
 const authLoginAccountLimiter = makeLimiter({
   name: "auth-login-account",
   windowMs: minutes(envInt("RATE_LIMIT_AUTH_ACCOUNT_WINDOW_MINUTES", 15)),
@@ -220,6 +221,14 @@ const authFlowLimiter = makeLimiter({
   windowMs: minutes(envInt("RATE_LIMIT_AUTH_FLOW_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_AUTH_FLOW_MAX", 30),
   message: "Too many authentication requests. Please try again later.",
+});
+// Counted apart, so that signing in at a provider uses up no more of the budget
+// above than it did. A person is looking at this answer, not a script.
+const authLandingLimiter = makeLimiter({
+  name: "auth-landing",
+  windowMs: minutes(envInt("RATE_LIMIT_AUTH_FLOW_WINDOW_MINUTES", 15)),
+  max: envInt("RATE_LIMIT_AUTH_FLOW_MAX", 30),
+  handler: (_req, res) => res.redirect(303, providerFailureUrl("over_request_rate_limit")),
 });
 
 const authMfaLimiter = makeLimiter({
@@ -327,7 +336,14 @@ app.use(generalLimiter);
 
 app.post("/auth/login", authLoginIpLimiter);
 app.post(["/auth/signup", "/auth/password-reset", "/auth/setup"], authEmailLimiter);
+app.patch("/auth/email", authEmailLimiter);
 app.post(["/auth/oauth", "/auth/exchange", "/auth/handoff"], authFlowLimiter);
+// Where Google and company logins send people back to.
+app.get("/auth/callback/google", authLandingLimiter);
+app.post("/auth/sso/saml2/sp/acs/:providerId", authLandingLimiter);
+// Trading in a link the built-in sign-in mailed. By network only: counted by
+// account, strangers could keep its owner from using theirs.
+app.post(["/auth/signup/confirm", "/auth/password-reset/confirm", "/auth/email/confirm"], authFlowLimiter);
 app.post(
   ["/auth/mfa/verify", "/auth/mfa/challenge-and-verify"],
   authMfaLimiter,

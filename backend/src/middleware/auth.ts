@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import type { ParamsFlatDictionary } from "express-serve-static-core";
 import { confirmedEmail } from "../lib/auth/confirmedEmail";
+import { authDriver } from "../lib/auth/driver";
 import { createRequestAuth } from "../lib/auth/request";
 import type { AuthUser, RequestAuth } from "../lib/auth/types";
 import { createServerSupabase, type Db } from "../lib/supabase";
@@ -72,6 +73,10 @@ function isLoginMfaBootstrapRoute(req: Request) {
 // gate as every other missing migration (lib/schemaOutOfDate.ts): one
 // error-level schema_out_of_date event, then an hourly log reminder, and no
 // second once-flag that could report the same missing column again.
+//
+// That is for deployments older than the preference. The built-in sign-in is
+// newer, and its startup check requires the column (lib/auth/verify.ts): there
+// a request that cannot learn whether a code is asked for is refused.
 function reportLoginMfaColumnMissing(error: { code?: string }) {
   reportSchemaOutOfDateOnce(error, {
     key: "auth.login_mfa_preference",
@@ -106,7 +111,7 @@ async function enforceLoginMfaIfEnabled(
       error: error.message,
       code: error.code,
     });
-    if (error.code === "42703") {
+    if (error.code === "42703" && authDriver() === "supabase") {
       reportLoginMfaColumnMissing(error);
       return true;
     }

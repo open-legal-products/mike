@@ -23,6 +23,9 @@ export type PostgresSettings = {
   answerTimeoutMs?: number;
 };
 
+/** What {@link Connections.lend} is for, wherever it is passed on: a connection that is asked, and not let go of. */
+export type SqlClient = Pick<PoolClient, "query">;
+
 /** A result row, every value as Postgres printed it. */
 export type TextRow = Record<string, string | null>;
 type Run = (text: string, values?: readonly string[], begin?: "BEGIN READ ONLY") => Promise<TextRow[]>;
@@ -181,6 +184,31 @@ export class Connections {
     }
   }
 
+  /**
+   * A connection for a library that writes its own statements (Better Auth,
+   * through Kysely), which hands it back with `release`. {@link close} waits for
+   * that, as pg-pool's own `end` does.
+   */
+  async lend(): Promise<PoolClient> {
+    if (this.closing) throw connectFailure(new Error("The database connections are closed"));
+    let client: PoolClient;
+    try {
+      client = await (await (this.pool ??= this.open())).pool.connect();
+    } catch (error) {
+      throw connectFailure(error);
+    }
+    // As in using(): the borrower listens for its statements only, and a
+    // connection lost under it would end the process. The pool drops a lost one.
+    const ignore = () => {};
+    client.on("error", ignore);
+    const { release } = client;
+    client.release = (error) => {
+      client.off("error", ignore);
+      release.call(client, error);
+    };
+    return client;
+  }
+
   /** One statement, committed on its own. */
   query(text: string, values?: readonly string[]): Promise<TextRow[]> {
     return this.using((run) => run(text, values));
@@ -228,6 +256,30 @@ export class Connections {
       await run("COMMIT");
       return accepted;
     });
+  }
+
+  /**
+   * Leave a mark that only connections to this same database can see, while
+   * `work` runs: an advisory lock, which is written nowhere, a copy of the
+   * database does not have, and ends with its transaction, so that a pooler may
+   * hand this connection to somebody else afterwards.
+   */
+  whileMarked<T>(mark: string, work: () => Promise<T>): Promise<T> {
+    return this.using(async (run) => {
+      await run("BEGIN");
+      try {
+        await run("SELECT pg_catalog.pg_advisory_xact_lock($1::bigint)", [mark]);
+        return await work();
+      } finally {
+        await run("ROLLBACK").catch(() => {});
+      }
+    });
+  }
+
+  /** Whether somebody has left that mark in the database these connections reach. */
+  async sees(mark: string): Promise<boolean> {
+    const [row] = await this.query("SELECT pg_catalog.pg_try_advisory_xact_lock($1::bigint) AS free", [mark]);
+    return row.free !== "t";
   }
 
   /**

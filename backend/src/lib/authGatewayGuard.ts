@@ -19,6 +19,8 @@
 // that left the hole open fail where the operator will see it, with the
 // files to update, instead of appearing to succeed.
 
+import { authDriver } from "./auth/driver";
+
 export type AuthGatewayVerdict =
   | { status: "ok" }
   | { status: "not-applicable" }
@@ -68,11 +70,12 @@ export function authGatewayGuardMode(
 /**
  * The public listener to probe, or null when this backend is not wired the
  * way a bundled Compose file wires it. A hosted Supabase project, the
- * Supabase CLI stack and the desktop app have no such gateway.
+ * Supabase CLI stack and the desktop app have no such gateway. Nor does a
+ * Compose install with the built-in sign-in, though it has the same file.
  */
 export function composePublicListener(env: NodeJS.ProcessEnv): string | null {
   const raw = env.SUPABASE_URL?.trim();
-  if (!raw) return null;
+  if (!raw || authDriver(env) === "builtin") return null;
   let url: URL;
   try {
     url = new URL(raw);

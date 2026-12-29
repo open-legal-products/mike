@@ -1,11 +1,13 @@
 -- Prepare a plain Postgres database for Mike: the roles, the `auth` schema and
 -- the default privileges that Supabase's Postgres image ships with and that
--- schema.sql, the migrations and GoTrue take for granted. PROTOTYPE, see
--- docs/plain-postgres.md.
+-- schema.sql, the migrations and GoTrue take for granted. Compose runs it on
+-- every start of a new install (compose-db-roles.sh). See docs/plain-postgres.md.
 --
 -- Order on a new database: this file, then GoTrue (whose own migrations create
--- auth.users), then schema.sql, then migrate.sh up. Safe to run again at any
--- time; it is one transaction, so an interrupted run leaves nothing behind.
+-- auth.users), then schema.sql, then migrate.sh up. With the built-in sign-in
+-- (AUTH_DRIVER=builtin) there is no GoTrue: pass `-v auth_driver=builtin` and
+-- run builtin-auth.sql in its place. Safe to run again at any time; it is one
+-- transaction, so an interrupted run leaves nothing behind.
 --
 -- Run it with psql, connected to Mike's database as the role that will also
 -- run schema.sql and migrate.sh (the "bootstrap" role, DATABASE_URL). The
@@ -14,10 +16,19 @@
 -- (Postgres only lets a role give out BYPASSRLS if it has it).
 --
 -- psql variables (required unless noted):
+--   auth_driver             optional: `supabase` (GoTrue, the default) or
+--                           `builtin`. A database keeps the one it began with.
 --   gotrue_password         password for supabase_auth_admin, GoTrue's login.
+--                           Not used with auth_driver=builtin.
 --   mike_app_password       password for mike_app, the backend's runtime login
+--   mike_auth_password      with auth_driver=builtin only: passwords for the two
+--   mike_accounts_password  logins that reach the accounts, which mike_app does
+--                           not (builtin-auth.sql says what each may do)
 --   authenticator_password  optional: also create PostgREST's login. Leave it
 --                           out when nothing uses PostgREST.
+--   mike_app_opens_later    optional: leave mike_app open or closed as it is, and
+--                           a new one closed. compose-db-roles.sh opens it, after
+--                           the migrations.
 -- A `-v name=value` argument is visible in the process list; feed the values
 -- on stdin instead, as scripts/pg-direct-stack.sh does:
 --   { printf "\\set mike_app_password '%s'\n" "$PW"; cat this.sql; } | psql ...
@@ -26,13 +37,34 @@
 -- second database in the same cluster resets these passwords for both.
 \set ON_ERROR_STOP on
 
-\if :{?gotrue_password}
+\if :{?auth_driver}
+\else
+\set auth_driver supabase
+\endif
+select :'auth_driver' = 'builtin' as builtin_auth, :'auth_driver' in ('supabase', 'builtin') as known_driver
+\gset
+\if :known_driver
+\else
+do $$ begin raise exception 'plain-postgres-prelude: psql variable auth_driver must be supabase or builtin'; end $$;
+\endif
+\if :builtin_auth
+\elif :{?gotrue_password}
 \else
 do $$ begin raise exception 'plain-postgres-prelude: psql variable gotrue_password is not set'; end $$;
 \endif
 \if :{?mike_app_password}
 \else
 do $$ begin raise exception 'plain-postgres-prelude: psql variable mike_app_password is not set'; end $$;
+\endif
+\if :builtin_auth
+\if :{?mike_auth_password}
+\else
+do $$ begin raise exception 'plain-postgres-prelude: psql variable mike_auth_password is not set'; end $$;
+\endif
+\if :{?mike_accounts_password}
+\else
+do $$ begin raise exception 'plain-postgres-prelude: psql variable mike_accounts_password is not set'; end $$;
+\endif
 \endif
 
 begin;
@@ -43,10 +75,29 @@ begin
   if exists (select from pg_roles where rolname = 'supabase_admin') then
     raise exception 'this is a Supabase database: it already has these roles, and this file would change them';
   end if;
-  if current_user = 'mike_app' then
-    raise exception 'connect as the role that owns the schema, not as mike_app';
+  if current_user in ('mike_app', 'mike_auth', 'mike_accounts') then
+    raise exception 'connect as the role that owns the schema, not as %', current_user;
   end if;
 end $$;
+
+-- The accounts in auth.users belong to whichever driver made the table, and
+-- neither can take over the other's.
+\if :builtin_auth
+do $$
+begin
+  if to_regclass('auth.builtin_auth') is null
+     and exists (select from pg_class where relnamespace = to_regnamespace('auth')) then
+    raise exception 'the auth schema of this database was set up by GoTrue: auth_driver=builtin needs a database of its own';
+  end if;
+end $$;
+\else
+do $$
+begin
+  if to_regclass('auth.builtin_auth') is not null then
+    raise exception 'the accounts in this database belong to the built-in sign-in: pass -v auth_driver=builtin, or use another database for GoTrue';
+  end if;
+end $$;
+\endif
 
 -- ---------------------------------------------------------------------------
 -- Roles
@@ -59,9 +110,20 @@ end $$;
 -- role with exactly this name, so it has to exist even where the
 -- administrator is called something else.
 select format('create role %I nologin', name)
-from unnest(array['postgres', 'anon', 'authenticated', 'service_role', 'supabase_auth_admin', 'mike_app']) as name
+from unnest(array['anon', 'authenticated', 'service_role', 'mike_app']) as name
 where not exists (select from pg_roles where rolname = name)
 \gexec
+\if :builtin_auth
+select format('create role %I nologin', name)
+from unnest(array['mike_auth', 'mike_accounts']) as name
+where not exists (select from pg_roles where rolname = name)
+\gexec
+\else
+select format('create role %I nologin', name)
+from unnest(array['postgres', 'supabase_auth_admin']) as name
+where not exists (select from pg_roles where rolname = name)
+\gexec
+\endif
 
 -- schema.sql enables row-level security with no policies, so a role that is
 -- not the owner sees no rows without BYPASSRLS. The attribute is not
@@ -72,8 +134,11 @@ alter role service_role with bypassrls;
 -- GoTrue. It owns the auth schema and nothing else. Its migrator creates its
 -- own schema_migrations table without naming a schema, so the search path has
 -- to send that to auth; public has a table of the same name.
+\if :builtin_auth
+\else
 alter role supabase_auth_admin with login password :'gotrue_password';
 alter role supabase_auth_admin set search_path = auth;
+\endif
 
 -- mike_app: what the backend connects as. It owns nothing. Membership in
 -- service_role gives it each grant that schema.sql and later migrations make
@@ -82,16 +147,37 @@ alter role supabase_auth_admin set search_path = auth;
 -- backend, or that a Supabase server has: functions without their own search
 -- path resolve names in public, and timestamps come back in UTC whatever the
 -- server's time zone is.
-alter role mike_app with login inherit bypassrls password :'mike_app_password';
+alter role mike_app with inherit bypassrls password :'mike_app_password';
 alter role mike_app set search_path = public;
 alter role mike_app set timezone = 'UTC';
+\if :{?mike_app_opens_later}
+\else
+alter role mike_app login;
 grant service_role to mike_app;
+\endif
+
+-- mike_auth and mike_accounts: what the backend reaches people's accounts as,
+-- where it keeps them itself. Apart from each other and from mike_app because
+-- not every process of the backend needs both, or either. They are members of
+-- nothing and hold no table; builtin-auth.sql grants each its functions.
+\if :builtin_auth
+alter role mike_auth with login password :'mike_auth_password';
+alter role mike_auth set search_path = public;
+alter role mike_auth set timezone = 'UTC';
+alter role mike_accounts with login password :'mike_accounts_password';
+alter role mike_accounts set search_path = public;
+alter role mike_accounts set timezone = 'UTC';
+\endif
 
 do $$
+declare
+  v_name text;
 begin
-  if exists (select from pg_roles where rolname = 'mike_app'
-             and (rolsuper or rolcreaterole or rolcreatedb or rolreplication)) then
-    raise exception 'mike_app already existed with administrator attributes; remove them first';
+  select rolname into v_name from pg_roles
+  where rolname in ('mike_app', 'mike_auth', 'mike_accounts')
+    and (rolsuper or rolcreaterole or rolcreatedb or rolreplication);
+  if found then
+    raise exception '% already existed with administrator attributes; remove them first', v_name;
   end if;
 end $$;
 
@@ -111,11 +197,16 @@ grant anon, authenticated, service_role to authenticator;
 -- ---------------------------------------------------------------------------
 -- schema.sql puts foreign keys and triggers on auth.users, and its
 -- security-definer functions read it. A superuser may do that anyway; any
--- other bootstrap role gets it by being a member of the owner.
+-- other bootstrap role gets it by being a member of the owner, or by being the
+-- owner itself, as it is of the built-in driver's tables.
+\if :builtin_auth
+create schema if not exists auth authorization current_user;
+\else
 select 'grant supabase_auth_admin to current_user'
 where not (select rolsuper from pg_roles where rolname = current_user)
 \gexec
 create schema if not exists auth authorization supabase_auth_admin;
+\endif
 
 -- schema.sql creates these too. Doing it here fails before anything else has
 -- been written when the server does not offer them.
@@ -123,6 +214,9 @@ create extension if not exists pgcrypto with schema public;
 create extension if not exists pg_trgm with schema public;
 
 grant usage on schema public to anon, authenticated, service_role;
+\if :builtin_auth
+grant usage on schema public to mike_auth, mike_accounts;
+\endif
 revoke create on schema public from public;
 
 -- ---------------------------------------------------------------------------

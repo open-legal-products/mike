@@ -61,7 +61,23 @@ export async function handleAccountDelete(
 ): Promise<void> {
     const userId = job.payload.userId as string | undefined;
     if (!userId) return;
-    const userEmail = (job.payload.userEmail as string | undefined) ?? null;
+    let userEmail = (job.payload.userEmail as string | undefined) ?? null;
+
+    // Anything that can write to the queue can write this row, and what follows
+    // is done with more than the queue's own rights. Where the two are apart
+    // the account's request is on record elsewhere; without one nothing is
+    // touched. It stays on record, so a retry finds it as the first attempt did.
+    // The address is asked for as well, not read here: shares go by it, and a
+    // retry can come after the account, when somebody else may have it.
+    if (auth.deletionRequests) {
+        const request = await auth.deletionRequests.verify({ userId, jobId: job.id });
+        if (!request) {
+            throw new NonRetryableJobError(
+                "This job is not a deletion the account asked for",
+            );
+        }
+        userEmail = request.email;
+    }
 
     // REFUSAL BEFORE DESTRUCTION. The route already answered 409 for an
     // account that is the sole owner of an organization with members or
