@@ -12,8 +12,8 @@ import { stackAccounts, stackDb } from "../helpers/stack";
 const ready = process.env.SUPABASE_TEST_URL && process.env.SUPABASE_TEST_SERVICE_ROLE_KEY && process.env.SUPABASE_TEST_DB_URL;
 const MIGRATION = path.join(__dirname, "../../../migrations/20261222_02_owner_rights_triggers.sql");
 const ON_ACCOUNTS = ["handle_new_user", "handle_user_email_updated", "initialize_new_user_memory"];
-/** The login of the backend, and what it is a member of. Those the database has. */
-const RUNTIME = ["anon", "authenticated", "service_role", "mike_app"];
+/** Every login of the backend, and what they are members of. Those the database has. */
+const RUNTIME = ["anon", "authenticated", "service_role", "mike_app", "mike_auth", "mike_accounts"];
 
 (ready ? describe : describe.skip)("what runs as the owner of the database", () => {
   let owner: Client;

@@ -12,6 +12,11 @@ import { stackAccounts, stackDb } from "../helpers/stack";
 // address from the moment it is entered, so on a real database: does an address
 // nobody confirmed lead to the account that typed it?
 // Gated like the other suites: it runs only against a real (local) stack.
+/** Better Auth's column says it; the built-in sign-in's own follows. */
+const [confirmed, unconfirmed] = process.env.AUTH_DRIVER === "builtin"
+  ? ["email_verified = true", "email_verified = false"]
+  : ["email_confirmed_at = now()", "email_confirmed_at = null"];
+
 const ready = process.env.SUPABASE_TEST_URL && process.env.SUPABASE_TEST_SERVICE_ROLE_KEY && process.env.SUPABASE_TEST_DB_URL;
 
 (ready ? describe : describe.skip)("sharing an organization's items by address", () => {
@@ -86,7 +91,8 @@ const ready = process.env.SUPABASE_TEST_URL && process.env.SUPABASE_TEST_SERVICE
     // Their account is given somebody else's address, which nobody has checked.
     // The profile follows at once, and shows it to whoever shares.
     const claimed = address("general-counsel");
-    await sql.query("update auth.users set email = $2, email_confirmed_at = null where id = $1", [member.id, claimed]);
+    await sql.query(`update auth.users set ${unconfirmed} where id = $1`, [member.id]);
+    await sql.query("update auth.users set email = $2 where id = $1", [member.id, claimed]);
     expect((await sql.query("select email from public.user_profiles where user_id = $1", [member.id])).rows).toEqual([{ email: claimed }]);
     const refused = "This member hasn't confirmed their email address yet, so they can't be given access";
     expect(await share(claimed, "owner")).toEqual([refused, refused, refused]);
@@ -108,7 +114,7 @@ const ready = process.env.SUPABASE_TEST_URL && process.env.SUPABASE_TEST_SERVICE
     expect(await takeBack(claimed)).toEqual([refused, refused, refused]);
     expect(await rolesOf(member.id)).toEqual(allOf("deny"));
 
-    await sql.query("update auth.users set email_confirmed_at = now() where id = $1", [member.id]);
+    await sql.query(`update auth.users set ${confirmed} where id = $1`, [member.id]);
     expect(await takeBack(claimed)).toEqual(["removed", "removed", "removed"]);
     expect(await rolesOf(member.id)).toEqual(allOf(undefined));
     await open("private");
@@ -127,7 +133,7 @@ const ready = process.env.SUPABASE_TEST_URL && process.env.SUPABASE_TEST_SERVICE
 
   it("is not for anyone else to look up", async () => {
     const { rows } = await sql.query(
-      `select r.rolname from pg_roles r where r.rolname in ('anon', 'authenticated')
+      `select r.rolname from pg_roles r where r.rolname in ('anon', 'authenticated', 'mike_auth', 'mike_accounts')
          and has_function_privilege(r.oid, 'public.org_members_by_email(uuid, text[])', 'execute')`);
     expect(rows).toEqual([]);
   });

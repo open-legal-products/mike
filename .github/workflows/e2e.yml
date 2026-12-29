@@ -358,6 +358,8 @@ jobs:
             echo "PORT=3001"
             echo "FRONTEND_URL=http://localhost:3000"
             echo "API_PUBLIC_URL=http://localhost:3000/api"
+            # This suite runs on Supabase; the template asks for the built-in sign-in.
+            echo "AUTH_DRIVER=supabase"
             echo "SUPABASE_URL=$API_URL"
             echo "SUPABASE_PUBLISHABLE_KEY=$ANON_KEY"
             echo "SUPABASE_SECRET_KEY=$SERVICE_KEY"

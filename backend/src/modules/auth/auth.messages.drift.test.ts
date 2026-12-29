@@ -39,7 +39,6 @@ const INTENTIONAL_CLIENT_FALLTHROUGH = new Set([
   "otp_disabled",
   "over_sms_send_rate_limit",
   "phone_not_confirmed",
-  "provider_email_needs_verification",
   "single_identity_not_deletable",
 ]);
 

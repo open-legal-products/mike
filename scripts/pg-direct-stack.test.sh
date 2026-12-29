@@ -56,14 +56,24 @@ sql() { "$PSQL" "$1" -X -At -v ON_ERROR_STOP=1 -c "$2" 2>&1 || true; }
 load_settings() { set -a; . "$PG_DIRECT_DATA_DIR/stack.env"; . "$PG_DIRECT_DATA_DIR/owner.env"; set +a; }
 fingerprint() { "$PSQL" "$DATABASE_URL" -XAtq -v ON_ERROR_STOP=1 -f "$ROOT/backend/scripts/schema-fingerprint.sql" >"$1"; }
 migrate() { PATH="$(dirname "$PSQL"):$PATH" bash "$ROOT/backend/scripts/migrate.sh" "$@"; }
-# refusals: what the backend's own check of its login at startup says against
-# the settings in the environment; nothing when it would start.
+# refusals: what the backend's own checks of its logins at startup say against
+# the settings in the environment, a line for each that refuses.
 refusals() {
     (cd "$ROOT/backend" && SENTRY_DISABLED=true node_modules/.bin/tsx - 2>&1 <<'TS'
+const checks = [
+  ["./src/lib/db/index.ts", "verifyDatabase"],
+  ["./src/lib/auth/verify.ts", "verifyAuth"],
+  ["./src/lib/auth/session.ts", "verifySignIn"],
+];
+// What refuses, and not what else a start logs.
+const say = console.log;
+console.log = () => {};
 (async () => {
-  const { closeDb, verifyDatabase } = await import(`${process.cwd()}/src/lib/db/index.ts`);
-  await verifyDatabase().catch((error: Error) => console.log(error.message.replace(/\s+/g, " ")));
-  await closeDb();
+  for (const [file, name] of checks) {
+    const { [name]: check } = await import(`${process.cwd()}/${file}`);
+    await check().catch((error: Error) => say(error.message.replace(/\s+/g, " ")));
+  }
+  await (await import(`${process.cwd()}/src/lib/db/index.ts`)).closeDb();
 })();
 TS
     )
@@ -100,6 +110,7 @@ has "a fresh schema leaves migrate.sh nothing to do" "$OUT" "Up to date."
 bash "$STACK" status >/dev/null && pass "status reports it running" || fail "status reports it running"
 load_settings
 is "stack.env and owner.env are private" "$(private_mode "$PG_DIRECT_DATA_DIR/stack.env") $(private_mode "$PG_DIRECT_DATA_DIR/owner.env")" "600 600"
+is "stack.env says that accounts are GoTrue's" "$(sed -n 's/^AUTH_DRIVER=//p' "$PG_DIRECT_DATA_DIR/stack.env")" supabase
 OWNER_PASSWORD="$(sed -n 's/^OWNER_PASSWORD=//p' "$PG_DIRECT_DATA_DIR/secrets.env")"
 if [ -n "$OWNER_PASSWORD" ] && grep -qF "$OWNER_PASSWORD" "$PG_DIRECT_DATA_DIR/owner.env"; then pass "owner.env has the owner's password"; else fail "owner.env has the owner's password"; fi
 if bash "$STACK" env --owner | grep -qF "$OWNER_PASSWORD"; then pass "env --owner prints it"; else fail "env --owner prints it"; fi
@@ -128,15 +139,23 @@ is "can read and write every table but the migration ledger" \
 RPCS="$(find "$ROOT/backend/src" -name '*.ts' ! -name '*.test.ts' ! -path '*/__tests__/*' -exec \
     perl -0777 -ne 'while (/(?:\.rpc\(\s*|_FUNCTION\s*=\s*)["\x27`]([a-z0-9_]+)["\x27`]/g) { print "$1\n" }' {} + | sort -u)"
 [ "$(wc -l <<<"$RPCS")" -gt 50 ] && pass "found the backend's rpc calls ($(wc -l <<<"$RPCS" | tr -d ' ') names)" || fail "found the backend's rpc calls"
-# not_executable <names>: those mike_app cannot run, or that do not exist.
+# not_executable <names> [login]: those it (mike_app) cannot run, or that do not exist.
 not_executable() {
     sql "$DATABASE_URL" "
         select string_agg(name, ',') from unnest(string_to_array('$(paste -sd, - <<<"$1")', ',')) name
         where not exists (select from pg_proc where pronamespace = 'public'::regnamespace and proname = name)
            or exists (select from pg_proc p where pronamespace = 'public'::regnamespace and proname = name
-                      and not has_function_privilege('mike_app', p.oid, 'EXECUTE'))"
+                      and not has_function_privilege('${2:-mike_app}', p.oid, 'EXECUTE'))"
 }
-is "can execute every function the backend calls" "$(not_executable "$RPCS")" ""
+# signin_functions <login>: the built-in sign-in's functions it can run.
+signin_functions() {
+    sql "$DATABASE_URL" "
+        select string_agg(proname, ',' order by proname collate \"C\") from pg_proc p
+        where (pronamespace = 'auth'::regnamespace or proname like 'builtin%') and has_function_privilege('$1', p.oid, 'EXECUTE')"
+}
+# The built-in sign-in's own exist only where it is installed, further down.
+is "can execute every function the backend calls" "$(not_executable "$(grep -v '^builtin_auth_' <<<"$RPCS")")" ""
+is "and none of the built-in sign-in's exist" "$(sql "$DATABASE_URL" "select count(*) from pg_proc where proname like 'builtin%'")" 0
 
 # ---------------------------------------------------------------------------
 echo "Sign-up through the gateway:"
@@ -217,30 +236,14 @@ none_alive "$PIDS" && pass "down stops every process" || fail "down stops every 
 ports_closed && pass "and closes every port" || fail "and closes every port"
 is "nothing else runs from the data directory" "$(ps -axww -o command= | grep -F "$PG_DIRECT_DATA_DIR" | grep -vcF grep || true)" 0
 bash "$STACK" status >/dev/null && fail "status exits non-zero when stopped" || pass "status exits non-zero when stopped"
-# A copy of the server that follows it, as a failover setup has: it answers
-# every question the same, and takes no writes.
-PG_CTL="$(dirname "$(sed 's/ "-D".*//' "$PG_DIRECT_DATA_DIR/pgdata/postmaster.opts")")/pg_ctl"
-STANDBY_PORT=$((PG_DIRECT_PORT_BASE + 1))
-cp -R "$PG_DIRECT_DATA_DIR/pgdata" "$WORK/standby"
-touch "$WORK/standby/standby.signal"
-if "$PG_CTL" start -D "$WORK/standby" -l "$WORK/standby.log" -w -t 60 \
-    -o "-p $STANDBY_PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories=''" >/dev/null 2>&1; then
-    OUT="$(
-        export MIKE_DATABASE_URL="${MIKE_DATABASE_URL/:$PG_DIRECT_PORT_BASE\//:$STANDBY_PORT/}"
-        sql "$MIKE_DATABASE_URL" "select 'recovering: ' || pg_is_in_recovery()"
-        refusals
-    )"
-    has "a standby answers mike_app" "$OUT" "recovering: true"
-    has "and the backend does not start on it" "$OUT" "it reaches a standby server, which takes no writes; point MIKE_DATABASE_URL at the primary"
-    "$PG_CTL" stop -D "$WORK/standby" -m immediate -w >/dev/null || fail "the standby did not stop"
-else
-    fail "the standby did not start (see $WORK/standby.log)"
-fi
 OUT="$(bash "$STACK" up 2>&1)" || { echo "$OUT"; fail "the second up exited non-zero"; exit 1; }
 lacks "the second up does not reinstall the schema" "$OUT" Installing
 has "migrate.sh finds nothing pending" "$OUT" "Up to date."
 cat "$PG_DIRECT_DATA_DIR/stack.env" "$PG_DIRECT_DATA_DIR/owner.env" | cmp -s "$WORK/before.env" - && pass "keys and passwords are unchanged" || fail "keys and passwords are unchanged"
 is "the data is still there" "$(sql "$MIKE_DATABASE_URL" "select name from public.projects where id = '$PROJECT'")" Renamed
+OUT="$(bash "$STACK" up --builtin-auth 2>&1)" && fail "up --builtin-auth refuses a stack with GoTrue's accounts" || has "up --builtin-auth refuses a stack with GoTrue's accounts" "$OUT" "the accounts of this stack are GoTrue's"
+OUT="$("$PSQL" "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -f "$ROOT/backend/scripts/builtin-auth.sql" 2>&1)" && fail "and so does builtin-auth.sql" || has "and so does builtin-auth.sql" "$OUT" "GoTrue"
+is "which leaves the account alone" "$(sql "$DATABASE_URL" 'select email from auth.users')" proof@example.test
 
 # ---------------------------------------------------------------------------
 # What the drift workflow compares, on plain Postgres: `up` against schema.sql
@@ -273,10 +276,17 @@ OUT="$(bash "$STACK" up 2>&1)" || { fail "up exited non-zero on an old schema"; 
 has "up upgrades an old schema by migration ($(grep -c '^Applying 2' <<<"$OUT" || true) files)" "$OUT" "Applying 20260625_01"
 same_schema "and arrives at the same schema" "$WORK/upgraded.txt"
 is "with a login the backend starts with" "$(refusals)" ""
-# As db-init in docker-compose.yml and backend/scripts/vercel-start.sh do after
-# every migration run, for PostgREST; and the way back in docs/plain-postgres.md.
-sql "$DATABASE_URL" "grant all privileges on all tables in schema public to service_role; grant all privileges on all sequences in schema public to service_role" >/dev/null
+# As db-init in docker-compose.yml does for an install that goes through PostgREST,
+# and backend/scripts/vercel-start.sh, after every migration run; and the two ways
+# back that docs/plain-postgres.md gives.
+blanket_grants() {
+    sql "$DATABASE_URL" "grant all privileges on all tables in schema public to service_role; grant all privileges on all sequences in schema public to service_role" >/dev/null
+}
+blanket_grants
 has "which it does not after Compose's blanket grants" "$(refusals)" "it has TRIGGER, TRUNCATE or REFERENCES on"
+"$PSQL" "$DATABASE_URL" -X -q -f "$ROOT/backend/scripts/direct-driver-grants.sql" >/dev/null 2>&1 || fail "direct-driver-grants.sql failed"
+is "and does again after direct-driver-grants.sql" "$(refusals)" ""
+blanket_grants
 REVOKE="$(sed -n '/^revoke trigger, truncate, references on all tables/,/;$/p; /^revoke all on public.schema_migrations/p; /^revoke update on all sequences/p' "$ROOT/docs/plain-postgres.md")"
 sql "$DATABASE_URL" "$REVOKE" >/dev/null
 is "and does again after the revoke in docs/plain-postgres.md" "$(refusals)" ""
@@ -350,5 +360,105 @@ mkdir "$WORK/theirs" && touch "$WORK/theirs/file"
 OUT="$(PG_DIRECT_DATA_DIR="$WORK/theirs" bash "$STACK" up 2>&1)" && fail "up refuses a directory it did not create" || has "up refuses a directory it did not create" "$OUT" "was not created by this script"
 PG_DIRECT_DATA_DIR="$WORK/theirs" bash "$STACK" reset >/dev/null 2>&1 || true
 [ -f "$WORK/theirs/file" ] && pass "reset does not delete one" || fail "reset does not delete one"
+
+# ---------------------------------------------------------------------------
+echo "Postgres alone, for the built-in sign-in:"
+only_postgres() {
+    port_open "$PG_DIRECT_PORT_BASE" || return 1
+    local n; for n in 1 2 3; do ! port_open $((PG_DIRECT_PORT_BASE + n)) || return 1; done
+    [ "$(wc -w <<<"$(service_pids)" | tr -d ' ')" = 1 ]
+}
+OUT="$(bash "$STACK" up --builtin-auth 2>&1)" || { echo "$OUT"; fail "up --builtin-auth exited non-zero"; exit 1; }
+only_postgres && pass "nothing but Postgres is running, or listening" || fail "nothing but Postgres is running, or listening"
+is "status lists nothing else" "$(bash "$STACK" status | awk '{print $1, $2}')" "postgres running"
+cut -d= -f2- "$PG_DIRECT_DATA_DIR/secrets.env" >"$WORK/secrets"
+if grep -qF -f "$WORK/secrets" <<<"$OUT"; then fail "up prints no secret"; else pass "up prints no secret"; fi
+is "stack.env has what a backend needs, and no Supabase setting" \
+    "$(sed -n 's/^\([A-Z_]*\)=.*/\1/p' "$PG_DIRECT_DATA_DIR/stack.env" | LC_ALL=C sort | paste -sd' ' -)" \
+    "AUTH_DRIVER AUTH_SESSION_SECRET DB_DRIVER MIKE_ACCOUNTS_DATABASE_URL MIKE_AUTH_DATABASE_URL MIKE_DATABASE_URL TRUST_PROXY_HOPS USER_API_KEYS_ENCRYPTION_SECRET"
+is "owner.env has all that the database suites ask for before they run" \
+    "$(sed -n 's/^\(SUPABASE_TEST_[A-Z_]*\)=..*/\1/p' "$PG_DIRECT_DATA_DIR/owner.env" | LC_ALL=C sort | paste -sd' ' -)" \
+    "SUPABASE_TEST_ANON_KEY SUPABASE_TEST_DB_URL SUPABASE_TEST_SERVICE_ROLE_KEY SUPABASE_TEST_URL"
+unset SUPABASE_URL SUPABASE_SECRET_KEY SUPABASE_PUBLISHABLE_KEY
+load_settings
+is "the ledger lists every migration" "$(sql "$DATABASE_URL" 'select count(*) from public.schema_migrations')" "$MIGRATIONS"
+is "the installed version is the one the backend expects" \
+    "$(sql "$MIKE_DATABASE_URL" 'select public.builtin_auth_version()')" \
+    "$(sed -n 's/^const BUILTIN_AUTH_VERSION = \([0-9]*\);$/\1/p' "$ROOT/backend/src/lib/auth/verify.ts")"
+# What each login may run of the sign-in's, by name: a new function has to be added here.
+only_these() { printf '%s\n' builtin_auth_version "$@" | LC_ALL=C sort -u | paste -sd, -; }
+is "mike_app can execute every other function the backend calls" "$(not_executable "$(grep -v '^builtin_auth_' <<<"$RPCS")")" ""
+is "and of the sign-in's, only its version" "$(signin_functions mike_app)" "$(only_these)"
+is "mike_auth can take an address back from a sign-up nobody confirmed" "$(signin_functions mike_auth)" "$(only_these builtin_auth_release_address)"
+is "mike_accounts can find and delete an account and make the first, and nothing else" "$(signin_functions mike_accounts)" \
+    "$(only_these builtin_auth_get_user builtin_auth_request_deletion builtin_auth_deletion_requested builtin_auth_delete_user builtin_auth_first_account builtin_auth_create_first_account)"
+# rows_of <login>: what it can do to the accounts' tables.
+rows_of() {
+    sql "$DATABASE_URL" "
+        select string_agg(c.relname || ':' || held, ' ' order by c.relname collate \"C\") from pg_class c, lateral (
+            select string_agg(left(p, 1), '' order by p) as held
+            from unnest(array['DELETE', 'INSERT', 'REFERENCES', 'SELECT', 'TRIGGER', 'UPDATE']) p where has_table_privilege('$1', c.oid, p)) x
+        where c.relnamespace = 'auth'::regnamespace and c.relkind = 'r' and held is not null"
+}
+is "mike_auth keeps the rows of the accounts, and cannot delete one" "$(rows_of mike_auth)" \
+    "account_deletions:S accounts:ISU sessions:DISU sso_providers:S two_factors:DISU used_totp_codes:DISU users:ISU verifications:DISU"
+is "and the other two reach none of them" "$(rows_of mike_app)$(rows_of mike_accounts)" ""
+is "none of the three has an administrator attribute or an object of its own, or is a member of a role but mike_app of service_role" "$(sql "$DATABASE_URL" "
+    select count(*) from pg_roles r where rolname in ('mike_app', 'mike_auth', 'mike_accounts') and (
+        rolsuper or rolcreaterole or rolcreatedb or rolreplication or (rolbypassrls and rolname <> 'mike_app')
+        or exists (select from pg_auth_members m where m.member = r.oid and not (r.rolname = 'mike_app' and m.roleid = 'service_role'::regrole))
+        or exists (select from pg_shdepend d where d.refclassid = 'pg_authid'::regclass and d.refobjid = r.oid and d.deptype = 'o'))")" 0
+for login in MIKE_DATABASE_URL MIKE_ACCOUNTS_DATABASE_URL; do
+    has "$login cannot read auth.users" "$(sql "${!login}" 'select * from auth.users')" "permission denied for schema auth"
+done
+for login in MIKE_AUTH_DATABASE_URL MIKE_ACCOUNTS_DATABASE_URL; do
+    has "$login cannot read the application's tables" "$(sql "${!login}" 'select * from public.projects')" "permission denied for table projects"
+done
+is "the backend would start with the three" "$(refusals)" ""
+CREATED="$(sql "$DATABASE_URL" "insert into auth.users (email, name) values ('proof@example.test', 'Proof') returning id")"
+is "the owner can, and the auth.users trigger creates the profile" \
+    "$(sql "$MIKE_DATABASE_URL" "select email, display_name from public.user_profiles")" "proof@example.test|Proof"
+# Without the sign-in's own functions, dropped in a transaction that rolls back.
+{
+    echo "begin;"
+    sql "$DATABASE_URL" "select 'drop function ' || oid::regprocedure || ';' from pg_proc where pronamespace = 'public'::regnamespace and proname like 'builtin%'"
+    echo "drop trigger builtin_user_row on auth.users; drop trigger builtin_address_changed on auth.users;"
+    cat "$ROOT/backend/scripts/schema-fingerprint.sql"
+    echo "rollback;"
+} | "$PSQL" "$DATABASE_URL" -XAtq -v ON_ERROR_STOP=1 -f - >"$WORK/builtin.txt"
+if [ -s "$WORK/builtin.txt" ] && diff -u "$WORK/fresh.txt" "$WORK/builtin.txt" >"$WORK/builtin.txt.diff"; then
+    pass "the application's schema is the same as with GoTrue"
+else
+    fail "the application's schema is the same as with GoTrue (see $WORK/builtin.txt.diff)"
+fi
+PG_CTL="$(dirname "$(sed 's/ "-D".*//' "$PG_DIRECT_DATA_DIR/pgdata/postmaster.opts")")/pg_ctl"
+bash "$STACK" down >/dev/null || fail "down exited non-zero"
+ports_closed && pass "down stops it" || fail "down stops it"
+
+# A copy of the server that follows it, as a failover setup has: it answers
+# every question the same, advisory locks included, and takes no writes.
+STANDBY_PORT=$((PG_DIRECT_PORT_BASE + 4))
+cp -R "$PG_DIRECT_DATA_DIR/pgdata" "$WORK/standby"
+touch "$WORK/standby/standby.signal"
+UP="$(bash "$STACK" up 2>&1)" || { echo "$UP"; fail "the second up exited non-zero"; exit 1; }
+only_postgres && pass "a later up needs no option to start Postgres alone" || fail "a later up needs no option to start Postgres alone"
+has "and changes nothing" "$UP" "Up to date."
+if "$PG_CTL" start -D "$WORK/standby" -l "$WORK/standby.log" -w -t 60 \
+    -o "-p $STANDBY_PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories=''" >/dev/null 2>&1; then
+    has "a standby answers" "$(sql "${MIKE_DATABASE_URL/:$PG_DIRECT_PORT_BASE\//:$STANDBY_PORT/}" "select 'recovering: ' || pg_is_in_recovery()")" "recovering: true"
+    # One at a time: a backend whose data login is refused asks nothing further.
+    for login in MIKE_DATABASE_URL MIKE_AUTH_DATABASE_URL MIKE_ACCOUNTS_DATABASE_URL; do
+        OUT="$(export "$login=${!login/:$PG_DIRECT_PORT_BASE\//:$STANDBY_PORT/}"; refusals)"
+        has "and the backend does not start on it with $login" "$OUT" "it reaches a standby server, which takes no writes; point $login at the primary"
+    done
+    "$PG_CTL" stop -D "$WORK/standby" -m immediate -w >/dev/null || fail "the standby did not stop"
+else
+    fail "the standby did not start (see $WORK/standby.log)"
+fi
+is "the account is still there, unconfirmed" "$(sql "$DATABASE_URL" 'select email, email_confirmed_at is null from auth.users')" "proof@example.test|t"
+OUT="$("$PSQL" "$DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -v gotrue_password=x -v mike_app_password=x -v authenticator_password=x -f "$PRELUDE" 2>&1)" &&
+    fail "the prelude refuses to prepare it for GoTrue" || has "the prelude refuses to prepare it for GoTrue" "$OUT" "built-in"
+bash "$STACK" reset >/dev/null || fail "reset exited non-zero"
+[ ! -e "$PG_DIRECT_DATA_DIR" ] && ports_closed && pass "reset deletes it" || fail "reset deletes it"
 
 if [ "$FAILED" = 0 ]; then echo "All checks passed."; else echo "Some checks FAILED." >&2; exit 1; fi

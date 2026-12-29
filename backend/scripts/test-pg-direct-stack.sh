@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Run every database-backed suite on both database drivers: supabase-js through
-# PostgREST, then DB_DRIVER=postgres on a stack that has no PostgREST.
+# Run every database-backed suite on both database drivers, and on both
+# sign-ins: supabase-js through PostgREST, then DB_DRIVER=postgres on a stack
+# that has no PostgREST, then AUTH_DRIVER=builtin on one that is Postgres alone.
 #
 #   npm run test:pg-direct:stack --prefix backend
 #
-# On both:
+# On each of the three:
 #   *.supabase.test.ts   the suites test-stack.sh and the stack-tests workflow
 #                        run, and the opt-in playbook crash recovery
+#   authContract         how people sign in, stay signed in and are signed out:
+#                        the same expectations of GoTrue and the built-in one
+# On the last, what only the built-in sign-in promises (*.pgdirect.test.ts in
+# src/lib/auth).
 # Once, because they talk to Postgres through psql and use no driver:
 #   the SQL and concurrency scripts of the schema-drift workflow
 #   *.postgres.test.ts   written for `docker exec`; a stand-in runs psql here
@@ -59,6 +64,11 @@ rest_status() {
     printf 'header = "apikey: %s"\n' "$SUPABASE_SECRET_KEY" |
         curl -s --noproxy '*' -m 5 -K - -o /dev/null -w '%{http_code}' "$SUPABASE_URL/rest/v1/"
 }
+# only_postgres: nothing on the ports GoTrue, PostgREST and the gateway take.
+only_postgres() {
+    local n
+    for n in 1 2 3; do ! (exec 3<>"/dev/tcp/127.0.0.1/$((PG_DIRECT_PORT_BASE + n))") 2>/dev/null || return 1; done
+}
 without_postgrest() {
     [ "$(rest_status)" = 502 ] && ! (exec 3<>"/dev/tcp/127.0.0.1/$((PG_DIRECT_PORT_BASE + 2))") 2>/dev/null
 }
@@ -106,6 +116,7 @@ driver_suites() {
     suites "$1" "${others[@]}"
     PLAYBOOK_REAL_REVIEW=1 PLAYBOOK_NATIVE_EVIDENCE_DIR="$WORK/$1-playbooks" \
         suites "$1" src/modules/playbooks/__tests__/playbookRecovery.supabase.test.ts
+    suites "$1" src/lib/auth/__tests__/authContract.supabase.test.ts
 }
 
 cd "$BACKEND"
@@ -167,5 +178,16 @@ without_postgrest || { echo "PostgREST still answers" >&2; exit 1; }
 DB_DRIVER=postgres driver_suites postgres
 without_postgrest || { echo "PostgREST came back during the run" >&2; exit 1; }
 echo "  ok   /rest/v1 answered 502 before and after, and nothing listened on PostgREST's port"
+
+echo "Suites with the built-in sign-in, on a new stack that is Postgres alone"
+bash "$STACK" reset >/dev/null
+bash "$STACK" up --builtin-auth
+unset SUPABASE_URL SUPABASE_SECRET_KEY SUPABASE_PUBLISHABLE_KEY
+load_settings
+only_postgres || { echo "Something listens on a port of GoTrue, PostgREST or the gateway" >&2; exit 1; }
+driver_suites builtin
+suites builtin src/lib/auth/builtin/__tests__/*.pgdirect.test.ts
+only_postgres || { echo "GoTrue, PostgREST or the gateway came up during the run" >&2; exit 1; }
+echo "  ok   nothing listened on the ports of GoTrue, PostgREST and the gateway, before or after"
 
 exit "$FAILED"

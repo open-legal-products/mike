@@ -1,3 +1,4 @@
+import { spawnSync } from "child_process";
 import fs from "fs";
 import path from "path";
 
@@ -51,11 +52,31 @@ export function readApiEnv(key: string): string | undefined {
     return undefined;
 }
 
+/** Whether the API signs people in itself, with no Supabase Auth (AUTH_DRIVER=builtin). */
+export const usesBuiltinAuth = () => readApiEnv("AUTH_DRIVER") === "builtin";
+
+/**
+ * The same through the operator's command, which is how accounts are made with
+ * the built-in sign-in. Needs a built backend, and DATABASE_URL to be the
+ * database owner's.
+ */
+function ensureBuiltinUser(email: string, password: string) {
+    const { status, stderr } = spawnSync(
+        "npm",
+        ["run", "--silent", "auth:admin", "--prefix", path.join(__dirname, "../backend"), "--", "create", email, "--confirmed"],
+        { input: password, encoding: "utf8" },
+    );
+    if (status !== 0 && !stderr.includes("already exists")) {
+        throw new Error(`Failed to create user ${email}: ${stderr}`);
+    }
+}
+
 /**
  * Idempotently create a confirmed Supabase user via the admin API. If the user
  * already exists the admin endpoint returns a 422 which we treat as success.
  */
 export async function ensureUser(email: string, password: string) {
+    if (usesBuiltinAuth()) return ensureBuiltinUser(email, password);
     const supabaseUrl =
         readApiEnv("SUPABASE_URL") ?? "http://127.0.0.1:54321";
     const serviceKey = readApiEnv("SUPABASE_SECRET_KEY");

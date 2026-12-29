@@ -777,6 +777,22 @@ describe("auth routes", () => {
     consoleError.mockRestore();
   });
 
+  // The built-in sign-in's answer to a session that has only given the password.
+  it("leaves the browser signed in when a sign-out everywhere takes the authenticator first", async () => {
+    authClient.auth.signOut.mockResolvedValue({ error: Object.assign(new Error("refused"), { status: 403, code: "insufficient_aal" }) });
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Origin", origin)
+      .send({ scope: "global" });
+
+    expect(response.status).toBe(403);
+    expect(response.body).toEqual({ code: "insufficient_aal", detail: "Verify with your authenticator app to continue." });
+    expect(clearRequestAuthCookies).not.toHaveBeenCalled();
+    // A refusal is not an outage.
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
   it("answers 204 for a sign-out everywhere that Auth accepted", async () => {
     authClient.auth.signOut.mockResolvedValue({ error: null });
 

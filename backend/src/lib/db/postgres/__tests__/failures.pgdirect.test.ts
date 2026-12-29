@@ -12,6 +12,7 @@ import { connect, connectDisposable, copyDatabase, describeStack, openStack, PRI
 const count = (db: Db) => db.from("projects").select("id", { count: "exact", head: true });
 const slept = async (db: Db) => (await db.from("zz_nokey").select("b").eq("b", "slept")).data;
 
+// The login every deployment has. What the built-in sign-in's are asked is in lib/auth/builtin/__tests__.
 describeStack("the direct driver when the database fails", () => {
   let stack: Stack;
   let proxy: Proxy;
@@ -492,6 +493,15 @@ describeStack("the direct driver when the database fails", () => {
       } finally {
         await direct.query("drop schema zz_tools cascade");
       }
+    });
+
+    it("can tell a database from a copy of it", async () => {
+      // stack.directUrl is a file-level copy of the other driver's database.
+      const [one, same, copy] = [open(), open(), open({ connectionString: settings.appUrl })];
+      expect(await one.sharesDatabaseWith(same)).toBe(true);
+      expect(await one.sharesDatabaseWith(copy)).toBe(false);
+      expect(await copy.sharesDatabaseWith(one)).toBe(false);
+      expect(await Promise.all([one.sharesDatabaseWith(same), same.sharesDatabaseWith(one), copy.sharesDatabaseWith(same)])).toEqual([true, true, false]);
     });
 
     it("refuses a role that row-level security applies to, and one with other defaults", async () => {

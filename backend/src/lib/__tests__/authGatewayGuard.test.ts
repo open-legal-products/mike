@@ -107,6 +107,10 @@ describe("auth gateway boot guard", () => {
     expect(
       await probeAuthGateway({ ...compose, AUTH_GATEWAY_GUARD: "off" }, { fetchImpl }),
     ).toEqual({ status: "not-applicable" });
+    // docker-compose.yml gives a new install the same address, and runs no gateway.
+    expect(
+      await probeAuthGateway({ ...compose, AUTH_DRIVER: "builtin" }, { fetchImpl }),
+    ).toEqual({ status: "not-applicable" });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

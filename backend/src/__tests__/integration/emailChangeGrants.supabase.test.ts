@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as operator from "../../lib/auth/builtin/operator";
+import { authDriver } from "../../lib/auth/driver";
 import type { Db } from "../../lib/db";
 import { stackAccounts, stackDb } from "../helpers/stack";
 
 // What follows an account to a new address (handle_user_email_updated in
 // schema.sql), changed the way whoever runs the deployment changes one:
-// GoTrue's admin API.
+// GoTrue's admin API, or the function behind `npm run auth:admin -- set-email`.
 // Gated like the other suites: it runs only against a real (local) stack.
 const ready = process.env.SUPABASE_TEST_URL && process.env.SUPABASE_TEST_SERVICE_ROLE_KEY && process.env.SUPABASE_TEST_DB_URL;
 
@@ -33,7 +35,12 @@ const SHARES = [
     made.push(data.user.id);
     return data.user.id;
   }
-  async function changeAddress(id: string, to: string) {
+  /** `confirmed`: whether whoever runs the deployment vouches for the new address. GoTrue's call here never says. */
+  async function changeAddress(id: string, from: string, to: string, confirmed: boolean) {
+    if (authDriver() === "builtin") {
+      expect(await operator.setEmail(owner, from, to, confirmed)).toBe(id);
+      return;
+    }
     const { error } = await stackAccounts().updateUserById(id, { email: to });
     if (error) throw error;
   }
@@ -87,26 +94,27 @@ const SHARES = [
     const [from, to] = [address("ada"), address("ada-new")];
     const id = await account(from, true);
     await share(from, "editor");
-    await changeAddress(id, to);
+    await changeAddress(id, from, to, true);
     expect(await rolesOf(from, to)).toEqual({ [from]: {}, [to]: everywhere("editor") });
 
     // Somebody had shared all of it with the third address too, for less.
     const third = address("ada-third");
     await share(third, "viewer");
-    await changeAddress(id, third);
+    await changeAddress(id, to, third, true);
     expect(await rolesOf(to, third)).toEqual({ [to]: {}, [third]: everywhere("editor") });
   });
 
   it("goes on with it when the new address is corrected, and is not left at the one in between", async () => {
     // GoTrue leaves an account confirmed when an administrator changes its
-    // address, so nothing is ever moved to an address and then stuck there.
+    // address, and the built-in command replaces a confirmed address only by
+    // another one, so nothing is ever moved to an address and then stuck there.
     const [from, mistyped, right] = [address("eve"), address("eve-mistyped"), address("eve-right")];
     const id = await account(from, true);
     await share(from, "owner");
-    await changeAddress(id, mistyped);
+    await changeAddress(id, from, mistyped, true);
     const { rows } = await owner.query("select email_confirmed_at is not null as confirmed from auth.users where id = $1", [id]);
     expect(rows).toEqual([{ confirmed: true }]);
-    await changeAddress(id, right);
+    await changeAddress(id, mistyped, right, true);
     await account(mistyped, true);
     expect(await rolesOf(from, mistyped, right)).toEqual({ [from]: {}, [mistyped]: {}, [right]: everywhere("owner") });
   });
@@ -115,7 +123,7 @@ const SHARES = [
     const [claimed, own] = [address("partner"), address("mallory")];
     const id = await account(claimed, false);
     await share(claimed, "owner");
-    await changeAddress(id, own);
+    await changeAddress(id, claimed, own, false);
     expect(await rolesOf(claimed, own)).toEqual({ [claimed]: everywhere("owner"), [own]: {} });
     expect((await db.from("user_profiles").select("email").eq("user_id", id).single()).data).toEqual({ email: own });
     // Whoever really has the address finds it all there.
@@ -124,14 +132,56 @@ const SHARES = [
     expect((await rolesOf(claimed))[claimed]).toEqual(everywhere("owner"));
   });
 
+  // The built-in driver's command. A confirmed address given up for one nobody
+  // had checked took the shares there, to whoever has it, and correcting the
+  // mistake then left them behind.
+  it("stays with the last confirmed address through a typo, however it is corrected", async () => {
+    if (authDriver() !== "builtin") return;
+    const setEmail = (from: string, to: string, confirmed: boolean) => operator.setEmail(owner, from, to, confirmed);
+    const confirm = (email: string, confirmed: boolean) => operator.setConfirmed(owner, email, confirmed);
+    const start = async () => {
+      const [from, typo, right] = [address("vera"), address("vear"), address("vera-new")];
+      const id = await account(from, true);
+      await share(from, "owner");
+      return { from, typo, right, id };
+    };
+
+    // Not confirmed: refused, and nothing has changed.
+    const one = await start();
+    await expect(setEmail(one.from, one.typo, false)).rejects.toMatchObject({ code: "55000" });
+    expect(await rolesOf(one.from, one.typo)).toEqual({ [one.from]: everywhere("owner"), [one.typo]: {} });
+    expect((await owner.query("select email, email_confirmed_at is not null as confirmed from auth.users where id = $1", [one.id])).rows)
+      .toEqual([{ email: one.from, confirmed: true }]);
+    await setEmail(one.from, one.right, true);
+    expect(await rolesOf(one.from, one.right)).toEqual({ [one.from]: {}, [one.right]: everywhere("owner") });
+
+    // Vouched for by mistake: the account is the typo's until it is corrected,
+    // and takes everything with it when it is.
+    const two = await start();
+    await setEmail(two.from, two.typo, true);
+    await setEmail(two.typo, two.right, true);
+    expect(await rolesOf(two.from, two.typo, two.right)).toEqual({ [two.from]: {}, [two.typo]: {}, [two.right]: everywhere("owner") });
+
+    // The confirmation withdrawn first: then nothing moves until somebody
+    // confirms again, and never to the typo.
+    const three = await start();
+    await confirm(three.from, false);
+    await setEmail(three.from, three.typo, false);
+    await setEmail(three.typo, three.right, false);
+    await confirm(three.right, true);
+    expect(await rolesOf(three.from, three.typo, three.right)).toEqual({ [three.from]: everywhere("owner"), [three.typo]: {}, [three.right]: {} });
+  });
+
   it("is not deleted either when an account that only claimed the address loses it", async () => {
     const [claimed, confirmed] = [address("claimed"), address("confirmed")];
     const [claimant, holder] = [await account(claimed, false), await account(confirmed, true)];
     await share(claimed, "viewer");
     await share(confirmed, "viewer");
-    // GoTrue does this to an account that goes on with a phone number alone.
+    // GoTrue does this to an account that goes on with a phone number alone;
+    // the built-in accounts always have an address, except in this transaction.
     await owner.query("begin");
     try {
+      if (authDriver() === "builtin") await owner.query("alter table auth.users alter column email drop not null");
       await owner.query("update auth.users set email = null where id = any($1::uuid[])", [[claimant, holder]]);
       for (const { table, email } of SHARES) {
         const { rows } = await owner.query(`select ${email} as email from public.${table} where ${email} = any($1)`, [[claimed, confirmed]]);

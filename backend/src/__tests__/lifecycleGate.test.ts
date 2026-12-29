@@ -23,6 +23,7 @@ const backendRoot = path.resolve(__dirname, "..", "..");
 const STUB_DATABASE = {
     DB_DRIVER: "supabase",
     MIKE_DATABASE_URL: "",
+    AUTH_DRIVER: "supabase",
     SUPABASE_SECRET_KEY: "not-a-real-key",
 };
 let probes = 0;

@@ -1,11 +1,12 @@
 // Prove that background jobs work without PostgREST: two compiled worker
 // processes on one queue, failures, a killed worker, and Postgres going away.
 //
-//   npm run test:pg-direct:worker --prefix backend [-- --driver=supabase]
+//   npm run test:pg-direct:worker --prefix backend [-- --driver=supabase | --auth=builtin]
 //
 // Builds nothing: run `npm run build --prefix backend` first. Starts its own
 // stack on ports from PG_DIRECT_TEST_PORT_BASE (default 29820) and deletes it.
-// The same checks run on the supabase driver, for comparison.
+// The same checks run on the supabase driver, for comparison, and with the
+// built-in sign-in, where that stack is Postgres and nothing else.
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -15,8 +16,10 @@ import path from "node:path";
 import { docx, openApp, sleep, suspiciousLines, until } from "./lib/pg-direct-app.mjs";
 
 const driver = process.argv.includes("--driver=supabase") ? "supabase" : "postgres";
+const auth = process.argv.includes("--auth=builtin") ? "builtin" : "supabase";
 const app = await openApp({
   driver,
+  auth,
   portBase: Number(process.env.PG_DIRECT_TEST_PORT_BASE ?? 29820),
   // The runner's shortest poll, so the run is short.
   extraEnv: { DB_JOBS_POLL_MS: "250" },
@@ -107,7 +110,10 @@ try {
   assert.ok(versions.every((version) => version.job), "a new document version queues its text extraction");
 
   await check("a worker that cannot reach sign-in stops before it claims a job", async () => {
-    const refused = await app.startWorker("worker-unconfigured", { SUPABASE_URL: "" }).then(
+    // With the built-in sign-in there is nothing to reach; a worker set to
+    // look for GoTrue's accounts in this database is the same mistake.
+    const wrong = auth === "builtin" ? { AUTH_DRIVER: "", SUPABASE_URL: "http://127.0.0.1:9", SUPABASE_SECRET_KEY: "unused" } : { SUPABASE_URL: "" };
+    const refused = await app.startWorker("worker-unconfigured", wrong).then(
       () => null,
       (error) => error,
     );
@@ -126,11 +132,12 @@ try {
   await check("worker processes hold only what the worker role is granted", async () => {
     for (const worker of [one, two]) {
       const names = await app.environmentOf(worker);
-      for (const withheld of ["DATABASE_URL", "SUPABASE_TEST_DB_URL", "SUPABASE_TEST_SERVICE_ROLE_KEY", "SUPABASE_PUBLISHABLE_KEY", "AUTH_HANDOFF_ENCRYPTION_SECRET"]) {
+      for (const withheld of ["DATABASE_URL", "SUPABASE_TEST_DB_URL", "SUPABASE_TEST_SERVICE_ROLE_KEY", "SUPABASE_PUBLISHABLE_KEY", "AUTH_HANDOFF_ENCRYPTION_SECRET", "AUTH_SESSION_SECRET", "MIKE_AUTH_DATABASE_URL"]) {
         assert.ok(!names.has(withheld), `${worker.name} was given ${withheld}`);
       }
       assert.equal(names.has("MIKE_DATABASE_URL"), driver === "postgres");
-      for (const name of ["SUPABASE_URL", "SUPABASE_SECRET_KEY"]) assert.ok(names.has(name), name);
+      assert.equal(names.has("MIKE_ACCOUNTS_DATABASE_URL"), auth === "builtin");
+      for (const name of ["SUPABASE_URL", "SUPABASE_SECRET_KEY"]) assert.equal(names.has(name), auth === "supabase", name);
       assert.ok(names.has("SENTRY_DISABLED"));
       assert.match(worker.text(), /\[sentry\] disabled/);
     }
@@ -189,19 +196,43 @@ try {
         )
       )[0];
     for (const user of [leaving, staying]) await sql("insert into public.projects (user_id, name) values ($1, 'Matter')", [user]);
+    // As the API queues it. With the built-in sign-in, on the login that records
+    // the request where the queue's own login cannot write.
+    const request = async (user, email) =>
+      auth === "builtin"
+        ? (await app.sqlAs("MIKE_ACCOUNTS_DATABASE_URL", "select public.builtin_auth_request_deletion($1) as id", [user]))[0].id
+        : enqueue("account.delete", { userId: user, userEmail: email });
+    if (auth === "builtin") {
+      // All that mike_app can write is not enough to have an account deleted.
+      const forge = (user) =>
+        app.sqlAs("MIKE_DATABASE_URL", "insert into public.db_jobs (kind, payload) values ('account.delete', $1) returning id", [JSON.stringify({ userId: user })]);
+      const refused = await settled((await forge(staying))[0].id, "failed");
+      assert.equal(refused.last_error, "This job is not a deletion the account asked for");
+      assert.equal(refused.attempts, 1);
+      assert.deepEqual({ ...(await counts(staying)) }, { accounts: 1, profiles: 1, projects: 1 });
+    }
     // Shares are the address's, not the account's.
     const [{ id: matter }] = await sql("select id from public.projects where user_id = $1", [staying]);
-    await sql("insert into public.project_access_grants (project_id, email, role) values ($1, 'leaving@example.com', 'editor')", [matter]);
-    const first = await enqueue("account.delete", { userId: leaving, userEmail: "leaving@example.com" });
+    const share = () => sql("insert into public.project_access_grants (project_id, email, role) values ($1, 'leaving@example.com', 'editor')", [matter]);
+    const shared = async () => (await sql("select count(*)::int as n from public.project_access_grants where project_id = $1", [matter]))[0].n;
+    await share();
+    const first = await request(leaving, "leaving@example.com");
     const row = await settled(first, "done", 60_000);
     assert.equal(row.last_error, null);
     assert.deepEqual({ ...(await counts(leaving)) }, { accounts: 0, profiles: 0, projects: 0 });
     assert.deepEqual({ ...(await counts(staying)) }, { accounts: 1, profiles: 1, projects: 1 });
-    const [{ shares }] = await sql("select count(*)::int as shares from public.project_access_grants where project_id = $1", [matter]);
-    assert.equal(shares, 0, "what was shared with the account");
+    assert.equal(await shared(), 0, "what was shared with the account");
+    // By the time it runs again the address is somebody else's. The queue's row
+    // still names it, or whoever can write the queue sees to it that it does.
+    if (auth === "builtin") {
+      await app.createAccount({ email: "leaving@example.com", password: randomUUID(), name: "next" });
+      await share();
+      await sql("update public.db_jobs set payload = payload || '{\"userEmail\": \"leaving@example.com\"}' where id = $1", [first]);
+    }
     // Run again, as after a crash that lost the result: nothing left to do.
     await sql("update public.db_jobs set status = 'pending', attempts = 0, run_at = now(), finished_at = null where id = $1", [first]);
     assert.equal((await settled(first, "done", 60_000)).last_error, null);
+    if (auth === "builtin") assert.equal(await shared(), 1, "what is shared with the address's new owner");
   });
 
   // --- Failures ---------------------------------------------------------------
@@ -335,6 +366,16 @@ try {
     assert.match(refused?.message ?? "it started", /exited with code 1/);
   });
 
+  await check("a worker refuses to start with a login that can do more than its job", async () => {
+    if (auth !== "builtin") return "not applicable to this sign-in";
+    // The API's login where the worker's belongs, and one that was granted too much.
+    const refusal = (name, extra) => app.startWorker(name, extra).then(() => "it started", (error) => error.message);
+    assert.match(await refusal("worker-auth", { MIKE_ACCOUNTS_DATABASE_URL: app.settings.MIKE_AUTH_DATABASE_URL }), /exited with code 1/);
+    await sql("grant execute on function public.builtin_auth_get_user(uuid) to mike_app");
+    assert.match(await refusal("worker-granted", {}), /exited with code 1/);
+    await sql("revoke execute on function public.builtin_auth_get_user(uuid) from mike_app");
+  });
+
   await app.assertDriver();
   // Outside the outage, no line may name PostgREST or an unsupported call.
   const lines = [one, two].flatMap((worker) => suspiciousLines(worker.text()));
@@ -346,5 +387,5 @@ try {
   const kept = await app.close({ keep: failed });
   if (kept) console.log(`Logs are in ${kept}`);
 }
-console.log(failed ? "FAILED" : `All worker checks passed on DB_DRIVER=${driver}`);
+console.log(failed ? "FAILED" : `All worker checks passed on DB_DRIVER=${driver}${auth === "builtin" ? " AUTH_DRIVER=builtin, with only Postgres running" : ""}`);
 process.exit(failed ? 1 : 0);

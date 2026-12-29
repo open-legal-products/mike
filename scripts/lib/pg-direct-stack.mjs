@@ -40,6 +40,11 @@ function printSecrets() {
     JWT_SECRET: jwtSecret,
     ANON_KEY: roleToken("anon", jwtSecret),
     SERVICE_ROLE_KEY: roleToken("service_role", jwtSecret),
+    // The backend's own, where it signs people in itself (up --builtin-auth).
+    MIKE_AUTH_PASSWORD: password(),
+    MIKE_ACCOUNTS_PASSWORD: password(),
+    AUTH_SESSION_SECRET: password(),
+    USER_API_KEYS_ENCRYPTION_SECRET: password(),
   };
   for (const [name, value] of Object.entries(secrets)) {
     process.stdout.write(`${name}=${value}\n`);
