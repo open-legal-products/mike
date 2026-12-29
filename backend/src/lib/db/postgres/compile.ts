@@ -351,6 +351,12 @@ function writeSql(catalog: Catalog, statement: Exclude<Statement, { verb: "selec
       }
     }
   }
+  // A chain that lost its filters would otherwise write every row of the table,
+  // and this login may write them all. Supabase refuses the same statement, in
+  // the same words (its `safeupdate` extension).
+  if ((statement.verb === "update" || statement.verb === "delete") && !setsNothing && statement.filters.length === 0) {
+    throw new StatementError({ code: "21000", message: `${statement.verb.toUpperCase()} requires a WHERE clause` }, 400);
+  }
   if (!setsNothing) {
     write += `${where(statement.filters.map((filter) => table.filter(filter)))} RETURNING ${returning}`;
   }
