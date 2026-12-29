@@ -1,5 +1,6 @@
 // Credentials for the providers whose keys only work together with a
-// non-secret setting: Amazon Bedrock (an API key scoped to an AWS region),
+// non-secret setting: Amazon Bedrock (an API key, or for the deployment an
+// IAM access key, scoped to an AWS region),
 // Azure OpenAI and Azure AI Foundry (an API key scoped to one Azure resource),
 // Google Vertex AI (a service-account key used in one location) and a user's
 // own OpenAI-compatible endpoint (a key for one base URL).
@@ -14,7 +15,15 @@ import { canonicalHostname, isBlockedHostname } from "../mcp/types";
 import { isBlockedIp } from "../privateIp";
 import type { ProviderSettings, UserApiKeys } from "./types";
 
-export type BedrockCredentials = { apiKey: string; region: string };
+/** An IAM access key, signed with SigV4; only ever the deployment's own. */
+export type BedrockAccessKey = {
+    accessKeyId: string;
+    secretAccessKey: string;
+    sessionToken?: string;
+};
+export type BedrockCredentials =
+    | { apiKey: string; region: string }
+    | (BedrockAccessKey & { region: string });
 export type AzureCredentials = { apiKey: string; endpoint: string };
 export type AzureFoundryCredentials = { apiKey: string; endpoint: string };
 export type VertexServiceAccount = {
@@ -312,6 +321,23 @@ export function envBedrockApiKey(): string | null {
     return process.env.AWS_BEARER_TOKEN_BEDROCK?.trim() || null;
 }
 
+/**
+ * The deployment's IAM access key for Bedrock, from Bedrock's own variables.
+ * The standard AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are never read: a
+ * deployment may hold those for object storage, not for model calls.
+ */
+export function envBedrockAccessKey(): BedrockAccessKey | null {
+    const accessKeyId = process.env.BEDROCK_AWS_ACCESS_KEY_ID?.trim();
+    const secretAccessKey = process.env.BEDROCK_AWS_SECRET_ACCESS_KEY?.trim();
+    if (!accessKeyId || !secretAccessKey) return null;
+    const sessionToken = process.env.BEDROCK_AWS_SESSION_TOKEN?.trim();
+    return {
+        accessKeyId,
+        secretAccessKey,
+        ...(sessionToken ? { sessionToken } : {}),
+    };
+}
+
 export function envBedrockRegion(): string | null {
     return normalizeAwsRegion(
         process.env.BEDROCK_AWS_REGION?.trim() || process.env.AWS_REGION,
@@ -351,11 +377,33 @@ export function envVertexCredentials(): VertexCredentials | null {
     return account && location ? { ...account, location } : null;
 }
 
-/** The deployment's own Bedrock credentials, when both halves are set. */
+/**
+ * The deployment's own Bedrock credentials, when a key and the region are
+ * both set. An API key wins over an access key when both are configured.
+ */
 export function envBedrockCredentials(): BedrockCredentials | null {
-    const apiKey = envBedrockApiKey();
     const region = envBedrockRegion();
-    return apiKey && region ? { apiKey, region } : null;
+    if (!region) return null;
+    const apiKey = envBedrockApiKey();
+    if (apiKey) return { apiKey, region };
+    const accessKey = envBedrockAccessKey();
+    return accessKey ? { ...accessKey, region } : null;
+}
+
+/** Whether two sets of Bedrock credentials are the same key in the same region. */
+export function sameBedrockCredentials(
+    a: BedrockCredentials,
+    b: BedrockCredentials,
+): boolean {
+    if (a.region !== b.region) return false;
+    if ("apiKey" in a || "apiKey" in b) {
+        return "apiKey" in a && "apiKey" in b && a.apiKey === b.apiKey;
+    }
+    return (
+        a.accessKeyId === b.accessKeyId &&
+        a.secretAccessKey === b.secretAccessKey &&
+        a.sessionToken === b.sessionToken
+    );
 }
 
 /** The deployment's own Azure OpenAI credentials, when both halves are set. */
@@ -383,14 +431,16 @@ function userTurnedAway(
 /**
  * Bedrock credentials for a request. A key in `apiKeys` must arrive with its
  * region; a key without one is unusable rather than paired with the
- * environment's region.
+ * environment's region. The environment's own entry is read again from the
+ * environment, because a deployment's access key is more than the one
+ * string `apiKeys` holds for it.
  */
 export function bedrockCredentials(
     apiKeys?: UserApiKeys,
 ): BedrockCredentials | null {
     if (userTurnedAway(apiKeys, "bedrock")) return null;
     const apiKey = apiKeys?.bedrock?.trim();
-    if (apiKey) {
+    if (apiKey && apiKeys?.keySources?.bedrock !== "env") {
         const region = normalizeAwsRegion(
             apiKeys?.providerSettings?.bedrock?.region,
         );

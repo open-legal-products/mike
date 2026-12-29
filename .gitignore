@@ -36,3 +36,7 @@ backend/supabase/*
 
 # Local review artifact; it is a nested repository, not application source.
 /pr-267-analysis-site/
+
+# Aspire CLI state (package restore cache, generated settings). The AppHost
+# lives in aspire-apphost/, whose own .gitignore covers its generated SDK.
+/.aspire/
