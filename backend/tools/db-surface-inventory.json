@@ -1,0 +1,2306 @@
+{
+  "generatedBy": "backend/tools/db-surface-inventory.mjs",
+  "handleMembers": {
+    "from": 747,
+    "rpc": 112
+  },
+  "builderMethods": {
+    "verbs": {
+      "delete": 100,
+      "insert": 50,
+      "select": 536,
+      "update": 141,
+      "upsert": 21
+    },
+    "filters": {
+      "eq": 935,
+      "filter": 26,
+      "gt": 12,
+      "gte": 3,
+      "ilike": 1,
+      "in": 174,
+      "is": 74,
+      "lt": 23,
+      "lte": 7,
+      "neq": 12,
+      "not": 20,
+      "or": 14
+    },
+    "modifiers": {
+      "limit": 37,
+      "maybeSingle": 159,
+      "order": 70,
+      "range": 12,
+      "single": 88,
+      "throwOnError": 1
+    }
+  },
+  "options": {
+    "order.ascending=false": 24,
+    "order.ascending=q.sortDirection === \"asc\"": 1,
+    "order.ascending=true": 42,
+    "order.nullsFirst=false": 2,
+    "select.count=exact": 3,
+    "select.head=true": 2,
+    "upsert.ignoreDuplicates=true": 4
+  },
+  "onConflictTargets": {
+    "chat_id,email": 1,
+    "connector_id": 3,
+    "connector_id,tool_name": 1,
+    "id": 2,
+    "job_id,memory_file_id": 1,
+    "org_id": 1,
+    "org_id,provider": 1,
+    "playbook_id,shared_with_email": 1,
+    "playbook_id,user_id": 2,
+    "project_id": 1,
+    "project_id,email": 1,
+    "project_id,user_id": 2,
+    "skill_id,shared_with_email": 1,
+    "skill_id,user_id": 2,
+    "tabular_review_id,email": 1,
+    "user_id": 2,
+    "user_id,client_document_id": 1,
+    "user_id,org_id": 1,
+    "user_id,provider": 1,
+    "word_chat_message_id,block_index": 2
+  },
+  "tables": {
+    "active_org_members": 1,
+    "api_key_usage_daily": 2,
+    "audit_events": 6,
+    "auth_handoff_tickets": 3,
+    "chat_access_grants": 9,
+    "chat_messages": 18,
+    "chat_subagent_runs": 4,
+    "chats": 23,
+    "courtlistener_citation_index": 2,
+    "courtlistener_opinion_cluster_index": 2,
+    "db_jobs": 31,
+    "default_skill_installations": 4,
+    "document_edits": 9,
+    "document_version_texts": 2,
+    "document_versions": 31,
+    "documents": 79,
+    "google_workspace_oauth_states": 10,
+    "hidden_skills": 2,
+    "library_folders": 15,
+    "memory_consolidation_results": 3,
+    "memory_consolidation_states": 2,
+    "memory_conversation_activity": 1,
+    "memory_conversation_turn_leases": 1,
+    "memory_files": 12,
+    "mike_skill_assets": 4,
+    "mike_skills": 9,
+    "org_api_keys": 12,
+    "org_departure_archives": 2,
+    "org_invitations": 14,
+    "org_logos": 3,
+    "org_members": 28,
+    "org_router_models": 1,
+    "organizations": 22,
+    "playbook_imports": 15,
+    "playbook_org_access_overrides": 8,
+    "playbook_runs": 16,
+    "playbook_shares": 11,
+    "playbook_sources": 7,
+    "playbooks": 26,
+    "project_access_grants": 11,
+    "project_org_access_overrides": 10,
+    "project_subfolders": 18,
+    "projects": 24,
+    "quick_actions": 6,
+    "skill_open_source_submissions": 6,
+    "skill_org_access_overrides": 7,
+    "skill_shares": 9,
+    "skills": 24,
+    "tabular_cells": 27,
+    "tabular_review_access_grants": 8,
+    "tabular_review_chat_messages": 8,
+    "tabular_review_chats": 20,
+    "tabular_review_row_sources": 4,
+    "tabular_review_rows": 8,
+    "tabular_reviews": 35,
+    "upload_processing_jobs": 8,
+    "upload_session_files": 18,
+    "upload_sessions": 13,
+    "user_api_keys": 12,
+    "user_courtlistener_connections": 5,
+    "user_google_drive_tokens": 8,
+    "user_google_workspace_tokens": 8,
+    "user_mcp_connector_tools": 11,
+    "user_mcp_connectors": 11,
+    "user_mcp_oauth_states": 6,
+    "user_mcp_oauth_tokens": 9,
+    "user_mcp_tool_audit_logs": 2,
+    "user_profiles": 52,
+    "user_router_models": 2,
+    "word_chat_messages": 14,
+    "word_chats": 10,
+    "word_document_edits": 7,
+    "word_documents": 4
+  },
+  "selects": {
+    "distinct": 256,
+    "withoutColumns": 0,
+    "star": 115,
+    "embedded": {
+      "document_versions: text_revision,document_version_texts(extractor_version,source_revision,status,text_content,textless_page_count)": [
+        "src/lib/documentTextCache.ts"
+      ],
+      "org_invitations: *,organizations!inner(id)": [
+        "src/lib/orgs.ts"
+      ],
+      "org_members: id,org_id,role,organizations!inner(id)": [
+        "src/application/accounts/dataCleanup.ts"
+      ],
+      "org_members: org_id,organizations!inner(id)": [
+        "src/lib/providerCredentials/store.ts",
+        "src/lib/routerModels.ts",
+        "src/lib/workspace.ts"
+      ],
+      "org_members: org_id,role,organizations!inner(id)": [
+        "src/lib/access.ts",
+        "src/modules/playbooks/playbooks.operations.ts"
+      ],
+      "org_members: organizations!inner(id,name,deleted_at,purge_after)": [
+        "src/modules/orgs/orgs.lifecycle.ts"
+      ],
+      "org_members: role,organizations!inner(id)": [
+        "src/lib/access.ts"
+      ],
+      "org_members: user_id,role,organizations!inner(id)": [
+        "src/lib/orgs.ts"
+      ],
+      "user_mcp_connector_tools: *,user_mcp_connectors!inner(*)": [
+        "src/lib/mcp/servers.ts"
+      ],
+      "user_mcp_connector_tools: openai_tool_name,tool_name,title,description,input_schema,annotations,requires_confirmation,enabled,user_mcp_connectors!inner(id,user_id,org_id,name,enabled,read_only)": [
+        "src/lib/mcp/servers.ts"
+      ]
+    },
+    "otherSpecial": {},
+    "byTable": [
+      "(untraced): *",
+      "(untraced): id",
+      "(untraced): id,version_number,source,created_at,filename,file_type,size_bytes,page_count,textless_page_count",
+      "(untraced): provider",
+      "(untraced): title_model,tabular_model,memory_curator_model,subagent_model,subagent_reasoning,quick_actions_visible,response_details_visible,web_search",
+      "(untraced): user_id,display_name",
+      "(untraced): user_id,display_name,profile_photo",
+      "active_org_members: org_id,role",
+      "api_key_usage_daily: *",
+      "api_key_usage_daily: id",
+      "api_key_usage_daily: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "api_key_usage_daily: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "api_key_usage_daily: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "api_key_usage_daily: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "api_key_usage_daily: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "api_key_usage_daily: id,project_id",
+      "api_key_usage_daily: id,provider,settings,enabled,created_at,updated_at",
+      "api_key_usage_daily: id,tabular_review_id",
+      "api_key_usage_daily: id,user_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens",
+      "audit_events: *",
+      "audit_events: id",
+      "audit_events: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "audit_events: id,org_id,created_at,user_id,user_email,action,status,title,surface,project_id,chat_id,document_id,review_id,model,detail",
+      "audit_events: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "audit_events: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "audit_events: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "audit_events: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "audit_events: id,project_id",
+      "audit_events: id,provider,settings,enabled,created_at,updated_at",
+      "audit_events: id,tabular_review_id",
+      "auth_handoff_tickets: user_id,ticket_hash,request_id,origin,encrypted_session,session_iv,session_tag",
+      "chat_access_grants: *",
+      "chat_access_grants: chat_id",
+      "chat_access_grants: id",
+      "chat_access_grants: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "chat_access_grants: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "chat_access_grants: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "chat_access_grants: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "chat_access_grants: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "chat_access_grants: role",
+      "chat_messages: *",
+      "chat_messages: content",
+      "chat_messages: content,citations,created_at",
+      "chat_messages: created_at",
+      "chat_messages: files,skill,playbook",
+      "chat_messages: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "chat_messages: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "chat_messages: id,content,citations,author_user_id",
+      "chat_messages: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "chat_messages: id,role,content,author_user_id,memory_input_message_id,memory_eligible_at,memory_app_eligible_at,created_at",
+      "chat_messages: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "chat_messages: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "chat_subagent_runs: *",
+      "chat_subagent_runs: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "chat_subagent_runs: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "chat_subagent_runs: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "chat_subagent_runs: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "chat_subagent_runs: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "chat_subagent_runs: transcript,message_id",
+      "chats: *",
+      "chats: id",
+      "chats: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "chats: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "chats: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "chats: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "chats: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "chats: id,project_id",
+      "chats: id,provider,settings,enabled,created_at,updated_at",
+      "chats: id,tabular_review_id",
+      "chats: id,title",
+      "chats: id,title,model,reasoning_level",
+      "chats: id,title,model,reasoning_level,project_id,user_id,org_id",
+      "chats: id,user_id,project_id,org_id",
+      "chats: id,user_id,project_id,org_id,model",
+      "courtlistener_citation_index: cluster_id,volume,reporter,page",
+      "courtlistener_citation_index: volume,reporter,page",
+      "courtlistener_opinion_cluster_index: id,case_name,case_name_short,case_name_full,slug,date_filed,filepath_pdf_harvard",
+      "db_jobs: *",
+      "db_jobs: dedupe_key",
+      "db_jobs: id",
+      "db_jobs: id,kind,status,payload,result",
+      "db_jobs: id,payload",
+      "db_jobs: id,payload,created_at",
+      "db_jobs: id,result",
+      "db_jobs: id,status,payload,result",
+      "db_jobs: payload",
+      "default_skill_installations: *",
+      "default_skill_installations: id",
+      "default_skill_installations: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "default_skill_installations: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "default_skill_installations: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "default_skill_installations: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "default_skill_installations: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "default_skill_installations: id,project_id",
+      "default_skill_installations: id,provider,settings,enabled,created_at,updated_at",
+      "default_skill_installations: id,tabular_review_id",
+      "default_skill_installations: skill_id,default_key",
+      "document_edits: *",
+      "document_edits: id",
+      "document_edits: id,change_id,del_w_id,ins_w_id,deleted_text,inserted_text,context_before,context_after",
+      "document_edits: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "document_edits: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "document_edits: id,document_id,change_id,del_w_id,ins_w_id,status",
+      "document_edits: id,document_id,version_id,change_id,status,created_at,resolved_at",
+      "document_edits: id,document_id,version_number,source,filename,file_type,size_bytes,content_sha256,deleted_at,created_at",
+      "document_edits: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "document_edits: id,status",
+      "document_edits: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "document_edits: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "document_version_texts: version_id",
+      "document_versions: *",
+      "document_versions: filename",
+      "document_versions: filename,created_at",
+      "document_versions: id",
+      "document_versions: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "document_versions: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "document_versions: id,document_id",
+      "document_versions: id,document_id,storage_path,filename",
+      "document_versions: id,document_id,storage_path,pdf_storage_path,filename,file_type,size_bytes,page_count,textless_page_count,content_sha256",
+      "document_versions: id,document_id,storage_path,pdf_storage_path,version_number,filename,source,file_type,size_bytes,page_count,textless_page_count,text_revision",
+      "document_versions: id,document_id,version_id,change_id,status,created_at,resolved_at",
+      "document_versions: id,document_id,version_number",
+      "document_versions: id,document_id,version_number,source,filename,file_type,size_bytes,content_sha256,deleted_at,created_at",
+      "document_versions: id,file_type,deleted_at",
+      "document_versions: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "document_versions: id,storage_path",
+      "document_versions: id,storage_path,file_type,filename,content_sha256,text_revision,size_bytes,created_at",
+      "document_versions: id,storage_path,pdf_storage_path",
+      "document_versions: id,storage_path,pdf_storage_path,version_number,filename,source,file_type,size_bytes,page_count,textless_page_count,content_sha256,text_revision",
+      "document_versions: id,storage_path,pdf_storage_path,version_number,source,created_at,filename,file_type,size_bytes,page_count,content_sha256",
+      "document_versions: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "document_versions: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "document_versions: id,version_number",
+      "document_versions: id,version_number,source,created_at,filename,file_type,size_bytes,page_count,textless_page_count",
+      "document_versions: id,version_number,source,created_at,filename,file_type,size_bytes,page_count,textless_page_count,deleted_at,deleted_by",
+      "document_versions: storage_path,pdf_storage_path",
+      "document_versions: storage_path,pdf_storage_path,content_sha256",
+      "document_versions: storage_path,pdf_storage_path,version_number,filename,source,file_type,size_bytes,page_count,textless_page_count",
+      "document_versions: text_revision",
+      "document_versions: text_revision,document_version_texts(extractor_version,source_revision,status,text_content,textless_page_count)",
+      "document_versions: version_number,storage_path,filename",
+      "documents: *",
+      "documents: current_version_id",
+      "documents: current_version_id,user_id,project_id,org_id,skill_id",
+      "documents: id",
+      "documents: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "documents: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "documents: id,current_version_id",
+      "documents: id,current_version_id,project_id,folder_id,library_folder_id",
+      "documents: id,current_version_id,status,folder_id,created_at",
+      "documents: id,current_version_id,status,library_kind,user_id,project_id,org_id,skill_id",
+      "documents: id,current_version_id,user_id,project_id,org_id,skill_id",
+      "documents: id,org_id",
+      "documents: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "documents: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "documents: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "documents: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "documents: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "documents: id,org_id,skill_id",
+      "documents: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "documents: id,project_id",
+      "documents: id,project_id,skill_id,org_id",
+      "documents: id,project_id,status,current_version_id,created_at",
+      "documents: id,provider,settings,enabled,created_at,updated_at",
+      "documents: id,review_id",
+      "documents: id,skill_id",
+      "documents: id,skill_id,current_version_id,created_at",
+      "documents: id,skill_id,library_kind",
+      "documents: id,tabular_review_id",
+      "documents: id,user_id",
+      "documents: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "documents: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "documents: id,user_id,project_id,org_id,skill_id",
+      "documents: id,user_id,project_id,org_id,skill_id,current_version_id",
+      "documents: id,user_id,project_id,skill_id,org_id",
+      "google_workspace_oauth_states: *",
+      "google_workspace_oauth_states: id",
+      "hidden_skills: *",
+      "hidden_skills: id",
+      "hidden_skills: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "hidden_skills: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "hidden_skills: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "hidden_skills: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "hidden_skills: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "hidden_skills: id,project_id",
+      "hidden_skills: id,provider,settings,enabled,created_at,updated_at",
+      "hidden_skills: id,tabular_review_id",
+      "library_folders: *",
+      "library_folders: id",
+      "library_folders: id,name,parent_folder_id",
+      "library_folders: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "library_folders: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "library_folders: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "library_folders: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "library_folders: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "library_folders: id,parent_folder_id,org_id",
+      "library_folders: id,project_id",
+      "library_folders: id,provider,settings,enabled,created_at,updated_at",
+      "library_folders: id,tabular_review_id",
+      "library_folders: id,user_id,library_kind,parent_folder_id",
+      "memory_consolidation_results: outcome,revision",
+      "memory_consolidation_states: *",
+      "memory_conversation_activity: generation,quiet_until,deleted_at",
+      "memory_conversation_turn_leases: expires_at",
+      "memory_files: *",
+      "memory_files: id",
+      "memory_files: id,enabled,epoch,revision,content,content_sha256,size_bytes,status,last_source,updated_by,created_at,updated_at",
+      "memory_files: id,epoch",
+      "memory_files: project_id,content",
+      "memory_files: project_id,enabled",
+      "mike_skill_assets: filename,file_type,storage_path,size_bytes",
+      "mike_skill_assets: id,filename,file_type,size_bytes,created_at",
+      "mike_skill_assets: id,filename,file_type,storage_path",
+      "mike_skill_assets: id,mike_skill_id,filename,file_type,size_bytes,created_at",
+      "mike_skills: *",
+      "mike_skills: id",
+      "mike_skills: id,skill_key,pack_key,pack_title,pack_description,pack_version,version,title,description,type,contributors,language,practice,jurisdictions,active,updated_at",
+      "mike_skills: id,skill_key,title,prompt_md",
+      "mike_skills: id,type",
+      "org_api_keys: id",
+      "org_api_keys: id,provider,encrypted_key,iv,auth_tag,settings,enabled",
+      "org_api_keys: provider",
+      "org_api_keys: provider,settings,enabled",
+      "org_api_keys: settings",
+      "org_departure_archives: kind,item_id",
+      "org_invitations: *",
+      "org_invitations: *,organizations!inner(id)",
+      "org_invitations: id",
+      "org_invitations: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "org_invitations: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "org_invitations: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "org_invitations: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "org_invitations: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "org_invitations: id,project_id",
+      "org_invitations: id,provider,settings,enabled,created_at,updated_at",
+      "org_invitations: id,tabular_review_id",
+      "org_logos: content_type,data_base64,updated_at",
+      "org_logos: org_id",
+      "org_members: *",
+      "org_members: can_access_private_content",
+      "org_members: id",
+      "org_members: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "org_members: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "org_members: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "org_members: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "org_members: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "org_members: id,org_id,role,organizations!inner(id)",
+      "org_members: id,project_id",
+      "org_members: id,provider,settings,enabled,created_at,updated_at",
+      "org_members: id,tabular_review_id",
+      "org_members: id,user_id,role,created_at,can_access_private_content",
+      "org_members: org_id",
+      "org_members: org_id,organizations!inner(id)",
+      "org_members: org_id,role",
+      "org_members: org_id,role,organizations!inner(id)",
+      "org_members: organizations!inner(id,name,deleted_at,purge_after)",
+      "org_members: role",
+      "org_members: role,organizations!inner(id)",
+      "org_members: user_id",
+      "org_members: user_id,role",
+      "org_members: user_id,role,organizations!inner(id)",
+      "org_router_models: router,model_id",
+      "organizations: *",
+      "organizations: allow_member_deletes",
+      "organizations: allow_member_exports",
+      "organizations: allow_member_exports,allow_member_deletes",
+      "organizations: id",
+      "organizations: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "organizations: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "organizations: id,kind",
+      "organizations: id,name",
+      "organizations: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "organizations: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "organizations: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "organizations: kind",
+      "organizations: name",
+      "organizations: title_model,tabular_model,memory_curator_model,subagent_model,subagent_reasoning,quick_actions_visible,response_details_visible,web_search",
+      "playbook_imports: *",
+      "playbook_imports: id",
+      "playbook_imports: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "playbook_imports: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "playbook_imports: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "playbook_imports: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "playbook_imports: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "playbook_imports: id,project_id",
+      "playbook_imports: id,provider,settings,enabled,created_at,updated_at",
+      "playbook_imports: id,status,stage,error,filename,requested_name,playbook_id,started_at,completed_at,updated_at",
+      "playbook_imports: id,status,started_at,updated_at,target_updated_at",
+      "playbook_imports: id,tabular_review_id",
+      "playbook_org_access_overrides: id",
+      "playbook_org_access_overrides: id,user_id,role,assigned_by,created_at,updated_at",
+      "playbook_org_access_overrides: playbook_id,role",
+      "playbook_org_access_overrides: playbook_id,user_id,role",
+      "playbook_org_access_overrides: role",
+      "playbook_runs: *",
+      "playbook_runs: id",
+      "playbook_runs: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "playbook_runs: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "playbook_runs: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "playbook_runs: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "playbook_runs: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "playbook_runs: id,playbook_id",
+      "playbook_runs: id,playbook_id,document_id,status,error,started_at,updated_at",
+      "playbook_runs: id,playbook_id,document_name,status,error,started_at,updated_at,completed_at",
+      "playbook_runs: id,project_id",
+      "playbook_runs: id,provider,settings,enabled,created_at,updated_at",
+      "playbook_runs: id,status,error,started_at,updated_at,completed_at",
+      "playbook_runs: id,tabular_review_id",
+      "playbook_shares: *",
+      "playbook_shares: id",
+      "playbook_shares: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "playbook_shares: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "playbook_shares: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "playbook_shares: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "playbook_shares: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "playbook_shares: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "playbook_shares: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "playbook_shares: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "playbook_shares: id,project_id",
+      "playbook_shares: id,provider,settings,enabled,created_at,updated_at",
+      "playbook_shares: id,shared_with_email,role",
+      "playbook_shares: id,tabular_review_id",
+      "playbook_shares: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "playbook_shares: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "playbook_shares: playbook_id",
+      "playbook_shares: playbook_id,role",
+      "playbook_shares: playbook_id,shared_with_email",
+      "playbook_shares: role",
+      "playbook_shares: shared_with_email,role",
+      "playbook_sources: *",
+      "playbook_sources: filename,extracted_text",
+      "playbook_sources: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "playbook_sources: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "playbook_sources: id,filename,file_type,size_bytes,storage_key,text_length,created_at",
+      "playbook_sources: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "playbook_sources: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "playbook_sources: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "playbook_sources: storage_key",
+      "playbooks: *",
+      "playbooks: id",
+      "playbooks: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "playbooks: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "playbooks: id,name,user_id,org_id,visibility",
+      "playbooks: id,org_id",
+      "playbooks: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "playbooks: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "playbooks: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "playbooks: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "playbooks: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "playbooks: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "playbooks: id,project_id",
+      "playbooks: id,provider,settings,enabled,created_at,updated_at",
+      "playbooks: id,tabular_review_id",
+      "playbooks: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "playbooks: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "playbooks: org_id",
+      "playbooks: org_id,name",
+      "playbooks: source_storage_key",
+      "playbooks: source_storage_key,source_filename",
+      "project_access_grants: *",
+      "project_access_grants: id",
+      "project_access_grants: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "project_access_grants: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "project_access_grants: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "project_access_grants: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "project_access_grants: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "project_access_grants: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "project_access_grants: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "project_access_grants: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "project_access_grants: id,project_id",
+      "project_access_grants: id,provider,settings,enabled,created_at,updated_at",
+      "project_access_grants: id,tabular_review_id",
+      "project_access_grants: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "project_access_grants: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "project_access_grants: project_id",
+      "project_access_grants: role",
+      "project_access_grants: skill_id",
+      "project_org_access_overrides: id",
+      "project_org_access_overrides: id,user_id,role,assigned_by,created_at,updated_at",
+      "project_org_access_overrides: project_id",
+      "project_org_access_overrides: project_id,role",
+      "project_org_access_overrides: role",
+      "project_org_access_overrides: skill_id,role",
+      "project_org_access_overrides: user_id",
+      "project_subfolders: *",
+      "project_subfolders: id",
+      "project_subfolders: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "project_subfolders: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "project_subfolders: id,name,parent_folder_id",
+      "project_subfolders: id,name,parent_folder_id,project_id",
+      "project_subfolders: id,parent_folder_id",
+      "project_subfolders: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "project_subfolders: id,project_id",
+      "project_subfolders: id,project_id,parent_folder_id",
+      "project_subfolders: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "project_subfolders: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "projects: *",
+      "projects: id",
+      "projects: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "projects: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "projects: id,name",
+      "projects: id,name,cm_number,created_at",
+      "projects: id,name,org_id",
+      "projects: id,org_id",
+      "projects: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "projects: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "projects: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "projects: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "projects: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "projects: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "projects: id,project_id",
+      "projects: id,provider,settings,enabled,created_at,updated_at",
+      "projects: id,tabular_review_id",
+      "projects: id,user_id,org_id",
+      "projects: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "projects: id,user_id,org_id,visibility,archived_at",
+      "projects: id,user_id,org_id,visibility,name,cm_number,practice,created_at,updated_at",
+      "projects: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "projects: org_id",
+      "quick_actions: *",
+      "quick_actions: id",
+      "quick_actions: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "quick_actions: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "quick_actions: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "quick_actions: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "quick_actions: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "quick_actions: id,project_id",
+      "quick_actions: id,provider,settings,enabled,created_at,updated_at",
+      "quick_actions: id,tabular_review_id",
+      "skill_open_source_submissions: *",
+      "skill_open_source_submissions: id",
+      "skill_open_source_submissions: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "skill_open_source_submissions: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "skill_open_source_submissions: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "skill_open_source_submissions: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "skill_open_source_submissions: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "skill_open_source_submissions: id,project_id",
+      "skill_open_source_submissions: id,provider,settings,enabled,created_at,updated_at",
+      "skill_open_source_submissions: id,status,submitted_at,updated_at,reviewed_at",
+      "skill_open_source_submissions: id,tabular_review_id",
+      "skill_org_access_overrides: id",
+      "skill_org_access_overrides: id,user_id,role,assigned_by,created_at,updated_at",
+      "skill_org_access_overrides: project_id,role",
+      "skill_org_access_overrides: role",
+      "skill_org_access_overrides: skill_id,role",
+      "skill_shares: *",
+      "skill_shares: id",
+      "skill_shares: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "skill_shares: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "skill_shares: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "skill_shares: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "skill_shares: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "skill_shares: id,project_id",
+      "skill_shares: id,provider,settings,enabled,created_at,updated_at",
+      "skill_shares: id,shared_with_email,role,created_at",
+      "skill_shares: id,tabular_review_id",
+      "skill_shares: project_id",
+      "skill_shares: role",
+      "skill_shares: shared_with_email,role",
+      "skill_shares: skill_id",
+      "skills: *",
+      "skills: id",
+      "skills: id,org_id",
+      "skills: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "skills: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "skills: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "skills: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "skills: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "skills: id,project_id",
+      "skills: id,provider,settings,enabled,created_at,updated_at",
+      "skills: id,tabular_review_id",
+      "skills: id,user_id,org_id,visibility,archived_at,creator_authored",
+      "skills: id,user_id,org_id,visibility,title,type,practice,created_at",
+      "skills: id,user_id,title,type,org_id",
+      "skills: id,user_id,type",
+      "tabular_cells: *",
+      "tabular_cells: id",
+      "tabular_cells: id,column_index,status,content,generation_id",
+      "tabular_cells: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "tabular_cells: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "tabular_cells: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "tabular_cells: id,review_id,row_id,column_index,generation_id",
+      "tabular_cells: id,row_id,cache_revision",
+      "tabular_cells: id,row_id,column_index",
+      "tabular_cells: id,row_id,column_index,content",
+      "tabular_cells: id,row_id,column_index,status,content",
+      "tabular_cells: id,row_id,column_index,status,content,generation_id",
+      "tabular_cells: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "tabular_cells: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "tabular_cells: status,content",
+      "tabular_review_access_grants: *",
+      "tabular_review_access_grants: id",
+      "tabular_review_access_grants: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "tabular_review_access_grants: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "tabular_review_access_grants: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "tabular_review_access_grants: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "tabular_review_access_grants: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "tabular_review_access_grants: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "tabular_review_access_grants: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "tabular_review_access_grants: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "tabular_review_access_grants: id,project_id",
+      "tabular_review_access_grants: id,provider,settings,enabled,created_at,updated_at",
+      "tabular_review_access_grants: id,tabular_review_id",
+      "tabular_review_access_grants: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "tabular_review_access_grants: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "tabular_review_access_grants: role",
+      "tabular_review_chat_messages: *",
+      "tabular_review_chat_messages: created_at",
+      "tabular_review_chat_messages: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "tabular_review_chat_messages: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "tabular_review_chat_messages: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "tabular_review_chat_messages: id,role,content,annotations,created_at",
+      "tabular_review_chat_messages: id,role,content,author_user_id,memory_input_message_id,memory_eligible_at,memory_app_eligible_at,created_at",
+      "tabular_review_chat_messages: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "tabular_review_chat_messages: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "tabular_review_chats: *",
+      "tabular_review_chats: id",
+      "tabular_review_chats: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "tabular_review_chats: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "tabular_review_chats: id,model",
+      "tabular_review_chats: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "tabular_review_chats: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "tabular_review_chats: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "tabular_review_chats: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "tabular_review_chats: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "tabular_review_chats: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "tabular_review_chats: id,project_id",
+      "tabular_review_chats: id,provider,settings,enabled,created_at,updated_at",
+      "tabular_review_chats: id,review_id",
+      "tabular_review_chats: id,review_id,model",
+      "tabular_review_chats: id,review_id,user_id",
+      "tabular_review_chats: id,skill_id",
+      "tabular_review_chats: id,tabular_review_id",
+      "tabular_review_chats: id,title",
+      "tabular_review_chats: id,title,model,reasoning_level",
+      "tabular_review_chats: id,title,model,reasoning_level,created_at,updated_at,user_id",
+      "tabular_review_chats: id,title,model,reasoning_level,review_id,user_id",
+      "tabular_review_chats: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "tabular_review_chats: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "tabular_review_row_sources: *",
+      "tabular_review_row_sources: document_id",
+      "tabular_review_row_sources: row_id,document_id,sort_index",
+      "tabular_review_rows: *",
+      "tabular_review_rows: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "tabular_review_rows: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "tabular_review_rows: id,document_id",
+      "tabular_review_rows: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "tabular_review_rows: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "tabular_review_rows: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "tabular_reviews: *",
+      "tabular_reviews: columns_config,model,org_id",
+      "tabular_reviews: id",
+      "tabular_reviews: id,active_generation_id,generation_lease_expires_at",
+      "tabular_reviews: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "tabular_reviews: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "tabular_reviews: id,org_id",
+      "tabular_reviews: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "tabular_reviews: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "tabular_reviews: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "tabular_reviews: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "tabular_reviews: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "tabular_reviews: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "tabular_reviews: id,project_id",
+      "tabular_reviews: id,provider,settings,enabled,created_at,updated_at",
+      "tabular_reviews: id,tabular_review_id",
+      "tabular_reviews: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "tabular_reviews: id,user_id,project_id,org_id",
+      "tabular_reviews: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "tabular_reviews: id,user_id,project_id,org_id,columns_config,updated_at,active_generation_id,generation_lease_expires_at",
+      "tabular_reviews: user_id",
+      "upload_processing_jobs: id",
+      "upload_processing_jobs: id,attempts,locked_at",
+      "upload_processing_jobs: id,session_id,file_id",
+      "upload_processing_jobs: id,session_id,file_id,attempts,locked_by",
+      "upload_session_files: *",
+      "upload_session_files: id",
+      "upload_session_files: sealed_storage_path",
+      "upload_session_files: status,staging_storage_path,sealed_storage_path",
+      "upload_sessions: *",
+      "upload_sessions: id",
+      "upload_sessions: id,user_id,user_email,purpose,destination,status",
+      "user_api_keys: *",
+      "user_api_keys: id",
+      "user_api_keys: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "user_api_keys: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "user_api_keys: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "user_api_keys: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "user_api_keys: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "user_api_keys: id,project_id",
+      "user_api_keys: id,provider,encrypted_key,iv,auth_tag,settings,enabled",
+      "user_api_keys: id,provider,settings,enabled,created_at,updated_at",
+      "user_api_keys: id,tabular_review_id",
+      "user_api_keys: provider",
+      "user_api_keys: provider,settings,enabled",
+      "user_api_keys: settings",
+      "user_courtlistener_connections: *",
+      "user_courtlistener_connections: id",
+      "user_courtlistener_connections: id,enabled,encrypted_key,iv,auth_tag",
+      "user_courtlistener_connections: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "user_courtlistener_connections: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "user_courtlistener_connections: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "user_courtlistener_connections: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "user_courtlistener_connections: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "user_courtlistener_connections: id,project_id",
+      "user_courtlistener_connections: id,provider,settings,enabled,created_at,updated_at",
+      "user_courtlistener_connections: id,tabular_review_id",
+      "user_google_drive_tokens: *",
+      "user_google_drive_tokens: id",
+      "user_google_drive_tokens: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "user_google_drive_tokens: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "user_google_drive_tokens: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "user_google_drive_tokens: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "user_google_drive_tokens: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "user_google_drive_tokens: id,project_id",
+      "user_google_drive_tokens: id,provider,settings,enabled,created_at,updated_at",
+      "user_google_drive_tokens: id,tabular_review_id",
+      "user_google_drive_tokens: user_id",
+      "user_google_workspace_tokens: *",
+      "user_google_workspace_tokens: id",
+      "user_google_workspace_tokens: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "user_google_workspace_tokens: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "user_google_workspace_tokens: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "user_google_workspace_tokens: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "user_google_workspace_tokens: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "user_google_workspace_tokens: id,project_id",
+      "user_google_workspace_tokens: id,provider,settings,enabled,created_at,updated_at",
+      "user_google_workspace_tokens: id,tabular_review_id",
+      "user_google_workspace_tokens: user_id",
+      "user_mcp_connector_tools: *",
+      "user_mcp_connector_tools: *,user_mcp_connectors!inner(*)",
+      "user_mcp_connector_tools: connector_id",
+      "user_mcp_connector_tools: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "user_mcp_connector_tools: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "user_mcp_connector_tools: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "user_mcp_connector_tools: id,tool_name",
+      "user_mcp_connector_tools: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "user_mcp_connector_tools: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "user_mcp_connector_tools: openai_tool_name,tool_name,title,description,input_schema,annotations,requires_confirmation,enabled,user_mcp_connectors!inner(id,user_id,org_id,name,enabled,read_only)",
+      "user_mcp_connectors: *",
+      "user_mcp_connectors: id",
+      "user_mcp_connectors: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "user_mcp_connectors: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "user_mcp_connectors: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "user_mcp_connectors: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "user_mcp_connectors: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "user_mcp_connectors: id,project_id",
+      "user_mcp_connectors: id,provider,settings,enabled,created_at,updated_at",
+      "user_mcp_connectors: id,tabular_review_id",
+      "user_mcp_oauth_states: *",
+      "user_mcp_oauth_states: encrypted_state_config,state_config_iv,state_config_tag",
+      "user_mcp_oauth_tokens: *",
+      "user_mcp_oauth_tokens: connector_id,expires_at",
+      "user_mcp_tool_audit_logs: *",
+      "user_mcp_tool_audit_logs: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "user_mcp_tool_audit_logs: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "user_mcp_tool_audit_logs: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "user_mcp_tool_audit_logs: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "user_mcp_tool_audit_logs: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "user_profiles: *",
+      "user_profiles: account_deletion_requested_at",
+      "user_profiles: custom_instructions",
+      "user_profiles: display_name",
+      "user_profiles: display_name,email",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,message_credits_used,credits_reset_date,tier,title_model,tabular_model,mfa_on_login,legal_research_us,quick_actions_visible",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,message_credits_used,credits_reset_date,tier,title_model,tabular_model,mfa_on_login,legal_research_us,quick_actions_visible,profile_photo",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,last_selected_chat_model,last_selected_reasoning_level,mfa_on_login,legal_research_us,quick_actions_visible,dark_mode",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,last_selected_chat_model,last_selected_reasoning_level,mfa_on_login,legal_research_us,quick_actions_visible,dark_mode,profile_photo",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,last_selected_chat_model,mfa_on_login,legal_research_us,quick_actions_visible,dark_mode",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,last_selected_chat_model,mfa_on_login,legal_research_us,quick_actions_visible,dark_mode,profile_photo",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,memory_curator_model,last_selected_chat_model,last_selected_reasoning_level,mfa_on_login,legal_research_us,quick_actions_visible,dark_mode,project_memory_default",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,memory_curator_model,last_selected_chat_model,last_selected_reasoning_level,mfa_on_login,legal_research_us,quick_actions_visible,dark_mode,project_memory_default,profile_photo",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,memory_curator_model,subagent_model,subagent_reasoning,last_selected_chat_model,last_selected_reasoning_level,mfa_on_login,legal_research_us,quick_actions_visible,dark_mode,project_memory_default",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,memory_curator_model,subagent_model,subagent_reasoning,last_selected_chat_model,last_selected_reasoning_level,mfa_on_login,legal_research_us,quick_actions_visible,dark_mode,project_memory_default,profile_photo",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,memory_curator_model,subagent_model,subagent_reasoning,last_selected_chat_model,last_selected_reasoning_level,mfa_on_login,legal_research_us,quick_actions_visible,response_details_visible,dark_mode,project_memory_default",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,memory_curator_model,subagent_model,subagent_reasoning,last_selected_chat_model,last_selected_reasoning_level,mfa_on_login,legal_research_us,quick_actions_visible,response_details_visible,dark_mode,project_memory_default,profile_photo",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,mfa_on_login,legal_research_us,quick_actions_visible",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,mfa_on_login,legal_research_us,quick_actions_visible,dark_mode",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,mfa_on_login,legal_research_us,quick_actions_visible,dark_mode,profile_photo",
+      "user_profiles: display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas,onboarding_version,password_set_at,message_credits_used,credits_reset_date,tier,title_model,tabular_model,mfa_on_login,legal_research_us,quick_actions_visible,profile_photo",
+      "user_profiles: display_name,organisation,message_credits_used,credits_reset_date,tier,tabular_model",
+      "user_profiles: display_name,organisation,message_credits_used,credits_reset_date,tier,tabular_model,profile_photo",
+      "user_profiles: display_name,organisation,message_credits_used,credits_reset_date,tier,title_model,tabular_model",
+      "user_profiles: display_name,organisation,message_credits_used,credits_reset_date,tier,title_model,tabular_model,mfa_on_login",
+      "user_profiles: display_name,organisation,message_credits_used,credits_reset_date,tier,title_model,tabular_model,mfa_on_login,legal_research_us",
+      "user_profiles: display_name,organisation,message_credits_used,credits_reset_date,tier,title_model,tabular_model,mfa_on_login,legal_research_us,profile_photo",
+      "user_profiles: display_name,organisation,message_credits_used,credits_reset_date,tier,title_model,tabular_model,mfa_on_login,legal_research_us,quick_actions_visible",
+      "user_profiles: display_name,organisation,message_credits_used,credits_reset_date,tier,title_model,tabular_model,mfa_on_login,legal_research_us,quick_actions_visible,profile_photo",
+      "user_profiles: display_name,organisation,message_credits_used,credits_reset_date,tier,title_model,tabular_model,mfa_on_login,profile_photo",
+      "user_profiles: display_name,organisation,message_credits_used,credits_reset_date,tier,title_model,tabular_model,profile_photo",
+      "user_profiles: email",
+      "user_profiles: id",
+      "user_profiles: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "user_profiles: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "user_profiles: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "user_profiles: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "user_profiles: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "user_profiles: id,project_id",
+      "user_profiles: id,provider,settings,enabled,created_at,updated_at",
+      "user_profiles: id,tabular_review_id",
+      "user_profiles: last_selected_chat_model,title_model,tabular_model",
+      "user_profiles: mfa_on_login",
+      "user_profiles: project_memory_default",
+      "user_profiles: response_style",
+      "user_profiles: title_model,tabular_model",
+      "user_profiles: title_model,tabular_model,last_selected_chat_model,display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas",
+      "user_profiles: title_model,tabular_model,last_selected_chat_model,last_selected_reasoning_level,display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas",
+      "user_profiles: title_model,tabular_model,memory_curator_model,last_selected_chat_model,last_selected_reasoning_level,display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas",
+      "user_profiles: title_model,tabular_model,memory_curator_model,subagent_model,subagent_reasoning,last_selected_chat_model,last_selected_reasoning_level,display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas",
+      "user_profiles: user_id",
+      "user_profiles: user_id,display_name,email,profile_photo",
+      "user_profiles: user_id,email",
+      "user_profiles: user_id,email,display_name",
+      "user_profiles: user_id,email,display_name,profile_photo",
+      "user_profiles: web_search",
+      "user_router_models: *",
+      "user_router_models: id",
+      "user_router_models: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "user_router_models: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "user_router_models: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "user_router_models: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "user_router_models: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "user_router_models: id,project_id",
+      "user_router_models: id,provider,settings,enabled,created_at,updated_at",
+      "user_router_models: id,tabular_review_id",
+      "user_router_models: model_id",
+      "word_chat_messages: *",
+      "word_chat_messages: content",
+      "word_chat_messages: content,citations,created_at",
+      "word_chat_messages: created_at",
+      "word_chat_messages: files,skill,playbook",
+      "word_chat_messages: id,chat_id,role",
+      "word_chat_messages: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "word_chat_messages: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "word_chat_messages: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "word_chat_messages: id,role,content,author_user_id,memory_input_message_id,memory_eligible_at,memory_app_eligible_at,created_at",
+      "word_chat_messages: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "word_chat_messages: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "word_chats: *",
+      "word_chats: id",
+      "word_chats: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "word_chats: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "word_chats: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "word_chats: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "word_chats: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "word_chats: id,project_id",
+      "word_chats: id,provider,settings,enabled,created_at,updated_at",
+      "word_chats: id,tabular_review_id",
+      "word_chats: id,title",
+      "word_chats: id,user_id,org_id,model",
+      "word_chats: id,user_id,org_id,title,model,reasoning_level,created_at,updated_at",
+      "word_document_edits: *",
+      "word_document_edits: id",
+      "word_document_edits: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
+      "word_document_edits: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
+      "word_document_edits: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
+      "word_document_edits: id,user_id,org_id,name,cm_number,created_at,updated_at",
+      "word_document_edits: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
+      "word_documents: *",
+      "word_documents: id",
+      "word_documents: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
+      "word_documents: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
+      "word_documents: id,org_id,enabled,last_used_at,created_at,updated_at",
+      "word_documents: id,org_id,name,transport,server_url,auth_type,enabled,require_write_approval,read_only,tool_policy,last_used_at,created_at,updated_at",
+      "word_documents: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
+      "word_documents: id,project_id",
+      "word_documents: id,provider,settings,enabled,created_at,updated_at",
+      "word_documents: id,tabular_review_id"
+    ]
+  },
+  "relationFilters": {
+    "eq(user_mcp_connectors.enabled)": [
+      "src/lib/mcp/servers.ts"
+    ],
+    "eq(user_mcp_connectors.user_id)": [
+      "src/lib/mcp/servers.ts"
+    ],
+    "filter(user_mcp_connectors.org_id)": [
+      "src/lib/integrations/googleDrive.ts",
+      "src/lib/integrations/googleWorkspaceAuth.ts",
+      "src/lib/mcp/servers.ts",
+      "src/lib/providerCredentials/store.ts"
+    ],
+    "gt(organizations.purge_after)": [
+      "src/modules/orgs/orgs.lifecycle.ts"
+    ],
+    "is(organizations.deleted_at)": [
+      "src/application/accounts/dataCleanup.ts",
+      "src/lib/access.ts",
+      "src/lib/orgs.ts",
+      "src/lib/providerCredentials/store.ts",
+      "src/lib/routerModels.ts",
+      "src/lib/workspace.ts",
+      "src/modules/playbooks/playbooks.operations.ts"
+    ],
+    "not(organizations.deleted_at)": [
+      "src/modules/orgs/orgs.lifecycle.ts"
+    ]
+  },
+  "jsonPathOrOtherFilterTargets": {
+    "eq(payload->>userId)": [
+      "src/application/exports/exportArtifacts.ts",
+      "src/application/jobs/accountDelete.ts"
+    ],
+    "filter(payload->>actorUserId)": [
+      "src/application/jobs/accountDelete.ts"
+    ],
+    "filter(payload->>userId)": [
+      "src/application/jobs/accountDelete.ts"
+    ],
+    "filter(payload->base->>userId)": [
+      "src/application/jobs/accountDelete.ts"
+    ],
+    "in(payload->>versionId)": [
+      "src/modules/documents/documents.indexing.ts"
+    ]
+  },
+  "filterStrings": {
+    "filter(org_id, eq, ${value})": [
+      "src/lib/integrations/googleDrive.ts",
+      "src/lib/integrations/googleWorkspaceAuth.ts",
+      "src/lib/mcp/servers.ts",
+      "src/lib/providerCredentials/store.ts"
+    ],
+    "filter(org_id, is, ${value})": [
+      "src/lib/integrations/googleDrive.ts",
+      "src/lib/integrations/googleWorkspaceAuth.ts",
+      "src/lib/mcp/servers.ts",
+      "src/lib/providerCredentials/store.ts"
+    ],
+    "filter(payload->>actorUserId, eq, userId)": [
+      "src/application/jobs/accountDelete.ts"
+    ],
+    "filter(payload->>userId, eq, userId)": [
+      "src/application/jobs/accountDelete.ts"
+    ],
+    "filter(payload->base->>userId, eq, userId)": [
+      "src/application/jobs/accountDelete.ts"
+    ],
+    "filter(user_mcp_connectors.org_id, eq, ${value})": [
+      "src/lib/integrations/googleDrive.ts",
+      "src/lib/integrations/googleWorkspaceAuth.ts",
+      "src/lib/mcp/servers.ts",
+      "src/lib/providerCredentials/store.ts"
+    ],
+    "filter(user_mcp_connectors.org_id, is, ${value})": [
+      "src/lib/integrations/googleDrive.ts",
+      "src/lib/integrations/googleWorkspaceAuth.ts",
+      "src/lib/mcp/servers.ts",
+      "src/lib/providerCredentials/store.ts"
+    ],
+    "not(cleaned_at, is, null)": [
+      "src/modules/uploads/uploads.processing.ts"
+    ],
+    "not(content, is, null)": [
+      "src/modules/chat/engine/contextBuilders.ts"
+    ],
+    "not(encrypted_auth_config, is, null)": [
+      "src/lib/storedCredentials.ts"
+    ],
+    "not(encrypted_key, is, null)": [
+      "src/application/exports/buildJsonExport.ts",
+      "src/lib/providerCredentials/enabled.ts",
+      "src/lib/storedCredentials.ts"
+    ],
+    "not(encrypted_refresh_token, is, null)": [
+      "src/workerRuntime.ts"
+    ],
+    "not(expires_at, is, null)": [
+      "src/workerRuntime.ts"
+    ],
+    "not(memory_app_eligible_at, is, null)": [
+      "src/modules/memory/memory.curator.ts"
+    ],
+    "not(memory_eligible_at, is, null)": [
+      "src/modules/memory/memory.curator.ts"
+    ],
+    "not(memory_input_message_id, is, null)": [
+      "src/modules/memory/memory.curator.ts"
+    ],
+    "not(org_id, is, null)": [
+      "src/application/accounts/dataCleanup.ts"
+    ],
+    "not(organizations.deleted_at, is, null)": [
+      "src/modules/orgs/orgs.lifecycle.ts"
+    ],
+    "not(project_id, is, null)": [
+      "src/application/accounts/dataCleanup.ts"
+    ],
+    "not(user_id, is, null)": [
+      "src/modules/tabular/tabular.reviews.ts"
+    ],
+    "not(version_number, is, null)": [
+      "src/lib/documentVersions.ts"
+    ],
+    "or(last_used_at.is.null,last_used_at.lt.${before})": [
+      "src/lib/storedCredentials.ts"
+    ],
+    "or(last_used_at.is.null,last_used_at.lt.${stale})": [
+      "src/lib/storedCredentials.ts"
+    ],
+    "or(library_kind.eq.file,library_kind.is.null)": [
+      "src/modules/documents/documents.cleanup.ts",
+      "src/modules/documents/documents.rename.ts",
+      "src/modules/library/library.service.ts"
+    ]
+  },
+  "rpcs": {
+    "activate_document_version": {
+      "calls": 1,
+      "args": [
+        "p_document_id",
+        "p_version_id"
+      ]
+    },
+    "append_chat_ask_inputs_response": {
+      "calls": 1,
+      "args": [
+        "p_ask_event_id",
+        "p_author_user_id",
+        "p_chat_id",
+        "p_message_id",
+        "p_response"
+      ]
+    },
+    "append_chat_assistant_events": {
+      "calls": 1,
+      "args": [
+        "p_author_user_id",
+        "p_chat_id",
+        "p_citations",
+        "p_events",
+        "p_message_id"
+      ]
+    },
+    "backfill_document_text": {
+      "calls": 1,
+      "args": [
+        "p_limit",
+        "p_retry_failed"
+      ]
+    },
+    "begin_memory_conversation_turn": {
+      "calls": 1,
+      "args": [
+        "p_activity_id",
+        "p_actor_user_id",
+        "p_conversation_id",
+        "p_lease_seconds",
+        "p_quiet_seconds",
+        "p_surface"
+      ]
+    },
+    "begin_tabular_review_generation": {
+      "calls": 3,
+      "args": [
+        "expected_updated_at",
+        "lease_seconds",
+        "target_generation_id",
+        "target_review_id"
+      ]
+    },
+    "builtin_auth_create_first_account": {
+      "calls": 1,
+      "args": [
+        "p_email",
+        "p_password_hash"
+      ]
+    },
+    "builtin_auth_delete_user": {
+      "calls": 1,
+      "args": [
+        "p_user_id"
+      ]
+    },
+    "builtin_auth_deletion_requested": {
+      "calls": 1,
+      "args": [
+        "p_job_id",
+        "p_user_id"
+      ]
+    },
+    "builtin_auth_first_account": {
+      "calls": 1,
+      "args": []
+    },
+    "builtin_auth_get_user": {
+      "calls": 1,
+      "args": [
+        "p_user_id"
+      ]
+    },
+    "builtin_auth_release_address": {
+      "calls": 1,
+      "args": [
+        "p_email"
+      ]
+    },
+    "builtin_auth_request_deletion": {
+      "calls": 1,
+      "args": [
+        "p_user_id"
+      ]
+    },
+    "builtin_auth_version": {
+      "calls": 1,
+      "args": []
+    },
+    "cancel_db_jobs": {
+      "calls": 3,
+      "args": [
+        "p_dedupe_keys"
+      ]
+    },
+    "claim_db_job": {
+      "calls": 1,
+      "args": [
+        "p_id",
+        "p_stale_seconds"
+      ]
+    },
+    "claim_db_jobs": {
+      "calls": 2,
+      "args": [
+        "p_kind",
+        "p_limit",
+        "p_stale_seconds"
+      ]
+    },
+    "claim_upload_processing_job": {
+      "calls": 1,
+      "args": [
+        "target_lease_seconds",
+        "target_max_running_per_user",
+        "target_worker_id"
+      ]
+    },
+    "close_org_private_content": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_item_id",
+        "p_kind",
+        "p_org_id"
+      ]
+    },
+    "complete_google_drive_oauth": {
+      "calls": 1,
+      "args": [
+        "p_state_hash",
+        "p_tokens"
+      ]
+    },
+    "complete_google_workspace_oauth": {
+      "calls": 1,
+      "args": [
+        "p_provider",
+        "p_state_hash",
+        "p_tokens"
+      ]
+    },
+    "create_document_version": {
+      "calls": 1,
+      "args": [
+        "p_activate",
+        "p_document_id",
+        "p_version"
+      ]
+    },
+    "create_document_versions": {
+      "calls": 1,
+      "args": [
+        "p_versions"
+      ]
+    },
+    "create_project_with_memory": {
+      "calls": 1,
+      "args": [
+        "p_cm_number",
+        "p_memory_enabled",
+        "p_name",
+        "p_org_id",
+        "p_practice",
+        "p_user_id"
+      ]
+    },
+    "create_upload_session": {
+      "calls": 1,
+      "args": [
+        "target_destination",
+        "target_expires_at",
+        "target_files",
+        "target_hourly_session_limit",
+        "target_purpose",
+        "target_session_id",
+        "target_user_id"
+      ]
+    },
+    "delete_document_version": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_document_id",
+        "p_version_id"
+      ]
+    },
+    "delete_user_private_memories": {
+      "calls": 1,
+      "args": [
+        "p_org_id",
+        "p_user_id"
+      ]
+    },
+    "disconnect_google_drive": {
+      "calls": 1,
+      "args": [
+        "p_org_id",
+        "p_user_id"
+      ]
+    },
+    "disconnect_google_workspace": {
+      "calls": 1,
+      "args": [
+        "p_org_id",
+        "p_provider",
+        "p_user_id"
+      ]
+    },
+    "document_cache_writer_active": {
+      "calls": 1,
+      "args": [
+        "p_version_ids"
+      ]
+    },
+    "document_cleanup_referenced_keys": {
+      "calls": 1,
+      "args": [
+        "p_keys"
+      ]
+    },
+    "document_lifecycle_version": {
+      "calls": 1,
+      "args": []
+    },
+    "document_text_access": {
+      "calls": 1,
+      "args": [
+        "p_document_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "enable_memory_file": {
+      "calls": 1,
+      "args": [
+        "p_memory_file_id",
+        "p_updated_by"
+      ]
+    },
+    "ensure_user_memory_file": {
+      "calls": 1,
+      "args": [
+        "p_org_id",
+        "p_user_id"
+      ]
+    },
+    "expire_org_departure_archives": {
+      "calls": 1,
+      "args": [
+        "p_limit"
+      ]
+    },
+    "extend_upload_session_expiry": {
+      "calls": 1,
+      "args": [
+        "target_session_id"
+      ]
+    },
+    "find_document_text": {
+      "calls": 1,
+      "args": [
+        "p_document_id",
+        "p_limit",
+        "p_offset",
+        "p_project_id",
+        "p_query",
+        "p_scope",
+        "p_user_email",
+        "p_user_id",
+        "p_version_id",
+        "p_workspace"
+      ]
+    },
+    "finish_tabular_review_generation": {
+      "calls": 3,
+      "args": [
+        "target_generation_id",
+        "target_review_id"
+      ]
+    },
+    "get_chats_overview": {
+      "calls": 1,
+      "args": [
+        "p_before_id",
+        "p_before_updated_at",
+        "p_limit",
+        "p_offset",
+        "p_user_email",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "get_library_document_ids": {
+      "calls": 1,
+      "args": [
+        "p_file_type",
+        "p_library_kind",
+        "p_limit",
+        "p_offset",
+        "p_search_term",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "get_library_filter_options": {
+      "calls": 1,
+      "args": [
+        "p_library_kind",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "get_project_filter_options": {
+      "calls": 1,
+      "args": [
+        "p_user_email",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "get_project_ids_overview": {
+      "calls": 1,
+      "args": [
+        "p_limit",
+        "p_offset",
+        "p_owner_user_id",
+        "p_practice",
+        "p_scope",
+        "p_search_term",
+        "p_user_email",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "get_project_summaries": {
+      "calls": 1,
+      "args": [
+        "p_limit",
+        "p_offset",
+        "p_user_email",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "get_projects_overview": {
+      "calls": 1,
+      "args": [
+        "p_limit",
+        "p_offset",
+        "p_owner_user_id",
+        "p_participating_only",
+        "p_practice",
+        "p_scope",
+        "p_search_term",
+        "p_sort_direction",
+        "p_sort_key",
+        "p_user_email",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "get_skill_filter_options": {
+      "calls": 1,
+      "args": [
+        "p_scope",
+        "p_type",
+        "p_user_email",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "get_skill_ids_overview": {
+      "calls": 1,
+      "args": [
+        "p_jurisdiction",
+        "p_language",
+        "p_limit",
+        "p_offset",
+        "p_practice",
+        "p_scope",
+        "p_search_term",
+        "p_type",
+        "p_user_email",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "get_skills_overview": {
+      "calls": 3,
+      "args": [
+        "p_jurisdiction",
+        "p_language",
+        "p_limit",
+        "p_offset",
+        "p_practice",
+        "p_scope",
+        "p_search_term",
+        "p_sort_direction",
+        "p_sort_key",
+        "p_type",
+        "p_user_email",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "get_tabular_review_history_status": {
+      "calls": 1,
+      "args": [
+        "p_review_ids",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "get_tabular_review_ids_overview": {
+      "calls": 1,
+      "args": [
+        "p_limit",
+        "p_offset",
+        "p_owner_user_id",
+        "p_project_id",
+        "p_scope",
+        "p_search_term",
+        "p_user_email",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "get_tabular_reviews_overview": {
+      "calls": 1,
+      "args": [
+        "p_limit",
+        "p_offset",
+        "p_owner_user_id",
+        "p_project_id",
+        "p_scope",
+        "p_search_term",
+        "p_sort_direction",
+        "p_sort_key",
+        "p_user_email",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "install_missing_default_skills": {
+      "calls": 1,
+      "args": [
+        "p_user_id"
+      ]
+    },
+    "list_org_departure_archives": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_limit",
+        "p_offset",
+        "p_org_id"
+      ]
+    },
+    "list_org_departure_work": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_limit",
+        "p_org_id"
+      ]
+    },
+    "list_org_private_content": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_limit",
+        "p_offset",
+        "p_org_id",
+        "p_search"
+      ]
+    },
+    "list_org_private_content_access": {
+      "calls": 1,
+      "args": [
+        "p_offset",
+        "p_org_ids",
+        "p_user_id"
+      ]
+    },
+    "merge_user_response_style": {
+      "calls": 1,
+      "args": [
+        "p_patch",
+        "p_user_id"
+      ]
+    },
+    "merge_user_web_search": {
+      "calls": 1,
+      "args": [
+        "p_patch",
+        "p_user_id"
+      ]
+    },
+    "open_org_private_content": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_item_id",
+        "p_kind",
+        "p_org_id"
+      ]
+    },
+    "org_default_departure_successor": {
+      "calls": 1,
+      "args": [
+        "p_departing",
+        "p_org_id"
+      ]
+    },
+    "org_item_is_ownerless": {
+      "calls": 1,
+      "args": [
+        "p_item_id",
+        "p_kind"
+      ]
+    },
+    "org_members_by_email": {
+      "calls": 1,
+      "args": [
+        "p_emails",
+        "p_org_id"
+      ]
+    },
+    "org_members_departure_items": {
+      "calls": 1,
+      "args": [
+        "p_org_id",
+        "p_user_ids"
+      ]
+    },
+    "org_private_access_role": {
+      "calls": 1,
+      "args": [
+        "p_item_id",
+        "p_kind",
+        "p_org_id",
+        "p_user_id"
+      ]
+    },
+    "org_private_document_access": {
+      "calls": 1,
+      "args": [
+        "p_document_id",
+        "p_org_id",
+        "p_user_id"
+      ]
+    },
+    "organization_audit_actors": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_limit",
+        "p_offset",
+        "p_org_id",
+        "p_search"
+      ]
+    },
+    "organization_audit_events_page": {
+      "calls": 1,
+      "args": [
+        "p_actor_email",
+        "p_actor_id",
+        "p_filter",
+        "p_limit",
+        "p_offset",
+        "p_org_id",
+        "p_sort_by",
+        "p_sort_direction"
+      ]
+    },
+    "ownerless_org_item_ids": {
+      "calls": 1,
+      "args": [
+        "p_org_ids"
+      ]
+    },
+    "prepare_account_org_departures": {
+      "calls": 1,
+      "args": [
+        "p_user_id"
+      ]
+    },
+    "publish_document_text": {
+      "calls": 1,
+      "args": [
+        "p_revision",
+        "p_sha256",
+        "p_text",
+        "p_textless_pages",
+        "p_version_id"
+      ]
+    },
+    "publish_playbook_review": {
+      "calls": 1,
+      "args": [
+        "p_document_id",
+        "p_edits",
+        "p_expected_storage_path",
+        "p_expected_version_id",
+        "p_findings",
+        "p_run_id",
+        "p_summary",
+        "p_user_id",
+        "p_version"
+      ]
+    },
+    "purge_expired_organizations": {
+      "calls": 1,
+      "args": [
+        "p_limit"
+      ]
+    },
+    "queue_upload_session_file_processing": {
+      "calls": 1,
+      "args": [
+        "target_file_id",
+        "target_session_id",
+        "target_user_id"
+      ]
+    },
+    "read_document_text": {
+      "calls": 1,
+      "args": [
+        "p_document_id",
+        "p_user_email",
+        "p_user_id",
+        "p_version_id"
+      ]
+    },
+    "record_api_key_usage": {
+      "calls": 1,
+      "args": [
+        "p_batch_id",
+        "p_rows"
+      ]
+    },
+    "refresh_memory_file_status": {
+      "calls": 2,
+      "args": [
+        "p_current_job_id",
+        "p_error_code",
+        "p_expected_epoch",
+        "p_memory_file_id",
+        "p_requested_status"
+      ]
+    },
+    "refresh_upload_session_status": {
+      "calls": 2,
+      "args": [
+        "target_session_id"
+      ]
+    },
+    "release_memory_conversation_turn": {
+      "calls": 1,
+      "args": [
+        "p_activity_id",
+        "p_conversation_id",
+        "p_quiet_seconds",
+        "p_surface"
+      ]
+    },
+    "remove_org_member": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_org_id",
+        "p_successor_id",
+        "p_user_id"
+      ]
+    },
+    "renew_tabular_review_generation": {
+      "calls": 2,
+      "args": [
+        "lease_seconds",
+        "target_generation_id",
+        "target_review_id"
+      ]
+    },
+    "replace_mike_skills": {
+      "calls": 1,
+      "args": [
+        "p_skills",
+        "p_source_commit"
+      ]
+    },
+    "replace_org_router_models": {
+      "calls": 1,
+      "args": [
+        "target_model_ids",
+        "target_org_id",
+        "target_router"
+      ]
+    },
+    "replace_user_router_models": {
+      "calls": 1,
+      "args": [
+        "target_model_ids",
+        "target_router",
+        "target_user_id"
+      ]
+    },
+    "request_account_deletion": {
+      "calls": 1,
+      "args": [
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "resolve_library_folder_path": {
+      "calls": 1,
+      "args": [
+        "base_folder_id",
+        "conflict_resolution",
+        "path_segments",
+        "target_library_kind",
+        "target_org_id",
+        "target_user_id"
+      ]
+    },
+    "resolve_org_departure_archive": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_archive_id",
+        "p_delete",
+        "p_org_id",
+        "p_successor_id"
+      ]
+    },
+    "resolve_project_folder_path": {
+      "calls": 1,
+      "args": [
+        "base_folder_id",
+        "conflict_resolution",
+        "path_segments",
+        "target_project_id",
+        "target_user_id"
+      ]
+    },
+    "restore_organization": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_org_id"
+      ]
+    },
+    "schedule_memory_consolidation": {
+      "calls": 1,
+      "args": [
+        "p_activity_id",
+        "p_actor_user_id",
+        "p_conversation_id",
+        "p_project_id",
+        "p_quiet_seconds",
+        "p_surface",
+        "p_turn_id"
+      ]
+    },
+    "search_library_documents": {
+      "calls": 1,
+      "args": [
+        "p_file_type",
+        "p_library_kind",
+        "p_limit",
+        "p_offset",
+        "p_search_term",
+        "p_sort_direction",
+        "p_sort_key",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "search_project_directory": {
+      "calls": 1,
+      "args": [
+        "p_limit",
+        "p_offset",
+        "p_search_term",
+        "p_user_email",
+        "p_user_id",
+        "p_workspace"
+      ]
+    },
+    "set_memory_consolidation_status": {
+      "calls": 1,
+      "args": [
+        "p_error_code",
+        "p_generation",
+        "p_mark_processed",
+        "p_state_id",
+        "p_status"
+      ]
+    },
+    "set_org_private_content_permission": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_enabled",
+        "p_org_id",
+        "p_target_id"
+      ]
+    },
+    "soft_delete_organization": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_org_id"
+      ]
+    },
+    "sync_user_password_set": {
+      "calls": 1,
+      "args": [
+        "p_user_id"
+      ]
+    },
+    "wipe_memory_file": {
+      "calls": 2,
+      "args": [
+        "p_enabled",
+        "p_memory_file_id",
+        "p_source",
+        "p_updated_by"
+      ]
+    },
+    "wipe_memory_files": {
+      "calls": 1,
+      "args": [
+        "p_enabled",
+        "p_ids",
+        "p_source",
+        "p_updated_by"
+      ]
+    },
+    "write_memory_file": {
+      "calls": 1,
+      "args": [
+        "p_consolidation_generation",
+        "p_consolidation_state_id",
+        "p_content",
+        "p_content_sha256",
+        "p_conversation_generation",
+        "p_expected_epoch",
+        "p_expected_revision",
+        "p_memory_file_id",
+        "p_size_bytes",
+        "p_source",
+        "p_source_chat_id",
+        "p_source_epoch",
+        "p_source_job_id",
+        "p_source_surface",
+        "p_updated_by"
+      ]
+    }
+  },
+  "responseFields": {
+    "count": 3,
+    "data": 515,
+    "error": 678,
+    "status": 3
+  },
+  "errorFields": {
+    "cause": 5,
+    "code": 61,
+    "details": 1,
+    "hint": 1,
+    "message": 117,
+    "name": 4,
+    "status": 2
+  },
+  "errorCodes": {
+    "23503": [
+      "src/modules/uploads/uploads.processing.ts"
+    ],
+    "23505": [
+      "src/jobs/authAdmin.ts",
+      "src/lib/dbq/enqueue.ts",
+      "src/lib/orgs.ts",
+      "src/modules/playbooks/playbooks.operations.ts"
+    ],
+    "23514": [
+      "src/application/accounts/deleteAccount.ts",
+      "src/lib/orgs.ts",
+      "src/modules/orgs/orgs.lifecycle.ts",
+      "src/modules/orgs/orgs.privateContent.ts",
+      "src/modules/orgs/orgs.retention.ts"
+    ],
+    "40001": [
+      "src/lib/orgs.ts"
+    ],
+    "42501": [
+      "src/jobs/authAdmin.ts",
+      "src/lib/orgs.ts",
+      "src/modules/orgs/orgs.lifecycle.ts",
+      "src/modules/orgs/orgs.privateContent.ts",
+      "src/modules/orgs/orgs.retention.ts"
+    ],
+    "42703": [
+      "src/lib/auth/verify.ts",
+      "src/lib/memory/files.ts",
+      "src/lib/orgPreferences.ts",
+      "src/lib/personalOrgs.ts",
+      "src/lib/providerCredentials/store.ts",
+      "src/lib/schemaOutOfDate.ts",
+      "src/middleware/auth.ts",
+      "src/modules/orgs/orgs.dataCleanup.ts",
+      "src/modules/user/user.customInstructions.ts",
+      "src/modules/user/user.profile.storage.ts",
+      "src/modules/user/user.responseStyle.ts",
+      "src/modules/user/user.settings.ts",
+      "src/modules/user/user.webSearch.ts"
+    ],
+    "42883": [
+      "src/jobs/authAdmin.ts",
+      "src/lib/dbq/lifecycleGuard.ts",
+      "src/lib/memory/files.ts",
+      "src/modules/user/user.responseStyle.ts",
+      "src/modules/user/user.webSearch.ts"
+    ],
+    "53300": [
+      "src/modules/chat/engine/tools/documentSearchErrors.ts"
+    ],
+    "55000": [
+      "src/jobs/authAdmin.ts"
+    ],
+    "55006": [
+      "src/jobs/authAdmin.ts"
+    ],
+    "57014": [
+      "src/modules/chat/engine/tools/documentSearchErrors.ts"
+    ],
+    "08001": [
+      "src/lib/observability/pollFailureGate.ts"
+    ],
+    "08003": [
+      "src/lib/observability/pollFailureGate.ts"
+    ],
+    "08006": [
+      "src/lib/observability/pollFailureGate.ts",
+      "src/modules/chat/engine/tools/documentSearchErrors.ts"
+    ],
+    "22P02": [
+      "src/lib/orgs.ts",
+      "src/modules/orgs/orgs.lifecycle.ts",
+      "src/modules/orgs/orgs.privateContent.ts",
+      "src/modules/orgs/orgs.retention.ts"
+    ],
+    "3F000": [
+      "src/jobs/authAdmin.ts"
+    ],
+    "40P01": [
+      "src/lib/orgs.ts"
+    ],
+    "42P01": [
+      "src/jobs/authAdmin.ts",
+      "src/lib/integrations/googleDrive.ts",
+      "src/lib/integrations/googleWorkspaceAuth.ts",
+      "src/lib/providerCredentials/store.ts",
+      "src/lib/routerModels.ts",
+      "src/lib/schemaOutOfDate.ts"
+    ],
+    "57P01": [
+      "src/lib/observability/pollFailureGate.ts"
+    ],
+    "57P02": [
+      "src/lib/observability/pollFailureGate.ts"
+    ],
+    "57P03": [
+      "src/lib/observability/pollFailureGate.ts"
+    ],
+    "P0002": [
+      "src/lib/orgs.ts",
+      "src/modules/documents/documents.reviewPublication.ts",
+      "src/modules/orgs/orgs.lifecycle.ts",
+      "src/modules/orgs/orgs.privateContent.ts",
+      "src/modules/orgs/orgs.retention.ts",
+      "src/modules/uploads/uploads.processing.ts"
+    ],
+    "PGRST000": [
+      "src/lib/observability/pollFailureGate.ts"
+    ],
+    "PGRST001": [
+      "src/lib/observability/pollFailureGate.ts"
+    ],
+    "PGRST002": [
+      "src/lib/observability/pollFailureGate.ts"
+    ],
+    "PGRST003": [
+      "src/lib/observability/pollFailureGate.ts"
+    ],
+    "PGRST116": [
+      "src/modules/documents/documents.access.ts"
+    ],
+    "PGRST202": [
+      "src/lib/auth/verify.ts",
+      "src/lib/dbq/lifecycleGuard.ts",
+      "src/lib/memory/files.ts",
+      "src/lib/schemaOutOfDate.ts",
+      "src/modules/user/user.responseStyle.ts",
+      "src/modules/user/user.webSearch.ts"
+    ],
+    "PGRST203": [
+      "src/lib/schemaOutOfDate.ts"
+    ],
+    "PGRST204": [
+      "src/lib/memory/files.ts",
+      "src/lib/orgPreferences.ts",
+      "src/lib/personalOrgs.ts",
+      "src/lib/providerCredentials/store.ts",
+      "src/lib/schemaOutOfDate.ts",
+      "src/modules/orgs/orgs.dataCleanup.ts",
+      "src/modules/user/user.responseStyle.ts",
+      "src/modules/user/user.webSearch.ts"
+    ],
+    "PGRST205": [
+      "src/lib/integrations/googleDrive.ts",
+      "src/lib/integrations/googleWorkspaceAuth.ts",
+      "src/lib/providerCredentials/store.ts",
+      "src/lib/routerModels.ts",
+      "src/lib/schemaOutOfDate.ts"
+    ]
+  },
+  "errorMessageMatches": {
+    "/title_model|tabular_model|memory_curator_model|subagent_|quick_actions_visible|response_details_visible|web_search/": [
+      "src/lib/orgPreferences.ts"
+    ],
+    "SAFE_CODE": [
+      "src/lib/observability/pollFailureGate.ts"
+    ],
+    "at least one owner": [
+      "src/lib/orgs.ts"
+    ],
+    "custom_instructions": [
+      "src/modules/user/user.customInstructions.ts"
+    ],
+    "dark_mode": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "document_not_found": [
+      "src/modules/uploads/uploads.processing.ts"
+    ],
+    "invalid_upload_manifest": [
+      "src/modules/uploads/uploads.sessions.ts"
+    ],
+    "jurisdiction": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "last_selected_chat_model": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "last_selected_reasoning_level": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "memory_conversation_not_quiet": [
+      "src/lib/memory/files.ts"
+    ],
+    "memory_curator_model": [
+      "src/modules/user/user.profile.storage.ts",
+      "src/modules/user/user.settings.ts"
+    ],
+    "memory_disabled": [
+      "src/lib/memory/files.ts"
+    ],
+    "memory_epoch_conflict": [
+      "src/lib/memory/files.ts"
+    ],
+    "memory_job_superseded": [
+      "src/lib/memory/files.ts"
+    ],
+    "memory_revision_conflict": [
+      "src/lib/memory/files.ts"
+    ],
+    "memory_scope_ineligible": [
+      "src/lib/memory/files.ts"
+    ],
+    "merge_user_response_style": [
+      "src/modules/user/user.responseStyle.ts"
+    ],
+    "merge_user_web_search": [
+      "src/modules/user/user.webSearch.ts"
+    ],
+    "mfa_on_login": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "onboarding_version": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "org_api_keys": [
+      "src/lib/routerModels.ts"
+    ],
+    "org_router_models": [
+      "src/lib/routerModels.ts"
+    ],
+    "password_set_at": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "practice_areas": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "practice_setting": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "professional_title": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "profile_photo": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "project_memory_default": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "quick_actions_visible": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "response_details_visible": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "response_style": [
+      "src/modules/user/user.responseStyle.ts"
+    ],
+    "subagent_": [
+      "src/modules/user/user.settings.ts"
+    ],
+    "subagent_model": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "subagent_reasoning": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "title_model": [
+      "src/modules/user/user.profile.storage.ts"
+    ],
+    "upload_file_count_limit_exceeded": [
+      "src/modules/uploads/uploads.sessions.ts"
+    ],
+    "upload_session_rate_limit_exceeded": [
+      "src/modules/uploads/uploads.sessions.ts"
+    ],
+    "upload_target_busy": [
+      "src/modules/uploads/uploads.sessions.ts"
+    ],
+    "upload_total_size_limit_exceeded": [
+      "src/modules/uploads/uploads.sessions.ts"
+    ],
+    "user_router_models": [
+      "src/lib/routerModels.ts"
+    ],
+    "web_search": [
+      "src/modules/user/user.webSearch.ts"
+    ]
+  },
+  "unresolved": [
+    {
+      "kind": "builder method on an untraced receiver",
+      "at": "src/modules/documents/documents.reviewPublication.ts:62",
+      "detail": ".throwOnError() on select(...args)"
+    },
+    {
+      "kind": "builder method referenced without a call",
+      "at": "src/modules/documents/documents.reviewPublication.ts:61",
+      "detail": "query.select.bind"
+    },
+    {
+      "kind": "builder method replaced",
+      "at": "src/modules/documents/documents.reviewPublication.ts:62",
+      "detail": "query.select = (...args) => select(...args).throwOnError() as ReadBuilder"
+    },
+    {
+      "kind": "error code outside a comparison",
+      "at": "src/lib/auth/builtin/errors.ts:68",
+      "detail": "23505 in \"23505\": () => refused(422, \"email_exists\", \"Another account has this address\")"
+    },
+    {
+      "kind": "error code outside a comparison",
+      "at": "src/lib/auth/builtin/errors.ts:70",
+      "detail": "55006 in \"55006\": sessionOver"
+    },
+    {
+      "kind": "error code outside a comparison",
+      "at": "src/lib/auth/builtin/errors.ts:71",
+      "detail": "23503 in \"23503\": sessionOver"
+    },
+    {
+      "kind": "order() column",
+      "at": "src/lib/auditExport.ts:367",
+      "detail": "q.sortBy"
+    },
+    {
+      "kind": "rpc name",
+      "at": "src/modules/documents/documents.reviewPublication.ts:65",
+      "detail": "...args"
+    },
+    {
+      "kind": "table",
+      "at": "src/modules/documents/documents.reviewPublication.ts:60",
+      "detail": "table"
+    }
+  ]
+}

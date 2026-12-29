@@ -10,6 +10,7 @@ vi.mock("../projects.shared", async original => ({
 import { attachActiveVersionPaths, attachLatestVersionNumbers } from "../../../lib/documentVersions";
 import { attachDocumentOwnerLabels } from "../projects.shared";
 import { searchProjectDirectory } from "../projects.service";
+import type { Db } from "../../../lib/supabase";
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -33,7 +34,7 @@ it("pages authorized projects in SQL before enriching only the returned document
       });
     } },
   });
-  const result = await searchProjectDirectory(db, {
+  const result = await searchProjectDirectory(db as unknown as Db, {
     userId: "owner", userEmail: " OWNER@EXAMPLE.COM ", searchTerm: "contract%_\\",
     pagination: { offset: 40, limit: 20 }, workspace: "personal",
   });

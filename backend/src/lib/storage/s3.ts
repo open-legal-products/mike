@@ -2,12 +2,16 @@
  * S3-protocol storage adapter — Cloudflare R2 in production, RustFS in the
  * local compose stack, MinIO in CI. Any S3-compatible service works.
  *
- * Required env vars:
- *   R2_ENDPOINT_URL      — https://<account-id>.r2.cloudflarestorage.com
- *   R2_ACCESS_KEY_ID     — API token (Access Key ID)
- *   R2_SECRET_ACCESS_KEY — API token (Secret Access Key)
- *   R2_BUCKET_NAME       — bucket name (default: "mike")
- *   R2_PUBLIC_ENDPOINT_URL — origin browsers reach, when it differs from the
+ * Required env vars (each but S3_REGION also has an older R2_* name; see
+ * ../storageSettings.ts):
+ *   S3_ENDPOINT_URL      — https://<account-id>.r2.cloudflarestorage.com
+ *   S3_ACCESS_KEY_ID     — access key id
+ *   S3_SECRET_ACCESS_KEY — secret access key
+ * Optional:
+ *   S3_BUCKET_NAME       — bucket name (default: "mike")
+ *   S3_REGION            — the bucket's region (default: "auto", which R2,
+ *                          RustFS and MinIO accept; Amazon S3 needs the real one)
+ *   S3_PUBLIC_ENDPOINT_URL — origin browsers reach, when it differs from the
  *                            server-side endpoint (presigned uploads and downloads)
  */
 
@@ -24,6 +28,8 @@ import { getSignedUrl as awsGetSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import type { StorageAdapter } from "./adapter";
+import { releaseOnAbort } from "./body";
+import { s3BrowserEndpoint, s3Setting } from "../storageSettings";
 import { storageReadTimeoutMs } from "./timeouts";
 
 const GetObjectCommand = (S3Commands as any).GetObjectCommand;
@@ -39,27 +45,27 @@ const CHECKSUM_DEFAULTS = {
 } as const;
 
 export function createS3StorageAdapter(): StorageAdapter {
-  const bucket = process.env.R2_BUCKET_NAME ?? "mike";
+  const bucket = s3Setting("bucket")?.value ?? "mike";
   const enabled = Boolean(
-    process.env.R2_ENDPOINT_URL &&
-      process.env.R2_ACCESS_KEY_ID &&
-      process.env.R2_SECRET_ACCESS_KEY,
+    s3Setting("endpoint") && s3Setting("accessKeyId") && s3Setting("secretAccessKey"),
   );
+
+  function createClient(endpoint: string): S3Client {
+    return new S3Client({
+      region: s3Setting("region")?.value ?? "auto",
+      endpoint,
+      forcePathStyle: true,
+      ...CHECKSUM_DEFAULTS,
+      credentials: {
+        accessKeyId: s3Setting("accessKeyId")!.value,
+        secretAccessKey: s3Setting("secretAccessKey")!.value,
+      },
+    });
+  }
 
   let cachedClient: S3Client | undefined;
   function client(): S3Client {
-    if (!cachedClient) {
-      cachedClient = new S3Client({
-        region: "auto",
-        endpoint: process.env.R2_ENDPOINT_URL!,
-        forcePathStyle: true,
-        ...CHECKSUM_DEFAULTS,
-        credentials: {
-          accessKeyId: process.env.R2_ACCESS_KEY_ID!,
-          secretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
-        },
-      });
-    }
+    cachedClient ??= createClient(s3Setting("endpoint")!.value);
     return cachedClient;
   }
 
@@ -67,30 +73,20 @@ export function createS3StorageAdapter(): StorageAdapter {
   // the browser can actually reach. Self-hosted deploys talk to storage over
   // the compose network (http://storage:9000) — a hostname that only resolves
   // inside Docker — and an S3 signature is bound to the host it was signed
-  // for, so the URL cannot be rewritten after the fact. R2_PUBLIC_ENDPOINT_URL
+  // for, so the URL cannot be rewritten after the fact. S3_PUBLIC_ENDPOINT_URL
   // lets those deploys sign against the host-published endpoint; cloud R2/S3
-  // endpoints are already public, so it falls back to R2_ENDPOINT_URL and
+  // endpoints are already public, so it falls back to S3_ENDPOINT_URL and
   // nothing changes there. Used for both direct-upload PUTs and presigned
   // downloads.
   let cachedBrowserSigningClient:
     | { endpoint: string; client: S3Client }
     | undefined;
   function browserSigningClient(): S3Client {
-    const endpoint =
-      process.env.R2_PUBLIC_ENDPOINT_URL || process.env.R2_ENDPOINT_URL!;
+    const endpoint = s3BrowserEndpoint()!.value;
     if (cachedBrowserSigningClient?.endpoint === endpoint) {
       return cachedBrowserSigningClient.client;
     }
-    const signingClient = new S3Client({
-      region: "auto",
-      endpoint,
-      forcePathStyle: true,
-      ...CHECKSUM_DEFAULTS,
-      credentials: {
-        accessKeyId: process.env.R2_ACCESS_KEY_ID!,
-        secretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
-      },
-    });
+    const signingClient = createClient(endpoint);
     cachedBrowserSigningClient = { endpoint, client: signingClient };
     return signingClient;
   }
@@ -98,7 +94,7 @@ export function createS3StorageAdapter(): StorageAdapter {
   return {
     enabled,
     configurationHint:
-      "R2_ENDPOINT_URL, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY must be set",
+      "S3_ENDPOINT_URL, S3_ACCESS_KEY_ID, and S3_SECRET_ACCESS_KEY must be set",
 
     async uploadFile(key, content, contentType) {
       await client().send(
@@ -161,14 +157,9 @@ export function createS3StorageAdapter(): StorageAdapter {
         throw error;
       }
       if (!response.Body) return null;
-      const stop = () => response.Body.destroy?.(abortSignal.reason);
-      abortSignal.addEventListener("abort", stop, { once: true });
-      try {
-        const bytes = await response.Body.transformToByteArray();
-        return bytes.buffer as ArrayBuffer;
-      } finally {
-        abortSignal.removeEventListener("abort", stop);
-      }
+      releaseOnAbort(response.Body, abortSignal);
+      const bytes = await response.Body.transformToByteArray();
+      return bytes.buffer as ArrayBuffer;
     },
 
     async openReadStream(key, options) {
@@ -181,11 +172,7 @@ export function createS3StorageAdapter(): StorageAdapter {
       if (!body) return null;
       // The SDK's signal covers the request; once the body is flowing, tear
       // the socket down here so an abort never leaves it half-read.
-      if (abortSignal) {
-        const stop = () => body.destroy?.(abortSignal.reason);
-        if (abortSignal.aborted) stop();
-        else abortSignal.addEventListener("abort", stop, { once: true });
-      }
+      releaseOnAbort(body, abortSignal);
       return body as AsyncIterable<Uint8Array>;
     },
 

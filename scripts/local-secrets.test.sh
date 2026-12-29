@@ -278,6 +278,10 @@ generate_storage_credentials "$WORK/.env" >/dev/null
 #     published demo values count as unset, a second run keeps everything,
 #     and keys that are already set are never stranded under a new secret.
 #     Signing needs Node, like `npm run setup:secrets` itself.
+# older_env FILE: an .env from before new installs did without Supabase.
+older_env() {
+    grep -v '^MIKE_POSTGRES_IMAGE=\|^SUPABASE_REPLICAS=\|^MIKE_DB_' "$ROOT/.env.example" >"$1"
+}
 guard_accepts() {
     SUPABASE_JWT_SECRET=$(value_of SUPABASE_JWT_SECRET) \
         SUPABASE_SECRET_KEY=$(value_of SUPABASE_SECRET_KEY) \
@@ -306,7 +310,7 @@ else
     echo "local-secrets: SKIP comparison with what Compose loads (docker compose not found)"
 fi
 if command -v node >/dev/null 2>&1; then
-    cp "$ROOT/.env.example" "$WORK/.env"
+    older_env "$WORK/.env"
     out=$(generate_supabase_keys "$WORK/.env")
     jwt_secret=$(value_of SUPABASE_JWT_SECRET)
     service_key=$(value_of SUPABASE_SECRET_KEY)
@@ -423,7 +427,7 @@ if command -v node >/dev/null 2>&1; then
         if [ "$file_keys" = kept ]; then
             printf 'SUPABASE_SECRET_KEY=%s\nSUPABASE_PUBLISHABLE_KEY=%s\n' "$svc" "$anon" >"$WORK/.env"
         else
-            cp "$ROOT/.env.example" "$WORK/.env"
+            older_env "$WORK/.env"
         fi
         before=$(cat "$WORK/.env")
         out=$(SUPABASE_JWT_SECRET=$KEEP generate_supabase_keys "$WORK/.env" 2>"$WORK/err") \
@@ -498,8 +502,21 @@ if command -v node >/dev/null 2>&1; then
     cp "$ROOT/backend/.env.example" "$WORK/repo/backend/.env"
     bash "$WORK/repo/scripts/generate-secrets.sh" >/dev/null || fail "setup failed with both env files"
     [[ "$(in_repo backend/.env DOWNLOAD_SIGNING_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "backend/.env did not get the backend's secrets"
-    [[ "$(in_repo .env SUPABASE_JWT_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "the compose-root .env did not get the Supabase secret"
-    [ -z "$(in_repo .env DOWNLOAD_SIGNING_SECRET)" ] || fail "the backend's secrets were also written to the compose-root .env"
+    [[ "$(in_repo backend/.env AUTH_SESSION_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "backend/.env did not get the sign-in's secret"
+    [ -z "$(in_repo .env DOWNLOAD_SIGNING_SECRET)$(in_repo .env AUTH_SESSION_SECRET)" ] || fail "the backend's secrets were also written to the compose-root .env"
+    [ -z "$(in_repo .env SUPABASE_JWT_SECRET)$(in_repo .env SUPABASE_SECRET_KEY)" ] || fail "a new install got Supabase keys"
+    MIKE_POSTGRES_IMAGE=$(in_repo .env MIKE_POSTGRES_IMAGE) node "$ROOT/docker/supabase-guard.mjs" || fail "supabase-guard stops a new install"
+    before=$(cat "$WORK/repo/.env" "$WORK/repo/backend/.env")
+    bash "$WORK/repo/scripts/generate-secrets.sh" >/dev/null || fail "a second setup failed"
+    [ "$(cat "$WORK/repo/.env" "$WORK/repo/backend/.env")" = "$before" ] || fail "a second setup changed a secret"
+
+    # An older install, whose backend/.env says nothing of the sign-in either.
+    checkout
+    older_env "$WORK/repo/.env"
+    grep -v '^AUTH_DRIVER=\|^AUTH_SESSION_SECRET=' "$ROOT/backend/.env.example" >"$WORK/repo/backend/.env"
+    bash "$WORK/repo/scripts/generate-secrets.sh" >/dev/null || fail "setup failed for an older install"
+    [[ "$(in_repo .env SUPABASE_JWT_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "an older install did not get the Supabase secret"
+    ! grep -q '^AUTH_SESSION_SECRET=' "$WORK/repo/.env" "$WORK/repo/backend/.env" || fail "an older install got a secret for the built-in sign-in"
 
     # The compose-root .env is closed to other users before anything is
     # written to it, so a setup that stops there leaves no secret readable.
@@ -518,8 +535,7 @@ if command -v node >/dev/null 2>&1; then
     cp "$ROOT/.env.example" "$WORK/repo/.env"
     bash "$WORK/repo/scripts/generate-secrets.sh" >/dev/null || fail "setup failed with only the compose-root .env"
     [[ "$(in_repo .env DOWNLOAD_SIGNING_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "a root-only install did not get the backend's secrets"
-    [[ "$(in_repo .env SUPABASE_JWT_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "a root-only install did not get the Supabase secret"
-    [ -n "$(in_repo .env SUPABASE_SECRET_KEY)" ] || fail "a root-only install did not get the Supabase keys"
+    [[ "$(in_repo .env AUTH_SESSION_SECRET)" =~ ^[0-9a-f]{64}$ ]] || fail "a root-only install did not get the sign-in's secret"
     [ ! -e "$WORK/repo/backend/.env" ] || fail "a root-only install was given a backend/.env"
 
     checkout
@@ -536,5 +552,42 @@ if command -v node >/dev/null 2>&1; then
 else
     echo "local-secrets: SKIP Supabase key checks (node not found)"
 fi
+
+# 13. Today's .env.example asks for plain Postgres, so its four logins get
+#     passwords of their own that a connection URL can hold. A second run keeps
+#     them: the owner's cannot be changed from here once the database exists.
+cp "$ROOT/.env.example" "$WORK/.env"
+[ -n "$(value_of MIKE_POSTGRES_IMAGE)" ] || fail ".env.example no longer gives a new install plain Postgres"
+[ "$(value_of SUPABASE_REPLICAS)" = 0 ] || fail ".env.example starts Supabase on plain Postgres"
+out=$(generate_database_passwords "$WORK/.env")
+passwords=""
+for key in MIKE_DB_OWNER_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD; do
+    password=$(value_of "$key")
+    [[ "$password" =~ ^[0-9a-f]{48}$ ]] || fail "$key was not generated"
+    case "$out" in *"$password"*) fail "$key was printed" ;; esac
+    case "$passwords" in *"$password"*) fail "$key is not a password of its own" ;; esac
+    passwords="$passwords $password"
+done
+generated=$(cat "$WORK/.env")
+generate_database_passwords "$WORK/.env" >/dev/null
+[ "$(cat "$WORK/.env")" = "$generated" ] || fail "database passwords were regenerated"
+# Docker Compose would create the database with a value from the shell, and the
+# file would hold another when the shell is gone.
+cp "$ROOT/.env.example" "$WORK/.env"
+before=$(cat "$WORK/.env")
+out=$(MIKE_DB_OWNER_PASSWORD=from-the-shell generate_database_passwords "$WORK/.env") || fail "setup failed beside a database password in the shell"
+case "$out" in *"MIKE_DB_OWNER_PASSWORD is set in this shell to another value"*) ;; *) fail "setup did not say a shell value overrides the owner's password: $out" ;; esac
+case "$out" in *from-the-shell*) fail "the shell's database password was printed" ;; esac
+[ "$(cat "$WORK/.env")" = "$before" ] || fail "a database password was generated beside another in the shell"
+
+# 14. An .env from before these settings is not touched: a password in it would
+#     put the install on another driver, or lock it out of its own database.
+older_env "$WORK/.env"
+before=$(cat "$WORK/.env")
+generate_database_passwords "$WORK/.env" >/dev/null
+[ "$(cat "$WORK/.env")" = "$before" ] || fail "an older install's .env was changed"
+printf 'MIKE_POSTGRES_IMAGE=\n' >"$WORK/.env"
+generate_database_passwords "$WORK/.env" >/dev/null
+[ "$(cat "$WORK/.env")" = "MIKE_POSTGRES_IMAGE=" ] || fail "an emptied MIKE_POSTGRES_IMAGE got passwords"
 
 echo "local-secrets: all checks passed"

@@ -1,44 +1,14 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createDb, type Db } from "./db";
+
+export type { Db };
 
 /**
- * The server-side database handle every service function takes as its first
- * argument. One name for the whole backend: services and job handlers accept
- * a `Db`, route handlers obtain one from `createServerSupabase()` and pass it
- * down. Declaring the alias here (instead of a private
- * `type Db = ReturnType<typeof createServerSupabase>` in every file) keeps
- * the seam explicit and lets tests substitute a fake with a single cast.
- */
-export type Db = SupabaseClient<any, "public", any>;
-
-let cachedAdminClient:
-  | {
-      url: string;
-      key: string;
-      client: SupabaseClient<any, "public", any>;
-    }
-  | undefined;
-
-/**
- * Server-side Supabase client using the service role key.
- * Bypasses RLS — only use in API routes after verifying the user.
+ * The server-side database handle. Route handlers obtain it here and pass it
+ * down; services and job handlers take a `Db` as their first argument.
+ *
+ * The name predates the driver seam in `lib/db/`, which decides what actually
+ * backs the handle, and is kept so that its call sites did not have to move.
  */
 export function createServerSupabase(): Db {
-  const url = process.env.SUPABASE_URL || "";
-  const key = process.env.SUPABASE_SECRET_KEY || "";
-  if (!url || !key) {
-    throw new Error("SUPABASE_URL and SUPABASE_SECRET_KEY must be set");
-  }
-
-  if (cachedAdminClient?.url === url && cachedAdminClient.key === key) {
-    return cachedAdminClient.client;
-  }
-
-  const client = createClient(url, key, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
-  });
-  cachedAdminClient = { url, key, client };
-  return client;
+  return createDb();
 }

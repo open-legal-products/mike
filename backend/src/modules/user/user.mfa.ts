@@ -6,11 +6,12 @@
 // helpers (ensureProfileRow / loadProfile) from user.profile.ts.
 
 import { getUserApiKeyStatus } from "../../lib/providerCredentials/index";
+import type { AdminAuth } from "../../lib/auth/types";
 import { type Db } from "./user.shared";
 import { ensureProfileRow, loadProfile } from "./user.profile";
 
-async function userHasVerifiedTotpFactor(db: Db, userId: string) {
-    const { data, error } = await db.auth.admin.getUserById(userId);
+async function userHasVerifiedTotpFactor(auth: AdminAuth, userId: string) {
+    const { data, error } = await auth.getUserById(userId);
     if (error) return { ok: false as const, error };
 
     const factors = data.user?.factors ?? [];
@@ -30,11 +31,12 @@ export type SetMfaOnLoginResult =
 
 export async function setMfaOnLogin(
     db: Db,
+    auth: AdminAuth,
     userId: string,
     enabled: boolean,
 ): Promise<SetMfaOnLoginResult> {
     if (enabled) {
-        const factorCheck = await userHasVerifiedTotpFactor(db, userId);
+        const factorCheck = await userHasVerifiedTotpFactor(auth, userId);
         if (!factorCheck.ok) {
             return {
                 ok: false,

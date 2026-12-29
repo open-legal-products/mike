@@ -4,9 +4,10 @@ import { reportError } from "../lib/observability/sentry";
 import { asReportableError } from "../lib/httpError";
 import {
     APP_JOBS_QUEUE,
+    TEXT_JOBS_QUEUE,
     type AppJobDelivery,
 } from "../lib/queue/appJobsQueue";
-import { processClaimedJob } from "../lib/dbq/runner";
+import { dbJobsEnabled, processClaimedJob } from "../lib/dbq/runner";
 import { DB_JOB_HANDLERS, DB_JOB_FAILURE_HOOKS } from "../jobs/registry";
 import { createServerSupabase } from "../lib/supabase";
 import type { Db, DbJob } from "../lib/dbq/types";
@@ -55,18 +56,31 @@ export async function runAppJobDelivery(
     await processClaimedJob(db, DB_JOB_HANDLERS, job, DB_JOB_FAILURE_HOOKS);
 }
 
-let worker: Worker<AppJobDelivery> | null = null;
+let workers: Worker<AppJobDelivery>[] = [];
 
-export function createAppJobsWorker(): Worker<AppJobDelivery> {
-    if (worker) return worker;
-    worker = new Worker<AppJobDelivery>(
-        APP_JOBS_QUEUE,
+/** Start the worker for each delivery queue (idempotent). */
+export function createAppJobsWorker(): void {
+    if (workers.length) return;
+    workers = [
+        createWorker(APP_JOBS_QUEUE, 5),
+        // One: a process reads one document at a time (lib/extraction). None
+        // where requests read documents themselves, without claiming the job.
+        ...(dbJobsEnabled() ? [createWorker(TEXT_JOBS_QUEUE, 1)] : []),
+    ];
+}
+
+function createWorker(
+    queue: string,
+    concurrency: number,
+): Worker<AppJobDelivery> {
+    const worker = new Worker<AppJobDelivery>(
+        queue,
         async (job: Job<AppJobDelivery>) => {
             await runAppJobDelivery(job.data);
         },
         {
             connection: getRedisConnection(),
-            concurrency: 5,
+            concurrency,
             stalledInterval: 30_000,
             maxStalledCount: 2,
         },
@@ -88,8 +102,7 @@ export function createAppJobsWorker(): Worker<AppJobDelivery> {
 }
 
 export async function stopAppJobsWorker(): Promise<void> {
-    if (worker) {
-        await worker.close();
-        worker = null;
-    }
+    const running = workers;
+    workers = [];
+    await Promise.all(running.map((worker) => worker.close()));
 }

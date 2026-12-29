@@ -1,7 +1,10 @@
 import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
+import { authConfigurationErrors, needsSupabaseProject } from "./auth/driver";
+import { connectionUrl, databaseConfigurationErrors } from "./db/driver";
 import { extractionIsolated, extractionLauncher, extractionUserId } from "./extraction/limits";
 import { parserHelperProblem } from "./extraction/parserUser";
+import { s3BrowserEndpoint, s3Setting, storageDriver } from "./storageSettings";
 
 function required(env: NodeJS.ProcessEnv, names: readonly string[]): string {
   for (const name of names) {
@@ -20,6 +23,18 @@ export function envInt(
   if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/**
+ * How many proxies stand between the API and whoever calls it: TRUST_PROXY_HOPS,
+ * 1 when it is not set. Express takes the caller's address from that far back
+ * in X-Forwarded-For, and everything limited by network goes by it. An explicit
+ * 0 is a count too: nothing in front, so the header is only what a caller
+ * claims. envInt would make it 1, and believe them.
+ */
+export function trustProxyHops(env: NodeJS.ProcessEnv = process.env): number {
+  if (/^0+$/.test(env.TRUST_PROXY_HOPS?.trim() ?? "")) return 0;
+  return envInt("TRUST_PROXY_HOPS", 1, env);
 }
 
 function clamp(value: number, minimum: number, maximum: number): number {
@@ -210,13 +225,63 @@ export function authHandoffEncryptionSecret(
   return secret;
 }
 
+/** What the built-in sign-in hashes sessions and mailed links with (lib/auth/builtin/betterAuth.ts). */
+export function authSessionSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const secret = env.AUTH_SESSION_SECRET?.trim() ?? "";
+  if (secret.length < 32) {
+    throw new Error("AUTH_SESSION_SECRET must contain at least 32 characters");
+  }
+  return secret;
+}
+
+/** The built-in sign-in's login for sessions, passwords and authenticators (lib/auth/builtin/betterAuth.ts). */
+export function authDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  return connectionUrl("MIKE_AUTH_DATABASE_URL", env.MIKE_AUTH_DATABASE_URL, "mike_auth", "AUTH_DRIVER=builtin");
+}
+
+/** Its login for finding and deleting an account, which jobs do too (lib/auth/builtin/admin.ts). */
+export function accountsDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  return connectionUrl("MIKE_ACCOUNTS_DATABASE_URL", env.MIKE_ACCOUNTS_DATABASE_URL, "mike_accounts", "AUTH_DRIVER=builtin");
+}
+
+/**
+ * The built-in sign-in's Google client (lib/auth/builtin), or null without one.
+ * Supabase Auth has its own.
+ */
+export function googleSignIn(env: NodeJS.ProcessEnv = process.env): { clientId: string; clientSecret: string } | null {
+  const clientId = env.GOOGLE_SIGN_IN_OAUTH_CLIENT_ID?.trim() ?? "";
+  const clientSecret = env.GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET?.trim() ?? "";
+  if (!clientId && !clientSecret) return null;
+  if (!clientId) throw new Error("GOOGLE_SIGN_IN_OAUTH_CLIENT_ID is required with GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET");
+  if (!clientSecret) throw new Error("GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET is required with GOOGLE_SIGN_IN_OAUTH_CLIENT_ID");
+  return { clientId, clientSecret };
+}
+
+/** The address, as browsers reach it, under which the built-in sign-in takes them back from Google and company logins. */
+export const providerBaseUrl = (env: NodeJS.ProcessEnv = process.env) =>
+  `${env.API_PUBLIC_URL?.trim().replace(/\/+$/, "") || "http://localhost:3000/api"}/auth`;
+
+/** Whether the operator has closed the built-in sign-in to people without an account. A company login still lets its own in. */
+export const signUpClosed = (env: NodeJS.ProcessEnv = process.env) => env.AUTH_SIGNUP_DISABLED?.trim().toLowerCase() === "true";
+
+/** What `read` says is wrong with a setting; nothing when it is fine. */
+function problemWith(read: () => unknown): string[] {
+  try {
+    read();
+    return [];
+  } catch (error) {
+    return [(error as Error).message];
+  }
+}
+
 const LOOPBACK_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
 
 /**
  * Why browsers on the deployment's public origin cannot PUT to the storage
  * URLs this backend signs, or [] when nothing is visibly wrong. Uploads go
- * straight from the browser to `R2_PUBLIC_ENDPOINT_URL` (falling back to
- * `R2_ENDPOINT_URL`), so a value only this server can reach fails every
+ * straight from the browser to `S3_PUBLIC_ENDPOINT_URL` (falling back to
+ * `S3_ENDPOINT_URL`, and to either's older R2_* name), so a value only this
+ * server can reach fails every
  * upload with a bare "Failed to fetch" and nothing at boot says why
  * (MIKE-FRONTEND-28, 3D, 2Z). A warning, not a boot failure: a reverse
  * proxy may legitimately make an unusual value work.
@@ -228,31 +293,31 @@ export function storagePublicEndpointWarnings(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const frontendRaw = env.FRONTEND_URL?.trim();
-  const endpointRaw =
-    env.R2_PUBLIC_ENDPOINT_URL?.trim() || env.R2_ENDPOINT_URL?.trim();
-  if (!frontendRaw || !endpointRaw) return [];
+  // Other drivers do not send browsers to the S3 endpoint. Compose sets one
+  // whichever driver is chosen.
+  if (storageDriver(env) !== "s3") return [];
+  const browserEndpoint = s3BrowserEndpoint(env);
+  if (!frontendRaw || !browserEndpoint) return [];
   let frontend: URL;
   let endpoint: URL;
   try {
     frontend = new URL(frontendRaw);
-    endpoint = new URL(endpointRaw);
+    endpoint = new URL(browserEndpoint.value);
   } catch {
     return [];
   }
   if (LOOPBACK_HOST.test(frontend.hostname)) return [];
-  const name = env.R2_PUBLIC_ENDPOINT_URL?.trim()
-    ? "R2_PUBLIC_ENDPOINT_URL"
-    : "R2_ENDPOINT_URL";
+  const { name } = browserEndpoint;
   if (LOOPBACK_HOST.test(endpoint.hostname)) {
     return [
-      `${name} points at loopback while FRONTEND_URL does not: browsers will try to upload to their own machine. Set R2_PUBLIC_ENDPOINT_URL to the storage URL browsers can reach (docs/deployment.md).`,
+      `${name} points at loopback while FRONTEND_URL does not: browsers will try to upload to their own machine. Set S3_PUBLIC_ENDPOINT_URL to the storage URL browsers can reach (docs/deployment.md).`,
     ];
   }
   // A bare single-label host (`storage`, `minio`) is a container/service
   // name that resolves only inside the server's network.
   if (!endpoint.hostname.includes(".") && !endpoint.hostname.startsWith("[")) {
     return [
-      `${name} is an internal service name that browsers cannot resolve. Set R2_PUBLIC_ENDPOINT_URL to the storage URL browsers can reach (docs/deployment.md).`,
+      `${name} is an internal service name that browsers cannot resolve. Set S3_PUBLIC_ENDPOINT_URL to the storage URL browsers can reach (docs/deployment.md).`,
     ];
   }
   if (frontend.protocol === "https:" && endpoint.protocol === "http:") {
@@ -269,23 +334,23 @@ const RUSTFS_DEFAULT_SECRET = "rustfsadmin";
 
 /**
  * Why the object store must not be served with these credentials, or null.
- * Browsers reach `R2_PUBLIC_ENDPOINT_URL` (falling back to `R2_ENDPOINT_URL`)
+ * Browsers reach `S3_PUBLIC_ENDPOINT_URL` (falling back to `S3_ENDPOINT_URL`)
  * directly, so anywhere but loopback that S3 API is reachable by others, and
  * RustFS's default secret would let anyone sign requests as its root user.
  */
 function defaultStorageCredentialError(
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
-  if (env.R2_SECRET_ACCESS_KEY?.trim() !== RUSTFS_DEFAULT_SECRET) return null;
-  const endpointRaw =
-    env.R2_PUBLIC_ENDPOINT_URL?.trim() || env.R2_ENDPOINT_URL?.trim();
-  if (!endpointRaw) return null;
+  const secret = s3Setting("secretAccessKey", env);
+  if (secret?.value !== RUSTFS_DEFAULT_SECRET) return null;
+  const endpoint = s3BrowserEndpoint(env);
+  if (!endpoint) return null;
   try {
-    if (LOOPBACK_HOST.test(new URL(endpointRaw).hostname)) return null;
+    if (LOOPBACK_HOST.test(new URL(endpoint.value).hostname)) return null;
   } catch {
     // An unparsable endpoint is not known to be loopback.
   }
-  return "R2_SECRET_ACCESS_KEY is RustFS's published default while the storage endpoint browsers use is not loopback, so anyone who can reach it could read and replace every stored file. Set STORAGE_ACCESS_KEY and STORAGE_SECRET_KEY in the compose-root .env (npm run setup:secrets), or your object store's own keys (docs/deployment.md).";
+  return `${secret.name} is RustFS's published default while the storage endpoint browsers use is not loopback, so anyone who can reach it could read and replace every stored file. Set STORAGE_ACCESS_KEY and STORAGE_SECRET_KEY in the compose-root .env (npm run setup:secrets), or your object store's own keys (docs/deployment.md).`;
 }
 
 /**
@@ -394,7 +459,7 @@ const CONFIGURATION_REASONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/ is required/, "missing"],
   [/ is a published Supabase demo key/, "demo_key"],
   [/ must use https in production/, "not_https"],
-  [/ must be an absolute URL| must use http or https/, "malformed"],
+  [/ must be an absolute URL| must use http or https| must be a URL such as/, "malformed"],
 ];
 
 function configurationReason(issue: string): string {
@@ -402,6 +467,45 @@ function configurationReason(issue: string): string {
     CONFIGURATION_REASONS.find(([pattern]) => pattern.test(issue))?.[1] ??
     "invalid"
   );
+}
+
+/** The error a boot report understands (processLifecycle.ts), for one or more `issues`. */
+export function configurationError(title: string, issues: readonly string[], hint = ""): Error {
+  // The first issue listed for a field is the one its reason describes.
+  const configurationReasons: Record<string, string> = {};
+  for (const issue of issues) {
+    const field = issue.match(/^[A-Z_]+/)?.[0];
+    if (field) configurationReasons[field] ??= configurationReason(issue);
+  }
+  return Object.assign(new Error(`${title}:\n- ${issues.join("\n- ")}${hint}`), {
+    code: "configuration_invalid",
+    // Field names only: never configuration values or validation prose.
+    configurationFields: Object.keys(configurationReasons),
+    // A fixed code per field (CONFIGURATION_REASONS), for the same reason.
+    configurationReasons,
+  });
+}
+
+/** Without the check authDriver() makes: a bad value is already among the errors. */
+const usesBuiltinAuth = (env: NodeJS.ProcessEnv) => env.AUTH_DRIVER?.trim().toLowerCase() === "builtin";
+
+/**
+ * Fail before a worker process claims anything. Jobs find and delete accounts,
+ * through Supabase Auth unless AUTH_DRIVER says otherwise, and one that could
+ * not would use up its attempts. The key is a secret, so assertRoleSecrets
+ * (roleSecrets.ts) asks for it.
+ */
+export function validateWorkerConfiguration(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const errors = authConfigurationErrors(env);
+  if (usesBuiltinAuth(env)) errors.push(...problemWith(() => accountsDatabaseUrl(env)));
+  const url = required(env, ["SUPABASE_URL"]);
+  if (url) parsedUrl(url, "SUPABASE_URL", errors);
+  else if (needsSupabaseProject(env)) errors.push("SUPABASE_URL is required");
+  if (errors.length > 0) {
+    throw configurationError("The worker's configuration is invalid", errors);
+  }
 }
 
 /**
@@ -412,15 +516,18 @@ function configurationReason(issue: string): string {
 export function validateRuntimeConfiguration(
   env: NodeJS.ProcessEnv = process.env,
 ): void {
-  const errors: string[] = [];
+  const errors = authConfigurationErrors(env);
   const session = supabaseSessionConfiguration(env);
+  const builtinAuth = usesBuiltinAuth(env);
 
-  if (!session.url) errors.push("SUPABASE_URL is required");
-  if (!session.key) {
-    errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
-  }
-  if (!env.SUPABASE_SECRET_KEY?.trim()) {
-    errors.push("SUPABASE_SECRET_KEY is required");
+  if (needsSupabaseProject(env)) {
+    if (!session.url) errors.push("SUPABASE_URL is required");
+    if (!session.key && !builtinAuth) {
+      errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
+    }
+    if (!env.SUPABASE_SECRET_KEY?.trim()) {
+      errors.push("SUPABASE_SECRET_KEY is required");
+    }
   }
 
   if (session.url) parsedUrl(session.url, "SUPABASE_URL", errors);
@@ -431,15 +538,24 @@ export function validateRuntimeConfiguration(
   // and blob capability tokens, and USER_API_KEYS_ENCRYPTION_SECRET derives
   // the AES-256-GCM key that protects user-supplied provider API keys at
   // rest. Reject the exact placeholders and anything too short to be a real
-  // secret. Production also requires a value before serving requests.
+  // secret. Production also requires a value before serving requests, and the
+  // built-in sign-in requires its own always: AUTH_SESSION_SECRET hashes
+  // sessions, and authenticator secrets are encrypted like the API keys.
   const secretChecks: Array<[string, string]> = [
     ["DOWNLOAD_SIGNING_SECRET", "replace-with-a-random-32-byte-hex-string"],
     ["USER_API_KEYS_ENCRYPTION_SECRET", "your-long-random-secret"],
+    ...(builtinAuth
+      ? [["AUTH_SESSION_SECRET", "replace-with-a-random-32-byte-hex-string"] as [string, string]]
+      : []),
   ];
   for (const [name, placeholder] of secretChecks) {
     const rawValue = env[name];
     if (!rawValue) {
-      if (env.NODE_ENV === "production") {
+      if (builtinAuth && name !== "DOWNLOAD_SIGNING_SECRET") {
+        errors.push(
+          `${name} is required when AUTH_DRIVER=builtin; generate a unique value (openssl rand -hex 32)`,
+        );
+      } else if (env.NODE_ENV === "production") {
         errors.push(
           `${name} is required in production; generate a unique value (openssl rand -hex 32)`,
         );
@@ -455,6 +571,28 @@ export function validateRuntimeConfiguration(
       );
     } else if (value.length < 32) {
       errors.push(`${name} must contain at least 32 characters`);
+    } else if (name === "AUTH_SESSION_SECRET" && new Set(value).size < 8) {
+      // Whoever guesses this one can sign in as anyone.
+      errors.push(`${name} must be random; generate a unique value (openssl rand -hex 32)`);
+    } else if (name === "AUTH_SESSION_SECRET" && secretChecks.some(([other]) => other !== name && env[other]?.trim() === value)) {
+      // The worker holds the others, and has no business signing sessions.
+      errors.push(`${name} must be a value of its own; generate one (openssl rand -hex 32)`);
+    }
+  }
+
+  // Guessing passwords is limited by network here, and by Supabase otherwise.
+  // Counting one proxy too many lets a caller name any network it likes, so
+  // there is no default to fall back on.
+  if (builtinAuth) {
+    const hops = env.TRUST_PROXY_HOPS?.trim() ?? "";
+    if (!hops) {
+      errors.push(
+        'TRUST_PROXY_HOPS is required when AUTH_DRIVER=builtin: the number of proxies in front of the backend, the web app included, 0 for none. The web app and the Word add-in\'s server need AUTH_DRIVER=builtin as well (docs/plain-postgres.md, "Lockouts")',
+      );
+    } else if (!/^\d{1,2}$/.test(hops)) {
+      errors.push(
+        "TRUST_PROXY_HOPS must be the number of proxies in front of the backend, 0 for none",
+      );
     }
   }
 
@@ -464,7 +602,7 @@ export function validateRuntimeConfiguration(
         "AUTH_HANDOFF_ENCRYPTION_SECRET must contain at least 32 characters",
       );
     }
-  } else if (env.WORD_ADDIN_URL?.trim()) {
+  } else if (env.WORD_ADDIN_URL?.trim() && (!builtinAuth || env.GOOGLE_SIGN_IN_OAUTH_CLIENT_ID?.trim())) {
     errors.push(
       "AUTH_HANDOFF_ENCRYPTION_SECRET is required when WORD_ADDIN_URL is set",
     );
@@ -502,6 +640,15 @@ export function validateRuntimeConfiguration(
     errors.push(
       'LLM_PROVIDER_DATA_RETENTION must be "deny" (the default) or "allow"',
     );
+  }
+
+  errors.push(...databaseConfigurationErrors(env));
+  if (builtinAuth) {
+    errors.push(...problemWith(() => authDatabaseUrl(env)), ...problemWith(() => accountsDatabaseUrl(env)), ...problemWith(() => googleSignIn(env)));
+    const usesProviders = Boolean(env.GOOGLE_SIGN_IN_OAUTH_CLIENT_ID?.trim()) || env.SSO_ENABLED?.trim().toLowerCase() === "true";
+    if (usesProviders && env.NODE_ENV !== "production" && !env.API_PUBLIC_URL?.trim()) {
+      errors.push("API_PUBLIC_URL is required for Google sign-in and single sign-on: it is where they send browsers back to");
+    }
   }
 
   const storageCredentialError = defaultStorageCredentialError(env);
@@ -553,23 +700,10 @@ export function validateRuntimeConfiguration(
           "For a local run over http, set NODE_ENV=development instead; " +
           "docker compose does this by default. See docs/deployment.md."
         : "";
-    // The first issue listed for a field is the one its reason describes.
-    const configurationReasons: Record<string, string> = {};
-    for (const issue of errors) {
-      const field = issue.match(/^[A-Z_]+/)?.[0];
-      if (field) configurationReasons[field] ??= configurationReason(issue);
-    }
-    throw Object.assign(
-      new Error(
-        `Backend authentication configuration is invalid:\n- ${errors.join("\n- ")}${hint}`,
-      ),
-      {
-        code: "configuration_invalid",
-        // Field names only: never configuration values or validation prose.
-        configurationFields: Object.keys(configurationReasons),
-        // A fixed code per field (CONFIGURATION_REASONS), for the same reason.
-        configurationReasons,
-      },
+    throw configurationError(
+      "Backend authentication configuration is invalid",
+      errors,
+      hint,
     );
   }
 }

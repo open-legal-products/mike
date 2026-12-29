@@ -1,19 +1,17 @@
 // HTTP layer for the auth module.
 //
 // Everything that genuinely needs req/res lives here: creating the
-// cookie-bearing Supabase client, clearing auth cookies, reading the request
+// cookie-bearing session client, clearing auth cookies, reading the request
 // origin, and rendering GoTrue's errors as safe responses. The payload
-// schemas, the redirect-URL construction, and the GoTrue calls themselves are
+// schemas, the redirect-URL construction, and the session calls themselves are
 // in auth.service.ts.
 
-import { Router, type Request, type Response } from "express";
-import rateLimit from "express-rate-limit";
-import type { SupabaseClient } from "@supabase/supabase-js";
-import {
-  clearRequestAuthCookies,
-  createRequestSupabase,
-  publicAuthUser,
-} from "../../lib/authSession";
+import { Router, urlencoded, type Request, type RequestHandler, type Response } from "express";
+import { createAdminAuth } from "../../lib/auth/admin";
+import { authDriver } from "../../lib/auth/driver";
+import { createSessionClient } from "../../lib/auth/session";
+import type { SessionClient } from "../../lib/auth/types";
+import { clearRequestAuthCookies, publicAuthUser } from "../../lib/authSession";
 import { ssoConfiguration, ssoDomainSchema } from "../../lib/ssoConfig";
 import {
   rateLimitedBody,
@@ -21,6 +19,7 @@ import {
   sendUpstreamUnavailable,
 } from "../../lib/httpError";
 import { envInt } from "../../lib/runtimeConfig";
+import { rateLimiter } from "../../lib/rateLimiter";
 import { UPSTREAM_UNAVAILABLE_CODE } from "../../lib/reportedUpstreamCodes";
 import { isAuthUpstreamFailure } from "../../lib/authUpstream";
 import { AppError } from "../../lib/appError";
@@ -30,7 +29,6 @@ import {
 } from "../../lib/disposableEmail";
 import { reportError, setOperation } from "../../lib/observability/sentry";
 import { requestOriginIsWordAddin } from "../../lib/origins";
-import { createServerSupabase } from "../../lib/supabase";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
 import { requireTrustedOrigin } from "../../middleware/trustedOrigin";
@@ -39,28 +37,41 @@ import {
   buildCallbackUrl,
   challengeAndVerifyMfa,
   challengeMfaFactor,
+  completePasswordReset,
+  completeSignUp,
+  confirmEmailChange,
   consumeWordHandoff,
   createFirstAccount,
   emailSignupOpen,
   SIGNUP_EMAIL_NOT_CONFIGURED_DETAIL,
   SIGNUP_PASSWORD_PATH,
   credentialsSchema,
+  currentPasswordSchema,
   currentUser,
   emailSchema,
   enrollMfaFactor,
   exchangeCodeForSession,
   exchangeSchema,
   factorSchema,
+  finishAtProvider,
   friendlyNameSchema,
   handoffSchema,
   issueWordHandoff,
   listMfaFactors,
+  mailedPasswordSchema,
+  mailedTokenSchema,
   mfaAssuranceLevel,
   passwordSchema,
+  providerFailureUrl,
+  providerQuerySchema,
+  samlProviderSchema,
+  samlResponseSchema,
+  samlServiceProviderMetadata,
   sendPasswordReset,
   browserAuthUrl,
   signInWithPassword,
   signInOptions,
+  signInRefusal,
   signOut,
   signUpWithEmail,
   startGoogleOAuth,
@@ -86,7 +97,7 @@ export const authRouter = Router();
 // requireAuth, which is what establishes the user id. Every attempt holds a
 // place until it is answered, and only a code Auth rejected keeps it: a
 // malformed request or an Auth outage does not spend the user's budget.
-const mfaVerifyUserLimiter = rateLimit({
+const mfaVerifyUserLimiter = rateLimiter("auth-mfa-user", {
   windowMs: envInt("RATE_LIMIT_AUTH_MFA_USER_WINDOW_MINUTES", 15) * 60 * 1000,
   max: envInt("RATE_LIMIT_AUTH_MFA_USER_MAX", 10),
   standardHeaders: true,
@@ -104,6 +115,67 @@ function mfaVerifyError(res: Response, error: unknown) {
     describeAuthProviderError(error, "").code === "mfa_verification_failed";
   return authError(res, error);
 }
+
+// The current password, asked for again before a new password, address or
+// authenticator, is as hard to guess as at the login page. Only the built-in
+// sign-in asks, and only a wrong one counts.
+const currentPasswordUserLimiter = rateLimiter("auth-current-password-user", {
+  windowMs: envInt("RATE_LIMIT_AUTH_ACCOUNT_WINDOW_MINUTES", 15) * 60 * 1000,
+  max: envInt("RATE_LIMIT_AUTH_ACCOUNT_MAX", 10),
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req, res) => res.locals.currentPasswordRejected !== true,
+  keyGenerator: (_req, res) => `user:${String(res.locals.userId)}`,
+  message: rateLimitedBody("Too many attempts. Please try again later."),
+});
+
+function credentialChangeError(res: Response, error: unknown) {
+  res.locals.currentPasswordRejected = (error as { code?: unknown } | null)?.code === "current_password_incorrect";
+  return authError(res, error);
+}
+
+// Google and company logins send people back here (lib/auth/builtin/providers.ts),
+// so these come before the check of where a request is from: a company login's
+// arrives from its own page. Neither signs anybody in, and a browser that did
+// not begin the sign-in can do nothing with what it is given.
+const builtinOnly: RequestHandler = (_req, res, next) =>
+  authDriver() === "builtin" ? next() : void res.status(404).json({ detail: "Not found" });
+
+async function sendOn(res: Response, arrival: Parameters<typeof finishAtProvider>[0] | null) {
+  setOperation("auth.signin");
+  res.setHeader("Cache-Control", "private, no-store");
+  let page: string;
+  try {
+    page = arrival ? await finishAtProvider(arrival) : providerFailureUrl("bad_oauth_callback");
+  } catch (error) {
+    // A person is waiting at this address, for whom JSON is no answer.
+    const failure = new AppError("auth.provider_failed", "a sign-in at a provider could not be finished", { cause: error });
+    reportError(failure, { tags: { component: "http" } });
+    page = providerFailureUrl("bad_oauth_callback");
+  }
+  res.redirect(303, page);
+}
+
+authRouter.get("/callback/google", builtinOnly, asyncRoute(async (req, res) => {
+  const query = providerQuerySchema.safeParse(req.query);
+  await sendOn(res, query.success ? { google: query.data } : null);
+}));
+
+authRouter.post("/sso/saml2/sp/acs/:providerId", builtinOnly, urlencoded({ extended: false, limit: "400kb" }), asyncRoute(async (req, res) => {
+  const providerId = samlProviderSchema.safeParse(req.params.providerId);
+  const response = samlResponseSchema.safeParse(req.body);
+  await sendOn(res, providerId.success && response.success ? { saml: providerId.data, response: response.data } : null);
+}));
+
+// For the company's administrator: its login takes Mike's side of the setup from here.
+authRouter.get("/sso/saml2/sp/metadata", builtinOnly, asyncRoute(async (req, res) => {
+  setOperation("auth.options");
+  const providerId = samlProviderSchema.safeParse(req.query.providerId);
+  const metadata = providerId.success ? await samlServiceProviderMetadata(providerId.data) : null;
+  if (!metadata) return res.status(404).json({ detail: "There is no such company login" });
+  res.type("application/samlmetadata+xml").send(metadata);
+}));
 
 authRouter.use(requireTrustedOrigin);
 authRouter.use((_req, res, next) => {
@@ -152,17 +224,23 @@ const SESSIONS_NOT_REVOKED_MESSAGE =
   "You are signed out on this device, but your other sessions could not be ended. Try again in a few minutes.";
 
 /**
+ * How the built-in sign-in refuses to end an account's other sessions for one
+ * that has not used the account's authenticator. GoTrue does not ask for that.
+ */
+const SECOND_FACTOR_REQUIRED = { status: 403, code: "insufficient_aal" } as const;
+
+/**
  * Ask Auth to end the session (or every session). auth-js returns a failed
  * revoke as `{ error }` and throws only for what it does not recognise, so
  * both are read here. A failure is reported once as a warning: a GoTrue that
  * cannot revoke sessions is an outage worth seeing. Returns whether Auth
- * accepted the request.
+ * accepted the request, or that it takes a second factor, which is no failure.
  */
 async function revokeSessions(
   client: Parameters<typeof signOut>[0],
   scope: "global" | "local",
   label: string,
-): Promise<boolean> {
+): Promise<boolean | typeof SECOND_FACTOR_REQUIRED> {
   let cause: unknown;
   try {
     cause = (await signOut(client, scope))?.error ?? null;
@@ -170,6 +248,7 @@ async function revokeSessions(
     cause = error;
   }
   if (!cause) return true;
+  if ((cause as { code?: unknown }).code === SECOND_FACTOR_REQUIRED.code) return SECOND_FACTOR_REQUIRED;
   const failure = new AppError(
     "auth.supabase_unavailable",
     "upstream sign-out failed",
@@ -187,8 +266,8 @@ function invalidBody(
   res.status(400).json(describeAuthValidationIssues(issues ?? []));
 }
 
-function cookieClient(req: Request, res: Response): SupabaseClient | null {
-  const client = res.locals.authClient as SupabaseClient | undefined;
+function cookieClient(req: Request, res: Response): SessionClient | null {
+  const client = res.locals.authClient as SessionClient | undefined;
   if (!client || res.locals.authSource !== "cookie") {
     res.status(401).json({
       code: "cookie_session_required",
@@ -199,13 +278,23 @@ function cookieClient(req: Request, res: Response): SupabaseClient | null {
   return client;
 }
 
+/** What a client sent as the account's password now. Without a usable one the driver that needs it says so. */
+const currentPassword = (req: Request) => currentPasswordSchema.safeParse(req.body?.currentPassword).data;
+
+/** Refuse a route that this deployment's sign-in cannot serve. */
+const requires = (feature: Parameters<typeof signInRefusal>[0]): RequestHandler => (_req, res, next) => {
+  const refusal = signInRefusal(feature);
+  if (!refusal) return next();
+  res.status(403).json(refusal);
+};
+
 authRouter.post("/login", asyncRoute(async (req, res) => {
   setOperation("auth.signin");
   const parsed = credentialsSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res, parsed.error.issues);
 
   try {
-    const client = createRequestSupabase(req, res);
+    const client = createSessionClient(req, res);
     const { data, error } = await signInWithPassword(client, parsed.data);
     if (error || !data.user || !data.session) return authError(res, error);
     res.json({ user: publicAuthUser(data.user) });
@@ -214,7 +303,7 @@ authRouter.post("/login", asyncRoute(async (req, res) => {
   }
 }));
 
-authRouter.post("/signup", asyncRoute(async (req, res) => {
+authRouter.post("/signup", requires("signup"), asyncRoute(async (req, res) => {
   setOperation("auth.signup");
   // Refuse before GoTrue creates an account that can never be confirmed.
   if (!emailSignupOpen()) {
@@ -233,7 +322,7 @@ authRouter.post("/signup", asyncRoute(async (req, res) => {
   }
 
   try {
-    const client = createRequestSupabase(req, res);
+    const client = createSessionClient(req, res);
     // The mailed link returns to the page where the password is chosen,
     // which then continues to wherever this sign-up was headed.
     const { data, error } = await signUpWithEmail(
@@ -251,12 +340,28 @@ authRouter.post("/signup", asyncRoute(async (req, res) => {
   }
 }));
 
+// The link of a sign-up that the built-in sign-in mailed, posted by the page it
+// opens together with the password chosen there. (Supabase Auth's comes back as
+// a code for /exchange, and the password follows on PATCH /password.)
+authRouter.post("/signup/confirm", requires("emailLinks"), asyncRoute(async (req, res) => {
+  setOperation("auth.signup");
+  const parsed = mailedPasswordSchema.safeParse(req.body);
+  if (!parsed.success) return invalidBody(res, parsed.error.issues);
+  try {
+    const { data, error } = await completeSignUp(createSessionClient(req, res), parsed.data);
+    if (error || !data.user) return authError(res, error);
+    res.json({ user: publicAuthUser(data.user) });
+  } catch (error) {
+    authError(res, error);
+  }
+}));
+
 // Which sign-in routes to offer, and whether this instance still needs its
 // first account. Public: the login page asks before anyone is signed in.
 authRouter.get("/options", asyncRoute(async (_req, res) => {
   setOperation("auth.options");
   try {
-    res.json(await signInOptions(createServerSupabase()));
+    res.json(await signInOptions(createAdminAuth()));
   } catch (error) {
     sendInternalError(
       res,
@@ -275,7 +380,7 @@ authRouter.post("/setup", asyncRoute(async (req, res) => {
 
   let result: Awaited<ReturnType<typeof createFirstAccount>>;
   try {
-    result = await createFirstAccount(createServerSupabase(), parsed.data);
+    result = await createFirstAccount(createAdminAuth(), parsed.data);
   } catch (error) {
     return sendInternalError(
       res,
@@ -293,7 +398,7 @@ authRouter.post("/setup", asyncRoute(async (req, res) => {
   }
 
   try {
-    const client = createRequestSupabase(req, res);
+    const client = createSessionClient(req, res);
     const { data, error } = await signInWithPassword(client, parsed.data);
     if (error || !data.user || !data.session) return authError(res, error);
     res.status(201).json({ user: publicAuthUser(data.user) });
@@ -329,7 +434,7 @@ async function startSso(req: Request, res: Response) {
           detail: "Single sign-on is not available for this domain.",
         });
     }
-    const client = createRequestSupabase(req, res);
+    const client = createSessionClient(req, res);
     const { data, error } = await startSsoSignIn(
       client,
       domain,
@@ -364,8 +469,10 @@ authRouter.post("/oauth", asyncRoute(async (req, res) => {
   setOperation("auth.signin");
   if (req.body?.provider === "sso") return startSso(req, res);
   if (req.body?.provider !== "google") return invalidBody(res);
+  const refusal = signInRefusal("google");
+  if (refusal) return res.status(403).json(refusal);
   try {
-    const client = createRequestSupabase(req, res);
+    const client = createSessionClient(req, res);
     const { data, error } = await startGoogleOAuth(
       client,
       callbackUrl(
@@ -391,7 +498,7 @@ authRouter.post("/exchange", asyncRoute(async (req, res) => {
   const parsed = exchangeSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res);
   try {
-    const client = createRequestSupabase(req, res);
+    const client = createSessionClient(req, res);
     const { data, error } = await exchangeCodeForSession(
       client,
       parsed.data.code,
@@ -447,7 +554,7 @@ authRouter.post("/handoff", asyncRoute(async (req, res) => {
       return;
     }
 
-    const client = createRequestSupabase(req, res);
+    const client = createSessionClient(req, res);
     const { data, error } = await applyHandoffSession(client, {
       accessToken: handoff.accessToken,
       refreshToken: handoff.refreshToken,
@@ -471,12 +578,12 @@ authRouter.post("/handoff", asyncRoute(async (req, res) => {
   }
 }));
 
-authRouter.post("/password-reset", asyncRoute(async (req, res) => {
+authRouter.post("/password-reset", requires("emailLinks"), asyncRoute(async (req, res) => {
   setOperation("auth.signin");
   const email = emailSchema.safeParse(req.body?.email);
   if (email.success) {
     try {
-      const client = createRequestSupabase(req, res);
+      const client = createSessionClient(req, res);
       const { error } = await sendPasswordReset(
         client,
         email.data,
@@ -499,6 +606,28 @@ authRouter.post("/password-reset", asyncRoute(async (req, res) => {
   res.status(204).end();
 }));
 
+// The same for a forgotten password's link.
+authRouter.post("/password-reset/confirm", requires("emailLinks"), asyncRoute(async (req, res) => {
+  setOperation("auth.signin");
+  const parsed = mailedPasswordSchema.safeParse(req.body);
+  if (!parsed.success) return invalidBody(res, parsed.error.issues);
+  try {
+    const client = createSessionClient(req, res);
+    const { error } = await completePasswordReset(client, parsed.data);
+    if (error) return authError(res, error);
+    // Whoever this browser was signed in as, it now goes to the login page. The
+    // password has changed, so what fails from here on is no error.
+    try {
+      await revokeSessions(client, "local", "[auth/password-reset]");
+    } finally {
+      clearRequestAuthCookies(req, res);
+    }
+    res.status(204).end();
+  } catch (error) {
+    authError(res, error);
+  }
+}));
+
 authRouter.get("/session", requireAuth, asyncRoute(async (_req, res) => {
   setOperation("auth.session");
   const client = cookieClient(_req, res);
@@ -511,13 +640,16 @@ authRouter.get("/session", requireAuth, asyncRoute(async (_req, res) => {
 authRouter.post("/logout", asyncRoute(async (req, res) => {
   setOperation("auth.session");
   const scope = req.body?.scope === "global" ? "global" : "local";
-  let revoked = false;
+  let revoked: Awaited<ReturnType<typeof revokeSessions>> = false;
   try {
-    revoked = await revokeSessions(createRequestSupabase(req, res), scope, "[auth/logout]");
+    revoked = await revokeSessions(createSessionClient(req, res), scope, "[auth/logout]");
   } finally {
     // Local cookie removal must not depend on the upstream revocation request.
-    clearRequestAuthCookies(req, res);
+    // Only a refusal leaves the browser signed in: its session goes on, and
+    // without the cookie nobody could give the code, or end it here instead.
+    if (revoked !== SECOND_FACTOR_REQUIRED) clearRequestAuthCookies(req, res);
   }
+  if (revoked === SECOND_FACTOR_REQUIRED) return authError(res, SECOND_FACTOR_REQUIRED);
   // This browser is signed out either way. Someone who asked to end every
   // session must not be told that it happened when it did not.
   if (scope === "global" && !revoked) {
@@ -529,7 +661,7 @@ authRouter.post("/logout", asyncRoute(async (req, res) => {
   res.status(204).end();
 }));
 
-authRouter.patch("/email", requireAuth, asyncRoute(async (req, res) => {
+authRouter.patch("/email", requireAuth, currentPasswordUserLimiter, requires("emailLinks"), asyncRoute(async (req, res) => {
   setOperation("auth.session");
   const email = emailSchema.safeParse(req.body?.email);
   if (!email.success) return invalidBody(res);
@@ -539,23 +671,38 @@ authRouter.patch("/email", requireAuth, asyncRoute(async (req, res) => {
     client,
     email.data,
     callbackUrl(req, req.body?.next, "/settings?emailChange=processed"),
+    currentPassword(req),
   );
+  if (error || !data.user) return credentialChangeError(res, error);
+  res.json({ user: publicAuthUser(data.user) });
+}));
+
+// The link mailed to the new address, posted by the page it opens. In a session
+// of the account that asked: the link alone says who reads the mailbox, and not
+// that they want that account to have their address.
+authRouter.post("/email/confirm", requireAuth, requires("emailLinks"), asyncRoute(async (req, res) => {
+  setOperation("auth.session");
+  const parsed = mailedTokenSchema.safeParse(req.body);
+  if (!parsed.success) return invalidBody(res);
+  const client = cookieClient(req, res);
+  if (!client) return;
+  const { data, error } = await confirmEmailChange(client, parsed.data.token);
   if (error || !data.user) return authError(res, error);
   res.json({ user: publicAuthUser(data.user) });
 }));
 
-authRouter.patch("/password", requireAuth, asyncRoute(async (req, res) => {
+authRouter.patch("/password", requireAuth, currentPasswordUserLimiter, asyncRoute(async (req, res) => {
   setOperation("auth.session");
   const parsed = passwordSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res, parsed.error.issues);
   const client = cookieClient(req, res);
   if (!client) return;
-  const { data, error } = await updatePassword(client, parsed.data.password);
-  if (error || !data.user) return authError(res, error);
+  const { data, error } = await updatePassword(client, parsed.data.password, currentPassword(req));
+  if (error || !data.user) return credentialChangeError(res, error);
   if (parsed.data.signOut) {
     let revoked = false;
     try {
-      revoked = await revokeSessions(client, "global", "[auth/password]");
+      revoked = (await revokeSessions(client, "global", "[auth/password]")) === true;
     } finally {
       clearRequestAuthCookies(req, res);
     }
@@ -584,14 +731,14 @@ authRouter.get("/mfa/assurance", requireAuth, asyncRoute(async (req, res) => {
   res.json(data);
 }));
 
-authRouter.post("/mfa/enroll", requireAuth, asyncRoute(async (req, res) => {
+authRouter.post("/mfa/enroll", requireAuth, currentPasswordUserLimiter, asyncRoute(async (req, res) => {
   setOperation("auth.mfa");
   const friendlyName = friendlyNameSchema.safeParse(req.body?.friendlyName);
   if (!friendlyName.success) return invalidBody(res);
   const client = cookieClient(req, res);
   if (!client) return;
-  const { data, error } = await enrollMfaFactor(client, friendlyName.data);
-  if (error) return authError(res, error);
+  const { data, error } = await enrollMfaFactor(client, friendlyName.data, currentPassword(req));
+  if (error) return credentialChangeError(res, error);
   res.status(201).json(data);
 }));
 

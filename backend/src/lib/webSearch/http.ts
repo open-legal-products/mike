@@ -7,7 +7,11 @@ export const READ_TIMEOUT_MS = 30_000;
 
 /** The search API answered with an error status; `status` reaches Sentry as `dependency_status`. */
 export class SearchApiError extends AppError {
-    constructor(readonly status: number) {
+    constructor(
+        readonly status: number,
+        /** Which limit a 429 is about, for an API that says so (`error.code`). */
+        readonly apiCode?: string,
+    ) {
         super("web_search.api_error", `The search API answered with HTTP ${status}`);
     }
 }
@@ -35,6 +39,13 @@ export async function fetchJson(
         signal: withTimeout(deps.signal, timeoutMs),
     });
     if (!response.ok) {
+        if (response.status === 429) {
+            const body = (await response.json().catch(() => null)) as
+                | { error?: { code?: unknown } }
+                | null;
+            const code = body?.error?.code;
+            throw new SearchApiError(429, typeof code === "string" ? code : undefined);
+        }
         await response.body?.cancel().catch(() => undefined);
         throw new SearchApiError(response.status);
     }

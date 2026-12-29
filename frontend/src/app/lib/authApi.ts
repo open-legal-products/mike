@@ -16,6 +16,13 @@ export interface AuthUser {
     createdWithGoogle: boolean;
     /** Signed up by email and has not chosen a password yet. */
     passwordPending?: boolean;
+    /** False when this deployment sends no mail; absent otherwise. */
+    emailLinks?: false;
+    /**
+     * True where Mike signs people in itself: a new password, email address or
+     * authenticator then takes the current password. Absent otherwise.
+     */
+    currentPasswordRequired?: true;
 }
 
 export interface MfaFactor {
@@ -168,6 +175,34 @@ export async function signup(email: string) {
     });
 }
 
+/**
+ * What a link is for that this deployment's own sign-in mailed. (Supabase
+ * Auth's come through exchangeAuthCode.) The link works once, and is used by
+ * these alone, never by opening its page.
+ */
+export async function confirmSignup(token: string, password: string) {
+    return authRequest<{ user: AuthUser }>("auth.signup", "/signup/confirm", {
+        method: "POST",
+        body: JSON.stringify({ token, password }),
+    });
+}
+
+/** Signs nobody in, and everybody out who was. */
+export async function confirmPasswordReset(token: string, password: string) {
+    return authRequest<void>("auth.signin", "/password-reset/confirm", {
+        method: "POST",
+        body: JSON.stringify({ token, password }),
+    });
+}
+
+/** Only while logged in to the account that asked for the change. */
+export async function confirmEmailChange(token: string) {
+    return authRequest<{ user: AuthUser }>("auth.session", "/email/confirm", {
+        method: "POST",
+        body: JSON.stringify({ token }),
+    });
+}
+
 /** Which sign-in routes this deployment offers, and whether it still needs its first account. */
 export interface SignInOptions {
     google: boolean;
@@ -175,6 +210,11 @@ export interface SignInOptions {
     setupRequired: boolean;
     /** False while email sign-up cannot work on this deployment (no email configured). */
     signup: boolean;
+    /**
+     * False when this deployment never sends mail, so whoever runs it creates
+     * accounts and resets forgotten passwords; absent otherwise.
+     */
+    emailLinks?: false;
 }
 
 /**
@@ -231,19 +271,21 @@ export async function logout(scope: "local" | "global" = "local") {
     });
 }
 
-export async function updateAuthEmail(email: string, next: string) {
+/** `currentPassword`: see `AuthUser.currentPasswordRequired`. */
+export async function updateAuthEmail(email: string, next: string, currentPassword?: string) {
     return authRequest<{ user: AuthUser }>("auth.session", "/email", {
         method: "PATCH",
-        body: JSON.stringify({ email, next }),
+        body: JSON.stringify({ email, next, currentPassword }),
     });
 }
 
-export async function updateAuthPassword(password: string, signOut = false) {
+/** `currentPassword`: see `AuthUser.currentPasswordRequired`. */
+export async function updateAuthPassword(password: string, signOut = false, currentPassword?: string) {
     // sessionsRevoked is sent only when signOut was asked for: false means the
     // password changed but Auth could not end the account's other sessions.
     return authRequest<{ user: AuthUser; sessionsRevoked?: boolean }>("auth.session", "/password", {
         method: "PATCH",
-        body: JSON.stringify({ password, signOut }),
+        body: JSON.stringify({ password, signOut, currentPassword }),
     });
 }
 
@@ -258,13 +300,13 @@ export function getMfaAssurance() {
     }>("auth.mfa", "/mfa/assurance");
 }
 
-export function enrollMfa(friendlyName: string) {
+export function enrollMfa(friendlyName: string, currentPassword?: string) {
     return authRequest<{
         id: string;
         totp: { qr_code: string; secret: string };
     }>("auth.mfa", "/mfa/enroll", {
         method: "POST",
-        body: JSON.stringify({ friendlyName }),
+        body: JSON.stringify({ friendlyName, currentPassword }),
     });
 }
 

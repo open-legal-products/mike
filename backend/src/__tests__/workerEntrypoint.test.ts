@@ -36,6 +36,10 @@ describe("standalone worker entrypoint", () => {
                     ...process.env,
                     QUEUE_DRIVER: "postgres",
                     DB_JOBS_POLL_MS: "60000",
+                    // Not the database a developer's shell or backend/.env names.
+                    DB_DRIVER: "supabase",
+                    MIKE_DATABASE_URL: "",
+                    AUTH_DRIVER: "supabase",
                     SUPABASE_URL: "http://127.0.0.1:9",
                     SUPABASE_SECRET_KEY: "not-a-real-key",
                 },
@@ -86,6 +90,9 @@ describe("standalone worker entrypoint", () => {
         delete env.SUPABASE_SECRET_KEY;
         delete env.QUEUE_DRIVER;
         delete env.REDIS_URL;
+        delete env.DB_DRIVER;
+        delete env.MIKE_DATABASE_URL;
+        delete env.AUTH_DRIVER;
 
         const child = spawn(
             process.execPath,
@@ -115,5 +122,43 @@ describe("standalone worker entrypoint", () => {
             outcome,
             "the worker exited at boot — .env was not loaded",
         ).toBe(stillRunning);
+    }, 20_000);
+
+    // With DB_DRIVER=postgres nothing else at boot needs Supabase, so without
+    // this check the worker would claim jobs that cannot reach sign-in.
+    it.each([
+        ["missing", "", "SUPABASE_URL is required"],
+        ["unusable", "not a url", "SUPABASE_URL must be an absolute URL"],
+    ])("stops before it connects to anything when SUPABASE_URL is %s", async (_, url, reason) => {
+        const child = spawn(
+            process.execPath,
+            [
+                "--import",
+                path.join(backendRoot, "node_modules/tsx/dist/loader.mjs"),
+                path.join(backendRoot, "src/worker.ts"),
+            ],
+            {
+                cwd: backendRoot,
+                stdio: ["ignore", "ignore", "pipe"],
+                env: {
+                    ...process.env,
+                    SENTRY_DISABLED: "true",
+                    QUEUE_DRIVER: "postgres",
+                    DB_DRIVER: "postgres",
+                    MIKE_DATABASE_URL: "postgres://mike_app:x@127.0.0.1:9/mike",
+                    AUTH_DRIVER: "supabase",
+                    SUPABASE_URL: url,
+                    SUPABASE_SECRET_KEY: "not-a-real-key",
+                },
+            },
+        );
+        let output = "";
+        child.stderr.on("data", (chunk) => (output += chunk));
+        const code = await new Promise<number | null>((resolve) =>
+            child.on("close", (status) => resolve(status)),
+        );
+        expect(output).toContain(reason);
+        expect(output).not.toContain("ECONNREFUSED");
+        expect(code).toBe(1);
     }, 20_000);
 });

@@ -34,8 +34,17 @@ export type SearchService<Key extends string | null = string> = {
     maxQueryChars: number;
     /** HTTP statuses that mean the key or its plan was refused. */
     rejectedStatuses: readonly number[];
-    /** The least time between two requests made with the same key, or by a keyless service. */
+    /** Error codes that mean the same, for a status that has other meanings too. */
+    rejectedCodes?: readonly string[];
+    /**
+     * The least time between two requests made with the same key, or by a
+     * keyless service; for a service that states its limit, until it has.
+     */
     requestSpacingMs?: number;
+    /** The spacing that keeps to the limit stated in an answer's headers. */
+    statedSpacingMs?(headers: Headers): number | null;
+    /** How long to wait before sending a refused request again, or null when that is no use. */
+    retryAfterMs?(apiCode: string | undefined, headers: Headers): number | null;
     search(
         query: string,
         apiKey: Key,

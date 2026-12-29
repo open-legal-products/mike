@@ -10,6 +10,9 @@ export async function register() {
         // The variable is a runtime one; a build has no use for it.
         if (process.env.NEXT_PHASE !== "phase-production-build") {
             warnIfBackendOriginUnusable();
+            // Only this runtime has it.
+            const { rewriteForwardedFor } = await import("@/app/lib/clientAddress");
+            rewriteForwardedFor();
         }
     }
     if (process.env.NEXT_RUNTIME === "edge") {

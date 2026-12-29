@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ownerlessRpcResult } from "../helpers/ownerlessRpc";
 import { handoverRpcResult } from "../helpers/handoverRpc";
+import { membersByEmailRpcResult } from "../helpers/membersByEmailRpc";
 
 // ---------------------------------------------------------------------------
 // Organizations, invitations and project organization overrides, over HTTP.
@@ -287,6 +288,10 @@ vi.mock("../../lib/supabase", () => ({
             // ... and so is what a departing member alone owns.
             const handover = handoverRpcResult(tables, name ?? "", args);
             if (handover) return Promise.resolve(handover);
+            if (name === "org_members_by_email" && writeErrors.org_members_by_email)
+                return Promise.resolve({ data: null, error: writeErrors.org_members_by_email });
+            const members = membersByEmailRpcResult(tables, name ?? "", args);
+            if (members) return Promise.resolve(members);
             // The one function these routes rely on for its effect: replace
             // an organization's model list for one provider.
             if (name === "replace_org_router_models" && args) {
@@ -1245,6 +1250,86 @@ describe("project organization overrides over HTTP", () => {
             .delete("/projects/proj-1/access/ghost%40outside.example")
             .set(...AUTH);
         expect(missing.status).toBe(404);
+    });
+
+    it("gives nothing to a member who has not confirmed the address, and can still take it away", async () => {
+        // The profile has the address from the moment it is entered. Whoever
+        // it really belongs to is not this account.
+        tables.user_profiles.find((row) => row.user_id === "member-1")!.unconfirmed = true;
+        const share = (role: string) =>
+            request(app)
+                .post("/projects/proj-1/access")
+                .set(...AUTH)
+                .send({ email: "member@firm.example", role });
+
+        for (const role of ["owner", "editor", "viewer"]) {
+            const res = await share(role);
+            expect(res.status).toBe(400);
+            expect(res.body.detail).toBe(
+                "This member hasn't confirmed their email address yet, so they can't be given access",
+            );
+        }
+        expect(tables.project_org_access_overrides).toEqual([]);
+        expect((await share("deny")).status).toBe(201);
+    });
+
+    it("takes a role back from an unconfirmed member only where that leaves them with less", async () => {
+        const project = tables.projects.find((row) => row.id === "proj-1")!;
+        const profile = tables.user_profiles.find((row) => row.user_id === "member-1")!;
+        const remove = async (visibility: string, role: string, unconfirmed = true) => {
+            Object.assign(project, { visibility });
+            Object.assign(profile, { unconfirmed });
+            tables.project_org_access_overrides = [
+                { id: "o-1", project_id: "proj-1", org_id: "org-1", user_id: "member-1", role },
+            ];
+            const res = await request(app)
+                .delete("/projects/proj-1/access/member%40firm.example")
+                .set(...AUTH);
+            return [res.status, tables.project_org_access_overrides.length];
+        };
+
+        // Without a role of their own they are an Editor of a public project,
+        // which is more than being walled off, or a Viewer.
+        expect(await remove("organization", "deny")).toEqual([400, 1]);
+        expect(await remove("organization", "viewer")).toEqual([400, 1]);
+        expect(await remove("organization", "editor")).toEqual([204, 0]);
+        expect(await remove("organization", "owner")).toEqual([204, 0]);
+        // And nothing at all of a private one.
+        for (const role of ["deny", "viewer", "editor", "owner"]) {
+            expect(await remove("private", role)).toEqual([204, 0]);
+        }
+        expect(await remove("organization", "deny", false)).toEqual([204, 0]);
+    });
+
+    it("before the lookup's migration is applied, says so when sharing and still takes access away", async () => {
+        const share = (role: string) =>
+            request(app)
+                .post("/projects/proj-1/access")
+                .set(...AUTH)
+                .send({ email: "member@firm.example", role });
+        expect((await share("editor")).status).toBe(201);
+
+        // What PostgREST answers for a function the database does not have.
+        writeErrors.org_members_by_email = {
+            code: "PGRST202",
+            message: "Could not find the function public.org_members_by_email in the schema cache",
+        };
+        const refused = await share("viewer");
+        expect(refused.status).toBe(503);
+        expect(refused.body).toMatchObject({ code: "schema_out_of_date" });
+
+        const gone = await request(app)
+            .delete("/projects/proj-1/access/member%40firm.example")
+            .set(...AUTH);
+        expect(gone.status).toBe(204);
+        expect(tables.project_org_access_overrides).toEqual([]);
+        expect((await share("deny")).status).toBe(201);
+        // Letting somebody back in is giving access, which has to wait.
+        const back = await request(app)
+            .delete("/projects/proj-1/access/member%40firm.example")
+            .set(...AUTH);
+        expect(back.status).toBe(503);
+        expect(tables.project_org_access_overrides).toHaveLength(1);
     });
 
     it("does not let a direct grant cross into an organization project", async () => {

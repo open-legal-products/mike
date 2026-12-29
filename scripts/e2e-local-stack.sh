@@ -15,7 +15,7 @@
 # Playwright — playwright.config.ts uses this in the backend webServer command
 # so a plain `npm run test:e2e` also boots against a ready local stack.
 #
-# The first run rewrites the Supabase lines in your env files; the previous
+# The first run rewrites the Supabase and driver lines in your env files; the previous
 # (e.g. hosted) versions are kept once as .env.hosted.bak / .env.local.hosted.bak.
 # Restore those backups to point back at the hosted project.
 set -euo pipefail
@@ -77,8 +77,8 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
 NOTIFY pgrst, 'reload schema';
 SQL
 
-# Rewrite only the Supabase lines of the env files, preserving everything else
-# (API keys, R2 storage, …). Keep a one-time backup of the pre-local versions.
+# Rewrite only the Supabase and driver lines of the env files, preserving everything else
+# (API keys, object storage, …). Keep a one-time backup of the pre-local versions.
 # set_kv and fill_placeholder_secrets live in scripts/lib/local-secrets.sh so
 # scripts/local-secrets.test.sh can exercise them without a stack.
 # shellcheck source=lib/local-secrets.sh
@@ -94,6 +94,12 @@ fill_placeholder_secrets .env
 set_kv .env SUPABASE_URL "$API_URL"
 set_kv .env SUPABASE_PUBLISHABLE_KEY "$ANON_KEY"
 set_kv .env SUPABASE_SECRET_KEY "$SERVICE_KEY"
+# All of it on that stack. A MIKE_DATABASE_URL in .env or in the shell would have
+# the skill sync and the backend write to the database it names; the shell's
+# settings win over the file's, so they are set in both.
+export DB_DRIVER=supabase AUTH_DRIVER=supabase
+set_kv .env DB_DRIVER "$DB_DRIVER"
+set_kv .env AUTH_DRIVER "$AUTH_DRIVER"
 # The suite fires well over the backend's default 300-requests/15-min general
 # cap in one run; once tripped every call 429s and profile/list waits time out.
 # Same overrides CI uses — e2e is not testing throttling.
@@ -111,9 +117,13 @@ set_kv .env RATE_LIMIT_UPLOAD_SESSION_CREATE_MAX_PER_HOUR 100000
 # template's placeholder endpoint gets the same container here. One that
 # names real storage, or selects STORAGE_DRIVER, is left alone.
 E2E_STORAGE_CONTAINER=mike-e2e-storage
+# S3_ENDPOINT_URL is the setting's name; an older .env has R2_ENDPOINT_URL.
+e2e_storage_free() {
+    secret_unset .env "$1" "https://your-account-id.r2.cloudflarestorage.com" ||
+        [ "$(env_value .env "$1")" = "http://localhost:9000" ]
+}
 if secret_unset .env STORAGE_DRIVER "" &&
-    { secret_unset .env R2_ENDPOINT_URL "https://your-account-id.r2.cloudflarestorage.com" ||
-        [ "$(env_value .env R2_ENDPOINT_URL)" = "http://localhost:9000" ]; }; then
+    e2e_storage_free S3_ENDPOINT_URL && e2e_storage_free R2_ENDPOINT_URL; then
     if [ -z "$(docker ps -q --filter "name=^${E2E_STORAGE_CONTAINER}$")" ]; then
         docker start "$E2E_STORAGE_CONTAINER" >/dev/null 2>&1 ||
             docker run -d --name "$E2E_STORAGE_CONTAINER" -p 127.0.0.1:9000:9000 \
@@ -124,19 +134,19 @@ if secret_unset .env STORAGE_DRIVER "" &&
                 -e RUSTFS_SECRET_KEY=rustfsadmin \
                 rustfs/rustfs:latest >/dev/null || {
             echo "Could not start the object-storage container on port 9000." >&2
-            echo "Stop whatever holds that port, or point R2_* in backend/.env at your own storage." >&2
+            echo "Stop whatever holds that port, or point S3_* in backend/.env at your own storage." >&2
             exit 1
         }
     fi
-    set_kv .env R2_ENDPOINT_URL "http://localhost:9000"
-    set_kv .env R2_ACCESS_KEY_ID rustfsadmin
-    set_kv .env R2_SECRET_ACCESS_KEY rustfsadmin
-    set_kv .env R2_BUCKET_NAME mike
+    set_kv .env S3_ENDPOINT_URL "http://localhost:9000"
+    set_kv .env S3_ACCESS_KEY_ID rustfsadmin
+    set_kv .env S3_SECRET_ACCESS_KEY rustfsadmin
+    set_kv .env S3_BUCKET_NAME mike
     # The same bucket CORS policy docker-compose installs: browsers PUT uploads
     # straight to storage.
     node "$ROOT/docker/storage-cors.mjs" |
-        R2_ENDPOINT_URL=http://localhost:9000 R2_ACCESS_KEY_ID=rustfsadmin \
-            R2_SECRET_ACCESS_KEY=rustfsadmin R2_BUCKET_NAME=mike \
+        S3_ENDPOINT_URL=http://localhost:9000 S3_ACCESS_KEY_ID=rustfsadmin \
+            S3_SECRET_ACCESS_KEY=rustfsadmin S3_BUCKET_NAME=mike \
             node scripts/e2e-storage-bucket.mjs
 fi
 

@@ -28,6 +28,11 @@
 //      Transports live in `lib/storage/` and are imported by nothing else,
 //      and only the S3 adapter talks to the AWS SDK, so a fork can swap the
 //      backend with `setStorageAdapter()` without any call site bypassing it.
+//  10. Data, request auth and admin auth are separate seams. Only the drivers
+//      behind them hold the Supabase client that can do all three, so no
+//      caller can depend on the database also being the auth provider.
+//  11. Only the direct driver talks to Postgres itself. SQL written anywhere
+//      else would run on one driver and not the other.
 //
 // Each rule has an explicit allowlist. Adding to an allowlist is a reviewable
 // decision with a comment explaining why; silently widening one is not.
@@ -250,5 +255,32 @@ describe("backend architecture", () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it("rule 10: only the drivers hold a Supabase client", () => {
+    // Everything that may import @supabase/*, type-only imports included.
+    const SUPABASE_USERS = new Set<string>([
+      "lib/supabaseServiceClient.ts",
+      "lib/authSession.ts",
+      "lib/storage/supabase.ts",
+    ]);
+    const SERVICE_CLIENT_USERS = new Set(["lib/db/supabase.ts", "lib/auth/admin.ts", "lib/auth/request.ts"]);
+    const offenders: string[] = [];
+    for (const file of PRODUCTION_FILES) {
+      for (const spec of importsOf(file)) {
+        if (spec.startsWith("@supabase/") && !SUPABASE_USERS.has(file)) offenders.push(`${file} -> ${spec}`);
+        if (spec === "lib/supabaseServiceClient" && !SERVICE_CLIENT_USERS.has(file)) offenders.push(`${file} -> ${spec}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("rule 11: only the direct driver loads pg, and only when it is used", () => {
+    const users = PRODUCTION_FILES.filter((file) => importsOf(file).includes("pg"));
+    expect(users).toEqual(["lib/db/postgres/pool.ts"]);
+    const pool = read(users[0]);
+    // `import type` is erased; the one that loads it waits for a statement.
+    expect(pool.match(/^import (?!type).*"pg"/m)).toBeNull();
+    expect(pool).toContain('await import("pg")');
   });
 });

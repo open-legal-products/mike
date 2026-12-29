@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SignupPage from "./page";
+import type { SignInOptions } from "@/app/lib/authApi";
 
 const { signup, startGoogleOAuth, refreshSession, replace, push, authState } = vi.hoisted(() => ({
     signup: vi.fn(),
@@ -35,7 +36,7 @@ vi.mock("@/app/components/site-logo", () => ({
 
 const signInOptions = vi.hoisted(() => ({
     current: {
-        options: { google: true, sso: true, setupRequired: false, signup: true },
+        options: { google: true, sso: true, setupRequired: false, signup: true } as SignInOptions,
         loaded: true,
         providersKnown: true,
     },
@@ -195,6 +196,19 @@ describe("SignupPage", () => {
             screen.getByRole("heading", { name: "Sign-up isn't open yet" }),
         ).toBeInTheDocument();
         expect(screen.getByText(/can't send confirmation emails/)).toBeInTheDocument();
+        expect(screen.getByRole("link", { name: "Log in" })).toHaveAttribute("href", "/login");
+        expect(screen.queryByRole("button", { name: "Sign up" })).toBeNull();
+    });
+
+    it("says who creates accounts where nobody can sign up", () => {
+        signInOptions.current = {
+            options: { google: false, sso: false, setupRequired: false, signup: false, emailLinks: false },
+            loaded: true,
+            providersKnown: true,
+        };
+        render(<SignupPage />);
+        expect(screen.getByRole("heading", { name: "Accounts are created for you" })).toBeInTheDocument();
+        expect(screen.queryByText(/configure email/)).toBeNull();
         expect(screen.getByRole("link", { name: "Log in" })).toHaveAttribute("href", "/login");
         expect(screen.queryByRole("button", { name: "Sign up" })).toBeNull();
     });

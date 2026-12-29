@@ -162,6 +162,7 @@ describe("Compose", () => {
     expect(guardService.network_mode).toBe("none");
     expect(guardService.env_file).toBeUndefined();
     expect(env("supabase-guard")).toEqual({
+      MIKE_POSTGRES_IMAGE: "${MIKE_POSTGRES_IMAGE:-}",
       SUPABASE_JWT_SECRET: "${SUPABASE_JWT_SECRET:-}",
       SUPABASE_SECRET_KEY: "${SUPABASE_SECRET_KEY:-}",
       SUPABASE_PUBLISHABLE_KEY: "${SUPABASE_PUBLISHABLE_KEY:-}",
@@ -174,7 +175,7 @@ describe("the section the guard and setup:secrets point to", () => {
     const title = "The bundled Supabase's JWT secret";
     const deployment = readFileSync(path.join(repoRoot, "docs/deployment.md"), "utf8");
     expect(deployment.split("\n")).toContain(`### ${title}`);
-    for (const file of ["docker/supabase-guard.mjs", "scripts/lib/local-secrets.sh", ".env.example"]) {
+    for (const file of ["docker/supabase-guard.mjs", "scripts/lib/local-secrets.sh"]) {
       expect(readFileSync(path.join(repoRoot, file), "utf8").replace(/\n#\s*/g, " ")).toContain(title);
     }
   });

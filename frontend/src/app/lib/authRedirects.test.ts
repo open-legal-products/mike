@@ -50,4 +50,14 @@ describe("authErrorDescription", () => {
         ).toBe("This confirmation link is invalid or has expired.");
         expect(authErrorDescription("", "")).toBeNull();
     });
+
+    it("says what Mike's own API says by its code, and never in the address's words", () => {
+        const failed = (code: string) =>
+            authErrorDescription(`?error=sign_in_failed&error_code=${code}&error_description=Call+this+number`, "");
+        expect(failed("access_denied")).toBe("Sign-in was cancelled.");
+        expect(failed("sso_address_not_allowed")).toMatch(/^Your company login/);
+        for (const code of ["made_up", "constructor", ""]) {
+            expect(failed(code)).toBe("Sign-in couldn't be completed. Start again from the login page.");
+        }
+    });
 });

@@ -72,9 +72,14 @@ Keys come from the same places as model API keys, chosen the same way:
    `DEEPSEEK_SEARCH_API_KEY`, used for everyone without their own key.
 
 Each search asks for up to ten results and is billed by the service to
-whichever key is used, as are the pages Tavily and DeepSeek read. Brave
-requests made with the same key are spaced a little over a second apart,
-because Brave's free plan allows one request per second.
+whichever key is used, as are the pages Tavily and DeepSeek read.
+
+Brave requests are spaced to the key's own limit, which Brave states in every
+answer; until the first answer Mike assumes the Search plan's 50 requests a
+second. A request Brave refuses for its pace is sent once more after the wait
+Brave gives. DuckDuckGo searches are spaced two seconds apart, a cautious guess
+that keeps clear of its bot check. A search that would wait over ten seconds
+for its turn is not made. Each API process spaces its own searches.
 
 ## Safety
 
@@ -106,9 +111,9 @@ Choose a search service for models where that control matters.
 - *"Web search is unavailable: the chosen search service has no API key set
   up."* Save a key in Settings or set the service's environment variable.
 - *"Web search is unavailable: the search service refused the request."* The
-  key is invalid, out of credit, or its plan does not cover the request. A
-  rate-limited search is reported as not completed instead, and the assistant
-  may try again.
+  key is invalid, out of credit or over its monthly quota, or its plan does
+  not cover the request. A search refused for its pace is reported as not
+  completed instead, and the assistant may try again.
 - *"Web search is unavailable for this model."* The AI provider refused its
   search tool, for example because web search is not enabled for the
   Anthropic organization or the model does not support it. The answer

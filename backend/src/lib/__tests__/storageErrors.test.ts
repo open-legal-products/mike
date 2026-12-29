@@ -62,7 +62,7 @@ let downloadFile: typeof import("../storage").downloadFile;
 let downloadFileIfAvailable: typeof import("../storage").downloadFileIfAvailable;
 let createFileReadStream: typeof import("../storage").createFileReadStream;
 let getSignedUrl: typeof import("../storage").getSignedUrl;
-let getSignedUploadUrl: typeof import("../storage").getSignedUploadUrl;
+let getSignedUpload: typeof import("../storage").getSignedUpload;
 let headFile: typeof import("../storage").headFile;
 let uploadFileFromPath: typeof import("../storage").uploadFileFromPath;
 let storageFailureClass: typeof import("../storage").storageFailureClass;
@@ -78,7 +78,7 @@ beforeAll(async () => {
     createFileReadStream,
     downloadFile,
     downloadFileIfAvailable,
-    getSignedUploadUrl,
+    getSignedUpload,
     getSignedUrl,
     headFile,
     uploadFileFromPath,
@@ -99,8 +99,8 @@ describe("storage error logging", () => {
     mocks.getSignedUrl.mockResolvedValue("https://signed.example.test");
 
     await expect(
-      getSignedUploadUrl("documents/u1/d1/source.pdf", "application/pdf", 1_234),
-    ).resolves.toBe("https://signed.example.test");
+      getSignedUpload("documents/u1/d1/source.pdf", "application/pdf", 1_234),
+    ).resolves.toMatchObject({ url: "https://signed.example.test" });
 
     expect(mocks.clientConfigs.at(-1)).toMatchObject({
       endpoint: "https://r2.example.test",
@@ -206,6 +206,7 @@ describe("storage error logging", () => {
     mocks.send.mockResolvedValue({
       Body: {
         destroy,
+        once: vi.fn(),
         transformToByteArray: () => new Promise((_, reject) => { fail = reject; }),
       },
     });
@@ -225,9 +226,9 @@ describe("storage error logging", () => {
   it.each([
     ["getSignedUrl", () => getSignedUrl("documents/u1/d1/source.pdf")],
     [
-      "getSignedUploadUrl",
+      "getSignedUpload",
       () =>
-        getSignedUploadUrl(
+        getSignedUpload(
           "documents/u1/d1/source.pdf",
           "application/pdf",
           1_234,

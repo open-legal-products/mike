@@ -27,6 +27,7 @@ export type {
 import type { ApiKeyUsage as ApiKeyUsageWire } from "@mike/contracts";
 import { toApiKeyUsage, type ApiKeyUsage } from "@/app/lib/apiKeyUsage";
 import { isPanelDocument } from "@/app/components/shared/types";
+import { browserTimeZone } from "./browserTimeZone";
 import { authenticatedFetch } from "@/app/lib/authEvents";
 import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
 import { notifyProjectsChanged } from "@/app/lib/projectChanges";
@@ -981,6 +982,7 @@ export async function getAuditHistory(
         action?: string;
         status?: string;
         surface?: string;
+        /** Calendar days (YYYY-MM-DD) in the browser's time zone, both included. */
         from?: string;
         to?: string;
         sortBy?: "created_at" | "user_email" | "title" | "model";
@@ -1005,6 +1007,8 @@ export async function getAuditHistory(
     if (params.surface) qs.set("surface", params.surface);
     if (params.from) qs.set("from", params.from);
     if (params.to) qs.set("to", params.to);
+    const timeZone = params.from || params.to ? browserTimeZone() : undefined;
+    if (timeZone) qs.set("time_zone", timeZone);
     if (params.sortBy) qs.set("sort_by", params.sortBy);
     if (params.sortDirection) qs.set("sort_dir", params.sortDirection);
     if (params.page) qs.set("page", String(params.page));
@@ -3335,18 +3339,6 @@ export async function getPanelDocument(
     return request;
 }
 
-/**
- * The browser's IANA time zone (e.g. "Europe/London"), sent with chat requests
- * so the assistant knows the user's local date and time.
- */
-function browserTimeZone(): string | undefined {
-    try {
-        return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
-    } catch {
-        return undefined;
-    }
-}
-
 export async function streamChat(payload: {
     messages: {
         role: string;
@@ -4540,6 +4532,8 @@ export async function uploadPlaybookSource(
 ): Promise<PlaybookSupplementarySource> {
     const staged = await apiRequest<{
         uploadUrl: string;
+        /** Headers this deployment's file storage needs besides the type. */
+        uploadHeaders?: Record<string, string>;
         storageKey: string;
         contentType: string;
     }>("playbooks.import", `${playbookSourcesPath(playbookId)}/upload-url`, {
@@ -4549,7 +4543,7 @@ export async function uploadPlaybookSource(
     });
     const upload = await fetch(staged.uploadUrl, {
         method: "PUT",
-        headers: { "Content-Type": staged.contentType },
+        headers: { "Content-Type": staged.contentType, ...staged.uploadHeaders },
         body: file,
     });
     if (!upload.ok) {
@@ -4661,6 +4655,8 @@ export async function startPlaybookImport(
     const file = source;
     const staged = await apiRequest<{
         uploadUrl: string;
+        /** Headers this deployment's file storage needs besides the type. */
+        uploadHeaders?: Record<string, string>;
         storageKey: string;
         contentType: string;
     }>("playbooks.import", "/playbooks/import/upload-url", {
@@ -4671,7 +4667,7 @@ export async function startPlaybookImport(
 
     const upload = await fetch(staged.uploadUrl, {
         method: "PUT",
-        headers: { "Content-Type": staged.contentType },
+        headers: { "Content-Type": staged.contentType, ...staged.uploadHeaders },
         body: file,
     });
     if (!upload.ok) {

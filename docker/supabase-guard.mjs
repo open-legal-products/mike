@@ -33,6 +33,9 @@ const PUBLISHED_SECRETS = new Set([
 // PostgREST and Auth refuse a shorter HS256 secret.
 const MIN_SECRET_LENGTH = 32;
 
+// An install on plain Postgres (docker-compose.yml) runs nothing of Supabase's.
+if (process.env.MIKE_POSTGRES_IMAGE?.trim()) process.exit(0);
+
 const secret = process.env.SUPABASE_JWT_SECRET ?? "";
 
 const SETUP = "run npm run setup:secrets";

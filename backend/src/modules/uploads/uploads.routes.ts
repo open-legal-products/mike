@@ -10,12 +10,12 @@
 // limit in app.ts stays small no matter how large the upload is.
 
 import { randomUUID } from "node:crypto";
-import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { Router, type Response } from "express";
 
 import { sendInternalError } from "../../lib/httpError";
 import { setOperation } from "../../lib/observability/sentry";
+import { rateLimiter } from "../../lib/rateLimiter";
 import { uploadSessionRateLimitConfiguration } from "../../lib/runtimeConfig";
 import { storageEnabled } from "../../lib/storage";
 import { createServerSupabase } from "../../lib/supabase";
@@ -42,7 +42,7 @@ export const uploadSessionsRouter = Router();
 
 const uploadRateLimits = uploadSessionRateLimitConfiguration();
 
-const uploadSessionMutationLimiter = rateLimit({
+const uploadSessionMutationLimiter = rateLimiter("upload-session-mutation", {
   windowMs: uploadRateLimits.mutationWindowMinutes * 60 * 1000,
   max: uploadRateLimits.mutationMax,
   standardHeaders: true,
@@ -57,7 +57,7 @@ const uploadSessionMutationLimiter = rateLimit({
 // Key by the authenticated user, not the caller-supplied session id, so random
 // path segments cannot create unlimited limiter buckets. The client backs off
 // status polling, while this independent ceiling protects the API from abuse.
-const uploadSessionPollingLimiter = rateLimit({
+const uploadSessionPollingLimiter = rateLimiter("upload-session-polling", {
   windowMs: uploadRateLimits.pollingWindowMinutes * 60 * 1000,
   max: uploadRateLimits.pollingMax,
   standardHeaders: true,

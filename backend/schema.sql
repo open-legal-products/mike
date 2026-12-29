@@ -116,6 +116,12 @@ security definer
 set search_path = public
 as $$
 begin
+  -- This runs as its owner, so only for a row of auth.users: anyone allowed to
+  -- attach it to a table of their own could have it act on a row they made up.
+  if tg_table_schema <> 'auth' or tg_table_name <> 'users' then
+    raise exception 'this function only runs as a trigger of auth.users' using errcode = '42501';
+  end if;
+
   begin
     insert into public.user_profiles (
       user_id,
@@ -254,6 +260,12 @@ declare
   old_email text := lower(btrim(coalesce(old.email, '')));
   new_email text := lower(btrim(coalesce(new.email, '')));
 begin
+  -- This runs as its owner, so only for a row of auth.users: anyone allowed to
+  -- attach it to a table of their own could have it act on a row they made up.
+  if tg_table_schema <> 'auth' or tg_table_name <> 'users' then
+    raise exception 'this function only runs as a trigger of auth.users' using errcode = '42501';
+  end if;
+
   update public.user_profiles
   set email = lower(new.email),
       updated_at = now()
@@ -265,7 +277,11 @@ begin
   -- whoever later registers the old address (a reassigned mailbox) inherits
   -- them, Owner grants included. A grant already held by the new address is
   -- kept at the stronger of the two roles.
-  if old_email = '' or old_email = new_email then
+  --
+  -- Only an address the account had confirmed was its own to begin with. One
+  -- it merely signed up with, or was given, may be somebody else's: the grants
+  -- made out to that address are theirs, and stay for them.
+  if old_email = '' or old_email = new_email or old.email_confirmed_at is null then
     return new;
   end if;
 
@@ -274,6 +290,7 @@ begin
     delete from public.chat_access_grants where email = old_email;
     delete from public.tabular_review_access_grants where email = old_email;
     delete from public.skill_shares where shared_with_email = old_email;
+    delete from public.playbook_shares where shared_with_email = old_email;
     return new;
   end if;
 
@@ -350,6 +367,25 @@ begin
           and kept.shared_with_email = new_email
      );
   update public.skill_shares
+     set shared_with_email = new_email
+   where shared_with_email = old_email;
+
+  update public.playbook_shares as kept
+     set role = moved.role
+    from public.playbook_shares as moved
+   where moved.shared_with_email = old_email
+     and kept.shared_with_email = new_email
+     and kept.playbook_id = moved.playbook_id
+     and (case moved.role when 'owner' then 2 when 'editor' then 1 else 0 end)
+       > (case kept.role when 'owner' then 2 when 'editor' then 1 else 0 end);
+  delete from public.playbook_shares as moved
+   where moved.shared_with_email = old_email
+     and exists (
+       select 1 from public.playbook_shares as kept
+        where kept.playbook_id = moved.playbook_id
+          and kept.shared_with_email = new_email
+     );
+  update public.playbook_shares
      set shared_with_email = new_email
    where shared_with_email = old_email;
 
@@ -2633,7 +2669,7 @@ create index if not exists chat_subagent_runs_message
 
 alter table public.chat_subagent_runs enable row level security;
 revoke all on public.chat_subagent_runs from anon, authenticated;
-grant all on public.chat_subagent_runs to service_role;
+grant select, insert, update, delete on public.chat_subagent_runs to service_role;
 
 create or replace function public.set_chat_updated_at()
 returns trigger
@@ -4828,6 +4864,12 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
+  -- This runs as its owner, so only for a row of auth.users: anyone allowed to
+  -- attach it to a table of their own could have it act on a row they made up.
+  if tg_table_schema <> 'auth' or tg_table_name <> 'users' then
+    raise exception 'this function only runs as a trigger of auth.users' using errcode = '42501';
+  end if;
+
   insert into public.memory_files(scope, user_id, enabled)
   values ('user', new.id, true)
   on conflict do nothing;
@@ -6665,7 +6707,7 @@ create index if not exists org_departure_archives_org on public.org_departure_ar
 create index if not exists org_departure_archives_expiry on public.org_departure_archives(expires_at);
 alter table public.org_departure_archives enable row level security;
 revoke all on public.org_departure_archives from anon, authenticated;
-grant all on public.org_departure_archives to service_role;
+grant select, insert, update, delete on public.org_departure_archives to service_role;
 
 -- Unlike personal history, the organization's audit trail survives erasure
 -- of the departing account, and a member.departed event names who left. No
@@ -6683,7 +6725,7 @@ create table if not exists public.org_departure_events (
 create index if not exists org_departure_events_org on public.org_departure_events(org_id, created_at);
 alter table public.org_departure_events enable row level security;
 revoke all on public.org_departure_events from anon, authenticated;
-grant all on public.org_departure_events to service_role;
+grant select, insert, update, delete on public.org_departure_events to service_role;
 
 create or replace function public.org_default_departure_successor(p_org_id uuid, p_departing uuid[])
 returns uuid language sql stable set search_path = public as $$
@@ -7182,8 +7224,6 @@ grant execute
   to service_role;
 grant execute on function public.create_project_with_memory(uuid, text, text, text, uuid, boolean)
   to service_role;
-grant execute on function public.initialize_new_user_memory()
-  to service_role;
 grant execute on function public.lock_memory_conversation_source(text, uuid, uuid)
   to service_role;
 grant execute on function public.memory_project_is_private(uuid)
@@ -7194,8 +7234,6 @@ grant execute
 grant execute on function public.memory_source_org_id(text, uuid)
   to service_role;
 grant execute on function public.ensure_user_memory_file(uuid, uuid)
-  to service_role;
-grant execute on function public.fence_memory_conversation_delete()
   to service_role;
 grant execute
   on function public.write_memory_file(uuid, bigint, bigint, text, text, integer, text, uuid, text, uuid, uuid, uuid, bigint, bigint, bigint)
@@ -7309,7 +7347,6 @@ begin
 end;
 $$;
 revoke all on function public.queue_document_version_cleanup() from public, anon, authenticated;
-grant execute on function public.queue_document_version_cleanup() to service_role;
 drop trigger if exists document_version_cleanup on public.document_versions;
 create trigger document_version_cleanup
 after delete or update of storage_path, pdf_storage_path, deleted_at, content_sha256
@@ -7338,7 +7375,6 @@ begin
 end;
 $$;
 revoke all on function public.queue_playbook_storage_cleanup() from public, anon, authenticated;
-grant execute on function public.queue_playbook_storage_cleanup() to service_role;
 
 drop trigger if exists playbook_storage_cleanup on public.playbooks;
 create trigger playbook_storage_cleanup
@@ -8223,7 +8259,6 @@ revoke all on function public.assign_org_member_items(uuid,uuid,uuid,uuid) from 
 grant execute on function public.assign_org_member_items(uuid,uuid,uuid,uuid) to service_role;
 
 revoke all on function public.cleanup_removed_org_member_overrides() from public,anon,authenticated;
-grant execute on function public.cleanup_removed_org_member_overrides() to service_role;
 
 revoke all on function public.remove_org_member(uuid,uuid,uuid,uuid) from public,anon,authenticated;
 grant execute on function public.remove_org_member(uuid,uuid,uuid,uuid) to service_role;
@@ -12679,6 +12714,49 @@ revoke all on function public.publish_playbook_review(uuid, uuid, text, jsonb, u
 grant execute on function public.publish_playbook_review(uuid, uuid, text, jsonb, uuid, uuid, text, jsonb, jsonb)
   to service_role;
 
+-- The members of an organization that have these addresses, and whether each has
+-- confirmed theirs. user_profiles has an address from the moment it is entered;
+-- auth.users, which the backend cannot read, settles whether it is theirs.
+create or replace function public.org_members_by_email(p_org_id uuid, p_emails text[])
+returns table (email text, user_id uuid, role text, confirmed boolean)
+language plpgsql stable security definer set search_path = ''
+as $$
+-- Not `language sql`, which Postgres would check against auth.users when this
+-- file is loaded: what that table has is the sign-in's business, not this one's.
+begin
+  return query
+  select p.email, m.user_id, m.role, u.email_confirmed_at is not null and lower(u.email) = p.email
+  from public.user_profiles p
+  join public.org_members m on m.user_id = p.user_id and m.org_id = p_org_id
+  join auth.users u on u.id = p.user_id
+  where p.email = any (p_emails);
+end;
+$$;
+
+revoke all on function public.org_members_by_email(uuid, text[])
+  from public, anon, authenticated;
+grant execute on function public.org_members_by_email(uuid, text[])
+  to service_role;
+
+-- Owner-rights trigger functions run from the triggers above and nowhere else.
+-- Firing one takes no EXECUTE; attaching it to another table does, and so
+-- nobody has it.
+revoke all on function
+  public.handle_new_user(),
+  public.handle_user_email_updated(),
+  public.initialize_new_user_memory(),
+  public.org_members_protect_last_owner(),
+  public.capture_upload_session_user_email(),
+  public.touch_chat_from_message(),
+  public.fence_memory_conversation_delete(),
+  public.cleanup_removed_org_member_overrides(),
+  public.queue_document_version_cleanup(),
+  public.queue_playbook_storage_cleanup(),
+  public.document_text_revision_changed(),
+  public.document_text_changed(),
+  public.document_text_job_failed()
+from public, anon, authenticated, service_role;
+
 insert into public.schema_migrations (filename) values
   ('20260419_tabular_chat_jsonb.sql'),
   ('20260421_01_docx_editing.sql'),
@@ -12898,5 +12976,8 @@ insert into public.schema_migrations (filename) values
   ('20261215_02_upload_claim_skips_capped_users.sql'),
   ('20261215_03_enable_rls_backend_only_tables.sql'),
   ('20261215_07_stored_credential_last_used.sql'),
-  ('20261222_01_retain_audit_actor.sql')
+  ('20261222_01_retain_audit_actor.sql'),
+  ('20261222_02_owner_rights_triggers.sql'),
+  ('20261222_03_confirmed_sharing_recipients.sql'),
+  ('20261222_04_email_change_requires_confirmed_address.sql')
 on conflict (filename) do nothing;

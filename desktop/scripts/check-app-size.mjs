@@ -3,8 +3,11 @@
 // download is noticed when it lands.
 //
 // Usage: node scripts/check-app-size.mjs [path/to/MikeOSS.app]
-// (default: the dist:local output). Sizes are disk usage in MiB, as
-// `du -sm` reports them.
+// (default: the dist:local output). Sizes are the files' own lengths in MiB,
+// which is what gets downloaded. Disk usage (`du -sm`) is not used: for the
+// same files it came out 253 or 267 MiB for the Electron framework and 251 or
+// 262 for the services from one CI run to the next, which is more than the
+// room the budget leaves, so the check failed changes that added nothing.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -14,9 +17,10 @@ if (!fs.existsSync(path.join(app, "Contents"))) throw new Error(`No packaged app
 
 const MiB = 1024 * 1024;
 const resources = path.join(app, "Contents", "Resources");
-// Budgets sit a little above the sizes measured when they were set (total
-// 743, backend 85, frontend 152, shell 1). Raise one deliberately, with the
-// reason, when the app has to grow.
+// Budgets sit a little above the sizes measured when they were set, as disk
+// usage (total 743, backend 85, frontend 152, shell 1); a file's length is at
+// most a block less than the disk it takes, so they hold for lengths too.
+// Raise one deliberately, with the reason, when the app has to grow.
 const PARTS = [
   { name: "Electron framework", dir: path.join(app, "Contents", "Frameworks") },
   { name: "Shell (app.asar)", dir: path.join(resources, "app.asar"), budget: 10 },
@@ -27,18 +31,18 @@ const PARTS = [
 const TOTAL_BUDGET = 780;
 
 const counted = new Set();
-function diskUsage(target) {
+function sizeOf(target) {
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
   if (!stat || counted.has(stat.ino)) return 0;
   counted.add(stat.ino);
-  let bytes = stat.blocks * 512;
-  if (stat.isDirectory()) for (const entry of fs.readdirSync(target)) bytes += diskUsage(path.join(target, entry));
+  let bytes = stat.isDirectory() ? 0 : stat.size;
+  if (stat.isDirectory()) for (const entry of fs.readdirSync(target)) bytes += sizeOf(path.join(target, entry));
   return bytes;
 }
 
-const rows = PARTS.map((part) => ({ ...part, bytes: diskUsage(part.dir) }));
+const rows = PARTS.map((part) => ({ ...part, bytes: sizeOf(part.dir) }));
 // The parts are counted already, so this walk adds only what lies outside them.
-rows.push({ name: "Everything else", bytes: diskUsage(app) });
+rows.push({ name: "Everything else", bytes: sizeOf(app) });
 rows.push({ name: "Total", bytes: rows.reduce((sum, row) => sum + row.bytes, 0), budget: TOTAL_BUDGET });
 
 const over = rows.filter((row) => row.budget !== undefined && row.bytes / MiB > row.budget);

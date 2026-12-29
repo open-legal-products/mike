@@ -7,8 +7,7 @@
  * Implementations may assume their methods are called only while `enabled` is
  * true, and should let errors propagate to the facade.
  *
- * To ship Mike on a different object store (Azure Blob, GCS, local disk),
- * implement this type in one file and pass it to setStorageAdapter() from
+ * To ship Mike on a different object store, implement this type in one file and pass it to setStorageAdapter() from
  * ../storage.ts before the first request is served. No call site changes.
  */
 
@@ -57,6 +56,12 @@ export type StorageAdapter = {
     expectedSizeBytes: number,
     expiresIn: number,
   ): Promise<string | null>;
+  /**
+   * Headers the browser must send with that `PUT` besides Content-Type, for a
+   * store that requires its own (Azure's x-ms-blob-type). The bucket's CORS
+   * policy has to allow them.
+   */
+  readonly signedUploadHeaders?: Readonly<Record<string, string>>;
 
   downloadFile(key: string): Promise<ArrayBuffer | null>;
   /**

@@ -33,6 +33,13 @@ describe("readSignInProviderHint", () => {
         expect(init.signal).toBeInstanceOf(AbortSignal);
     });
 
+    it("says where no email can be sent, so nothing that needs it is drawn first", async () => {
+        fetchMock.mockResolvedValue(
+            Response.json({ google: false, sso: false, setupRequired: false, signup: false, emailLinks: false }),
+        );
+        await expect(readSignInProviderHint()).resolves.toEqual({ google: false, sso: false, emailLinks: false });
+    });
+
     it.each([
         ["the API answers with an error", () => fetchMock.mockResolvedValue(new Response(null, { status: 503 }))],
         ["the API is unreachable", () => fetchMock.mockRejectedValue(new TypeError("fetch failed"))],

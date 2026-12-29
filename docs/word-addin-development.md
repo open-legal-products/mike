@@ -16,8 +16,8 @@ The add-in uses the same backend-managed session and Mike API as the web app:
 
 Password and Google sign-in both produce the same HttpOnly cookie session.
 Google sign-in uses a non-iframe Office Dialog that starts and finishes at
-`https://localhost:3200/oauth-dialog.html`; the intermediate Supabase and
-Google pages run outside the task pane. No access or refresh token is available
+`https://localhost:3200/oauth-dialog.html`; the intermediate
+Google pages (and Supabase's, with Supabase Auth) run outside the task pane. No access or refresh token is available
 to task-pane JavaScript or OfficeRuntime storage. The dialog returns only a
 request-bound, single-use handoff ticket; the task pane redeems it and receives
 its own HttpOnly cookie.
@@ -54,11 +54,11 @@ steps manually:
    ```
 
    The browser-facing API URL remains on the HTTPS dev server; the proxy target
-   points to the backend, whose `.env` contains the Supabase configuration.
+   points to the backend, whose `.env` contains the sign-in's configuration.
    Shell variables override `.env` for CI and deployment.
 
    When the backend uses local object storage, also set
-   `R2_PUBLIC_ENDPOINT_URL=https://localhost:3200` in `backend/.env`. Signed
+   `S3_PUBLIC_ENDPOINT_URL=https://localhost:3200` in `backend/.env`. Signed
    upload and download URLs then stay HTTPS in the Word task pane and webpack
    forwards the configured bucket path to `OBJECT_STORAGE_PROXY_TARGET` without changing
    the signed host header.
@@ -162,8 +162,9 @@ Set `AUTH_HANDOFF_ENCRYPTION_SECRET` and apply
 `backend/migrations/20260825_01_auth_handoff_tickets.sql` before enabling Google
 sign-in. The backend rejects missing or weak handoff configuration at startup.
 
-For Google sign-in, add
-`https://word.example.com/oauth-dialog.html` to the Supabase Auth redirect
+For Google sign-in with the built-in sign-in there is nothing more to register: the
+client that serves the web app serves Word ([Google](plain-postgres.md#google)). With
+Supabase Auth, add `https://word.example.com/oauth-dialog.html` to its redirect
 allow list. Google's own authorized redirect URI remains the Supabase callback,
 for example `https://<project-ref>.supabase.co/auth/v1/callback`.
 
@@ -310,9 +311,8 @@ lsof -nP -iTCP:3200 -sTCP:LISTEN
 
 ### The task pane is blank or login fails
 
-Inspect the task pane console, confirm the backend is running, and verify the
-Supabase URL and publishable key in `.env` match the frontend configuration.
-The URL must not end with a slash.
+Inspect the task pane console, confirm the backend is running, and check its log for
+what it refused.
 
 ### Tracked-edit review is unavailable
 

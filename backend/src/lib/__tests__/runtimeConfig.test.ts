@@ -12,8 +12,10 @@ import {
   uploadJobWallClockMs,
   uploadProcessingConfiguration,
   storagePublicEndpointWarnings,
+  trustProxyHops,
   uploadSessionRateLimitConfiguration,
   validateRuntimeConfiguration,
+  validateWorkerConfiguration,
 } from "../runtimeConfig";
 
 const validProduction = {
@@ -34,6 +36,65 @@ const SUPABASE_DEMO_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0";
 const SUPABASE_DEMO_SERVICE_ROLE_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU";
+
+describe("proxies in front of the API", () => {
+  it("counts none when told so, which used to be read as one", () => {
+    for (const value of ["0", "00", " 0 "]) expect(trustProxyHops({ TRUST_PROXY_HOPS: value }), value).toBe(0);
+    for (const value of ["1", "2", "10"]) expect(trustProxyHops({ TRUST_PROXY_HOPS: value }), value).toBe(Number(value));
+  });
+
+  it("assumes one when nothing usable is said, as before", () => {
+    for (const value of [undefined, "", " ", "-1", "two"]) expect(trustProxyHops({ TRUST_PROXY_HOPS: value }), String(value)).toBe(1);
+  });
+
+  it("is refused at startup when it is not a count, or not said, only with the built-in sign-in", () => {
+    const refusal = /TRUST_PROXY_HOPS must be the number of proxies in front of the backend, 0 for none/;
+    const required = /TRUST_PROXY_HOPS is required when AUTH_DRIVER=builtin/;
+    const problems = (env: NodeJS.ProcessEnv) => {
+      try {
+        validateRuntimeConfiguration(env);
+        return "";
+      } catch (error) {
+        return (error as Error).message;
+      }
+    };
+    for (const value of ["-1", "two", "1.5", "1 2", "true", "100"]) {
+      expect(problems({ ...validProduction, AUTH_DRIVER: "builtin", TRUST_PROXY_HOPS: value }), value).toMatch(refusal);
+      expect(problems({ ...validProduction, TRUST_PROXY_HOPS: value }), value).toBe("");
+    }
+    // Assuming one proxy where there is none lets a caller choose its network.
+    for (const value of [undefined, "", " "]) {
+      for (const NODE_ENV of ["production", "development"] as const) {
+        expect(problems({ ...validProduction, NODE_ENV, AUTH_DRIVER: "builtin", TRUST_PROXY_HOPS: value }), String(value)).toMatch(required);
+      }
+      expect(problems({ ...validProduction, TRUST_PROXY_HOPS: value }), String(value)).toBe("");
+    }
+    for (const value of ["0", "1", "3"]) {
+      expect(problems({ ...validProduction, AUTH_DRIVER: "builtin", TRUST_PROXY_HOPS: value }), value).not.toMatch(/TRUST_PROXY_HOPS/);
+    }
+  });
+
+  it("wants all of what Google and company logins need, only with the built-in sign-in", () => {
+    const problems = (env: NodeJS.ProcessEnv) => {
+      try {
+        validateRuntimeConfiguration({ ...validProduction, NODE_ENV: "development", ...env });
+        return "";
+      } catch (error) {
+        return (error as Error).message;
+      }
+    };
+    const [id, secret] = [{ GOOGLE_SIGN_IN_OAUTH_CLIENT_ID: "a-client" }, { GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET: "a-secret" }];
+    const builtin = { AUTH_DRIVER: "builtin" };
+    expect(problems({ ...builtin, ...id })).toMatch(/GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET is required with/);
+    expect(problems({ ...builtin, ...secret })).toMatch(/GOOGLE_SIGN_IN_OAUTH_CLIENT_ID is required with/);
+    expect(problems(id)).toBe("");
+    expect(problems({ ...builtin, ...id, ...secret })).not.toMatch(/GOOGLE|API_PUBLIC_URL/);
+    for (const provider of [{ ...id, ...secret }, { SSO_ENABLED: "true" }]) {
+      expect(problems({ ...builtin, ...provider, API_PUBLIC_URL: "" })).toMatch(/API_PUBLIC_URL is required for Google sign-in and single sign-on/);
+    }
+    expect(problems({ ...builtin, API_PUBLIC_URL: "" })).not.toMatch(/API_PUBLIC_URL/);
+  });
+});
 
 describe("runtime authentication configuration", () => {
   it("accepts a complete production configuration", () => {
@@ -289,6 +350,14 @@ describe("runtime authentication configuration", () => {
       ).toThrow(/R2_SECRET_ACCESS_KEY is RustFS's published default/);
     });
 
+    it("names the setting in use", () => {
+      expect(() =>
+        validateRuntimeConfiguration(
+          compose({ S3_PUBLIC_ENDPOINT_URL: "https://storage.firm.example", S3_SECRET_ACCESS_KEY: "rustfsadmin" }),
+        ),
+      ).toThrow(/S3_SECRET_ACCESS_KEY is RustFS's published default/);
+    });
+
     it("refuses it without a public endpoint when the internal one is not loopback", () => {
       expect(() => validateRuntimeConfiguration(compose({}))).toThrow(
         /R2_SECRET_ACCESS_KEY/,
@@ -317,6 +386,32 @@ describe("runtime authentication configuration", () => {
         SUPABASE_ANON_KEY: "legacy-anon-key",
       }),
     ).not.toThrow();
+  });
+});
+
+describe("worker configuration", () => {
+  it("accepts what the API has, and asks for nothing only the API uses", () => {
+    expect(() => validateWorkerConfiguration({ NODE_ENV: "production", SUPABASE_URL: "http://gateway:8000" })).not.toThrow();
+  });
+
+  it.each([
+    [undefined, "missing"],
+    ["  ", "missing"],
+    ["project.supabase.co", "malformed"],
+    ["ftp://project.supabase.co", "malformed"],
+  ])("rejects SUPABASE_URL %j as %s, without the value", (url, reason) => {
+    let thrown: any;
+    try {
+      validateWorkerConfiguration({ SUPABASE_URL: url });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({
+      code: "configuration_invalid",
+      configurationFields: ["SUPABASE_URL"],
+      configurationReasons: { SUPABASE_URL: reason },
+    });
+    if (url?.trim()) expect(thrown.message).not.toContain(url);
   });
 });
 
@@ -505,6 +600,16 @@ describe("storagePublicEndpointWarnings", () => {
     ["https://mike.firm.example", "https://mike.firm.example"],
   ])("is quiet for FRONTEND_URL %s with public storage %s", (frontend, endpoint) => {
     expect(at(frontend, endpoint)).toEqual([]);
+  });
+
+  it("is quiet when another driver keeps the files", () => {
+    expect(
+      storagePublicEndpointWarnings({
+        STORAGE_DRIVER: "azure",
+        FRONTEND_URL: "https://mike.firm.example",
+        S3_PUBLIC_ENDPOINT_URL: "http://localhost:9000",
+      } as NodeJS.ProcessEnv),
+    ).toEqual([]);
   });
 });
 

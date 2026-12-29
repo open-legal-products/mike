@@ -3,11 +3,81 @@ import { deleteUserAccountData, listOrgsBlockingAccountDeletion, } from "../acco
 import { NonRetryableJobError } from "../../lib/dbq/runner";
 import { mapWithConcurrency } from "../../lib/concurrency";
 import { deleteFile } from "../../lib/storage";
-import { type Db, type DbJob } from "../../lib/dbq/types";
-export async function handleAccountDelete(db: Db, job: DbJob): Promise<void> {
+import { createAdminAuth } from "../../lib/auth/admin";
+import type { AdminAuth } from "../../lib/auth/types";
+import { exportArtifactPaths } from "../../lib/dbq/exportJob";
+import { DbJobDeferredError, type Db, type DbJob } from "../../lib/dbq/types";
+/** How long the deletion waits before looking again whether an export ended. */
+const RUNNING_EXPORT_RECHECK_MS = 10_000;
+
+/**
+ * End the user's unfinished exports before anything is erased. One still
+ * building would store its copy of their data after the purge below had
+ * removed the only record of it, so that copy would never be deleted. A build
+ * told to cancel removes its files (exportBuild.ts); this job runs again once
+ * it has. New ones are refused at sign-in (middleware/auth.ts).
+ */
+async function endUnfinishedExports(db: Db, userId: string): Promise<void> {
+    const { error: pendingError } = await db
+        .from("db_jobs")
+        .delete()
+        .eq("kind", "export.build")
+        .eq("status", "pending")
+        .eq("payload->>userId", userId);
+    if (pendingError) {
+        throw new Error(`Failed to end queued exports: ${pendingError.message}`);
+    }
+    const { data, error } = await db
+        .from("db_jobs")
+        .select("id, payload")
+        .eq("kind", "export.build")
+        // Pending too: a build that failed since the delete above waits to
+        // run again, and has to be gone before anything is erased.
+        .in("status", ["pending", "running"])
+        .eq("payload->>userId", userId);
+    if (error) throw new Error(`Failed to load unfinished exports: ${error.message}`);
+    const unfinished = (data ?? []) as Pick<DbJob, "id" | "payload">[];
+    if (unfinished.length === 0) return;
+    for (const row of unfinished) {
+        const { error: cancelError } = await db
+            .from("db_jobs")
+            .update({ payload: { ...row.payload, canceled: true } })
+            .eq("id", row.id)
+            .in("status", ["pending", "running"]);
+        if (cancelError) {
+            throw new Error(`Failed to cancel an export: ${cancelError.message}`);
+        }
+    }
+    throw new DbJobDeferredError(
+        new Date(Date.now() + RUNNING_EXPORT_RECHECK_MS).toISOString(),
+        "account_export_running",
+    );
+}
+
+export async function handleAccountDelete(
+    db: Db,
+    job: DbJob,
+    auth: AdminAuth = createAdminAuth(),
+): Promise<void> {
     const userId = job.payload.userId as string | undefined;
     if (!userId) return;
-    const userEmail = (job.payload.userEmail as string | undefined) ?? null;
+    let userEmail = (job.payload.userEmail as string | undefined) ?? null;
+
+    // Anything that can write to the queue can write this row, and what follows
+    // is done with more than the queue's own rights. Where the two are apart
+    // the account's request is on record elsewhere; without one nothing is
+    // touched. It stays on record, so a retry finds it as the first attempt did.
+    // The address is asked for as well, not read here: shares go by it, and a
+    // retry can come after the account, when somebody else may have it.
+    if (auth.deletionRequests) {
+        const request = await auth.deletionRequests.verify({ userId, jobId: job.id });
+        if (!request) {
+            throw new NonRetryableJobError(
+                "This job is not a deletion the account asked for",
+            );
+        }
+        userEmail = request.email;
+    }
 
     // REFUSAL BEFORE DESTRUCTION. The route already answered 409 for an
     // account that is the sole owner of an organization with members or
@@ -26,6 +96,8 @@ export async function handleAccountDelete(db: Db, job: DbJob): Promise<void> {
                 .join(", ")}`,
         );
     }
+
+    await endUnfinishedExports(db, userId);
 
     // The whole cascade is deletes — idempotent by nature, so a crash midway
     // simply re-runs. The user's sessions were revoked by the route, so no new
@@ -58,8 +130,7 @@ export async function handleAccountDelete(db: Db, job: DbJob): Promise<void> {
     const exportRows = (exportJobs ?? []) as Pick<DbJob, "id" | "result">[];
     let artifactFailures = 0;
     await mapWithConcurrency(exportRows, 8, async (row) => {
-        const path = row.result?.storage_path;
-        if (typeof path === "string" && path.length > 0) {
+        for (const path of exportArtifactPaths(row.result)) {
             try {
                 await deleteFile(path);
             } catch {
@@ -158,7 +229,7 @@ export async function handleAccountDelete(db: Db, job: DbJob): Promise<void> {
     // The data cascade removes personal content and detaches retained
     // organization content first. Version triggers preserve cleanup intent;
     // only after that work succeeds do we remove the authentication identity.
-    const { error } = await db.auth.admin.deleteUser(userId);
+    const { error } = await auth.deleteUser(userId);
     // "not found" is success: a previous attempt got this far before dying.
     if (error && !/not\s*found/i.test(error.message))
         throw new Error(`Failed to delete auth user: ${error.message}`);

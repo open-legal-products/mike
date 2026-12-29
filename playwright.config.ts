@@ -12,6 +12,13 @@ const SYNTHETIC_SPECS = [
     /legal-data-hunter\.spec\.ts/,
 ];
 
+/** The caller has started everything (see webServer): CI, or scripts/e2e-pg-direct.mjs. */
+const externalStack = !!process.env.CI || process.env.PLAYWRIGHT_EXTERNAL_STACK === "1";
+
+// Otherwise the stack is the Supabase CLI's, whatever database and sign-in this
+// shell has set for the backend: for the servers below, and for e2e/users.ts.
+if (!externalStack) Object.assign(process.env, { DB_DRIVER: "supabase", AUTH_DRIVER: "supabase" });
+
 export default defineConfig({
     testDir: "./e2e",
     /* Every parallel worker signs in as its OWN user (worker 0 is the
@@ -84,8 +91,12 @@ export default defineConfig({
        The backend command first runs the local-stack setup (Docker check,
        supabase start, schema + migrations + grants, env wiring) so a plain
        `npm run test:e2e` works against a ready local Supabase — see
-       scripts/e2e-local-stack.sh. Idempotent: a few seconds when already up. */
-    webServer: process.env.CI
+       scripts/e2e-local-stack.sh. Idempotent: a few seconds when already up.
+       PLAYWRIGHT_EXTERNAL_STACK=1 says that the caller has started both, as
+       scripts/e2e-pg-direct.mjs does, and passed what e2e/users.ts needs to
+       create accounts: SUPABASE_URL and SUPABASE_SECRET_KEY, or with the
+       built-in sign-in AUTH_DRIVER and the database owner's DATABASE_URL. */
+    webServer: externalStack
         ? undefined
         : [
               {

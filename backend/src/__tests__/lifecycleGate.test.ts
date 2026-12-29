@@ -17,9 +17,22 @@ import path from "node:path";
 // ever reports listening or starting its runner before it exits 1.
 const backendRoot = path.resolve(__dirname, "..", "..");
 
+//
+// The children inherit this environment and read backend/.env, and either may
+// name a developer's own database.
+const STUB_DATABASE = {
+    DB_DRIVER: "supabase",
+    MIKE_DATABASE_URL: "",
+    AUTH_DRIVER: "supabase",
+    SUPABASE_SECRET_KEY: "not-a-real-key",
+};
+let probes = 0;
+
 function stubSupabase(): Promise<{ server: Server; url: string }> {
+    probes = 0;
     const server = createServer((req, res) => {
         if (req.method === "POST" && req.url?.startsWith("/rest/v1/rpc/document_lifecycle_version")) {
+            probes += 1;
             res.writeHead(200, { "content-type": "application/json" });
             res.end("0");
             return;
@@ -71,14 +84,15 @@ describe("document-lifecycle boot gate", () => {
             WORKERS_MODE: "inline",
             QUEUE_DRIVER: "postgres",
             DB_JOBS_POLL_MS: "60000",
+            ...STUB_DATABASE,
             SUPABASE_URL: url,
-            SUPABASE_SECRET_KEY: "not-a-real-key",
             SUPABASE_PUBLISHABLE_KEY: "not-a-real-key",
         });
         expect(output).toMatch(/document-lifecycle migration is not applied/);
         expect(output).not.toMatch(/Mike backend running on port/);
         expect(output).not.toMatch(/\[dbq\] runner started/);
         expect(code).toBe(1);
+        expect(probes).toBeGreaterThan(0);
     }, 60_000);
 
     it("worker: refuses to start the runner when the migration is missing", async () => {
@@ -87,11 +101,12 @@ describe("document-lifecycle boot gate", () => {
         const { code, output } = await runEntrypoint("src/worker.ts", {
             QUEUE_DRIVER: "postgres",
             DB_JOBS_POLL_MS: "60000",
+            ...STUB_DATABASE,
             SUPABASE_URL: url,
-            SUPABASE_SECRET_KEY: "not-a-real-key",
         });
         expect(output).toMatch(/document-lifecycle migration is not applied/);
         expect(output).not.toMatch(/\[dbq\] runner started/);
         expect(code).toBe(1);
+        expect(probes).toBeGreaterThan(0);
     }, 60_000);
 });

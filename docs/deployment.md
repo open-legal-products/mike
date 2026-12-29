@@ -12,7 +12,8 @@ To run everything on Vercel with a Marketplace Supabase project instead, see
   9 December 2026. The backend refuses to start on an older Node.
 - npm and Git
 - A Supabase project
-- A Cloudflare R2, MinIO, or other S3-compatible bucket
+- An S3-compatible bucket: Amazon S3, Cloudflare R2, MinIO or another
+  ([Object storage](#object-storage))
 - At least one supported model-provider API key, or an accessible Ollama server
 - Optional: CourtListener bulk data for case-law tools without a token (each
   user can instead add their own CourtListener token in Settings > Connectors)
@@ -93,6 +94,28 @@ select filename, applied_at, checksum is not null as run_by_migrate_sh
 from public.schema_migrations
 order by filename;
 ```
+
+### New Compose installs do without Supabase
+
+A new Compose install runs ordinary Postgres. Its backend connects to it directly
+instead of through Supabase's data API, and signs people in itself, with Better Auth,
+instead of through Supabase Auth ([Plain Postgres](plain-postgres.md)). **Existing
+deployments do not change.** What decides is `MIKE_DATABASE_URL` and `AUTH_DRIVER`,
+which none of them has:
+
+- **A managed Supabase project, Vercel, or your own servers:** nothing to do.
+- **A Compose install:** nothing to do for this change (its Supabase needs a
+  [JWT secret of its own](#the-bundled-supabases-jwt-secret) first, if it has none
+  yet). It stays on Supabase's Postgres image, sign-in and data API, with its data and
+  accounts, and there is no supported way yet to move it. Leave its
+  `.env` as it is; do not copy today's `.env.example` over it. If somebody does,
+  `db-guard` stops the start before any database is touched. The first
+  `docker compose up -d` recreates the database, gateway, backend and web
+  containers once, because their definitions changed, so Mike is away for a
+  moment; the data volume stays.
+
+The backend now stops at once, instead of trying again for a while, when `DB_DRIVER`
+or `MIKE_DATABASE_URL` is set to something it cannot use.
 
 ### Install is behind on migrations
 
@@ -224,13 +247,14 @@ is affected as follows:
   compose up -d` recreates the gateway to pick this up. See "Bundled Docker
   Compose Auth" under "Mailed codes and attempt limits".
 
-A Compose install whose `R2_PUBLIC_ENDPOINT_URL` is not loopback must also
+A Compose install whose `S3_PUBLIC_ENDPOINT_URL` (formerly
+`R2_PUBLIC_ENDPOINT_URL`) is not loopback must also
 replace the object store's default credentials before upgrading: storage and
 the backend now refuse RustFS's published default secret there. Run
 `npm run setup:secrets` (or set `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY`
 in the compose-root `.env`) and run `docker compose up -d`; see
 "Object-storage CORS for direct uploads". Stored files are unaffected.
-`R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` in an env file do not change
+`S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` in an env file do not change
 them under Compose.
 
 Plan for these effects when replacing existing secrets; changing the
@@ -637,9 +661,11 @@ Use:
 - `NODE_ENV=production` so startup enforces HTTPS and secure-cookie invariants
   (the backend Docker image sets this by default; see
   [Running the backend image](#running-the-backend-image));
-- the Supabase project URL for backend `SUPABASE_URL`;
-- the anon/publishable key for backend `SUPABASE_PUBLISHABLE_KEY`;
-- the service-role key for backend `SUPABASE_SECRET_KEY`; and
+- for a deployment on plain Postgres, `AUTH_DRIVER=builtin` and the settings in
+  [Plain Postgres](plain-postgres.md#built-in-sign-in);
+- for one on Supabase, `AUTH_DRIVER=supabase`, the project URL for `SUPABASE_URL`, the
+  anon/publishable key for `SUPABASE_PUBLISHABLE_KEY` and the service-role key for
+  `SUPABASE_SECRET_KEY`; and
 - the internal Mike backend origin for frontend `API_BASE_URL`.
 
 Set backend `API_PUBLIC_URL` to the browser-reachable frontend gateway, including
@@ -678,11 +704,11 @@ source disagree.
 
 | Role | What runs | Secrets it holds |
 | --- | --- | --- |
-| `api` | `node dist/index.js` | Supabase keys, storage, Redis, model-provider and search keys, OAuth client secrets, the signing and encryption secrets, `AUTH_HANDOFF_ENCRYPTION_SECRET` |
-| `worker` | `node dist/worker.js`, or a thread of the API | The same, without `SUPABASE_PUBLISHABLE_KEY` and `AUTH_HANDOFF_ENCRYPTION_SECRET`: a job never authenticates a browser |
-| `skill-sync` | `npm run sync:skills` | `SUPABASE_SECRET_KEY`, storage, `DOWNLOAD_SIGNING_SECRET`, `MIKE_SKILLS_GITHUB_TOKEN` |
+| `api` | `node dist/index.js` | Supabase keys, `MIKE_DATABASE_URL`, storage, Redis, model-provider and search keys, OAuth client secrets, the signing and encryption secrets, `AUTH_HANDOFF_ENCRYPTION_SECRET`, `AUTH_SESSION_SECRET`, `SMTP_PASSWORD`, `MIKE_AUTH_DATABASE_URL`, `MIKE_ACCOUNTS_DATABASE_URL` |
+| `worker` | `node dist/worker.js`, or a thread of the API | The same, without `SUPABASE_PUBLISHABLE_KEY`, `AUTH_HANDOFF_ENCRYPTION_SECRET`, `AUTH_SESSION_SECRET`, `SMTP_PASSWORD` and `MIKE_AUTH_DATABASE_URL`: a job never authenticates a browser, nor mails a link that does |
+| `skill-sync` | `npm run sync:skills` | `SUPABASE_SECRET_KEY`, `MIKE_DATABASE_URL`, storage, `DOWNLOAD_SIGNING_SECRET`, `MIKE_SKILLS_GITHUB_TOKEN` |
 | `storage-cors` | `docker/storage-cors.mjs` | None |
-| `bootstrap` | `scripts/migrate.sh`, first-account setup | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password) and the Supabase keys |
+| `bootstrap` | `scripts/migrate.sh`, `scripts/compose-db-roles.sh`, first-account setup, `npm run auth:admin` | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password), Compose's four `MIKE_DB_` passwords, and the Supabase keys |
 
 No serving process holds `DATABASE_URL`, `MIKE_ADMIN_PASSWORD` or the skill
 catalog's GitHub token, and no setup step holds a model-provider key.
@@ -706,7 +732,9 @@ out of the process that runs jobs, run the worker separately
 
 The API and the worker keep variables this list does not name, because a
 model configuration may name any variable as its key
-(`MIKE_MODEL_CONFIG_JSON`). The other roles drop any unlisted variable whose
+(`MIKE_MODEL_CONFIG_JSON`). The exception is `SUPABASE_TEST_*`, which the test
+suites use and no role keeps: one of them is the schema owner's connection. The
+other roles drop any unlisted variable whose
 name looks like a secret (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`,
 database URLs).
 
@@ -759,7 +787,11 @@ they are not revoked at Google.
 
 ### The bundled Supabase's JWT secret
 
-The Compose stack's Postgres, Auth and data API (PostgREST) trust every JWT
+This is about Compose installs that have Supabase, from before
+[new ones did without](#new-compose-installs-do-without-supabase). A new one has no
+such secret, and `supabase-guard` lets it pass.
+
+The stack's Postgres, Auth and data API (PostgREST) trust every JWT
 signed with `SUPABASE_JWT_SECRET`. The backend's two Supabase keys are such
 JWTs:
 
@@ -822,8 +854,10 @@ The keys stay valid. An install still on the demo values needs
 `npm run setup:secrets` writes the Supabase values only to the compose-root
 `.env`. An install that keeps everything in that file and has no
 `backend/.env` gets the backend's two secrets there as well. An install with
-only `backend/.env` has no compose-root `.env` to write to: run
-`cp .env.example .env` first, then `npm run setup:secrets`.
+only `backend/.env` has no compose-root `.env` to write to. If it already has
+data, start with an empty one, because `.env.example` asks for a new install's
+database: run `touch .env`, then `npm run setup:secrets`. A new install starts
+with `cp .env.example .env`.
 
 Before it writes to a file, the command closes it to users who are neither
 the file's owner nor in its group, because `cp .env.example .env` leaves
@@ -857,6 +891,107 @@ links and for the Google sign-in callback, which Auth builds from
 
 Whichever you choose, the backend refuses the published demo keys whenever
 `FRONTEND_URL` or `API_PUBLIC_URL` is not a loopback address.
+
+### Object storage
+
+`STORAGE_DRIVER` decides where uploaded and generated files are kept. The
+bucket or container must already exist and be private.
+
+| `STORAGE_DRIVER` | Files are kept in | Settings |
+| --- | --- | --- |
+| `s3`, or empty | Any S3-compatible service: Amazon S3, Cloudflare R2, MinIO, RustFS | `S3_*`, below |
+| `supabase` | A bucket of the Supabase project | `SUPABASE_STORAGE_BUCKET` |
+| `azure` | Azure Blob Storage. **Experimental** | [Azure Blob Storage](#azure-blob-storage) |
+| `gcs` | Google Cloud Storage. **Experimental** | [Google Cloud Storage](#google-cloud-storage) |
+
+The desktop app uses a fifth, `fs`, which keeps files on its own disk. Changing
+the driver, the bucket or the container does not move files that are already
+stored: copy them first, with the same names.
+
+The S3 settings:
+
+| Setting | |
+| --- | --- |
+| `S3_ENDPOINT_URL` | The service's address, without the bucket: `https://s3.eu-west-1.amazonaws.com`, or `https://<account-id>.r2.cloudflarestorage.com` |
+| `S3_REGION` | The bucket's region. Amazon S3 needs it; R2, MinIO and RustFS accept the default, `auto` |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | A key that can read, write, list and delete in the bucket |
+| `S3_BUCKET_NAME` | Default `mike` |
+| `S3_PUBLIC_ENDPOINT_URL` | Only when browsers reach the service at another address than the backend does |
+
+All but `S3_REGION` were named `R2_*` before, though they were never only for
+Cloudflare R2. **The old names still work**, so an existing deployment needs no
+change. Where both names are set, `S3_*` is used, and the backend's boot log
+says so when they differ. An older backend image reads only `R2_*`: keep those
+until every backend runs a release that knows the new names.
+
+Docker Compose sets the `S3_*` values for its own store, so they have no effect
+in an env file there, except `S3_PUBLIC_ENDPOINT_URL` in the compose-root
+`.env`. `STORAGE_DRIVER` and the `AZURE_*` and `GCS_*` settings do work in
+`backend/.env`; the bundled store then runs unused.
+
+#### Azure Blob Storage
+
+> **Experimental.** It has run only against Microsoft's local emulator, never a
+> real Azure account. Try it with test files before real documents.
+
+```bash
+STORAGE_DRIVER=azure
+AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=https;AccountName=...;AccountKey=...;EndpointSuffix=core.windows.net"
+AZURE_STORAGE_CONTAINER_NAME=mike
+```
+
+Allow browser uploads under the storage account's **Resource sharing (CORS) >
+Blob service**: your front end's exact origin, methods `PUT` and `HEAD`, allowed
+headers `content-type,x-ms-blob-type`.
+
+What it does not do:
+
+- **Managed identity or Microsoft Entra ID.** It needs the account key, which
+  can do anything in the storage account. Give Mike an account of its own.
+- **Private accounts.** Browsers upload straight to Azure, so an account that
+  only a private network reaches does not work.
+- **Bind an upload's size and type to its URL.** Azure's signed URLs cannot. The
+  backend checks both afterwards and deletes a file that does not match, so a
+  signed-in person could briefly store something larger than allowed.
+
+#### Google Cloud Storage
+
+> **Experimental.** It has run only against a local emulator that does not check
+> signatures, never a real Google Cloud project. Try it with test files before
+> real documents.
+
+```bash
+STORAGE_DRIVER=gcs
+GCS_BUCKET_NAME=your-bucket
+# A key file; leave it out on Google Cloud to use the machine's service account.
+GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json
+```
+
+The service account needs `roles/storage.objectAdmin` on the bucket. Without a
+key file it also needs `roles/iam.serviceAccountTokenCreator` on itself, or
+signing fails and with it every browser upload and download. In a container, the
+key file has to be mounted and readable by the backend's user.
+
+Allow browser uploads with `gcloud storage buckets update gs://your-bucket
+--cors-file=cors.json`:
+
+```json
+[
+  {
+    "origin": ["https://your-mike.example"],
+    "method": ["PUT", "HEAD"],
+    "responseHeader": ["Content-Type", "ETag"],
+    "maxAgeSeconds": 3600
+  }
+]
+```
+
+What it does not do:
+
+- **Take credentials from a variable.** Only a key file or the machine's own
+  service account.
+- **Bind an upload's size to its URL.** As with Azure, the backend checks it
+  afterwards.
 
 ### Object-storage CORS for direct uploads
 
@@ -908,7 +1043,7 @@ browser uploads work from anywhere other than the machine running the stack:
   in the job's log. Outside `NODE_ENV=production` the backend also trusts
   `http://localhost:3000` and `https://localhost:3200` when `FRONTEND_URL` or
   `WORD_ADDIN_URL` is unset, and so does the bucket.
-- `R2_PUBLIC_ENDPOINT_URL` is the storage URL the backend signs for browsers.
+- `S3_PUBLIC_ENDPOINT_URL` is the storage URL the backend signs for browsers.
   It defaults to `http://localhost:${STORAGE_PORT:-9000}`, which is correct
   only when the browser runs on the same machine. For any other host, set it
   to a URL that reaches the storage service from users' browsers: a
@@ -920,14 +1055,14 @@ browser uploads work from anywhere other than the machine running the stack:
   signature (403) while one that keeps it makes storage look for a bucket
   named `storage` (404). Forwarding a public host to `storage:9000` publishes
   the whole S3 API, so its root credentials are what protect every stored
-  file. Before setting a non-loopback `R2_PUBLIC_ENDPOINT_URL`, give storage
+  file. Before setting a non-loopback `S3_PUBLIC_ENDPOINT_URL`, give storage
   its own credentials: `npm run setup:secrets` writes a random
   `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` to the compose-root `.env`
   (or set your own), and the next `docker compose up` applies them to
   storage, `createbucket`, `skill-sync` and the backend together; stored files
   are kept. Left unset they are RustFS's published default pair, and then
   the `storage-guard` job stops storage from starting and the backend refuses
-  to boot while `R2_PUBLIC_ENDPOINT_URL` is not loopback. Do not publish the
+  to boot while `S3_PUBLIC_ENDPOINT_URL` is not loopback. Do not publish the
   storage port itself (it is bound to `127.0.0.1`).
 
 On boot the backend logs a `[storage]` warning when `FRONTEND_URL` is not a
@@ -969,7 +1104,9 @@ the worker share a process (`WORKERS_MODE=thread` or `inline`), the API signals
 the worker as it queues a job and the worker signals itself when a retry comes
 due, so jobs are claimed at once and the empty queue is only polled as a
 backstop, slowing from once a second to once every 15 seconds. A standalone
-worker process (`WORKERS_MODE=none`) hears no signal and polls once a second.
+worker process (`WORKERS_MODE=none`) hears the API through Redis, when that is
+the selected transport, and works the same way; without Redis, or while its
+connection is down, it polls once a second.
 With several replicas, a job is claimed at once by the replica that queued it;
 only when that replica's pool is full does it wait for another replica's next
 poll, at most 15 seconds. Workers claim jobs
@@ -1038,7 +1175,9 @@ non-Docker frontend started from that env.
 
 ## Authentication email
 
-Supabase Auth sends signup, email-change, and password-recovery messages.
+This is about Supabase Auth, which sends signup, email-change, and
+password-recovery messages. The [built-in sign-in](plain-postgres.md#mail) sends its
+own, has the `SMTP_*` settings for it, and is not affected by anything in this section.
 Configure production SMTP in the Supabase dashboard; Mike does not require a
 Resend API key for these messages.
 
@@ -1324,6 +1463,9 @@ them, which is another reason to keep that key on the server.
 
 ## Google authentication
 
+This is for Supabase Auth. For the built-in sign-in see
+[Google](plain-postgres.md#google) there.
+
 Create a **Web application** OAuth client in Google Auth Platform. Its
 authorized redirect URI is the Supabase Auth callback shown on the Google
 provider page, not Mike's frontend callback. For hosted Supabase it normally
@@ -1365,7 +1507,7 @@ blocklist (CC0 1.0), pinned to one commit in
 diff: a domain added upstream is one people can no longer sign up with. What
 it does not cover:
 
-- Accounts Supabase Auth creates on a first Google or SSO sign-in; those
+- Accounts made on a first Google or SSO sign-in; those
   addresses come from Google or your identity provider.
 - Sign-up sent straight to Supabase Auth (GoTrue) with the project's keys,
   rather than through Mike.
@@ -1374,6 +1516,9 @@ it does not cover:
   (`name+tag@gmail.com`).
 
 ## Enterprise SSO (SAML)
+
+This is for Supabase Auth. For the built-in sign-in see
+[Company logins](plain-postgres.md#company-logins).
 
 Self-hosted Mike can use SAML providers registered in Supabase Auth (GoTrue),
 including Okta, Microsoft Entra ID, and Google Workspace SAML. The login page
@@ -1521,10 +1666,14 @@ default tag is the version in `/VERSION` of the checkout you run compose from,
 so images and the database migrations they apply always belong together:
 
 ```bash
-MIKE_IMAGE_TAG=2.3.0
+MIKE_IMAGE_TAG=2.4.0
 docker compose pull
 docker compose up --no-build -d
 ```
+
+A checkout that is newer than its `VERSION` can need a newer image than that
+release: `docker compose up --build`. `db-roles` says so on a new install whose
+image cannot connect to Postgres directly.
 
 The images are only part of a release. `docker-compose.yml`,
 `supabase/gateway.conf` and `supabase/verify_backoff.js` are read from the
@@ -1687,6 +1836,32 @@ of two interchangeable transports:
 The transport is selected automatically; `QUEUE_DRIVER=postgres` forces the
 database queue even when `REDIS_URL` is set.
 
+Redis also holds the API's rate limit counts (the `RATE_LIMIT_*` settings) when
+it is the selected transport. API replicas then share one budget per client, and
+restarting or redeploying the API does not reset a limit somebody has reached,
+including the ones on sign-in and verification codes. Keys start with
+`mike:ratelimit:`, name clients by digest only, and expire with their window. If
+Redis stops answering, each API process goes on from the last totals it knew and
+counts only its own requests until Redis is back, when they are added up again:
+requests are still served and still limited. With Redis, windows are cut from the
+clock (a 15-minute window ends at :00, :15, :30 and :45), so API hosts need
+reasonably synchronised clocks. Without
+Redis, or with `QUEUE_DRIVER=postgres`, counting is always per process and starts
+again on a restart, so run a single API replica or accept that each one adds its
+own budget.
+
+To lift a limit early, for example after somebody locked themselves out, delete
+that limiter's counts while the API is stopped, as it remembers its own share of
+them and would write it back (this clears the limit for everybody; with several
+API replicas, stop them all):
+
+```bash
+docker compose stop backend
+docker compose exec redis sh -c \
+  "redis-cli --scan --pattern 'mike:ratelimit:auth-login-account:*' | xargs -r redis-cli del"
+docker compose start backend
+```
+
 By default, workers run in a worker thread inside the backend process, so no
 extra process management is needed. To run them on separate hardware, start
 `bash scripts/run-role.sh worker node dist/worker.js` (any number of
@@ -1738,7 +1913,7 @@ listed in the run's summary for the decision `.github/grype.yaml` describes.
   Without it, legacy `.doc` and `.ppt` uploads are kept without a PDF
   rendition and the worker logs `conversion_unavailable` once per upload;
   `.docx` and `.pptx` files do not use it.
-- Confirm the backend can reach the object store with the configured `R2_*`
+- Confirm the backend can reach the object store with the configured `S3_*`
   credentials before accepting uploads. When it cannot, completing an upload
   answers 503 and the server log names the failing storage operation and the
   store's own error (for example `ECONNREFUSED`, `InvalidAccessKeyId`, or

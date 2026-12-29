@@ -12,7 +12,7 @@ const storage = vi.hoisted(() => ({
   deleteFileBestEffort: vi.fn(),
   deleteFilesBestEffort: vi.fn(),
 }));
-const indexing = vi.hoisted(() => ({ processDocumentTextInline: vi.fn() }));
+const indexing = vi.hoisted(() => ({ startDocumentTextWork: vi.fn() }));
 const logging = vi.hoisted(() => ({ logError: vi.fn() }));
 vi.mock("../../../lib/storage", () => storage);
 vi.mock("../documents.indexing", () => indexing);
@@ -95,10 +95,10 @@ function database(options: { throwReadErrors?: boolean } = {}) {
     if (limit) selected = selected.slice(0, Number(limit));
     return Response.json(selected);
   });
-  const db: Db = createClient("https://review.test", "unit-test-key", {
+  const db = createClient("https://review.test", "unit-test-key", {
     auth: { persistSession: false, autoRefreshToken: false },
     global: { fetch },
-  });
+  }) as unknown as Db;
   if (options.throwReadErrors) {
     type ReadBuilder = { throwOnError(): ReadBuilder };
     const client = db as unknown as { from(table: string): { select(...args: unknown[]): ReadBuilder } };
@@ -180,7 +180,7 @@ beforeEach(async () => {
   vi.resetAllMocks();
   storage.downloadFile.mockResolvedValue(await docx());
   storage.uploadFile.mockResolvedValue(undefined);
-  indexing.processDocumentTextInline.mockResolvedValue(undefined);
+  indexing.startDocumentTextWork.mockResolvedValue(undefined);
 });
 
 describe("prepareDocumentReviewEdits", () => {
@@ -516,7 +516,7 @@ describe("publishDocumentReview", () => {
         p_version: input.prepared.version, p_edits: input.prepared.edits,
       },
     });
-    expect(indexing.processDocumentTextInline).toHaveBeenCalledExactlyOnceWith(f.db, ["saved-version"]);
+    expect(indexing.startDocumentTextWork).toHaveBeenCalledExactlyOnceWith(f.db, ["saved-version"]);
     expect(storage.uploadFile).not.toHaveBeenCalled();
     noCleanup();
   });
@@ -528,7 +528,7 @@ describe("publishDocumentReview", () => {
     expect(f.calls[0].body).toMatchObject({
       p_document_id: null, p_expected_version_id: null, p_expected_storage_path: null, p_version: null, p_edits: [],
     });
-    expect(indexing.processDocumentTextInline).not.toHaveBeenCalled();
+    expect(indexing.startDocumentTextWork).not.toHaveBeenCalled();
     noCleanup();
   });
 
@@ -536,7 +536,7 @@ describe("publishDocumentReview", () => {
     const f = database();
     f.rpcResults.publish_playbook_review = { disposition };
     expect(await publishDocumentReview(f.db, publicationArgs())).toEqual({ disposition });
-    expect(indexing.processDocumentTextInline).not.toHaveBeenCalled();
+    expect(indexing.startDocumentTextWork).not.toHaveBeenCalled();
     cleanedUp("new.docx");
   });
 
@@ -551,7 +551,7 @@ describe("publishDocumentReview", () => {
     expect(await publishDocumentReview(f.db, publicationArgs())).toEqual({ disposition: "existing", run });
     const read = f.calls.find(call => call.target === "playbook_runs")!;
     expect(Object.fromEntries(read.params)).toEqual({ select: "*", id: "eq.run-1", user_id: "eq.user-1" });
-    expect(indexing.processDocumentTextInline).toHaveBeenCalledExactlyOnceWith(f.db, ["saved-version"]);
+    expect(indexing.startDocumentTextWork).toHaveBeenCalledExactlyOnceWith(f.db, ["saved-version"]);
     noCleanup();
   });
 
@@ -567,7 +567,7 @@ describe("publishDocumentReview", () => {
       }
       await expectRetryable(publishDocumentReview(f.db, publicationArgs()), { message: "original publication failure" });
       expect(f.calls.map(call => call.target)).toEqual(["rpc/publish_playbook_review", "playbook_runs"]);
-      expect(indexing.processDocumentTextInline).not.toHaveBeenCalled();
+      expect(indexing.startDocumentTextWork).not.toHaveBeenCalled();
       noCleanup();
     },
   );
@@ -587,7 +587,7 @@ describe("publishDocumentReview", () => {
     expect(failure).toMatchObject({ code, message: "invalid publication input" });
     expect(failure).not.toBeInstanceOf(DocumentReviewRetryableError);
     expect(f.calls.map(call => call.target)).toEqual(["rpc/publish_playbook_review"]);
-    expect(indexing.processDocumentTextInline).not.toHaveBeenCalled();
+    expect(indexing.startDocumentTextWork).not.toHaveBeenCalled();
     cleanedUp("new.docx");
   });
 
@@ -599,20 +599,5 @@ describe("publishDocumentReview", () => {
     expect(failure.cause).toMatchObject({ code });
     expect(f.calls.map(call => call.target)).toEqual(["rpc/publish_playbook_review", "playbook_runs"]);
     noCleanup();
-  });
-
-  it.each(["published", "existing", "reconciled"])("keeps the %s result when inline indexing fails, logging only safe diagnostics", async (scenario) => {
-    const f = database();
-    const run = completedRun();
-    if (scenario === "reconciled") {
-      f.failures.push({ matches: call => call.target === "rpc/publish_playbook_review", message: "publication unknown" });
-      f.rows.playbook_runs = [run];
-    } else f.rpcResults.publish_playbook_review = { disposition: scenario, run };
-    indexing.processDocumentTextInline.mockRejectedValue(new Error("sensitive extractor detail"));
-    expect(await publishDocumentReview(f.db, publicationArgs())).toEqual({ disposition: scenario === "published" ? "published" : "existing", run });
-    expect(indexing.processDocumentTextInline).toHaveBeenCalledExactlyOnceWith(f.db, ["saved-version"]);
-    expect(logging.logError).toHaveBeenCalledExactlyOnceWith("document-text", { category: "operation_failed" });
-    if (scenario === "existing") cleanedUp("new.docx");
-    else noCleanup();
   });
 });

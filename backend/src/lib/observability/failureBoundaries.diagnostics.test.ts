@@ -5,6 +5,11 @@ import { reportError, reportProcessWarning, resetSentryForTests, scrubEvent } fr
 import { privacyBoundaryIntegration } from "./sentryPrivacy";
 import { extractionFailureFromWire, extractionFailureToWire } from "../extraction/failure";
 import { decryptString } from "../mcp/client";
+import { startSmtpSink } from "../../__tests__/helpers/smtpSink";
+import { mailReset, outstandingMail } from "../auth/builtin/links";
+import { library } from "../auth/builtin/betterAuth";
+
+vi.mock("../auth/builtin/betterAuth");
 
 afterEach(async () => { await Sentry.close(); resetSentryForTests(); vi.unstubAllEnvs(); });
 it("preserves parser locations, missing-secret diagnosis and finite listener context in final envelopes", async () => {
@@ -64,4 +69,40 @@ it("keeps intermediate parser and root-cause locations through IPC and final env
     expect.objectContaining({ filename: "backend/src/lib/extraction/process.ts", lineno: 35 }),
   ]));
   expect(JSON.stringify(sent)).not.toContain("PRIVATE_");
+});
+
+it("says why a message was not sent, and neither to whom nor the link in it", async () => {
+  const sent: Sentry.Event[] = [];
+  resetSentryForTests("official", { initialized: true });
+  Sentry.init({
+    dsn: "https://test@sentry.invalid/1", defaultIntegrations: false,
+    integrations: [Sentry.linkedErrorsIntegration(), privacyBoundaryIntegration(), Sentry.captureConsoleIntegration({ levels: ["error"] })],
+    beforeSend: scrubEvent,
+    transport: () => ({ send: async envelope => {
+      for (const [header, payload] of envelope[1]) if (header.type === "event") sent.push(payload as Sentry.Event);
+      return { statusCode: 200 };
+    }, flush: async () => true }),
+  });
+  const sink = await startSmtpSink({ refuse: () => true });
+  try {
+    for (const [name, value] of Object.entries({
+      AUTH_DRIVER: "builtin", AUTH_SESSION_SECRET: "a-session-secret-for-the-unit-tests-0123456789", DB_DRIVER: "postgres", FRONTEND_URL: "https://mike.example",
+      SMTP_HOST: "127.0.0.1", SMTP_PORT: String(sink.port), SMTP_TLS: "none", SMTP_FROM: "mike@mike.example",
+    })) vi.stubEnv(name, value);
+    const query: Record<string, unknown> = {};
+    for (const step of ["selectFrom", "deleteFrom", "select", "where"]) query[step] = () => query;
+    query.executeTakeFirst = async () => ({ id: "an-id", email: "PRIVATE_PERSON@example.com", email_verified: true, pending_sign_up: false });
+    query.execute = async () => [];
+    vi.mocked(library).mockResolvedValue({
+      kysely: query, internalAdapter: { createVerificationValue: async () => ({ id: "a-link" }) },
+    } as unknown as Awaited<ReturnType<typeof library>>);
+    mailReset("PRIVATE_PERSON@example.com");
+    await outstandingMail();
+  } finally {
+    await sink.close();
+  }
+  await Sentry.flush(2000);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ level: "warning", tags: { component: "mail", error_kind: "auth.mail_failed", failure_code: "EENVELOPE" } });
+  expect(JSON.stringify(sent)).not.toMatch(/PRIVATE_|example\.com|mike\.example|token/);
 });

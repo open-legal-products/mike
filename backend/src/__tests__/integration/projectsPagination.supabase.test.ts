@@ -1,5 +1,6 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Db } from "../../lib/supabase";
+import { stackAccounts, stackDb } from "../helpers/stack";
 
 // The RPCs return `any`; naming the row shape is what lets tsc check the
 // property reads below instead of silently widening them.
@@ -34,17 +35,15 @@ maybeDescribe("Supabase projects-overview pagination", () => {
     const myProjectIds = Array.from({ length: 25 }, () => crypto.randomUUID());
     const sharedProjectIds = Array.from({ length: 5 }, () => crypto.randomUUID());
     const tiedCreatedAt = "2026-07-27T00:00:00.000Z";
-    let admin: SupabaseClient;
+    let admin: Db;
 
     beforeAll(async () => {
-        admin = createClient(url!, serviceKey!, {
-            auth: { persistSession: false, autoRefreshToken: false },
-        });
+        admin = stackDb();
 
         const suffix = Date.now();
         ownerEmail = `pagination-owner-${suffix}@test.local`;
         const otherUserEmail = `pagination-other-${suffix}@test.local`;
-        const owner = await admin.auth.admin.createUser({
+        const owner = await stackAccounts().createUser({
             email: ownerEmail,
             password: "StackTest1!",
             email_confirm: true,
@@ -54,7 +53,7 @@ maybeDescribe("Supabase projects-overview pagination", () => {
         }
         ownerId = owner.data.user.id;
 
-        const otherUser = await admin.auth.admin.createUser({
+        const otherUser = await stackAccounts().createUser({
             email: otherUserEmail,
             password: "StackTest1!",
             email_confirm: true,
@@ -150,8 +149,8 @@ maybeDescribe("Supabase projects-overview pagination", () => {
         await admin.from("projects").delete().eq("id", ownedSharedProjectId);
         await admin.from("projects").delete().eq("id", orgProjectId);
         await admin.from("organizations").delete().eq("id", orgId);
-        if (otherUserId) await admin.auth.admin.deleteUser(otherUserId);
-        if (ownerId) await admin.auth.admin.deleteUser(ownerId);
+        if (otherUserId) await stackAccounts().deleteUser(otherUserId);
+        if (ownerId) await stackAccounts().deleteUser(ownerId);
     });
 
     it("paginates tied rows deterministically without duplicates", async () => {

@@ -297,6 +297,10 @@ supabase_key_unset() {
 generate_supabase_keys() {
     local file=$1
     local entry key rest role demo secret value set_keys="" name unchecked=""
+    if ! secret_unset "$file" MIKE_POSTGRES_IMAGE ""; then
+        echo "Supabase keys: not needed, this install runs nothing of Supabase's"
+        return 0
+    fi
     if ! command -v node >/dev/null 2>&1; then
         echo "Node.js is required to check and sign the bundled Supabase's keys in $file" >&2
         return 1
@@ -383,6 +387,52 @@ restrict_env_file() {
         echo "$file: no secrets written, because other users of this machine can read it. Run chmod o-rwx on it as its owner, then run this again." >&2
         return 1
     fi
+}
+
+# The passwords of the logins on the Compose install's plain Postgres
+# (docker-compose.yml, docs/plain-postgres.md). Only where MIKE_POSTGRES_IMAGE
+# asks for one, as today's .env.example does. An .env from before that has no
+# such line, and its database stays as it is: Supabase's image, with the
+# passwords that come with it.
+DATABASE_PASSWORDS=(MIKE_DB_OWNER_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD)
+generate_database_passwords() {
+    local file=$1
+    local key value
+    if secret_unset "$file" MIKE_POSTGRES_IMAGE ""; then
+        echo "MIKE_DB_ passwords: not needed, this install's database is on Supabase's Postgres image"
+        return 0
+    fi
+    # As with the Supabase keys: the database would be created with the shell's
+    # value, and keep it when the shell is gone and the file has another.
+    for key in MIKE_POSTGRES_IMAGE "${DATABASE_PASSWORDS[@]}"; do
+        if [ -n "${!key+x}" ] && [ "${!key}" != "$(env_value "$file" "$key")" ]; then
+            echo "MIKE_DB_ passwords: not generated, because $key is set in this shell to another value, which docker compose uses instead of the one in $file. Unset it and run this again, or write its value to $file."
+            return 0
+        fi
+    done
+    for key in "${DATABASE_PASSWORDS[@]}"; do
+        if secret_unset "$file" "$key" ""; then
+            value=$(openssl rand -hex 24) || return 1
+            set_kv "$file" "$key" "$value"
+            echo "$key: generated"
+        else
+            echo "$key: already set, left alone"
+        fi
+    done
+}
+
+# What the built-in sign-in hashes sessions with. FILE gets one where it asks for
+# that sign-in itself, as backend/.env.example does. An older install has no use
+# for it.
+generate_auth_session_secret() {
+    local file=$1 value
+    if ! secret_unset "$file" AUTH_SESSION_SECRET ""; then
+        echo "AUTH_SESSION_SECRET: already set, left alone"
+        return 0
+    fi
+    value=$(openssl rand -hex 32) || return 1
+    set_kv "$file" AUTH_SESSION_SECRET "$value"
+    echo "AUTH_SESSION_SECRET: generated"
 }
 
 generate_secrets() {

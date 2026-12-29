@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Db } from "../../lib/supabase";
+import { stackAccounts, stackDb } from "../helpers/stack";
 
 // Real SQL coverage: mocks can prove that p_workspace was sent, but cannot
 // prove that private/shared rows and inherited project content stay separated.
@@ -11,7 +12,7 @@ const maybeDescribe = url && serviceKey ? describe : describe.skip;
 type Item = { id: string; org_id: string | null; visible: boolean; project_id?: string };
 
 maybeDescribe("workspace list isolation", () => {
-    let db: SupabaseClient;
+    let db: Db;
     let reader = "";
     let colleague = "";
     const email = `workspace-reader-${randomUUID()}@test.local`;
@@ -22,13 +23,11 @@ maybeDescribe("workspace list isolation", () => {
     const scopes = [null, ...orgs];
 
     beforeAll(async () => {
-        db = createClient(url!, serviceKey!, {
-            auth: { persistSession: false, autoRefreshToken: false },
-        });
-        const a = await db.auth.admin.createUser({ email, email_confirm: true });
+        db = stackDb();
+        const a = await stackAccounts().createUser({ email, email_confirm: true });
         if (a.error || !a.data.user) throw a.error ?? new Error("No reader");
         reader = a.data.user.id;
-        const b = await db.auth.admin.createUser({
+        const b = await stackAccounts().createUser({
             email: `workspace-colleague-${randomUUID()}@test.local`, email_confirm: true,
         });
         if (b.error || !b.data.user) throw b.error ?? new Error("No colleague");
@@ -102,8 +101,8 @@ maybeDescribe("workspace list isolation", () => {
             if (items.length) expect((await db.from(table).delete().in("id", items.map(item => item.id))).error).toBeNull();
         }
         expect((await db.from("organizations").delete().in("id", orgs)).error).toBeNull();
-        if (reader) expect((await db.auth.admin.deleteUser(reader)).error).toBeNull();
-        if (colleague) expect((await db.auth.admin.deleteUser(colleague)).error).toBeNull();
+        if (reader) expect((await stackAccounts().deleteUser(reader)).error).toBeNull();
+        if (colleague) expect((await stackAccounts().deleteUser(colleague)).error).toBeNull();
     });
 
     const ids = async (rpc: string, args: Record<string, unknown>) => {

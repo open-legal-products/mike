@@ -2,11 +2,12 @@
 
 ## A local account says “Email not confirmed”
 
-Docker requires new accounts to confirm their email address. Confirm the
-message in [Mailpit](http://localhost:8025), or create a new local account and
-confirm that one.
+New accounts have to confirm their email address. Open the newest message in
+[Mailpit](http://localhost:8025). With the built-in sign-in, which new Docker stacks
+have, somebody who types the right password and is told this has an account you left
+unconfirmed: `docker compose run --rm auth-admin confirm EMAIL`.
 
-For a throwaway single-user stack you may set `GOTRUE_MAILER_AUTOCONFIRM=true`
+For a throwaway single-user stack with Supabase Auth you may set `GOTRUE_MAILER_AUTOCONFIRM=true`
 in the root `.env` and recreate the Auth service:
 
 ```bash
@@ -19,7 +20,7 @@ yet would receive everything already shared with it.
 
 ## Production authentication email does not arrive
 
-Authentication email is sent by Supabase Auth. Check its email-provider
+With Supabase Auth, it sends the mail. Check its email-provider
 settings, delivery logs, and rate limits, and configure production SMTP in the
 Supabase dashboard. Mike intentionally shows the same password-reset response
 for registered and unregistered addresses, so that screen cannot confirm
@@ -34,7 +35,28 @@ limit exceeded"): a password reset then reports the warning
 requested. Both limits reset within the hour. See "Authentication mail
 budget" in `docs/deployment.md`.
 
+With the built-in sign-in (`AUTH_DRIVER=builtin`) the backend sends the mail
+itself, and a new Compose install sends it to Mailpit until the `SMTP_*` lines of the
+root `.env` name another server. Its log then has `a message was not sent` for each one that its mail server
+did not take, with the code the server gave. Someone who types the right password
+and is told that the account isn't confirmed waits for you: no link confirms an account
+that already has a password (`docker compose run --rm auth-admin list --unconfirmed`,
+then `confirm EMAIL`; without Compose, `npm run auth:admin --prefix backend --`). See "Mail" in `docs/plain-postgres.md`.
+
+## Google or a company login leads back to the login page
+
+The page says why. If it says the attempt expired, start again in the same browser: an
+attempt lasts 10 minutes and belongs to the browser that began it. If Google itself
+shows `redirect_uri_mismatch`, register `<API_PUBLIC_URL>/auth/callback/google` with
+the client exactly, `/api` included. If a company login never succeeds, compare what
+its administrator entered with what `auth-admin sso-add` printed, and add it again when
+its certificate has changed. See [Google](plain-postgres.md#google) and
+[Company logins](plain-postgres.md#company-logins).
+
 ## A confirmation or password-reset link is rejected
+
+With the built-in sign-in a link works once, a sign-up's for 24 hours and a reset's
+for one, and a newer one replaces it. The rest of this section is about Supabase Auth.
 
 Confirm that the deployed frontend's exact `/auth/callback` URL is present in
 the Supabase Auth redirect allow list and that the Site URL uses the correct
@@ -71,6 +93,19 @@ including active stacks in other checkouts. Stop the one holding the port
 ```bash
 DB_PORT=54323 docker compose up --build
 ```
+
+## “db-guard” stops the Compose stack
+
+`docker compose up` reports that `db-guard` or `db-roles` did not complete
+successfully. The settings in `.env` do not fit the database in the volume, most
+often because today's `.env.example` was copied over the `.env` of an older
+install. Nothing was started on the wrong database. See what to put right with:
+
+```bash
+docker compose logs db-guard db-roles
+```
+
+[Plain Postgres](plain-postgres.md#docker-compose) explains the settings.
 
 ## Docker is slow or the disk is full of old stacks
 

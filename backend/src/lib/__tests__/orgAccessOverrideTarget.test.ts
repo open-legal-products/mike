@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { findAssignableOrgMember } from "../orgAccessOverrides";
+import { findAssignableOrgMember, findAssignableOrgMembers, findOrgMemberByEmail } from "../orgAccessOverrides";
 import { scriptedDb } from "../../__tests__/helpers/scriptedDb";
 
-/** The two reads a lookup makes: the profile by email, then the membership. */
-function memberLookup(user_id: string, role: string, email: string) {
-  return [
-    { table: "user_profiles", data: [{ user_id, email }] },
-    { table: "org_members", data: [{ user_id, role }] },
-  ];
+/** The one call it takes to give access: which member has the address, and is it confirmed? */
+function memberLookup(user_id: string, role: string, email: string, confirmed = true) {
+  return [{ rpc: "org_members_by_email", data: [{ user_id, email, role, confirmed }] }];
 }
 
 describe("organization override target shared by projects and skills", () => {
@@ -20,6 +17,7 @@ describe("organization override target shared by projects and skills", () => {
         fake.db,
         "org",
         " Person@Example.com ",
+        "viewer",
         "creator",
         "private",
       ),
@@ -31,13 +29,7 @@ describe("organization override target shared by projects and skills", () => {
         orgRole: "member",
       },
     });
-    expect(fake.calls[0].filters).toEqual([
-      ["in", "email", ["person@example.com"]],
-    ]);
-    expect(fake.calls[1].filters).toEqual([
-      ["eq", "org_id", "org"],
-      ["in", "user_id", ["target"]],
-    ]);
+    expect(fake.calls[0].args).toEqual({ p_org_id: "org", p_emails: ["person@example.com"] });
     fake.done();
   });
   it.each([
@@ -62,6 +54,7 @@ describe("organization override target shared by projects and skills", () => {
           fake.db,
           "org",
           "person@example.com",
+          "viewer",
           "creator",
           visibility,
         ),
@@ -80,6 +73,7 @@ describe("organization override target shared by projects and skills", () => {
         fake.db,
         "org",
         "principal@example.com",
+        "viewer",
         "creator",
         "private",
       ),
@@ -104,6 +98,7 @@ describe("organization override target shared by projects and skills", () => {
         fake.db,
         "org",
         "manager@example.com",
+        "viewer",
         "creator",
         "organization",
       ),
@@ -122,6 +117,7 @@ describe("organization override target shared by projects and skills", () => {
         fake.db,
         "org",
         "person@example.com",
+        "viewer",
         null,
         "private",
       ),
@@ -129,34 +125,73 @@ describe("organization override target shared by projects and skills", () => {
     fake.done();
   });
   it("rejects a user outside the resource's organization", async () => {
-    const fake = scriptedDb([
-      { table: "user_profiles", data: [{ user_id: "target", email: "person@example.com" }] },
-      { table: "org_members", data: [] },
-    ]);
+    const fake = scriptedDb([{ rpc: "org_members_by_email", data: [] }]);
     expect(
       await findAssignableOrgMember(
         fake.db,
         "org",
         "person@example.com",
+        "viewer",
         null,
         "private",
       ),
     ).toMatchObject({ ok: false, kind: "validation" });
     fake.done();
   });
-  it("reports a database failure distinctly from an invalid target", async () => {
-    const fake = scriptedDb([
-      { table: "user_profiles", error: { message: "query failed" } },
-    ]);
+  it.each(["owner", "editor", "viewer"] as const)(
+    "gives no role to a member whose address is unconfirmed (%s)",
+    async (role) => {
+      const fake = scriptedDb(memberLookup("target", "member", "person@example.com", false));
+      expect(
+        await findAssignableOrgMember(fake.db, "org", "person@example.com", role, "creator", "private"),
+      ).toEqual({ ok: false, kind: "validation", detail: expect.stringContaining("hasn't confirmed their email address") });
+      fake.done();
+    },
+  );
+  it("walls anybody off, and finds whom to remove, without the function a pending migration adds", async () => {
+    const reads = [
+      { table: "user_profiles", data: [{ user_id: "target", email: "person@example.com" }] },
+      { table: "org_members", data: [{ user_id: "target", role: "member" }] },
+    ];
+    const member = { userId: "target", email: "person@example.com", orgRole: "member" };
+    const deny = scriptedDb(reads);
     expect(
-      await findAssignableOrgMember(
-        fake.db,
-        "org",
-        "person@example.com",
-        null,
-        "private",
-      ),
-    ).toEqual({ ok: false, kind: "db_error", error: "member profiles by email failed" });
-    fake.done();
+      await findAssignableOrgMember(deny.db, "org", " Person@Example.com", "deny", "creator", "private"),
+    ).toEqual({ ok: true, member });
+    expect(deny.calls[1].filters).toContainEqual(["eq", "org_id", "org"]);
+    deny.done();
+
+    const remove = scriptedDb(reads);
+    expect(await findOrgMemberByEmail(remove.db, "org", "person@example.com")).toMatchObject({ ok: true, member });
+    remove.done();
+
+    const outsider = scriptedDb([reads[0], { table: "org_members", data: [] }]);
+    expect(await findOrgMemberByEmail(outsider.db, "org", "person@example.com")).toMatchObject({ ok: false, kind: "not_found" });
+    outsider.done();
+  });
+  it("finds more members than one answer from PostgREST may hold", async () => {
+    const MAX_ROWS = 1000; // supabase/config.toml: the rest is left out, without an error
+    const emails = Array.from({ length: MAX_ROWS + 1 }, (_, n) => `m${n}@example.com`);
+    const db = {
+      rpc: async (_name: string, { p_emails }: { p_emails: string[] }) => ({
+        data: p_emails.slice(0, MAX_ROWS).map((email) => ({ user_id: email, email, role: "member", confirmed: true })),
+        error: null,
+      }),
+    } as never;
+    const found = await findAssignableOrgMembers(db, "org", emails, "viewer", null, "private");
+    expect(found.ok && found.members.length).toBe(emails.length);
+  });
+  it("hands on the database's own error, whose code tells a pending migration apart", async () => {
+    const missing = { code: "PGRST202", message: "Could not find the function" };
+    const share = scriptedDb([{ rpc: "org_members_by_email", error: missing }]);
+    const shared = await findAssignableOrgMember(share.db, "org", "person@example.com", "viewer", null, "private");
+    expect(shared).toEqual({ ok: false, kind: "db_error", error: missing });
+    share.done();
+
+    const down = { code: "57P01", message: "terminating connection" };
+    const remove = scriptedDb([{ table: "user_profiles", error: down }]);
+    const removed = await findOrgMemberByEmail(remove.db, "org", "person@example.com");
+    expect(removed).toEqual({ ok: false, kind: "db_error", error: down });
+    remove.done();
   });
 });

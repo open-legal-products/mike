@@ -36,8 +36,8 @@ interface AuthContextType {
     authLoading: boolean;
     authError: string | null;
     signOut: () => Promise<void>;
-    updateEmail: (email: string) => Promise<User>;
-    setPassword: (password: string) => Promise<void>;
+    updateEmail: (email: string, currentPassword?: string) => Promise<User>;
+    setPassword: (password: string, currentPassword?: string) => Promise<void>;
     refreshSession: () => Promise<User | null>;
     retrySession: () => Promise<User | null>;
 }
@@ -353,17 +353,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
     }, [applySessionUser, broadcastAuthState]);
 
-    const updateEmail = useCallback(async (email: string) => {
+    const updateEmail = useCallback(async (email: string, currentPassword?: string) => {
         const { user: nextUser } = await updateAuthEmail(
             email,
             "/settings?emailChange=processed",
+            currentPassword,
         );
         applySessionUser(nextUser);
         return nextUser;
     }, [applySessionUser]);
 
-    const setPassword = useCallback(async (password: string) => {
-        const { user: nextUser } = await updateAuthPassword(password);
+    const setPassword = useCallback(async (password: string, currentPassword?: string) => {
+        const { user: nextUser } = await updateAuthPassword(password, false, currentPassword);
         applySessionUser(nextUser);
     }, [applySessionUser]);
 

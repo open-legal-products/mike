@@ -1,5 +1,6 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Db } from "../../lib/supabase";
+import { stackAccounts, stackDb } from "../helpers/stack";
 
 // The RPCs return `any`; naming the row shape is what lets tsc check the id
 // reads below instead of silently widening them.
@@ -30,15 +31,13 @@ maybeDescribe("Supabase tabular-review pagination", () => {
         crypto.randomUUID(),
     );
     const tiedCreatedAt = "2026-07-27T00:00:00.000Z";
-    let admin: SupabaseClient;
+    let admin: Db;
 
     beforeAll(async () => {
-        admin = createClient(url!, serviceKey!, {
-            auth: { persistSession: false, autoRefreshToken: false },
-        });
+        admin = stackDb();
 
         ownerEmail = `pagination-${Date.now()}@test.local`;
-        const owner = await admin.auth.admin.createUser({
+        const owner = await stackAccounts().createUser({
             email: ownerEmail,
             password: "StackTest1!",
             email_confirm: true,
@@ -97,7 +96,7 @@ maybeDescribe("Supabase tabular-review pagination", () => {
             .delete()
             .in("id", standaloneReviewIds);
         await admin.from("projects").delete().eq("id", projectId);
-        if (ownerId) await admin.auth.admin.deleteUser(ownerId);
+        if (ownerId) await stackAccounts().deleteUser(ownerId);
     });
 
     it("paginates tied rows deterministically without duplicates", async () => {
@@ -336,17 +335,15 @@ maybeDescribe("Supabase tabular-review org visibility", () => {
     const inProjectReviewId = crypto.randomUUID();
     const colleagueEmail = `org-vis-colleague-${suffix}@test.local`;
     const memberEmail = `org-vis-member-${suffix}@test.local`;
-    let admin: SupabaseClient;
+    let admin: Db;
     let colleagueId = "";
     let memberId = "";
     let orgId = "";
 
     beforeAll(async () => {
-        admin = createClient(url!, serviceKey!, {
-            auth: { persistSession: false, autoRefreshToken: false },
-        });
+        admin = stackDb();
 
-        const colleague = await admin.auth.admin.createUser({
+        const colleague = await stackAccounts().createUser({
             email: colleagueEmail,
             password: `pw-${suffix}-A1!`,
             email_confirm: true,
@@ -355,7 +352,7 @@ maybeDescribe("Supabase tabular-review org visibility", () => {
             throw colleague.error ?? new Error("no colleague user");
         colleagueId = colleague.data.user.id;
 
-        const member = await admin.auth.admin.createUser({
+        const member = await stackAccounts().createUser({
             email: memberEmail,
             password: `pw-${suffix}-B1!`,
             email_confirm: true,
@@ -414,8 +411,8 @@ maybeDescribe("Supabase tabular-review org visibility", () => {
         await admin.from("projects").delete().eq("id", projectId);
         if (orgId) await admin.from("organizations").delete().eq("id", orgId);
         // Deleting the users also removes their personal organizations.
-        if (colleagueId) await admin.auth.admin.deleteUser(colleagueId);
-        if (memberId) await admin.auth.admin.deleteUser(memberId);
+        if (colleagueId) await stackAccounts().deleteUser(colleagueId);
+        if (memberId) await stackAccounts().deleteUser(memberId);
     });
 
     it("shows a colleague's org reviews to a plain member via the paginated overview RPC", async () => {

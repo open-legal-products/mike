@@ -6,6 +6,9 @@
   registration, Ollama, and first-run setup
 - [Manual and production deployment](deployment.md) — managed infrastructure,
   environment variables, database upgrades, and deployment safety
+- [Plain Postgres](plain-postgres.md) — how new Compose installs
+  do without Supabase: the database, the built-in sign-in (Better Auth), Google,
+  company logins, mail and accounts
 - [Troubleshooting](troubleshooting.md) — common local and production problems
 - [Safe local testing](safe-local-testing.md) — disposable resources, synthetic
   documents, and secret handling

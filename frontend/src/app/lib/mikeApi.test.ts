@@ -927,6 +927,16 @@ describe("audit history", () => {
         await getAuditHistory({ orgId: "org-1", username: "Alex & Pat" });
         expect(lastFetchCall().url).toBe("/api/audit?org_id=org-1&username=Alex+%26+Pat");
     });
+    it("says which time zone a range of days is in", async () => {
+        fetchMock.mockResolvedValueOnce(jsonResponse({ events: [], total: 0, page: 1, pageSize: 50 }));
+        await getAuditHistory({ from: "2026-12-01", to: "2026-12-28" });
+        const url = new URL(lastFetchCall().url, "http://localhost");
+        expect(url.searchParams.get("from")).toBe("2026-12-01");
+        expect(url.searchParams.get("to")).toBe("2026-12-28");
+        expect(url.searchParams.get("time_zone")).toBe(
+            Intl.DateTimeFormat().resolvedOptions().timeZone,
+        );
+    });
     it("narrows personal activity to one workspace", async () => {
         fetchMock.mockResolvedValueOnce(jsonResponse({ events: [], total: 0, page: 1, pageSize: 50 }));
         await getAuditHistory({ workspace: "personal" });
@@ -959,8 +969,9 @@ describe("audit history", () => {
         );
 
         const { url, init } = lastFetchCall();
+        const timeZone = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone);
         expect(url).toBe(
-            "/api/audit?q=agreement&action=document.edited&status=completed&surface=project&from=2026-08-01&to=2026-08-12&sort_by=title&sort_dir=asc&page=3",
+            `/api/audit?q=agreement&action=document.edited&status=completed&surface=project&from=2026-08-01&to=2026-08-12&time_zone=${timeZone}&sort_by=title&sort_dir=asc&page=3`,
         );
         expect(init.signal).toBe(controller.signal);
     });

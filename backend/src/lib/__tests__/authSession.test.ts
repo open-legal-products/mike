@@ -174,7 +174,7 @@ describe("backend-managed auth cookies", () => {
       },
       get: vi.fn().mockReturnValue(undefined),
     } as never;
-    const res = { append, setHeader } as never;
+    const res = { append, setHeader, getHeader: vi.fn() } as never;
 
     clearRequestAuthCookies(req, res);
 
@@ -193,6 +193,24 @@ describe("backend-managed auth cookies", () => {
       "Cache-Control",
       "private, no-cache, no-store, must-revalidate, max-age=0",
     );
+  });
+
+  it("takes back a session cookie of its own that the response already sets", () => {
+    const append = vi.fn();
+    const setHeader = vi.fn();
+    const begun = ["something-else=kept; HttpOnly", "mike-session-8=next; HttpOnly"];
+    const req = {
+      headers: { cookie: "mike-session-7=before" },
+      get: vi.fn().mockReturnValue(undefined),
+    } as never;
+    const res = { append, setHeader, getHeader: () => begun } as never;
+
+    clearRequestAuthCookies(req, res);
+
+    expect(setHeader).toHaveBeenCalledWith("Set-Cookie", [begun[0]]);
+    expect(append.mock.calls.map((call) => call[1])).toEqual([
+      expect.stringMatching(/^mike-session-7=;.*Max-Age=0/),
+    ]);
   });
 
   it("returns only the user fields clients need", () => {

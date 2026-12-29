@@ -19,6 +19,11 @@ const { resolveEffectiveChatModel, getUserModelSettings, ensureMemoryFile, strea
     streamChatWithTools: vi.fn(),
   }));
 
+vi.mock("../../../lib/auth/admin", () => ({
+  createAdminAuth: () => ({
+    getUserById: async () => ({ data: { user: { email: "u1@example.com", email_confirmed_at: "2026-01-01T00:00:00Z" } }, error: null }),
+  }),
+}));
 vi.mock("../../../lib/modelSelection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../lib/modelSelection")>()),
   resolveEffectiveChatModel,
@@ -113,11 +118,6 @@ function fakeDb() {
   const db = {
     from: vi.fn(from),
     rpc,
-    auth: {
-      admin: {
-        getUserById: vi.fn(async () => ({ data: { user: { email: "u1@example.com" } }, error: null })),
-      },
-    },
   };
   return { db, rpc };
 }

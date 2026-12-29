@@ -316,6 +316,21 @@ describe("Playbook direct upload", () => {
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   };
 
+  it("sends the headers the file storage asks for", async () => {
+    const file = new File(["Word content"], "guide.docx");
+    fetchMock
+      .mockResolvedValueOnce(json({ ...staged, uploadHeaders: { "x-ms-blob-type": "BlockBlob" } }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }))
+      .mockResolvedValueOnce(json({ id: "imported-guide" }));
+
+    await startPlaybookImport(file, "test-model");
+    expect(fetchMock).toHaveBeenNthCalledWith(2, staged.uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": staged.contentType, "x-ms-blob-type": "BlockBlob" },
+      body: file,
+    });
+  });
+
   it.each([undefined, "   ", "  Company guide  "])(
     "uploads before compilation with name %s",
     async (name) => {

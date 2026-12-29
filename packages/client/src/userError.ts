@@ -188,7 +188,11 @@ export const CODE_KINDS: Readonly<Record<string, UserErrorKind>> = {
     invalid_json: "validation",
     password_too_short: "validation",
     password_too_long: "validation",
+    current_password_required: "validation",
+    current_password_incorrect: "validation",
     email_address_invalid: "validation",
+    // A mailed link that was used, replaced, or is too old.
+    otp_expired: "validation",
     upload_incomplete: "validation",
     missing_api_key: "validation",
     // The provider refused an account the user or their organization owns
@@ -212,6 +216,8 @@ export const CODE_KINDS: Readonly<Record<string, UserErrorKind>> = {
     access_inherited: "conflict",
     setup_complete: "conflict",
     signup_email_not_configured: "forbidden",
+    email_links_unavailable: "forbidden",
+    account_not_confirmed: "forbidden",
     disposable_email: "validation",
     ask_inputs_stale: "conflict",
     // Ours, not theirs

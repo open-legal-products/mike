@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import LoginPage from "./page";
-import { AuthApiError } from "@/app/lib/authApi";
+import { AuthApiError, type SignInOptions } from "@/app/lib/authApi";
 import { GATEWAY_MISCONFIGURED_MESSAGE } from "@mike/client";
 
 /** Also the help for people who never finished signing up. */
@@ -71,7 +71,7 @@ vi.mock("@/app/components/site-logo", () => ({
 
 const signInOptions = vi.hoisted(() => ({
     current: {
-        options: { google: true, sso: true, setupRequired: false, signup: true },
+        options: { google: true, sso: true, setupRequired: false, signup: true } as SignInOptions,
         loaded: true,
         providersKnown: true,
     },
@@ -243,6 +243,25 @@ describe("LoginPage", () => {
         render(<LoginPage />);
         expect(screen.getByRole("button", { name: "Continue with Google" })).toBeInTheDocument();
         expect(screen.queryByRole("button", { name: "Continue with SSO" })).toBeNull();
+    });
+
+    it("points to the operator where no email can be sent", async () => {
+        signInOptions.current = {
+            options: { google: false, sso: false, setupRequired: false, signup: false, emailLinks: false },
+            loaded: true,
+            providersKnown: true,
+        };
+        login.mockRejectedValueOnce(new AuthApiError(400, "invalid_credentials", "Invalid"));
+        const user = userEvent.setup();
+        render(<LoginPage />);
+        expect(screen.queryByRole("link", { name: "Forgot password?" })).toBeNull();
+        expect(screen.queryByRole("link", { name: "Sign up" })).toBeNull();
+        expect(screen.getByText(/Ask the person who runs this Mike deployment/)).toBeVisible();
+
+        await user.type(screen.getByLabelText("Email"), "ada@example.com");
+        await user.type(screen.getByLabelText("Password"), "a wrong password");
+        await user.click(screen.getByRole("button", { name: "Log in" }));
+        expect(await screen.findByText("The email or password is incorrect.")).toBeVisible();
     });
 
     it("sends the first visitor of a new deployment to setup", () => {

@@ -34,7 +34,7 @@ const UNIQUE_VIOLATION = "23505";
  * deployment that paid for Redis, so it is reported (with the ioredis code
  * on the cause chain) and logged as the same object, not swallowed.
  */
-function reportDeliveryFailure(
+export function reportDeliveryFailure(
     label: string,
     jobKind: string,
     error: unknown,
@@ -112,6 +112,24 @@ export async function enqueueDbJob(
         }
     }
     return { id: data.id as string, deduped: false };
+}
+
+/**
+ * Hand rows that the database inserted itself to BullMQ, the way enqueueDbJob
+ * does for the rows it inserts. Call it once their transaction has committed.
+ * Best-effort: without Redis, or when a delivery fails, the poller runs them.
+ */
+export async function deliverDbJobs(
+    jobKind: string,
+    ids: readonly string[],
+    delayMs = 0,
+): Promise<void> {
+    if (process.env.DB_JOBS_ENABLED === "false" || !redisEnabled()) return;
+    try {
+        await Promise.all(ids.map((id) => enqueueAppJobDelivery(id, { delayMs })));
+    } catch (err) {
+        reportDeliveryFailure("redis delivery failed", jobKind, err);
+    }
 }
 
 /**

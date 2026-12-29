@@ -1,11 +1,15 @@
 import { Request, Response, NextFunction } from "express";
 import type { ParamsFlatDictionary } from "express-serve-static-core";
+import { confirmedEmail } from "../lib/auth/confirmedEmail";
+import { authDriver } from "../lib/auth/driver";
+import { createRequestAuth } from "../lib/auth/request";
+import type { AuthUser, RequestAuth } from "../lib/auth/types";
 import { createServerSupabase, type Db } from "../lib/supabase";
 import { syncProfileEmail } from "../lib/userLookup";
 import { sendInternalError, sendUpstreamUnavailable } from "../lib/httpError";
 import { authErrorShape, isAuthUpstreamFailure } from "../lib/authUpstream";
 import { noteUpstreamReachable } from "../lib/upstreamOutage";
-import { clearRequestAuthCookies, createRequestSupabase } from "../lib/authSession";
+import { clearRequestAuthCookies } from "../lib/authSession";
 import { reportSchemaOutOfDateOnce } from "../lib/schemaOutOfDate";
 import { requestOriginIsTrusted } from "../lib/origins";
 import { devLog, isDev } from "../lib/log";
@@ -69,6 +73,10 @@ function isLoginMfaBootstrapRoute(req: Request) {
 // gate as every other missing migration (lib/schemaOutOfDate.ts): one
 // error-level schema_out_of_date event, then an hourly log reminder, and no
 // second once-flag that could report the same missing column again.
+//
+// That is for deployments older than the preference. The built-in sign-in is
+// newer, and its startup check requires the column (lib/auth/verify.ts): there
+// a request that cannot learn whether a code is asked for is refused.
 function reportLoginMfaColumnMissing(error: { code?: string }) {
   reportSchemaOutOfDateOnce(error, {
     key: "auth.login_mfa_preference",
@@ -83,12 +91,13 @@ function reportLoginMfaColumnMissing(error: { code?: string }) {
 async function enforceLoginMfaIfEnabled(
   req: Request,
   res: Response,
-  admin: Db,
+  db: Db,
+  requestAuth: RequestAuth,
   token: string,
 ) {
   if (isLoginMfaBootstrapRoute(req)) return true;
 
-  const { data, error } = await admin
+  const { data, error } = await db
     .from("user_profiles")
     .select("mfa_on_login")
     .eq("user_id", res.locals.userId)
@@ -102,7 +111,7 @@ async function enforceLoginMfaIfEnabled(
       error: error.message,
       code: error.code,
     });
-    if (error.code === "42703") {
+    if (error.code === "42703" && authDriver() === "supabase") {
       reportLoginMfaColumnMissing(error);
       return true;
     }
@@ -119,7 +128,7 @@ async function enforceLoginMfaIfEnabled(
   if (profile?.mfa_on_login !== true) return true;
 
   const { data: assurance, error: assuranceError } =
-    await admin.auth.mfa.getAuthenticatorAssuranceLevel(token);
+    await requestAuth.assuranceLevel(token);
 
   if (assuranceError) {
     devLog("[auth/mfa] login assurance lookup failed", {
@@ -155,12 +164,13 @@ async function enforceLoginMfaIfEnabled(
   return true;
 }
 
-function getAdminClient(res: Response) {
+/** `create()`, or null once the response has answered that it is not configured. */
+function configured<T>(res: Response, create: () => T): T | null {
   try {
-    return createServerSupabase();
+    return create();
   } catch (error) {
-    // No admin client means no request can authenticate: report the
-    // configuration failure once, with the route it refused.
+    // Without the auth provider or the database no request can authenticate:
+    // report the configuration failure once, with the route it refused.
     sendInternalError(
       res,
       new AppError("auth.supabase_unavailable", "Server auth is not configured", {
@@ -177,12 +187,15 @@ export async function requireAuth(
   next: NextFunction,
 ): Promise<void> {
   const auth = req.headers.authorization ?? "";
-  const admin = getAdminClient(res);
-  if (!admin) return;
+  const clients = configured(res, () => ({
+    db: createServerSupabase(),
+    requestAuth: createRequestAuth(),
+  }));
+  if (!clients) return;
+  const { db, requestAuth } = clients;
 
   let token = "";
-  let user: Awaited<ReturnType<typeof admin.auth.getUser>>["data"]["user"] =
-    null;
+  let user: AuthUser | null = null;
   // auth-js returns, rather than throws, the error behind a missing user.
   let lookupError: unknown = null;
 
@@ -190,8 +203,8 @@ export async function requireAuth(
     // Temporary compatibility path for older Word add-ins, load tests, and
     // API clients. Updated browser clients authenticate with HttpOnly cookies.
     token = auth.slice(7).trim();
-    const result = await admin.auth.getUser(token);
-    user = result.data.user;
+    const result = await requestAuth.verifyToken(token);
+    user = result.user;
     lookupError = result.error;
   } else {
     if (
@@ -206,20 +219,12 @@ export async function requireAuth(
     }
 
     try {
-      // Read the client-written session once and verify that exact token:
-      // a second read may refresh into another account's session.
-      const authClient = createRequestSupabase(req, res);
-      const sessionResult = await authClient.auth.getSession();
-      const sessionToken = sessionResult.data.session?.access_token ?? "";
-      lookupError = sessionResult.error;
-      if (sessionToken) {
-        const result = await authClient.auth.getUser(sessionToken);
-        user = result.data.user;
-        lookupError = result.error;
-      }
+      const session = await requestAuth.verifyCookieSession(req, res);
+      user = session.user;
+      lookupError = session.error;
       if (user) {
-        token = sessionToken;
-        res.locals.authClient = authClient;
+        token = session.token;
+        res.locals.authClient = session.client;
         res.locals.authSource = "cookie";
       }
     } catch (error) {
@@ -283,7 +288,7 @@ export async function requireAuth(
     return;
   }
 
-  const { data: deletionProfile, error: deletionError } = await admin
+  const { data: deletionProfile, error: deletionError } = await db
     .from("user_profiles")
     .select("account_deletion_requested_at")
     .eq("user_id", user.id)
@@ -310,13 +315,12 @@ export async function requireAuth(
   // address (before they do) inherits whatever was shared or extended to it.
   // Such a session still authenticates; it only stops matching email-keyed
   // grants until the address is confirmed.
-  res.locals.userEmail =
-    user.email && user.email_confirmed_at ? user.email.toLowerCase() : "";
+  res.locals.userEmail = confirmedEmail(user) ?? "";
   res.locals.token = token;
   // Id only — enough for "how many users are affected", never the email.
   setCurrentUser(user.id);
   const syncError = await syncProfileEmail(
-    admin,
+    db,
     user.id,
     user.email,
   );
@@ -328,7 +332,7 @@ export async function requireAuth(
       error: syncError.message,
     });
   }
-  if (!(await enforceLoginMfaIfEnabled(req, res, admin, token))) {
+  if (!(await enforceLoginMfaIfEnabled(req, res, db, requestAuth, token))) {
     return;
   }
   next();
@@ -349,10 +353,9 @@ export async function requireMfaIfEnrolled(
     return;
   }
 
-  const admin = getAdminClient(res);
-  if (!admin) return;
-  const { data, error } =
-    await admin.auth.mfa.getAuthenticatorAssuranceLevel(token);
+  const requestAuth = configured(res, createRequestAuth);
+  if (!requestAuth) return;
+  const { data, error } = await requestAuth.assuranceLevel(token);
 
   if (error) {
     devLog("[auth/mfa] assurance lookup failed", {
@@ -382,13 +385,13 @@ export async function requireMfaIfEnrolled(
   });
 
   if (isDev) {
-    const { data: userData, error: userError } = await admin.auth.getUser(token);
+    const { user, error: userError } = await requestAuth.verifyToken(token);
     devLog("[auth/mfa] user factors", {
       method: req.method,
       path: req.originalUrl.split("?")[0],
       userId: res.locals.userId,
-      factorCount: userData.user?.factors?.length ?? 0,
-      factors: summarizeMfaFactors(userData.user?.factors),
+      factorCount: user?.factors?.length ?? 0,
+      factors: summarizeMfaFactors(user?.factors),
       error: userError?.message ?? null,
     });
   }

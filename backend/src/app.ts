@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { ipKeyGenerator } from "express-rate-limit";
 import { chatRouter } from "./modules/chat/chat.routes";
 import { wordChatRouter } from "./modules/word-chat/wordChat.routes";
 import { projectsRouter } from "./modules/projects/projects.routes";
@@ -26,7 +26,7 @@ import { sourceDocumentsRouter } from "./modules/source-documents/sourceDocument
 import { auditRouter } from "./modules/audit/audit.routes";
 import { usageRouter } from "./modules/usage/usage.routes";
 import { authRouter } from "./modules/auth/auth.routes";
-import { authMailboxKey } from "./modules/auth/auth.service";
+import { authMailboxKey, providerFailureUrl } from "./modules/auth/auth.service";
 import { uploadSessionsRouter } from "./modules/uploads/uploads.routes";
 import {
   projectMemoryRouter,
@@ -39,7 +39,8 @@ import {
   protectInternalErrorResponses,
 } from "./middleware/internalErrorResponse";
 import { configuredAllowedOrigins } from "./lib/origins";
-import { envInt } from "./lib/runtimeConfig";
+import { rateLimiter } from "./lib/rateLimiter";
+import { envInt, trustProxyHops } from "./lib/runtimeConfig";
 import { stripApiPathPrefix } from "./middleware/apiPathPrefix";
 import { requestDiagnostics } from "./middleware/requestDiagnostics";
 
@@ -59,6 +60,8 @@ function hours(value: number): number {
 }
 
 function makeLimiter(options: {
+  /** Names the limiter's counts in Redis: unique, and kept between releases. */
+  name: string;
   windowMs: number;
   max: number;
   message?: string;
@@ -70,7 +73,7 @@ function makeLimiter(options: {
   headers?: boolean;
   handler?: (req: express.Request, res: express.Response) => void;
 }) {
-  return rateLimit({
+  return rateLimiter(options.name, {
     windowMs: options.windowMs,
     max: options.max,
     standardHeaders: options.headers ?? true,
@@ -90,7 +93,7 @@ function makeLimiter(options: {
 
 // The Word tool-result return channel gets its own lane: an edit-heavy turn
 // makes one POST per forwarded tool call, and letting those drain the shared
-// 300-request budget (per office NAT egress IP) turns a 429 into a full
+// 18000-request budget (per office NAT egress IP) turns a 429 into a full
 // tool-deadline stall per call inside a held SSE stream.
 const TOOL_RESULT_PATH = "/word-chat/tool-result";
 
@@ -98,9 +101,14 @@ const TOOL_RESULT_PATH = "/word-chat/tool-result";
 // its own rate-limit lane and to keep it out of the shared one.
 const BLOB_UPLOAD_PREFIX = "/download/signed/";
 
+// A flood backstop, not a browsing limit. The count is per network address, a
+// page load is about ten requests, and a whole office behind one connection
+// shares one budget, so the default allows 20 requests a second on average.
+// Expensive and sensitive routes keep their own, much stricter limiters.
 const generalLimiter = makeLimiter({
+  name: "general",
   windowMs: minutes(envInt("RATE_LIMIT_GENERAL_WINDOW_MINUTES", 15)),
-  max: envInt("RATE_LIMIT_GENERAL_MAX", 300),
+  max: envInt("RATE_LIMIT_GENERAL_MAX", 18000),
   // Upload status polling has its own authenticated per-user limiter. Keep it
   // and the dedicated Word tool-result lane out of the shared IP budget.
   skip: (req) =>
@@ -112,35 +120,40 @@ const generalLimiter = makeLimiter({
 
 // The filesystem storage driver's signed PUT (see downloads.routes.ts) is the
 // local-mode stand-in for a direct browser upload to object storage — which,
-// on every other deployment, never reaches this process at all. Leaving it on
-// the shared 300-request budget would mean one 50-file drag-and-drop spending a
-// sixth of a user's whole quota, so it gets its own generous lane instead, the
+// on every other deployment, never reaches this process at all. The shared
+// general budget is a flood backstop sized for a whole office's browsing, far
+// looser than a disk write warrants, so the PUT gets its own lane instead, the
 // same way the upload-session endpoints do. Still bounded: a stolen or replayed
 // token cannot be used to hammer the disk indefinitely.
 const blobUploadLimiter = makeLimiter({
+  name: "blob-upload",
   windowMs: minutes(envInt("RATE_LIMIT_BLOB_UPLOAD_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_BLOB_UPLOAD_MAX", 1000),
   message: "Too many uploads. Please try again later.",
 });
 
 const toolResultLimiter = makeLimiter({
+  name: "tool-result",
   windowMs: minutes(envInt("RATE_LIMIT_TOOL_RESULT_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_TOOL_RESULT_MAX", 2000),
   message: "Too many tool results. Please try again later.",
 });
 
 const chatLimiter = makeLimiter({
+  name: "chat",
   windowMs: minutes(envInt("RATE_LIMIT_CHAT_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_CHAT_MAX", 30),
   message: "Too many chat requests. Please try again later.",
 });
 
 const chatCreateLimiter = makeLimiter({
+  name: "chat-create",
   windowMs: minutes(envInt("RATE_LIMIT_CHAT_CREATE_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_CHAT_CREATE_MAX", 60),
 });
 
 const exportLimiter = makeLimiter({
+  name: "export",
   windowMs: hours(envInt("RATE_LIMIT_EXPORT_WINDOW_HOURS", 1)),
   max: envInt("RATE_LIMIT_EXPORT_MAX", 10),
   message: "Too many export requests. Please try again later.",
@@ -151,31 +164,37 @@ const exportLimiter = makeLimiter({
 });
 
 const skillImportLimiter = makeLimiter({
+  name: "skill-import",
   windowMs: hours(envInt("RATE_LIMIT_UPLOAD_WINDOW_HOURS", 1)),
   max: envInt("RATE_LIMIT_UPLOAD_MAX", 50),
   message: "Too many skill imports. Please try again later.",
 });
 
 const playbookImportLimiter = makeLimiter({
+  name: "playbook-import",
   windowMs: hours(envInt("RATE_LIMIT_UPLOAD_WINDOW_HOURS", 1)),
   max: envInt("RATE_LIMIT_UPLOAD_MAX", 50),
   message: "Too many playbook imports. Please try again later.",
 });
 
 const dataDeleteLimiter = makeLimiter({
+  name: "data-delete",
   windowMs: hours(envInt("RATE_LIMIT_DATA_DELETE_WINDOW_HOURS", 1)),
   max: envInt("RATE_LIMIT_DATA_DELETE_MAX", 20),
   message: "Too many data deletion requests. Please try again later.",
 });
 
 const authLoginIpLimiter = makeLimiter({
+  name: "auth-login-ip",
   windowMs: minutes(envInt("RATE_LIMIT_AUTH_LOGIN_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_AUTH_LOGIN_MAX", 30),
   message: "Too many login attempts. Please try again later.",
   skipSuccessfulRequests: true,
 });
 
+// Guesses at one address, whoever makes them.
 const authLoginAccountLimiter = makeLimiter({
+  name: "auth-login-account",
   windowMs: minutes(envInt("RATE_LIMIT_AUTH_ACCOUNT_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_AUTH_ACCOUNT_MAX", 10),
   message: "Too many login attempts. Please try again later.",
@@ -195,18 +214,29 @@ const authLoginAccountLimiter = makeLimiter({
 });
 
 const authEmailLimiter = makeLimiter({
+  name: "auth-email",
   windowMs: hours(envInt("RATE_LIMIT_AUTH_EMAIL_WINDOW_HOURS", 1)),
   max: envInt("RATE_LIMIT_AUTH_EMAIL_MAX", 10),
   message: "Too many authentication requests. Please try again later.",
 });
 
 const authFlowLimiter = makeLimiter({
+  name: "auth-flow",
   windowMs: minutes(envInt("RATE_LIMIT_AUTH_FLOW_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_AUTH_FLOW_MAX", 30),
   message: "Too many authentication requests. Please try again later.",
 });
+// Counted apart, so that signing in at a provider uses up no more of the budget
+// above than it did. A person is looking at this answer, not a script.
+const authLandingLimiter = makeLimiter({
+  name: "auth-landing",
+  windowMs: minutes(envInt("RATE_LIMIT_AUTH_FLOW_WINDOW_MINUTES", 15)),
+  max: envInt("RATE_LIMIT_AUTH_FLOW_MAX", 30),
+  handler: (_req, res) => res.redirect(303, providerFailureUrl("over_request_rate_limit")),
+});
 
 const authMfaLimiter = makeLimiter({
+  name: "auth-mfa",
   windowMs: minutes(envInt("RATE_LIMIT_AUTH_MFA_WINDOW_MINUTES", 15)),
   max: envInt("RATE_LIMIT_AUTH_MFA_MAX", 20),
   message: "Too many verification attempts. Please try again later.",
@@ -231,6 +261,7 @@ const answersEveryRequestAlike: express.RequestHandler = (_req, res, next) => {
 };
 
 const authMailRecipientLimiter = makeLimiter({
+  name: "auth-mail-recipient",
   windowMs: hours(1),
   max: envInt("RATE_LIMIT_AUTH_MAIL_RECIPIENT_MAX_PER_HOUR", 5),
   headers: false,
@@ -253,7 +284,7 @@ const authMailRecipientLimiter = makeLimiter({
 });
 
 app.disable("x-powered-by");
-app.set("trust proxy", envInt("TRUST_PROXY_HOPS", 1));
+app.set("trust proxy", trustProxyHops());
 app.use(stripApiPathPrefix(process.env.API_PATH_PREFIX));
 app.use(requestDiagnostics);
 app.use(protectInternalErrorResponses);
@@ -309,7 +340,14 @@ app.use(generalLimiter);
 
 app.post("/auth/login", authLoginIpLimiter);
 app.post(["/auth/signup", "/auth/password-reset", "/auth/setup"], authEmailLimiter);
+app.patch("/auth/email", authEmailLimiter);
 app.post(["/auth/oauth", "/auth/exchange", "/auth/handoff"], authFlowLimiter);
+// Where Google and company logins send people back to.
+app.get("/auth/callback/google", authLandingLimiter);
+app.post("/auth/sso/saml2/sp/acs/:providerId", authLandingLimiter);
+// Trading in a link the built-in sign-in mailed. By network only: counted by
+// account, strangers could keep its owner from using theirs.
+app.post(["/auth/signup/confirm", "/auth/password-reset/confirm", "/auth/email/confirm"], authFlowLimiter);
 app.post(
   ["/auth/mfa/verify", "/auth/mfa/challenge-and-verify"],
   authMfaLimiter,

@@ -5,8 +5,9 @@
 Mike (MikeOSS) is an open-source legal AI platform for document review,
 drafting, and legal research.
 
-It combines a Next.js frontend, an Express backend, Supabase Auth/Postgres,
-and Cloudflare R2-compatible object storage.
+It combines a Next.js frontend, an Express backend, Postgres, sign-in with
+[Better Auth](https://better-auth.com), and S3-compatible object storage.
+Supabase works as well, for the database and for sign-in.
 
 Website: [mikeoss.com](https://mikeoss.com)
 
@@ -24,8 +25,13 @@ Website: [mikeoss.com](https://mikeoss.com)
 
 ## Quick start
 
-The included Docker Compose stack runs Mike, Supabase, RustFS object storage,
-and local email capture without requiring managed infrastructure.
+The included Docker Compose stack runs Mike, Postgres, RustFS
+object storage, and local email capture without requiring managed
+infrastructure.
+
+These steps are for a new install. To update one you already have, keep its
+`.env` files as they are: see
+[Upgrading an existing deployment](docs/deployment.md#upgrading-an-existing-deployment).
 
 1. Copy the local environment templates:
 
@@ -34,24 +40,20 @@ and local email capture without requiring managed infrastructure.
    cp backend/.env.example backend/.env
    ```
 
-2. Generate the two secrets the backend refuses to start without
-   (`DOWNLOAD_SIGNING_SECRET` and `USER_API_KEYS_ENCRYPTION_SECRET` in
-   `backend/.env`):
+2. Generate the secrets Mike refuses to start without:
 
    ```bash
    npm run setup:secrets
    ```
 
-   It also gives the bundled object store its own credentials
-   (`STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` in `.env`). It gives the
-   bundled Supabase its own JWT secret and the two keys signed with it
-   (`SUPABASE_JWT_SECRET`, `SUPABASE_PUBLISHABLE_KEY` and
-   `SUPABASE_SECRET_KEY` in `.env`), without which Compose will not start
-   Supabase. It fills in only values that are missing, empty or still a
-   template or published demo value, and never changes a secret that is
-   already set. To set the backend and storage secrets by hand, give each its
-   own `openssl rand -hex 32`. The Supabase keys must be signed with the
-   secret; see "The bundled Supabase's JWT secret" in `docs/deployment.md`.
+   It writes `DOWNLOAD_SIGNING_SECRET`, `USER_API_KEYS_ENCRYPTION_SECRET` and
+   `AUTH_SESSION_SECRET` to `backend/.env`, and to `.env` the object store's
+   credentials (`STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY`) and the database's
+   four `MIKE_DB_` passwords. It fills in only values that are missing, empty or
+   still a template or published demo value, and never changes a secret that is
+   already set. To set them by hand, give each its own `openssl rand -hex 32`.
+   Keep both files: the database only opens with the owner's password it was
+   created with.
 
 3. Add an Anthropic, Gemini, or OpenAI API key to `backend/.env`, unless you
    plan to use Ollama exclusively.
@@ -64,7 +66,8 @@ and local email capture without requiring managed infrastructure.
    docker compose pull && docker compose up --no-build -d
    ```
 
-   or build everything from this checkout:
+   or build everything from this checkout, which you need to do when it is
+   newer than the latest release:
 
    ```bash
    docker compose up --build

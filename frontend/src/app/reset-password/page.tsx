@@ -22,7 +22,13 @@ import {
     PASSWORD_LENGTH_MESSAGE,
     authMessages,
 } from "@/app/lib/authMessages";
-import { getAuthSession, updateAuthPassword } from "@/app/lib/authApi";
+import {
+    confirmPasswordReset,
+    getAuthSession,
+    updateAuthPassword,
+} from "@/app/lib/authApi";
+import { useAuth } from "@/app/contexts/AuthContext";
+import { useMailedToken } from "@/app/hooks/useMailedToken";
 import { FieldLabel } from "@/app/components/ui/form-field";
 import { MfaVerificationPopup } from "@/app/components/popups/MfaVerificationPopup";
 import {
@@ -47,7 +53,13 @@ const RESET_ERROR_MESSAGES = authMessages({
 
 function ResetPasswordContent() {
     const searchParams = useSearchParams();
-    const [ready, setReady] = useState(false);
+    const { refreshSession } = useAuth();
+    // Where Mike signs people in itself the link holds a token, which is used
+    // together with the new password. Supabase Auth's link has signed the
+    // person in by now, for that password alone.
+    const token = useMailedToken();
+    const [sessionChecked, setSessionChecked] = useState(false);
+    const ready = Boolean(token) || sessionChecked;
     const [password, setPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
     const [loading, setLoading] = useState(false);
@@ -77,6 +89,7 @@ function ResetPasswordContent() {
 
     useEffect(() => {
         if (isVerifyingPreview || isUnavailablePreview) return;
+        if (token !== null) return;
 
         let cancelled = false;
         void getAuthSession()
@@ -87,7 +100,7 @@ function ResetPasswordContent() {
                         "This password-reset link is invalid or has expired.",
                     );
                 }
-                setReady(true);
+                setSessionChecked(true);
             })
             .catch((caught: unknown) => {
                 if (cancelled) return;
@@ -106,12 +119,12 @@ function ResetPasswordContent() {
                         ? "This password-reset link is invalid or has expired."
                         : described.message,
                 );
-                setReady(true);
+                setSessionChecked(true);
             });
         return () => {
             cancelled = true;
         };
-    }, [isUnavailablePreview, isVerifyingPreview]);
+    }, [isUnavailablePreview, isVerifyingPreview, token]);
 
     async function handleSubmit(event: React.FormEvent) {
         event.preventDefault();
@@ -136,6 +149,14 @@ function ResetPasswordContent() {
     async function savePassword(validated: string) {
         setLoading(true);
         try {
+            if (token) {
+                await confirmPasswordReset(token, validated);
+                setSuccess(true);
+                // Every session of the account is over, and whoever this
+                // browser was logged in as is logged out of it.
+                void refreshSession().catch(() => {});
+                return;
+            }
             const result = await updateAuthPassword(validated, true);
             setSessionsRevoked(result?.sessionsRevoked !== false);
             setSuccess(true);
@@ -152,6 +173,11 @@ function ResetPasswordContent() {
                 codeMessages: RESET_ERROR_MESSAGES,
                 fallback: "Unable to update your password. Try again.",
             });
+            if (token && described.code === "otp_expired") {
+                // Nothing entered here can make a spent link work.
+                setPassword("");
+                setConfirmPassword("");
+            }
             setFailure(described);
             setError(described.message);
         } finally {

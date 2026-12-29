@@ -1,9 +1,9 @@
-import { createClient } from "@supabase/supabase-js";
 import { describe, expect, it } from "vitest";
 import {
     filterAccessibleDocumentIds,
     listAccessibleProjectIds,
 } from "../../lib/access";
+import { stackAccounts, stackDb } from "../helpers/stack";
 
 // Gated: runs only against a real (local) Supabase stack.
 //   supabase start, then export:
@@ -16,9 +16,8 @@ const maybeDescribe = url && serviceKey ? describe : describe.skip;
 
 maybeDescribe("Supabase access integration", () => {
     it("proves tabular document filtering drops foreign document IDs", async () => {
-        const admin = createClient(url!, serviceKey!, {
-            auth: { persistSession: false },
-        });
+        const admin = stackDb();
+        const accounts = stackAccounts();
         const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
         const ownerEmail = `owner-${suffix}@example.com`;
         const reviewerEmail = `reviewer-${suffix}@example.com`;
@@ -30,7 +29,7 @@ maybeDescribe("Supabase access integration", () => {
         const privateDocId = crypto.randomUUID();
 
         try {
-            const owner = await admin.auth.admin.createUser({
+            const owner = await accounts.createUser({
                 email: ownerEmail,
                 password: "StackTest1!",
                 email_confirm: true,
@@ -40,7 +39,7 @@ maybeDescribe("Supabase access integration", () => {
             }
             ownerId = owner.data.user.id;
 
-            const reviewer = await admin.auth.admin.createUser({
+            const reviewer = await accounts.createUser({
                 email: reviewerEmail,
                 password: "StackTest1!",
                 email_confirm: true,
@@ -129,8 +128,8 @@ maybeDescribe("Supabase access integration", () => {
                 .from("projects")
                 .delete()
                 .in("id", [sharedProjectId, privateProjectId]);
-            if (reviewerId) await admin.auth.admin.deleteUser(reviewerId);
-            if (ownerId) await admin.auth.admin.deleteUser(ownerId);
+            if (reviewerId) await accounts.deleteUser(reviewerId);
+            if (ownerId) await accounts.deleteUser(ownerId);
         }
     });
 });
