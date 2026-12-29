@@ -4540,6 +4540,8 @@ export async function uploadPlaybookSource(
 ): Promise<PlaybookSupplementarySource> {
     const staged = await apiRequest<{
         uploadUrl: string;
+        /** Headers this deployment's file storage needs besides the type. */
+        uploadHeaders?: Record<string, string>;
         storageKey: string;
         contentType: string;
     }>("playbooks.import", `${playbookSourcesPath(playbookId)}/upload-url`, {
@@ -4549,7 +4551,7 @@ export async function uploadPlaybookSource(
     });
     const upload = await fetch(staged.uploadUrl, {
         method: "PUT",
-        headers: { "Content-Type": staged.contentType },
+        headers: { "Content-Type": staged.contentType, ...staged.uploadHeaders },
         body: file,
     });
     if (!upload.ok) {
@@ -4661,6 +4663,8 @@ export async function startPlaybookImport(
     const file = source;
     const staged = await apiRequest<{
         uploadUrl: string;
+        /** Headers this deployment's file storage needs besides the type. */
+        uploadHeaders?: Record<string, string>;
         storageKey: string;
         contentType: string;
     }>("playbooks.import", "/playbooks/import/upload-url", {
@@ -4671,7 +4675,7 @@ export async function startPlaybookImport(
 
     const upload = await fetch(staged.uploadUrl, {
         method: "PUT",
-        headers: { "Content-Type": staged.contentType },
+        headers: { "Content-Type": staged.contentType, ...staged.uploadHeaders },
         body: file,
     });
     if (!upload.ok) {

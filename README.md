@@ -6,7 +6,7 @@ Mike (MikeOSS) is an open-source legal AI platform for document review,
 drafting, and legal research.
 
 It combines a Next.js frontend, an Express backend, Postgres, sign-in with
-[Better Auth](https://better-auth.com), and Cloudflare R2-compatible object storage.
+[Better Auth](https://better-auth.com), and S3-compatible object storage.
 Supabase works as well, for the database and for sign-in.
 
 Website: [mikeoss.com](https://mikeoss.com)

@@ -4,6 +4,7 @@ import { authConfigurationErrors, needsSupabaseProject } from "./auth/driver";
 import { connectionUrl, databaseConfigurationErrors } from "./db/driver";
 import { extractionIsolated, extractionLauncher, extractionUserId } from "./extraction/limits";
 import { parserHelperProblem } from "./extraction/parserUser";
+import { s3BrowserEndpoint, s3Setting, storageDriver } from "./storageSettings";
 
 function required(env: NodeJS.ProcessEnv, names: readonly string[]): string {
   for (const name of names) {
@@ -278,8 +279,9 @@ const LOOPBACK_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/i;
 /**
  * Why browsers on the deployment's public origin cannot PUT to the storage
  * URLs this backend signs, or [] when nothing is visibly wrong. Uploads go
- * straight from the browser to `R2_PUBLIC_ENDPOINT_URL` (falling back to
- * `R2_ENDPOINT_URL`), so a value only this server can reach fails every
+ * straight from the browser to `S3_PUBLIC_ENDPOINT_URL` (falling back to
+ * `S3_ENDPOINT_URL`, and to either's older R2_* name), so a value only this
+ * server can reach fails every
  * upload with a bare "Failed to fetch" and nothing at boot says why
  * (MIKE-FRONTEND-28, 3D, 2Z). A warning, not a boot failure: a reverse
  * proxy may legitimately make an unusual value work.
@@ -291,31 +293,31 @@ export function storagePublicEndpointWarnings(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const frontendRaw = env.FRONTEND_URL?.trim();
-  const endpointRaw =
-    env.R2_PUBLIC_ENDPOINT_URL?.trim() || env.R2_ENDPOINT_URL?.trim();
-  if (!frontendRaw || !endpointRaw) return [];
+  // Other drivers do not send browsers to the S3 endpoint. Compose sets one
+  // whichever driver is chosen.
+  if (storageDriver(env) !== "s3") return [];
+  const browserEndpoint = s3BrowserEndpoint(env);
+  if (!frontendRaw || !browserEndpoint) return [];
   let frontend: URL;
   let endpoint: URL;
   try {
     frontend = new URL(frontendRaw);
-    endpoint = new URL(endpointRaw);
+    endpoint = new URL(browserEndpoint.value);
   } catch {
     return [];
   }
   if (LOOPBACK_HOST.test(frontend.hostname)) return [];
-  const name = env.R2_PUBLIC_ENDPOINT_URL?.trim()
-    ? "R2_PUBLIC_ENDPOINT_URL"
-    : "R2_ENDPOINT_URL";
+  const { name } = browserEndpoint;
   if (LOOPBACK_HOST.test(endpoint.hostname)) {
     return [
-      `${name} points at loopback while FRONTEND_URL does not: browsers will try to upload to their own machine. Set R2_PUBLIC_ENDPOINT_URL to the storage URL browsers can reach (docs/deployment.md).`,
+      `${name} points at loopback while FRONTEND_URL does not: browsers will try to upload to their own machine. Set S3_PUBLIC_ENDPOINT_URL to the storage URL browsers can reach (docs/deployment.md).`,
     ];
   }
   // A bare single-label host (`storage`, `minio`) is a container/service
   // name that resolves only inside the server's network.
   if (!endpoint.hostname.includes(".") && !endpoint.hostname.startsWith("[")) {
     return [
-      `${name} is an internal service name that browsers cannot resolve. Set R2_PUBLIC_ENDPOINT_URL to the storage URL browsers can reach (docs/deployment.md).`,
+      `${name} is an internal service name that browsers cannot resolve. Set S3_PUBLIC_ENDPOINT_URL to the storage URL browsers can reach (docs/deployment.md).`,
     ];
   }
   if (frontend.protocol === "https:" && endpoint.protocol === "http:") {
@@ -332,23 +334,23 @@ const RUSTFS_DEFAULT_SECRET = "rustfsadmin";
 
 /**
  * Why the object store must not be served with these credentials, or null.
- * Browsers reach `R2_PUBLIC_ENDPOINT_URL` (falling back to `R2_ENDPOINT_URL`)
+ * Browsers reach `S3_PUBLIC_ENDPOINT_URL` (falling back to `S3_ENDPOINT_URL`)
  * directly, so anywhere but loopback that S3 API is reachable by others, and
  * RustFS's default secret would let anyone sign requests as its root user.
  */
 function defaultStorageCredentialError(
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
-  if (env.R2_SECRET_ACCESS_KEY?.trim() !== RUSTFS_DEFAULT_SECRET) return null;
-  const endpointRaw =
-    env.R2_PUBLIC_ENDPOINT_URL?.trim() || env.R2_ENDPOINT_URL?.trim();
-  if (!endpointRaw) return null;
+  const secret = s3Setting("secretAccessKey", env);
+  if (secret?.value !== RUSTFS_DEFAULT_SECRET) return null;
+  const endpoint = s3BrowserEndpoint(env);
+  if (!endpoint) return null;
   try {
-    if (LOOPBACK_HOST.test(new URL(endpointRaw).hostname)) return null;
+    if (LOOPBACK_HOST.test(new URL(endpoint.value).hostname)) return null;
   } catch {
     // An unparsable endpoint is not known to be loopback.
   }
-  return "R2_SECRET_ACCESS_KEY is RustFS's published default while the storage endpoint browsers use is not loopback, so anyone who can reach it could read and replace every stored file. Set STORAGE_ACCESS_KEY and STORAGE_SECRET_KEY in the compose-root .env (npm run setup:secrets), or your object store's own keys (docs/deployment.md).";
+  return `${secret.name} is RustFS's published default while the storage endpoint browsers use is not loopback, so anyone who can reach it could read and replace every stored file. Set STORAGE_ACCESS_KEY and STORAGE_SECRET_KEY in the compose-root .env (npm run setup:secrets), or your object store's own keys (docs/deployment.md).`;
 }
 
 /**

@@ -44,6 +44,8 @@ const READ_INDIRECTLY: Record<string, { file: string; evidence: string }> = {
   AWS_ACCESS_KEY_ID: { file: "lib/llm/cloudProviders.ts", evidence: "bedrock" },
   AWS_SECRET_ACCESS_KEY: { file: "lib/llm/cloudProviders.ts", evidence: "bedrock" },
   AWS_SESSION_TOKEN: { file: "lib/llm/cloudProviders.ts", evidence: "bedrock" },
+  // Google's Application Default Credentials, used for Cloud Storage.
+  GOOGLE_APPLICATION_CREDENTIALS: { file: "lib/storage/gcs.ts", evidence: "@google-cloud/storage" },
   // lib/mcp/oauth.ts reads `${envPrefix}_CLIENT_SECRET`.
   SLACK_MCP_OAUTH_CLIENT_SECRET: {
     file: "lib/mcp/providers.ts",

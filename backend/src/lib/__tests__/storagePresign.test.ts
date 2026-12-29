@@ -56,3 +56,25 @@ describe("getSignedUrl presign endpoint split", () => {
     expect(new URL(url!).host).toBe("storage:9000");
   });
 });
+
+describe("S3 settings by their current names", () => {
+  it("signs for Amazon S3 with the bucket's region, over any older R2_* values", async () => {
+    vi.resetModules();
+    process.env.R2_ENDPOINT_URL = "http://storage:9000";
+    process.env.S3_ENDPOINT_URL = "https://s3.eu-west-1.amazonaws.com";
+    process.env.S3_REGION = "eu-west-1";
+    process.env.S3_ACCESS_KEY_ID = "new-access-key";
+    process.env.S3_SECRET_ACCESS_KEY = "new-secret-key";
+    process.env.S3_BUCKET_NAME = "firm-files";
+    try {
+      const { getSignedUpload } = await import("../storage.js");
+      const url = new URL((await getSignedUpload("some/key", "application/pdf", 3))!.url);
+      expect(url.origin + url.pathname).toBe("https://s3.eu-west-1.amazonaws.com/firm-files/some/key");
+      expect(url.searchParams.get("X-Amz-Credential")).toMatch(/^new-access-key\/\d+\/eu-west-1\/s3\//);
+    } finally {
+      for (const name of ["ENDPOINT_URL", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "BUCKET_NAME"]) {
+        delete process.env[`S3_${name}`];
+      }
+    }
+  });
+});

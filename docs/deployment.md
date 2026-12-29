@@ -12,7 +12,8 @@ To run everything on Vercel with a Marketplace Supabase project instead, see
   9 December 2026. The backend refuses to start on an older Node.
 - npm and Git
 - A Supabase project
-- A Cloudflare R2, MinIO, or other S3-compatible bucket
+- An S3-compatible bucket: Amazon S3, Cloudflare R2, MinIO or another
+  ([Object storage](#object-storage))
 - At least one supported model-provider API key, or an accessible Ollama server
 - Optional: CourtListener bulk data for case-law tools without a token (each
   user can instead add their own CourtListener token in Settings > Connectors)
@@ -246,13 +247,14 @@ is affected as follows:
   compose up -d` recreates the gateway to pick this up. See "Bundled Docker
   Compose Auth" under "Mailed codes and attempt limits".
 
-A Compose install whose `R2_PUBLIC_ENDPOINT_URL` is not loopback must also
+A Compose install whose `S3_PUBLIC_ENDPOINT_URL` (formerly
+`R2_PUBLIC_ENDPOINT_URL`) is not loopback must also
 replace the object store's default credentials before upgrading: storage and
 the backend now refuse RustFS's published default secret there. Run
 `npm run setup:secrets` (or set `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY`
 in the compose-root `.env`) and run `docker compose up -d`; see
 "Object-storage CORS for direct uploads". Stored files are unaffected.
-`R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` in an env file do not change
+`S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` in an env file do not change
 them under Compose.
 
 Plan for these effects when replacing existing secrets; changing the
@@ -890,6 +892,107 @@ links and for the Google sign-in callback, which Auth builds from
 Whichever you choose, the backend refuses the published demo keys whenever
 `FRONTEND_URL` or `API_PUBLIC_URL` is not a loopback address.
 
+### Object storage
+
+`STORAGE_DRIVER` decides where uploaded and generated files are kept. The
+bucket or container must already exist and be private.
+
+| `STORAGE_DRIVER` | Files are kept in | Settings |
+| --- | --- | --- |
+| `s3`, or empty | Any S3-compatible service: Amazon S3, Cloudflare R2, MinIO, RustFS | `S3_*`, below |
+| `supabase` | A bucket of the Supabase project | `SUPABASE_STORAGE_BUCKET` |
+| `azure` | Azure Blob Storage. **Incomplete** | [Azure Blob Storage](#azure-blob-storage) |
+| `gcs` | Google Cloud Storage. **Incomplete** | [Google Cloud Storage](#google-cloud-storage) |
+
+The desktop app uses a fifth, `fs`, which keeps files on its own disk. Changing
+the driver, the bucket or the container does not move files that are already
+stored: copy them first, with the same names.
+
+The S3 settings:
+
+| Setting | |
+| --- | --- |
+| `S3_ENDPOINT_URL` | The service's address, without the bucket: `https://s3.eu-west-1.amazonaws.com`, or `https://<account-id>.r2.cloudflarestorage.com` |
+| `S3_REGION` | The bucket's region. Amazon S3 needs it; R2, MinIO and RustFS accept the default, `auto` |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | A key that can read, write, list and delete in the bucket |
+| `S3_BUCKET_NAME` | Default `mike` |
+| `S3_PUBLIC_ENDPOINT_URL` | Only when browsers reach the service at another address than the backend does |
+
+All but `S3_REGION` were named `R2_*` before, though they were never only for
+Cloudflare R2. **The old names still work**, so an existing deployment needs no
+change. Where both names are set, `S3_*` is used, and the backend's boot log
+says so when they differ. An older backend image reads only `R2_*`: keep those
+until every backend runs a release that knows the new names.
+
+Docker Compose sets the `S3_*` values for its own store, so they have no effect
+in an env file there, except `S3_PUBLIC_ENDPOINT_URL` in the compose-root
+`.env`. `STORAGE_DRIVER` and the `AZURE_*` and `GCS_*` settings do work in
+`backend/.env`; the bundled store then runs unused.
+
+#### Azure Blob Storage
+
+> **Incomplete.** It has run only against Microsoft's local emulator, never a
+> real Azure account. Try it with test files before real documents.
+
+```bash
+STORAGE_DRIVER=azure
+AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=https;AccountName=...;AccountKey=...;EndpointSuffix=core.windows.net"
+AZURE_STORAGE_CONTAINER_NAME=mike
+```
+
+Allow browser uploads under the storage account's **Resource sharing (CORS) >
+Blob service**: your front end's exact origin, methods `PUT` and `HEAD`, allowed
+headers `content-type,x-ms-blob-type`.
+
+What it does not do:
+
+- **Managed identity or Microsoft Entra ID.** It needs the account key, which
+  can do anything in the storage account. Give Mike an account of its own.
+- **Private accounts.** Browsers upload straight to Azure, so an account that
+  only a private network reaches does not work.
+- **Bind an upload's size and type to its URL.** Azure's signed URLs cannot. The
+  backend checks both afterwards and deletes a file that does not match, so a
+  signed-in person could briefly store something larger than allowed.
+
+#### Google Cloud Storage
+
+> **Incomplete.** It has run only against a local emulator that does not check
+> signatures, never a real Google Cloud project. Try it with test files before
+> real documents.
+
+```bash
+STORAGE_DRIVER=gcs
+GCS_BUCKET_NAME=your-bucket
+# A key file; leave it out on Google Cloud to use the machine's service account.
+GOOGLE_APPLICATION_CREDENTIALS=/path/to/key.json
+```
+
+The service account needs `roles/storage.objectAdmin` on the bucket. Without a
+key file it also needs `roles/iam.serviceAccountTokenCreator` on itself, or
+signing fails and with it every browser upload and download. In a container, the
+key file has to be mounted and readable by the backend's user.
+
+Allow browser uploads with `gcloud storage buckets update gs://your-bucket
+--cors-file=cors.json`:
+
+```json
+[
+  {
+    "origin": ["https://your-mike.example"],
+    "method": ["PUT", "HEAD"],
+    "responseHeader": ["Content-Type", "ETag"],
+    "maxAgeSeconds": 3600
+  }
+]
+```
+
+What it does not do:
+
+- **Take credentials from a variable.** Only a key file or the machine's own
+  service account.
+- **Bind an upload's size to its URL.** As with Azure, the backend checks it
+  afterwards.
+
 ### Object-storage CORS for direct uploads
 
 Mike's upload-session API gives an authenticated browser a short-lived signed
@@ -940,7 +1043,7 @@ browser uploads work from anywhere other than the machine running the stack:
   in the job's log. Outside `NODE_ENV=production` the backend also trusts
   `http://localhost:3000` and `https://localhost:3200` when `FRONTEND_URL` or
   `WORD_ADDIN_URL` is unset, and so does the bucket.
-- `R2_PUBLIC_ENDPOINT_URL` is the storage URL the backend signs for browsers.
+- `S3_PUBLIC_ENDPOINT_URL` is the storage URL the backend signs for browsers.
   It defaults to `http://localhost:${STORAGE_PORT:-9000}`, which is correct
   only when the browser runs on the same machine. For any other host, set it
   to a URL that reaches the storage service from users' browsers: a
@@ -952,14 +1055,14 @@ browser uploads work from anywhere other than the machine running the stack:
   signature (403) while one that keeps it makes storage look for a bucket
   named `storage` (404). Forwarding a public host to `storage:9000` publishes
   the whole S3 API, so its root credentials are what protect every stored
-  file. Before setting a non-loopback `R2_PUBLIC_ENDPOINT_URL`, give storage
+  file. Before setting a non-loopback `S3_PUBLIC_ENDPOINT_URL`, give storage
   its own credentials: `npm run setup:secrets` writes a random
   `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY` to the compose-root `.env`
   (or set your own), and the next `docker compose up` applies them to
   storage, `createbucket`, `skill-sync` and the backend together; stored files
   are kept. Left unset they are RustFS's published default pair, and then
   the `storage-guard` job stops storage from starting and the backend refuses
-  to boot while `R2_PUBLIC_ENDPOINT_URL` is not loopback. Do not publish the
+  to boot while `S3_PUBLIC_ENDPOINT_URL` is not loopback. Do not publish the
   storage port itself (it is bound to `127.0.0.1`).
 
 On boot the backend logs a `[storage]` warning when `FRONTEND_URL` is not a
@@ -1810,7 +1913,7 @@ listed in the run's summary for the decision `.github/grype.yaml` describes.
   Without it, legacy `.doc` and `.ppt` uploads are kept without a PDF
   rendition and the worker logs `conversion_unavailable` once per upload;
   `.docx` and `.pptx` files do not use it.
-- Confirm the backend can reach the object store with the configured `R2_*`
+- Confirm the backend can reach the object store with the configured `S3_*`
   credentials before accepting uploads. When it cannot, completing an upload
   answers 503 and the server log names the failing storage operation and the
   store's own error (for example `ECONNREFUSED`, `InvalidAccessKeyId`, or

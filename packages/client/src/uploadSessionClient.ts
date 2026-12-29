@@ -242,7 +242,7 @@ type UploadSessionResponse = {
  *
  * - `loopback`: the signed URL points at localhost/127.0.0.1 while the page
  *   does not, so the browser is talking to its OWN machine
- *   (`R2_PUBLIC_ENDPOINT_URL` left at its localhost default);
+ *   (`S3_PUBLIC_ENDPOINT_URL` left at its localhost default);
  * - `mixed_content`: an https page PUTting to an http URL, which the
  *   browser blocks before any request is sent;
  * - `cross_origin`: a different origin, which needs the bucket's CORS
