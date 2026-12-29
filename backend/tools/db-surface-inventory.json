@@ -1,24 +1,24 @@
 {
   "generatedBy": "backend/tools/db-surface-inventory.mjs",
   "handleMembers": {
-    "from": 742,
+    "from": 746,
     "rpc": 104
   },
   "builderMethods": {
     "verbs": {
-      "delete": 99,
+      "delete": 100,
       "insert": 50,
-      "select": 533,
-      "update": 140,
+      "select": 535,
+      "update": 141,
       "upsert": 21
     },
     "filters": {
-      "eq": 926,
+      "eq": 935,
       "filter": 26,
       "gt": 12,
       "gte": 3,
       "ilike": 1,
-      "in": 171,
+      "in": 174,
       "is": 74,
       "lt": 23,
       "lte": 7,
@@ -77,7 +77,7 @@
     "chats": 23,
     "courtlistener_citation_index": 2,
     "courtlistener_opinion_cluster_index": 2,
-    "db_jobs": 27,
+    "db_jobs": 31,
     "default_skill_installations": 4,
     "document_edits": 9,
     "document_version_texts": 2,
@@ -142,7 +142,7 @@
     "word_documents": 4
   },
   "selects": {
-    "distinct": 254,
+    "distinct": 256,
     "withoutColumns": 0,
     "star": 115,
     "embedded": {
@@ -263,6 +263,8 @@
       "db_jobs: dedupe_key",
       "db_jobs: id",
       "db_jobs: id,kind,status,payload,result",
+      "db_jobs: id,payload",
+      "db_jobs: id,payload,created_at",
       "db_jobs: id,result",
       "db_jobs: id,status,payload,result",
       "db_jobs: payload",
@@ -980,7 +982,8 @@
   },
   "jsonPathOrOtherFilterTargets": {
     "eq(payload->>userId)": [
-      "src/application/exports/exportArtifacts.ts"
+      "src/application/exports/exportArtifacts.ts",
+      "src/application/jobs/accountDelete.ts"
     ],
     "filter(payload->>actorUserId)": [
       "src/application/jobs/accountDelete.ts"
@@ -1913,8 +1916,8 @@
   },
   "responseFields": {
     "count": 3,
-    "data": 512,
-    "error": 671,
+    "data": 513,
+    "error": 674,
     "status": 2
   },
   "errorFields": {
@@ -1922,7 +1925,7 @@
     "code": 59,
     "details": 1,
     "hint": 1,
-    "message": 114,
+    "message": 117,
     "name": 4,
     "status": 2
   },
@@ -2195,17 +2198,17 @@
   "unresolved": [
     {
       "kind": "builder method on an untraced receiver",
-      "at": "src/modules/documents/documents.reviewPublication.ts:64",
+      "at": "src/modules/documents/documents.reviewPublication.ts:62",
       "detail": ".throwOnError() on select(...args)"
     },
     {
       "kind": "builder method referenced without a call",
-      "at": "src/modules/documents/documents.reviewPublication.ts:63",
+      "at": "src/modules/documents/documents.reviewPublication.ts:61",
       "detail": "query.select.bind"
     },
     {
       "kind": "builder method replaced",
-      "at": "src/modules/documents/documents.reviewPublication.ts:64",
+      "at": "src/modules/documents/documents.reviewPublication.ts:62",
       "detail": "query.select = (...args) => select(...args).throwOnError() as ReadBuilder"
     },
     {
@@ -2215,12 +2218,12 @@
     },
     {
       "kind": "rpc name",
-      "at": "src/modules/documents/documents.reviewPublication.ts:67",
+      "at": "src/modules/documents/documents.reviewPublication.ts:65",
       "detail": "...args"
     },
     {
       "kind": "table",
-      "at": "src/modules/documents/documents.reviewPublication.ts:62",
+      "at": "src/modules/documents/documents.reviewPublication.ts:60",
       "detail": "table"
     }
   ]

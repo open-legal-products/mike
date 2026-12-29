@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { scriptedDb } from "../../../__tests__/helpers/scriptedDb";
+import type { AdminAuth } from "../../../lib/auth/types";
 import { DbJobDeferredError, type DbJob } from "../../../lib/dbq/types";
 
 const { deleteUserAccountData, deleteFile } = vi.hoisted(() => ({
@@ -18,6 +19,7 @@ vi.mock("../../../lib/storage", async (importOriginal) => ({
 import { handleAccountDelete } from "../accountDelete";
 
 const job = { id: "job-1", kind: "account.delete", payload: { userId: "u1" }, status: "running", attempts: 1 } as unknown as DbJob;
+const auth = { deleteUser: async () => ({ error: null }) } as unknown as AdminAuth;
 
 beforeEach(() => {
     deleteUserAccountData.mockClear();
@@ -32,7 +34,7 @@ describe("exports still being built when an account is deleted", () => {
             { table: "db_jobs", op: "update" },
         ]);
         const before = Date.now();
-        const deferred = await handleAccountDelete(fake.db, job).catch((error) => error);
+        const deferred = await handleAccountDelete(fake.db, job, auth).catch((error) => error);
         expect(deferred).toBeInstanceOf(DbJobDeferredError);
         expect(Date.parse(deferred.runAt) - before).toBeLessThan(60_000);
         // One that failed after the first statement is pending again by now.
@@ -57,8 +59,7 @@ describe("exports still being built when an account is deleted", () => {
             { table: "db_jobs", op: "delete" },
             { table: "db_jobs", op: "delete" },
         ]);
-        (fake.db as unknown as { auth: unknown }).auth = { admin: { deleteUser: async () => ({ error: null }) } };
-        await handleAccountDelete(fake.db, job);
+        await handleAccountDelete(fake.db, job, auth);
         expect(deleteFile.mock.calls.map(([key]) => key).sort()).toEqual(["a.zip", "b.zip"]);
         fake.done();
     });

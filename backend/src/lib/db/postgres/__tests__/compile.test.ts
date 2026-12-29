@@ -284,7 +284,7 @@ describe("everything the backend sends", () => {
   const names = (text: string) => [...text.matchAll(/"((?:[^"]|"")*)"/g)].map(([, name]) => name);
 
   it("compiles every select list against every table it is used with", () => {
-    expect(new Set(SELECTS.map(([, columns]) => columns)).size).toBe(254);
+    expect(new Set(SELECTS.map(([, columns]) => columns)).size).toBe(256);
     for (const [table, columns] of SELECTS) {
       if (table === "(untraced)") continue;
       const { text, values, unknownColumn } = select(table, columns);
