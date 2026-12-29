@@ -133,6 +133,18 @@ const GOOGLE = { id: "a-client.apps.googleusercontent.com", secret: "a-client-se
       expect(await app.sql("select 1 from auth.accounts a join auth.users u on u.id = a.user_id where u.email = $1 and provider_id = 'google'", [person.email])).toHaveLength(0);
     });
 
+    it("does not confirm an account again that the operator has suspended", async () => {
+      const person = someone("cyd");
+      const { id } = await user(await withGoogle(person));
+      const confirmed = async () => (await app.sql("select email_verified from auth.users where id = $1", [id]))[0].email_verified;
+      await owner.query("update auth.users set email_verified = false where id = $1", [id]);
+      await owner.query("delete from auth.sessions where user_id = $1", [id]);
+      expect(failure(await backFromGoogle(browser(), person))).toBe("account_not_confirmed");
+      expect(await confirmed()).toBe(false);
+      await owner.query("update auth.users set email_verified = true where id = $1", [id]);
+      expect(await user(await withGoogle(person))).toMatchObject({ id });
+    });
+
     it("takes over a sign-up nobody confirmed, whose link is then over", async () => {
       const person = someone("dot");
       await browser().post("/auth/signup", { email: person.email });
@@ -399,6 +411,17 @@ const GOOGLE = { id: "a-client.apps.googleusercontent.com", secret: "a-client-se
       expect(await operator.removeCompanyLogin(owner, id)).toBe(0);
       expect(await operator.removeCompanyLogin(owner, id)).toBeNull();
       expect((await browser().post("/auth/oauth", { provider: "sso", email: address("a", mine) })).body.code).toBe("sso_unavailable");
+    });
+
+    it("logs its people out when removed, and nobody else", async () => {
+      const mine = `${randomUUID().slice(0, 8)}.example`;
+      const { id } = await operator.putCompanyLogin(owner, { domains: [mine], metadata: company.metadata, base: `${API}/auth` });
+      const theirs = await withCompany(address("ida", mine));
+      const other = await withCompany(address("jon", domain));
+      expect(await user(theirs)).toBeTruthy();
+      expect(await operator.removeCompanyLogin(owner, id)).toBe(1);
+      expect(await user(theirs)).toBeFalsy();
+      expect(await user(other)).toBeTruthy();
     });
   });
 

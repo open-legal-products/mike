@@ -166,9 +166,15 @@ async function open() {
         pendingEmail: { type: "string", required: false, input: false, fieldName: "pending_email" },
       },
       // What is shared with an address opens for whoever has it confirmed.
-      validateUserInfo: async ({ user, source }) => {
+      validateUserInfo: async ({ user, source }): Promise<{ error: string } | undefined> => {
         if (source.method !== "oauth") return undefined;
         if (!user.emailVerified) return { error: "provider_email_needs_verification" };
+        // Better Auth would confirm the address again, and let in an account that
+        // the operator has suspended (auth:admin unconfirm).
+        if (source.action === "sign-in") {
+          const account = await (await auth.$context).internalAdapter.findUserById(user.id as string);
+          return account?.emailVerified ? undefined : { error: "account_not_confirmed" };
+        }
         // Its company alone says who signs in to such an account (./session.ts).
         if (source.action === "link-account" && source.oauth?.providerId === "google") {
           const ways = await (await auth.$context).internalAdapter.findAccounts(user.id as string);

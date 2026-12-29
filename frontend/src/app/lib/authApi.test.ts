@@ -6,6 +6,9 @@ import {
     challengeAndVerifyMfa,
     challengeMfa,
     clearLegacyBrowserAuthStorage,
+    confirmEmailChange,
+    confirmPasswordReset,
+    confirmSignup,
     enrollMfa,
     exchangeAuthCode,
     getAuthSession,
@@ -256,6 +259,24 @@ describe("cookie auth client", () => {
                 method: "POST",
                 body: JSON.stringify({ email: user.email, password: "correct horse" }),
             }),
+        );
+    });
+
+    it.each([
+        ["a sign-up", () => confirmSignup("a-token", "correct horse"), "/signup/confirm", { token: "a-token", password: "correct horse" }, { user }],
+        ["a password reset", () => confirmPasswordReset("a-token", "correct horse"), "/password-reset/confirm", { token: "a-token", password: "correct horse" }, undefined],
+        ["an address change", () => confirmEmailChange("a-token"), "/email/confirm", { token: "a-token" }, { user }],
+    ])("uses the mailed link of %s", async (_name, confirm, path, sent, answer) => {
+        fetchMock.mockResolvedValue(
+            answer
+                ? new Response(JSON.stringify(answer), { headers: { "Content-Type": "application/json" } })
+                : new Response(null, { status: 204 }),
+        );
+
+        await expect(confirm()).resolves.toEqual(answer);
+        expect(fetchMock).toHaveBeenCalledWith(
+            `/api/auth${path}`,
+            expect.objectContaining({ method: "POST", body: JSON.stringify(sent) }),
         );
     });
 
