@@ -50,7 +50,8 @@ if ! command -v openssl >/dev/null 2>&1; then
 fi
 restrict_env_file "$FILE"
 generate_secrets "$FILE"
-[ "$(env_value "$FILE" AUTH_DRIVER)" != builtin ] || generate_auth_session_secret "$FILE"
+# As the backend reads it: any case, and with spaces around it.
+[ "$(env_value "$FILE" AUTH_DRIVER | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != builtin ] || generate_auth_session_secret "$FILE"
 if [ -f "$COMPOSE_ENV" ] && { [ $# -eq 0 ] || [ "$FILE" -ef "$COMPOSE_ENV" ]; }; then
     restrict_env_file "$COMPOSE_ENV"
     generate_storage_credentials "$COMPOSE_ENV"

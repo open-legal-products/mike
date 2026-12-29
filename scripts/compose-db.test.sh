@@ -28,6 +28,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 : "${MIKE_IMAGE_REPO:?name the backend image of this checkout, as above}" "${MIKE_IMAGE_TAG:?}"
 export MIKE_IMAGE_REPO MIKE_IMAGE_TAG
 RELEASE=2.3.0
+[ "${1:-}" != -- ] || shift
 half=${1:-both}
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/compose-db-test.XXXXXX")"

@@ -40,8 +40,8 @@ itself, and a new Compose install sends it to Mailpit until the `SMTP_*` lines o
 root `.env` name another server. Its log then has `a message was not sent` for each one that its mail server
 did not take, with the code the server gave. Someone who types the right password
 and is told that the account isn't confirmed waits for you: no link confirms an account
-that already has a password (`npm run auth:admin -- list --unconfirmed`, then
-`confirm`). See "Mail" in `docs/plain-postgres.md`.
+that already has a password (`docker compose run --rm auth-admin list --unconfirmed`,
+then `confirm EMAIL`; without Compose, `npm run auth:admin --prefix backend --`). See "Mail" in `docs/plain-postgres.md`.
 
 ## Google or a company login leads back to the login page
 
