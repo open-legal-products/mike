@@ -2,6 +2,7 @@
 //
 // Application service invoked by the user HTTP entrypoint. The userDataCleanup helpers + auth-admin deleteUser call are
 // invoked with identical args and ordering.
+import { deliverDbJobs } from "../../lib/dbq/enqueue";
 import { dbJobsEnabled } from "../../lib/dbq/runner";
 import {
     deleteUserAccountData,
@@ -128,6 +129,10 @@ export async function deleteUserAccount(
                 });
             }
         }
+        // The function above inserted the job, so nothing has delivered it yet:
+        // with Redis it would wait up to a minute for the poller. After the
+        // revocation, which needs the account the job deletes.
+        if (typeof jobId === "string") await deliverDbJobs("account.delete", [jobId]);
         return { ok: true };
     } catch (err) {
         return {

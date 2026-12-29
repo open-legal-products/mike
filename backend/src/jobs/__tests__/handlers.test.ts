@@ -226,12 +226,15 @@ function makeDb(selectData: unknown[] = []) {
                 return { data: { payload: {} }, error: null };
             },
             then(onF: (v: unknown) => unknown) {
-                if (state.op === "delete") {
+                // The account deletion's look at unfinished exports: none
+                // here (accountDelete.exports.test.ts has them).
+                const unfinished = "status" in state.filters || "in:status" in state.filters;
+                if (state.op === "delete" && !unfinished) {
                     deletes.push({ ...state.filters });
                     trace.push("db.delete");
                 }
                 return Promise.resolve({
-                    data: state.op === "select" ? selectData : null,
+                    data: state.op === "select" ? (unfinished ? [] : selectData) : null,
                     error: null,
                 }).then(onF);
             },

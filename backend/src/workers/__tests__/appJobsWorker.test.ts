@@ -35,6 +35,7 @@ vi.mock("../../lib/storage", () => ({ deleteFile: vi.fn() }));
 
 import { runAppJobDelivery } from "../appJobsWorker";
 import { enqueueDbJob } from "../../lib/dbq/enqueue";
+import { DbJobDeferredError } from "../../lib/dbq/types";
 import { processClaimedJob } from "../../lib/dbq/runner";
 import type { DbJob } from "../../lib/dbq/types";
 
@@ -186,5 +187,22 @@ describe("retry redelivery", () => {
             delayMs: 30_000,
             attempt: 1,
         });
+    });
+
+    it("gives a job deferred twice two deliveries, though its attempt stays the same", async () => {
+        for (const delayMs of [5_000, 6_000]) {
+            await processClaimedJob(
+                makeDb({}) as never,
+                {
+                    "test.kind": async () => {
+                        throw new DbJobDeferredError(new Date(Date.now() + delayMs).toISOString(), "wait");
+                    },
+                },
+                { ...CLAIMED, attempts: 1 },
+            );
+        }
+        const [first, second] = enqueueAppJobDelivery.mock.calls.map(([, opts]) => opts?.attempt);
+        expect(first).toBeGreaterThan(1);
+        expect(second).not.toBe(first);
     });
 });
