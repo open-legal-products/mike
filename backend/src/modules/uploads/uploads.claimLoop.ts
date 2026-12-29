@@ -31,8 +31,11 @@ export type ClaimLoopOptions = {
   run: (jobId: string) => Promise<void>;
   /** First interval between claims of an empty queue. */
   idleDelayMs: number;
-  /** Ceiling the idle interval doubles up to. */
-  maxIdleDelayMs: number;
+  /**
+   * Ceiling the idle interval doubles up to. A function is asked before each
+   * wait, for a caller whose source of wakes can come and go.
+   */
+  maxIdleDelayMs: number | (() => number);
   failures: PollFailureGate;
   /** A claim or a job's wrapper threw; the gate has already been told. */
   onFailure: (error: unknown, verdict: PollFailureVerdict) => void;
@@ -48,7 +51,12 @@ export type ClaimLoop = {
 export function startClaimLoop(options: ClaimLoopOptions): ClaimLoop {
   const concurrency = Math.max(1, Math.floor(options.concurrency));
   const baseIdleDelayMs = Math.max(1, options.idleDelayMs);
-  const maxIdleDelayMs = Math.max(baseIdleDelayMs, options.maxIdleDelayMs);
+  const { maxIdleDelayMs } = options;
+  const idleCeilingMs = () =>
+    Math.max(
+      baseIdleDelayMs,
+      typeof maxIdleDelayMs === "function" ? maxIdleDelayMs() : maxIdleDelayMs,
+    );
   const { failures } = options;
 
   let stopped = false;
@@ -100,8 +108,9 @@ export function startClaimLoop(options: ClaimLoopOptions): ClaimLoop {
         if (stopped) break;
         if (!jobId) {
           if (recheck) continue;
-          nextDelayMs = idleDelayMs;
-          idleDelayMs = Math.min(idleDelayMs * 2, maxIdleDelayMs);
+          const ceilingMs = idleCeilingMs();
+          nextDelayMs = Math.min(idleDelayMs, ceilingMs);
+          idleDelayMs = Math.min(idleDelayMs * 2, ceilingMs);
           break;
         }
         idleDelayMs = baseIdleDelayMs;
