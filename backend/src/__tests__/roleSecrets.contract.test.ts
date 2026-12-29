@@ -76,6 +76,24 @@ const UNCALLED_READERS: ReadonlyArray<{
       ],
     }),
   ),
+  {
+    secret: "AUTH_SESSION_SECRET",
+    role: "worker",
+    file: "lib/runtimeConfig.ts",
+    functions: ["authSessionSecret", "validateRuntimeConfiguration"],
+  },
+  {
+    secret: "GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET",
+    role: "worker",
+    file: "lib/runtimeConfig.ts",
+    functions: ["googleSignIn"],
+  },
+  {
+    secret: "MIKE_AUTH_DATABASE_URL",
+    role: "worker",
+    file: "lib/runtimeConfig.ts",
+    functions: ["authDatabaseUrl", "validateRuntimeConfiguration"],
+  },
 ];
 
 /** Set by the Vercel Supabase integration; no script of ours reads them. */
