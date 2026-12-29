@@ -177,6 +177,9 @@ jobs:
       # Compose.
       - name: New and older Compose installs with the built backend image
         if: matrix.image == 'backend'
+        # Read-only, as in desktop.yml: for the skill catalog's public repository.
+        env:
+          MIKE_SKILLS_GITHUB_TOKEN: ${{ github.token }}
         run: |
           docker tag mike-backend:ci mike-compose-test/mike-backend:ci
           MIKE_IMAGE_REPO=mike-compose-test MIKE_IMAGE_TAG=ci bash scripts/compose-db.test.sh

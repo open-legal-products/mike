@@ -73,6 +73,9 @@ new_checkout() {
     files_of "$1"
     cp "$1/backend/.env.example" "$WORK/mike/backend/.env"
     cp "$1/.env.example" "$WORK/mike/.env"
+    # skill-sync reads the catalog from GitHub, which allows few requests from an
+    # address that names nobody, and CI's machines share theirs.
+    [ -z "${MIKE_SKILLS_GITHUB_TOKEN:-}" ] || printf '\nMIKE_SKILLS_GITHUB_TOKEN=%s\n' "$MIKE_SKILLS_GITHUB_TOKEN" >>"$WORK/mike/backend/.env"
     # The template names the published images and ports of its own; the shell's
     # values above win over these.
 }
