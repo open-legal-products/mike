@@ -39,6 +39,7 @@ if [ -n "${MIKE_POSTGRES_IMAGE:-}" ]; then
     refuse \
       "This install already has a database, on Supabase's Postgres image, and .env asks for a new one on plain Postgres (MIKE_POSTGRES_IMAGE)." \
       "To keep the data, empty MIKE_POSTGRES_IMAGE, SUPABASE_REPLICAS and the four MIKE_DB_ passwords in .env, and start again." \
+      "If the other lines of a new install's .env were copied in too, remove MIKE_FIRST_RUN_SETUP (it closes sign-up on Supabase's sign-in) and BACKEND_BIND_ADDRESS (it takes the backend off the network) as well." \
       "To delete it and begin anew: npm run stack:down -- --purge"
   fi
   for name in MIKE_DB_OWNER_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD; do
@@ -58,7 +59,8 @@ else
   if [ "${SUPABASE_REPLICAS:-1}" = 0 ] || [ -n "${MIKE_DB_OWNER_PASSWORD:-}${MIKE_DB_AUTH_PASSWORD:-}${MIKE_DB_APP_PASSWORD:-}${MIKE_DB_ACCOUNTS_PASSWORD:-}" ]; then
     refuse \
       "This install is on Supabase's Postgres image (MIKE_POSTGRES_IMAGE is empty in .env), and stays on Supabase's sign-in and data API: only an install made on plain Postgres does without them." \
-      "Remove SUPABASE_REPLICAS and the four MIKE_DB_ passwords from .env, and start again."
+      "Remove SUPABASE_REPLICAS and the four MIKE_DB_ passwords from .env, and start again." \
+      "If the other lines of a new install's .env were copied in too, remove MIKE_FIRST_RUN_SETUP (it closes sign-up on Supabase's sign-in) and BACKEND_BIND_ADDRESS (it takes the backend off the network) as well."
   fi
 fi
 

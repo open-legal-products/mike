@@ -127,6 +127,14 @@ describe("the Compose database settings", () => {
     expect(source.match(/^\s*(# +)?- DB_DRIVER=$/gm)).toHaveLength(3);
   });
 
+  it("publish the backend as an older install had it, on IPv4 and IPv6, and where a new install's .env says", () => {
+    const [port] = (services.backend as Service & { ports: string[] }).ports;
+    // No host part is every address of both families; "0.0.0.0:" is IPv4 only.
+    expect(interpolate(port, {})).toBe("3001:3001");
+    expect(interpolate(port, { BACKEND_BIND_ADDRESS: "127.0.0.1" })).toBe("127.0.0.1:3001:3001");
+    expect(parseEnv(read(".env.example")).BACKEND_BIND_ADDRESS).toBe("127.0.0.1");
+  });
+
   it("give the guard, which runs in the database's image, its own settings and nothing else", () => {
     const secrets = { ANTHROPIC_API_KEY: "hunter2", DOWNLOAD_SIGNING_SECRET: "hunter2", DB_VOLUME: "/elsewhere" };
     expect(Object.keys(received("db-guard", { ...created, ...secrets }, secrets)).sort()).toEqual(
