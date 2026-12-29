@@ -27,6 +27,7 @@ export type {
 import type { ApiKeyUsage as ApiKeyUsageWire } from "@mike/contracts";
 import { toApiKeyUsage, type ApiKeyUsage } from "@/app/lib/apiKeyUsage";
 import { isPanelDocument } from "@/app/components/shared/types";
+import { browserTimeZone } from "./browserTimeZone";
 import { authenticatedFetch } from "@/app/lib/authEvents";
 import { notifyTabularReviewsChanged } from "@/app/lib/tabularReviewChanges";
 import { notifyProjectsChanged } from "@/app/lib/projectChanges";
@@ -981,6 +982,7 @@ export async function getAuditHistory(
         action?: string;
         status?: string;
         surface?: string;
+        /** Calendar days (YYYY-MM-DD) in the browser's time zone, both included. */
         from?: string;
         to?: string;
         sortBy?: "created_at" | "user_email" | "title" | "model";
@@ -1005,6 +1007,8 @@ export async function getAuditHistory(
     if (params.surface) qs.set("surface", params.surface);
     if (params.from) qs.set("from", params.from);
     if (params.to) qs.set("to", params.to);
+    const timeZone = params.from || params.to ? browserTimeZone() : undefined;
+    if (timeZone) qs.set("time_zone", timeZone);
     if (params.sortBy) qs.set("sort_by", params.sortBy);
     if (params.sortDirection) qs.set("sort_dir", params.sortDirection);
     if (params.page) qs.set("page", String(params.page));
@@ -3333,18 +3337,6 @@ export async function getPanelDocument(
         panelDocumentRequests.set(key, request);
     }
     return request;
-}
-
-/**
- * The browser's IANA time zone (e.g. "Europe/London"), sent with chat requests
- * so the assistant knows the user's local date and time.
- */
-function browserTimeZone(): string | undefined {
-    try {
-        return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
-    } catch {
-        return undefined;
-    }
 }
 
 export async function streamChat(payload: {

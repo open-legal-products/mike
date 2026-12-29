@@ -10,6 +10,7 @@ import { chunkArray } from "./arrays";
 import { mapWithConcurrency } from "./concurrency";
 import { normalizeDisplayName, normalizeEmail } from "./userLookup";
 import type { Db } from "./supabase";
+import { DEFAULT_TIME_ZONE, normalizeTimeZone, startOfZonedDay } from "./userTime";
 import { PERSONAL_WORKSPACE } from "./workspace";
 
 /** One CSV export is a single flat page; this caps the artifact size. */
@@ -18,7 +19,6 @@ export const AUDIT_EXPORT_LIMIT = 2000;
 // offset of ~5e15, which PostgREST rejects and surfaces as a 500. Capping the
 // page keeps the offset well inside Postgres' integer range.
 const MAX_PAGE = 100_000;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type AuditQuery = {
@@ -36,6 +36,7 @@ export type AuditQuery = {
     action?: string;
     status?: string;
     surface?: string;
+    /** The first and last moments wanted, as ISO timestamps, both included. */
     from?: string;
     to?: string;
     sortBy: AuditSortField;
@@ -108,12 +109,22 @@ export function parseQuery(
     const to = str(raw.to);
     const requestedSortBy = str(raw.sort_by);
     const requestedSortDirection = str(raw.sort_dir);
-    // Date filters come from <input type="date"> and are compared as calendar
-    // days. Reject anything that isn't a bare YYYY-MM-DD — a value like
-    // "2026-07-30T12:00:00Z" would become "...ZT23:59:59.999Z" (F8) and 500.
-    if (from && !DATE_RE.test(from))
+    // Date filters are calendar days on the caller's own calendar, picked in a
+    // browser that also says which zone that is (`time_zone`, as chat requests
+    // do). They are turned into the moments that day starts and ends there;
+    // without a zone they are UTC days. Anything but a real YYYY-MM-DD is
+    // refused here rather than failing in the database.
+    let timeZone = DEFAULT_TIME_ZONE;
+    if (raw.time_zone !== undefined && raw.time_zone !== "") {
+        const zone = normalizeTimeZone(raw.time_zone);
+        if (!zone) return { ok: false, error: "Invalid time zone" };
+        timeZone = zone;
+    }
+    const fromStart = from ? startOfZonedDay(from, timeZone) : undefined;
+    if (fromStart === null)
         return { ok: false, error: "Invalid 'from' date; expected YYYY-MM-DD" };
-    if (to && !DATE_RE.test(to))
+    const toEnd = to ? startOfZonedDay(to, timeZone, 1) : undefined;
+    if (toEnd === null)
         return { ok: false, error: "Invalid 'to' date; expected YYYY-MM-DD" };
     if (
         requestedSortBy &&
@@ -140,8 +151,9 @@ export function parseQuery(
             action: str(raw.action)?.slice(0, 60),
             status: str(raw.status)?.slice(0, 20),
             surface: str(raw.surface)?.slice(0, 30),
-            from,
-            to,
+            ...(fromStart ? { from: fromStart.toISOString() } : {}),
+            // The filters compare with <=, so the last moment of the day.
+            ...(toEnd ? { to: new Date(toEnd.getTime() - 1).toISOString() } : {}),
             sortBy:
                 (requestedSortBy as AuditSortField | undefined) ?? "created_at",
             sortDirection:
@@ -363,7 +375,7 @@ export async function queryEvents(
         if (q.surface) next = next.eq("surface", q.surface);
         if (q.q) next = next.ilike("title", `%${escapeLikePattern(q.q)}%`);
         if (q.from) next = next.gte("created_at", q.from);
-        if (q.to) next = next.lte("created_at", `${q.to}T23:59:59.999Z`);
+        if (q.to) next = next.lte("created_at", q.to);
         return next.order(q.sortBy, {
             ascending: q.sortDirection === "asc",
             nullsFirst: false,
@@ -399,7 +411,7 @@ export async function queryEvents(
                             actor_user_id: q.actorUserId,
                             title_pattern: q.q ? `%${escapeLikePattern(q.q)}%` : undefined,
                             from: q.from,
-                            to: q.to ? `${q.to}T23:59:59.999Z` : undefined,
+                            to: q.to,
                             ...(eventIds ? { event_ids: eventIds } : {}),
                         },
                         p_sort_by: q.sortBy,

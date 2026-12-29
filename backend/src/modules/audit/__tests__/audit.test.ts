@@ -90,8 +90,8 @@ describe("parseQuery", () => {
         expect(result).toMatchObject({
             ok: true,
             query: {
-                from: "2026-07-01",
-                to: "2026-07-31",
+                from: "2026-07-01T00:00:00.000Z",
+                to: "2026-07-31T23:59:59.999Z",
                 q: "hello",
                 action: "chat.message",
                 status: "completed",
