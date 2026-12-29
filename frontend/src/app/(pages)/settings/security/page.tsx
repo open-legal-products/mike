@@ -17,7 +17,14 @@ import {
   unenrollMfa,
   verifyMfa,
 } from "@/app/lib/authApi";
-import { PillButtonUI, ToggleSwitchUI, GlassCardUI } from "@mike/ui";
+import {
+  authInputUIClassName,
+  GlassCardUI,
+  InputUI,
+  PillButtonUI,
+  ToggleSwitchUI,
+} from "@mike/ui";
+import { FieldLabel } from "@/app/components/ui/form-field";
 import { PasswordSettingsSection } from "@/app/components/settings/PasswordSettingsSection";
 import { SettingsHeading } from "@/app/components/settings/SettingsHeading";
 import { SettingsRow } from "@/app/components/settings/SettingsRow";
@@ -25,6 +32,7 @@ import {
   SettingsDescription,
   SettingsLabel,
 } from "@/app/components/settings/SettingsText";
+import { useAuth } from "@/app/contexts/AuthContext";
 import { useUserProfile } from "@/app/contexts/UserProfileContext";
 import { isMfaRequiredError } from "@/app/lib/mikeApi";
 import { Modal } from "@/app/components/modals/Modal";
@@ -185,6 +193,9 @@ function MfaSettingsSkeleton() {
 }
 
 export default function SecurityPage() {
+  // Where Mike signs people in itself, adding an authenticator takes the
+  // account's password too: a copied session is not enough to add one.
+  const asksPassword = useAuth().user?.currentPasswordRequired === true;
   const { profile, updateMfaOnLogin } = useUserProfile();
   const [loading, setLoading] = useState(true);
   const [factors, setFactors] = useState<MfaFactor[]>([]);
@@ -192,6 +203,7 @@ export default function SecurityPage() {
   const [nextLevel, setNextLevel] = useState<string | null>(null);
   const [setupModalOpen, setSetupModalOpen] = useState(false);
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
+  const [currentPassword, setCurrentPassword] = useState("");
   const [verificationCode, setVerificationCode] = useState("");
   const [setupKeyCopied, setSetupKeyCopied] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -276,15 +288,17 @@ export default function SecurityPage() {
     try {
       traceMfa("[security/mfa] enrollment requested");
 
+      const enroll = (name: string) =>
+        asksPassword ? enrollMfa(name, currentPassword) : enrollMfa(name);
       let data;
       try {
-        data = await enrollMfa("Mike");
+        data = await enroll("Mike");
       } catch (error) {
         if (!isDuplicateFriendlyNameError(error)) throw error;
         traceMfa("[security/mfa] retrying enrollment with unique name", {
           error: error instanceof Error ? error.message : String(error),
         });
-        data = await enrollMfa(`Mike ${Date.now()}`);
+        data = await enroll(`Mike ${Date.now()}`);
       }
       traceMfa("[security/mfa] enrollment created", {
         factorId: data.id,
@@ -302,6 +316,7 @@ export default function SecurityPage() {
         qrCode: data.totp.qr_code,
         secret: data.totp.secret,
       });
+      setCurrentPassword("");
       setVerificationCode("");
       setSetupKeyCopied(false);
     } catch (error) {
@@ -317,6 +332,7 @@ export default function SecurityPage() {
   async function closeSetupModal() {
     if (busy) return;
     setSetupModalOpen(false);
+    setCurrentPassword("");
     if (enrollment) {
       await cancelEnrollment();
     } else {
@@ -586,7 +602,7 @@ export default function SecurityPage() {
             : {
                 label: busy ? "Starting..." : "Continue",
                 onClick: () => void startEnrollment(),
-                disabled: busy,
+                disabled: busy || (asksPassword && !currentPassword),
               }
         }
       >
@@ -616,6 +632,27 @@ export default function SecurityPage() {
                 <li>Download and open your authenticator app.</li>
                 <li>Choose the option to add a new account.</li>
               </ol>
+              {asksPassword && (
+                <div>
+                  <FieldLabel htmlFor="authenticator-current-password">
+                    Current password
+                  </FieldLabel>
+                  <InputUI
+                    id="authenticator-current-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(event) => setCurrentPassword(event.target.value)}
+                    disabled={busy}
+                    className={`w-full ${authInputUIClassName}`}
+                  />
+                  {statusError && (
+                    <p className="mt-2 text-sm text-red-600" role="alert">
+                      {statusError.message}
+                    </p>
+                  )}
+                </div>
+              )}
             </>
           ) : (
             <>

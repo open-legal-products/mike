@@ -1,9 +1,10 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SignupPasswordPage from "./page";
 
-const { getAuthSession, updateAuthPassword, replace, refreshSession } = vi.hoisted(() => ({
+const { confirmSignup, getAuthSession, updateAuthPassword, replace, refreshSession } = vi.hoisted(() => ({
+    confirmSignup: vi.fn(),
     refreshSession: vi.fn(),
     getAuthSession: vi.fn(),
     updateAuthPassword: vi.fn(),
@@ -14,7 +15,7 @@ vi.mock("next/navigation", () => ({
     useRouter: () => ({ replace }),
 }));
 
-vi.mock("@/app/lib/authApi", () => ({ getAuthSession, updateAuthPassword }));
+vi.mock("@/app/lib/authApi", () => ({ confirmSignup, getAuthSession, updateAuthPassword }));
 
 vi.mock("@/app/contexts/AuthContext", () => ({
     useAuth: () => ({ refreshSession }),
@@ -114,5 +115,60 @@ describe("SignupPasswordPage", () => {
         );
         expect(replace).not.toHaveBeenCalled();
         expect(screen.getByRole("button", { name: "Set password" })).toBeEnabled();
+    });
+
+    describe("with the link of Mike's own sign-in", () => {
+        beforeEach(() => {
+            confirmSignup.mockReset().mockResolvedValue({ user: { id: "user-1" } });
+            window.history.replaceState(null, "", "/signup/password#token=the-token");
+        });
+        afterEach(() => window.history.replaceState(null, "", "/"));
+
+        it("uses the link with the password, and not before", async () => {
+            render(<SignupPasswordPage />);
+
+            expect(await screen.findByText(/This confirms your email address/)).toBeVisible();
+            // Out of the address bar, and nothing was asked of the server.
+            expect(window.location.hash).toBe("");
+            expect(confirmSignup).not.toHaveBeenCalled();
+            await submitPassword("correct-horse-battery");
+
+            expect(confirmSignup).toHaveBeenCalledExactlyOnceWith("the-token", "correct-horse-battery");
+            expect([getAuthSession, updateAuthPassword].map((call) => call.mock.calls)).toEqual([[], []]);
+            expect(refreshSession.mock.invocationCallOrder[0]).toBeLessThan(replace.mock.invocationCallOrder[0]);
+            expect(replace).toHaveBeenCalledExactlyOnceWith("/onboarding/profile");
+        });
+
+        it("offers a new sign-up once the server says the link is spent", async () => {
+            confirmSignup.mockRejectedValue(Object.assign(new Error("Invalid"), { status: 403, code: "otp_expired" }));
+            render(<SignupPasswordPage />);
+            await submitPassword("correct-horse-battery");
+
+            expect(await screen.findByRole("heading", { name: "Confirmation link unavailable" })).toBeVisible();
+            expect(screen.getByRole("link", { name: "Sign up again" })).toBeVisible();
+            expect(replace).not.toHaveBeenCalled();
+        });
+
+        it("sends somebody whose account is made to log in when only their session could not be read", async () => {
+            refreshSession.mockRejectedValue(new TypeError("Failed to fetch"));
+            render(<SignupPasswordPage />);
+            await submitPassword("correct-horse-battery");
+
+            await waitFor(() => expect(replace).toHaveBeenCalledExactlyOnceWith("/login"));
+            // Trying again would only find the link used.
+            expect(screen.queryByRole("alert")).toBeNull();
+            expect(screen.getByRole("button", { name: "Setting password..." })).toBeDisabled();
+            expect(confirmSignup).toHaveBeenCalledOnce();
+        });
+
+        it("keeps the link for another try when the server could not be reached", async () => {
+            confirmSignup.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+            render(<SignupPasswordPage />);
+            await submitPassword("correct-horse-battery");
+            expect(await screen.findByRole("alert")).toHaveTextContent("couldn't reach the server");
+
+            await userEvent.setup().click(screen.getByRole("button", { name: "Set password" }));
+            expect(confirmSignup.mock.calls).toEqual(Array(2).fill(["the-token", "correct-horse-battery"]));
+        });
     });
 });

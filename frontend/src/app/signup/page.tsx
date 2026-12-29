@@ -137,6 +137,8 @@ export default function SignupPage() {
     };
 
     if (signInOptionsLoaded && !signInOptions.signup) {
+        // Closed for good, or until an operator configures email.
+        const byInvitation = signInOptions.emailLinks === false;
         return (
             <div className="relative flex min-h-dvh items-center justify-center bg-gray-50/80 px-6 py-24">
                 <div className="absolute top-4 md:top-8 left-1/2 -translate-x-1/2">
@@ -145,13 +147,14 @@ export default function SignupPage() {
                 <div className="w-full max-w-md">
                     <div className={authGlassCardUIClassName}>
                         <h1 className="font-serif text-2xl font-medium text-gray-950">
-                            Sign-up isn&apos;t open yet
+                            {byInvitation
+                                ? "Accounts are created for you"
+                                : "Sign-up isn't open yet"}
                         </h1>
                         <p className="mt-3 text-sm leading-relaxed text-gray-600">
-                            This Mike deployment can&apos;t send confirmation
-                            emails yet. Ask the person who set it up to
-                            configure email, or log in if you already have an
-                            account.
+                            {byInvitation
+                                ? "The person who runs this Mike deployment creates its accounts. Ask them for one, or log in if you already have an account."
+                                : "This Mike deployment can't send confirmation emails yet. Ask the person who set it up to configure email, or log in if you already have an account."}
                         </p>
                         <Link
                             href="/login"

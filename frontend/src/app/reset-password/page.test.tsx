@@ -1,9 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ResetPasswordPage from "./page";
 
-const { getAuthSession, updateAuthPassword, searchParams } = vi.hoisted(() => ({
+const { confirmPasswordReset, getAuthSession, refreshSession, updateAuthPassword, searchParams } = vi.hoisted(() => ({
+    confirmPasswordReset: vi.fn(),
+    refreshSession: vi.fn(),
     getAuthSession: vi.fn(),
     updateAuthPassword: vi.fn(),
     searchParams: new URLSearchParams(),
@@ -13,7 +15,11 @@ vi.mock("next/navigation", () => ({
     useSearchParams: () => searchParams,
 }));
 
-vi.mock("@/app/lib/authApi", () => ({ getAuthSession, updateAuthPassword }));
+vi.mock("@/app/lib/authApi", () => ({ confirmPasswordReset, getAuthSession, updateAuthPassword }));
+
+vi.mock("@/app/contexts/AuthContext", () => ({
+    useAuth: () => ({ refreshSession }),
+}));
 
 vi.mock("@/app/components/site-logo", () => ({
     SiteLogo: () => <div>Mike</div>,
@@ -187,5 +193,36 @@ describe("ResetPasswordPage", () => {
                 "This password-reset link is invalid or has expired.",
             ),
         ).toBeInTheDocument();
+    });
+
+    describe("with the link of Mike's own sign-in", () => {
+        beforeEach(() => {
+            confirmPasswordReset.mockReset().mockResolvedValue(undefined);
+            refreshSession.mockReset().mockResolvedValue(null);
+            window.history.replaceState(null, "", "/reset-password#token=the-token");
+        });
+        afterEach(() => window.history.replaceState(null, "", "/"));
+
+        it("uses the link with the new password, and logs this browser out", async () => {
+            render(<ResetPasswordPage />);
+            await screen.findByLabelText("New password");
+            expect(window.location.hash).toBe("");
+            expect(confirmPasswordReset).not.toHaveBeenCalled();
+            await submitPassword("correct-horse-battery");
+
+            expect(await screen.findByText("Password updated")).toBeVisible();
+            expect(confirmPasswordReset).toHaveBeenCalledExactlyOnceWith("the-token", "correct-horse-battery");
+            expect([getAuthSession, updateAuthPassword].map((call) => call.mock.calls)).toEqual([[], []]);
+            expect(refreshSession).toHaveBeenCalledOnce();
+        });
+
+        it("asks for another link once the server says this one is spent", async () => {
+            confirmPasswordReset.mockRejectedValue(Object.assign(new Error("Invalid"), { status: 403, code: "otp_expired" }));
+            render(<ResetPasswordPage />);
+            await submitPassword("correct-horse-battery");
+
+            expect(await screen.findByRole("heading", { name: "Reset link unavailable" })).toBeVisible();
+            expect(screen.getByRole("link", { name: "Request another link" })).toHaveAttribute("href", "/forgot-password");
+        });
     });
 });

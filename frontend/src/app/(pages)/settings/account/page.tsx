@@ -64,6 +64,7 @@ export default function SettingsPage() {
   const [isSavingName, setIsSavingName] = useState(false);
   const [saved, setSaved] = useState(false);
   const [email, setEmail] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
   const [isSavingEmail, setIsSavingEmail] = useState(false);
   const [emailSaved, setEmailSaved] = useState(false);
   const [emailStatus, setEmailStatus] = useState<string | null>(null);
@@ -74,7 +75,20 @@ export default function SettingsPage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [accountDeleteMfaOpen, setAccountDeleteMfaOpen] = useState(false);
   const requiresPasswordForEmailChange =
-    user?.createdWithGoogle === true && profile?.passwordSet !== true;
+    user?.createdWithGoogle === true &&
+    profile?.passwordSet !== true &&
+    user.currentPasswordRequired !== true;
+  // An operator changes addresses where none can be confirmed.
+  const emailIsFixed = user?.emailLinks === false;
+  const nextEmail = email.trim();
+  const emailEdited =
+    !!nextEmail && nextEmail !== user?.email && nextEmail !== user?.pendingEmail;
+  // Where Mike signs people in itself, only the new address is confirmed, and
+  // the change takes the account's password: a copied session is not enough.
+  const asksPassword = user?.currentPasswordRequired === true && !emailIsFixed;
+  // That message is sent after Mike has answered, so it may never have arrived.
+  const resendsEmail =
+    asksPassword && !!user?.pendingEmail && nextEmail === user.pendingEmail;
 
   // Sync a profile that loads after mount, even while the name input is focused.
   // Otherwise an empty blur-autosave could overwrite the stored name.
@@ -145,7 +159,6 @@ export default function SettingsPage() {
       setGoogleEmailModalOpen(true);
       return;
     }
-    const nextEmail = email.trim();
     if (!nextEmail || nextEmail === user?.email) return;
 
     devLog("[account/mfa] save email requested");
@@ -158,14 +171,19 @@ export default function SettingsPage() {
         return;
       }
 
-      const updatedUser = await updateEmail(nextEmail);
+      const updatedUser = asksPassword
+        ? await updateEmail(nextEmail, currentPassword)
+        : await updateEmail(nextEmail);
       const pendingEmail = updatedUser.pendingEmail;
+      setCurrentPassword("");
       setEmail(pendingEmail || updatedUser.email);
       setEmailSaved(true);
       setEmailStatus(
-        pendingEmail
-          ? `Confirmation sent to your current address and ${pendingEmail}. Confirm both messages to finish the change. Your current email remains ${updatedUser.email} until then.`
-          : "Email updated.",
+        !pendingEmail
+          ? "Email updated."
+          : asksPassword
+            ? `We sent a link to ${pendingEmail}. Open it while logged in here to finish the change. Your current email remains ${updatedUser.email} until then.`
+            : `Confirmation sent to your current address and ${pendingEmail}. Confirm both messages to finish the change. Your current email remains ${updatedUser.email} until then.`,
       );
       setTimeout(() => setEmailSaved(false), 2000);
     } catch (error: unknown) {
@@ -271,7 +289,8 @@ export default function SettingsPage() {
                 aria-label="Email address"
                 type="email"
                 value={email}
-                disabled={requiresPasswordForEmailChange}
+                disabled={requiresPasswordForEmailChange || emailIsFixed}
+                aria-describedby={emailIsFixed ? "email-fixed" : undefined}
                 onChange={(event) => {
                   setEmail(event.target.value);
                   setEmailStatus(null);
@@ -280,11 +299,32 @@ export default function SettingsPage() {
                 }}
                 placeholder="Enter your email"
               />
+              {emailIsFixed && (
+                <p id="email-fixed" className="text-xs text-gray-500">
+                  Ask the person who runs this Mike deployment to change your email address.
+                </p>
+              )}
+              {asksPassword && (emailEdited || resendsEmail) && (
+                <div>
+                  <FieldLabel htmlFor="email-current-password">
+                    Current password
+                  </FieldLabel>
+                  <SettingsTextInput
+                    id="email-current-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(event) => setCurrentPassword(event.target.value)}
+                  />
+                </div>
+              )}
               {emailStatus ? (
                 <p className="text-xs text-gray-500">{emailStatus}</p>
               ) : user.pendingEmail ? (
                 <p className="text-xs text-gray-500">
                   Pending confirmation: {user.pendingEmail}
+                  {resendsEmail &&
+                    ". If the message has not arrived, enter your password to send it again."}
                 </p>
               ) : null}
               {emailStatus && (
@@ -292,29 +332,32 @@ export default function SettingsPage() {
                   Current email: {user.email}
                 </p>
               )}
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={handleSaveEmail}
-                  disabled={
-                    isSavingEmail ||
-                    (!requiresPasswordForEmailChange &&
-                      (!email.trim() ||
-                        email.trim() === user.email ||
-                        email.trim() === user.pendingEmail ||
-                        emailSaved))
-                  }
-                  className="text-xs font-medium text-gray-700 transition-colors hover:text-gray-950 disabled:cursor-not-allowed disabled:text-gray-400"
-                >
-                  {requiresPasswordForEmailChange
-                    ? "Update"
-                    : isSavingEmail
-                      ? "Saving..."
-                      : emailSaved
-                        ? "Saved"
-                        : "Save"}
-                </button>
-              </div>
+              {!emailIsFixed && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleSaveEmail}
+                    disabled={
+                      isSavingEmail ||
+                      (!requiresPasswordForEmailChange &&
+                        (!(emailEdited || resendsEmail) ||
+                          emailSaved ||
+                          (asksPassword && !currentPassword)))
+                    }
+                    className="text-xs font-medium text-gray-700 transition-colors hover:text-gray-950 disabled:cursor-not-allowed disabled:text-gray-400"
+                  >
+                    {requiresPasswordForEmailChange
+                      ? "Update"
+                      : isSavingEmail
+                        ? "Saving..."
+                        : emailSaved
+                          ? "Saved"
+                          : resendsEmail
+                            ? "Send again"
+                            : "Save"}
+                  </button>
+                </div>
+              )}
             </div>
           </SettingsRow>
         </GlassCardUI>

@@ -12,6 +12,7 @@ let backendOrigin;
 let addinOrigin;
 let staticRoot;
 let observedRequest;
+let observedForwardedFor;
 
 function listen(server) {
   return new Promise((resolve) => {
@@ -43,6 +44,7 @@ before(async () => {
       origin: req.headers.origin,
       forwardedHost: req.headers["x-forwarded-host"],
     };
+    observedForwardedFor = req.headers["x-forwarded-for"];
     res.writeHead(200, {
       "content-type": "text/event-stream",
       "set-cookie": [
@@ -105,6 +107,37 @@ test("streams the API while preserving auth headers and cookies", async () => {
     "__Host-mike-session=one; Path=/; Secure; HttpOnly",
     "__Host-mike-session.1=two; Path=/; Secure; HttpOnly",
   ]);
+});
+
+test("tells the API where a request came from, whatever the request claims", async () => {
+  for (const [trustProxyHops, claimed, expected, authDriver] of [
+    // Not said: as it came, which is how it was before there was a setting.
+    [undefined, "6.6.6.6", "6.6.6.6"],
+    ["0", "6.6.6.6", "127.0.0.1"],
+    ["0", undefined, "127.0.0.1"],
+    // One proxy in front, which wrote the address on the right.
+    ["1", "6.6.6.6, 203.0.113.9", "203.0.113.9"],
+    // Where the API signs people in itself, what is not said is none.
+    [undefined, "6.6.6.6", "127.0.0.1", "builtin"],
+    ["1", "6.6.6.6, 203.0.113.9", "203.0.113.9", "builtin"],
+    [undefined, "6.6.6.6", "6.6.6.6", "supabase"],
+  ]) {
+    const server = createWordAddinServer({ distRoot: staticRoot, backendOrigin, trustProxyHops, authDriver });
+    const origin = await listen(server);
+    try {
+      const response = await fetch(`${origin}/api/auth/login`, {
+        headers: claimed ? { "x-forwarded-for": claimed } : {},
+      });
+      await response.text();
+      assert.equal(observedForwardedFor, expected);
+    } finally {
+      await close(server);
+    }
+  }
+  assert.throws(
+    () => createWordAddinServer({ distRoot: staticRoot, backendOrigin, trustProxyHops: "one" }),
+    /WORD_ADDIN_TRUST_PROXY_HOPS/,
+  );
 });
 
 test("rejects backend configuration that is not an origin", () => {

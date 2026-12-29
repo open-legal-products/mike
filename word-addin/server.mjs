@@ -64,7 +64,39 @@ function publicProtocol(req) {
   return req.socket.encrypted ? "https" : "http";
 }
 
-function proxyApi(req, res, backend) {
+/**
+ * The address a request came from, for the API to limit guesses by. `hops` is
+ * how many proxies stand in front of this server (WORD_ADDIN_TRUST_PROXY_HOPS,
+ * 0 for none): each adds the address it was called from to the right of
+ * X-Forwarded-For, and whatever is further left the sender may have made up.
+ * The web app has the same (frontend/src/app/lib/clientAddress.ts).
+ */
+function clientAddress(req, hops) {
+  const seen = String(req.headers["x-forwarded-for"] ?? "")
+    .split(",")
+    .map((address) => address.trim())
+    .filter(Boolean);
+  const chain = [...seen, req.socket.remoteAddress ?? ""];
+  return chain[Math.max(chain.length - 1 - hops, 0)];
+}
+
+/**
+ * Null when it is not said, and then the header is passed on as it came. With
+ * the backend's own sign-in (AUTH_DRIVER=builtin) that means none: guesses at
+ * passwords are limited by this address there.
+ */
+function configuredHops(input, authDriver) {
+  const hops = input?.trim();
+  if (!hops) return authDriver?.trim().toLowerCase() === "builtin" ? 0 : null;
+  if (!/^\d{1,2}$/.test(hops)) {
+    throw new Error(
+      "WORD_ADDIN_TRUST_PROXY_HOPS must be the number of proxies in front of this server, 0 for none",
+    );
+  }
+  return Number(hops);
+}
+
+function proxyApi(req, res, backend, hops) {
   const incoming = new URL(req.url ?? "/", "http://word-addin.invalid");
   if (
     incoming.pathname !== "/api" &&
@@ -80,6 +112,7 @@ function proxyApi(req, res, backend) {
   headers.host = backend.host;
   headers["x-forwarded-host"] = req.headers.host ?? "";
   headers["x-forwarded-proto"] = publicProtocol(req);
+  if (hops !== null) headers["x-forwarded-for"] = clientAddress(req, hops);
 
   const transport = backend.protocol === "https:" ? https : http;
   const upstream = transport.request(
@@ -167,6 +200,10 @@ export function createWordAddinServer(options = {}) {
   const backend = configuredBackend(
     options.backendOrigin ?? process.env.WORD_ADDIN_BACKEND_ORIGIN,
   );
+  const hops = configuredHops(
+    options.trustProxyHops ?? process.env.WORD_ADDIN_TRUST_PROXY_HOPS,
+    options.authDriver ?? process.env.AUTH_DRIVER,
+  );
   return http.createServer((req, res) => {
     if (req.url === "/health") {
       res.writeHead(200, {
@@ -176,7 +213,7 @@ export function createWordAddinServer(options = {}) {
       return;
     }
     if (req.url === "/api" || req.url?.startsWith("/api/")) {
-      proxyApi(req, res, backend);
+      proxyApi(req, res, backend, hops);
       return;
     }
     if (req.method !== "GET" && req.method !== "HEAD") {

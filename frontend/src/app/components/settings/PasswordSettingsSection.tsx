@@ -40,6 +40,7 @@ export function PasswordSettingsSection() {
   const { user, setPassword } = useAuth();
   const { profile, syncPasswordSet } = useUserProfile();
   const [setPasswordOpen, setSetPasswordOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
   const [password, setPasswordValue] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordSaving, setPasswordSaving] = useState(false);
@@ -49,8 +50,17 @@ export function PasswordSettingsSection() {
   const [passwordResetSending, setPasswordResetSending] = useState(false);
   const [mfaRequired, setMfaRequired] = useState(false);
 
+  // Mike's own sign-in says for itself that there is a password to ask for,
+  // also when it was set by a mailed link, which the profile does not hear of.
   const needsInitialPassword =
-    user?.createdWithGoogle === true && profile?.passwordSet !== true;
+    user?.createdWithGoogle === true &&
+    profile?.passwordSet !== true &&
+    user.currentPasswordRequired !== true;
+  // Where Mike signs people in itself the new password is entered here, with
+  // the current one, and needs no email.
+  const changesInPlace =
+    !needsInitialPassword && user?.currentPasswordRequired === true;
+  const setLabel = changesInPlace ? "Change password" : "Set password";
 
   async function addPassword() {
     setPasswordSetError(null);
@@ -69,17 +79,21 @@ export function PasswordSettingsSection() {
 
     setPasswordSaving(true);
     try {
-      await setPassword(password);
+      if (changesInPlace) await setPassword(password, currentPassword);
+      else await setPassword(password);
       const synced = await syncPasswordSet();
       if (!synced) {
         throw new UserVisibleError(
           "Your password was set, but its account status could not be refreshed. Reload the page and try again.",
         );
       }
-      setPasswordValue("");
-      setConfirmPassword("");
+      clearPasswords();
       setSetPasswordOpen(false);
-      setPasswordStatus("Password added to your account.");
+      setPasswordStatus(
+        changesInPlace
+          ? "Password changed. Your other sessions were logged out."
+          : "Password added to your account.",
+      );
     } catch (error) {
       // An account with an authenticator proves it before a password is
       // added. As elsewhere in Settings, the form gives way to the existing
@@ -132,12 +146,17 @@ export function PasswordSettingsSection() {
     });
   }
 
+  function clearPasswords() {
+    setCurrentPassword("");
+    setPasswordValue("");
+    setConfirmPassword("");
+  }
+
   function closeSetPassword() {
     if (passwordSaving) return;
     setSetPasswordOpen(false);
     setPasswordSetError(null);
-    setPasswordValue("");
-    setConfirmPassword("");
+    clearPasswords();
   }
 
   return (
@@ -147,12 +166,14 @@ export function PasswordSettingsSection() {
         <SettingsRow>
           <div className="min-w-0 space-y-1">
             <SettingsLabel>
-              {needsInitialPassword ? "Set password" : "Reset password"}
+              {needsInitialPassword || changesInPlace ? setLabel : "Reset password"}
             </SettingsLabel>
             <SettingsDescription>
               {needsInitialPassword
                 ? "Add a password to sign in with your email and change your account email."
-                : `Send a secure password-reset link to ${user?.email}.`}
+                : changesInPlace
+                  ? "Choose a new password. Your other sessions are logged out."
+                  : `Send a secure password-reset link to ${user?.email}.`}
             </SettingsDescription>
             {passwordStatus && (
               <p className="text-xs text-gray-500">{passwordStatus}</p>
@@ -162,15 +183,15 @@ export function PasswordSettingsSection() {
             tone="black"
             size="sm"
             onClick={() =>
-              needsInitialPassword
+              needsInitialPassword || changesInPlace
                 ? setSetPasswordOpen(true)
                 : void sendPasswordReset()
             }
             disabled={passwordResetSending || !user?.email || passwordSaving}
             className="shrink-0"
           >
-            {needsInitialPassword
-              ? "Set password"
+            {needsInitialPassword || changesInPlace
+              ? setLabel
               : passwordResetSending
                 ? "Sending..."
                 : "Send reset email"}
@@ -181,7 +202,7 @@ export function PasswordSettingsSection() {
       <Modal
         open={setPasswordOpen}
         onClose={closeSetPassword}
-        breadcrumbs={["Security", "Set password"]}
+        breadcrumbs={["Security", setLabel]}
         size="sm"
         className="h-auto"
         cancelAction={{
@@ -190,17 +211,38 @@ export function PasswordSettingsSection() {
           disabled: passwordSaving,
         }}
         primaryAction={{
-          label: passwordSaving ? "Setting..." : "Set password",
+          label: passwordSaving ? "Setting..." : setLabel,
           onClick: () => void addPassword(),
-          disabled: passwordSaving || !password || !confirmPassword,
+          disabled:
+            passwordSaving ||
+            !password ||
+            !confirmPassword ||
+            (changesInPlace && !currentPassword),
         }}
       >
         <div className="space-y-4 pb-5">
           <p className="text-sm text-gray-500">
             Use at least {MIN_PASSWORD_LENGTH} characters.
           </p>
+          {changesInPlace && (
+            <div>
+              <FieldLabel htmlFor="current-account-password">
+                Current password
+              </FieldLabel>
+              <InputUI
+                id="current-account-password"
+                type="password"
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(event) => setCurrentPassword(event.target.value)}
+                className={`w-full ${authInputUIClassName}`}
+              />
+            </div>
+          )}
           <div>
-            <FieldLabel htmlFor="new-account-password">Password</FieldLabel>
+            <FieldLabel htmlFor="new-account-password">
+              {changesInPlace ? "New password" : "Password"}
+            </FieldLabel>
             <InputUI
               id="new-account-password"
               type="password"
@@ -212,7 +254,7 @@ export function PasswordSettingsSection() {
           </div>
           <div>
             <FieldLabel htmlFor="confirm-account-password">
-              Confirm password
+              {changesInPlace ? "Confirm new password" : "Confirm password"}
             </FieldLabel>
             <InputUI
               id="confirm-account-password"
@@ -245,8 +287,7 @@ export function PasswordSettingsSection() {
         open={mfaRequired}
         onCancel={() => {
           setMfaRequired(false);
-          setPasswordValue("");
-          setConfirmPassword("");
+          clearPasswords();
         }}
         onVerified={() => {
           // Back in the form, so a failure of the retry is shown where the

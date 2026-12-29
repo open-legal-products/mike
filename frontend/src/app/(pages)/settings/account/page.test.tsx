@@ -23,7 +23,7 @@ const state = vi.hoisted(() => ({
         email: "alex@example.com",
         pendingEmail: null,
         createdWithGoogle: true,
-    },
+    } as { id: string; email: string; pendingEmail: string | null; createdWithGoogle: boolean; emailLinks?: false; currentPasswordRequired?: true },
 }));
 
 vi.mock("next/navigation", () => ({
@@ -316,5 +316,83 @@ describe("SettingsPage Google email changes", () => {
         await user.click(screen.getByRole("button", { name: "Delete" }));
         expect(deleteAccount).toHaveBeenCalledTimes(2);
         clearToasts();
+    });
+
+    it("shows the address without offering a change that cannot be confirmed", () => {
+        const account = state.user;
+        state.user = { ...account, createdWithGoogle: false, emailLinks: false, currentPasswordRequired: true };
+        render(<SettingsPage />);
+        const email = screen.getByLabelText("Email address");
+        expect(email).toBeDisabled();
+        expect(email).toHaveValue("alex@example.com");
+        expect(email).toHaveAccessibleDescription(
+            "Ask the person who runs this Mike deployment to change your email address.",
+        );
+        expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+        state.user = account;
+    });
+
+    it("asks for the current password where Mike confirms the new address itself", async () => {
+        const account = state.user;
+        state.user = { ...account, createdWithGoogle: false, currentPasswordRequired: true };
+        try {
+            const user = userEvent.setup();
+            render(<SettingsPage />);
+            expect(screen.queryByLabelText("Current password")).toBeNull();
+            const email = screen.getByLabelText("Email address");
+            await user.clear(email);
+            await user.type(email, "new@example.com");
+            const save = screen.getByRole("button", { name: "Save" });
+            expect(save).toBeDisabled();
+            state.updateEmail.mockRejectedValueOnce(
+                new MikeApiError({ message: "The current password is not correct", status: 400, code: "current_password_incorrect" }),
+            );
+            await user.type(screen.getByLabelText("Current password"), "a guess");
+            await user.click(save);
+            expect(await screen.findByText("Your current password is incorrect.")).toBeVisible();
+
+            await user.clear(screen.getByLabelText("Current password"));
+            await user.type(screen.getByLabelText("Current password"), "my password");
+            await user.click(save);
+            expect(
+                await screen.findByText(
+                    "We sent a link to new@example.com. Open it while logged in here to finish the change. Your current email remains alex@example.com until then.",
+                ),
+            ).toBeVisible();
+            expect(state.updateEmail.mock.calls).toEqual([
+                ["new@example.com", "a guess"],
+                ["new@example.com", "my password"],
+            ]);
+        } finally {
+            state.user = account;
+        }
+    });
+
+    it("asks for the message to a pending address again, with the password, when Mike sends it itself", async () => {
+        const account = state.user;
+        const pending = { ...account, createdWithGoogle: false, pendingEmail: "new@example.com" };
+        try {
+            state.user = { ...pending, currentPasswordRequired: true };
+            const user = userEvent.setup();
+            const { unmount } = render(<SettingsPage />);
+            expect(screen.getByLabelText("Email address")).toHaveValue("new@example.com");
+            const again = screen.getByRole("button", { name: "Send again" });
+            expect(again).toBeDisabled();
+            await user.type(screen.getByLabelText("Current password"), "my password");
+            await user.click(again);
+            expect(await screen.findByText(/^We sent a link to new@example\.com\./)).toBeVisible();
+            expect(state.updateEmail).toHaveBeenCalledExactlyOnceWith("new@example.com", "my password");
+            unmount();
+
+            // Supabase Auth's pending change is as it was: nothing to save.
+            state.user = pending;
+            state.passwordSet = true;
+            render(<SettingsPage />);
+            expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+            expect(screen.queryByLabelText("Current password")).toBeNull();
+        } finally {
+            state.user = account;
+        }
     });
 });
