@@ -93,7 +93,7 @@ function makeLimiter(options: {
 
 // The Word tool-result return channel gets its own lane: an edit-heavy turn
 // makes one POST per forwarded tool call, and letting those drain the shared
-// 300-request budget (per office NAT egress IP) turns a 429 into a full
+// 18000-request budget (per office NAT egress IP) turns a 429 into a full
 // tool-deadline stall per call inside a held SSE stream.
 const TOOL_RESULT_PATH = "/word-chat/tool-result";
 
@@ -101,10 +101,14 @@ const TOOL_RESULT_PATH = "/word-chat/tool-result";
 // its own rate-limit lane and to keep it out of the shared one.
 const BLOB_UPLOAD_PREFIX = "/download/signed/";
 
+// A flood backstop, not a browsing limit. The count is per network address, a
+// page load is about ten requests, and a whole office behind one connection
+// shares one budget, so the default allows 20 requests a second on average.
+// Expensive and sensitive routes keep their own, much stricter limiters.
 const generalLimiter = makeLimiter({
   name: "general",
   windowMs: minutes(envInt("RATE_LIMIT_GENERAL_WINDOW_MINUTES", 15)),
-  max: envInt("RATE_LIMIT_GENERAL_MAX", 300),
+  max: envInt("RATE_LIMIT_GENERAL_MAX", 18000),
   // Upload status polling has its own authenticated per-user limiter. Keep it
   // and the dedicated Word tool-result lane out of the shared IP budget.
   skip: (req) =>
@@ -116,9 +120,9 @@ const generalLimiter = makeLimiter({
 
 // The filesystem storage driver's signed PUT (see downloads.routes.ts) is the
 // local-mode stand-in for a direct browser upload to object storage — which,
-// on every other deployment, never reaches this process at all. Leaving it on
-// the shared 300-request budget would mean one 50-file drag-and-drop spending a
-// sixth of a user's whole quota, so it gets its own generous lane instead, the
+// on every other deployment, never reaches this process at all. The shared
+// general budget is a flood backstop sized for a whole office's browsing, far
+// looser than a disk write warrants, so the PUT gets its own lane instead, the
 // same way the upload-session endpoints do. Still bounded: a stolen or replayed
 // token cannot be used to hammer the disk indefinitely.
 const blobUploadLimiter = makeLimiter({
