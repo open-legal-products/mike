@@ -276,7 +276,10 @@ npm run test:pg-direct --prefix backend
 Where the two answer differently, the driver is the stricter one. It refuses
 PostgREST features the backend does not use (aliases, casts, nested embeds,
 `and()` groups) and a page size that is not a number. Text with a NUL character
-matches nothing, where PostgREST cuts it off at the NUL. It says why a `head`
+matches nothing, where PostgREST cuts it off at the NUL. An update or a delete
+without a filter is refused before it reaches Postgres (`21000`, "requires a WHERE
+clause"), as Supabase's own Postgres refuses it; on a server without that
+extension PostgREST would write every row. It says why a `head`
 request failed. It gives no "Perhaps you meant" hint for a missing table or
 function. When two values of a row do not fit their columns, it may name the
 other one. Unlike hosted Supabase it does not cap a response at 1,000 rows;
@@ -640,7 +643,10 @@ confirmed. Taking access away works either way.
   never see one. An unknown address costs the same work as a wrong password and
   gets the same answer.
 - **Sessions.** Every request looks its session up, so logging out, a new password or
-  deleting the account ends it at once. A session unused for 30 days is over.
+  deleting the account ends it at once. A session unused for 30 days is over, and so is
+  one that began 30 days ago, however much it is used: the person logs in again.
+  `AUTH_SESSION_MAX_DAYS` changes the second. A new password or an authenticator's code
+  begins a new session, and its 30 days.
 - **What the database holds signs nobody in.** Better Auth would store a session's
   token as it is. Here the database gets an HMAC of it, and of every mailed link, under
   `AUTH_SESSION_SECRET`, which only the API has. Whoever reads the tables, or a backup,
@@ -690,8 +696,8 @@ What it does not do:
   files included, and can lock people out by marking their accounts as being
   deleted.
 - An account has one authenticator, not several.
-- It does not notice that a session's token was copied while both use it.
-- A session in use never ends by itself.
+- It does not notice that a session's token was copied while both use it. The copy
+  ends with the session, after `AUTH_SESSION_MAX_DAYS` at the latest.
 - Removing an authenticator takes a session that has used it, and no password or
   new code. Once an account's last one is gone, a login that was waiting to give
   its code goes on without. Supabase's sign-in does the same.

@@ -125,6 +125,22 @@ const HELD = "Your Mike account is not confirmed yet";
       await app.sql("update auth.sessions set expires_at = now() - interval '1 second' where user_id = $1", [id]);
       expect(await own.signedIn()).toBe(false);
     });
+
+    it("end a month after they began, however much they are used", async () => {
+      const { id, email, own } = await person("dee");
+      await app.sql("update auth.sessions set created_at = now() - interval '29 days' where user_id = $1", [id]);
+      expect(await own.signedIn()).toBe(true);
+      await app.sql("update auth.sessions set created_at = now() - interval '31 days' where user_id = $1", [id]);
+      // Still far from unused, and the operator can give it longer.
+      vi.stubEnv("AUTH_SESSION_MAX_DAYS", "60");
+      expect(await own.signedIn()).toBe(true);
+      vi.unstubAllEnvs();
+      expect(await own.signedIn()).toBe(false);
+      expect(await app.sql("select id from auth.sessions where user_id = $1", [id])).toEqual([]);
+      // Logging in again is all it takes.
+      expect((await own.signIn(email, PASSWORD)).status).toBe(200);
+      expect(await own.signedIn()).toBe(true);
+    });
   });
 
   describe("an authenticator's code", () => {
