@@ -539,7 +539,10 @@ services:
     ports:
       # A new install's .env keeps this to this machine: browsers go through the
       # web app, and the built-in sign-in tells networks apart by what that says.
-      - "${BACKEND_BIND_ADDRESS:-0.0.0.0}:${BACKEND_PORT:-3001}:3001"
+      # Unset, as in an older install, there is no host part at all, which
+      # publishes on IPv4 and IPv6 as it always did; a default of 0.0.0.0
+      # would take IPv6 away.
+      - "${BACKEND_BIND_ADDRESS:+${BACKEND_BIND_ADDRESS}:}${BACKEND_PORT:-3001}:3001"
     # ponytail: both optional — local dev keeps secrets in backend/.env, hosted
     # deploys (Dokploy et al) write them to the compose-root .env. Whichever
     # exists wins; root .env is last so it takes precedence. Needs Compose 2.24+.
