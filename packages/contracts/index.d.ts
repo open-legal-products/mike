@@ -170,6 +170,12 @@ export type ConnectorApprovalBinding =
       provider: GoogleWorkspaceProvider | "google-drive";
       grant_id: string;
       etag?: string;
+    }
+  | {
+      /** A message to a remote A2A agent; sending it is the action. */
+      type: "a2a";
+      agent_id: string;
+      connection_fingerprint: string;
     };
 
 export type AskInputsEvent = {

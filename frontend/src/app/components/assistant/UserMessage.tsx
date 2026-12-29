@@ -6,7 +6,8 @@ import { PlaybookSkeuoIcon } from "../shared/AppSidebarSkeuoIcons";
 import { playbookPath } from "../playbooks/PlaybookTable";
 import { FileTypeIcon } from "../shared/FileTypeIcon";
 import { SkillSkeuoIcon } from "../shared/AppSidebarSkeuoIcons";
-import type { MessageFile } from "../shared/types";
+import type { MessageFile, MessageOrigin } from "../shared/types";
+import { AgentAuthoredMessage } from "./AgentAuthoredMessage";
 import { LIQUID_GLASS_FLAT_CLASS, ExcerptModalUI, ExcerptPillUI } from "@mike/ui";
 import {
     parseExcerpts,
@@ -15,6 +16,8 @@ import {
 
 interface Props {
     content: string;
+    /** Set when nobody typed the message: an agent wrote it. */
+    origin?: MessageOrigin;
     files?: MessageFile[];
     skill?: { id: string; title: string };
     /** The playbook this message ran; its pill links to the playbook. */
@@ -24,7 +27,12 @@ interface Props {
     onSkillClick?: (skill: { id: string; title: string }) => void;
 }
 
-export function UserMessage({
+export function UserMessage(props: Props) {
+    if (props.origin) return <AgentAuthoredMessage origin={props.origin} content={props.content} />;
+    return <TypedUserMessage {...props} />;
+}
+
+function TypedUserMessage({
     content,
     files,
     skill,

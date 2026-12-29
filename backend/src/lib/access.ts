@@ -940,6 +940,37 @@ export async function ensureChatAccess(
 }
 
 /**
+ * Which of these chats `userId` can read now, by the rules ordinary chat
+ * reads apply (ensureChatAccess). For content kept outside a chat that was
+ * written from it, such as an agent run's answer excerpt or a remote
+ * agent's result: losing access to the chat hides that content too. A chat
+ * that is gone or archived is not readable.
+ */
+export async function readableChatIds(
+    db: Db,
+    chatIds: Iterable<string | null | undefined>,
+    userId: string,
+    userEmail: string | null | undefined,
+): Promise<Set<string>> {
+    const ids = [...new Set([...chatIds].filter((id): id is string => !!id))];
+    if (!ids.length) return new Set();
+    const chats: { id: string; user_id: string | null; project_id: string | null; org_id: string | null; archived_at: string | null }[] = [];
+    for (const batch of chunkArray(ids, 50)) {
+        const { data, error } = await db
+            .from("chats")
+            .select("id, user_id, project_id, org_id, archived_at")
+            .in("id", batch);
+        if (error) throw error;
+        chats.push(...((data ?? []) as typeof chats));
+    }
+    const check = createSharedRowAccessChecker("chat", userId, userEmail, db);
+    const allowed = await mapWithConcurrency(chats, 8, async (chat) =>
+        !chat.archived_at && (await check(chat)).ok,
+    );
+    return new Set(chats.filter((_, index) => allowed[index]).map((chat) => chat.id));
+}
+
+/**
  * Filter user-supplied document IDs down to documents the caller can read.
  *
  * Tabular review routes accept document IDs from request bodies. Without this

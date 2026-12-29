@@ -9,7 +9,12 @@ export async function reserveAssistantMessage(args: {
   table: AssistantMessageTable;
   id: string;
   chatId: string;
-  inputMessageId: string;
+  /**
+   * The user message this answer replies to, which makes the pair eligible
+   * for memory; null keeps the answer (and any continuation of it) out of
+   * memory, as for a message another agent sent over A2A.
+   */
+  inputMessageId: string | null;
   authorUserId: string;
 }): Promise<unknown | null> {
   const { error } = await args.db.from(args.table).insert({

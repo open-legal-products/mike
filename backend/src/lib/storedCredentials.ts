@@ -5,7 +5,8 @@ import { safeError } from "./safeError";
 /**
  * The tables that hold a third-party credential for a person or an
  * organization, each with a `last_used_at` column
- * (20261215_07_stored_credential_last_used.sql). A remote MCP connector's
+ * (20261215_07_stored_credential_last_used.sql; user_a2a_agents since
+ * 20261225_03). A remote MCP connector's
  * OAuth tokens (user_mcp_oauth_tokens) are tracked on, and deleted with,
  * their connector.
  */
@@ -15,7 +16,8 @@ export type StoredCredentialTable =
     | "user_courtlistener_connections"
     | "user_mcp_connectors"
     | "user_google_drive_tokens"
-    | "user_google_workspace_tokens";
+    | "user_google_workspace_tokens"
+    | "user_a2a_agents";
 
 /** How often one credential's last_used_at is written, at most. */
 export const LAST_USED_WRITE_INTERVAL_MS = 60 * 60 * 1000;
@@ -171,6 +173,8 @@ export type IdleStoredCredentialCounts = Record<StoredCredentialTable, number>;
  *     reconnect already under way is not cancelled, and those rows expire on
  *     their own. Neither revokes the grant at Google (a revocation would end
  *     the person's other Google grants for the same OAuth client).
+ *   - remote A2A agents that hold a token: the agent is deleted, as removing
+ *     it in Settings > Automation does
  *
  * Logs one line with the count per table; never ids, owners or secrets.
  */
@@ -265,6 +269,15 @@ export async function deleteIdleStoredCredentials(
             db
                 .from("user_google_workspace_tokens")
                 .delete()
+                .lt("updated_at", before)
+                .or(idleUse)
+                .select("id"),
+        ),
+        user_a2a_agents: await countOf(
+            db
+                .from("user_a2a_agents")
+                .delete()
+                .neq("auth_type", "none")
                 .lt("updated_at", before)
                 .or(idleUse)
                 .select("id"),

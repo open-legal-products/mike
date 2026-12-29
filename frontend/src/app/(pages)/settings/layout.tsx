@@ -3,6 +3,7 @@
 import { useEffect, useMemo } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
+import { HistorySkeuoIcon } from "@/app/components/shared/HistorySkeuoIcon";
 import { useAuth } from "@/app/contexts/AuthContext";
 import { useOrganizationInvitationCount } from "@/app/hooks/useOrganizationInvitationCount";
 import { useMemberDataActions } from "@/app/hooks/useMemberDataActions";
@@ -106,6 +107,13 @@ const GROUPS: SettingsSectionGroup[] = [
                 description: "The data sources and tools Mike can use in this workspace.",
                 href: "/settings/connectors",
                 icon: ConnectorSkeuoIcon,
+            },
+            {
+                id: "automation",
+                label: "Automation",
+                description: "Scheduled runs, and agents that work with Mike over A2A.",
+                href: "/settings/automation",
+                icon: HistorySkeuoIcon,
             },
             {
                 id: "features",

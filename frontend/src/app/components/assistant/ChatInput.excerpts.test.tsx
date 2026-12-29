@@ -74,6 +74,22 @@ describe("ChatInput excerpts", () => {
         vi.stubGlobal("ResizeObserver", ResizeObserverMock);
     });
 
+    it("keeps an excerpt in the draft while a run answers in the chat, without sending", () => {
+        const ref = createRef<ChatInputHandle>();
+        render(
+            <ChatInput
+                ref={ref}
+                onSubmit={vi.fn()}
+                onCancel={vi.fn()}
+                isLoading={false}
+                busyReason="A run is answering in this chat."
+            />,
+        );
+        act(() => ref.current?.addExcerpt({ text: "Clause 4" }));
+        expect(screen.getByText("Excerpt")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    });
+
     it("shows an excerpt pill and quotes it above the sent message", async () => {
         const user = userEvent.setup();
         const { onSubmit, ref } = renderInput();

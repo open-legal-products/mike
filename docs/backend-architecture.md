@@ -301,6 +301,15 @@ not mutate a global handler map. `lib/dbq/` owns delivery, claiming, retries, an
 retention; domain job bodies live with documents, tabular, user, audit, and memory.
 BullMQ workers are transport adapters to those same domain operations.
 
+Agent runs (`modules/runs/`) add the `agent.run` job, which generates a scheduled
+or A2A run's first turn in the worker through `runUnattendedChatTurn` from the chat
+facade, and a one-minute sweep in `workerRuntime.ts` that starts due schedules and
+settles, expires or fails runs. `modules/a2a/` is the A2A server (`POST /a2a`) and
+the settings for incoming tokens and remote agents. `lib/agentRunChats.ts` (the
+run rules both chat routes apply) and `lib/a2a/` (the A2A client and the remote
+agents' assistant tools, used by the chat engine) read `agent_runs` and
+`user_a2a_agents` directly because the engine and both chat modules need them.
+
 Stale-work sweeps live in documents and tabular. `jobs/maintenance.ts` composes
 them. Account erasure and export orchestration live in `application/`, with
 queue adapters in `application/jobs/`. The registry imports these adapters directly.

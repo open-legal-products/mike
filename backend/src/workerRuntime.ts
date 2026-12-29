@@ -23,6 +23,8 @@ import {
 import { enqueueDbJob } from "./lib/dbq/enqueue";
 import { runStaleWorkSweep } from "./jobs/maintenance";
 import { startUploadProcessingWorkers } from "./modules/uploads/uploads.service";
+import { runAgentRunSweep } from "./modules/runs/runs.service";
+import { startRemoteTaskWatcher, type RemoteTaskWatcher } from "./modules/a2a/a2a.service";
 import { uploadProcessingConfiguration } from "./lib/runtimeConfig";
 import { createServerSupabase } from "./lib/supabase";
 import { reportError } from "./lib/observability/sentry";
@@ -47,6 +49,16 @@ const MCP_REFRESH_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
  */
 const MCP_REFRESH_MAX_EXPIRED_AGE_MS = 24 * 60 * 60 * 1000;
 
+/** How often due schedules start and run states are swept. */
+const AGENT_RUN_SWEEP_INTERVAL_MS = 60 * 1000;
+
+/** One report per failure class, as for the MCP refresh sweep. */
+const agentRunSweepFailures = createPollFailureGate({
+    label: "[agent-run-sweep]",
+    baseDelayMs: AGENT_RUN_SWEEP_INTERVAL_MS,
+    maxDelayMs: AGENT_RUN_SWEEP_INTERVAL_MS,
+});
+
 /**
  * One report per failure class per process: an unreachable database fails
  * every 5-minute tick identically, and each tick was its own event
@@ -61,6 +73,8 @@ const mcpRefreshFailures = createPollFailureGate({
 let sweepTimer: ReturnType<typeof setInterval> | null = null;
 let initialSweep: ReturnType<typeof setTimeout> | null = null;
 let mcpRefreshTimer: ReturnType<typeof setInterval> | null = null;
+let agentRunTimer: ReturnType<typeof setInterval> | null = null;
+let remoteTaskWatcher: RemoteTaskWatcher | null = null;
 let stopUploadWorker: (() => void) | null = null;
 
 /**
@@ -176,6 +190,25 @@ export function startAllWorkers(
             });
     mcpRefreshTimer = setInterval(runMcpRefresh, MCP_REFRESH_SWEEP_INTERVAL_MS);
     mcpRefreshTimer.unref();
+
+    // Runs: start due schedules, expire runs that waited too long for the
+    // person, and fail runs whose worker was lost (modules/runs).
+    const runAgentRuns = () =>
+        void runAgentRunSweep(createServerSupabase())
+            .then(() => agentRunSweepFailures.success())
+            .catch((thrown) => {
+                const error = asReportableError(thrown);
+                if (agentRunSweepFailures.failure(error).report) {
+                    reportError(error, { tags: { component: "agent-run-sweep" } });
+                    console.error("[agent-run-sweep] failed", error);
+                }
+            });
+    agentRunTimer = setInterval(runAgentRuns, AGENT_RUN_SWEEP_INTERVAL_MS);
+    agentRunTimer.unref();
+
+    // Tasks handed to remote A2A agents: hear back about them, by push,
+    // stream or poll, and wake their chats (modules/a2a/a2a.watcher.ts).
+    remoteTaskWatcher = startRemoteTaskWatcher(createServerSupabase());
 }
 
 /** Stop everything gracefully; safe to call more than once. */
@@ -183,6 +216,10 @@ export async function stopAllWorkers(): Promise<void> {
     if (initialSweep) clearTimeout(initialSweep);
     if (sweepTimer) clearInterval(sweepTimer);
     if (mcpRefreshTimer) clearInterval(mcpRefreshTimer);
+    if (agentRunTimer) clearInterval(agentRunTimer);
+    agentRunTimer = null;
+    if (remoteTaskWatcher) await remoteTaskWatcher.stop();
+    remoteTaskWatcher = null;
     initialSweep = null;
     sweepTimer = null;
     mcpRefreshTimer = null;

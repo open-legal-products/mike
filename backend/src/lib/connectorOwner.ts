@@ -13,11 +13,17 @@ export type ConnectorOwner = {
     orgId: string | null;
     /** Set by the server for a turn using someone else's skill. */
     readonly forceWriteApproval?: boolean;
+    /**
+     * Set for a run nobody is watching (scheduled, started over A2A, or a
+     * run's chat continued): every write waits for approval, whatever the
+     * connector's own setting.
+     */
+    readonly unattended?: boolean;
 };
 
 /** The same rule at planning and immediately before the external write. */
 export function requiresWriteApproval(owner: ConnectorOwner, setting: unknown): boolean {
-    return owner.forceWriteApproval === true || setting !== false;
+    return owner.forceWriteApproval === true || owner.unattended === true || setting !== false;
 }
 
 export function personalConnectorOwner(userId: string): ConnectorOwner {

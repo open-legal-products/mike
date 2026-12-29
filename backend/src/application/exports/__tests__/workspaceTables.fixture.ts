@@ -104,6 +104,27 @@ export function workspaceTables(): Record<string, Row[]> {
             }),
             own("connector-firm", { org_id: org, name: "Firm DMS" }),
         ],
+        agent_run_schedules: [own("schedule", { name: "Morning", prompt: "Summarise", cron: "0 8 * * 1-5" })],
+        agent_runs: [own("run", { chat_id: "chat-personal", source: "schedule", schedule_id: "schedule" })],
+        a2a_remote_tasks: [
+            own("a2a-task", {
+                chat_id: "chat-personal",
+                agent_name: "Research",
+                remote_task_id: "remote-1",
+                status: "waiting",
+                push_secret_hash: "SECRET-PUSH-HASH",
+            }),
+        ],
+        a2a_clients: [own("a2a-client", { name: "Planner", token_hash: "SECRET-TOKEN-HASH", token_prefix: "mike_a2a_abc" })],
+        user_a2a_agents: [
+            own("a2a-agent", {
+                name: "Research",
+                card_url: "https://agent.example.test/.well-known/agent-card.json",
+                encrypted_auth_config: "SECRET-A2A-CONFIG",
+                auth_config_iv: "SECRET-A2A-IV",
+                auth_config_tag: "SECRET-A2A-TAG",
+            }),
+        ],
         user_mcp_connector_tools: [
             { id: "connector-tool", connector_id: "connector-personal", tool_name: "search", openai_tool_name: "mcp_search" },
         ],

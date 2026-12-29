@@ -233,3 +233,12 @@ it("retains an approval across routine token refresh", async () => {
   ).toBe("ok");
   expect(mocks.callTool).toHaveBeenCalledOnce();
 });
+
+it("requires approval in a run nobody watches despite an MCP opt-out, including at execution", async () => {
+  const { tool, db } = fixture();
+  const unattended = { ...personalConnectorOwner("u1"), unattended: true };
+  expect((await planMcpToolCall(personalConnectorOwner("u1"), tool.openai_tool_name, {}, db)).type).toBe("run");
+  expect((await planMcpToolCall(unattended, tool.openai_tool_name, {}, db)).type).toBe("approval");
+  await executeMcpToolCall(unattended, tool.openai_tool_name, { text: "hello" }, db);
+  expect(mocks.callTool).not.toHaveBeenCalled();
+});

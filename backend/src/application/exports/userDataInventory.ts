@@ -110,6 +110,45 @@ export const USER_DATA_INVENTORY: InventoryEntry[] = [
         },
         deleted: { kept: ACCOUNT_SETTING },
     },
+    // Automation
+    {
+        table: "public.agent_run_schedules",
+        exported: { in: ["account"] },
+        deleted: { kept: ACCOUNT_SETTING },
+    },
+    {
+        table: "public.agent_runs",
+        exported: { in: ["account"] },
+        deleted: { cascadeFrom: "public.chats" },
+    },
+    {
+        table: "public.a2a_remote_tasks",
+        exported: { in: ["account"], secretColumns: ["push_secret_hash"] },
+        deleted: { cascadeFrom: "public.chats" },
+    },
+    {
+        table: "public.a2a_clients",
+        exported: { in: ["account"], secretColumns: ["token_hash"] },
+        deleted: { kept: ACCOUNT_SETTING },
+    },
+    {
+        table: "public.user_a2a_agents",
+        exported: {
+            in: ["account"],
+            secretColumns: ["encrypted_auth_config", "auth_config_iv", "auth_config_tag"],
+        },
+        deleted: { kept: ACCOUNT_SETTING },
+    },
+    {
+        table: "public.user_a2a_agent_oauth",
+        exported: { excluded: `remote agent sign-ins: ${CREDENTIAL}` },
+        deleted: { cascadeFrom: "public.user_a2a_agents" },
+    },
+    {
+        table: "public.a2a_oauth_states",
+        exported: { excluded: `remote agent sign-in state: ${CREDENTIAL}` },
+        deleted: { kept: TRANSIENT },
+    },
     {
         table: "public.user_mcp_oauth_tokens",
         exported: { excluded: `connector OAuth tokens: ${CREDENTIAL}` },
