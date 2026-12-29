@@ -31,6 +31,40 @@ const TOOLS_SHARING_FIRST_30_CHARACTERS = [
 ];
 
 describe("openaiToolName", () => {
+    it.each([
+        ["get-status", "get_status"],
+        ["Search.Docs", "search_docs"],
+        ["get__status", "get_status"],
+        ["法律", "契約"],
+    ])("keeps distinct short tools %s and %s distinct after sanitization", (first, second) => {
+        const names = [first, second].map((toolName) =>
+            openaiToolName(LONG_NAMED_CONNECTOR, toolName),
+        );
+
+        expect(new Set(names).size).toBe(2);
+        for (const [index, name] of names.entries()) {
+            expect(name).toMatch(/^[a-z0-9_]+$/);
+            expect(name.length).toBeLessThanOrEqual(64);
+            expect(name).toBe(openaiToolName(LONG_NAMED_CONNECTOR, [first, second][index]));
+        }
+    });
+
+    it.each([
+        ["a".repeat(30), "mcp_legal_data_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_12345678"],
+        ["a".repeat(31), "mcp_legal_data_aaaaaaaaaaaaaaaaaaaaaa__61c60b_12345678"],
+        ["get_indirect_tax_registration_jurisdictions", "mcp_legal_data_get_indirect_tax_regis__c9ccb2_12345678"],
+        ["Search.Docs with an existing very long tool name", "mcp_legal_data_search_docs_with_an_ex__267a89_12345678"],
+    ])("preserves the existing boundary or long-name output for %s", (toolName, expected) => {
+        expect(openaiToolName(CONNECTOR, toolName)).toBe(expected);
+    });
+
+    it("keeps a noncanonical short tool distinct from a literal spelling of its hashed slug", () => {
+        const name = openaiToolName(CONNECTOR, "get-status");
+        const slug = name.slice("mcp_legal_data_".length, -"_12345678".length);
+
+        expect(openaiToolName(CONNECTOR, slug)).not.toBe(name);
+    });
+
     it("gives tools that share their first 30 characters different names", () => {
         const names = TOOLS_SHARING_FIRST_30_CHARACTERS.map((toolName) =>
             openaiToolName(CONNECTOR, toolName),

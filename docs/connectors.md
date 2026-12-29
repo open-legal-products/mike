@@ -8,6 +8,24 @@ Calendar and [CourtListener](courtlistener.md) are listed the same way. The
 page shows placeholder cards until every connector source has answered, so a
 card never appears in one list and then moves or disappears.
 
+## Tool names and refresh
+
+New tool names that change during sanitization use the existing prefix and hash
+logic. Refresh preserves stored model-facing aliases, tool row IDs and enabled
+choices for tools that remain listed. An existing alias is never reassigned to
+a different raw server tool, including when a legacy alias blocks a new name.
+The refresh hashes a new conflicting name or refuses an unresolved collision.
+
+Tools removed by a successful refresh remain as unavailable alias reservations
+and are hidden from connector tool lists and counts. They cannot be exported or
+called while unavailable, even if their enabled preference is switched on.
+Removal invalidates pending approvals; rediscovery does not revive those old
+approvals. Calls recheck availability, identity and approval lifecycle after
+opening a connection. Calls already dispatched are not cancelled.
+
+Apply `20261218_01_mcp_tool_availability.sql` before deploying the backend update.
+The existing six-hex-character hash is not a guarantee against hash collisions.
+
 ## Workspace availability
 
 Connectors are per workspace. A user keeps a separate set of connections for

@@ -18,6 +18,7 @@ import {
     startUserMcpConnectorOAuth,
     updateUserMcpConnector,
 } from "../../lib/mcpConnectors";
+import { McpRefreshSupersededError } from "../../lib/mcp/errors";
 import type { ConnectorOwner } from "../../lib/connectorOwner";
 import { withKind, type ErrorKind } from "../../lib/appError";
 import { reportError } from "../../lib/observability/sentry";
@@ -104,6 +105,7 @@ export async function createMcpConnector(
 ): Promise<
     | { ok: true; connector: unknown; oauthRequired: boolean }
     | { ok: false; kind: "setup"; code: string; detail: string }
+    | { ok: false; kind: "superseded"; connectorId: string }
     | {
           ok: false;
           kind: "cleanup";
@@ -125,6 +127,7 @@ export async function createMcpConnector(
         }
         const connector = await createUserMcpConnector(owner, params, db);
         createdConnectorId = connector.id;
+        let refreshGeneration: string | undefined;
         try {
             return {
                 ok: true,
@@ -132,10 +135,12 @@ export async function createMcpConnector(
                     userId,
                     connector.id,
                     db,
+                    generation => { refreshGeneration = generation; },
                 ),
                 oauthRequired: false,
             };
         } catch (err) {
+            if (err instanceof McpRefreshSupersededError) return { ok: false, kind: "superseded", connectorId: connector.id };
             // OAuth-backed servers cannot list tools until the browser consent
             // flow completes. That is an expected intermediate state, so keep
             // the row for /oauth/start. Every other initial connection error
@@ -144,7 +149,14 @@ export async function createMcpConnector(
                 return { ok: true, connector, oauthRequired: true };
             }
             try {
-                await deleteUserMcpConnector(userId, connector.id, db);
+                // Atomically delete only the still-owned failed reservation.
+                // A newer reservation/apply/config change must never be cleaned up.
+                if (!refreshGeneration) throw new Error("Connector refresh reservation was not obtained; connector retained.");
+                const { data: deleted, error: cleanupError } = await db.from("user_mcp_connectors")
+                    .delete().eq("user_id", userId).eq("id", connector.id)
+                    .eq("refresh_generation", refreshGeneration).select("id");
+                if (cleanupError) throw cleanupError;
+                if (!deleted?.length) return { ok: false, kind: "superseded", connectorId: connector.id };
             } catch (cleanupError) {
                 // A half-installed row the user has to remove by hand: the
                 // cleanup failure is the one to see, the registration error
@@ -265,6 +277,7 @@ export async function startMcpConnectorOAuth(
 export type RefreshMcpToolsResult =
     | { ok: true; connector: unknown }
     | { ok: false; kind: "oauth_required"; code: string }
+    | { ok: false; kind: "superseded" }
     | { ok: false; kind: "refresh_failed"; error: unknown };
 
 export async function refreshMcpConnectorTools(
@@ -284,6 +297,7 @@ export async function refreshMcpConnectorTools(
         // failure. Everything else: the full error (with any embedded
         // response body) goes to the log as the cause; the user gets fixed
         // text from the route.
+        if (err instanceof McpRefreshSupersededError) return { ok: false, kind: "superseded" };
         if (err instanceof McpOAuthRequiredError) {
             return { ok: false, kind: "oauth_required", code: err.code };
         }

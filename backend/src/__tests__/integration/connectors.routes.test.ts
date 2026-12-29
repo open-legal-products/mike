@@ -3,6 +3,7 @@ import request from "supertest";
 import type { Response } from "express";
 
 const authState = vi.hoisted(() => ({ allowed: true, mfa: true }));
+const dbState = vi.hoisted(() => ({ db: {} as object }));
 
 // The connector OAuth start routes sit behind main's error posture: SDK errors
 // embed entire upstream response bodies, so the browser normally gets a fixed
@@ -23,7 +24,7 @@ const disconnectGoogleDrive = vi.fn();
 const cancelGoogleDriveOAuth = vi.fn();
 
 vi.mock("../../lib/supabase", () => ({
-    createServerSupabase: vi.fn(() => ({})),
+    createServerSupabase: vi.fn(() => dbState.db),
 }));
 
 vi.mock("../../middleware/auth", () => ({
@@ -93,8 +94,43 @@ import { GoogleDriveUnavailableError } from "../../lib/integrations/googleDrive"
 
 const ORIGINAL_API_PUBLIC_URL = process.env.API_PUBLIC_URL;
 
+function connectorCleanupDb(currentGeneration = "generation-1", error: Error | null = null) {
+    const row: Record<string, string> = {
+        user_id: "u1",
+        id: "c1",
+        refresh_generation: currentGeneration,
+    };
+    const filters: Record<string, unknown> = {};
+    const query = { delete: vi.fn(), eq: vi.fn(), select: vi.fn() };
+    query.delete.mockReturnValue(query);
+    query.eq.mockImplementation((column: string, value: unknown) => {
+        filters[column] = value;
+        return query;
+    });
+    query.select.mockImplementation(async () => ({
+        data: error ? null : Object.entries(filters).every(([key, value]) => row[key] === value)
+            ? [{ id: row.id }]
+            : [],
+        error,
+    }));
+    return { db: { from: vi.fn(() => query) }, query, filters };
+}
+
+function rejectInitialCredentialsAfterReservation() {
+    refreshUserMcpConnectorTools.mockImplementationOnce(async (
+        _userId: unknown,
+        _connectorId: unknown,
+        _db: unknown,
+        onReserved: (generation: string) => void,
+    ) => {
+        onReserved("generation-1");
+        throw new Error("Bearer token is required");
+    });
+}
+
 beforeEach(() => {
     vi.clearAllMocks();
+    dbState.db = {};
     authState.allowed = true;
     authState.mfa = true;
     mcpConnectorSetupInstructions.mockReturnValue(null);
@@ -133,11 +169,10 @@ describe("POST /user/mcp-connectors", () => {
     });
 
     it("deletes the new connector when initial credential validation fails", async () => {
+        const cleanup = connectorCleanupDb();
+        dbState.db = cleanup.db;
         createUserMcpConnector.mockResolvedValue(connector);
-        refreshUserMcpConnectorTools.mockRejectedValue(
-            new Error("Bearer token is required"),
-        );
-        deleteUserMcpConnector.mockResolvedValue(undefined);
+        rejectInitialCredentialsAfterReservation();
 
         const res = await request(app).post("/user/mcp-connectors").send({
             name: connector.name,
@@ -145,15 +180,22 @@ describe("POST /user/mcp-connectors", () => {
         });
 
         expect(res.status).toBe(400);
-        expect(deleteUserMcpConnector).toHaveBeenCalledWith("u1", "c1", {});
+        expect(cleanup.db.from).toHaveBeenCalledWith("user_mcp_connectors");
+        expect(cleanup.query.delete).toHaveBeenCalledOnce();
+        expect(cleanup.filters).toEqual({
+            user_id: "u1",
+            id: "c1",
+            refresh_generation: "generation-1",
+        });
+        expect(cleanup.query.select).toHaveBeenCalledWith("id");
+        expect(deleteUserMcpConnector).not.toHaveBeenCalled();
     });
 
     it("exposes the retained connector when failed validation cannot be cleaned up", async () => {
+        const cleanup = connectorCleanupDb("generation-1", new Error("delete failed"));
+        dbState.db = cleanup.db;
         createUserMcpConnector.mockResolvedValue(connector);
-        refreshUserMcpConnectorTools.mockRejectedValue(
-            new Error("Bearer token is required"),
-        );
-        deleteUserMcpConnector.mockRejectedValue(new Error("delete failed"));
+        rejectInitialCredentialsAfterReservation();
 
         const res = await request(app).post("/user/mcp-connectors").send({
             name: connector.name,
@@ -166,7 +208,53 @@ describe("POST /user/mcp-connectors", () => {
             connectorId: "c1",
             detail: expect.stringContaining("Remove it from Installed"),
         });
-        expect(deleteUserMcpConnector).toHaveBeenCalledWith("u1", "c1", {});
+        expect(cleanup.query.delete).toHaveBeenCalledOnce();
+        expect(cleanup.filters).toEqual({
+            user_id: "u1",
+            id: "c1",
+            refresh_generation: "generation-1",
+        });
+        expect(cleanup.query.select).toHaveBeenCalledWith("id");
+        expect(deleteUserMcpConnector).not.toHaveBeenCalled();
+    });
+
+    it("retains a connector when initial refresh never obtains a reservation", async () => {
+        const cleanup = connectorCleanupDb();
+        dbState.db = cleanup.db;
+        createUserMcpConnector.mockResolvedValue(connector);
+        refreshUserMcpConnectorTools.mockRejectedValue(new Error("discovery failed"));
+
+        const res = await request(app).post("/user/mcp-connectors").send({
+            name: connector.name,
+            serverUrl: connector.serverUrl,
+        });
+
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe("connector_cleanup_failed");
+        expect(res.body.connectorId).toBe("c1");
+        expect(cleanup.db.from).not.toHaveBeenCalled();
+        expect(deleteUserMcpConnector).not.toHaveBeenCalled();
+    });
+
+    it("does not delete a connector whose reservation has been superseded", async () => {
+        const cleanup = connectorCleanupDb("newer-generation");
+        dbState.db = cleanup.db;
+        createUserMcpConnector.mockResolvedValue(connector);
+        rejectInitialCredentialsAfterReservation();
+
+        const res = await request(app).post("/user/mcp-connectors").send({
+            name: connector.name,
+            serverUrl: connector.serverUrl,
+        });
+
+        expect(res.status).toBe(409);
+        expect(cleanup.filters).toEqual({
+            user_id: "u1",
+            id: "c1",
+            refresh_generation: "generation-1",
+        });
+        expect(cleanup.query.select).toHaveBeenCalledWith("id");
+        expect(deleteUserMcpConnector).not.toHaveBeenCalled();
     });
 
     it("keeps the new connector when OAuth authorization is required", async () => {

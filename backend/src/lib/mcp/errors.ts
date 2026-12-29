@@ -1,6 +1,21 @@
 import { AppError } from "../appError";
 import { mcpEndpointHintProviderFor } from "./providers";
 
+/** A newer DB reservation or configuration superseded this discovery. */
+export class McpRefreshSupersededError extends Error {
+    readonly code = "mcp_refresh_superseded";
+    constructor() { super("A newer connector refresh superseded this discovery."); this.name = "McpRefreshSupersededError"; }
+}
+
+/** OAuth exchange committed; only the following catalogue refresh failed. */
+export class McpOAuthCatalogueError extends Error {
+    readonly authorizationSaved = true;
+    constructor(readonly connectorId: string, cause: unknown) {
+        super("Authorization saved, but connector tools could not be refreshed.", { cause });
+        this.name = "McpOAuthCatalogueError";
+    }
+}
+
 const MAX_MCP_ERROR_MESSAGE_CHARS = 2_000;
 const POST_ERROR_MARKER = "Error POSTing to endpoint:";
 

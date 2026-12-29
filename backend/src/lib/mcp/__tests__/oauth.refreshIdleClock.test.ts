@@ -32,7 +32,7 @@ describe("refreshing an MCP connector's OAuth token", () => {
         const refresh = encryptString("stored-refresh-token");
         const { db, tables } = makeFakeOAuthDb({
             user_mcp_connectors: [
-                { id: CONNECTOR_ID, auth_type: "oauth", updated_at: LAST_CHANGED, last_used_at: LAST_CHANGED },
+                { id: CONNECTOR_ID, auth_type: "oauth", updated_at: LAST_CHANGED, last_used_at: LAST_CHANGED, encrypted_auth_config: "retained-encrypted-headers", auth_config_iv: "retained-iv", auth_config_tag: "retained-tag" },
             ],
             user_mcp_oauth_tokens: [
                 {
@@ -65,6 +65,9 @@ describe("refreshing an MCP connector's OAuth token", () => {
             auth_type: "oauth",
             updated_at: LAST_CHANGED,
             last_used_at: LAST_CHANGED,
+            encrypted_auth_config: "retained-encrypted-headers",
+            auth_config_iv: "retained-iv",
+            auth_config_tag: "retained-tag",
         });
     });
 });
