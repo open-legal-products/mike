@@ -7,8 +7,9 @@ import { setOperation } from "../../lib/observability/sentry";
 import {
   buildContentDisposition,
   createFileReadStream,
-  getSignedUploadUrl,
+  getSignedUpload,
   headFile,
+  type SignedUpload,
   storageEnabled,
 } from "../../lib/storage";
 import {
@@ -286,9 +287,9 @@ playbooksRouter.post(
         res.locals.userId as string,
       )}${crypto.randomUUID()}.${fileType}`;
       const contentType = PLAYBOOK_IMPORT_CONTENT_TYPES[fileType];
-      let uploadUrl: string | null;
+      let upload: SignedUpload | null;
       try {
-        uploadUrl = await getSignedUploadUrl(
+        upload = await getSignedUpload(
           storageKey,
           contentType,
           sizeBytes,
@@ -299,13 +300,14 @@ playbooksRouter.post(
         // store's code, answered as the same 503 as an unconfigured store.
         return void sendInternalError(res, error, 503);
       }
-      if (!uploadUrl) {
+      if (!upload) {
         return void res
           .status(503)
           .json({ detail: "Could not prepare the upload. Please try again." });
       }
       res.status(201).json({
-        uploadUrl,
+        uploadUrl: upload.url,
+        uploadHeaders: upload.headers,
         storageKey,
         contentType,
         expiresInSeconds: UPLOAD_URL_TTL_SECONDS,
@@ -582,9 +584,9 @@ playbooksRouter.post(
       const storageKey = `${playbookSourceUploadPrefix(
         res.locals.userId as string,
       )}${crypto.randomUUID()}.${fileType}`;
-      let uploadUrl: string | null;
+      let upload: SignedUpload | null;
       try {
-        uploadUrl = await getSignedUploadUrl(
+        upload = await getSignedUpload(
           storageKey,
           contentType,
           sizeBytes,
@@ -595,13 +597,14 @@ playbooksRouter.post(
         // store's code, answered as the same 503 as an unconfigured store.
         return void sendInternalError(res, error, 503);
       }
-      if (!uploadUrl) {
+      if (!upload) {
         return void res
           .status(503)
           .json({ detail: "Could not prepare the upload. Please try again." });
       }
       res.status(201).json({
-        uploadUrl,
+        uploadUrl: upload.url,
+        uploadHeaders: upload.headers,
         storageKey,
         contentType,
         expiresInSeconds: UPLOAD_URL_TTL_SECONDS,

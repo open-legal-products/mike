@@ -350,6 +350,14 @@ describe("runtime authentication configuration", () => {
       ).toThrow(/R2_SECRET_ACCESS_KEY is RustFS's published default/);
     });
 
+    it("names the setting in use", () => {
+      expect(() =>
+        validateRuntimeConfiguration(
+          compose({ S3_PUBLIC_ENDPOINT_URL: "https://storage.firm.example", S3_SECRET_ACCESS_KEY: "rustfsadmin" }),
+        ),
+      ).toThrow(/S3_SECRET_ACCESS_KEY is RustFS's published default/);
+    });
+
     it("refuses it without a public endpoint when the internal one is not loopback", () => {
       expect(() => validateRuntimeConfiguration(compose({}))).toThrow(
         /R2_SECRET_ACCESS_KEY/,
@@ -592,6 +600,16 @@ describe("storagePublicEndpointWarnings", () => {
     ["https://mike.firm.example", "https://mike.firm.example"],
   ])("is quiet for FRONTEND_URL %s with public storage %s", (frontend, endpoint) => {
     expect(at(frontend, endpoint)).toEqual([]);
+  });
+
+  it("is quiet when another driver keeps the files", () => {
+    expect(
+      storagePublicEndpointWarnings({
+        STORAGE_DRIVER: "azure",
+        FRONTEND_URL: "https://mike.firm.example",
+        S3_PUBLIC_ENDPOINT_URL: "http://localhost:9000",
+      } as NodeJS.ProcessEnv),
+    ).toEqual([]);
   });
 });
 

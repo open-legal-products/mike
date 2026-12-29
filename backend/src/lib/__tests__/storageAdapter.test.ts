@@ -102,14 +102,24 @@ describe("setStorageAdapter", () => {
     storage.setStorageAdapter(adapter);
 
     await expect(
-      storage.getSignedUploadUrl("k", "application/pdf", 2048),
-    ).resolves.toBe("https://signed.example.test/put");
+      storage.getSignedUpload("k", "application/pdf", 2048),
+    ).resolves.toEqual({
+      url: "https://signed.example.test/put",
+      headers: { "Content-Type": "application/pdf" },
+    });
     expect(adapter.getSignedUploadUrl).toHaveBeenCalledWith(
       "k",
       "application/pdf",
       2048,
       900,
     );
+  });
+
+  it("hands out the store's own upload headers with the URL", async () => {
+    storage.setStorageAdapter(fakeAdapter({ signedUploadHeaders: { "x-ms-blob-type": "BlockBlob" } }));
+    await expect(storage.getSignedUpload("k", "application/pdf", 2048)).resolves.toMatchObject({
+      headers: { "Content-Type": "application/pdf", "x-ms-blob-type": "BlockBlob" },
+    });
   });
 
   it("updates the live storageEnabled binding", () => {
@@ -173,7 +183,7 @@ describe("not-configured degradation (shared policy)", () => {
     await expect(storage.headFile("k")).resolves.toBeNull();
     await expect(storage.getSignedUrl("k")).resolves.toBeNull();
     await expect(
-      storage.getSignedUploadUrl("k", "text/plain", 1),
+      storage.getSignedUpload("k", "text/plain", 1),
     ).resolves.toBeNull();
     await expect(storage.deleteFile("k")).resolves.toBeUndefined();
     expect(adapter.downloadFile).not.toHaveBeenCalled();
@@ -206,7 +216,7 @@ describe("not-configured degradation (shared policy)", () => {
       kind: "storage.signed_url_failed",
     });
     await expect(
-      storage.getSignedUploadUrl("k", "text/plain", 1),
+      storage.getSignedUpload("k", "text/plain", 1),
     ).rejects.toMatchObject({ kind: "storage.signed_url_failed" });
     expect(log).not.toHaveBeenCalled();
     log.mockRestore();

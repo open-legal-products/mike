@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   copyFile: vi.fn(),
   deleteFile: vi.fn(),
-  getSignedUploadUrl: vi.fn(),
+  getSignedUpload: vi.fn(),
   headFile: vi.fn(),
   rpc: vi.fn(),
   session: null as Record<string, unknown> | null,
@@ -120,7 +120,7 @@ const { StorageOperationError } = vi.hoisted(() => {
 vi.mock("../../lib/storage", () => ({
   StorageOperationError,
   storageEnabled: true,
-  getSignedUploadUrl: mocks.getSignedUploadUrl,
+  getSignedUpload: mocks.getSignedUpload,
   copyFile: mocks.copyFile,
   deleteFile: mocks.deleteFile,
   deleteFileBestEffort: (key: string) =>
@@ -176,9 +176,7 @@ describe("upload session completion", () => {
     ];
     mocks.copyFile.mockResolvedValue(undefined);
     mocks.deleteFile.mockResolvedValue(undefined);
-    mocks.getSignedUploadUrl.mockResolvedValue(
-      "https://upload.example/refreshed",
-    );
+    mocks.getSignedUpload.mockResolvedValue({ url: "https://upload.example/refreshed", headers: { "Content-Type": "application/pdf" } });
     mocks.rpc.mockImplementation(async (name: string) =>
       name === "queue_upload_session_file_processing"
         ? { data: "job-1", error: null }
@@ -331,7 +329,7 @@ describe("upload session completion", () => {
       method: "PUT",
       url: "https://upload.example/refreshed",
     });
-    expect(mocks.getSignedUploadUrl).toHaveBeenCalledWith(
+    expect(mocks.getSignedUpload).toHaveBeenCalledWith(
       "staging-key",
       "application/pdf",
       4,

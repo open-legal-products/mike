@@ -58,7 +58,7 @@ steps manually:
    Shell variables override `.env` for CI and deployment.
 
    When the backend uses local object storage, also set
-   `R2_PUBLIC_ENDPOINT_URL=https://localhost:3200` in `backend/.env`. Signed
+   `S3_PUBLIC_ENDPOINT_URL=https://localhost:3200` in `backend/.env`. Signed
    upload and download URLs then stay HTTPS in the Word task pane and webpack
    forwards the configured bucket path to `OBJECT_STORAGE_PROXY_TARGET` without changing
    the signed host header.

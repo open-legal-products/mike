@@ -161,14 +161,15 @@ describe("filesystem storage driver", () => {
     expect(Buffer.concat(chunks).toString()).toBe("streamed bytes");
   });
 
-  it("getSignedUploadUrl mints a redeemable PUT capability", async () => {
+  it("getSignedUpload mints a redeemable PUT capability", async () => {
     const storage = await loadFsStorage(root);
-    const url = await storage.getSignedUploadUrl(
+    const upload = await storage.getSignedUpload(
       "uploads/s1/f1.pdf",
       "application/pdf",
       5,
       900,
     );
+    const url = upload?.url;
     expect(url).toMatch(
       /^http:\/\/localhost:3001\/download\/signed\/[\w-]+\.[\w-]+$/,
     );

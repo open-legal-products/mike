@@ -64,7 +64,7 @@ fi
 if [ -z "${API_PUBLIC_URL:-}" ] && [ -n "${FRONTEND_URL:-}" ]; then
   export API_PUBLIC_URL="${FRONTEND_URL%/}/api"
 fi
-if [ -z "${STORAGE_DRIVER:-}" ] && [ -z "${R2_ENDPOINT_URL:-}" ]; then
+if [ -z "${STORAGE_DRIVER:-}" ] && [ -z "${S3_ENDPOINT_URL:-}${R2_ENDPOINT_URL:-}" ]; then
   export STORAGE_DRIVER=supabase
 fi
 bucket="${SUPABASE_STORAGE_BUCKET:-mike}"

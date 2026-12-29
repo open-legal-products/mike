@@ -238,7 +238,7 @@ jobs:
       # Object storage. Three specs upload a document (tabular-review row,
       # project-folder fixture) and assert the result renders; those uploads go
       # through backend/src/lib/storage.ts, an S3-compatible client that only
-      # ENABLES when R2_ENDPOINT_URL + R2_ACCESS_KEY_ID + R2_SECRET_ACCESS_KEY are
+      # ENABLES when S3_ENDPOINT_URL + S3_ACCESS_KEY_ID + S3_SECRET_ACCESS_KEY are
       # set (region "auto", forcePathStyle true — S3-compatible as written).
       # With no storage the upload endpoint 5xxs and the row never appears. A
       # A `docker run` (not a `services:` container) keeps storage startup and
@@ -387,10 +387,10 @@ jobs:
             echo "RATE_LIMIT_AUTH_MFA_MAX=100000"
             echo "RATE_LIMIT_AUTH_MFA_USER_MAX=100000"
             # Point the S3-compatible storage adapter at the RustFS container above.
-            echo "R2_ENDPOINT_URL=http://localhost:9000"
-            echo "R2_ACCESS_KEY_ID=rustfsadmin"
-            echo "R2_SECRET_ACCESS_KEY=rustfsadmin"
-            echo "R2_BUCKET_NAME=mike"
+            echo "S3_ENDPOINT_URL=http://localhost:9000"
+            echo "S3_ACCESS_KEY_ID=rustfsadmin"
+            echo "S3_SECRET_ACCESS_KEY=rustfsadmin"
+            echo "S3_BUCKET_NAME=mike"
             # Keep the release-job fixture reproducible even when the source
             # repository's main branch changes independently of this PR.
             echo "MIKE_SKILLS_REF=ce62e6a2d3f47e1d3567a4f2edc61898cfe9e78a"

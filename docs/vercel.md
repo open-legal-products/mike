@@ -64,7 +64,7 @@ step is idempotent:
   migration with `backend/scripts/migrate.sh`. A redeploy of a newer Mike
   migrates the database the same way.
 - It creates the private `mike` Storage bucket and selects the Supabase
-  Storage driver (`STORAGE_DRIVER=supabase`), unless `R2_ENDPOINT_URL` is set.
+  Storage driver (`STORAGE_DRIVER=supabase`), unless `S3_ENDPOINT_URL` is set.
 - It generates `DOWNLOAD_SIGNING_SECRET` and `USER_API_KEYS_ENCRYPTION_SECRET`
   once and keeps them in the table `mike_deploy.secrets`, in a schema that the
   Supabase API does not expose. That table exists only on Vercel deployments:
@@ -152,6 +152,6 @@ the button appears on the login page within a minute, with no redeploy.
    for all environments.
 3. Deploy to production and open the URL to create the first account.
 
-To use an S3-compatible bucket instead of Supabase Storage, set the `R2_*`
+To use an S3-compatible bucket instead of Supabase Storage, set the `S3_*`
 variables described in [Environment](deployment.md#environment) and its
 [CORS policy](deployment.md#object-storage-cors-for-direct-uploads).

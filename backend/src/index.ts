@@ -23,6 +23,7 @@ import {
   storagePublicEndpointWarnings,
   validateRuntimeConfiguration,
 } from "./lib/runtimeConfig";
+import { storageConfigurationWarnings } from "./lib/storageSettings";
 import {
   startAllWorkers,
   stopAllWorkers,
@@ -59,7 +60,10 @@ async function validateBootConfiguration(): Promise<void> {
   try {
     validateRuntimeConfiguration();
     validateMailConfiguration();
-    for (const warning of storagePublicEndpointWarnings()) {
+    for (const warning of [
+      ...storageConfigurationWarnings(),
+      ...storagePublicEndpointWarnings(),
+    ]) {
       log.warn(tpl`[storage] ${warning}`);
     }
     for (const warning of extractionLauncherWarnings()) {

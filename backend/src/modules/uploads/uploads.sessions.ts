@@ -25,7 +25,7 @@ import {
   deleteFile,
   deleteFileBestEffort,
   deleteFilesBestEffort,
-  getSignedUploadUrl,
+  getSignedUpload,
   headFile,
   StorageOperationError,
 } from "../../lib/storage";
@@ -97,7 +97,7 @@ async function signPendingFiles(
   const ttl = signedUrlTtl(expiresAt);
   return await Promise.all(
     files.map(async (file) => {
-      const url = await getSignedUploadUrl(
+      const upload = await getSignedUpload(
         file.staging_storage_path,
         file.content_type,
         file.expected_size_bytes,
@@ -105,7 +105,7 @@ async function signPendingFiles(
       );
       // A signing failure throws from storage.ts with its cause; null only
       // means the store is not configured.
-      if (!url)
+      if (!upload)
         throw new AppError(
           "storage.signed_url_failed",
           "Failed to create signed upload URL",
@@ -114,11 +114,11 @@ async function signPendingFiles(
         ...publicFile(file),
         upload: {
           method: "PUT" as const,
-          url,
+          url: upload.url,
           // Content-Length is part of the signature but is deliberately absent
           // here: browsers set it from the body and refuse a manual override,
           // so a wrong-size body fails signature validation at the store.
-          headers: { "Content-Type": file.content_type },
+          headers: upload.headers,
           expires_at: new Date(Date.now() + ttl * 1000).toISOString(),
         },
       };

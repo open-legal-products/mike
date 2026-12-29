@@ -73,8 +73,15 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   // sign people in and change how they do, and find and delete an account.
   MIKE_AUTH_DATABASE_URL: API,
   MIKE_ACCOUNTS_DATABASE_URL: SERVING,
+  S3_ACCESS_KEY_ID: DATA,
+  S3_SECRET_ACCESS_KEY: DATA,
+  // The older names of the two above (lib/storageSettings.ts).
   R2_ACCESS_KEY_ID: DATA,
   R2_SECRET_ACCESS_KEY: DATA,
+  AZURE_STORAGE_CONNECTION_STRING: DATA,
+  // A key file's path, read by Google's own libraries: file storage
+  // (STORAGE_DRIVER=gcs) in every role, Vertex AI in the serving ones.
+  GOOGLE_APPLICATION_CREDENTIALS: DATA,
   REDIS_URL: SERVING,
 
   // Browser sessions and the Word add-in sign-in handoff: only the API
