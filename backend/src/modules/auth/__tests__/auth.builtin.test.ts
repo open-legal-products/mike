@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import express from "express";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -87,6 +88,17 @@ describe("auth routes the built-in sign-in serves only once they are set up", ()
       await request(app).get("/auth/callback/google?code=x&state=y"), await request(app).get("/auth/sso/saml2/sp/metadata?providerId=x"),
       await request(app).post("/auth/sso/saml2/sp/acs/x").type("form").send({ SAMLResponse: "x" }),
     ]) expect(answer.status).toBe(404);
+  });
+});
+
+describe("a company login's answer", () => {
+  // Anybody can post one. A small compressed body that unpacks to megabytes is refused unread.
+  it("is not unpacked when it arrives compressed", async () => {
+    const body = gzipSync(`SAMLResponse=${"A".repeat(300 * 1024)}`);
+    const answer = await request(app).post("/auth/sso/saml2/sp/acs/x")
+      .set("Content-Type", "application/x-www-form-urlencoded").set("Content-Encoding", "gzip").send(body);
+    expect(answer.status).toBe(415);
+    expect(reached).not.toHaveBeenCalled();
   });
 });
 

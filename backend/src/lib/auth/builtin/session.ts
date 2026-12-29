@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Request, Response } from "express";
 import { clearProofCookie, nextLogin, readProofCookie, readSessionCookie, writeProofCookie, writeSessionCookie } from "../../authSession";
-import { signUpClosed } from "../../runtimeConfig";
+import { authSessionMaxMs, signUpClosed } from "../../runtimeConfig";
 import { sendsAuthMail } from "../driver";
 import type { AssuranceAnswer, RequestAuth, SessionAuth, SessionClient, SessionUser } from "../types";
 import { ask, sealedToken } from "./betterAuth";
@@ -59,6 +59,13 @@ async function userOf(row: Row): Promise<BuiltinUser> {
 async function sessionOf(token: string): Promise<Live> {
   const found = TOKEN.test(token) ? await ask(({ auth }) => auth.api.getSession({ headers: headersOf(token) })) : null;
   if (!found) throw sessionOver();
+  // Better Auth ends a session nobody uses. One in use it would keep for good,
+  // and with it a copy of its token. A new password or an authenticator's code
+  // begins a new session, so whoever can give those is not sent away by this.
+  if (Date.now() - new Date(found.session.createdAt).getTime() > authSessionMaxMs()) {
+    await ask(({ internalAdapter }) => internalAdapter.deleteSession(token));
+    throw sessionOver();
+  }
   return { token, aal: found.session.aal === "aal2" ? "aal2" : "aal1", since: found.session.createdAt, user: await userOf(found.user) };
 }
 const accountOf = async (userId: string) => {

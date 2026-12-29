@@ -16,6 +16,7 @@ import {
   uploadSessionRateLimitConfiguration,
   validateRuntimeConfiguration,
   validateWorkerConfiguration,
+  authSessionMaxMs,
 } from "../runtimeConfig";
 
 const validProduction = {
@@ -36,6 +37,37 @@ const SUPABASE_DEMO_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0";
 const SUPABASE_DEMO_SERVICE_ROLE_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU";
+
+describe("how long a session of the built-in sign-in lasts at most", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  it("is 30 days unless a number of days is given", () => {
+    for (const value of [undefined, "", " "]) expect(authSessionMaxMs({ AUTH_SESSION_MAX_DAYS: value }), String(value)).toBe(30 * DAY);
+    for (const value of ["1", " 7 ", "90", "9999"]) expect(authSessionMaxMs({ AUTH_SESSION_MAX_DAYS: value }), value).toBe(Number(value) * DAY);
+  });
+
+  it("never becomes endless by a value that is no number of days", () => {
+    for (const value of ["0", "-1", "1.5", "forever", "10000", "Infinity"]) expect(authSessionMaxMs({ AUTH_SESSION_MAX_DAYS: value }), value).toBe(30 * DAY);
+  });
+
+  it("is refused at startup when it is no number of days, only with the built-in sign-in", () => {
+    const refusal = /AUTH_SESSION_MAX_DAYS must be a number of days from 1 to 9999/;
+    const problems = (env: NodeJS.ProcessEnv) => {
+      try {
+        validateRuntimeConfiguration(env);
+        return "";
+      } catch (error) {
+        return (error as Error).message;
+      }
+    };
+    for (const value of ["0", "-1", "1.5", "forever", "10000"]) {
+      expect(problems({ ...validProduction, AUTH_DRIVER: "builtin", AUTH_SESSION_MAX_DAYS: value }), value).toMatch(refusal);
+      expect(problems({ ...validProduction, AUTH_SESSION_MAX_DAYS: value }), value).not.toMatch(refusal);
+    }
+    for (const value of [undefined, "", "1", "90"]) {
+      expect(problems({ ...validProduction, AUTH_DRIVER: "builtin", AUTH_SESSION_MAX_DAYS: value }), String(value)).not.toMatch(refusal);
+    }
+  });
+});
 
 describe("proxies in front of the API", () => {
   it("counts none when told so, which used to be read as one", () => {

@@ -234,6 +234,18 @@ export function authSessionSecret(env: NodeJS.ProcessEnv = process.env): string 
   return secret;
 }
 
+/**
+ * How long a session of the built-in sign-in lasts at most, however much it is
+ * used: after this the person logs in again. Without it a token somebody copied
+ * would work for as long as they kept using it. Startup refuses a value that is
+ * not a number of days; here it only falls back.
+ */
+export const AUTH_SESSION_MAX_DAYS_DEFAULT = 30;
+export function authSessionMaxMs(env: NodeJS.ProcessEnv = process.env): number {
+  const days = env.AUTH_SESSION_MAX_DAYS?.trim() ?? "";
+  return (/^[1-9]\d{0,3}$/.test(days) ? Number(days) : AUTH_SESSION_MAX_DAYS_DEFAULT) * 24 * 60 * 60 * 1000;
+}
+
 /** The built-in sign-in's login for sessions, passwords and authenticators (lib/auth/builtin/betterAuth.ts). */
 export function authDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   return connectionUrl("MIKE_AUTH_DATABASE_URL", env.MIKE_AUTH_DATABASE_URL, "mike_auth", "AUTH_DRIVER=builtin");
@@ -594,6 +606,13 @@ export function validateRuntimeConfiguration(
         "TRUST_PROXY_HOPS must be the number of proxies in front of the backend, 0 for none",
       );
     }
+  }
+
+  const sessionDays = env.AUTH_SESSION_MAX_DAYS?.trim() ?? "";
+  if (builtinAuth && sessionDays && !/^[1-9]\d{0,3}$/.test(sessionDays)) {
+    errors.push(
+      `AUTH_SESSION_MAX_DAYS must be a number of days from 1 to 9999: how long a session lasts at most. Empty, ${AUTH_SESSION_MAX_DAYS_DEFAULT}`,
+    );
   }
 
   if (env.AUTH_HANDOFF_ENCRYPTION_SECRET?.trim()) {

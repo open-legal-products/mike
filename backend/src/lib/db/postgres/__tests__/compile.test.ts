@@ -170,6 +170,26 @@ describe("writes", () => {
   });
 });
 
+describe("a write without a filter", () => {
+  // It would write every row of the table. Supabase's `safeupdate` refuses it too.
+  it.each<[string, string, (db: Db) => PromiseLike<{ error: any; status: number }>]>([
+    ["update", "UPDATE", (db) => db.from("projects").update({ name: "x" })],
+    ["update, returned", "UPDATE", (db) => db.from("projects").update({ name: "x" }).select("id")],
+    ["delete", "DELETE", (db) => db.from("projects").delete()],
+    ["delete, returned", "DELETE", (db) => db.from("projects").delete().select("id").maybeSingle()],
+  ])("refuses an %s, without sending anything", async (_, verb, chain) => {
+    const { db, sent } = fakeDb();
+    const { error, status } = await chain(db);
+    expect({ code: error?.code, message: error?.message, status }).toEqual({ code: "21000", message: `${verb} requires a WHERE clause`, status: 400 });
+    expect(sent).toEqual([]);
+  });
+
+  it("still sends an update that sets nothing, and an insert", async () => {
+    await sqlOf((db) => db.from("projects").update({ name: undefined }));
+    await sqlOf((db) => db.from("projects").insert({ name: "x" }));
+  });
+});
+
 describe("rpc", () => {
   const args = (columns: string) => `pg_catalog.json_to_record($1::json) AS pgrst_body(${columns})`;
   /** The function as the catalog knew it, or nothing is called. */
