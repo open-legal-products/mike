@@ -96,14 +96,14 @@ export function storageConfigurationWarnings(
   switch (storageDriver(env)) {
     case "azure":
       return [
-        "STORAGE_DRIVER=azure is incomplete and has not been tested against a real Azure account. Read its limits before keeping real documents in it (docs/deployment.md).",
+        "STORAGE_DRIVER=azure is experimental and has not been tested against a real Azure account. Read its limits before keeping real documents in it (docs/deployment.md).",
         ...(hasAzureAccountKey(env.AZURE_STORAGE_CONNECTION_STRING)
           ? []
           : ["File storage is off: STORAGE_DRIVER=azure needs AZURE_STORAGE_CONNECTION_STRING, with an AccountKey in it."]),
       ];
     case "gcs":
       return [
-        "STORAGE_DRIVER=gcs is incomplete and has not been tested against a real Google Cloud project. Read its limits before keeping real documents in it (docs/deployment.md).",
+        "STORAGE_DRIVER=gcs is experimental and has not been tested against a real Google Cloud project. Read its limits before keeping real documents in it (docs/deployment.md).",
         ...(env.GCS_BUCKET_NAME?.trim()
           ? []
           : ["File storage is off: STORAGE_DRIVER=gcs needs GCS_BUCKET_NAME."]),

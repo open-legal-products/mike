@@ -901,8 +901,8 @@ bucket or container must already exist and be private.
 | --- | --- | --- |
 | `s3`, or empty | Any S3-compatible service: Amazon S3, Cloudflare R2, MinIO, RustFS | `S3_*`, below |
 | `supabase` | A bucket of the Supabase project | `SUPABASE_STORAGE_BUCKET` |
-| `azure` | Azure Blob Storage. **Incomplete** | [Azure Blob Storage](#azure-blob-storage) |
-| `gcs` | Google Cloud Storage. **Incomplete** | [Google Cloud Storage](#google-cloud-storage) |
+| `azure` | Azure Blob Storage. **Experimental** | [Azure Blob Storage](#azure-blob-storage) |
+| `gcs` | Google Cloud Storage. **Experimental** | [Google Cloud Storage](#google-cloud-storage) |
 
 The desktop app uses a fifth, `fs`, which keeps files on its own disk. Changing
 the driver, the bucket or the container does not move files that are already
@@ -931,7 +931,7 @@ in an env file there, except `S3_PUBLIC_ENDPOINT_URL` in the compose-root
 
 #### Azure Blob Storage
 
-> **Incomplete.** It has run only against Microsoft's local emulator, never a
+> **Experimental.** It has run only against Microsoft's local emulator, never a
 > real Azure account. Try it with test files before real documents.
 
 ```bash
@@ -956,7 +956,7 @@ What it does not do:
 
 #### Google Cloud Storage
 
-> **Incomplete.** It has run only against a local emulator that does not check
+> **Experimental.** It has run only against a local emulator that does not check
 > signatures, never a real Google Cloud project. Try it with test files before
 > real documents.
 

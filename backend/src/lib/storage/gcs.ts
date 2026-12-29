@@ -1,7 +1,7 @@
 /**
  * Google Cloud Storage adapter (`STORAGE_DRIVER=gcs`).
  *
- * INCOMPLETE: tested against an emulator (fake-gcs-server) only, which does
+ * EXPERIMENTAL: tested against an emulator (fake-gcs-server) only, which does
  * not check signatures. What is missing is listed in docs/deployment.md,
  * "Google Cloud Storage".
  *

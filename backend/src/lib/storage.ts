@@ -5,7 +5,7 @@
  * (./storage/adapter.ts); the default is the S3-protocol adapter
  * (./storage/s3.ts — Cloudflare R2, RustFS, MinIO, Amazon S3); STORAGE_DRIVER
  * selects ./storage/filesystem.ts ("fs"), ./storage/supabase.ts ("supabase"),
- * or the incomplete ./storage/azure.ts ("azure") and ./storage/gcs.ts ("gcs")
+ * or the experimental ./storage/azure.ts ("azure") and ./storage/gcs.ts ("gcs")
  * instead. This module owns the
  * policy every backend shares: not-configured degradation (reads return
  * null/empty, writes throw), error logging, StorageOperationError wrapping,

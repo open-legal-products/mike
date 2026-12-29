@@ -58,14 +58,14 @@ describe("storageConfigurationWarnings", () => {
     expect(warn({ S3_ENDPOINT_URL: "https://amazonaws.com.evil.test" })).toEqual([]);
   });
 
-  it("says that Azure and Google storage are incomplete, and when they are off", () => {
+  it("says that Azure and Google storage are experimental, and when they are off", () => {
     const AZURE_STORAGE_CONNECTION_STRING = "AccountName=a;AccountKey=PRIVATE";
     expect(warn({ STORAGE_DRIVER: "azure", AZURE_STORAGE_CONNECTION_STRING })).toEqual([
-      expect.stringMatching(/azure is incomplete/),
+      expect.stringMatching(/azure is experimental/),
     ]);
     expect(warn({ STORAGE_DRIVER: "azure" })).toHaveLength(2);
     expect(warn({ STORAGE_DRIVER: "gcs", GCS_BUCKET_NAME: "b" })).toEqual([
-      expect.stringMatching(/gcs is incomplete/),
+      expect.stringMatching(/gcs is experimental/),
     ]);
     expect(warn({ STORAGE_DRIVER: "gcs" })).toHaveLength(2);
   });

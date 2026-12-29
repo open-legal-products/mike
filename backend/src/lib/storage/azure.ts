@@ -1,7 +1,7 @@
 /**
  * Azure Blob Storage adapter (`STORAGE_DRIVER=azure`).
  *
- * INCOMPLETE: tested against Microsoft's emulator (Azurite) only. What is
+ * EXPERIMENTAL: tested against Microsoft's emulator (Azurite) only. What is
  * missing is listed in docs/deployment.md, "Azure Blob Storage".
  *
  * Required env vars:
