@@ -56,8 +56,9 @@ release 2.3.0 and upgraded, which goes on through the data API.
 
 What has not:
 
-- **Google itself and real identity providers.** Google sign-in and company logins
-  were tested against stand-ins written from their specifications.
+- **Google itself, Okta, Microsoft Entra and Google Workspace.** Google sign-in was tested
+  against a stand-in written from its specification, and company logins against that, a
+  real Keycloak and Mock SAML.
 - **A pooler in transaction mode**, such as PgBouncer or Supabase's on port 6543.
 - **TLS to a real server.** The settings below are the `pg` package's.
 - **Managed Postgres.** The backend's login needs `BYPASSRLS`, and a server whose
@@ -98,13 +99,38 @@ pending and opens the backend's login, and then the backend starts.
   it in the database first (`alter role postgres password '...'`).
 - **Keep the major version and the Debian release** of the image for the life of
   the data. Another major version cannot read it, and another Debian may sort text
-  differently, which breaks indexes. Moving to another one means a dump and a
-  restore.
+  differently, which breaks indexes. Moving to another one means a
+  [dump and a restore](#back-up-and-restore).
 - **An upgrade closes the backend's login until its migrations are through**,
   because a new table can come with more rights than the backend may have. If one
   fails, the login stays closed, and a backend that was still running loses its
   data too, until a start gets through. `docker compose logs db-init` names the
   migration.
+
+### Back up and restore
+
+Use `pg_dumpall`. `pg_dump` leaves out the logins, so on an empty server it restores
+the data without anybody's rights to it, and the backend refuses to start.
+
+```bash
+docker compose exec -T db pg_dumpall -U postgres -h 127.0.0.1 > mike.sql
+```
+
+Into a new install, with the old one's `.env` and `backend/.env`, before its first
+full start:
+
+```bash
+docker compose up -d --wait db
+# A new database answers on its own socket a moment before it does on the network.
+until docker compose exec -T db pg_isready -q -h 127.0.0.1; do sleep 1; done
+docker compose exec -T db psql -U postgres -h 127.0.0.1 < mike.sql
+docker compose up -d
+```
+
+`role "postgres" already exists` is the one error to expect: `psql` goes on after an
+error, so read what it printed before the last command. The file holds password
+hashes and everybody's data: keep it as safe as the database. It does not hold the
+uploaded files, which are in the object store.
 
 ### Installs from before
 
@@ -379,6 +405,14 @@ opens on `/setup`, and whoever is there first makes one, without a mailed link. 
 as soon as Mike is up. Of several who try at once one succeeds. The account has no
 rights over later ones, and its address counts as confirmed, because nothing could
 have been shared with it yet.
+
+Whoever reaches `/setup` before you gets that account, with any address they type,
+and can use the model keys of `backend/.env`. Keep a new install off the internet
+until you have yours. If `/setup` is gone when you first open it, somebody else was
+there: `npm run stack:down -- --purge`, and begin again. Afterwards empty
+`MIKE_FIRST_RUN_SETUP` in the root `.env`, because `/setup` opens again if the last
+account is ever deleted. Under Compose the root `.env` wins over `backend/.env`, for
+this and for `AUTH_SIGNUP_DISABLED`.
 
 Later accounts sign up by email or with Google, come from a company login, or are
 [made by you](#accounts). `AUTH_SIGNUP_DISABLED=true` closes the first two, and leaves

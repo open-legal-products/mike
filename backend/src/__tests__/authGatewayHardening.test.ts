@@ -78,8 +78,6 @@ describe("bundled Auth configuration", () => {
     // A bare number is GoTrue's hourly fixed window ("N/duration" would be a
     // token bucket refilling one message per duration).
     expect(auth.GOTRUE_RATE_LIMIT_EMAIL_SENT).toBe("${GOTRUE_RATE_LIMIT_EMAIL_SENT:-100}");
-    const envExample = readFileSync(path.join(repoRoot, ".env.example"), "utf8");
-    expect(envExample).toMatch(/^GOTRUE_RATE_LIMIT_EMAIL_SENT=$/m);
   });
 });
 

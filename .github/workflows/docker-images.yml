@@ -170,6 +170,20 @@ jobs:
           test ! -s stderr.txt
           echo "$policy" | jq -e '.CORSRules[0].AllowedOrigins == ["https://mike.example.com","https://word.example.com"]'
 
+      # docker-compose.yml serves new installs, on plain Postgres, and older
+      # ones, on Supabase's image, from one file. Start a new one from this
+      # image, and upgrade one made with the last release that had only the
+      # older kind, with an account and its data. Nothing else in CI runs
+      # Compose.
+      - name: New and older Compose installs with the built backend image
+        if: matrix.image == 'backend'
+        # Read-only, as in desktop.yml: for the skill catalog's public repository.
+        env:
+          MIKE_SKILLS_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          docker tag mike-backend:ci mike-compose-test/mike-backend:ci
+          MIKE_IMAGE_REPO=mike-compose-test MIKE_IMAGE_TAG=ci bash scripts/compose-db.test.sh
+
       # The backend image runs as mike-backend, and starts the parser and
       # LibreOffice (inside its jail) as mike-parser through a setuid helper
       # (backend/office/as-parser.c). Convert and parse a real DOCX and check,

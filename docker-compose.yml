@@ -1,8 +1,20 @@
 # MikeOSS — full local stack, one `docker compose up`. No external accounts.
-# Supabase is embedded (db + auth + rest + gateway); storage is RustFS.
-# The only thing you must supply is one model API key in backend/.env.
+# Postgres, sign-in and storage (RustFS) are embedded. The only thing you must
+# supply is one model API key in backend/.env.
 #
-# The bundled Supabase's JWT secret and the anon/service_role keys signed with
+# This file serves two kinds of install, told apart by the root .env:
+#   - New ones, from today's .env.example: MIKE_POSTGRES_IMAGE names a plain
+#     Postgres and `npm run setup:secrets` made its passwords. The backend reads
+#     and writes its data directly and signs people in itself, with Better Auth
+#     (AUTH_DRIVER=builtin). Nothing of Supabase's runs.
+#   - Ones from before that, whose .env has none of these settings: Supabase's
+#     Postgres image, Auth, data API and gateway, as ever. Every default below is
+#     theirs, so upgrading changes nothing.
+# An install stays the kind it was made as: MIKE_POSTGRES_IMAGE decides, and
+# db-guard refuses the settings of the one kind on the data of the other.
+# docs/plain-postgres.md, "Docker Compose", has the details.
+#
+# An older install's JWT secret and the anon/service_role keys signed with
 # it come from the compose-root .env (SUPABASE_JWT_SECRET,
 # SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY): `npm run setup:secrets`
 # generates the secret and signs both keys. supabase-guard below refuses to
@@ -10,17 +22,51 @@
 # with keys the secret did not sign. Don't change one without the others.
 
 services:
-  # --- Supabase: Postgres (ships base roles, the `auth` schema, auth.uid, etc.)
+  # --- One-shot: refuse to start a database that does not fit the settings, such
+  # as an empty one where the volume holds an older install's data
+  # (docker/db-guard.sh). In the database's own image, so that it needs no other.
+  # Reading a data directory of any owner takes root and one capability.
+  db-guard:
+    image: &db-image ${MIKE_POSTGRES_IMAGE:-supabase/postgres:17.6.1.136}
+    entrypoint: ["sh", "/db-guard.sh", "/var/lib/postgresql/data"]
+    user: "0"
+    cap_drop: [ALL]
+    cap_add: [DAC_READ_SEARCH]
+    read_only: true
+    network_mode: none
+    environment:
+      MIKE_POSTGRES_IMAGE: ${MIKE_POSTGRES_IMAGE:-}
+      MIKE_DB_OWNER_PASSWORD: ${MIKE_DB_OWNER_PASSWORD:-}
+      MIKE_DB_AUTH_PASSWORD: ${MIKE_DB_AUTH_PASSWORD:-}
+      MIKE_DB_APP_PASSWORD: ${MIKE_DB_APP_PASSWORD:-}
+      MIKE_DB_ACCOUNTS_PASSWORD: ${MIKE_DB_ACCOUNTS_PASSWORD:-}
+      SUPABASE_REPLICAS: ${SUPABASE_REPLICAS:-1}
+      MIKE_DATABASE_URL_IS_SET: ${MIKE_DATABASE_URL:+yes}
+    volumes:
+      # Where plain Postgres's image declares a volume, or each new container
+      # would leave an empty one behind.
+      - db_data:/var/lib/postgresql/data:ro,nocopy
+      - ./docker/db-guard.sh:/db-guard.sh:ro
+    restart: "no"
+
+  # --- Postgres: plain for new installs, Supabase's image (which ships its base
+  # roles, the `auth` schema, auth.uid, etc.) for older ones.
   db:
-    image: supabase/postgres:17.6.1.136
+    image: *db-image
     ports:
       # ponytail: infra ports bind loopback only — reachable from the host for
       # debugging, never from the internet. Compose networking is unaffected, so
       # the other services still reach these by service name.
       - "127.0.0.1:${DB_PORT:-54322}:5432" # psql from host if needed
     environment:
-      POSTGRES_PASSWORD: postgres
+      # The owner. Only db-roles and db-init connect as it.
+      POSTGRES_PASSWORD: ${MIKE_DB_OWNER_PASSWORD:-postgres}
       POSTGRES_DB: postgres
+      # A directory of its own for plain Postgres, so that neither image can
+      # open the other's data (db-guard).
+      PGDATA: /var/lib/postgresql/data${MIKE_POSTGRES_IMAGE:+/pgdata}
+      # What Supabase's image has too, so that text sorts alike in both.
+      POSTGRES_INITDB_ARGS: --allow-group-access --locale-provider=icu --encoding=UTF-8 --icu-locale=en_US.UTF-8
       JWT_SECRET: ${SUPABASE_JWT_SECRET:-}
       JWT_EXP: 3600
     volumes:
@@ -28,6 +74,8 @@ services:
       - ./docker/db-init/roles.sql:/docker-entrypoint-initdb.d/zz-roles.sql:ro
     depends_on:
       supabase-guard:
+        condition: service_completed_successfully
+      db-guard:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
@@ -37,8 +85,10 @@ services:
     restart: unless-stopped
 
   # --- Supabase: Auth (GoTrue). Auto-runs its migrations to build auth.users.
+  # This, `rest` and `gateway` are an older install's: a new one has none of them.
   auth:
     image: supabase/gotrue:v2.189.0
+    scale: ${SUPABASE_REPLICAS:-1}
     environment:
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: "9999"
@@ -116,9 +166,11 @@ services:
         condition: service_started
     restart: unless-stopped
 
-  # --- Supabase: data API (PostgREST). Backend queries tables through this.
+  # --- Supabase: data API (PostgREST). The backend of an older install queries
+  # tables through this.
   rest:
     image: postgrest/postgrest:v14.12
+    scale: ${SUPABASE_REPLICAS:-1}
     depends_on:
       supabase-guard:
         condition: service_completed_successfully
@@ -131,7 +183,7 @@ services:
       PGRST_JWT_SECRET: ${SUPABASE_JWT_SECRET:-}
     restart: unless-stopped
 
-  # --- Supabase: gateway. The backend reaches Auth/PostgREST through its
+  # --- Supabase: gateway. The backend reaches Auth (and PostgREST) through its
   # internal listener (8001, never published); browsers use 8000, which
   # serves only the Auth paths a browser opens itself (mailed links, the
   # Google redirects, SAML) and answers 404 for the rest, /token included.
@@ -140,6 +192,7 @@ services:
     # ships (shared dictionaries with per-entry expiry, njs 0.8.5 or newer),
     # and an old cached `nginx:alpine` would not have it.
     image: nginx:1.31-alpine
+    scale: ${SUPABASE_REPLICAS:-1}
     # njs is in the image but not loaded by its nginx.conf; load_module is
     # only valid at the top level, which a conf.d file is not.
     command: ["nginx", "-g", "load_module modules/ngx_http_js_module.so; daemon off;"]
@@ -178,7 +231,8 @@ services:
 
   # --- One-shot: load schema.sql on a new volume, then apply any pending
   # migrations with backend/scripts/migrate.sh, which records each one in
-  # public.schema_migrations so the next start skips it; grant service_role.
+  # public.schema_migrations so the next start skips it; then settle what
+  # service_role, and with it the backend, may do.
   # Runs from the backend image (which carries schema.sql, migrations/ and the
   # scripts, plus psql) rather than bind-mounting them from the checkout, so a
   # pulled image can never be paired with another version's migrations.
@@ -200,11 +254,18 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      db-roles:
+        condition: service_completed_successfully
       auth:
         condition: service_started
     environment:
-      DB: postgres://postgres:postgres@db:5432/postgres
-      DATABASE_URL: postgres://postgres:postgres@db:5432/postgres
+      # The password is apart from the URLs: psql gets those as an argument,
+      # which every user of the machine can see in its process list.
+      DB: postgres://postgres@db:5432/postgres
+      DATABASE_URL: postgres://postgres@db:5432/postgres
+      PGPASSWORD: ${MIKE_DB_OWNER_PASSWORD:-postgres}
+      # Set on a new install.
+      PLAIN_POSTGRES: ${MIKE_POSTGRES_IMAGE:+1}
       MIGRATIONS_DIR: /app/migrations
       # adopt-ledger.sh (pre-ledger volumes) runs migrate.sh from here too.
       MIGRATE_SH: /app/scripts/migrate.sh
@@ -216,12 +277,22 @@ services:
         done
         if ! psql "$$DB" -tAc "select to_regclass('public.user_profiles')" | grep -q user_profiles; then
           # New volume: schema.sql is the complete schema, and it records every
-          # migration it already contains in the ledger.
-          psql "$$DB" -v ON_ERROR_STOP=1 -f /app/schema.sql || exit 1;
+          # migration it already contains in the ledger. All of it or nothing:
+          # half of it would be taken for an old volume on the next start.
+          psql "$$DB" -v ON_ERROR_STOP=1 --single-transaction -f /app/schema.sql || exit 1;
         elif ! psql "$$DB" -tAc "select to_regclass('public.schema_migrations')" | grep -q schema_migrations; then
           # Volume from before the ledger: replay one last time the way
           # db-init used to on every start, then record it.
           bash /app/docker/db-init/adopt-ledger.sh || exit 1;
+        fi
+        if [ -n "$$PLAIN_POSTGRES" ]; then
+          # What a migration makes can come with more rights than the backend may
+          # have. Its login is closed until that is taken back, and stays closed
+          # if one fails.
+          bash /app/scripts/compose-db-roles.sh close &&
+            bash /app/scripts/migrate.sh up &&
+            bash /app/scripts/compose-db-roles.sh open;
+          exit;
         fi
         bash /app/scripts/migrate.sh up || exit 1;
         psql "$$DB" -c "grant usage on schema public to service_role;
@@ -230,7 +301,9 @@ services:
           notify pgrst, 'reload schema';"
     restart: "no"
 
-  # --- Local SMTP catcher. Auth emails land in its web inbox (no real sending).
+  # --- Local SMTP catcher. Sign-in emails land in its web inbox (no real
+  # sending). A new install's backend sends them, through the SMTP_* settings in
+  # .env, which name this until you put your own mail server there.
   mailpit:
     image: axllent/mailpit:latest
     ports:
@@ -241,6 +314,53 @@ services:
       MP_SMTP_AUTH_ACCEPT_ANY: "1"
       MP_SMTP_AUTH_ALLOW_INSECURE: "1"
     restart: unless-stopped
+
+  # --- One-shot: create the backend's three logins, or set their passwords to
+  # the ones in .env, and the tables of its sign-in
+  # (backend/scripts/compose-db-roles.sh). db-init closes and opens the one for
+  # Mike's data. Nothing to do for an older install, whose image has the roles.
+  db-roles:
+    build: *backend-build
+    image: *backend-image
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://postgres@db:5432/postgres
+      PGPASSWORD: ${MIKE_DB_OWNER_PASSWORD:-postgres}
+      PLAIN_POSTGRES: ${MIKE_POSTGRES_IMAGE:+1}
+      MIKE_DB_AUTH_PASSWORD: ${MIKE_DB_AUTH_PASSWORD:-}
+      MIKE_DB_APP_PASSWORD: ${MIKE_DB_APP_PASSWORD:-}
+      MIKE_DB_ACCOUNTS_PASSWORD: ${MIKE_DB_ACCOUNTS_PASSWORD:-}
+    entrypoint: ["bash", "-c"]
+    # An image from before the built-in sign-in has no such files. Its backend
+    # could not use this database either, so say so here.
+    command:
+      - |
+        [ -n "$$PLAIN_POSTGRES" ] || exit 0
+        if [ ! -f /app/scripts/compose-db-roles.sh ] || [ ! -f /app/scripts/builtin-auth.sql ]; then
+          echo "db-roles: this Mike image is older than docker-compose.yml and cannot use a database of today's kind. Build one from this checkout (docker compose up --build), or set MIKE_IMAGE_TAG to a newer release." >&2
+          exit 1
+        fi
+        exec bash /app/scripts/compose-db-roles.sh
+    restart: "no"
+
+  # --- The operator's commands for accounts and company logins, on a new install
+  # (docs/plain-postgres.md, "Accounts"). Never started by `up`:
+  #   docker compose run --rm auth-admin list
+  auth-admin:
+    profiles: [auth-admin]
+    build: *backend-build
+    image: *backend-image
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://postgres@db:5432/postgres
+      PGPASSWORD: ${MIKE_DB_OWNER_PASSWORD:-postgres}
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-http://localhost:3000/api}
+    entrypoint: ["bash", "/app/scripts/run-role.sh", "bootstrap", "node", "/app/dist/jobs/authAdmin.js"]
+    restart: "no"
 
   # --- S3-compatible object storage (RustFS, MinIO alternative).
   storage:
@@ -288,11 +408,13 @@ services:
   # not Supabase's published demo secret) and both keys are signed with it.
   # PostgREST accepts any token signed with the secret, so with a known one
   # anyone who reaches the gateway could sign a service_role token and read
-  # every table. It gets no env_file and no network.
+  # every table. It gets no env_file and no network. A new install has no
+  # Supabase, and nothing for it to check.
   supabase-guard:
     build: *backend-build
     image: *backend-image
     environment:
+      MIKE_POSTGRES_IMAGE: ${MIKE_POSTGRES_IMAGE:-}
       SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-}
       SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
       SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
@@ -387,6 +509,13 @@ services:
       - path: .env
         required: false
     environment:
+      # The backend's own login on a new install's Postgres. Set, the data goes
+      # that way and the Supabase values below are not used; empty, it goes
+      # through PostgREST. The backend and the worker have the same three lines:
+      # they decide, whatever DB_DRIVER or AUTH_DRIVER an env file has.
+      - DB_DRIVER=
+      - AUTH_DRIVER=${MIKE_POSTGRES_IMAGE:+builtin}
+      - MIKE_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_app:${MIKE_DB_APP_PASSWORD}@db:5432/postgres}
       - SUPABASE_URL=http://gateway:8001
       - SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY:-}
       - R2_ENDPOINT_URL=http://storage:9000
@@ -408,7 +537,9 @@ services:
     build: *backend-build
     image: *backend-image
     ports:
-      - "${BACKEND_PORT:-3001}:3001"
+      # A new install's .env keeps this to this machine: browsers go through the
+      # web app, and the built-in sign-in tells networks apart by what that says.
+      - "${BACKEND_BIND_ADDRESS:-0.0.0.0}:${BACKEND_PORT:-3001}:3001"
     # ponytail: both optional — local dev keeps secrets in backend/.env, hosted
     # deploys (Dokploy et al) write them to the compose-root .env. Whichever
     # exists wins; root .env is last so it takes precedence. Needs Compose 2.24+.
@@ -431,6 +562,14 @@ services:
       - NODE_ENV=${NODE_ENV:-development}
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
       - API_PUBLIC_URL=${API_PUBLIC_URL:-http://localhost:3000/api}
+      - DB_DRIVER=
+      - AUTH_DRIVER=${MIKE_POSTGRES_IMAGE:+builtin}
+      - MIKE_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_app:${MIKE_DB_APP_PASSWORD}@db:5432/postgres}
+      # What signs people in, and what deletes an account (docs/plain-postgres.md,
+      # "Three logins"). The rest of the sign-in's settings are in the env files.
+      - MIKE_AUTH_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_auth:${MIKE_DB_AUTH_PASSWORD}@db:5432/postgres}
+      - MIKE_ACCOUNTS_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_accounts:${MIKE_DB_ACCOUNTS_PASSWORD}@db:5432/postgres}
+      # Only an older install uses the four SUPABASE_ settings.
       - SUPABASE_URL=http://gateway:8001
       # Where BROWSERS reach Auth (the gateway's public listener). The
       # backend sends them there to start Google sign-in; gateway:8001 above
@@ -492,6 +631,10 @@ services:
   #     - path: .env
   #       required: false
   #   environment:
+  #     - DB_DRIVER=
+  #     - AUTH_DRIVER=${MIKE_POSTGRES_IMAGE:+builtin}
+  #     - MIKE_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_app:${MIKE_DB_APP_PASSWORD}@db:5432/postgres}
+  #     - MIKE_ACCOUNTS_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_accounts:${MIKE_DB_ACCOUNTS_PASSWORD}@db:5432/postgres}
   #     - SUPABASE_URL=http://gateway:8001
   #     - SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY:-}
   #     - R2_ENDPOINT_URL=http://storage:9000
@@ -537,6 +680,11 @@ services:
     image: ${MIKE_IMAGE_REPO:-ghcr.io/open-legal-products}/mike-frontend:${MIKE_IMAGE_TAG:-2.3.0}
     environment:
       - API_BASE_URL=${API_BASE_URL:-http://backend:3001}
+      # Proxies in front of this container, 0 for none (backend/.env.example,
+      # TRUST_PROXY_HOPS). With AUTH_DRIVER=builtin, as the backend has it,
+      # none is what unset means.
+      - WEB_TRUST_PROXY_HOPS=${WEB_TRUST_PROXY_HOPS:-}
+      - AUTH_DRIVER=${MIKE_POSTGRES_IMAGE:+builtin}
       # Next server side (the /api gateway); same project as the browser.
       - SENTRY_DISABLED=${SENTRY_DISABLED:-}
       - SENTRY_INSTALL=${SENTRY_INSTALL:-}

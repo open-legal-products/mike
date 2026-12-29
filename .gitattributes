@@ -6,3 +6,7 @@
 #   git checkout origin/main -- package-lock.json && npm install
 package-lock.json merge=binary
 bun.lock merge=binary
+
+# Compose runs scripts of the checkout in Linux containers, where a script with
+# the line endings Git gives files on Windows does not start.
+*.sh text eol=lf

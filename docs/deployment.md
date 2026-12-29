@@ -94,6 +94,28 @@ from public.schema_migrations
 order by filename;
 ```
 
+### New Compose installs do without Supabase
+
+A new Compose install runs ordinary Postgres. Its backend connects to it directly
+instead of through Supabase's data API, and signs people in itself, with Better Auth,
+instead of through Supabase Auth ([Plain Postgres](plain-postgres.md)). **Existing
+deployments do not change.** What decides is `MIKE_DATABASE_URL` and `AUTH_DRIVER`,
+which none of them has:
+
+- **A managed Supabase project, Vercel, or your own servers:** nothing to do.
+- **A Compose install:** nothing to do for this change (its Supabase needs a
+  [JWT secret of its own](#the-bundled-supabases-jwt-secret) first, if it has none
+  yet). It stays on Supabase's Postgres image, sign-in and data API, with its data and
+  accounts, and there is no supported way yet to move it. Leave its
+  `.env` as it is; do not copy today's `.env.example` over it. If somebody does,
+  `db-guard` stops the start before any database is touched. The first
+  `docker compose up -d` recreates the database, gateway, backend and web
+  containers once, because their definitions changed, so Mike is away for a
+  moment; the data volume stays.
+
+The backend now stops at once, instead of trying again for a while, when `DB_DRIVER`
+or `MIKE_DATABASE_URL` is set to something it cannot use.
+
 ### Install is behind on migrations
 
 A backend started against a database that is missing some of
@@ -637,9 +659,11 @@ Use:
 - `NODE_ENV=production` so startup enforces HTTPS and secure-cookie invariants
   (the backend Docker image sets this by default; see
   [Running the backend image](#running-the-backend-image));
-- the Supabase project URL for backend `SUPABASE_URL`;
-- the anon/publishable key for backend `SUPABASE_PUBLISHABLE_KEY`;
-- the service-role key for backend `SUPABASE_SECRET_KEY`; and
+- for a deployment on plain Postgres, `AUTH_DRIVER=builtin` and the settings in
+  [Plain Postgres](plain-postgres.md#built-in-sign-in);
+- for one on Supabase, `AUTH_DRIVER=supabase`, the project URL for `SUPABASE_URL`, the
+  anon/publishable key for `SUPABASE_PUBLISHABLE_KEY` and the service-role key for
+  `SUPABASE_SECRET_KEY`; and
 - the internal Mike backend origin for frontend `API_BASE_URL`.
 
 Set backend `API_PUBLIC_URL` to the browser-reachable frontend gateway, including
@@ -678,11 +702,11 @@ source disagree.
 
 | Role | What runs | Secrets it holds |
 | --- | --- | --- |
-| `api` | `node dist/index.js` | Supabase keys, `MIKE_DATABASE_URL`, storage, Redis, model-provider and search keys, OAuth client secrets, the signing and encryption secrets, `AUTH_HANDOFF_ENCRYPTION_SECRET` |
-| `worker` | `node dist/worker.js`, or a thread of the API | The same, without `SUPABASE_PUBLISHABLE_KEY` and `AUTH_HANDOFF_ENCRYPTION_SECRET`: a job never authenticates a browser |
+| `api` | `node dist/index.js` | Supabase keys, `MIKE_DATABASE_URL`, storage, Redis, model-provider and search keys, OAuth client secrets, the signing and encryption secrets, `AUTH_HANDOFF_ENCRYPTION_SECRET`, `AUTH_SESSION_SECRET`, `SMTP_PASSWORD`, `MIKE_AUTH_DATABASE_URL`, `MIKE_ACCOUNTS_DATABASE_URL` |
+| `worker` | `node dist/worker.js`, or a thread of the API | The same, without `SUPABASE_PUBLISHABLE_KEY`, `AUTH_HANDOFF_ENCRYPTION_SECRET`, `AUTH_SESSION_SECRET`, `SMTP_PASSWORD` and `MIKE_AUTH_DATABASE_URL`: a job never authenticates a browser, nor mails a link that does |
 | `skill-sync` | `npm run sync:skills` | `SUPABASE_SECRET_KEY`, `MIKE_DATABASE_URL`, storage, `DOWNLOAD_SIGNING_SECRET`, `MIKE_SKILLS_GITHUB_TOKEN` |
 | `storage-cors` | `docker/storage-cors.mjs` | None |
-| `bootstrap` | `scripts/migrate.sh`, first-account setup | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password) and the Supabase keys |
+| `bootstrap` | `scripts/migrate.sh`, `scripts/compose-db-roles.sh`, first-account setup, `npm run auth:admin` | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password), Compose's four `MIKE_DB_` passwords, and the Supabase keys |
 
 No serving process holds `DATABASE_URL`, `MIKE_ADMIN_PASSWORD` or the skill
 catalog's GitHub token, and no setup step holds a model-provider key.
@@ -761,7 +785,11 @@ they are not revoked at Google.
 
 ### The bundled Supabase's JWT secret
 
-The Compose stack's Postgres, Auth and data API (PostgREST) trust every JWT
+This is about Compose installs that have Supabase, from before
+[new ones did without](#new-compose-installs-do-without-supabase). A new one has no
+such secret, and `supabase-guard` lets it pass.
+
+The stack's Postgres, Auth and data API (PostgREST) trust every JWT
 signed with `SUPABASE_JWT_SECRET`. The backend's two Supabase keys are such
 JWTs:
 
@@ -824,8 +852,10 @@ The keys stay valid. An install still on the demo values needs
 `npm run setup:secrets` writes the Supabase values only to the compose-root
 `.env`. An install that keeps everything in that file and has no
 `backend/.env` gets the backend's two secrets there as well. An install with
-only `backend/.env` has no compose-root `.env` to write to: run
-`cp .env.example .env` first, then `npm run setup:secrets`.
+only `backend/.env` has no compose-root `.env` to write to. If it already has
+data, start with an empty one, because `.env.example` asks for a new install's
+database: run `touch .env`, then `npm run setup:secrets`. A new install starts
+with `cp .env.example .env`.
 
 Before it writes to a file, the command closes it to users who are neither
 the file's owner nor in its group, because `cp .env.example .env` leaves
@@ -1042,7 +1072,9 @@ non-Docker frontend started from that env.
 
 ## Authentication email
 
-Supabase Auth sends signup, email-change, and password-recovery messages.
+This is about Supabase Auth, which sends signup, email-change, and
+password-recovery messages. The [built-in sign-in](plain-postgres.md#mail) sends its
+own, has the `SMTP_*` settings for it, and is not affected by anything in this section.
 Configure production SMTP in the Supabase dashboard; Mike does not require a
 Resend API key for these messages.
 
@@ -1328,6 +1360,9 @@ them, which is another reason to keep that key on the server.
 
 ## Google authentication
 
+This is for Supabase Auth. For the built-in sign-in see
+[Google](plain-postgres.md#google) there.
+
 Create a **Web application** OAuth client in Google Auth Platform. Its
 authorized redirect URI is the Supabase Auth callback shown on the Google
 provider page, not Mike's frontend callback. For hosted Supabase it normally
@@ -1369,7 +1404,7 @@ blocklist (CC0 1.0), pinned to one commit in
 diff: a domain added upstream is one people can no longer sign up with. What
 it does not cover:
 
-- Accounts Supabase Auth creates on a first Google or SSO sign-in; those
+- Accounts made on a first Google or SSO sign-in; those
   addresses come from Google or your identity provider.
 - Sign-up sent straight to Supabase Auth (GoTrue) with the project's keys,
   rather than through Mike.
@@ -1378,6 +1413,9 @@ it does not cover:
   (`name+tag@gmail.com`).
 
 ## Enterprise SSO (SAML)
+
+This is for Supabase Auth. For the built-in sign-in see
+[Company logins](plain-postgres.md#company-logins).
 
 Self-hosted Mike can use SAML providers registered in Supabase Auth (GoTrue),
 including Okta, Microsoft Entra ID, and Google Workspace SAML. The login page
@@ -1529,6 +1567,10 @@ MIKE_IMAGE_TAG=2.3.0
 docker compose pull
 docker compose up --no-build -d
 ```
+
+A checkout that is newer than its `VERSION` can need a newer image than that
+release: `docker compose up --build`. `db-roles` says so on a new install whose
+image cannot connect to Postgres directly.
 
 The images are only part of a release. `docker-compose.yml`,
 `supabase/gateway.conf` and `supabase/verify_backoff.js` are read from the
