@@ -138,6 +138,13 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   SENTRY_DSN: DATA,
   MIKE_BUILD_SENTRY_DSN: DATA,
 
+  // The passwords Compose gives a new install's database logins (npm run
+  // setup:secrets). Its services build the URLs above and DATABASE_URL from
+  // them; the .env they are in reaches every service.
+  MIKE_DB_OWNER_PASSWORD: BOOTSTRAP,
+  MIKE_DB_AUTH_PASSWORD: BOOTSTRAP,
+  MIKE_DB_APP_PASSWORD: BOOTSTRAP,
+
   // The schema owner's connection and first-account setup: deployment steps only.
   // scripts/vercel-start.sh copies the Vercel Supabase integration's names
   // for the keys Mike uses to Mike's own names.

@@ -7,15 +7,20 @@ is required.
 The stack includes:
 
 - the Mike frontend and backend;
-- Supabase Postgres, Auth, data API, and gateway;
+- Postgres, which the backend connects to directly, and in which its built-in
+  sign-in ([Better Auth](https://better-auth.com)) keeps accounts;
 - RustFS for S3-compatible object storage; and
 - Mailpit for local authentication email.
 
-The database schema loads automatically on first boot.
+The database schema loads automatically on first boot. A stack made before
+Mike did without Supabase has its Postgres image, sign-in and data API
+instead, and keeps them when you update; see
+[Plain Postgres](plain-postgres.md#docker-compose).
 
 ## Start the Docker stack
 
-Copy the local environment templates:
+Copy the local environment templates, for a new stack only. One that already has
+data keeps its own `.env` files.
 
 ```bash
 cp .env.example .env
@@ -24,23 +29,23 @@ cp backend/.env.example backend/.env
 
 Edit `backend/.env`:
 
-- Run `npm run setup:secrets` to fill in `DOWNLOAD_SIGNING_SECRET` and
-  `USER_API_KEYS_ENCRYPTION_SECRET` (or set each to its own
-  `openssl rand -hex 32`). The backend refuses to start without them. It also
+- Run `npm run setup:secrets` to fill in `DOWNLOAD_SIGNING_SECRET`,
+  `USER_API_KEYS_ENCRYPTION_SECRET` and `AUTH_SESSION_SECRET` (or set each to its
+  own `openssl rand -hex 32`). The backend refuses to start without them. It also
   writes the object store's own `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY`
-  to `.env`, and the bundled Supabase's own `SUPABASE_JWT_SECRET` with the
-  two keys signed by it. Compose will not start Supabase without those.
+  and the database's four `MIKE_DB_` passwords to `.env`.
 - Add an Anthropic, Gemini, or OpenAI API key, unless you plan to use Ollama
   exclusively.
 
-Docker Compose supplies the local Supabase and object-storage settings, so
+Docker Compose supplies the local database, sign-in and object-storage settings, so
 leave those values unchanged. Then start the stack:
 
 ```bash
 docker compose up --build
 ```
 
-Open [http://localhost:3000](http://localhost:3000) and sign up.
+Open [http://localhost:3000](http://localhost:3000). The first visitor makes the
+first account there.
 
 `npm run stack:up -- --build` does the same thing but first sweeps stacks left
 behind by earlier checkouts, worktrees, and reviews (see "Stop and clean up").
@@ -112,15 +117,15 @@ stack; Studio is then at `http://localhost:54323`.
 | Service | Address | Notes |
 | --- | --- | --- |
 | Mike | `http://localhost:3000` | Main application |
-| Supabase API | `http://localhost:54321` | Auth and data API gateway |
-| Postgres | `localhost:54322` | Host access for database tools |
+| Supabase API | `http://localhost:54321` | Only on an older stack: the gateway to Auth and the data API |
+| Postgres | `localhost:54322` | Host access for database tools: user `postgres`, `MIKE_DB_OWNER_PASSWORD` from `.env` (`postgres` when unset) |
 | RustFS console | `http://localhost:9001` | `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` from `.env` (`rustfsadmin` / `rustfsadmin` when unset) |
 | Mailpit | `http://localhost:8025` | Captured local auth email |
 
-Every address above is bound to `127.0.0.1` except Mike's own ports. The
-Supabase gateway can be published with `GATEWAY_BIND_ADDRESS`; see "The bundled
-Supabase's JWT secret" in [deployment.md](deployment.md) first. The Compose
-stack has no fixed JWT secret: `npm run setup:secrets` generates one for each
+Every address above is bound to `127.0.0.1` except the web app's port, and on an
+older stack the backend's. An older stack's Supabase gateway can be published with `GATEWAY_BIND_ADDRESS`; see "The bundled
+Supabase's JWT secret" in [deployment.md](deployment.md) first. Such a stack
+has no fixed JWT secret: `npm run setup:secrets` generates one for each
 checkout, and `supabase-guard` refuses Supabase's published demo secret. The
 Supabase CLI stack (`supabase start`) still uses the CLI's well-known demo
 keys. The backend accepts them only while `FRONTEND_URL` and `API_PUBLIC_URL`
@@ -128,66 +133,53 @@ are loopback addresses.
 
 ## Local registration and email
 
-A new email-and-password registration must confirm its address before it can
-sign in. Supabase Auth sends authentication email; the Mike backend does not
-send it directly. Open [Mailpit](http://localhost:8025) to read the
-confirmation message. Mailpit also captures local email-change and
-password-reset messages, and no email leaves your machine. These links pass
-through `/auth/callback` and return to the relevant app screen.
+The first account of a new stack is made on `/setup`, without mail. Every later one
+signs up by email, and the link in the message opens a page that asks for its
+password. No email leaves your machine: open [Mailpit](http://localhost:8025) to read
+it. Password resets and changes of address land there as well.
 
-Confirmation is on by default because project, chat, review, and skill
-shares and organization invitations are addressed by email: with autoconfirm
-on, anyone who registers an address first inherits whatever was shared with
-it. The backend also ignores an unconfirmed address when it matches grants and
-invitations. For a throwaway single-user stack you may set
-`GOTRUE_MAILER_AUTOCONFIRM=true` in the root `.env`, then recreate Auth:
+An address is confirmed by mail because project, chat, review, and skill
+shares and organization invitations are addressed by email: otherwise anyone who
+registers an address first would inherit whatever was shared with it.
+[The built-in sign-in](plain-postgres.md#mail) describes the mails, a mail server
+of your own, and how to make accounts without any.
 
-```bash
-docker compose up -d --force-recreate auth
-```
-
-Never enable autoconfirm on an instance other people can reach.
+An older stack has Supabase Auth, which sends the messages itself, to the same
+Mailpit. For a throwaway single-user stack of that kind you may set
+`GOTRUE_MAILER_AUTOCONFIRM=true` in the root `.env`, then recreate Auth with
+`docker compose up -d --force-recreate auth`. Never do that on an instance other
+people can reach.
 
 ## Local Google authentication
 
-Google OAuth works with either local Supabase option. Create a Google **Web
-application** OAuth client and keep its secret out of Git.
-
-For Docker Compose, register this Google authorized redirect URI:
+Create a Google **Web application** OAuth client, keep its secret out of Git, and
+register this authorized redirect URI:
 
 ```text
-http://localhost:54321/auth/v1/callback
+http://localhost:3000/api/auth/callback/google
 ```
 
-Google OAuth is enabled by default. Set the client values in the root `.env`,
-or set `GOTRUE_EXTERNAL_GOOGLE_ENABLED=false` to opt out. Then recreate Auth:
+Set the client in the root `.env`, and run `docker compose up -d`:
 
 ```env
-GOTRUE_EXTERNAL_GOOGLE_CLIENT_ID=<client-id>
-GOTRUE_EXTERNAL_GOOGLE_SECRET=<client-secret>
+GOOGLE_SIGN_IN_OAUTH_CLIENT_ID=<client-id>
+GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET=<client-secret>
 ```
 
-```bash
-docker compose up -d --force-recreate auth
-```
+Add your Google account as an OAuth test user while the Google app remains in
+testing.
 
-For the Supabase CLI stack, register
-`http://127.0.0.1:54321/auth/v1/callback`, then set
-`SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID` and
-`SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_SECRET` in `backend/.env`. Google OAuth
-is enabled by default; set `[auth.external.google].enabled` to `false` in
-`backend/supabase/config.toml` to opt out locally. Restart the stack after a
-configuration change:
+With Supabase Auth the client is Supabase's, and so is the redirect URI:
 
-```bash
-cd backend
-supabase stop
-supabase start
-```
-
-The checked-in configuration already allows the web callback and the local
-Word dialog callback at `https://localhost:3200/oauth-dialog.html`. Add your
-Google account as an OAuth test user while the Google app remains in testing.
+- An older Compose stack: `http://localhost:54321/auth/v1/callback`, with
+  `GOTRUE_EXTERNAL_GOOGLE_CLIENT_ID` and `GOTRUE_EXTERNAL_GOOGLE_SECRET` in the root
+  `.env`. Then recreate Auth, as above.
+- The Supabase CLI stack: `http://127.0.0.1:54321/auth/v1/callback`, with
+  `SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID` and
+  `SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_SECRET` in `backend/.env`. Then run
+  `supabase stop` and `supabase start` in `backend/`. The checked-in configuration
+  allows the web callback and the local Word dialog callback at
+  `https://localhost:3200/oauth-dialog.html`.
 
 ## Local models with Ollama
 
@@ -248,5 +240,23 @@ npm run dev --prefix frontend
 ```
 
 Open [http://localhost:3000](http://localhost:3000).
+
+If the infrastructure you point it at is a Compose stack's, note that a new one has
+nothing of Supabase's. The backend then needs the database's own addresses in
+`backend/.env`:
+
+```bash
+AUTH_DRIVER=builtin
+MIKE_DATABASE_URL=postgres://mike_app:<MIKE_DB_APP_PASSWORD from .env>@localhost:54322/postgres
+MIKE_AUTH_DATABASE_URL=postgres://mike_auth:<MIKE_DB_AUTH_PASSWORD>@localhost:54322/postgres
+MIKE_ACCOUNTS_DATABASE_URL=postgres://mike_accounts:<MIKE_DB_ACCOUNTS_PASSWORD>@localhost:54322/postgres
+SMTP_HOST=localhost
+SMTP_PORT=1025
+SMTP_TLS=none
+SMTP_FROM=Mike <mike@mike.local>
+```
+
+Mail then lands in the same Mailpit. On the Supabase CLI stack set
+`AUTH_DRIVER=supabase` and the three `SUPABASE_` values instead.
 
 For common setup problems, see [Troubleshooting](troubleshooting.md).
