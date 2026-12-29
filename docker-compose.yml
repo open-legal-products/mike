@@ -277,8 +277,9 @@ services:
         done
         if ! psql "$$DB" -tAc "select to_regclass('public.user_profiles')" | grep -q user_profiles; then
           # New volume: schema.sql is the complete schema, and it records every
-          # migration it already contains in the ledger.
-          psql "$$DB" -v ON_ERROR_STOP=1 -f /app/schema.sql || exit 1;
+          # migration it already contains in the ledger. All of it or nothing:
+          # half of it would be taken for an old volume on the next start.
+          psql "$$DB" -v ON_ERROR_STOP=1 --single-transaction -f /app/schema.sql || exit 1;
         elif ! psql "$$DB" -tAc "select to_regclass('public.schema_migrations')" | grep -q schema_migrations; then
           # Volume from before the ledger: replay one last time the way
           # db-init used to on every start, then record it.

@@ -121,6 +121,15 @@ with_migrations() {
 }
 run_db_roles() { compose up --no-build --force-recreate --exit-code-from db-roles db-roles >"$WORK/up.log" 2>&1 || { cat "$WORK/up.log" >&2; fail "db-roles failed"; }; }
 
+# is_connected LOGIN: a backend whose login was closed takes a moment to be back.
+is_connected() {
+    for _ in $(seq 30); do
+        [ "$(sql "select count(*) > 0 from pg_stat_activity where usename = '$1'")" != t ] || return 0
+        sleep 1
+    done
+    fail "nothing is connected as $1"
+}
+
 # runs_on DRIVER: what the log says, what connects to Postgres, and whether
 # Supabase's services are there at all.
 runs_on() {
@@ -137,9 +146,9 @@ runs_on() {
         [ "$rest" = 0 ] || fail "there is a container of Supabase's"
         [ "$beyond" = 0 ] || fail "service_role has more than rows on $beyond tables"
         [ "$settable" = 0 ] || fail "service_role can set $settable sequences"
-        [ "$(sql "select count(*) > 0 from pg_stat_activity where usename = 'mike_app'")" = t ] || fail "nothing is connected as mike_app"
+        is_connected mike_app
         [ "$(sql "select count(*) from pg_stat_activity where usename = 'authenticator'")" = 0 ] || fail "PostgREST's login is connected"
-        [ "$(sql "select count(*) > 0 from pg_stat_activity where usename = 'mike_auth'")" = t ] || fail "nothing is connected as mike_auth"
+        is_connected mike_auth
         [ "$(sql "select has_table_privilege('mike_app', 'auth.sessions', 'SELECT')")" = f ] || fail "the login for the data reads sessions"
         ok "connected as mike_app and mike_auth, no container of Supabase's, no privilege beyond rows"
     else
@@ -230,6 +239,15 @@ if [ "$half" != old ]; then
     up_refused db-init 'division by zero'
     login_is_closed "before a start got through"
     ok "the backend's login was never opened"
+    compose down -v >/dev/null 2>&1
+
+    step "A new install whose first start is cut off in the schema"
+    echo 'create table public.user_profiles (user_id uuid); select 1 / 0;' >"$WORK/mike/extra/schema.sql"
+    printf 'services:\n  db-init:\n    volumes:\n      - ./extra/schema.sql:/app/schema.sql:ro\n' >"$WORK/mike/docker-compose.override.yml"
+    up_refused db-init 'division by zero'
+    rm "$WORK/mike/docker-compose.override.yml"
+    up
+    runs_on postgres
     compose down -v >/dev/null 2>&1
 fi
 
