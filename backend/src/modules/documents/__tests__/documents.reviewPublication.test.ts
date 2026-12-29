@@ -95,10 +95,10 @@ function database(options: { throwReadErrors?: boolean } = {}) {
     if (limit) selected = selected.slice(0, Number(limit));
     return Response.json(selected);
   });
-  const db: Db = createClient("https://review.test", "unit-test-key", {
+  const db = createClient("https://review.test", "unit-test-key", {
     auth: { persistSession: false, autoRefreshToken: false },
     global: { fetch },
-  });
+  }) as unknown as Db;
   if (options.throwReadErrors) {
     type ReadBuilder = { throwOnError(): ReadBuilder };
     const client = db as unknown as { from(table: string): { select(...args: unknown[]): ReadBuilder } };

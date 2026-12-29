@@ -28,6 +28,10 @@ const EVERYTHING: NodeJS.ProcessEnv = {
   DATABASE_URL: "postgres://user:password@db/postgres",
   MIKE_ADMIN_PASSWORD: "admin",
   POSTGRES_PASSWORD: "postgres",
+  // What scripts/pg-direct-stack.sh and stack-tests.yml set for the test suites.
+  SUPABASE_TEST_DB_URL: "postgres://owner:password@db/postgres",
+  SUPABASE_TEST_SERVICE_ROLE_KEY: "service",
+  PG_DIRECT_TEST_OWNER_URL: "postgres://owner:password@db/postgres",
   // Named by an operator's model configuration; in no table.
   ACME_MODEL_API_KEY: "custom",
 };
@@ -54,6 +58,12 @@ describe("withheldSecrets", () => {
       expect(names).not.toContain("MIKE_ADMIN_PASSWORD");
       expect(names).not.toContain("POSTGRES_PASSWORD");
       expect(names).not.toContain("MIKE_SKILLS_GITHUB_TOKEN");
+    }
+  });
+
+  it("keeps the credentials of the test suites away from every role", () => {
+    for (const role of ["api", "worker", "skill-sync", "storage-cors", "bootstrap"] as const) {
+      expect(kept([role]).filter((name) => name.includes("_TEST_"))).toEqual([]);
     }
   });
 
@@ -130,6 +140,17 @@ describe("assertRoleSecrets", () => {
 
   it("asks for the signing and encryption secrets only in production", () => {
     expect(missingRoleSecrets("worker", { SUPABASE_SECRET_KEY: "service" })).toEqual([]);
+  });
+
+  it("asks the roles that read the database for its URL when they connect to it directly", () => {
+    const env = { SUPABASE_SECRET_KEY: "service", DATABASE_URL: "owner", DB_DRIVER: " Postgres " };
+    for (const role of ["api", "worker", "skill-sync"] as const) {
+      expect(missingRoleSecrets(role, env), role).toEqual(["MIKE_DATABASE_URL"]);
+      expect(missingRoleSecrets(role, { ...env, MIKE_DATABASE_URL: "postgres://" }), role).toEqual([]);
+      expect(missingRoleSecrets(role, { ...env, DB_DRIVER: "supabase" }), role).toEqual([]);
+    }
+    expect(missingRoleSecrets("bootstrap", env)).toEqual([]);
+    expect(missingRoleSecrets("storage-cors", env)).toEqual([]);
   });
 });
 

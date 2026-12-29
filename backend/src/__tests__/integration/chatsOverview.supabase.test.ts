@@ -1,6 +1,7 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { DocumentSearchEvent } from "@mike/contracts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Db } from "../../lib/supabase";
+import { stackAccounts, stackDb } from "../helpers/stack";
 import { getAccessibleChat, getChatMessages, leaveChat, listChats } from "../../modules/chat/chat.service";
 
 // Gated: runs only against a real (local) Supabase stack.
@@ -15,7 +16,7 @@ const serviceKey = process.env.SUPABASE_TEST_SERVICE_ROLE_KEY;
 const maybeDescribe = url && serviceKey ? describe : describe.skip;
 
 maybeDescribe("get_chats_overview — role-aware grants", () => {
-    let admin: SupabaseClient;
+    let admin: Db;
     let callerId = "";
     let callerEmail = "";
     let strangerId = "";
@@ -51,13 +52,12 @@ maybeDescribe("get_chats_overview — role-aware grants", () => {
             .sort();
 
     beforeAll(async () => {
-        admin = createClient(url!, serviceKey!, {
-            auth: { persistSession: false, autoRefreshToken: false },
-        });
+        admin = stackDb();
+        const accounts = stackAccounts();
 
         const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
         callerEmail = `chats-caller-${suffix}@test.local`;
-        const caller = await admin.auth.admin.createUser({
+        const caller = await accounts.createUser({
             email: callerEmail,
             password: "StackTest1!",
             email_confirm: true,
@@ -67,7 +67,7 @@ maybeDescribe("get_chats_overview — role-aware grants", () => {
         }
         callerId = caller.data.user.id;
 
-        const stranger = await admin.auth.admin.createUser({
+        const stranger = await accounts.createUser({
             email: `chats-stranger-${suffix}@test.local`,
             password: "StackTest1!",
             email_confirm: true,
@@ -213,8 +213,8 @@ maybeDescribe("get_chats_overview — role-aware grants", () => {
             .from("organizations")
             .delete()
             .in("id", [sharedOrgId, foreignOrgId]);
-        if (callerId) await admin.auth.admin.deleteUser(callerId);
-        if (strangerId) await admin.auth.admin.deleteUser(strangerId);
+        if (callerId) await stackAccounts().deleteUser(callerId);
+        if (strangerId) await stackAccounts().deleteUser(strangerId);
     });
 
     it("returns the full email-aware set with effective roles", async () => {

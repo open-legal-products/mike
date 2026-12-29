@@ -11,6 +11,7 @@ import {
 } from "./dataCleanup";
 import { withKind, type ErrorKind } from "../../lib/appError";
 import { reportError } from "../../lib/observability/sentry";
+import type { AdminAuth, RequestAuth } from "../../lib/auth/types";
 import type { Db } from "../../lib/supabase";
 
 /**
@@ -47,6 +48,8 @@ export function describeAccountDeletionBlockers(
 }
 export async function deleteUserAccount(
     db: Db,
+    accounts: Pick<AdminAuth, "deleteUser">,
+    sessions: Pick<RequestAuth, "endSessions">,
     userId: string,
     userEmail: string | undefined,
     token: string | undefined,
@@ -93,7 +96,7 @@ export async function deleteUserAccount(
         }
         if (!dbJobsEnabled()) {
             await deleteUserAccountData(db, userId, userEmail);
-            const { error } = await db.auth.admin.deleteUser(userId);
+            const { error } = await accounts.deleteUser(userId);
             if (error)
                 return {
                     ok: false,
@@ -113,7 +116,7 @@ export async function deleteUserAccount(
         // denies this account using its durable deletion flag.
         if (token) {
             try {
-                await db.auth.admin.signOut(token, "global");
+                await sessions.endSessions(token);
             } catch (signOutErr) {
                 // The request succeeded; the revoke that did not is a
                 // warning with its own kind, logged once it is reported.

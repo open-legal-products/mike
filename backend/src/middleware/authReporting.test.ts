@@ -23,6 +23,14 @@ vi.mock("../lib/log", () => ({ devLog: vi.fn(), isDev: false }));
 vi.mock("../lib/supabase", () => ({
   createServerSupabase: () => mocks.createServerSupabase(),
 }));
+vi.mock("../lib/supabaseServiceClient", () => ({
+  supabaseServiceClient: () => ({
+    auth: {
+      mfa: { getAuthenticatorAssuranceLevel: mocks.assurance },
+      getUser: vi.fn(),
+    },
+  }),
+}));
 vi.mock("../lib/authSession", () => ({
   createRequestSupabase: () => mocks.createRequestSupabase(),
   clearRequestAuthCookies: mocks.clearRequestAuthCookies,
@@ -30,16 +38,6 @@ vi.mock("../lib/authSession", () => ({
 import { requireAuth, requireMfaIfEnrolled } from "./auth";
 
 const ROUTE = "/user/profile";
-
-function adminClient() {
-  return {
-    auth: {
-      mfa: { getAuthenticatorAssuranceLevel: mocks.assurance },
-      getUser: vi.fn(),
-    },
-    from: vi.fn(),
-  };
-}
 
 function appWith(middleware: typeof requireAuth) {
   const app = express();
@@ -63,7 +61,7 @@ function reportedFailure(): AppError {
 describe("auth middleware failure reporting", () => {
   beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    mocks.createServerSupabase.mockReturnValue(adminClient());
+    mocks.createServerSupabase.mockReturnValue({ from: vi.fn() });
   });
   afterEach(() => {
     vi.clearAllMocks();

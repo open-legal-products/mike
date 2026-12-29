@@ -4,6 +4,7 @@
     "scripts": {
         "test:e2e": "playwright test",
         "test:e2e:local": "bash scripts/e2e-local-stack.sh",
+        "test:e2e:pg-direct": "node scripts/e2e-pg-direct.mjs",
         "test:e2e:headed": "playwright test --headed",
         "test:e2e:ui": "playwright test --ui",
         "setup:secrets": "bash scripts/generate-secrets.sh",

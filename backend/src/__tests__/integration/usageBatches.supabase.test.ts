@@ -1,5 +1,6 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Db } from "../../lib/supabase";
+import { stackAccounts, stackDb } from "../helpers/stack";
 
 // Gated: runs only against a real (local) Supabase stack.
 //   supabase start, then export:
@@ -15,7 +16,7 @@ const serviceKey = process.env.SUPABASE_TEST_SERVICE_ROLE_KEY;
 const maybeDescribe = url && serviceKey ? describe : describe.skip;
 
 maybeDescribe("record_api_key_usage — a batch is added once", () => {
-    let admin: SupabaseClient;
+    let admin: Db;
     let userId = "";
 
     const row = (over: Record<string, unknown> = {}) => ({
@@ -49,11 +50,9 @@ maybeDescribe("record_api_key_usage — a batch is added once", () => {
     };
 
     beforeAll(async () => {
-        admin = createClient(url!, serviceKey!, {
-            auth: { persistSession: false, autoRefreshToken: false },
-        });
+        admin = stackDb();
         const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-        const created = await admin.auth.admin.createUser({
+        const created = await stackAccounts().createUser({
             email: `usage-batches-${suffix}@test.local`,
             password: "StackTest1!",
             email_confirm: true,
@@ -66,7 +65,7 @@ maybeDescribe("record_api_key_usage — a batch is added once", () => {
 
     afterAll(async () => {
         // The person's usage rows go with their account.
-        if (userId) await admin.auth.admin.deleteUser(userId);
+        if (userId) await stackAccounts().deleteUser(userId);
     });
 
     it("adds a batch sent twice once, and a later batch on top", async () => {

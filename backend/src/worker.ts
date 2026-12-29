@@ -19,8 +19,12 @@
 // Sentry can hook the HTTP client and queue libraries this process uses.
 import "./instrument";
 
+import { closeDb, verifyDatabase } from "./lib/db";
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
-import { extractionLauncherWarnings } from "./lib/runtimeConfig";
+import {
+  extractionLauncherWarnings,
+  validateWorkerConfiguration,
+} from "./lib/runtimeConfig";
 import { assertRoleSecrets } from "./lib/roleSecrets";
 import { failBoot } from "./lib/processLifecycle";
 import { startAllWorkers, stopAllWorkers } from "./workerRuntime";
@@ -35,12 +39,18 @@ import { log, tpl } from "./lib/log";
 // only start claiming rows once the answer is in, so no job is touched by a
 // worker the database cannot back.
 async function main(): Promise<void> {
-  // Without its own secrets every job this process claims would fail one at a
-  // time; name what is missing and stop before claiming any.
+  // Without its own secrets, or a way to reach accounts, the jobs this process
+  // claims would fail one at a time; name what is missing and stop before
+  // claiming any.
+  let stage = "role-secrets";
   try {
     assertRoleSecrets("worker");
+    stage = "runtime-config";
+    validateWorkerConfiguration();
+    stage = "database-role";
+    await verifyDatabase();
   } catch (err) {
-    await failBoot(err, "role-secrets");
+    await failBoot(err, stage);
     return;
   }
   // Extraction jobs run the parser here when the API runs WORKERS_MODE=none.
@@ -80,6 +90,7 @@ async function shutdown(signal: string) {
         await stopAllWorkers();
         flushToolActivity();
         await flushModelUsage();
+        await closeDb();
         await drainStdout();
         await flushSentry();
         process.exit(0);

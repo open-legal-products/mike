@@ -40,7 +40,7 @@ export const BACKEND_ROLES = [
  * - `bootstrap`: schema, migrations and first-account setup run by the
  *   deployment before any of the above (scripts/migrate.sh,
  *   scripts/vercel-start.sh). It is the only role that connects to Postgres
- *   directly.
+ *   as the owner of the schema.
  */
 export type BackendRole = (typeof BACKEND_ROLES)[number];
 
@@ -66,6 +66,8 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
 
   // Database and object storage.
   SUPABASE_SECRET_KEY: [...DATA, "bootstrap"],
+  // The runtime role's connection, used when DB_DRIVER=postgres.
+  MIKE_DATABASE_URL: DATA,
   R2_ACCESS_KEY_ID: DATA,
   R2_SECRET_ACCESS_KEY: DATA,
   REDIS_URL: SERVING,
@@ -125,7 +127,7 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   SENTRY_DSN: DATA,
   MIKE_BUILD_SENTRY_DSN: DATA,
 
-  // Direct Postgres access and first-account setup: deployment steps only.
+  // The schema owner's connection and first-account setup: deployment steps only.
   // scripts/vercel-start.sh copies the Vercel Supabase integration's names
   // for the keys Mike uses to Mike's own names.
   DATABASE_URL: BOOTSTRAP,
@@ -191,7 +193,15 @@ export function looksLikeSecret(name: string): boolean {
 
 const KEEPS_UNLISTED: ReadonlySet<BackendRole> = new Set(SERVING);
 
+/**
+ * Where the database suites and their scripts look for the stack they run on,
+ * its owner's connection among them (SUPABASE_TEST_DB_URL). Granted to nothing:
+ * a backend started from a shell that is set up for them must not keep them.
+ */
+const TEST_ONLY = /^(?:SUPABASE|PG_DIRECT)_TEST_/;
+
 function granted(name: string, roles: readonly BackendRole[]): boolean | null {
+  if (TEST_ONLY.test(name)) return false;
   if (!Object.hasOwn(SECRET_GRANTS, name)) return null;
   return SECRET_GRANTS[name].some((role) => roles.includes(role));
 }
@@ -232,14 +242,23 @@ export function scopeEnvironment(
   return removed;
 }
 
+/** The connection `role` opens itself. lib/db/driver.ts validates the settings; this file loads before it may. */
+function connections(role: BackendRole, env: NodeJS.ProcessEnv): string[] {
+  const direct = env.DB_DRIVER?.trim().toLowerCase() === "postgres";
+  return direct && SECRET_GRANTS.MIKE_DATABASE_URL.includes(role) ? ["MIKE_DATABASE_URL"] : [];
+}
+
 /** The secrets `role` needs that `env` does not have. */
 export function missingRoleSecrets(
   role: BackendRole,
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const { always, production } = REQUIRED_SECRETS[role];
-  const names =
-    env.NODE_ENV === "production" ? [...always, ...production] : always;
+  const names = [
+    ...always,
+    ...(env.NODE_ENV === "production" ? production : []),
+    ...connections(role, env),
+  ];
   return names.filter((name) => !env[name]?.trim());
 }
 

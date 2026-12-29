@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { Db } from "../../lib/supabase";
+import { stackAccounts, stackAsUser, stackDb, stackSignIn } from "../helpers/stack";
 
 const url = process.env.SUPABASE_TEST_URL;
 const serviceKey = process.env.SUPABASE_TEST_SERVICE_ROLE_KEY;
@@ -8,9 +9,9 @@ const anonKey = process.env.SUPABASE_TEST_ANON_KEY;
 const suite = url && serviceKey && anonKey ? describe : describe.skip;
 
 suite("Google Drive: real database atomic lifecycle and authorization", () => {
-    let admin: SupabaseClient;
-    let owner: SupabaseClient;
-    let anon: SupabaseClient;
+    let admin: Db;
+    let owner: Db;
+    let anon: Db;
     let userId = "";
     const patch = {
         encrypted_access_token: "encrypted-access",
@@ -23,18 +24,11 @@ suite("Google Drive: real database atomic lifecycle and authorization", () => {
         expires_at: "2099-01-01T00:00:00Z",
     };
     beforeAll(async () => {
-        admin = createClient(url!, serviceKey!, {
-            auth: { persistSession: false, autoRefreshToken: false },
-        });
-        anon = createClient(url!, anonKey!, {
-            auth: { persistSession: false, autoRefreshToken: false },
-        });
-        owner = createClient(url!, anonKey!, {
-            auth: { persistSession: false, autoRefreshToken: false },
-        });
+        admin = stackDb();
+        anon = stackAsUser(null);
         const email = `drive-${randomUUID()}@test.local`;
         const password = `Test-${randomUUID()}!`;
-        const created = await admin.auth.admin.createUser({
+        const created = await stackAccounts().createUser({
             email,
             password,
             email_confirm: true,
@@ -42,11 +36,7 @@ suite("Google Drive: real database atomic lifecycle and authorization", () => {
         if (created.error || !created.data.user)
             throw created.error ?? new Error("No test user");
         userId = created.data.user.id;
-        const signedIn = await owner.auth.signInWithPassword({
-            email,
-            password,
-        });
-        if (signedIn.error) throw signedIn.error;
+        owner = stackAsUser(await stackSignIn(email, password));
     });
     beforeEach(async () => {
         const result = await admin.rpc("disconnect_google_drive", {
@@ -55,7 +45,7 @@ suite("Google Drive: real database atomic lifecycle and authorization", () => {
         expect(result.error).toBeNull();
     });
     afterAll(async () => {
-        if (userId) await admin.auth.admin.deleteUser(userId);
+        if (userId) await stackAccounts().deleteUser(userId);
     });
     // Drive's pending sign-ins share the Gmail/Calendar state table.
     const STATES = "google_workspace_oauth_states";

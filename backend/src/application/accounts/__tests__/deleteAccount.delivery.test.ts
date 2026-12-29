@@ -17,16 +17,17 @@ vi.mock("../dataCleanup", () => ({
 
 import { deleteUserAccount } from "../deleteAccount";
 
-const signOut = vi.fn();
+const endSessions = vi.fn();
+const deleteUser = vi.fn();
 const rpc = vi.fn();
-const db = { rpc, auth: { admin: { signOut } } } as unknown as Db;
-const remove = () => deleteUserAccount(db, "u1", "u1@test.local", "token");
+const db = { rpc } as unknown as Db;
+const remove = () => deleteUserAccount(db, { deleteUser }, { endSessions }, "u1", "u1@test.local", "token");
 
 beforeEach(() => {
     vi.stubEnv("QUEUE_DRIVER", "redis");
     vi.spyOn(console, "error").mockImplementation(() => {});
     rpc.mockReset().mockResolvedValue({ data: "job-1", error: null });
-    signOut.mockReset().mockResolvedValue({ error: null });
+    endSessions.mockReset().mockResolvedValue({ error: null });
     enqueueAppJobDelivery.mockReset().mockResolvedValue(undefined);
     reportError.mockReset();
 });
@@ -40,7 +41,7 @@ describe("delivery of the account deletion job", () => {
         expect(await remove()).toEqual({ ok: true });
         expect(enqueueAppJobDelivery).toHaveBeenCalledExactlyOnceWith("job-1", { delayMs: 0 });
         // The job deletes the account the revocation needs.
-        expect(signOut.mock.invocationCallOrder[0]).toBeLessThan(
+        expect(endSessions.mock.invocationCallOrder[0]).toBeLessThan(
             enqueueAppJobDelivery.mock.invocationCallOrder[0],
         );
     });

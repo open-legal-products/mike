@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 // The storage adapter is chosen when lib/storage loads, so the driver is set
@@ -21,6 +20,7 @@ import {
     buildUserSkillsExport,
     buildUserTabularReviewsExport,
 } from "../../application/exports/buildJsonExport";
+import { stackAccounts, stackDb } from "../helpers/stack";
 import { buildExport } from "../../application/exports/buildExport";
 import {
     getUserExportStatus,
@@ -57,7 +57,7 @@ const content = { name: "Rules", rules: [], topics: [] };
 const SECRET = "SECRETVALUE";
 
 maybeDescribe("exports carry only the exporter's data", () => {
-    let stack: { admin: SupabaseClient };
+    let stack: { admin: Db };
     let alice: RlsUser;
     let bob: RlsUser;
     let carol: RlsUser;
@@ -76,7 +76,7 @@ maybeDescribe("exports carry only the exporter's data", () => {
     };
     const forbid = (...ids: string[]) => ids.forEach((value) => forbidden.add(value));
 
-    const admin = () => stack.admin as unknown as Db;
+    const admin = () => stack.admin;
     async function seed(table: string, rows: Record<string, unknown>[]) {
         // One at a time: a bulk insert sends null for a key another row
         // names and this one leaves to its default.
@@ -179,15 +179,11 @@ maybeDescribe("exports carry only the exporter's data", () => {
     }
 
     beforeAll(async () => {
-        stack = {
-            admin: createClient(url!, serviceKey!, {
-                auth: { persistSession: false, autoRefreshToken: false },
-            }),
-        };
+        stack = { admin: stackDb() };
         [alice, bob, carol] = await Promise.all(
             ["alice", "bob", "carol"].map(async (label) => {
                 const email = `export-scope-${label}-${randomUUID()}@test.local`;
-                const created = await stack.admin.auth.admin.createUser({ email, email_confirm: true });
+                const created = await stackAccounts().createUser({ email, email_confirm: true });
                 if (created.error || !created.data.user) throw created.error ?? new Error(`No ${label}`);
                 return { id: created.data.user.id, email };
             }),
@@ -278,7 +274,7 @@ maybeDescribe("exports carry only the exporter's data", () => {
         [process.env.STORAGE_DRIVER, process.env.STORAGE_FS_ROOT] = previousStorage;
         if (alice) sql(`delete from public.db_jobs where payload->>'userId' in ('${alice.id}', '${bob.id}', '${carol.id}')`);
         await stack?.admin.from("organizations").delete().in("id", [firm, other]);
-        for (const user of [alice, bob, carol]) if (user) await stack.admin.auth.admin.deleteUser(user.id);
+        for (const user of [alice, bob, carol]) if (user) await stackAccounts().deleteUser(user.id);
     });
 
     /** Forbidden values found in `text`, minus what is shared with Alice now. */

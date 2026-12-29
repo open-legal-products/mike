@@ -4,6 +4,7 @@ import type { Server } from "node:http";
 import { Worker as ThreadWorker } from "node:worker_threads";
 import path from "node:path";
 import { app } from "./app";
+import { closeDb, verifyDatabase } from "./lib/db";
 import { createServerSupabase } from "./lib/supabase";
 import { preloadDesktopJournal, recoverDesktopChatTurns } from "./modules/chat/chat.service";
 import { preloadPiModelLayer } from "./lib/llm/pi/load";
@@ -65,6 +66,8 @@ async function validateBootConfiguration(): Promise<void> {
     if (signingKey) {
       console.log(`Export manifests signed with key ${signingKey.key_id}`);
     }
+    stage = "database-role";
+    await verifyDatabase();
   } catch (err) {
     await failBoot(err, stage);
   }
@@ -265,7 +268,8 @@ const shutdown = createShutdown({
     await closeHttpServer(server);
     await flushRateLimits();
   },
-  stopBackgroundWork,
+  // Last: everything above may still write.
+  stopBackgroundWork: () => stopBackgroundWork().finally(closeDb),
 });
 
 process.on("SIGTERM", () => void shutdown("SIGTERM"));

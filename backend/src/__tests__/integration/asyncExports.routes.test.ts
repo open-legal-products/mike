@@ -59,10 +59,6 @@ vi.mock("../../lib/supabase", () => ({
     createServerSupabase: vi.fn(() => ({
         from: vi.fn((table: string) => makeQuery(table)),
         rpc: vi.fn(async () => ({ data: null, error: null })),
-        auth: {
-            getUser: async () => ({ data: { user: { id: "u1" } }, error: null }),
-            admin: { deleteUser: vi.fn(async () => ({ error: null })) },
-        },
     })),
 }));
 

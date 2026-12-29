@@ -2,6 +2,7 @@ import { inspect } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { diagnosticErrorTags } from "../../../lib/observability/sentryPrivacy";
 import { scriptedDb } from "../../../__tests__/helpers/scriptedDb";
+import type { AdminAuth } from "../../../lib/auth/types";
 import { NonRetryableJobError } from "../../../lib/dbq/runner";
 import { toProviderStreamError } from "../../../lib/llm/providerErrors";
 import type { StreamChatParams } from "../../../lib/llm";
@@ -1047,11 +1048,12 @@ describe("memory curator Word conversation", () => {
     latest_turn_id: "turn",
     status: "running",
   };
-  const confirmed = { email: "Actor@Example.com", email_confirmed_at: "2026-01-01T00:00:00Z" };
-  const withActor = (db: ReturnType<typeof scriptedDb>["db"], user: object = confirmed) =>
-    Object.assign(db, {
-      auth: { admin: { getUserById: async () => ({ data: { user }, error: null }) } },
-    });
+  const auth = {
+    getUserById: async () => ({
+      data: { user: { email: "Actor@Example.com", email_confirmed_at: "2026-01-01T00:00:00Z" } },
+      error: null,
+    }),
+  } as unknown as AdminAuth;
 
   it("matches nobody's grants by an address the actor has not confirmed", async () => {
     const steps = () => [
@@ -1059,9 +1061,12 @@ describe("memory curator Word conversation", () => {
       { table: "word_chat_messages", data: [] },
       { table: "word_chat_messages", data: [] },
     ];
-    const as = async (user: object) =>
-      (await loadConversation(withActor(scriptedDb(steps()).db, user), state))?.actorEmail;
-    expect(await as(confirmed)).toBe("actor@example.com");
+    const as = async (user: object) => {
+      const accounts = { getUserById: async () => ({ data: { user }, error: null }) } as unknown as AdminAuth;
+      return (await loadConversation(scriptedDb(steps()).db, state, accounts))?.actorEmail;
+    };
+    const { data } = await auth.getUserById("actor");
+    expect(await as(data.user!)).toBe("actor@example.com");
     for (const email_confirmed_at of [undefined, null, ""]) {
       expect(await as({ email: "actor@example.com", email_confirmed_at })).toBeNull();
     }
@@ -1079,7 +1084,7 @@ describe("memory curator Word conversation", () => {
       // loadEligibleMemoryMessages: no eligible turns yet.
       { table: "word_chat_messages", data: [] },
     ]);
-    const conversation = await loadConversation(withActor(fake.db), state);
+    const conversation = await loadConversation(fake.db, state, auth);
     expect(conversation).toMatchObject({
       orgId: "firm",
       appOrgId: "firm",
@@ -1095,7 +1100,7 @@ describe("memory curator Word conversation", () => {
       { table: "organizations", data: { kind: "team" } },
       { table: "org_members", data: null },
     ]);
-    expect(await loadConversation(withActor(fake.db), state)).toBeNull();
+    expect(await loadConversation(fake.db, state, auth)).toBeNull();
     fake.done();
   });
 });

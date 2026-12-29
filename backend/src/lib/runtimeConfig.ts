@@ -1,5 +1,6 @@
 import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
+import { databaseConfigurationErrors } from "./db/driver";
 import { extractionIsolated, extractionLauncher, extractionUserId } from "./extraction/limits";
 import { parserHelperProblem } from "./extraction/parserUser";
 
@@ -406,7 +407,7 @@ const CONFIGURATION_REASONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/ is required/, "missing"],
   [/ is a published Supabase demo key/, "demo_key"],
   [/ must use https in production/, "not_https"],
-  [/ must be an absolute URL| must use http or https/, "malformed"],
+  [/ must be an absolute URL| must use http or https| must be a URL such as/, "malformed"],
 ];
 
 function configurationReason(issue: string): string {
@@ -414,6 +415,41 @@ function configurationReason(issue: string): string {
     CONFIGURATION_REASONS.find(([pattern]) => pattern.test(issue))?.[1] ??
     "invalid"
   );
+}
+
+/** The error a boot report understands (processLifecycle.ts), for one or more `issues`. */
+function configurationError(title: string, issues: readonly string[], hint = ""): Error {
+  // The first issue listed for a field is the one its reason describes.
+  const configurationReasons: Record<string, string> = {};
+  for (const issue of issues) {
+    const field = issue.match(/^[A-Z_]+/)?.[0];
+    if (field) configurationReasons[field] ??= configurationReason(issue);
+  }
+  return Object.assign(new Error(`${title}:\n- ${issues.join("\n- ")}${hint}`), {
+    code: "configuration_invalid",
+    // Field names only: never configuration values or validation prose.
+    configurationFields: Object.keys(configurationReasons),
+    // A fixed code per field (CONFIGURATION_REASONS), for the same reason.
+    configurationReasons,
+  });
+}
+
+/**
+ * Fail before a worker process claims anything. Jobs find and delete accounts
+ * through Supabase Auth whatever DB_DRIVER says, and one that could not would
+ * use up its attempts. The key is a secret, so assertRoleSecrets
+ * (roleSecrets.ts) asks for it.
+ */
+export function validateWorkerConfiguration(
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const errors: string[] = [];
+  const url = required(env, ["SUPABASE_URL"]);
+  if (url) parsedUrl(url, "SUPABASE_URL", errors);
+  else errors.push("SUPABASE_URL is required");
+  if (errors.length > 0) {
+    throw configurationError("The worker's configuration is invalid", errors);
+  }
 }
 
 /**
@@ -516,6 +552,8 @@ export function validateRuntimeConfiguration(
     );
   }
 
+  errors.push(...databaseConfigurationErrors(env));
+
   const storageCredentialError = defaultStorageCredentialError(env);
   if (storageCredentialError) errors.push(storageCredentialError);
 
@@ -565,23 +603,10 @@ export function validateRuntimeConfiguration(
           "For a local run over http, set NODE_ENV=development instead; " +
           "docker compose does this by default. See docs/deployment.md."
         : "";
-    // The first issue listed for a field is the one its reason describes.
-    const configurationReasons: Record<string, string> = {};
-    for (const issue of errors) {
-      const field = issue.match(/^[A-Z_]+/)?.[0];
-      if (field) configurationReasons[field] ??= configurationReason(issue);
-    }
-    throw Object.assign(
-      new Error(
-        `Backend authentication configuration is invalid:\n- ${errors.join("\n- ")}${hint}`,
-      ),
-      {
-        code: "configuration_invalid",
-        // Field names only: never configuration values or validation prose.
-        configurationFields: Object.keys(configurationReasons),
-        // A fixed code per field (CONFIGURATION_REASONS), for the same reason.
-        configurationReasons,
-      },
+    throw configurationError(
+      "Backend authentication configuration is invalid",
+      errors,
+      hint,
     );
   }
 }

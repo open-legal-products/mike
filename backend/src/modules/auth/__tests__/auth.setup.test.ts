@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Db } from "../../../lib/supabase";
+import type { AdminAuth } from "../../../lib/auth/types";
 import {
   createFirstAccount,
   emailSignupOpen,
@@ -10,8 +10,8 @@ import {
 
 type ListUsersAnswer = { data: { users: unknown[] }; error: unknown };
 
-/** A service-role client whose GoTrue admin API answers as given. */
-function fakeDb(
+/** An auth provider whose admin API answers as given. */
+function fakeAuth(
   { accounts = 0, listError = null }: { accounts?: number; listError?: unknown } = {},
   createUser: (...args: unknown[]) => Promise<unknown> = vi.fn(async () => ({ error: null })),
 ) {
@@ -22,7 +22,7 @@ function fakeDb(
     }),
   );
   return {
-    db: { auth: { admin: { listUsers, createUser } } } as unknown as Db,
+    auth: { listUsers, createUser } as unknown as AdminAuth,
     listUsers,
     createUser,
   };
@@ -69,22 +69,22 @@ describe("createFirstAccount", () => {
   const credentials = { email: "owner@example.com", password: "correct-horse-battery" };
 
   it("creates a confirmed account while the instance has none", async () => {
-    const { db, listUsers, createUser } = fakeDb();
-    await expect(createFirstAccount(db, credentials)).resolves.toEqual({ ok: true });
+    const { auth, listUsers, createUser } = fakeAuth();
+    await expect(createFirstAccount(auth, credentials)).resolves.toEqual({ ok: true });
     expect(listUsers).toHaveBeenCalledWith({ page: 1, perPage: 1 });
     expect(createUser).toHaveBeenCalledWith({ ...credentials, email_confirm: true });
   });
 
   it("refuses without creating anything once an account exists", async () => {
-    const { db, createUser } = fakeDb({ accounts: 1 });
-    await expect(createFirstAccount(db, credentials)).resolves.toEqual({ ok: false, reason: "taken" });
+    const { auth, createUser } = fakeAuth({ accounts: 1 });
+    await expect(createFirstAccount(auth, credentials)).resolves.toEqual({ ok: false, reason: "taken" });
     expect(createUser).not.toHaveBeenCalled();
   });
 
   it("is unavailable unless the deployment enabled first-run setup", async () => {
     delete process.env.MIKE_FIRST_RUN_SETUP;
-    const { db, listUsers, createUser } = fakeDb();
-    await expect(createFirstAccount(db, credentials)).resolves.toEqual({
+    const { auth, listUsers, createUser } = fakeAuth();
+    await expect(createFirstAccount(auth, credentials)).resolves.toEqual({
       ok: false,
       reason: "unavailable",
     });
@@ -94,8 +94,8 @@ describe("createFirstAccount", () => {
 
   it("passes Auth's own refusal back to the route", async () => {
     const authFailure = { status: 422, code: "weak_password" };
-    const { db } = fakeDb({}, vi.fn(async () => ({ error: authFailure })));
-    await expect(createFirstAccount(db, credentials)).resolves.toEqual({
+    const { auth } = fakeAuth({}, vi.fn(async () => ({ error: authFailure })));
+    await expect(createFirstAccount(auth, credentials)).resolves.toEqual({
       ok: false,
       reason: "auth_error",
       error: authFailure,
@@ -104,8 +104,8 @@ describe("createFirstAccount", () => {
 
   it("does not create an account when it cannot tell whether one exists", async () => {
     const listFailure = new Error("Auth admin unavailable");
-    const { db, createUser } = fakeDb({ listError: listFailure });
-    await expect(createFirstAccount(db, credentials)).rejects.toBe(listFailure);
+    const { auth, createUser } = fakeAuth({ listError: listFailure });
+    await expect(createFirstAccount(auth, credentials)).rejects.toBe(listFailure);
     expect(createUser).not.toHaveBeenCalled();
   });
 
@@ -113,16 +113,16 @@ describe("createFirstAccount", () => {
     const createUser = vi.fn(async () => {
       throw new TypeError("fetch failed");
     });
-    const { db } = fakeDb({}, createUser);
-    await expect(createFirstAccount(db, credentials)).rejects.toThrow("fetch failed");
+    const { auth } = fakeAuth({}, createUser);
+    await expect(createFirstAccount(auth, credentials)).rejects.toThrow("fetch failed");
   });
 });
 
 describe("signInOptions", () => {
   it("reports Google from Supabase Auth's settings and setup from its user list", async () => {
-    const { db } = fakeDb();
+    const { auth } = fakeAuth();
     const fetchImpl = settingsFetch({ external: { google: false, email: true } });
-    await expect(signInOptions(db, fetchImpl)).resolves.toEqual({
+    await expect(signInOptions(auth, fetchImpl)).resolves.toEqual({
       google: false,
       sso: false,
       setupRequired: true,
@@ -135,30 +135,30 @@ describe("signInOptions", () => {
   });
 
   it("stops offering setup once an account exists", async () => {
-    const { db } = fakeDb({ accounts: 3 });
+    const { auth } = fakeAuth({ accounts: 3 });
     await expect(
-      signInOptions(db, settingsFetch({ external: { google: true } })),
+      signInOptions(auth, settingsFetch({ external: { google: true } })),
     ).resolves.toMatchObject({ setupRequired: false });
   });
 
   it("reports SSO from the backend's own configuration", async () => {
     process.env.SSO_ENABLED = "true";
-    const { db } = fakeDb({ accounts: 1 });
+    const { auth } = fakeAuth({ accounts: 1 });
     await expect(
-      signInOptions(db, settingsFetch({ external: { google: true } })),
+      signInOptions(auth, settingsFetch({ external: { google: true } })),
     ).resolves.toEqual({ google: true, sso: true, setupRequired: false, signup: false });
   });
 
   it("keeps Google visible when Auth's settings cannot be read", async () => {
-    const { db } = fakeDb({ accounts: 1 });
-    await expect(signInOptions(db, settingsFetch({}, false))).resolves.toMatchObject({ google: true });
+    const { auth } = fakeAuth({ accounts: 1 });
+    await expect(signInOptions(auth, settingsFetch({}, false))).resolves.toMatchObject({ google: true });
   });
 
   it("never offers setup unless the deployment enabled it", async () => {
     delete process.env.MIKE_FIRST_RUN_SETUP;
-    const { db, listUsers } = fakeDb();
+    const { auth, listUsers } = fakeAuth();
     await expect(
-      signInOptions(db, settingsFetch({ external: { google: true } })),
+      signInOptions(auth, settingsFetch({ external: { google: true } })),
     ).resolves.toMatchObject({ setupRequired: false });
     expect(listUsers).not.toHaveBeenCalled();
   });

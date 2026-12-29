@@ -1,15 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { literal, ownerSql, undone } from "../helpers/ownerSql";
+import type { Db } from "../../lib/db";
+import { stackAccounts, stackDb } from "../helpers/stack";
 
 // What follows an account to a new address (handle_user_email_updated in
 // schema.sql), changed the way whoever runs the deployment changes one:
 // GoTrue's admin API.
 // Gated like the other suites: it runs only against a real (local) stack.
-const url = process.env.SUPABASE_TEST_URL;
-const serviceKey = process.env.SUPABASE_TEST_SERVICE_ROLE_KEY;
-const ready = url && serviceKey && process.env.SUPABASE_TEST_DB_URL;
+const ready = process.env.SUPABASE_TEST_URL && process.env.SUPABASE_TEST_SERVICE_ROLE_KEY && process.env.SUPABASE_TEST_DB_URL;
 
 /** Every table that shares something with an address: its key, and the column the address is in. */
 const SHARES = [
@@ -21,20 +20,21 @@ const SHARES = [
 ] as const;
 
 (ready ? describe : describe.skip)("a changed address and what was shared with the old one", () => {
-  let db: SupabaseClient;
+  let db: Db;
+  let owner: Client;
   let sharer = "";
   const things: Record<string, string> = {};
   const made: string[] = [];
   const address = (name: string) => `${name}-${randomUUID().slice(0, 8)}@example.test`;
 
   async function account(email: string, confirmed: boolean): Promise<string> {
-    const { data, error } = await db.auth.admin.createUser({ email, password: "StackTest1!", email_confirm: confirmed });
+    const { data, error } = await stackAccounts().createUser({ email, password: "StackTest1!", email_confirm: confirmed });
     if (error || !data.user) throw error ?? new Error("No account was created");
     made.push(data.user.id);
     return data.user.id;
   }
   async function changeAddress(id: string, to: string) {
-    const { error } = await db.auth.admin.updateUserById(id, { email: to });
+    const { error } = await stackAccounts().updateUserById(id, { email: to });
     if (error) throw error;
   }
   const share = async (email: string, role: string) => {
@@ -56,32 +56,31 @@ const SHARES = [
   const everywhere = (role: string) => Object.fromEntries(SHARES.map(({ table }) => [table, role]));
 
   beforeAll(async () => {
-    db = createClient(url!, serviceKey!, { auth: { persistSession: false, autoRefreshToken: false } });
+    db = stackDb();
+    owner = new Client({ connectionString: process.env.SUPABASE_TEST_DB_URL });
+    await owner.connect();
     sharer = await account(address("sharer"), true);
-    const one = async (table: string, row: Record<string, unknown>) => {
-      const { data, error } = await db.from(table).insert({ user_id: sharer, ...row }).select("id").single();
-      if (error) throw new Error(`${table}: ${error.message}`);
-      return data.id as string;
-    };
-    things.project_id = await one("projects", { name: "Lease" });
-    things.chat_id = await one("chats", { title: "Lease" });
-    things.tabular_review_id = await one("tabular_reviews", { title: "Lease", columns_config: [] });
-    things.skill_id = await one("skills", { title: "Lease", type: "assistant" });
-    things.playbook_id = await one("playbooks", { name: "Lease", content_json: {} });
+    const one = async (sql: string) => (await owner.query(sql, [sharer])).rows[0].id as string;
+    things.project_id = await one("insert into public.projects (user_id, name) values ($1, 'Lease') returning id");
+    things.chat_id = await one("insert into public.chats (user_id, title) values ($1, 'Lease') returning id");
+    things.tabular_review_id = await one("insert into public.tabular_reviews (user_id, title, columns_config) values ($1, 'Lease', '[]') returning id");
+    things.skill_id = await one("insert into public.skills (user_id, title, type) values ($1, 'Lease', 'assistant') returning id");
+    things.playbook_id = await one("insert into public.playbooks (user_id, name, content_json) values ($1, 'Lease', '{}') returning id");
   });
   afterAll(async () => {
-    for (const id of made.reverse()) await db.auth.admin.deleteUser(id);
+    for (const id of made.reverse()) await stackAccounts().deleteUser(id);
+    await owner?.end();
   });
 
-  it("covers every table that shares by address", () => {
+  it("covers every table that shares by address", async () => {
     // Not invitations, which are answered by whoever has the address then, nor
     // the copies of an address kept with what somebody did.
-    const rows = ownerSql(`
+    const { rows } = await owner.query(`
       select c.table_name from information_schema.columns c
       join information_schema.columns r on r.table_schema = c.table_schema and r.table_name = c.table_name and r.column_name = 'role'
       where c.table_schema = 'public' and c.column_name in ('email', 'shared_with_email') and c.table_name <> 'org_invitations'
       order by 1`);
-    expect(rows.flat()).toEqual(SHARES.map(({ table }) => table).sort());
+    expect(rows.map((row) => row.table_name)).toEqual(SHARES.map(({ table }) => table).sort());
   });
 
   it("goes with an account that had confirmed it, and the stronger role is kept", async () => {
@@ -105,7 +104,8 @@ const SHARES = [
     const id = await account(from, true);
     await share(from, "owner");
     await changeAddress(id, mistyped);
-    expect(ownerSql(`select email_confirmed_at is not null from auth.users where id = ${literal(id)}`)).toEqual([["t"]]);
+    const { rows } = await owner.query("select email_confirmed_at is not null as confirmed from auth.users where id = $1", [id]);
+    expect(rows).toEqual([{ confirmed: true }]);
     await changeAddress(id, right);
     await account(mistyped, true);
     expect(await rolesOf(from, mistyped, right)).toEqual({ [from]: {}, [mistyped]: {}, [right]: everywhere("owner") });
@@ -130,11 +130,15 @@ const SHARES = [
     await share(claimed, "viewer");
     await share(confirmed, "viewer");
     // GoTrue does this to an account that goes on with a phone number alone.
-    const { rows, code } = undone(`
-      update auth.users set email = null where id in (${literal(claimant)}, ${literal(holder)});
-      ${SHARES.map(({ table, email }) =>
-        `select '${table}', ${email} from public.${table} where ${email} in (${literal(claimed)}, ${literal(confirmed)})`).join(";\n")}`);
-    expect(code).toBeNull();
-    expect(rows).toEqual(SHARES.map(({ table }) => [table, claimed]));
+    await owner.query("begin");
+    try {
+      await owner.query("update auth.users set email = null where id = any($1::uuid[])", [[claimant, holder]]);
+      for (const { table, email } of SHARES) {
+        const { rows } = await owner.query(`select ${email} as email from public.${table} where ${email} = any($1)`, [[claimed, confirmed]]);
+        expect(rows, table).toEqual([{ email: claimed }]);
+      }
+    } finally {
+      await owner.query("rollback");
+    }
   });
 });

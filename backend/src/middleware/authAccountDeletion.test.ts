@@ -2,8 +2,10 @@ import type { Request, Response } from "express";
 import { beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ profile: vi.fn(), sync: vi.fn() }));
 vi.mock("../lib/userLookup", () => ({ syncProfileEmail: mocks.sync }));
-vi.mock("../lib/supabase", () => ({ createServerSupabase: () => ({
+vi.mock("../lib/supabaseServiceClient", () => ({ supabaseServiceClient: () => ({
     auth: { getUser: async () => ({ data: { user: { id: "u", email: "u@example.test" } } }) },
+}) }));
+vi.mock("../lib/supabase", () => ({ createServerSupabase: () => ({
     from: () => { const q = { select: () => q, eq: () => q, maybeSingle: mocks.profile }; return q; },
 }) }));
 import { requireAuth } from "./auth";

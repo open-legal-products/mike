@@ -56,12 +56,12 @@ vi.mock("../../../lib/authSession", () => ({
     createdWithGoogle: user.app_metadata?.provider === "google",
   }),
 }));
-// The service-role client sign-up uses for GoTrue's admin API.
+// The admin auth API sign-up must stay away from.
 const adminApi = vi.hoisted(() => ({
   updateUserById: vi.fn(),
 }));
-vi.mock("../../../lib/supabase", () => ({
-  createServerSupabase: () => ({ auth: { admin: adminApi } }),
+vi.mock("../../../lib/auth/admin", () => ({
+  createAdminAuth: () => adminApi,
 }));
 vi.mock("../../../lib/authHandoff", () => ({
   issueAuthHandoff,

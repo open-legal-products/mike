@@ -10,6 +10,7 @@
 // the API process's init does not cover errors thrown in here.
 import "./instrument";
 import { parentPort, workerData } from "node:worker_threads";
+import { closeDb } from "./lib/db";
 import { startAllWorkers, stopAllWorkers, WORKER_ROLES, type WorkerRole } from "./workerRuntime";
 import { flushSentry, reportError } from "./lib/observability/sentry";
 import { flushModelUsage } from "./lib/llm/usageRecorder";
@@ -28,6 +29,7 @@ parentPort?.on("message", (message: unknown) => {
                 console.error("[worker-thread] shutdown error", err);
             })
             .then(() => flushModelUsage())
+            .then(() => closeDb())
             .then(() => flushSentry())
             .finally(() => process.exit(0));
     }

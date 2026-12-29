@@ -119,12 +119,6 @@ export function makeQuery(table: string) {
 export type SupabaseStub = {
     from: (table: string) => Record<string, unknown>;
     rpc: (name: string, args?: unknown) => Promise<QueryResult>;
-    auth: {
-        getUser: () => Promise<{
-            data: { user: { id: string } };
-            error: null;
-        }>;
-    };
 };
 
 export function mockSupabase(): SupabaseStub {
@@ -138,9 +132,5 @@ export function mockSupabase(): SupabaseStub {
             supabaseState.rpcCalls.push({ fn: name, args });
             return Promise.resolve(supabaseState.rpc);
         }),
-        auth: {
-            getUser: () =>
-                Promise.resolve({ data: { user: { id: "u1" } }, error: null }),
-        },
     };
 }
