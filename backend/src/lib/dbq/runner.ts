@@ -302,6 +302,7 @@ async function runClaimedJob(
             // covers a failed redelivery.
             try {
                 await enqueueAppJobDelivery(job.id, {
+                    kind: job.kind,
                     delayMs,
                     // A deferral keeps the attempt, and a second delivery of
                     // one attempt is dropped while the first still runs.

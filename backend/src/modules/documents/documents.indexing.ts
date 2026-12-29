@@ -1,11 +1,19 @@
 import { createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { downloadFile, storageBackendKind, storageFailureClass } from "../../lib/storage";
 import { EXTRACTION_MAX_BYTES, ExtractionLimitError, ExtractionBusyError, ExtractionParseError, withBackgroundExtraction } from "../../lib/extraction/isolated";
+import { selectInBatches } from "../../lib/batchedQuery";
+import { redisEnabled } from "../../lib/dbq/driver";
+import { reportDeliveryFailure } from "../../lib/dbq/enqueue";
+import { enqueueAppJobDelivery } from "../../lib/queue/appJobsQueue";
+import { waitForRedisProducer } from "../../lib/queue/connection";
 import { DbJobDeferredError, type Db, type DbJob } from "../../lib/dbq/types";
 import { NonRetryableJobError } from "../../lib/dbq/runner";
 import { AppError } from "../../lib/appError";
 import { markErrorHandled, reportError, setDiagnosticTags, setOperation } from "../../lib/observability/sentry";
 import { runIsolated } from "../../lib/dbq/jobScope";
+import { logError } from "../../lib/log";
+import { safeError } from "../../lib/safeError";
 
 export { extractDocumentText } from "../../lib/extraction/documentText";
 
@@ -152,6 +160,67 @@ async function markTextFailed(db: Db, job: DbJob, errorCode = "extraction_failed
 /** The runner's failure hook for exhausted text work. */
 export async function markDocumentTextFailed(db: Db, job: DbJob): Promise<void> {
   await markTextFailed(db, job);
+}
+
+/**
+ * How long after the version is written its text job is delivered. The
+ * database makes the job due two seconds after that write (queue_document_text),
+ * so an edit made in quick steps is read once, and a claim before then finds
+ * nothing and leaves the job to the poller, a minute later. Waited out here,
+ * from after the commit, and not in BullMQ, which goes by the worker's clock;
+ * the rest is margin for timers.
+ */
+const TEXT_JOB_DELIVERY_DELAY_MS = 2_250;
+
+/**
+ * Get the text of versions that were just written read. A database trigger
+ * queues that job, so nothing has delivered it: call this once the write has
+ * committed. Without it a Redis deployment, whose poller is only a backstop,
+ * leaves a new document unindexed for up to a minute. Never throws.
+ */
+export async function startDocumentTextWork(db: Db, versionIds: string[]): Promise<void> {
+  if (process.env.DB_JOBS_ENABLED === "false") {
+    await processDocumentTextInline(db, versionIds)
+      .catch((err) => logError("document-text", safeError(err)));
+  } else if (redisEnabled()) {
+    // Not awaited: the version is saved, and a Redis that does not answer
+    // must not hold up the request that saved it, let alone one saving many.
+    void deliverTextJobs(db, versionIds);
+  }
+}
+
+type TextJobRow = { id: string; payload: { versionId: string }; created_at: string };
+
+const CONNECT_TIMEOUT_MS = 5_000;
+let connecting: Promise<boolean> | null = null;
+
+async function deliverTextJobs(db: Db, versionIds: string[]): Promise<void> {
+  try {
+    await sleep(TEXT_JOB_DELIVERY_DELAY_MS, undefined, { ref: false });
+    // One wait for all, and nothing handed to BullMQ before it is over: nobody
+    // waits for these deliveries, so in an outage BullMQ would hold every one
+    // of them until Redis returned, long after the poller had run the jobs.
+    connecting ??= waitForRedisProducer(CONNECT_TIMEOUT_MS).finally(() => {
+      connecting = null;
+    });
+    if (!(await connecting)) return;
+    const jobs = await selectInBatches<TextJobRow>("document text jobs", versionIds, (batch) =>
+      db.from("db_jobs").select("id, payload, created_at")
+        .eq("kind", "document.extract_text").eq("status", "pending")
+        // One that has run before waits for its retry, which is delivered already.
+        .eq("attempts", 0)
+        .in("payload->>versionId", batch));
+    // Each edit queues a job, and those before it were delivered with theirs.
+    const newest = new Map<string, TextJobRow>();
+    for (const job of jobs) {
+      const other = newest.get(job.payload.versionId);
+      if (!other || other.created_at < job.created_at) newest.set(job.payload.versionId, job);
+    }
+    await Promise.all([...newest.values()].map((job) =>
+      enqueueAppJobDelivery(job.id, { kind: "document.extract_text" })));
+  } catch (err) {
+    reportDeliveryFailure("text delivery failed", "document.extract_text", err);
+  }
 }
 
 /** Escape-hatch deployments still process durable text work without a runner. */

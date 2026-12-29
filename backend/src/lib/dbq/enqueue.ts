@@ -34,7 +34,7 @@ const UNIQUE_VIOLATION = "23505";
  * deployment that paid for Redis, so it is reported (with the ioredis code
  * on the cause chain) and logged as the same object, not swallowed.
  */
-function reportDeliveryFailure(
+export function reportDeliveryFailure(
     label: string,
     jobKind: string,
     error: unknown,
