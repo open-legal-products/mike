@@ -48,14 +48,13 @@ startup what they use:
 also needs the direct connection.
 
 `DB_ACCESS_MODE=user`, where the API reaches the database as the signed-in user
-instead of with the secret key, is for the `supabase` driver with Supabase Auth
-only. The backend does not start with it on `DB_DRIVER=postgres` or with
-`AUTH_DRIVER=builtin`. Here every request shares one database login, so the API
-itself would be telling the database who is asking: the database could not
-check it, and the mode would promise more than it kept.
-[Acting as the signed-in user](deployment.md#acting-as-the-signed-in-user-db_access_modeuser)
-has the whole of it, and what its migrations do on a database like this one:
-nothing that anyone can see.
+instead of as `mike_app`, works here too, with either sign-in. A request's
+statements then run on a second login, `mike_user`, which bypasses nothing: the
+database is handed the caller's own credential with every statement, looks its
+session up itself, and row-level security decides what comes back.
+[Acting as the signed-in user](deployment.md#on-plain-postgres-db_driverpostgres)
+has the whole of it, what the login can and cannot do, and what the mode's
+migrations change while it is off: nothing that anyone can see.
 
 ## What has been tested
 
@@ -93,6 +92,7 @@ passwords. There is nothing to choose.
 | `SUPABASE_REPLICAS=0` | None of Supabase's services |
 | `MIKE_DB_OWNER_PASSWORD` | The owner, for setup and migrations. Only the database and its setup steps have it |
 | `MIKE_DB_APP_PASSWORD`, `MIKE_DB_AUTH_PASSWORD`, `MIKE_DB_ACCOUNTS_PASSWORD` | The backend's [three logins](#three-logins). Compose makes the three URLs from them, and sets `AUTH_DRIVER` |
+| `MIKE_DB_USER_PASSWORD` | Optional. Creates `mike_user` and gives the backend its URL, for [`DB_ACCESS_MODE=user`](deployment.md#on-plain-postgres-db_driverpostgres), which `backend/.env` then turns on |
 | `MIKE_FIRST_RUN_SETUP=true` | The first visitor makes the [first account](#the-first-account) |
 | `SMTP_HOST=mailpit` | [Mail](#mail) goes to the bundled catcher, which delivers none |
 | `TRUST_PROXY_HOPS=1`, `BACKEND_BIND_ADDRESS=127.0.0.1` | Browsers reach the backend through the web app only ([Lockouts](#lockouts)) |
@@ -759,15 +759,17 @@ run again at any time. With `-v auth_driver=builtin` it leaves
 | --- | --- | --- |
 | `mike_app` | yes | The backend. Member of `service_role`, with its own `BYPASSRLS` |
 | `mike_auth`, `mike_accounts` | yes | The backend's [other logins](#three-logins) with the built-in sign-in, created only for that. Members of nothing |
+| `mike_user` | yes | The login a request's statements run on with [`DB_ACCESS_MODE=user`](deployment.md#on-plain-postgres-db_driverpostgres), created only when its password is given. Member of `authenticated`, without inheriting from it; no `BYPASSRLS` |
 | `service_role` | no | Holds every privilege the backend has; `schema.sql` and the migrations grant to it by name |
 | `supabase_auth_admin` | yes | GoTrue. Owns the `auth` schema |
-| `anon`, `authenticated` | no | Hold nothing; `schema.sql` revokes from them by name |
+| `anon`, `authenticated` | no | What a signed-in user's request runs as: the row-level security policies are written for `authenticated`. `anon` holds nothing |
 | `authenticator` | yes | PostgREST. Created only when its password is given |
 | `postgres` | no, if the prelude creates it | One of GoTrue's migrations grants to this name |
 
 - **Why `mike_app` needs `BYPASSRLS` itself.** Every table has row-level security
-  on and no policies. Membership passes on `service_role`'s grants but not its
-  `BYPASSRLS`; a member without the attribute sees no rows and cannot insert.
+  on, and its policies are for signed-in users. Membership passes on
+  `service_role`'s grants but not its `BYPASSRLS`; a member without the attribute
+  sees no rows and cannot insert.
 - **What `mike_app` cannot do:** create or alter objects, truncate a table, attach
   a trigger to one, read the `auth` schema, or read the migration ledger.
 - **Later migrations.** Default privileges give `service_role` access to objects
