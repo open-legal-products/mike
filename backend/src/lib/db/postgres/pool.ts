@@ -32,7 +32,7 @@ export type PostgresSettings = {
 /**
  * Whose request a statement is, for the login above. The database is handed
  * the caller's own credential and looks the session up itself
- * (authz.begin_request, in migrations/20261229_04_request_identity.sql); the
+ * (authz.begin_request, in migrations/20261229_11_authz_request_identity.sql); the
  * method and path are PostgREST's words for what is asked, which the sign-in
  * rules there go by.
  */

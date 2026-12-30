@@ -1,5 +1,5 @@
 // The closed MCP tables, reached only through their database functions
-// (migration 20261216_18_rls_connectors.sql).
+// (migration 20261229_21_rls_connectors.sql).
 //
 // OAuth tokens and pending sign-ins hold a person's third-party credentials,
 // so no request reads or writes those tables directly: each function here

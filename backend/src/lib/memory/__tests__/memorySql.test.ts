@@ -645,7 +645,7 @@ describe("per-workspace memory SQL", () => {
       );
     revoked(workspaceMigration, "memory_source_org_id(text, uuid)");
     revoked(workspaceMigration, "ensure_user_memory_file(uuid, uuid)");
-    // Since 20261216_14 a signed-in user may call ensure_user_memory_file,
+    // Since 20261229_17 a signed-in user may call ensure_user_memory_file,
     // which checks it is called for the caller and then delegates; the part
     // that creates the file is the one kept out of reach.
     revoked(schemaSql, "memory_source_org_id(text, uuid)");

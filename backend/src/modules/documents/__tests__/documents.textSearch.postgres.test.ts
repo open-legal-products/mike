@@ -37,7 +37,7 @@ describe.skipIf(!container)("document text lifecycle in PostgreSQL", () => {
     sql(assertions); sql(migration); sql(migration);
     // The replayed 2026-10-15 file closes the text table to signed-in users
     // again; the migration that opens it under the document's rule follows.
-    sql(shippedMigration("20261216_13_rls_documents.sql"));
+    sql(shippedMigration("20261229_16_rls_documents.sql"));
     sql(assertions);
   }, 60_000);
 });

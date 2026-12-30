@@ -44,7 +44,7 @@ describe.skipIf(!container)("private organization content in PostgreSQL", () => 
         // The replayed 2026-10-14 files close these functions to signed-in
         // users again; the migration that opens them, with the caller checks
         // asserted below, comes later in the chain.
-        sql(shippedMigration("20261216_11_rls_orgs.sql"));
+        sql(shippedMigration("20261229_13_rls_orgs.sql"));
         sql(assertions);
         sql(auditAssertions);
         sql(paginationAssertions);

@@ -19,7 +19,7 @@ import { type Playbook } from "./playbooks.types";
 import type { PlaybookRole } from "./playbooks.access";
 
 /**
- * A refusal from one of the sharing functions (20261216_16_rls_playbooks.sql),
+ * A refusal from one of the sharing functions (20261229_19_rls_playbooks.sql),
  * which word their messages as this module does.
  */
 function sharingRefusal(error: { code?: string; message?: string }): Error {

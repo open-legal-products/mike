@@ -1,6 +1,6 @@
 // What a user token may do with an object key, asked of the database as that
 // user (public.storage_object_access and friends, migration
-// 20261216_19_storage_object_access.sql). The broker never decides access on
+// 20261229_22_storage_object_access.sql). The broker never decides access on
 // its own and never trusts a user id or verdict sent by the API.
 
 import type { ObjectAccess } from "../storage/brokerProtocol";

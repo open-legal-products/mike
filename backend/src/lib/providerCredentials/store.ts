@@ -44,7 +44,7 @@ const OWNER_TABLE = {
 /**
  * A person's own keys and CourtListener token are closed tables in
  * DB_ACCESS_MODE=user: the request reaches them through functions that hand
- * a user only their own ciphertext (20261216_10_rls_accounts.sql). With the
+ * a user only their own ciphertext (20261229_15_rls_accounts.sql). With the
  * secret key the tables are read and written as before.
  */
 export function personalCredentialsViaFunctions(owner: { kind: string }): boolean {
@@ -54,7 +54,7 @@ export function personalCredentialsViaFunctions(owner: { kind: string }): boolea
 /**
  * An organization's keys are a closed table in DB_ACCESS_MODE=user as well:
  * members read them, and its owners and admins change them, through the
- * functions in 20261216_11_rls_orgs.sql.
+ * functions in 20261229_13_rls_orgs.sql.
  */
 export function orgCredentialsViaFunctions(owner: { kind: string }): boolean {
     return owner.kind === "org" && requestsActAsUser();
@@ -327,7 +327,7 @@ type OwnStatusRow = StatusRow & { source: unknown; has_secret: unknown };
 
 /**
  * The signed-in user's own key status, from a function that returns no key
- * material (20261216_23). A session that still owes its second factor may
+ * material (20261229_11). A session that still owes its second factor may
  * call it, which the functions returning ciphertext refuse, so the profile
  * loads before the code is entered.
  */

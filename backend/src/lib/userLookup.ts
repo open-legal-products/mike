@@ -11,7 +11,7 @@ import { requestsActAsUser } from "./requestAccessMode";
 /**
  * In DB_ACCESS_MODE=user a request can read only its own user_profiles row.
  * Other people are looked up through lookup_profiles_by_ids and
- * lookup_profiles_by_emails (20261216_10_rls_accounts.sql), which take exact
+ * lookup_profiles_by_emails (20261229_15_rls_accounts.sql), which take exact
  * inputs and return an address and photo only for people the caller shares
  * something with. With the secret key the table is read as before.
  */

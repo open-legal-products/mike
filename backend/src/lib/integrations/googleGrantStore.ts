@@ -1,6 +1,6 @@
 // Google Drive, Gmail and Calendar grants and pending sign-ins, reached only
 // through their database functions (migration
-// 20261216_18_rls_connectors.sql).
+// 20261229_21_rls_connectors.sql).
 //
 // The tables hold a person's encrypted Google tokens, so no request reads or
 // writes them directly: each function here calls a security-definer function

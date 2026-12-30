@@ -4,7 +4,7 @@ type Row = Record<string, unknown>;
 
 /**
  * In-memory twins of the connector database functions
- * (migration 20261216_18_rls_connectors.sql), as the trusted caller sees
+ * (migration 20261229_21_rls_connectors.sql), as the trusted caller sees
  * them, for the query fakes the unit tests drive. The access rules
  * themselves are proved against a real stack in rlsConnectors.supabase.test.ts.
  *
