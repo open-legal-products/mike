@@ -2392,6 +2392,8 @@ function makeRbacDb(
         orgMembers?: Record<string, unknown>[];
         profiles?: Record<string, unknown>[];
         chatWriteError?: string;
+        /** What a database function answers, by name. */
+        rpc?: Record<string, { data: unknown; error: unknown }>;
     } = {},
 ) {
     return {
@@ -2466,7 +2468,7 @@ function makeRbacDb(
         }),
         rpc: vi.fn((fn: string, args: unknown) => {
             rbacRpcCalls.push({ fn, args });
-            return Promise.resolve({ data: [], error: null });
+            return Promise.resolve(overrides.rpc?.[fn] ?? { data: [], error: null });
         }),
         auth: {
             getUser: () =>
@@ -2810,15 +2812,16 @@ describe("chat grants, deletion and roster", () => {
     it.each(["viewer", "editor"] as const)("lets a directly shared %s leave only their own grant", async (role) => {
         mockedCreate.mockImplementation(() => makeRbacDb(null, "colleague-1", {
             chat: { project_id: null, org_id: null }, chatGrantRole: role,
+            rpc: { leave_chat: { data: true, error: null } },
         }) as never);
         const res = await request(app).post("/chat/chat-1/leave").set("Authorization", "Bearer test")
             .send({ email: "victim@example.com", userId: "someone-else" });
         expect(res.status).toBe(204);
-        expect(rbacWrites).toEqual([expect.objectContaining({
-            table: "chat_access_grants", op: "delete", filters: [
-                { column: "chat_id", value: "chat-1" }, { column: "email", value: "u1@test.local" },
-            ],
-        })]);
+        // The recipient is the session's, never the body's.
+        expect(rbacRpcCalls.filter((call) => call.fn === "leave_chat")).toEqual([
+            { fn: "leave_chat", args: { p_chat_id: "chat-1", p_user_id: "u1", p_user_email: "u1@test.local" } },
+        ]);
+        expect(rbacWrites).toEqual([]);
     });
 
     it("serves direct-recipient Leave availability in both list and detail responses", async () => {
@@ -2927,36 +2930,25 @@ describe("chat grants, deletion and roster", () => {
         expect(chatWrites("update")).toEqual([]);
     });
 
+    // Who may be given a chat is set_chat_access_grant's to decide; the route
+    // hands it a normalized address and maps its refusals.
+    const refusal = (message: string) => ({ data: null, error: { code: "22023", message } });
+
     it("lets an owner assign a normalized direct role grant", async () => {
-        mockedCreate.mockImplementation(
-            () =>
-                makeRbacDb(null, "u1", {
-                    chat: { project_id: null, org_id: null },
-                    profiles: [
-                        {
-                            user_id: "u1",
-                            email: "u1@test.local",
-                            display_name: "Current user",
-                        },
-                        {
-                            user_id: "mate",
-                            email: "mate@example.com",
-                            display_name: "Mate",
-                        },
-                    ],
-                    chatGrants: [
-                        {
-                            id: "cg-mate",
-                            chat_id: "chat-1",
-                            email: "mate@example.com",
-                            role: "viewer",
-                            created_by: "u1",
-                            created_at: "2026-09-02T00:00:00Z",
-                            updated_at: "2026-09-02T00:00:00Z",
-                        },
-                    ],
-                }) as never,
-        );
+        const grant = {
+            id: "cg-mate",
+            chat_id: "chat-1",
+            email: "mate@example.com",
+            role: "viewer",
+            created_by: "u1",
+            created_at: "2026-09-02T00:00:00Z",
+            updated_at: "2026-09-02T00:00:00Z",
+        };
+        const db = makeRbacDb(null, "u1", {
+            chat: { project_id: null, org_id: null },
+            rpc: { set_chat_access_grant: { data: grant, error: null } },
+        });
+        mockedCreate.mockImplementation(() => db as never);
 
         const res = await request(app)
             .post("/chat/chat-1/access")
@@ -2964,268 +2956,57 @@ describe("chat grants, deletion and roster", () => {
             .send({ email: " Mate@Example.com ", role: "viewer" });
 
         expect(res.status).toBe(201);
-        expect(res.body).toMatchObject({
-            email: "mate@example.com",
-            role: "viewer",
-        });
-    });
-
-    // The route needs exactly one fact about the creator: their email address,
-    // so a grant is never handed to the person who already owns the chat. It
-    // used to get that by reading EVERY user_profiles row in the deployment
-    // into two maps and then looking up a single entry. On a firm-sized
-    // deployment that is the whole address book crossing the wire on every
-    // share click, and it is the only profile read in the file that carries
-    // no predicate at all — which is what makes it visible to this test.
-    it("reads the creator's profile row by id instead of scanning every profile", async () => {
-        const profileQueries: {
-            eq: { mock: { calls: unknown[][] } };
-            in: { mock: { calls: unknown[][] } };
-        }[] = [];
-        mockedCreate.mockImplementation(() => {
-            const db = makeRbacDb(null, "u1", {
-                chat: { project_id: null, org_id: null },
-                profiles: [
-                    {
-                        user_id: "u1",
-                        email: "u1@test.local",
-                        display_name: "Current user",
-                    },
-                    {
-                        user_id: "mate",
-                        email: "mate@example.com",
-                        display_name: "Mate",
-                    },
-                ],
-                chatGrants: [
-                    {
-                        id: "cg-mate",
-                        chat_id: "chat-1",
-                        email: "mate@example.com",
-                        role: "viewer",
-                        created_by: "u1",
-                        created_at: "2026-09-02T00:00:00Z",
-                        updated_at: "2026-09-02T00:00:00Z",
-                    },
-                ],
-            });
-            const originalFrom = db.from;
-            db.from = vi.fn((table: string) => {
-                const query = originalFrom(table);
-                if (table === "user_profiles")
-                    profileQueries.push(
-                        query as unknown as (typeof profileQueries)[number],
-                    );
-                return query;
-            }) as never;
-            return db as never;
-        });
-
-        const res = await request(app)
-            .post("/chat/chat-1/access")
-            .set("Authorization", "Bearer test")
-            .send({ email: "mate@example.com", role: "viewer" });
-
-        // The grant still lands: this is about HOW the creator was resolved,
-        // not about refusing the request.
-        expect(res.status).toBe(201);
-
-        const narrowedBy = profileQueries.map((query) => [
-            ...query.eq.mock.calls.map((call) => call[0] as string),
-            ...query.in.mock.calls.map((call) => call[0] as string),
+        expect(res.body).toMatchObject({ email: "mate@example.com", role: "viewer" });
+        expect(rbacRpcCalls.filter((call) => call.fn === "set_chat_access_grant")).toEqual([
+            {
+                fn: "set_chat_access_grant",
+                args: { p_resource_id: "chat-1", p_email: "mate@example.com", p_role: "viewer", p_actor_id: "u1" },
+            },
         ]);
-        expect(narrowedBy.length).toBeGreaterThan(0);
-        // No read of the profile table may go out without a predicate.
-        expect(
-            narrowedBy.filter((columns) => columns.length === 0),
-            "a user_profiles read went out with no eq/in predicate: that is a full-table scan",
-        ).toEqual([]);
-        // And the creator is fetched by the id the chat already carries,
-        // rather than by reading everyone and filtering in Node.
-        expect(
-            narrowedBy.some((columns) => columns.includes("user_id")),
-            "the creator's profile was never read by user_id",
-        ).toBe(true);
+        // Nobody's profile is read to share a chat, let alone everybody's.
+        expect(db.from.mock.calls.map(([table]) => table)).not.toContain("user_profiles");
     });
 
-    it("400s when a direct grant targets an unknown user", async () => {
-        mockedCreate.mockImplementation(
-            () =>
-                makeRbacDb(null, "u1", {
-                    chat: { project_id: null, org_id: null },
-                    profiles: [
-                        {
-                            user_id: "u1",
-                            email: "u1@test.local",
-                            display_name: "Current user",
-                        },
-                    ],
-                }) as never,
-        );
-
-        const res = await request(app)
-            .post("/chat/chat-1/access")
-            .set("Authorization", "Bearer test")
-            .send({ email: "future@example.com", role: "viewer" });
-
-        expect(res.status).toBe(400);
-        expect(res.body.detail).toBe(
-            "future@example.com does not belong to a Mike user.",
-        );
-    });
-
-    // The creator's email now comes from one filtered row instead of a scan
-    // of every profile in the deployment; this pins that the row it reads is
-    // still the right one, since the "creator already has access" refusal is
-    // the only thing that email decides.
-    it("400s when a grant targets the chat creator's own email", async () => {
+    it.each([
+        ["an unknown user", "future@example.com", "future@example.com does not belong to a Mike user."],
+        ["the chat creator's own email", "Colleague@Example.com", "The chat creator already has owner access"],
+    ])("400s when a grant targets %s", async (_name, email, detail) => {
         mockedCreate.mockImplementation(
             () =>
                 makeRbacDb(null, "colleague-1", {
                     chat: { project_id: null, org_id: null },
                     chatGrantRole: "owner",
-                    profiles: [
-                        {
-                            user_id: "decoy",
-                            email: "decoy@example.com",
-                            display_name: "Decoy",
-                        },
-                        {
-                            user_id: "colleague-1",
-                            email: "colleague@example.com",
-                            display_name: "Creator",
-                        },
-                    ],
+                    rpc: { set_chat_access_grant: refusal(detail) },
                 }) as never,
         );
 
         const res = await request(app)
             .post("/chat/chat-1/access")
             .set("Authorization", "Bearer test")
-            .send({ email: "Colleague@Example.com", role: "viewer" });
+            .send({ email, role: "viewer" });
 
         expect(res.status).toBe(400);
-        expect(res.body.detail).toBe(
-            "The chat creator already has owner access",
-        );
+        expect(res.body.detail).toBe(detail);
     });
 
-    it("500s when the creator's profile read fails, without writing a grant", async () => {
-        // A FAILED READ IS NOT "the creator has no email". Swallowing the
-        // error sent `creatorEmail: null` into upsertContentGrant — and that
-        // email is the only thing standing between the creator and a guest
-        // grant on their own chat. So a transient database fault quietly
-        // created exactly the row the check exists to prevent.
-        const grantWrites: string[] = [];
-        mockedCreate.mockImplementation(() => {
-            const db = makeRbacDb(null, "colleague-1", {
-                chat: { project_id: null, org_id: null },
-                chatGrantRole: "owner",
-                profiles: [
-                    {
-                        user_id: "colleague-1",
-                        email: "colleague@example.com",
-                        display_name: "Creator",
-                    },
-                ],
-            });
-            const originalFrom = db.from;
-            db.from = vi.fn((table: string) => {
-                if (table === "user_profiles") {
-                    // ONLY the creator lookup fails — it is the read keyed by
-                    // `user_id`. Every other profile read (the one that
-                    // resolves the RECIPIENT's account) still works, so the
-                    // request cannot fall into a 500 for some other reason.
-                    const profiles = [
-                        {
-                            user_id: "colleague-1",
-                            email: "colleague@example.com",
-                            display_name: "Creator",
-                        },
-                        {
-                            user_id: "mate",
-                            email: "mate@example.com",
-                            display_name: "Mate",
-                        },
-                    ];
-                    const filters: Record<string, unknown> = {};
-                    const q: Record<string, unknown> = {};
-                    for (const method of ["select", "is", "order", "limit"])
-                        q[method] = () => q;
-                    q.eq = (column: string, value: unknown) => {
-                        filters[column] = value;
-                        return q;
-                    };
-                    q.in = (column: string, values: unknown[]) => {
-                        filters[column] = values;
-                        return q;
-                    };
-                    const settle = () =>
-                        "user_id" in filters
-                            ? {
-                                  data: null,
-                                  error: { message: "connection reset" },
-                              }
-                            : {
-                                  data: profiles.filter((row) =>
-                                      Object.entries(filters).every(
-                                          ([column, value]) =>
-                                              Array.isArray(value)
-                                                  ? value.includes(
-                                                        row[
-                                                            column as keyof typeof row
-                                                        ],
-                                                    )
-                                                  : row[
-                                                        column as keyof typeof row
-                                                    ] === value,
-                                      ),
-                                  ),
-                                  error: null,
-                              };
-                    q.maybeSingle = () => {
-                        const { data, error } = settle();
-                        return Promise.resolve({
-                            data: data?.[0] ?? null,
-                            error,
-                        });
-                    };
-                    q.single = q.maybeSingle;
-                    q.then = (resolve: (v: unknown) => unknown) =>
-                        Promise.resolve(settle()).then(resolve);
-                    return q;
-                }
-                const query = originalFrom(table) as Record<string, unknown>;
-                if (table === "chat_access_grants")
-                    for (const method of ["upsert", "insert"] as const) {
-                        const original = query[method] as (
-                            ...args: unknown[]
-                        ) => unknown;
-                        query[method] = (...args: unknown[]) => {
-                            grantWrites.push(method);
-                            return original(...args);
-                        };
-                    }
-                return query;
-            }) as never;
-            return db as never;
-        });
+    it("500s when the grant function fails, without a database message", async () => {
+        mockedCreate.mockImplementation(
+            () =>
+                makeRbacDb(null, "colleague-1", {
+                    chat: { project_id: null, org_id: null },
+                    chatGrantRole: "owner",
+                    rpc: { set_chat_access_grant: { data: null, error: { code: "08006", message: "connection reset" } } },
+                }) as never,
+        );
 
         const res = await request(app)
             .post("/chat/chat-1/access")
             .set("Authorization", "Bearer test")
             .send({ email: "mate@example.com", role: "viewer" });
 
-        expect.soft(res.status).toBe(500);
-        expect.soft(res.body.detail).toBe(
-            "Something went wrong. Please try again.",
-        );
-        // The internal message never reaches the client...
-        expect.soft(JSON.stringify(res.body)).not.toContain("connection reset");
-        // ...and nothing was written.
-        expect.soft(grantWrites).toEqual([]);
+        expect(res.status).toBe(500);
+        expect(JSON.stringify(res.body)).not.toContain("connection reset");
     });
-
     it("403s a directly granted member trying to manage grants", async () => {
         mockedCreate.mockImplementation(
             () =>

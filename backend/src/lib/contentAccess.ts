@@ -7,6 +7,7 @@ import type { Db } from "./supabase";
 import { isProjectRole, type ProjectRole } from "./permissions";
 import { findProfileUserByEmail } from "./userLookup";
 import { requestsActAsUser } from "./requestAccessMode";
+import { dbRefusalKind } from "./dbRefusal";
 
 const normalizeEmail = (email: string | null | undefined) => {
     const normalized = (email ?? "").trim().toLowerCase();
@@ -16,16 +17,12 @@ const normalizeEmail = (email: string | null | undefined) => {
 export type ContentGrantKind = "chat" | "tabular_review";
 
 /*
- * Grant rows are permissions, so a signed-in user (DB_ACCESS_MODE=user) never
- * writes them directly: each kind names the database functions that change
- * them after checking the caller manages the resource and validating the
- * recipient exactly as upsertContentGrant does. With the secret key the rows
- * are written directly, as before.
- *
- * Chat grants stay readable to the chat's members, so they are read from the
- * table in both modes. Tabular review grants are closed to users entirely:
- * in user mode they are read through their functions as well, which need the
- * acting user's id (`actorId`).
+ * Grant rows are permissions. A chat's are written by its functions in both
+ * access modes, and read from the table, which stays readable to the chat's
+ * members. A tabular review's are closed to users entirely, so in user mode
+ * they are read and written through functions that resolve the actor's role
+ * again; with the secret key the caller has resolved it already and the rows
+ * are used directly.
  */
 type RpcCall = { fn: string; args: Record<string, unknown> };
 
@@ -105,12 +102,12 @@ const GRANT_CONFIG: Record<
     },
 };
 
-/** This kind's grant functions, in user mode only. */
+/** The functions that write this kind's grants, where they are written by function. */
 function grantFunctions(kind: ContentGrantKind): GrantFunctions | null {
-    return requestsActAsUser() ? GRANT_CONFIG[kind].functions : null;
+    return kind === "chat" || requestsActAsUser() ? GRANT_CONFIG[kind].functions : null;
 }
 
-/** This kind's read functions, in user mode only, where its table is closed. */
+/** This kind's read functions, where its table is closed. */
 function grantReadFunctions(kind: ContentGrantKind): GrantFunctions["read"] {
     return grantFunctions(kind)?.read ?? null;
 }
@@ -279,7 +276,7 @@ export async function upsertContentGrant(
         });
         const { data, error } = await db.rpc(call.fn, call.args);
         if (error)
-            return error.code === "22023"
+            return dbRefusalKind(error) === "validation"
                 ? { ok: false, kind: "validation", detail: error.message }
                 : {
                       ok: false,

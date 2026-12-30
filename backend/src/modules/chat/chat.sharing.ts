@@ -18,8 +18,6 @@ import { listContentPeople, type ResourcePeopleResult } from "../../lib/resource
 import { getAccessibleChat, type AccessibleChat } from "./chat.access";
 import { normalizeEmail } from "../../lib/access";
 import { failure, internalFailure, ok, type ServiceResult } from "../../lib/serviceResult";
-import { teamOrgIdOf } from "../../lib/personalOrgs";
-import { requestsActAsUser } from "../../lib/requestAccessMode";
 
 // GET /chat/:chatId/people
 export async function listChatPeople(
@@ -44,7 +42,6 @@ export async function grantChatAccess(
     db: Db,
     args: {
         chatId: string;
-        chat: AccessibleChat;
         userId: string;
         email: unknown;
         role: unknown;
@@ -54,67 +51,21 @@ export async function grantChatAccess(
     | { ok: false; kind: "validation"; detail: string }
     | { ok: false; kind: "db_error"; detail: string }
 > {
-    // As the signed-in user the creator and organization checks run inside
-    // set_chat_access_grant (another member's profile is not the caller's to
-    // read); upsertContentGrant routes there.
-    if (requestsActAsUser())
-        return upsertContentGrant(db, {
-            kind: "chat",
-            resourceId: args.chatId,
-            email: args.email,
-            role: args.role,
-            createdBy: args.userId,
-        });
-    // One creator's email, one row read. This used to scan every profile in
-    // the deployment to build two maps and then use a single entry.
-    const creatorProfile = args.chat.user_id
-        ? await db
-              .from("user_profiles")
-              .select("email")
-              .eq("user_id", args.chat.user_id)
-              .maybeSingle()
-        : null;
-    // A failed read is not "the creator has no email". Swallowing the error
-    // sent `creatorEmail: null` into upsertContentGrant, which is what stops
-    // the creator being handed a guest grant on their own chat — so a
-    // transient database fault quietly created exactly the row the check
-    // exists to prevent.
-    if (creatorProfile?.error)
-        return {
-            ok: false,
-            kind: "db_error",
-            detail: creatorProfile.error.message,
-        };
-    let orgId: string | null;
-    try {
-        orgId = await teamOrgIdOf(db, args.chat.org_id);
-    } catch (error) {
-        return {
-            ok: false,
-            kind: "db_error",
-            detail:
-                error instanceof Error
-                    ? error.message
-                    : "Failed to read the chat's organization",
-        };
-    }
+    // set_chat_access_grant checks the creator, the recipient and the
+    // chat's organization itself.
     return upsertContentGrant(db, {
         kind: "chat",
         resourceId: args.chatId,
         email: args.email,
         role: args.role,
         createdBy: args.userId,
-        orgId,
-        creatorEmail:
-            (creatorProfile?.data as { email?: string | null } | null)?.email ??
-            null,
     });
 }
 
 // DELETE /chat/:chatId/access/:email — revoke one recipient.
 export async function revokeChatAccess(
     db: Db,
-    args: { chatId: string; email: string; userId?: string },
+    args: { chatId: string; email: string; userId: string },
 ): Promise<{ ok: true; removed: boolean } | { ok: false; detail: string }> {
     return deleteContentGrant(db, {
         kind: "chat",
@@ -172,27 +123,13 @@ export async function leaveChat(
     if (!email) return failure("forbidden", "This chat is not shared directly with you.");
     // Never accept a recipient from the request body. Recheck the grant's role
     // in the delete itself so a concurrent promotion cannot remove an owner.
-    // A signed-in user cannot write grants: leave_chat removes only the
-    // caller's own editor or viewer grant.
-    if (requestsActAsUser()) {
-        const { data: left, error: leaveError } = await db.rpc("leave_chat", {
-            p_chat_id: args.chatId,
-            p_user_id: args.userId,
-            p_user_email: email,
-        });
-        if (leaveError) return internalFailure(leaveError);
-        if (left !== true)
-            return failure("forbidden", "This chat is not shared directly with you.");
-        return ok(undefined);
-    }
-    const { data, error } = await db.from("chat_access_grants")
-        .delete()
-        .eq("chat_id", args.chatId)
-        .eq("email", email)
-        .in("role", ["editor", "viewer"])
-        .select("id");
-    if (error) return internalFailure(error);
-    if (!data?.length)
+    const { data: left, error: leaveError } = await db.rpc("leave_chat", {
+        p_chat_id: args.chatId,
+        p_user_id: args.userId,
+        p_user_email: email,
+    });
+    if (leaveError) return internalFailure(leaveError);
+    if (left !== true)
         return failure("forbidden", "This chat is not shared directly with you.");
     return ok(undefined);
 }

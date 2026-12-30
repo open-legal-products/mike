@@ -357,7 +357,6 @@ chatRouter.post("/:chatId/access", requireAuth, asyncRoute(async (req, res) => {
         });
     const result = await grantChatAccess(db, {
         chatId,
-        chat: access.chat,
         userId,
         email: req.body?.email,
         role: req.body?.role,
