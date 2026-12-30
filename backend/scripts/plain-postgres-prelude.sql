@@ -188,6 +188,20 @@ alter role mike_user set search_path = public;
 alter role mike_user set timezone = 'UTC';
 alter role mike_user reset row_security;
 grant authenticated to mike_user;
+-- Nor may it make anything, not even for the length of a connection: a
+-- temporary table or type is looked for before the ones a function that acts
+-- as the owner names without their schema. Every role has that right on a
+-- database until it is taken from all of them, so it is, and given back by
+-- name to every role there is but this login and the two a request of
+-- anybody's runs as: nothing changes for the others. A role made later starts
+-- without it.
+select format('revoke temporary on database %I from public', current_database())
+\gexec
+select format('grant temporary on database %I to %I', current_database(), rolname)
+from pg_roles
+where rolname not in ('mike_user', 'authenticated', 'anon', 'authenticator')
+  and rolname !~ '^pg_'
+\gexec
 \endif
 
 do $$

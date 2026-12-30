@@ -34,3 +34,23 @@ export const verifyUserLogin = () => login().verify();
 export function createUserDirectDb(identity: Identity): Db {
   return login().as(identity);
 }
+
+/**
+ * One question put as `authenticated` with nobody signed in, for a startup
+ * check: all such a caller is answered is what the database says of itself.
+ */
+export async function askAsNobody(text: string, values: readonly string[]): Promise<Record<string, unknown>[]> {
+  const client = await login().lend();
+  let left = false;
+  try {
+    await client.query("begin read only");
+    await client.query("set local role authenticated");
+    const { rows } = await client.query(text, [...values]);
+    await client.query("rollback");
+    left = true;
+    return rows as Record<string, unknown>[];
+  } finally {
+    // One still in the transaction is closed, not handed to the next caller.
+    client.release(left ? undefined : true);
+  }
+}

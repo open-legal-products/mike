@@ -2,10 +2,15 @@ import { createHmac, randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { databaseIdentity } from "../../lib/auth/credential";
+import { Connections, type Acting, type PostgresSettings } from "../../lib/db/postgres/pool";
+import { verifyRole } from "../../lib/db/postgres/role";
+import { USER_LOGIN } from "../../lib/db/postgres/userLogin";
 import {
+    addVerifiedFactor,
     createRlsStack,
     endSession,
     expireSession,
+    hs256,
     rlsStackAvailable,
     sql,
     supabaseAuthTokens,
@@ -129,6 +134,53 @@ maybeDescribe("the login requests act on, used directly", () => {
         // Switching row-level security off is an error for it, not a way around.
         const off = await transaction(client, ["set local role authenticated", "set local row_security = off", "select id from public.projects"]);
         expect(last(off).code).toBe(REFUSED);
+    });
+
+    it("can make nothing, not even for the length of its connection", async () => {
+        const client = await connect();
+        const attempts = [
+            "create temporary table projects (id uuid, user_id uuid, name text)",
+            "create temp table t as select 1 as x",
+            "create function pg_temp.uid() returns uuid language sql as 'select null::uuid'",
+            "create type pg_temp.shadow as (x int)",
+            "create table public.made_by_the_login (x int)",
+            "create schema made_by_the_login",
+        ];
+        for (const statement of attempts) {
+            expect((await ask(client, statement)).code, statement).toBe(REFUSED);
+            expect(last(await transaction(client, [...opening(alice), statement])).code, statement).toBe(REFUSED);
+        }
+    });
+
+    it("is refused at startup when it has been given more than it is for", async () => {
+        const purpose = { ...USER_LOGIN, signIn: supabaseAuthTokens ? null : [] };
+        const check = async () => {
+            const pool = new Connections({ connectionString: process.env.MIKE_USER_DATABASE_URL!, poolMax: 1, rowSecurity: true });
+            try {
+                await verifyRole(pool, purpose);
+                return null;
+            } catch (error) {
+                return (error as Error).message;
+            } finally {
+                await pool.close();
+            }
+        };
+        expect(await check()).toBeNull();
+
+        const database = sql("select current_database()");
+        sql(`grant temporary on database "${database}" to public`);
+        try {
+            expect(await check()).toContain("temporary tables");
+        } finally {
+            sql(`revoke temporary on database "${database}" from public`);
+        }
+        sql("grant service_role to mike_user");
+        try {
+            expect(await check()).toContain("service_role");
+        } finally {
+            sql("revoke service_role from mike_user");
+        }
+        expect(await check()).toBeNull();
     });
 
     it("reads no row of anybody's, in any table, before a session has been looked up", async () => {
@@ -285,7 +337,7 @@ maybeDescribe("the login requests act on, used directly", () => {
         const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
         const signed = (head: object, payload: object, key: string) => {
             const text = `${encode(head)}.${encode(payload)}`;
-            return `${text}.${createHmac("sha256", key).update(text).digest("base64url")}`;
+            return `${text}.${hs256(text, key)}`;
         };
         expect((await begin(alice.token)).rows?.[0].uid).toBe(alice.id);
 
@@ -316,6 +368,340 @@ maybeDescribe("the login requests act on, used directly", () => {
             expect((await begin(signed(head, { ...claims, sub: bob.id }, secret))).code).toBe(REFUSED);
             expect((await begin(signed(head, claims, secret))).rows?.[0].uid).toBe(alice.id);
         }
+    });
+
+    // The words a statement is announced with are the login's own to choose
+    // on a direct connection. A session that owes its second factor, or whose
+    // account is being deleted, is spared a few things; naming one of them
+    // must buy that thing and nothing more.
+    it("gives a session that owes a sign-in rule only what the rule spares, whatever it says it is doing", async () => {
+        const client = await connect();
+        const owing = await stack.createUser("login-owing");
+        const leaving = await stack.createUser("login-leaving");
+        for (const user of [owing, leaving]) {
+            sql(`insert into public.user_profiles (user_id, email) values ('${user.id}', '${user.email}') on conflict (user_id) do nothing`);
+        }
+        addVerifiedFactor(owing);
+        sql(`update public.user_profiles set mfa_on_login = true where user_id = '${owing.id}'`);
+        sql(`update public.user_profiles set account_deletion_requested_at = now() where user_id = '${leaving.id}'`);
+        sql(`insert into public.user_router_models (user_id, router, model_id) values ('${owing.id}', 'openrouter', 'owing/model'), ('${alice.id}', 'openrouter', 'alice/model')`);
+
+        type Step = string | [string, unknown[]];
+        const saying = async (user: RlsUser, method: string, path: string, ...then: Step[]) => {
+            const { scheme, credential } = databaseIdentity(user.token);
+            return transaction(client, [
+                "set local role authenticated",
+                ["select authz.begin_request($1, $2, $3, $4)", [scheme, credential, method, path]],
+                ...then,
+            ]);
+        };
+        const refusedFor = (answer: Outcome, rule?: string) => {
+            expect(answer.code, JSON.stringify(answer)).toBe(REFUSED);
+            if (rule) expect(answer.code && answer.message).toBe(rule);
+        };
+
+        // Said honestly, each is turned away at the door.
+        refusedFor(last(await saying(owing, "GET", "/projects")), "mfa_verification_required");
+        refusedFor(last(await saying(leaving, "GET", "/projects")), "account_deletion_pending");
+        // An account being deleted is not spared its profile.
+        refusedFor(last(await saying(leaving, "GET", "/user_profiles")), "account_deletion_pending");
+
+        const sparedPaths: Array<[string, string]> = [
+            ["POST", "/rpc/auth_session_state"],
+            ["POST", "/rpc/auth_session_identity"],
+            ["POST", "/rpc/auth_end_own_sessions"],
+            ["GET", "/user_profiles"],
+            ["GET", "/user_router_models"],
+            ["POST", "/rpc/own_api_key_status"],
+            ["POST", "/rpc/reset_own_message_credits"],
+        ];
+        // What somebody holding the login would go on to do under that name.
+        const reaching: Step[] = [
+            "select authz.uid() as uid",
+            "select id from public.projects",
+            `select id from public.chats where id = '${chat}'`,
+            `insert into public.projects (user_id, name) values ('${owing.id}', 'made without the second factor')`,
+            `update public.user_profiles set mfa_on_login = false where user_id = '${owing.id}'`,
+            `delete from public.user_router_models where user_id = '${owing.id}'`,
+            ["select public.set_own_mfa_on_login($1, false)", [owing.id]],
+            ["select public.request_account_deletion($1, $2)", [owing.id, owing.email]],
+            ["select * from public.user_api_key_rows($1)", [owing.id]],
+        ];
+        for (const [method, path] of sparedPaths) {
+            // The first two are refused by the rule's own name; the rest by it
+            // or by a grant the login never had.
+            for (const [index, statement] of reaching.entries()) {
+                refusedFor(last(await saying(owing, method, path, statement)), index < 2 ? "mfa_verification_required" : undefined);
+            }
+        }
+        for (const [method, path] of sparedPaths.slice(0, 3)) {
+            refusedFor(last(await saying(leaving, method, path, "select id from public.projects")), "account_deletion_pending");
+            refusedFor(last(await saying(leaving, method, path, "select user_id from public.user_profiles")), "account_deletion_pending");
+        }
+        expect(sql(`select mfa_on_login from public.user_profiles where user_id = '${owing.id}'`)).toBe("t");
+        expect(sql(`select count(*) from public.projects where user_id = '${owing.id}'`)).toBe("0");
+
+        // The spared thing itself, and only under its own name.
+        const state = last(await saying(owing, "POST", "/rpc/auth_session_state", "select * from public.auth_session_state()"));
+        expect(state.rows).toEqual([{ account_deletion_requested_at: null, mfa_on_login: true }]);
+        expect(last(await saying(leaving, "POST", "/rpc/auth_session_state", "select mfa_on_login from public.auth_session_state()")).rows).toHaveLength(1);
+        const profile = last(await saying(owing, "GET", "/user_profiles", "select user_id from public.user_profiles"));
+        expect(profile.rows).toEqual([{ user_id: owing.id }]);
+        const models = last(await saying(owing, "GET", "/user_router_models", "select model_id from public.user_router_models"));
+        expect(models.rows).toEqual([{ model_id: "owing/model" }]);
+        expect(last(await saying(owing, "POST", "/rpc/own_api_key_status", "select * from public.own_api_key_status()")).code).toBeNull();
+        expect(last(await saying(owing, "POST", "/rpc/reset_own_message_credits", ["select public.reset_own_message_credits($1)", [owing.id]])).code).toBeNull();
+
+        // One spared name does not open another's thing, nor anybody else's.
+        refusedFor(last(await saying(owing, "GET", "/user_profiles", "select model_id from public.user_router_models")), "mfa_verification_required");
+        refusedFor(last(await saying(owing, "GET", "/user_router_models", "select user_id from public.user_profiles")), "mfa_verification_required");
+        refusedFor(last(await saying(owing, "POST", "/rpc/auth_session_state", "select * from public.own_api_key_status()")), "mfa_verification_required");
+        refusedFor(last(await saying(owing, "POST", "/rpc/own_api_key_status", "select * from public.auth_session_state()")), "mfa_verification_required");
+        expect(last(await saying(owing, "POST", "/rpc/reset_own_message_credits", ["select public.reset_own_message_credits($1)", [alice.id]])).code).toBe(REFUSED);
+
+        // A spared call leaves nothing behind it: not when it returns, and not
+        // when it is made to fail halfway and the failure is caught.
+        refusedFor(
+            last(await saying(owing, "POST", "/rpc/auth_session_state", "select * from public.auth_session_state()", "select id from public.projects")),
+            "mfa_verification_required",
+        );
+        refusedFor(
+            last(await saying(
+                owing, "POST", "/rpc/reset_own_message_credits",
+                "savepoint before",
+                ["select public.reset_own_message_credits($1)", [alice.id]],
+            )),
+            "caller is not the acting user",
+        );
+        const caught = await saying(
+            owing, "POST", "/rpc/reset_own_message_credits",
+            `do $$ begin perform public.reset_own_message_credits('${alice.id}'); exception when others then null; end $$`,
+            "select authz.uid() as uid",
+        );
+        refusedFor(last(caught), "mfa_verification_required");
+
+        // The functions that widen a note are the owner's to call.
+        for (const call of ["select authz.enter_spared('/rpc/auth_session_state')", "select authz.leave_spared()", "select authz.owed_sign_in_rule()"]) {
+            expect(last(await saying(owing, "POST", "/rpc/auth_session_state", call)).code, call).toBe(REFUSED);
+        }
+
+        // With the second factor, or without the rule, the same session is whole again.
+        sql(`update public.user_profiles set mfa_on_login = false where user_id = '${owing.id}'`);
+        expect(last(await saying(owing, "POST", "/rpc/auth_session_state", "select authz.uid() as uid")).rows?.[0].uid).toBe(owing.id);
+        sql(`delete from public.user_router_models where user_id in ('${owing.id}', '${alice.id}')`);
+    });
+
+    // The backend's own sign-in keeps a session's token sealed with a secret
+    // of the sign-in's. What the table holds must be worth nothing to the
+    // login requests act on: the database is handed the token itself.
+    const builtinIt: typeof it = supabaseAuthTokens ? (((): void => undefined) as unknown as typeof it) : it;
+    builtinIt("accepts a session's token and never what the sessions table holds", async () => {
+        const client = await connect();
+        const begin = async (credential: string) =>
+            last(await transaction(client, [
+                "set local role authenticated",
+                ["select authz.begin_request('session', $1, 'GET', '/projects')", [credential]],
+                "select authz.uid() as uid",
+            ]));
+        expect((await begin(alice.token)).rows?.[0].uid).toBe(alice.id);
+
+        // Read from the table, as its reader or a backup would have it.
+        const stored = sql(`select token from auth.sessions where user_id = '${alice.id}'`).split("\n");
+        expect(stored.length).toBeGreaterThan(0);
+        for (const value of stored) {
+            expect(value).not.toBe(alice.token);
+            expect((await begin(value)).code).toBe(REFUSED);
+        }
+
+        // Nor can the login seal a token, read the secret, or set one.
+        for (const statement of [
+            "select authz.sealed_session('x')",
+            "select * from authz.session_secrets",
+            `select authz.register_session_secret('${"k".repeat(40)}')`,
+            "delete from authz.session_secrets",
+        ]) {
+            expect((await ask(client, statement)).code, statement).toBe(REFUSED);
+            expect(last(await transaction(client, [...opening(alice), statement])).code, statement).toBe(REFUSED);
+        }
+        // It may ask whether a secret is the registered one, which tells it nothing it could use.
+        expect(last(await transaction(client, ["set local role authenticated", "select authz.session_secret_is('x') as same"])).rows).toEqual([{ same: false }]);
+    });
+
+    builtinIt("says so when no session secret is registered, and finds nobody", async () => {
+        const client = await connect();
+        const secret = process.env.AUTH_SESSION_SECRET ?? "";
+        expect(secret.length).toBeGreaterThanOrEqual(32);
+        sql("delete from authz.session_secrets");
+        try {
+            const answer = last(await transaction(client, opening(alice)));
+            expect(answer.code).toBe("55000");
+            expect(answer.code && answer.message).toBe("session_secret_not_registered");
+        } finally {
+            sql(`select authz.register_session_secret('${secret}')`);
+        }
+        expect(last(await transaction(client, [...opening(alice), "select authz.uid() as uid"])).rows?.[0].uid).toBe(alice.id);
+        // Another secret registered: yesterday's sessions are nobody's.
+        sql(`select authz.register_session_secret('${"n".repeat(48)}')`);
+        try {
+            expect(last(await transaction(client, opening(alice))).code).toBe(REFUSED);
+        } finally {
+            sql(`select authz.register_session_secret('${secret}')`);
+        }
+    });
+
+    builtinIt("tells a session who it is, keeps it alive while used, and ends it at its limits", async () => {
+        const client = await connect();
+        const kept = await stack.createUser("login-kept");
+        const old = await stack.createUser("login-old");
+        /** Committed, as the backend's own call is: the function writes. */
+        const identity = async (user: RlsUser, max: number | null) => {
+            await client.query("begin");
+            try {
+                await client.query("set local role authenticated");
+                await client.query("select authz.begin_request('session', $1, 'POST', '/rpc/auth_session_identity')", [user.token]);
+                const { rows } = await client.query("select * from public.auth_session_identity($1)", [max]);
+                await client.query("commit");
+                return rows;
+            } catch (error) {
+                await client.query("rollback");
+                throw error;
+            }
+        };
+        const [who] = await identity(kept, 30 * 86_400);
+        expect(who).toMatchObject({ user_id: kept.id, email: kept.email, email_confirmed: true, aal: "aal1", second_factor: null });
+
+        // Used a day before it would run out: it is given its thirty days again.
+        sql(`update auth.sessions set expires_at = now() + interval '1 day' where user_id = '${kept.id}'`);
+        await identity(kept, 30 * 86_400);
+        expect(sql(`select expires_at > now() + interval '29 days' from auth.sessions where user_id = '${kept.id}'`)).toBe("t");
+        // Used again the same day: left as it is.
+        const before = sql(`select expires_at from auth.sessions where user_id = '${kept.id}'`);
+        await identity(kept, 30 * 86_400);
+        expect(sql(`select expires_at from auth.sessions where user_id = '${kept.id}'`)).toBe(before);
+
+        // Older than the deployment lets a session get: ended, however recently used.
+        sql(`update auth.sessions set created_at = now() - interval '2 days' where user_id = '${old.id}'`);
+        expect(await identity(old, 86_400)).toEqual([]);
+        expect(sql(`select count(*) from auth.sessions where user_id = '${old.id}'`)).toBe("0");
+        expect(last(await transaction(client, opening(old))).code).toBe(REFUSED);
+
+        // With an authenticator, the answer says there is one, beside whether this session has used it.
+        addVerifiedFactor(kept);
+        expect((await identity(kept, null))[0]).toMatchObject({ aal: "aal1", second_factor: true });
+    });
+
+    builtinIt("lets a session end its account's sessions, and only with the second factor where there is one", async () => {
+        const client = await connect();
+        const user = await stack.createUser("login-ending");
+        const end = (token: string) =>
+            (async () => {
+                await client.query("begin");
+                try {
+                    await client.query("set local role authenticated");
+                    await client.query("select authz.begin_request('session', $1, 'POST', '/rpc/auth_end_own_sessions')", [token]);
+                    const { rows } = await client.query("select public.auth_end_own_sessions() as ended");
+                    await client.query("commit");
+                    return { ended: rows[0].ended as number, code: null as string | null, message: "" };
+                } catch (error) {
+                    await client.query("rollback");
+                    const { code, message } = error as { code?: string; message: string };
+                    return { ended: 0, code: code ?? "?", message };
+                }
+            })();
+
+        addVerifiedFactor(user);
+        const refused = await end(user.token);
+        expect(refused).toMatchObject({ code: REFUSED, message: "insufficient_aal" });
+        expect(sql(`select count(*) from auth.sessions where user_id = '${user.id}'`)).toBe("1");
+
+        sql(`delete from auth.two_factors where user_id = '${user.id}'`);
+        expect(await end(user.token)).toMatchObject({ ended: 1, code: null });
+        expect(sql(`select count(*) from auth.sessions where user_id = '${user.id}'`)).toBe("0");
+        // Bob's was not among them.
+        expect(sql(`select count(*) from auth.sessions where user_id = '${bob.id}'`)).not.toBe("0");
+    });
+
+    // The backend's own pool, on one connection, so that every statement
+    // here follows another on the same one.
+    it("carries nobody from one statement to the next on a connection, however the first one ended", async () => {
+        const open = (settings: Partial<PostgresSettings>) =>
+            new Connections({ connectionString: process.env.MIKE_USER_DATABASE_URL!, poolMax: 1, rowSecurity: true, ...settings });
+        const acting: Acting = { ...databaseIdentity(alice.token), method: "GET", path: "/projects" };
+        const WHO = "select current_user::text as role, coalesce(current_setting('authz.identity', true), '') as note, pg_catalog.pg_backend_pid()::text as pid, pg_catalog.txid_current_if_assigned()::text as writing";
+        const nobody = async (pool: Connections) => {
+            const [row] = await pool.query(WHO);
+            expect(row).toMatchObject({ role: "mike_user", note: "", writing: null });
+            await expect(pool.query("select id from public.projects")).rejects.toMatchObject({ code: REFUSED });
+            return row.pid;
+        };
+
+        const pool = open({});
+        const cut = open({ answerTimeoutMs: 300, statementTimeoutMs: 0 });
+        const stopped = open({ statementTimeoutMs: 200 });
+        try {
+            // Answered, written and read alike: the next statement is nobody's.
+            const first = await nobody(pool);
+            expect((await pool.query("select authz.uid()::text as uid", [], acting))[0].uid).toBe(alice.id);
+            expect(await nobody(pool)).toBe(first);
+            expect((await pool.read("select authz.uid()::text as uid", [], acting))[0].uid).toBe(alice.id);
+            expect(await nobody(pool)).toBe(first);
+            // Refused at the door, and failed inside.
+            await expect(pool.query("select 1", [], { ...acting, credential: "not-a-session" })).rejects.toMatchObject({ code: REFUSED });
+            expect(await nobody(pool)).toBe(first);
+            await expect(pool.query("select 1/0", [], acting)).rejects.toMatchObject({ code: "22012" });
+            expect(await nobody(pool)).toBe(first);
+            await expect(pool.query("select id from public.projects for update", [], { ...acting, method: "POST" })).resolves.toHaveLength(1);
+            expect(await nobody(pool)).toBe(first);
+
+            // The database stops it: the transaction is over, and Alice with it.
+            await expect(stopped.query("select pg_sleep(3)", [], acting)).rejects.toMatchObject({ code: "57014" });
+            await nobody(stopped);
+
+            // The backend stops waiting while Alice's statement still runs. The
+            // connection it ran on is not used again: whoever asks next is on another.
+            const before = (await cut.query(WHO))[0].pid;
+            await expect(cut.query("select pg_sleep(3)", [], acting)).rejects.toBeDefined();
+            expect(await nobody(cut)).not.toBe(before);
+        } finally {
+            await Promise.all([pool.close(), cut.close(), stopped.close()]);
+        }
+    }, 30_000);
+
+    // A function that acts as the owner and takes an id or an address from
+    // its caller is the caller's to aim, on a direct connection as through
+    // the data API. Each must ask who is calling. This reads the catalog for
+    // those whose text names none of the ways the schema asks, and holds
+    // the rest to a list that has been read: a new one fails here until it is.
+    it("has no function that acts as the owner on a caller's word without asking who is calling", () => {
+        const asks =
+            "(authz\\.uid|auth\\.uid|verified_identity|assert_actor|actor_is|actor_email_is|assert_trusted|is_trusted_caller|authz\\.can_|authz\\.is_|authz\\.has_|_access_role|_actor_role|_assert_manager|authz\\.assert_|authz\\.org_|authz\\.project_|authz\\.chat_|authz\\.document_role|authz\\.skill_role|authz\\.storage_object_verdict)";
+        const found = sql(
+            `select n.nspname || '.' || p.proname
+             from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+             where n.nspname in ('public', 'authz') and p.prosecdef and p.pronargs > 0
+               and has_function_privilege('authenticated', p.oid, 'execute')
+               and p.prosrc !~* '${asks}'
+             order by 1`,
+        ).split("\n").filter(Boolean);
+        expect(found).toEqual([
+            // Establishes who is calling: its arguments are what it verifies.
+            "authz.begin_request",
+            // True or false about ids the caller already has: whether a folder
+            // may sit under another, a message is in a chat, a version is of a
+            // document. Written for constraints and policies; none returns a row.
+            "authz.project_folder_parent_ok",
+            "authz.review_chat_message_in_chat",
+            // Whether the secret the caller already holds is the registered one.
+            "authz.session_secret_is",
+            "authz.skill_is_ownerless",
+            // Which of the organization ids given are of the team kind, or personal.
+            "authz.team_org_of",
+            "authz.version_in_document",
+            "authz.word_document_unused",
+            // The published add-on catalog, the same for every signed-in user.
+            "public.get_skill_addon_asset_files",
+            "public.personal_org_ids_among",
+        ]);
     });
 
     it("gives a signed-in user their own rows and nobody else's, whatever the statement", async () => {

@@ -2,7 +2,7 @@
   "generatedBy": "backend/tools/db-surface-inventory.mjs",
   "handleMembers": {
     "from": 675,
-    "rpc": 204
+    "rpc": 207
   },
   "builderMethods": {
     "verbs": {
@@ -1118,6 +1118,20 @@
       "args": [
         "p_actor_id",
         "p_org_ids"
+      ]
+    },
+    "auth_end_own_sessions": {
+      "calls": 1,
+      "args": []
+    },
+    "auth_request_own_deletion": {
+      "calls": 1,
+      "args": []
+    },
+    "auth_session_identity": {
+      "calls": 1,
+      "args": [
+        "p_max_seconds"
       ]
     },
     "auth_session_state": {
@@ -2731,16 +2745,16 @@
   },
   "responseFields": {
     "count": 3,
-    "data": 525,
-    "error": 696,
-    "status": 4
+    "data": 526,
+    "error": 698,
+    "status": 6
   },
   "errorFields": {
     "cause": 5,
-    "code": 82,
+    "code": 85,
     "details": 1,
     "hint": 1,
-    "message": 121,
+    "message": 124,
     "name": 4,
     "status": 2
   },
@@ -2772,6 +2786,7 @@
     ],
     "42501": [
       "src/jobs/authAdmin.ts",
+      "src/lib/auth/databaseSession.ts",
       "src/lib/orgs.ts",
       "src/lib/projectAccess.ts",
       "src/lib/storageBroker/authorizer.ts",
