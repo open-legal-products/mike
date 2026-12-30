@@ -496,9 +496,10 @@ async function googleSignInEnabled(fetchImpl: typeof fetch): Promise<boolean> {
   return value;
 }
 
-/** Test seam: forget the cached provider settings. */
+/** Test seam: forget what the login page's answer was last made from. */
 export function resetSignInOptionsCache(): void {
   cachedGoogleEnabled = undefined;
+  accountsSeenUntil = 0;
 }
 
 export type SignInOptions = {
@@ -541,10 +542,8 @@ export function signInRefusal(
 }
 
 /**
- * Which sign-in routes the login page should offer, and whether this
- * instance still needs its first account. `auth` may be a getter: only
- * first-run setup reads Auth's user list, which needs the secret key, so a
- * deployment without first-run setup never builds that client here.
+ * What the login page should offer. `auth` may be a getter: only first-run
+ * setup reads Auth's user list, which needs the secret key.
  */
 export async function signInOptions(
   auth: AdminAuth | (() => AdminAuth),
@@ -553,9 +552,7 @@ export async function signInOptions(
   const builtin = authDriver() === "builtin";
   const [google, setupRequired] = await Promise.all([
     builtin ? googleSignIn() !== null : googleSignInEnabled(fetchImpl),
-    // An API without the secret key cannot ask Supabase Auth whether anybody
-    // has an account, and refuses POST /auth/setup: it never sends the login
-    // page to a setup it would not serve (firstRunSetupNotice).
+    // Never send the login page to a setup this API would refuse (firstRunSetupNotice).
     !builtin && servesWithoutSecretKey() ? false : instanceSetupAvailable(auth),
   ]);
   return {
@@ -607,40 +604,39 @@ function withQuery(page: string, values: Record<string, string>): string {
 }
 
 /**
- * Whether the database still has the session `db` acts for. Through Supabase
- * the request gate lets the one call requireAuth makes pass without looking
- * the session up, so a session Supabase Auth still answers for can be one the
- * database refuses (past `not_after`). Reading the caller's own profile is
- * the cheapest statement the gate does look it up for, and one it spares a
- * session that still owes its second factor.
+ * Whether the database still has the session `db` acts for: Supabase Auth
+ * can still answer for one the database refuses (past `not_after`). The
+ * caller's own profile is the cheapest read the gate looks the session up
+ * for, and one it spares a session that still owes its second factor.
  */
 export async function sessionStandsInDatabase(db: Db): Promise<boolean> {
   const { error } = await db.from("user_profiles").select("user_id").limit(1);
   return !isSessionOver(error);
 }
 
-/**
- * True in the API of a split deployment on Supabase Auth, which holds no
- * secret key (DB_ACCESS_MODE=user, WORKERS_MODE=none): what needs Supabase
- * Auth's administration outside a signed-in request cannot be served there.
- */
+/** True in an API that holds no secret key (DB_ACCESS_MODE=user, WORKERS_MODE=none). */
 export function servesWithoutSecretKey(env: NodeJS.ProcessEnv = process.env): boolean {
   return dbAccessMode(env) === "user" && apiRunsWithoutWorkers(env) && !env.SUPABASE_SECRET_KEY?.trim();
 }
 
-/**
- * What to say once at startup where MIKE_FIRST_RUN_SETUP is on and this
- * process cannot offer it, or null.
- */
+/** What to say at startup where MIKE_FIRST_RUN_SETUP is on and this process cannot offer it. */
 export function firstRunSetupNotice(env: NodeJS.ProcessEnv = process.env): string | null {
   if (authDriver() === "builtin" || !firstRunSetupEnabled(env) || !servesWithoutSecretKey(env)) return null;
   return "[startup] MIKE_FIRST_RUN_SETUP is set, but this process holds no secret key and cannot offer first-run setup (DB_ACCESS_MODE=user, WORKERS_MODE=none): /auth/options answers setupRequired false and POST /auth/setup is refused. Create the first account before switching, or in Supabase Auth itself (docs/deployment.md, \"The first account without the secret key\").";
 }
 
+// Until when the login page is told somebody has an account without asking
+// Auth again. Decides nothing but which form the page shows: "nobody yet" is
+// never kept, and creating the first account asks for itself.
+let accountsSeenUntil = 0;
+
 /** True while first-run setup is enabled and nobody has an account yet. */
 export async function instanceSetupAvailable(auth: AdminAuth | (() => AdminAuth)): Promise<boolean> {
   if (!firstRunSetupEnabled()) return false;
-  return !(await instanceHasAccounts(typeof auth === "function" ? auth() : auth));
+  if (Date.now() < accountsSeenUntil) return false;
+  const hasAccounts = await instanceHasAccounts(typeof auth === "function" ? auth() : auth);
+  if (hasAccounts) accountsSeenUntil = Date.now() + PROVIDER_SETTINGS_TTL_MS;
+  return !hasAccounts;
 }
 
 /** Asks GoTrue for at most one user: any answer at all means setup is done. */
