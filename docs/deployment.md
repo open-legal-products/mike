@@ -772,7 +772,8 @@ Through Supabase, what the API holds instead of the secret key:
 
 - `SUPABASE_PUBLISHABLE_KEY`, as before.
 - `SUPABASE_GATE_SECRET`, at least 32 characters, distinct from every other
-  secret. It proves a request came through the backend and opens nothing by
+  secret: the API refuses to start with one that is also, say,
+  `DOWNLOAD_SIGNING_SECRET`. It proves a request came through the backend and opens nothing by
   itself: the database refuses any Data API request that does not carry it,
   refuses anonymous requests whether or not they carry it, and with it a
   request still has only its user's access.
@@ -953,13 +954,29 @@ the session secret registered with the database is the one it holds.
 Each statement costs three more round trips' worth of work in the database
 (they are sent together, so not three more waits): the session is looked
 up, the sign-in rules are checked and the note is signed, for every
-statement, and row-level security then decides each row. A request that
-issues many statements pays it for each. Measured on one machine with the
-database beside the backend, typical requests took 5 to 15 ms where they
-took 2 to 5 ms with the mode off: two to five times as long, and a few
-milliseconds in absolute terms. Through Supabase's Data API the difference
-was between none and about half as much again. Measure your own workload
-before turning it on for many users.
+statement, and row-level security then decides each row. That is about 0.5
+to 0.7 ms a statement before the statement itself, and a request pays it for
+every statement it issues, so a page that reads many things costs
+proportionally more than one that reads a list.
+
+Measured on one machine with the database beside the backend, as medians of
+the API's own response time with the mode off and on:
+
+| Setup | `GET /projects` (a list) | A project's page, its documents and directory |
+| --- | --- | --- |
+| Plain Postgres, built-in sign-in | 1.5 to 2 times | about 4.5 times: the project page 4.0 → 18.1 ms |
+| Plain Postgres, Supabase Auth | 1.5 to 2 times | about 6 times for documents and the directory, about 8 for the project page: 3.9 → 30.8 ms. On a nearly empty project, 3.5 times: 3.1 → 10.8 ms |
+| Supabase (the Data API) | 1.5 to 2 times | 1.5 to 2 times: 23.5 → 47.8 ms |
+
+Through Supabase every statement is an HTTP request to the Data API with
+the mode on or off, which costs more than the checks do; on the direct
+connection the statements are so fast that the checks are most of what is
+left. In absolute terms it is from a few milliseconds to about 25 a request,
+and at these data sizes it could not be seen in the browser. With Supabase
+Auth the database also verifies the token's signature for each statement,
+which the built-in sign-in's session lookup does not need; measured alone
+that is under 0.1 ms a statement. Measure your own workload before turning
+the mode on for many users.
 
 #### What the migrations change with the mode off
 
@@ -1145,8 +1162,22 @@ Bind the sign-in process where only the API can reach it. It takes the
 caller's network address, which its attempt limits go by, from what the API
 says, and anything else that can reach it could say otherwise.
 
-With Docker Compose, on a new install, put these in the root `.env` and
-run `docker compose up -d`:
+With Docker Compose, put these in the root `.env` and run
+`docker compose up -d`. They are for a new install and work as well on one
+that is already running, on plain Postgres with the built-in sign-in. On an
+existing install check first:
+
+- that it is of that kind: its `.env` has `MIKE_DB_APP_PASSWORD` and the two
+  lines beside it. An
+  [install from before](plain-postgres.md#installs-from-before), which still
+  runs the bundled Supabase, has none of them, and these lines are not for
+  it;
+- that it runs this release, so that the pending migrations have been
+  applied (starting the release applies them);
+- that its `.env` does not already set `WORKERS_MODE` or `COMPOSE_PROFILES`
+  to something else: add `user-mode` to the profiles it has.
+
+Accounts, sessions and data stay as they are.
 
 ```
 COMPOSE_PROFILES=user-mode
