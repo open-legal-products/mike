@@ -39,22 +39,18 @@ const CONFIG = {
     project: {
         table: "project_org_access_overrides",
         resourceColumn: "project_id",
-        /** Overrides that give less than every member has on a public item. */
-        belowPublic: ["deny", "viewer"],
     },
     skill: {
         table: "skill_org_access_overrides",
         resourceColumn: "skill_id",
-        belowPublic: ["deny", "viewer"],
     },
     playbook: {
         table: "playbook_org_access_overrides",
         resourceColumn: "playbook_id",
-        belowPublic: ["deny"],
     },
 } as const satisfies Record<
     OrgResourceKind,
-    { table: string; resourceColumn: string; belowPublic: readonly OrgAccessOverrideRole[] }
+    { table: string; resourceColumn: string }
 >;
 
 export function isOrgAssignableRole(value: unknown): value is OrgAssignableRole {
@@ -485,128 +481,4 @@ export async function setOrgAccessOverride(
         };
     }
     return { ok: true, override: data as OrgAccessOverride };
-}
-
-/**
- * Persist a WHOLE BATCH of overrides in one statement.
- *
- * A loop of single upserts is not atomic: the org-membership triggers on
- * these tables can refuse the fourth row after the first three have already
- * committed, and the caller then answers 500 with access silently changed for
- * three people. One upsert is one statement, so a trigger refusal on any
- * target rolls the whole batch back and nothing is written.
- */
-export async function setOrgAccessOverrides(
-    db: Db,
-    params: {
-        kind: OrgResourceKind;
-        resourceId: string;
-        orgId: string;
-        userIds: string[];
-        role: OrgAssignableRole;
-        assignedBy: string;
-    },
-): Promise<{ ok: true } | { ok: false; detail: string }> {
-    if (params.userIds.length === 0) return { ok: true };
-    const config = CONFIG[params.kind];
-    const updatedAt = new Date().toISOString();
-    const { error } = await db.from(config.table).upsert(
-        params.userIds.map((userId) => ({
-            [config.resourceColumn]: params.resourceId,
-            org_id: params.orgId,
-            user_id: userId,
-            role: params.role,
-            assigned_by: params.assignedBy,
-            updated_at: updatedAt,
-        })),
-        { onConflict: `${config.resourceColumn},user_id` },
-    );
-    if (error)
-        return {
-            ok: false,
-            detail:
-                error.message ??
-                "Failed to save organization access overrides",
-        };
-    return { ok: true };
-}
-
-/**
- * Take back the role a member was given, which leaves them what every member
- * has: nothing on a private item, and on a public one more than somebody who
- * was walled off had. That is giving them access, so it takes a confirmed
- * address like every other way of giving it. Taking access away does not.
- */
-export async function deleteOrgAccessOverride(
-    db: Db,
-    params: OrgAccessOverrideRemoval,
-): Promise<
-    | { ok: true; removed: boolean }
-    | { ok: false; kind: "validation"; detail: string }
-    | { ok: false; kind: "db_error"; error: unknown }
-> {
-    const { kind, resourceId, userId } = params;
-    const config = CONFIG[kind];
-    const judged = await orgAccessOverrideToRemove(db, params);
-    if (!judged.ok) return judged;
-    const { role } = judged;
-    if (!role) return { ok: true, removed: false };
-
-    // Only the role that was judged, in case somebody has just changed it.
-    const { data, error } = await db
-        .from(config.table)
-        .delete()
-        .eq(config.resourceColumn, resourceId)
-        .eq("user_id", userId)
-        .eq("role", role)
-        .select("id");
-    if (error) return { ok: false, kind: "db_error", error };
-    return { ok: true, removed: ((data ?? []) as unknown[]).length > 0 };
-}
-
-type OrgAccessOverrideRemoval = {
-    kind: OrgResourceKind;
-    resourceId: string;
-    orgId: string;
-    userId: string;
-    /** The item's visibility; anything but "organization" is private. */
-    visibility: unknown;
-};
-
-/**
- * The role deleteOrgAccessOverride would take back (null when the member has
- * none), or why it may not be. Apart from it for the caller that removes the
- * role through a database function of its own (lib/projectAccess.ts).
- */
-export async function orgAccessOverrideToRemove(
-    db: Db,
-    params: OrgAccessOverrideRemoval,
-): Promise<
-    | { ok: true; role: OrgAccessOverrideRole | null }
-    | { ok: false; kind: "validation"; detail: string }
-    | { ok: false; kind: "db_error"; error: unknown }
-> {
-    const { kind, resourceId, orgId, userId, visibility } = params;
-    const config = CONFIG[kind];
-    const current = await getOrgAccessOverrideRole(db, kind, resourceId, orgId, userId);
-    if (!current.ok) return { ok: false, kind: "db_error", error: new Error(current.detail) };
-    const { role } = current;
-    if (!role) return { ok: true, role: null };
-
-    if (visibility === "organization" && (config.belowPublic as readonly string[]).includes(role)) {
-        let email: string;
-        try {
-            // Somebody else's profile: a request that acts as its user reads
-            // it through the lookup functions (lib/userLookup.ts).
-            const [profile] = await loadProfilesByIds(db, [userId], "member profile");
-            email = profile?.email ?? "";
-        } catch (error) {
-            return { ok: false, kind: "db_error", error: queryFailureCause(error) };
-        }
-        const [target] = await findOrgMembersToShareWith(db, orgId, [email]);
-        if (!target.ok && target.kind === "db_error") return target;
-        if (!target.ok || !target.confirmed || target.member.userId !== userId)
-            return { ok: false, kind: "validation", detail: NOT_CONFIRMED };
-    }
-    return { ok: true, role };
 }

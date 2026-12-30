@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { listPlaybookPeople, revokePlaybookShare, sharePlaybook } from "../../modules/playbooks/playbooks.service";
-import { expectSameInBothModes, inBothModes } from "../helpers/modeParity";
+import { expectSameInBothModes } from "../helpers/modeParity";
 import { createRlsStack, rlsStackAvailable, sql, type RlsStack, type RlsUser } from "../helpers/rlsStack";
 
 // Playbook sharing and its roster answer the same with the deployment's own
@@ -93,14 +93,7 @@ maybeDescribe("playbooks answer the same in both database access modes", () => {
                 actor,
                 known,
                 seed,
-                // KNOWN DIFFERENCE (requests-rules S7): the deployment's handle
-                // lists members in joining order, playbook_member_roster by
-                // address. The same people and roles either way.
-                act: async (db, id) => {
-                    const listed = await listPlaybookPeople(actor.id, actor.email, id, db);
-                    const members = [...(listed.members as { email: string }[])];
-                    return { ...listed, members: members.sort((a, b) => a.email.localeCompare(b.email)) };
-                },
+                act: (db, id) => listPlaybookPeople(actor.id, actor.email, id, db),
             });
         const roles = (answer: unknown) =>
             (answer as { members: { user_id: string; role: string }[] }).members.map((m) => `${m.user_id}:${m.role}`).sort();
@@ -146,19 +139,11 @@ maybeDescribe("playbooks answer the same in both database access modes", () => {
             });
         });
 
-        // KNOWN DIFFERENCE (requests-rules S2): share_playbook does not ask
-        // whether the member's address is confirmed. When it does, this fails
-        // and the branch in sharePlaybook can go.
-        it("refuses a member whose address is not confirmed, with the deployment's handle only", async () => {
-            const { service, user } = await inBothModes(stack, {
-                actor: cora,
-                known,
-                seed: inOrg("private"),
-                act: (db, id) => sharePlaybook(cora.id, cora.email, id, { emails: [uma.email], role: "viewer" } as never, db),
-                state: grants,
-            });
-            expect(service).toMatchObject({ answer: { message: NOT_CONFIRMED }, state: { overrides: [] } });
-            expect(user.state).toMatchObject({ overrides: [{ user_id: "<uma>", role: "viewer" }] });
+        it("refuses a member whose address is not confirmed, but walls one off", async () => {
+            const outcome = await share(cora, inOrg("private"), [mia.email, uma.email], "viewer");
+            expect(outcome).toMatchObject({ answer: { message: NOT_CONFIRMED, status: 400 }, state: { overrides: [] } });
+            const walled = await share(cora, inOrg("organization"), [uma.email], "deny");
+            expect(walled.state).toMatchObject({ overrides: [{ user_id: "<uma>", role: "deny" }] });
         });
     });
 
@@ -188,6 +173,13 @@ maybeDescribe("playbooks answer the same in both database access modes", () => {
             expect((await revoke(cora, member)).state).toEqual({ shares: [], overrides: [] });
             const none = async () => ({ id: await personal(), grant: randomUUID() });
             expect((await revoke(alice, none)).answer).toMatchObject({ message: "That person's access was not found.", status: 404 });
+        });
+
+        it("keeps a member with an unconfirmed address walled off from a public playbook", async () => {
+            const walled = async () => ({ id: await inOrg("organization", [[uma, "deny"]])(), grant: uma.id });
+            const outcome = await revoke(cora, walled);
+            expect(outcome.answer).toMatchObject({ message: NOT_CONFIRMED, status: 400 });
+            expect((outcome.state as { overrides: unknown[] }).overrides).toHaveLength(1);
         });
     });
 });

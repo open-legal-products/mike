@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AppError } from "../appError";
 
 const reportError = vi.hoisted(() => vi.fn((..._args: unknown[]) => "event-1"));
 vi.mock("../observability/sentry", async (importOriginal) => ({
@@ -17,53 +16,58 @@ describe("Word OAuth handoff tickets", () => {
     vi.restoreAllMocks();
   });
 
-  it("still issues the ticket when expired-ticket cleanup fails, reporting that as a warning", async () => {
-    const cleanupError = { code: "57014", message: "statement timeout" };
-    const database = {
-      from: () => ({
-        delete: () => ({ lt: async () => ({ error: cleanupError }) }),
-        insert: async () => ({ error: null }),
-      }),
-    };
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-
+  // Clearing expired tickets, and not failing the ticket when that fails,
+  // is issue_auth_handoff's: one call, whichever handle issues it.
+  it("issues a ticket in one call, without the ticket itself", async () => {
+    const rpc = vi.fn(async (_name: string, _args: Record<string, unknown>) => ({ data: null, error: null }));
     const ticket = await issueAuthHandoff({
       userId: "user-1",
       requestId: "request-id-123456",
       origin: "https://word.example.test",
       session: { access_token: "a", refresh_token: "r" } as never,
-      db: database as never,
+      db: { rpc } as never,
     });
 
     expect(ticket).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(reportError).toHaveBeenCalledOnce();
-    const [failure, context] = reportError.mock.calls[0] as unknown as [
-      AppError,
-      { level?: string },
-    ];
-    expect(failure).toBeInstanceOf(AppError);
-    expect(failure.kind).toBe("auth.handoff_failed");
-    expect(failure.cause).toBe(cleanupError);
-    expect(context.level).toBe("warning");
-    // The log keeps only the code: no message, no ticket material.
-    expect(warn).toHaveBeenCalledWith(
-      "[auth/handoff] expired-ticket cleanup failed",
-      { code: "57014" },
-    );
+    expect(rpc).toHaveBeenCalledOnce();
+    const [name, args] = rpc.mock.calls[0];
+    expect(name).toBe("issue_auth_handoff");
+    expect(args).toMatchObject({ p_user_id: "user-1", p_request_id: "request-id-123456", p_origin: "https://word.example.test" });
+    expect(args.p_ticket_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(args)).not.toContain(ticket);
+  });
+
+  it("fails when the ticket cannot be stored", async () => {
+    const failure = { code: "57014", message: "statement timeout" };
+    await expect(
+      issueAuthHandoff({
+        userId: "user-1",
+        requestId: "request-id-123456",
+        origin: "https://word.example.test",
+        session: { access_token: "a", refresh_token: "r" } as never,
+        db: { rpc: async () => ({ data: null, error: failure }) } as never,
+      }),
+    ).rejects.toBe(failure);
   });
 
   it("stores encrypted session data and consumes a ticket only once", async () => {
     let stored: Record<string, unknown> | null = null;
     let consumed = false;
     const database = {
+      // issue_auth_handoff, as the row it stores.
+      rpc: async (_name: string, args: Record<string, unknown>) => {
+        stored = {
+          user_id: args.p_user_id,
+          ticket_hash: args.p_ticket_hash,
+          request_id: args.p_request_id,
+          origin: args.p_origin,
+          encrypted_session: args.p_encrypted_session,
+          session_iv: args.p_session_iv,
+          session_tag: args.p_session_tag,
+        };
+        return { data: null, error: null };
+      },
       from: () => ({
-        delete: () => ({
-          lt: async () => ({ error: null }),
-        }),
-        insert: async (row: Record<string, unknown>) => {
-          stored = row;
-          return { error: null };
-        },
         update: () => {
           const chain = {
             eq: () => chain,

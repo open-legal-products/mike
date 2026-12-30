@@ -1,10 +1,9 @@
 // skills sharing — implementation behind the module facade.
 import { type Db } from "../../lib/supabase";
-import { findMissingUserEmails, loadProfileUsersByEmail } from "../../lib/userLookup";
+import { loadProfileUsersByEmail } from "../../lib/userLookup";
 import { type ProjectRole } from "../../lib/permissions";
-import { deleteOrgAccessOverride, findAssignableOrgMembers, isOrgAssignableRole, listOrgAccessPeople, setOrgAccessOverrides } from "../../lib/orgAccessOverrides";
+import { listOrgAccessPeople } from "../../lib/orgAccessOverrides";
 import { resolveSkillAccess, resolveCreatorScopedSkill } from "./skills.access";
-import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { dbRefusalKind, dbRefusalMessage } from "../../lib/dbRefusal";
 
 const UUID_RE =
@@ -173,84 +172,33 @@ export async function deleteSkillShare(
 > {
   const { skillId, shareId, userId, userEmail } = params;
 
-  // Branches until unshare_skill refuses to lift a wall from an unconfirmed
-  // address (modeParitySkills pins the difference); then this block serves
-  // both modes and the rest of the function goes.
-  if (requestsActAsUser()) {
-    if (!UUID_RE.test(skillId)) return { ok: false, kind: "not_found" };
-    if (!UUID_RE.test(shareId))
-      return {
-        ok: false,
-        kind: "share_not_found",
-        detail: "Access grant not found",
-      };
-    const { data, error } = await db.rpc("unshare_skill", {
-      p_skill_id: skillId,
-      p_user_id: userId,
-      p_user_email: userEmail ?? "",
-      p_share_id: shareId,
-    });
-    if (dbRefusalKind(error) === "not_found") return { ok: false, kind: "not_found" };
-    if (error) return { ok: false, kind: "db_error", error };
-    if (data !== true) {
-      const { data: skill } = await db
-        .from("skills")
-        .select("org_id")
-        .eq("id", skillId)
-        .maybeSingle();
-      return {
-        ok: false,
-        kind: "share_not_found",
-        detail: skill?.org_id
-          ? "Access override not found"
-          : "Access grant not found",
-      };
-    }
-    return { ok: true };
-  }
-
-  const skill = await resolveCreatorScopedSkill(
-    db,
-    skillId,
-    userId,
-    userEmail,
-  );
-  if (!skill) return { ok: false, kind: "not_found" };
-
-  const orgId = (skill as { org_id?: string | null }).org_id ?? null;
-  if (orgId) {
-    const result = await deleteOrgAccessOverride(db, {
-      kind: "skill",
-      resourceId: skillId,
-      orgId,
-      userId: shareId,
-      visibility: skill.visibility,
-    });
-    if (!result.ok) return result;
-    if (!result.removed)
-      return {
-        ok: false,
-        kind: "share_not_found",
-        detail: "Access override not found",
-      };
-  } else {
-    // Read the result. Ignoring it made a failed delete and an unknown
-    // share id indistinguishable from a real revocation: both answered
-    // 204, so the client removed the row from its list while the person
-    // it named kept access. Mirrors DELETE /projects/:id/access/:email.
-    const { data: removed, error } = await db
-      .from("skill_shares")
-      .delete()
-      .eq("id", shareId)
-      .eq("skill_id", skillId)
-      .select("id");
-    if (error) return { ok: false, kind: "db_error", error };
-    if (((removed ?? []) as unknown[]).length === 0)
-      return {
-        ok: false,
-        kind: "share_not_found",
-        detail: "Access grant not found",
-      };
+  // unshare_skill checks the caller owns the skill and whose role may be
+  // taken back.
+  if (!UUID_RE.test(skillId)) return { ok: false, kind: "not_found" };
+  if (!UUID_RE.test(shareId))
+    return { ok: false, kind: "share_not_found", detail: "Access grant not found" };
+  const { data, error } = await db.rpc("unshare_skill", {
+    p_skill_id: skillId,
+    p_user_id: userId,
+    p_user_email: userEmail ?? "",
+    p_share_id: shareId,
+  });
+  const refusal = dbRefusalKind(error);
+  if (refusal === "not_found") return { ok: false, kind: "not_found" };
+  if (refusal === "validation")
+    return { ok: false, kind: "validation", detail: dbRefusalMessage(error) };
+  if (error) return { ok: false, kind: "db_error", error };
+  if (data !== true) {
+    const { data: skill } = await db
+      .from("skills")
+      .select("org_id")
+      .eq("id", skillId)
+      .maybeSingle();
+    return {
+      ok: false,
+      kind: "share_not_found",
+      detail: skill?.org_id ? "Access override not found" : "Access grant not found",
+    };
   }
   return { ok: true };
 }
@@ -259,7 +207,7 @@ export type ShareSkillResult =
   | { ok: true }
   | {
       ok: false;
-      kind: "validation" | "self_share" | "missing_user";
+      kind: "validation" | "self_share";
       detail: string;
     }
   | { ok: false; kind: "not_found" }
@@ -294,110 +242,20 @@ export async function shareSkill(
     };
   }
 
-  // Branches until share_skill refuses an unconfirmed address
-  // (modeParitySkills pins the difference); then this block serves both
-  // modes and the rest of the function goes.
-  if (requestsActAsUser()) {
-    if (!UUID_RE.test(skillId)) return { ok: false, kind: "not_found" };
-    const { error } = await db.rpc("share_skill", {
-      p_skill_id: skillId,
-      p_user_id: userId,
-      p_user_email: userEmail ?? "",
-      p_emails: normalizedEmails,
-      p_role: typeof role === "string" ? role : null,
-    });
-    if (!error) return { ok: true };
-    const refusal = dbRefusalKind(error);
-    if (refusal === "not_found") return { ok: false, kind: "not_found" };
-    if (refusal === "validation")
-      return { ok: false, kind: "validation", detail: dbRefusalMessage(error) };
-    return { ok: false, kind: "db_error", error };
-  }
-
-  // Any effective Owner may manage access. Personal grants are stored by
-  // normalized email and may only target an existing user; organization
-  // overrides require a current organization member.
-  const skill = await resolveCreatorScopedSkill(
-    db,
-    skillId,
-    userId,
-    userEmail,
-  );
-  if (!skill) return { ok: false, kind: "not_found" };
-
-  const orgId = (skill as { org_id?: string | null }).org_id ?? null;
-  if (orgId) {
-    if (!isOrgAssignableRole(role))
-      return {
-        ok: false,
-        kind: "validation",
-        detail: "role must be owner, editor, viewer or deny",
-      };
-    // Validate EVERY target before writing ANY override. Interleaving the
-    // two loops meant a rejected third email — a non-member, the creator,
-    // an admin — returned 400 with the first two overrides already
-    // persisted: the caller read "nothing happened" while access had
-    // silently changed for two people.
-    const found = await findAssignableOrgMembers(
-      db,
-      orgId,
-      normalizedEmails,
-      role,
-      skill.user_id,
-      skill.visibility,
-    );
-    if (!found.ok) return found;
-    const targets = found.members.map((member) => ({ userId: member.userId }));
-    // Validation is complete, so only a database failure can still stop
-    // this — and it must not stop it HALF WAY. One bulk upsert is one
-    // statement: the org-membership triggers on the override table can
-    // still refuse a row, and when they do the whole batch rolls back
-    // instead of leaving the people ahead of the refusal already granted.
-    const written = await setOrgAccessOverrides(db, {
-      kind: "skill",
-      resourceId: skillId,
-      orgId,
-      userIds: targets.map((target) => target.userId),
-      role,
-      assignedBy: userId,
-    });
-    if (!written.ok)
-      return { ok: false, kind: "db_error", error: written.detail };
-    return { ok: true };
-  }
-
-  if (role !== "owner" && role !== "editor" && role !== "viewer")
-    return {
-      ok: false,
-      kind: "validation",
-      detail: "role must be owner, editor or viewer",
-    };
-
-  let missingEmails: string[];
-  try {
-    missingEmails = await findMissingUserEmails(db, normalizedEmails);
-  } catch (error) {
-    return { ok: false, kind: "db_error", error };
-  }
-  if (missingEmails.length > 0)
-    return {
-      ok: false,
-      kind: "missing_user",
-      detail: `${missingEmails[0]} does not belong to a Mike user.`,
-    };
-
-  const rows = normalizedEmails.map((email: string) => ({
-    skill_id: skillId,
-    shared_by_user_id: userId,
-    shared_with_email: email,
-    role,
-  }));
-  // Upsert on (skill_id, shared_with_email) so re-sharing to the same
-  // person updates the existing row instead of stacking duplicates.
-  const { error } = await db
-    .from("skill_shares")
-    .upsert(rows, { onConflict: "skill_id,shared_with_email" });
-  if (error) return { ok: false, kind: "db_error", error };
-
-  return { ok: true };
+  // share_skill checks the caller owns the skill and every target before
+  // it writes any of them.
+  if (!UUID_RE.test(skillId)) return { ok: false, kind: "not_found" };
+  const { error } = await db.rpc("share_skill", {
+    p_skill_id: skillId,
+    p_user_id: userId,
+    p_user_email: userEmail ?? "",
+    p_emails: normalizedEmails,
+    p_role: typeof role === "string" ? role : null,
+  });
+  if (!error) return { ok: true };
+  const refusal = dbRefusalKind(error);
+  if (refusal === "not_found") return { ok: false, kind: "not_found" };
+  if (refusal === "validation")
+    return { ok: false, kind: "validation", detail: dbRefusalMessage(error) };
+  return { ok: false, kind: "db_error", error };
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { deleteSkillShare, shareSkill, submitOpenSourceSkill } from "../../modules/skills/skills.service";
-import { expectSameInBothModes, inBothModes } from "../helpers/modeParity";
+import { expectSameInBothModes } from "../helpers/modeParity";
 import { createRlsStack, rlsStackAvailable, sql, type RlsStack, type RlsUser } from "../helpers/rlsStack";
 
 // Skill sharing and submission answer the same with the deployment's own
@@ -135,20 +135,12 @@ maybeDescribe("skills answer the same in both database access modes", () => {
             expect(outcome.state).toEqual({ shares: [], overrides: [] });
         });
 
-        // Both are a 400 with this sentence; only the service's own name for
-        // the refusal differs between the two implementations.
-        it("refuses an address that is nobody's", async () => {
-            const { service, user } = await inBothModes(stack, {
-                actor: alice,
-                known,
-                seed: personal,
-                act: (db, skillId) =>
-                    shareSkill(db, { skillId, userId: alice.id, userEmail: alice.email, emails: [vic.email, "nobody@parity.test"], role: "viewer" }),
-                state: grants,
+        it("refuses an address that is nobody's, and writes none of the batch", async () => {
+            const outcome = await share(alice, personal, [vic.email, "nobody@parity.test"], "viewer");
+            expect(outcome).toEqual({
+                answer: { ok: false, kind: "validation", detail: "nobody@parity.test does not belong to a Mike user." },
+                state: { shares: [], overrides: [] },
             });
-            const detail = "nobody@parity.test does not belong to a Mike user.";
-            expect(service).toEqual({ answer: { ok: false, kind: "missing_user", detail }, state: { shares: [], overrides: [] } });
-            expect(user).toEqual({ answer: { ok: false, kind: "validation", detail }, state: { shares: [], overrides: [] } });
         });
 
         it("is not found for somebody who does not own it, or for no skill", async () => {
@@ -179,23 +171,13 @@ maybeDescribe("skills answer the same in both database access modes", () => {
             expect(outcome.state).toEqual({ shares: [], overrides: [] });
         });
 
-        // KNOWN DIFFERENCE (requests-rules S1): share_skill does not ask
-        // whether the member's address is confirmed. When it does, this fails
-        // and the branch in shareSkill can go.
-        it("refuses a member whose address is not confirmed, with the deployment's handle only", async () => {
-            const { service, user } = await inBothModes(stack, {
-                actor: cora,
-                known,
-                seed: inOrg("private"),
-                act: (db, skillId) =>
-                    shareSkill(db, { skillId, userId: cora.id, userEmail: cora.email, emails: [uma.email], role: "viewer" }),
-                state: grants,
-            });
-            expect(service).toEqual({
+        it("refuses a member whose address is not confirmed, but walls one off", async () => {
+            const outcome = await share(cora, inOrg("private"), [mia.email, uma.email], "viewer");
+            expect(outcome).toEqual({
                 answer: { ok: false, kind: "validation", detail: NOT_CONFIRMED },
                 state: { shares: [], overrides: [] },
             });
-            expect(user.answer).toEqual({ ok: true });
+            expect((await share(cora, inOrg("organization"), [uma.email], "deny")).answer).toEqual({ ok: true });
         });
 
         it("lets an organization owner be given a role on a private skill", async () => {
@@ -241,20 +223,21 @@ maybeDescribe("skills answer the same in both database access modes", () => {
             expect(outcome).toEqual({ answer: { ok: true }, state: { shares: [], overrides: [] } });
         });
 
-        // KNOWN DIFFERENCE (requests-rules S1): unshare_skill lifts the wall
-        // whether or not the member's address is confirmed.
-        it("keeps a member with an unconfirmed address walled off from a public skill, with the deployment's handle only", async () => {
-            const { service, user } = await inBothModes(stack, {
-                actor: cora,
-                known,
-                seed: async () => ({ skillId: await orgWithOverride("organization", uma, "deny"), shareId: uma.id }),
-                act: (db, seeded) =>
-                    deleteSkillShare(db, { skillId: seeded.skillId, shareId: seeded.shareId, userId: cora.id, userEmail: cora.email }),
-                state: (seeded) => grants(seeded.skillId),
-            });
-            expect(service.answer).toEqual({ ok: false, kind: "validation", detail: NOT_CONFIRMED });
-            expect((service.state as { overrides: unknown[] }).overrides).toHaveLength(1);
-            expect(user).toEqual({ answer: { ok: true }, state: { shares: [], overrides: [] } });
+        it("keeps a member with an unconfirmed address walled off from a public skill", async () => {
+            const outcome = await unshare(cora, async () => ({
+                skillId: await orgWithOverride("organization", uma, "deny"),
+                shareId: uma.id,
+            }));
+            expect(outcome.answer).toEqual({ ok: false, kind: "validation", detail: NOT_CONFIRMED });
+            expect((outcome.state as { overrides: unknown[] }).overrides).toHaveLength(1);
+        });
+
+        it("takes any role back from one on a private skill", async () => {
+            const outcome = await unshare(cora, async () => ({
+                skillId: await orgWithOverride("private", uma, "deny"),
+                shareId: uma.id,
+            }));
+            expect(outcome).toEqual({ answer: { ok: true }, state: { shares: [], overrides: [] } });
         });
 
         it("lifts the wall for a member whose address is confirmed", async () => {

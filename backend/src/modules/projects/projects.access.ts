@@ -11,7 +11,6 @@ import {
   normalizeEmail,
 } from "../../lib/access";
 import { can } from "../../lib/permissions";
-import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { loadProfilesByIds } from "../../lib/userLookup";
 import {
   deleteProjectGrant,
@@ -25,8 +24,6 @@ import {
   findAssignableOrgMember,
   isOrgAssignableRole,
   listOrgAccessPeople,
-  deleteOrgAccessOverride,
-  orgAccessOverrideToRemove,
 } from "../../lib/orgAccessOverrides";
 import { type Db } from "./projects.shared";
 
@@ -247,43 +244,8 @@ export async function revokeProjectAccess(
         };
       return target;
     }
-    if (!requestsActAsUser()) {
-      // With the deployment's own handle: judged and deleted together, and
-      // only the role that was judged, in case somebody has just changed it.
-      const result = await deleteOrgAccessOverride(db, {
-        kind: "project",
-        resourceId: projectId,
-        orgId: access.project.org_id,
-        userId: target.member.userId,
-        visibility: access.project.visibility,
-      });
-      if (!result.ok) return result;
-      if (!result.removed)
-        return {
-          ok: false,
-          kind: "not_found",
-          detail: "Access override not found",
-        };
-      return { ok: true };
-    }
-    // As the signed-in user the table takes no writes. The rule about whose
-    // role may be taken back is judged here (lib/orgAccessOverrides.ts); the
-    // role itself goes through the project's own function, which checks the
-    // actor, and deletes whatever role the member has by then.
-    const judged = await orgAccessOverrideToRemove(db, {
-      kind: "project",
-      resourceId: projectId,
-      orgId: access.project.org_id,
-      userId: target.member.userId,
-      visibility: access.project.visibility,
-    });
-    if (!judged.ok) return judged;
-    if (!judged.role)
-      return {
-        ok: false,
-        kind: "not_found",
-        detail: "Access override not found",
-      };
+    // The project's function checks the actor, judges whose role may be
+    // taken back, and deletes only the role it judged.
     const result = await deleteProjectOrgOverride(db, {
       projectId,
       userId: target.member.userId,

@@ -7,8 +7,9 @@
 // directly: it calls these functions, which check that the actor may manage
 // the project's access and then write. The route under test has already made
 // the ownership check by the time it calls one, so the stand-in applies the
-// write and the one rule only the database can check: a direct grant's
-// recipient must be a Mike user.
+// write and the rules only the database checks: a direct grant's recipient
+// must be a Mike user, and taking back a role that leaves a member with more
+// (deny or viewer on a public project) needs their address confirmed.
 
 type Row = Record<string, unknown>;
 type Tables = Record<string, Row[] | undefined>;
@@ -90,6 +91,22 @@ export function projectSharingRpcResult(
         }
         case "delete_project_org_access_override": {
             const overrides = tables.project_org_access_overrides ?? [];
+            const held = overrides.find((row) => row.project_id === projectId && row.user_id === args.p_user_id);
+            const project = (tables.projects ?? []).find((row) => row.id === projectId);
+            const profile = (tables.user_profiles ?? []).find((row) => row.user_id === args.p_user_id);
+            if (
+                held &&
+                project?.visibility === "organization" &&
+                (held.role === "deny" || held.role === "viewer") &&
+                profile?.unconfirmed === true
+            )
+                return {
+                    data: null,
+                    error: {
+                        code: "22023",
+                        message: "This member hasn't confirmed their email address yet, so they can't be given access",
+                    },
+                };
             const kept = overrides.filter((row) => !(row.project_id === projectId && row.user_id === args.p_user_id));
             tables.project_org_access_overrides = kept;
             return { data: kept.length < overrides.length, error: null };

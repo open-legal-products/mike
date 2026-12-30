@@ -332,7 +332,6 @@ describe("backend architecture", () => {
       // The function does more or other than the secret-key path, so
       // using it for both would change what the deployment's own handle does.
       "lib/audit.ts": 1, // size and format limits
-      "lib/authHandoff.ts": 1, // a failed cleanup would fail the ticket
       "application/exports/exportArtifacts.ts": 1, // files removed by a queued job
       "application/exports/requestExport.ts": 1, // audit rights checked inside get_export_job
       "application/organizations/purgeContent.ts": 1, // owner-only purge functions
@@ -343,12 +342,6 @@ describe("backend architecture", () => {
       // opens for the signed-in user.
       "modules/chat/engine/routeStreaming.ts": 3,
       "modules/project-chat/projectChat.service.ts": 2,
-      // Waiting on a database function that judges what TypeScript judges
-      // here (confirmed addresses, roster order); the parity suites pin the
-      // difference.
-      "modules/skills/skills.sharing.ts": 2,
-      "modules/playbooks/playbooks.sharing.ts": 3,
-      "modules/projects/projects.access.ts": 1,
     };
     const counts: Record<string, number> = {};
     for (const file of PRODUCTION_FILES) {
