@@ -7,6 +7,11 @@ import {
     leaveChat,
     revokeChatAccess,
 } from "../../modules/chat/chat.service";
+import {
+    closeAssistantTurn,
+    createReservedAssistantMessageUpdater,
+    reserveAssistantMessage,
+} from "../../modules/chat/engine/routeStreaming";
 import type { Db } from "../../lib/supabase";
 import { expectSameInBothModes } from "../helpers/modeParity";
 import { createRlsStack, rlsStackAvailable, sql, type RlsStack, type RlsUser } from "../helpers/rlsStack";
@@ -206,6 +211,58 @@ maybeDescribe("chats answer the same in both database access modes", () => {
         it("leaves somebody else's message", async () => {
             const outcome = await discard(alice, () => input(vic, false));
             expect(outcome).toEqual({ answer: { ok: true }, state: [{ role: "user" }] });
+        });
+    });
+
+    // Kept as two paths: the secret key writes the assistant row itself; a
+    // signed-in user's answer is bound to a run the database opens and closes.
+    describe("writing an answer", () => {
+        it("leaves the same assistant message either way", async () => {
+            const outcome = await expectSameInBothModes(stack, {
+                actor: alice,
+                known,
+                seed: async () => {
+                    const chatId = await chat();
+                    const inputId = randomUUID();
+                    const { error } = await stack.admin.from("chat_messages").insert({
+                        id: inputId,
+                        chat_id: chatId,
+                        role: "user",
+                        content: [{ type: "text", text: "hello" }],
+                        author_user_id: alice.id,
+                    });
+                    if (error) throw error;
+                    return { chatId, inputId };
+                },
+                act: async (db, seeded) => {
+                    const turn = { db, table: "chat_messages" as const, id: randomUUID(), chatId: seeded.chatId };
+                    const reserved = await reserveAssistantMessage({ ...turn, inputMessageId: seeded.inputId, authorUserId: alice.id });
+                    const saved = await createReservedAssistantMessageUpdater(turn)([{ type: "text", text: "answer" }], [{ n: 1 }]);
+                    await closeAssistantTurn(db, turn.id);
+                    return { reserved, saved };
+                },
+                state: async (seeded) => {
+                    const { data, error } = await stack.admin
+                        .from("chat_messages")
+                        .select("role, content, citations, author_user_id, memory_input_message_id")
+                        .eq("chat_id", seeded.chatId)
+                        .eq("role", "assistant");
+                    if (error) throw error;
+                    return data;
+                },
+            });
+            expect(outcome).toEqual({
+                answer: { reserved: null, saved: null },
+                state: [
+                    {
+                        role: "assistant",
+                        content: [{ type: "text", text: "answer" }],
+                        citations: [{ n: 1 }],
+                        author_user_id: "<alice>",
+                        memory_input_message_id: "<id 1>",
+                    },
+                ],
+            });
         });
     });
 });
