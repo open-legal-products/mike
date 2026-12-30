@@ -1,0 +1,21 @@
+# What docker-compose.yml takes from here with MIKE_USER_MODE=1: requests act
+# as their user (docs/deployment.md, "Acting as the signed-in user"). Not for
+# editing: the addresses are the Compose services'.
+services:
+  backend:
+    environment:
+      DB_ACCESS_MODE: user
+      SIGN_IN_URL: http://sign-in:3003
+      STORAGE_BROKER_URL: http://storage-broker:3002
+      MIKE_USER_DATABASE_URL: &user-login postgres://mike_user:${MIKE_DB_USER_PASSWORD:-}@db:5432/postgres
+      WORKERS_MODE: ${WORKERS_MODE:-none}
+  db-roles:
+    environment:
+      MIKE_DB_USER_PASSWORD: ${MIKE_DB_USER_PASSWORD:-}
+  # The mode's own services: one of each.
+  service:
+    scale: 1
+  with-login:
+    scale: 1
+    environment:
+      MIKE_USER_DATABASE_URL: *user-login

@@ -784,8 +784,12 @@ Compose then creates the login requests act on, registers the session secret
 with the database, and starts sign-in, the worker and the storage broker in
 containers of their own, so that the backend's holds no login that reads past
 row-level security, nothing that begins a session and no key to the stored
-files. Removing the line and running `docker compose up -d` again turns it
-off; accounts, sessions, data and files stay as they are either way. An
+files. Removing the line, or writing `MIKE_USER_MODE=0`, and running
+`docker compose up -d` again turns it off; accounts, sessions, data and files
+stay as they are either way. The value is `1` or `0` and nothing else: with
+any other, such as `true`, every `docker compose` command stops with
+`docker/MIKE_USER_MODE-is-1-or-0/true.yml` named as a file it cannot read,
+before it starts, stops or replaces a container. An
 install whose `.env` was made before this release has no
 `MIKE_DB_USER_PASSWORD`: run `npm run setup:secrets` once first, which adds it
 and changes nothing else. An
@@ -839,12 +843,13 @@ set:
 | Setting | Default | Set it when |
 | --- | --- | --- |
 | `DB_ACCESS_MODE` | `service` | `user` turns the mode on. Compose sets it from `MIKE_USER_MODE` |
+| `MIKE_USER_MODE` | Off: no such line, empty or `0` | Compose only. `1` turns the mode on; any other value is refused |
 | `SUPABASE_GATE_SECRET` | Made by `user-mode-setup.sh` | Through Supabase only. At least 32 characters and no other secret's value |
 | `MIKE_USER_DATABASE_URL` | Written by `user-mode-setup.sh`, or by Compose from `MIKE_DB_USER_PASSWORD` | On the direct connection only |
-| `MIKE_DB_USER_PASSWORD` | Made by `npm run setup:secrets` | Compose only. Not used until `MIKE_USER_MODE` |
+| `MIKE_DB_USER_PASSWORD` | Made by `npm run setup:secrets` | Compose only. Not used until `MIKE_USER_MODE=1` |
 | `MIKE_DB_USER_CONNECTION_LIMIT` (Compose), `MIKE_USER_CONNECTION_LIMIT` (the script) | 60 | You run more processes on the login, or larger pools, than three of ten connections |
 | `AUTH_SESSION_MAX_DAYS` | 30 | Sessions of the built-in sign-in should end sooner or later than that. Registered with the database by the same command as the secret |
-| `WORKERS_MODE` | `thread`; `none` with `MIKE_USER_MODE` | `none` takes the worker, and with it every login that bypasses row-level security, out of the API process. Then start `dist/worker.js` yourself |
+| `WORKERS_MODE` | `thread`; `none` with `MIKE_USER_MODE=1` | `none` takes the worker, and with it every login that bypasses row-level security, out of the API process. Then start `dist/worker.js` yourself |
 | `SIGN_IN_URL` | Unset: the API signs people in | [Sign-in as its own process](#sign-in-as-its-own-process). Compose sets it |
 | `SIGN_IN_HOST`, `SIGN_IN_PORT` | `127.0.0.1`, `3003` | The sign-in process listens elsewhere |
 | `STORAGE_BROKER_URL` | Unset: the API holds the bucket's keys | [Object storage through the storage broker](#object-storage-through-the-storage-broker). Compose sets it |
