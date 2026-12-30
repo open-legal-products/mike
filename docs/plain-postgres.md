@@ -668,7 +668,9 @@ confirmed. Taking access away works either way.
   Where requests act as their user (`DB_ACCESS_MODE=user`), the database's owner
   registers the same secret with the database (`migrate.sh session-secret`), which
   then seals the token a request brings and looks the result up: what the table holds
-  is still worth nothing to anybody.
+  is still worth nothing to anybody. The same command registers
+  `AUTH_SESSION_MAX_DAYS`, and the database itself then finds no session older than
+  that.
 - **Changing how one logs in.** A new password, address or authenticator takes the
   current password, and the authenticator's code as well where there is one. A
   session alone, which someone may have copied, is not enough to take the account

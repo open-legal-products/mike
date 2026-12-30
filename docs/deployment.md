@@ -877,7 +877,14 @@ To turn it on, on a database the migrations have been applied to:
    as the owner, with `-v mike_user_password=...` beside the passwords it
    was given before. With Docker Compose, set `MIKE_DB_USER_PASSWORD` in
    the root `.env`: `db-roles` creates the login and Compose gives the
-   backend its URL.
+   backend its URL. The login may hold 60 connections at once, so that a
+   copy of its URL cannot take every connection the server has. Each
+   process that holds the URL (the API, the sign-in process, the storage
+   broker) opens up to `MIKE_DATABASE_POOL_MAX` of them, ten unless set: if
+   you run more of them, or larger pools, give the prelude
+   `-v mike_user_connection_limit=...`, or set
+   `MIKE_DB_USER_CONNECTION_LIMIT` for Compose. The API says once at
+   startup if the login has no limit.
 2. With Supabase Auth only, register the secret its tokens are signed with
    (GoTrue's `GOTRUE_JWT_SECRET`), which the database keeps to verify them:
 
@@ -899,6 +906,13 @@ To turn it on, on a database the migrations have been applied to:
    Run it again whenever `AUTH_SESSION_SECRET` changes. Until it has been
    run every request is answered 500 and the API refuses to start, saying
    so. Nobody is signed out by it.
+
+   The same command registers how old a session may get: give it
+   `AUTH_SESSION_MAX_DAYS` if the backend has one (30 without). The
+   database finds no session older than that, whatever a caller on the
+   user's login asks for, and the process that signs people in refuses to
+   start while its own number and the database's differ. Run the command
+   again when the number changes.
 4. Set `DB_ACCESS_MODE=user` and `MIKE_USER_DATABASE_URL`
    (`postgres://mike_user:...@host:5432/database`) for the API. There is no
    gate secret on this route: `SUPABASE_GATE_SECRET` is the Data API's.
@@ -1217,6 +1231,46 @@ for the users it serves, so:
   function that acts for a user checks who is calling; a few answer yes or
   no about ids the caller must already hold (whether a version belongs to a
   document, whether an organization is personal) without asking.
+- **What Compose's `user-mode` profile leaves in the API.** The profile
+  takes the database's privileged logins and what begins a session out of
+  the API. It runs no storage broker, so the API there still holds the
+  bucket's keys and `DOWNLOAD_SIGNING_SECRET`, beside
+  `USER_API_KEYS_ENCRYPTION_SECRET`, `MCP_CONNECTORS_ENCRYPTION_SECRET` and
+  `REDIS_URL`. Code running in that API can therefore still read and write
+  every stored file directly in storage, without the database being asked,
+  and decrypt stored provider and connector credentials it can get the rows
+  of. To take the storage keys out as well, run the
+  [storage broker](#object-storage-through-the-storage-broker) beside it,
+  on a network only the API reaches; Compose does not do this for you.
+- **The API still sees what it passes on to sign-in.** Every `/auth`
+  request goes through it: the passwords, one-time codes and authenticator
+  codes people type, and the session cookies that come back. Code running
+  in the API can read them as they pass, for the people who sign in while
+  it runs. It also tells the sign-in process the caller's network address,
+  and shares Redis with it, so it can make attempts look as if they came
+  from elsewhere or clear the counters: the sign-in attempt limits do not
+  hold against the API itself. Point a proxy of your own at the sign-in
+  process for `/auth` if the API should see none of this.
+- **What a copy of `mike_user`'s URL can do without any session.** It
+  reads no row. It can use the server: hold its share of connections (the
+  login's connection limit, 60 unless set, bounds that; other logins keep
+  theirs), take advisory locks, send `NOTIFY`, and create large objects,
+  which Postgres lets any role do and which fill disk until an
+  administrator removes them (`lo_compat_privileges` is off by default, so
+  it reads and changes only its own). `LOCK TABLE` needs a privilege on the
+  table; as `authenticated` it has one on the tables signed-in users read
+  or write, and while it holds such a lock other statements on that table
+  wait, and give up at their own statement timeout (a minute, for the
+  backend's). None of it reads or changes anybody's data; all of it ends
+  when the login's password is changed and its connections are closed.
+  Revoking these from one role needs a superuser and is not something every
+  managed Postgres allows, so the scripts do not. If the server is yours,
+  `revoke execute on function lo_creat(integer), lo_create(oid),
+  lo_from_bytea(oid, bytea) from public` closes the large objects.
+- **An open transaction is believed for five minutes.** The database ties a
+  request's identity to its transaction. The backend's are one statement
+  long. Somebody using the login directly can keep one open; after five
+  minutes the database stops believing it, signed out or not.
 
 - The gate secret plus an attacker's own account gives that account's own
   access, including to the database functions directly. Rules the backend
