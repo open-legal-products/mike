@@ -46,7 +46,6 @@ maybeDescribe("storage broker over the filesystem driver", () => {
     let brokerModule: typeof import("../../lib/storage/broker.js");
     let context: typeof import("../../lib/requestContext.js");
     let tokens: typeof import("../../lib/downloadTokens.js");
-    let credentials: typeof import("../../lib/auth/credential.js");
     let downloads: typeof import("../../modules/downloads/downloads.service.js");
     let client: import("../../lib/storage/broker.js").BrokerClient;
 
@@ -66,7 +65,7 @@ maybeDescribe("storage broker over the filesystem driver", () => {
     const as = <T>(user: RlsUser | string, fn: () => Promise<T>) =>
         context.runWithRequestContext(requestOf(typeof user === "string" ? user : user.token), fn);
     /** What requireAuth enters for a request with this token (middleware/auth.ts). */
-    const requestOf = (token: string) => ({ accessToken: token, storageCredential: () => credentials.brokerCredential(token) });
+    const requestOf = (token: string) => ({ accessToken: token });
     const failure = async (work: Promise<unknown>) => {
         try {
             await work;
@@ -87,7 +86,6 @@ maybeDescribe("storage broker over the filesystem driver", () => {
         brokerModule = await import("../../lib/storage/broker.js");
         context = await import("../../lib/requestContext.js");
         tokens = await import("../../lib/downloadTokens.js");
-        credentials = await import("../../lib/auth/credential.js");
         downloads = await import("../../modules/downloads/downloads.service.js");
         const { createFilesystemStorageAdapter } = await import("../../lib/storage/filesystem.js");
         const { createStorageBrokerApp } = await import("../../lib/storageBroker/server.js");

@@ -20,10 +20,9 @@
  *                    what a user's write really did.
  */
 import { execFileSync } from "node:child_process";
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { expect } from "vitest";
-import { sealedToken } from "../../lib/auth/builtin/betterAuth";
 import { authDriver } from "../../lib/auth/driver";
 import { databaseDriver } from "../../lib/db/driver";
 import { openPostgresDb } from "../../lib/db/postgres";
@@ -75,6 +74,19 @@ export function sql(statement: string): string {
         [dbUrl, "-XAtq", "--set", "ON_ERROR_STOP=1", "-c", statement],
         { encoding: "utf8" },
     ).trim();
+}
+
+/**
+ * `text` signed with `key` as an HS256 token's signature is, by the function
+ * the database verifies one with (authz.hmac_sha256). Asked of the database
+ * so that the tests sign with what they test, and hold no hashing of their
+ * own for a session's token to pass through.
+ */
+export function hs256(text: string, key: string): string {
+    const quoted = (value: string) => `'${value.replaceAll("'", "''")}'`;
+    return sql(
+        `select translate(rtrim(encode(authz.hmac_sha256(convert_to(${quoted(key)}, 'UTF8'), convert_to(${quoted(text)}, 'UTF8')), 'base64'), '='), '+/', '-_')`,
+    );
 }
 
 export const GATE_HEADER = "x-mike-backend";
@@ -256,7 +268,7 @@ const claimsOf = (token: string) =>
 export async function secondFactorToken(user: RlsUser): Promise<string | null> {
     if (builtin) {
         const token = await stackSignIn(user.email, user.password);
-        sql(`update auth.sessions set aal = 'aal2' where token = '${sealedToken(token)}'`);
+        sql(`update auth.sessions set aal = 'aal2' where token = authz.sealed_session('${token}')`);
         return token;
     }
     const secret = process.env.SUPABASE_TEST_JWT_SECRET;
@@ -271,12 +283,12 @@ export async function secondFactorToken(user: RlsUser): Promise<string | null> {
         aal: "aal2",
         amr: [...((claims.amr as unknown[] | undefined) ?? []), { method: "totp", timestamp: claims.iat }],
     })}`;
-    return `${body}.${createHmac("sha256", secret).update(body).digest("base64url")}`;
+    return `${body}.${hs256(body, secret)}`;
 }
 
 /** Which row of the sign-in's sessions `user.token` belongs to. */
 const sessionWhere = (user: RlsUser): string =>
-    builtin ? `token = '${sealedToken(user.token)}'` : `id = '${String(claimsOf(user.token).session_id)}'`;
+    builtin ? `token = authz.sealed_session('${user.token}')` : `id = '${String(claimsOf(user.token).session_id)}'`;
 
 /** What signing out does: the session is gone, though the token has time left. */
 export function endSession(user: RlsUser): void {

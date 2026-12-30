@@ -16,9 +16,9 @@ describe("the broker's way to the database", () => {
 
   it("tells a Supabase Auth token from a session of the backend's own sign-in", () => {
     expect(brokerIdentity("aaa.bbb.ccc")).toEqual({ scheme: "jwt", credential: "aaa.bbb.ccc" });
-    // What lib/auth/builtin seals a session token to: base64url, which has no dot.
-    const sealed = "q0G7n3mQx1-Zk_8yQ2r5T9u0wVbXcDeFgHiJkLmNoPq";
-    expect(brokerIdentity(sealed)).toEqual({ scheme: "session", credential: sealed });
+    // What the built-in sign-in issues: thirty-two letters and digits, no dot.
+    const session = "ab12".repeat(8);
+    expect(brokerIdentity(session)).toEqual({ scheme: "session", credential: session });
   });
 });
 

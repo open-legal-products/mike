@@ -29,6 +29,13 @@
 #                   DB_DRIVER=postgres and Supabase Auth). It replaces any
 #                   other, unless JWT_SECRET_KEEP_OTHERS=1. The database
 #                   keeps the secret itself, readable by its owner only.
+#   session-secret  Register AUTH_SESSION_SECRET, the secret the built-in
+#                   sign-in seals session tokens with, so that the database
+#                   can find a session from its token on a direct connection
+#                   (DB_ACCESS_MODE=user with DB_DRIVER=postgres and
+#                   AUTH_DRIVER=builtin). Run it again whenever that secret
+#                   changes. The database keeps the secret itself, readable
+#                   by its owner only.
 #
 # Environment:
 #   DATABASE_URL    Connection string for a role that owns the public schema
@@ -39,6 +46,7 @@
 #   SUPABASE_GATE_SECRET  The backend's gate secret (DB_ACCESS_MODE=user). Only
 #                   its SHA-256 is stored. Optional.
 #   SUPABASE_JWT_SECRET  For `jwt-secret` only.
+#   AUTH_SESSION_SECRET  For `session-secret` only.
 #
 # Fresh installs do not need this script: schema.sql creates the ledger with
 # every migration it already contains recorded. Runs against one database
@@ -66,7 +74,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 MIGRATIONS_DIR="${MIGRATIONS_DIR:-$script_dir/../migrations}"
 
 usage() {
-  sed -n '6,34p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '6,41p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -365,6 +373,18 @@ SQL
   fi
 }
 
+cmd_session_secret() {
+  [ -n "${AUTH_SESSION_SECRET:-}" ] || die "AUTH_SESSION_SECRET is not set"
+  if [ "$(query -c "select to_regprocedure('authz.register_session_secret(text)') is not null")" != "t" ]; then
+    die "this database cannot verify session tokens yet; run up first"
+  fi
+  psql_db > /dev/null <<'SQL' || die "could not register the session secret (it must be at least 32 characters)"
+\set secret `printenv AUTH_SESSION_SECRET`
+select authz.register_session_secret(:'secret');
+SQL
+  echo "Session secret registered."
+}
+
 cmd_gate() {
   [ -n "${SUPABASE_GATE_SECRET:-}" ] || die "SUPABASE_GATE_SECRET is not set"
   register_gate_key
@@ -397,6 +417,7 @@ main() {
     -h | --help | help) usage; exit 0 ;;
     status | up | baseline | mark | gate) ;;
     jwt-secret) set -- jwt_secret "${@:2}" ;;
+    session-secret) set -- session_secret "${@:2}" ;;
     "") usage >&2; exit 1 ;;
     *) die "unknown command: $1 (see --help)" ;;
   esac

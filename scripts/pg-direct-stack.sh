@@ -599,6 +599,10 @@ cmd_up() {
     if [ "$AUTH" = builtin ]; then
         install_builtin_auth
         install_schema
+        # So that the database can find a session from its token itself, for a
+        # backend that acts as its users.
+        owner_psql "$DB_NAME" -c "select authz.register_session_secret('$AUTH_SESSION_SECRET')" >/dev/null ||
+            die "could not register the session secret"
         write_builtin_env_files
         log "Ready, with Postgres alone. Settings are in $DATA/stack.env"
         return 0

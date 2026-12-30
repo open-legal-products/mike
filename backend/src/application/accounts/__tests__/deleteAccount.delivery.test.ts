@@ -70,3 +70,33 @@ describe("delivery of the account deletion job", () => {
         expect(enqueueAppJobDelivery).not.toHaveBeenCalled();
     });
 });
+
+// Who may ask, and through which function, depends on whose accounts they
+// are and on whether the request acts as its user.
+describe("how the deletion is asked for", () => {
+    it("asks as the acting user, with the address, where the accounts are Supabase Auth's", async () => {
+        await remove();
+        expect(rpc).toHaveBeenCalledExactlyOnceWith("request_account_deletion", { p_user_id: "u1", p_user_email: "u1@test.local" });
+    });
+
+    it("has the built-in sign-in record who asked, as the user, where the request acts as one", async () => {
+        vi.stubEnv("AUTH_DRIVER", "builtin");
+        vi.stubEnv("DB_ACCESS_MODE", "user");
+        expect(await remove()).toEqual({ ok: true });
+        // The worker deletes nothing without that record, and a request that
+        // acts as its user has no login to the accounts to write it with.
+        expect(rpc).toHaveBeenCalledExactlyOnceWith("auth_request_own_deletion");
+        expect(deleteUser).not.toHaveBeenCalled();
+    });
+
+    it("leaves it to the accounts' own recorder where the process has one", async () => {
+        vi.stubEnv("AUTH_DRIVER", "builtin");
+        const record = vi.fn().mockResolvedValue({ data: "job-2", error: null });
+        const verify = vi.fn().mockResolvedValue({ email: "u1@test.local" });
+        const outcome = await deleteUserAccount(db, { deleteUser, deletionRequests: { record, verify } }, { endSessions }, "u1", "u1@test.local", "token");
+        expect(outcome).toEqual({ ok: true });
+        expect(record).toHaveBeenCalledExactlyOnceWith("u1");
+        expect(rpc).not.toHaveBeenCalled();
+    });
+});
+

@@ -47,10 +47,7 @@ export class StorageBrokerError extends Error {
 const WRITE_TIMEOUT_MS = 10 * 60_000;
 
 function accessToken(): string {
-  const context = currentRequestContext();
-  // What the broker hands the database for this user: the access token, or
-  // where requireAuth chose another form for it (lib/auth/credential.ts), that.
-  const token = context?.accessToken && (context.storageCredential?.() ?? context.accessToken);
+  const token = currentRequestContext()?.accessToken;
   if (!token) {
     // Fail closed: storage reached outside a signed-in request (a boot task,
     // a route without requireAuth) has no user to act for.

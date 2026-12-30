@@ -11,6 +11,7 @@ import {
 } from "./dataCleanup";
 import { withKind, type ErrorKind } from "../../lib/appError";
 import { reportError } from "../../lib/observability/sentry";
+import { authDriver } from "../../lib/auth/driver";
 import type { AdminAuth, RequestAuth } from "../../lib/auth/types";
 import type { Db } from "../../lib/supabase";
 import { requestsActAsUser } from "../../lib/requestAccessMode";
@@ -81,12 +82,18 @@ export async function deleteUserAccount(
         // Queue insertion, organization handover, membership removal and the
         // authentication fence commit together. No accepted request leaves a
         // usable account waiting for a background worker.
+        // The built-in sign-in also records who asked, which the worker reads
+        // before it deletes anything. A request acting as its user has no
+        // login to the accounts for that, and asks as the user.
+        const asBuiltinUser = !accounts.deletionRequests && requestsActAsUser() && authDriver() === "builtin";
         const { data: jobId, error: requestError } = await (accounts.deletionRequests
             ? accounts.deletionRequests.record(userId)
-            : db.rpc("request_account_deletion", {
-                  p_user_id: userId,
-                  p_user_email: userEmail ?? null,
-              }));
+            : asBuiltinUser
+              ? db.rpc("auth_request_own_deletion")
+              : db.rpc("request_account_deletion", {
+                    p_user_id: userId,
+                    p_user_email: userEmail ?? null,
+                }));
         if (requestError) {
             if (requestError.code === "23514") {
                 const currentBlockers = await listOrgsBlockingAccountDeletion(db, userId);

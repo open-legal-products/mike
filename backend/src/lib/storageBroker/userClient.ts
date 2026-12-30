@@ -72,8 +72,8 @@ export function brokerDirectDatabaseUrl(env: NodeJS.ProcessEnv = process.env): s
 
 /**
  * Which kind of credential the API presented. A Supabase Auth access token is
- * a JWT, three parts with dots between; a session of the backend's own sign-in
- * arrives as the database keeps it (lib/auth/credential.ts), which has none.
+ * a JWT, three parts with dots between; a session token of the backend's own
+ * sign-in has none.
  * Saying it wrongly gains nothing: the database looks either up itself.
  */
 export function brokerIdentity(token: string): Identity {
