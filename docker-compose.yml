@@ -332,6 +332,7 @@ services:
       MIKE_DB_AUTH_PASSWORD: ${MIKE_DB_AUTH_PASSWORD:-}
       MIKE_DB_APP_PASSWORD: ${MIKE_DB_APP_PASSWORD:-}
       MIKE_DB_ACCOUNTS_PASSWORD: ${MIKE_DB_ACCOUNTS_PASSWORD:-}
+      MIKE_DB_USER_PASSWORD: ${MIKE_DB_USER_PASSWORD:-}
     entrypoint: ["bash", "-c"]
     # An image from before the built-in sign-in has no such files. Its backend
     # could not use this database either, so say so here.
@@ -578,6 +579,9 @@ services:
       # "Three logins"). The rest of the sign-in's settings are in the env files.
       - MIKE_AUTH_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_auth:${MIKE_DB_AUTH_PASSWORD}@db:5432/postgres}
       - MIKE_ACCOUNTS_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_accounts:${MIKE_DB_ACCOUNTS_PASSWORD}@db:5432/postgres}
+      # Only where requests act as their user (DB_ACCESS_MODE=user in
+      # backend/.env; docs/deployment.md, "Acting as the signed-in user").
+      - MIKE_USER_DATABASE_URL=${MIKE_DB_USER_PASSWORD:+postgres://mike_user:${MIKE_DB_USER_PASSWORD}@db:5432/postgres}
       # Only an older install uses the four SUPABASE_ settings.
       - SUPABASE_URL=http://gateway:8001
       # Where BROWSERS reach Auth (the gateway's public listener). The
