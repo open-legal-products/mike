@@ -1,14 +1,17 @@
-import { createHmac, randomUUID } from "node:crypto";
-import { createClient } from "@supabase/supabase-js";
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     createRlsStack,
-    GATE_HEADER,
     rlsStackAvailable,
     sql,
     type RlsStack,
     type RlsUser,
     type StackClient,
+    addVerifiedFactor,
+    removeFactors,
+    secondFactorToken,
+    supabaseAuthTokens,
+    userDbFor,
 } from "../helpers/rlsStack";
 
 // Regression tests for the fixes in migration 20261216_21_authz_review_fixes:
@@ -41,36 +44,6 @@ const maybeDescribe = rlsStackAvailable ? describe : describe.skip;
 
 type RpcError = { code?: string; message: string };
 type Rpc = { data: unknown; error: RpcError | null };
-
-const jwtSecret = process.env.SUPABASE_TEST_JWT_SECRET;
-
-/** The same session, re-signed as one that has used its second factor. */
-function asAal2(token: string): string | null {
-    const [header, payload] = token.split(".");
-    const alg = JSON.parse(Buffer.from(header, "base64url").toString()).alg;
-    if (!jwtSecret || alg !== "HS256") return null;
-    const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
-    const body = Buffer.from(
-        JSON.stringify({
-            ...claims,
-            aal: "aal2",
-            amr: [...(claims.amr ?? []), { method: "totp", timestamp: claims.iat }],
-        }),
-    ).toString("base64url");
-    const signature = createHmac("sha256", jwtSecret)
-        .update(`${header}.${body}`)
-        .digest("base64url");
-    return `${header}.${body}.${signature}`;
-}
-
-/** A client that acts the way the backend does, for a given token. */
-function gatedClient(token: string): StackClient {
-    return createClient(process.env.SUPABASE_TEST_URL!, process.env.SUPABASE_TEST_ANON_KEY!, {
-        accessToken: async () => token,
-        global: { headers: { [GATE_HEADER]: process.env.SUPABASE_TEST_GATE_SECRET! } },
-        auth: { persistSession: false, autoRefreshToken: false },
-    }) as unknown as StackClient;
-}
 
 const enqueue = (
     db: StackClient,
@@ -123,7 +96,7 @@ maybeDescribe("authz review fixes (migration 20261216_21)", () => {
             sql(`delete from public.db_jobs where requested_by in (${ids})
                    or payload->>'userId' in (${ids})
                    or payload->'base'->>'userId' in (${ids})`);
-            sql(`delete from auth.mfa_factors where user_id in (${ids})`);
+            removeFactors(...users);
         }
         if (playbooks.length) sql(`delete from public.playbooks where id in (${list(playbooks)})`);
         if (projects.length) sql(`delete from public.projects where id in (${list(projects)})`);
@@ -457,11 +430,12 @@ maybeDescribe("authz review fixes (migration 20261216_21)", () => {
               update public.chats set archived_at = now() where id = '${archivedChat}';
               insert into public.org_departure_archives (id, org_id, kind, item_id, former_user_id, title)
                 values ('${archive}', '${org}', 'chat', '${archivedChat}', null, 'archived chat');
-              insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, created_at, updated_at, secret)
-                values ('${randomUUID()}', '${stu.id}', 'step-up', 'totp', 'verified', now(), now(), 'JBSWY3DPEHPK3PXP');
             `);
+            addVerifiedFactor(stu);
             expect(sql(`select mfa_on_login from public.user_profiles where user_id = '${stu.id}'`)).toBe("f");
-            expect(JSON.parse(Buffer.from(stu.token.split(".")[1], "base64url").toString()).aal).toBe("aal1");
+            if (supabaseAuthTokens) {
+                expect(JSON.parse(Buffer.from(stu.token.split(".")[1], "base64url").toString()).aal).toBe("aal1");
+            }
         }, 60_000);
 
         it("still serves an ordinary read at aal1 (control)", async () => {
@@ -485,11 +459,11 @@ maybeDescribe("authz review fixes (migration 20261216_21)", () => {
         });
 
         it("lets the same calls through for the same account once the second factor is used (control)", async () => {
-            const upgraded = asAal2(stu.token);
+            const upgraded = await secondFactorToken(stu);
             // Without the stack's signing key, the account without a factor is
             // the control: the check only binds enrolled accounts.
-            if (!upgraded) sql(`delete from auth.mfa_factors where user_id = '${stu.id}'`);
-            const db = upgraded ? gatedClient(upgraded) : stu.db;
+            if (!upgraded) removeFactors(stu);
+            const db = upgraded ? userDbFor(upgraded) : stu.db;
             const outcomes: Record<string, string | null> = {};
             for (const [name, call] of calls) {
                 const r = await call(db);
@@ -507,7 +481,7 @@ maybeDescribe("authz review fixes (migration 20261216_21)", () => {
         });
 
         it("lets an account without a factor through at aal1 (control)", async () => {
-            sql(`delete from auth.mfa_factors where user_id = '${stu.id}'`);
+            removeFactors(stu);
             const r = await calls[0][1](stu.db);
             expect(r.error).toBeNull();
             expect(state().key).toBe("NEW-KEY|true|-");

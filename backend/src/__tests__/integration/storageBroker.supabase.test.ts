@@ -10,9 +10,11 @@ import {
     createRlsStack,
     rlsStackAvailable,
     sql,
+    throughDataApi,
     type RlsStack,
     type RlsUser,
 } from "../helpers/rlsStack";
+import type { BrokerUserClient } from "../../lib/storageBroker/authorizer";
 
 // The storage broker end to end: the real HTTP server over the filesystem
 // driver in a temporary directory, authorising every call against the real
@@ -36,6 +38,7 @@ maybeDescribe("storage broker over the filesystem driver", () => {
     let server: Server;
     let baseUrl: string;
     let fetchCalls = 0;
+    let closeBrokerDatabase: (() => Promise<void>) | undefined;
 
     // Loaded after the environment is set: the fs adapter reads its root and
     // the token functions the signing secret.
@@ -43,6 +46,7 @@ maybeDescribe("storage broker over the filesystem driver", () => {
     let brokerModule: typeof import("../../lib/storage/broker.js");
     let context: typeof import("../../lib/requestContext.js");
     let tokens: typeof import("../../lib/downloadTokens.js");
+    let credentials: typeof import("../../lib/auth/credential.js");
     let downloads: typeof import("../../modules/downloads/downloads.service.js");
     let client: import("../../lib/storage/broker.js").BrokerClient;
 
@@ -60,10 +64,9 @@ maybeDescribe("storage broker over the filesystem driver", () => {
         writeFileSync(disk(key), body);
     };
     const as = <T>(user: RlsUser | string, fn: () => Promise<T>) =>
-        context.runWithRequestContext(
-            { accessToken: typeof user === "string" ? user : user.token },
-            fn,
-        );
+        context.runWithRequestContext(requestOf(typeof user === "string" ? user : user.token), fn);
+    /** What requireAuth enters for a request with this token (middleware/auth.ts). */
+    const requestOf = (token: string) => ({ accessToken: token, storageCredential: () => credentials.brokerCredential(token) });
     const failure = async (work: Promise<unknown>) => {
         try {
             await work;
@@ -84,20 +87,32 @@ maybeDescribe("storage broker over the filesystem driver", () => {
         brokerModule = await import("../../lib/storage/broker.js");
         context = await import("../../lib/requestContext.js");
         tokens = await import("../../lib/downloadTokens.js");
+        credentials = await import("../../lib/auth/credential.js");
         downloads = await import("../../modules/downloads/downloads.service.js");
         const { createFilesystemStorageAdapter } = await import("../../lib/storage/filesystem.js");
         const { createStorageBrokerApp } = await import("../../lib/storageBroker/server.js");
         const { createDatabaseAuthorizer } = await import("../../lib/storageBroker/authorizer.js");
-        const { createBrokerUserClient } = await import("../../lib/storageBroker/userClient.js");
+        const { createBrokerUserClient, createBrokerDirectClient, openBrokerDirectDatabase } =
+            await import("../../lib/storageBroker/userClient.js");
 
-        const database = {
-            url: process.env.SUPABASE_TEST_URL!,
-            publishableKey: process.env.SUPABASE_TEST_ANON_KEY!,
-            gateSecret: process.env.SUPABASE_TEST_GATE_SECRET!,
-        };
+        // The broker's own client, of whichever kind this stack's data is reached by.
+        let clientFor: (token: string) => BrokerUserClient;
+        if (throughDataApi) {
+            const database = {
+                url: process.env.SUPABASE_TEST_URL!,
+                publishableKey: process.env.SUPABASE_TEST_ANON_KEY!,
+                gateSecret: process.env.SUPABASE_TEST_GATE_SECRET!,
+            };
+            clientFor = (token) => createBrokerUserClient(database, token);
+        } else {
+            const database = openBrokerDirectDatabase(process.env.MIKE_USER_DATABASE_URL!);
+            await database.verify();
+            closeBrokerDatabase = () => database.close();
+            clientFor = (token) => createBrokerDirectClient(database, token);
+        }
         const app = createStorageBrokerApp({
             adapter: createFilesystemStorageAdapter(),
-            authorizer: createDatabaseAuthorizer((token: string) => createBrokerUserClient(database, token)),
+            authorizer: createDatabaseAuthorizer(clientFor),
             maxUploadBytes: 1024 * 1024,
             spoolDir: root,
             logFailure: () => undefined,
@@ -138,6 +153,7 @@ maybeDescribe("storage broker over the filesystem driver", () => {
     afterAll(async () => {
         storage?.setStorageBrokerClient(null);
         await new Promise((resolve) => server?.close(resolve));
+        await closeBrokerDatabase?.();
         sql(`
             delete from public.upload_sessions where id = ${q(session)};
             delete from public.documents where id = ${q(doc)};

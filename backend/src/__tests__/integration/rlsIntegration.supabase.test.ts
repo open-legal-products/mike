@@ -48,6 +48,8 @@ import {
     sql,
     type RlsStack,
     type RlsUser,
+    addVerifiedFactor,
+    removeFactors,
 } from "../helpers/rlsStack";
 
 const maybeDescribe = rlsStackAvailable ? describe : describe.skip;
@@ -415,8 +417,7 @@ maybeDescribe("cross-domain application paths as the signed-in user", () => {
         expect((await bootstrapUserProfile(as(user), user.id)).ok).toBe(true);
         sql(`insert into public.user_api_keys (user_id, provider, encrypted_key, iv, auth_tag, enabled)
              values (${q(user.id)}, 'openai', 'ciphertext', 'iv', 'tag', true)`);
-        sql(`insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, created_at, updated_at, secret)
-             values (gen_random_uuid(), ${q(user.id)}, 'int-test', 'totp', 'verified', now(), now(), 'JBSWY3DPEHPK3PXP')`);
+        addVerifiedFactor(user);
         sql(`update public.user_profiles set mfa_on_login = true, display_name = 'Mfa User' where user_id = ${q(user.id)}`);
         try {
             // The password-only session is refused everywhere else.
@@ -453,7 +454,7 @@ maybeDescribe("cross-domain application paths as the signed-in user", () => {
             expect((await user.db.from("user_profiles").select("user_id")).data).toEqual([{ user_id: user.id }]);
         } finally {
             sql(`update public.user_profiles set mfa_on_login = false where user_id = ${q(user.id)}`);
-            sql(`delete from auth.mfa_factors where user_id = ${q(user.id)}`);
+            removeFactors(user);
         }
     });
 

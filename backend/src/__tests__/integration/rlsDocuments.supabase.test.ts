@@ -625,8 +625,8 @@ maybeDescribe("documents, library and uploads under row-level security", () => {
         const ok = await call(u.editorG, d.shared, [mine]);
         expect(ok.error).toBeNull();
         expect(ok.data).toBe(1);
-        const jobs = (await must(admin().from("db_jobs").select("payload").eq("kind", "document.cleanup").filter("payload", "cs", JSON.stringify({ keys: [mine] })))) as Row[];
-        expect(jobs).toHaveLength(1);
+        const jobs = (await must(admin().from("db_jobs").select("payload").eq("kind", "document.cleanup"))) as Row[];
+        expect(jobs.filter((job) => ((job.payload as { keys?: string[] }).keys ?? []).includes(mine))).toHaveLength(1);
     });
 
     // -----------------------------------------------------------------

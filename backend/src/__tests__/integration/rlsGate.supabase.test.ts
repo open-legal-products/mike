@@ -1,11 +1,14 @@
-import { createHmac, randomUUID } from "node:crypto";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+    addVerifiedFactor,
     createRlsStack,
-    GATE_HEADER,
+    endSession,
+    expireSession,
+    removeFactors,
     rlsStackAvailable,
+    secondFactorToken,
     sql,
+    userDbFor,
     type RlsStack,
     type RlsUser,
 } from "../helpers/rlsStack";
@@ -16,44 +19,6 @@ import {
 // The backend's middleware enforces both too; these tests prove a request
 // that never passes through the middleware is held to them as well.
 const maybeDescribe = rlsStackAvailable ? describe : describe.skip;
-
-const jwtSecret = process.env.SUPABASE_TEST_JWT_SECRET;
-
-const b64url = (value: Buffer | string) =>
-    Buffer.from(value).toString("base64url");
-
-/** The same session, re-signed as one that has used its second factor. */
-function asAal2(token: string): string | null {
-    const [header, payload] = token.split(".");
-    const alg = JSON.parse(Buffer.from(header, "base64url").toString()).alg;
-    if (!jwtSecret || alg !== "HS256") return null;
-    const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
-    const body = b64url(
-        JSON.stringify({
-            ...claims,
-            aal: "aal2",
-            amr: [...(claims.amr ?? []), { method: "totp", timestamp: claims.iat }],
-        }),
-    );
-    const signature = createHmac("sha256", jwtSecret)
-        .update(`${header}.${body}`)
-        .digest("base64url");
-    return `${header}.${body}.${signature}`;
-}
-
-function clientFor(token: string): SupabaseClient {
-    return createClient(
-        process.env.SUPABASE_TEST_URL!,
-        process.env.SUPABASE_TEST_ANON_KEY!,
-        {
-            accessToken: async () => token,
-            global: {
-                headers: { [GATE_HEADER]: process.env.SUPABASE_TEST_GATE_SECRET! },
-            },
-            auth: { persistSession: false, autoRefreshToken: false },
-        },
-    );
-}
 
 maybeDescribe("request gate: sign-in rules", () => {
     let stack: RlsStack;
@@ -69,10 +34,6 @@ maybeDescribe("request gate: sign-in rules", () => {
     const ownProfile = (who: RlsUser) =>
         who.db.from("chats").select("id").eq("user_id", who.id);
 
-    const addVerifiedFactor = (who: RlsUser) =>
-        sql(`insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, created_at, updated_at, secret)
-             values ('${randomUUID()}', '${who.id}', 'gate-test', 'totp', 'verified', now(), now(), 'JBSWY3DPEHPK3PXP')`);
-
     beforeAll(async () => {
         stack = createRlsStack();
         user = await stack.createUser("gate-mfa");
@@ -87,7 +48,7 @@ maybeDescribe("request gate: sign-in rules", () => {
     });
 
     afterAll(async () => {
-        sql(`delete from auth.mfa_factors where user_id in ('${user.id}', '${bystander.id}')`);
+        removeFactors(user, bystander);
         await stack.cleanup();
     });
 
@@ -134,7 +95,7 @@ maybeDescribe("request gate: sign-in rules", () => {
     });
 
     it("lets the same account through once the session has used its second factor", async () => {
-        const upgraded = asAal2(user.token);
+        const upgraded = await secondFactorToken(user);
         if (!upgraded) {
             // The stack signs with a key this run does not hold; the refusal
             // above still stands, the positive path is covered by turning
@@ -143,7 +104,7 @@ maybeDescribe("request gate: sign-in rules", () => {
             expect((await ownProfile(user)).error).toBeNull();
             return;
         }
-        const db = clientFor(upgraded);
+        const db = userDbFor(upgraded);
         const read = await db.from("user_profiles").select("user_id").eq("user_id", user.id);
         expect(read.error).toBeNull();
         expect(read.data).toEqual([{ user_id: user.id }]);
@@ -168,21 +129,19 @@ maybeDescribe("request gate: sign-in rules", () => {
     });
 
     it("refuses a token whose session has ended, however long the token has left", async () => {
-        const sessionOf = (who: RlsUser) =>
-            JSON.parse(Buffer.from(who.token.split(".")[1], "base64url").toString()).session_id as string;
         expect((await ownProfile(signedOut)).error).toBeNull();
         expect((await ownProfile(expired)).error).toBeNull();
 
         // Signing out deletes the session; the token itself is still unexpired.
-        sql(`delete from auth.sessions where id = '${sessionOf(signedOut)}'`);
+        endSession(signedOut);
         const read = await ownProfile(signedOut);
         expect(read.data).toBeNull();
         expect(read.error?.code).toBe("42501");
         expect(read.error?.message).toBe("session_not_found");
         expect((await signedOut.db.rpc("authz_ping")).error?.message).toBe("session_not_found");
 
-        // A session past its not_after (time-boxed sessions) is over too.
-        sql(`update auth.sessions set not_after = now() - interval '1 minute' where id = '${sessionOf(expired)}'`);
+        // A session past its end (time-boxed sessions) is over too.
+        expireSession(expired);
         expect((await ownProfile(expired)).error?.message).toBe("session_not_found");
 
         // Another account's live session, and the secret key, are unaffected.

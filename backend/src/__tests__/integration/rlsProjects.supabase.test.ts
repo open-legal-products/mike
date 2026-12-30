@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     createRlsStack,
@@ -34,14 +33,22 @@ maybeDescribe("projects under row-level security", () => {
     const doc: Record<string, string> = {};
 
     const admin = () => stack.admin;
-    // supabase-js itself, for its insert options the data handle does not declare.
-    const rawAdmin = () => stack.admin as unknown as SupabaseClient;
     const must = async <T>(
         query: PromiseLike<{ data: T; error: { message?: string } | null }>,
     ): Promise<T> => {
         const { data, error } = await query;
         if (error) throw new Error(error.message ?? JSON.stringify(error));
         return data;
+    };
+    // One row at a time: rows of one insert that name different columns would
+    // get null, not the default, in the columns they leave out.
+    const seed = async <T = Row>(table: string, rows: Row[], columns?: string): Promise<{ data: T[]; error: null }> => {
+        const made: T[] = [];
+        for (const row of rows) {
+            const insert = admin().from(table).insert(row);
+            made.push(...(((await must(columns ? insert.select(columns) : insert)) as unknown as T[] | null) ?? []));
+        }
+        return { data: made, error: null };
     };
     const projectRow = async (id: string) =>
         (await must(admin().from("projects").select("*").eq("id", id).maybeSingle())) as Row | null;
@@ -63,24 +70,24 @@ maybeDescribe("projects under row-level security", () => {
         u.unconfirmed = await stack.createUser("unconfirmed", { confirmed: false });
 
         const orgs = (await must(
-            rawAdmin().from("organizations").insert([
+            seed("organizations", [
                 { name: "RLS Projects Firm", kind: "team", created_by: u.orgOwner.id },
                 { name: "RLS Projects Gone", kind: "team", created_by: u.deadOrgUser.id },
-            ], { defaultToNull: false }).select("id"),
+            ], "id"),
         )) as { id: string }[];
         orgId = orgs[0].id;
         deadOrgId = orgs[1].id;
-        await must(rawAdmin().from("org_members").insert([
+        await must(seed("org_members", [
             { org_id: orgId, user_id: u.orgOwner.id, role: "owner" },
             { org_id: orgId, user_id: u.orgAdmin.id, role: "admin", can_access_private_content: true },
             ...["member1", "member2", "denied", "ovViewer", "ovEditor", "ovOwner", "former"].map((name) => ({
                 org_id: orgId, user_id: u[name].id, role: "member",
             })),
             { org_id: deadOrgId, user_id: u.deadOrgUser.id, role: "owner" },
-        ], { defaultToNull: false }));
+        ]));
 
         const projects = (await must(
-            rawAdmin().from("projects").insert([
+            seed("projects", [
                 { user_id: u.alice.id, name: "Alice shared matter", practice: "Tax" },
                 { user_id: u.alice.id, name: "Alice private matter", practice: "IP" },
                 { user_id: u.member1.id, org_id: orgId, name: "Member private", visibility: "private" },
@@ -89,7 +96,7 @@ maybeDescribe("projects under row-level security", () => {
                 { user_id: u.member1.id, org_id: orgId, name: "Archived", visibility: "private" },
                 { user_id: u.deadOrgUser.id, org_id: deadOrgId, name: "Dead org project", visibility: "organization" },
                 { user_id: u.alice.id, name: "Alice revoked share" },
-            ], { defaultToNull: false }).select("id, name"),
+            ], "id, name"),
         )) as { id: string; name: string }[];
         const byName = (name: string) => projects.find((row) => row.name === name)!.id;
         p.shared = byName("Alice shared matter");
@@ -126,12 +133,12 @@ maybeDescribe("projects under row-level security", () => {
         await must(admin().from("org_members").delete().eq("org_id", orgId).eq("user_id", u.former.id));
 
         const folders = (await must(
-            rawAdmin().from("project_subfolders").insert([
+            seed("project_subfolders", [
                 { project_id: p.shared, user_id: u.alice.id, name: "Pleadings" },
                 { project_id: p.memberPrivate, user_id: u.member1.id, name: "Private folder" },
                 { project_id: p.public, user_id: u.member1.id, name: "Public folder" },
                 { project_id: p.archived, user_id: u.member1.id, name: "Archived folder" },
-            ], { defaultToNull: false }).select("id, name"),
+            ], "id, name"),
         )) as { id: string; name: string }[];
         f.shared = folders.find((row) => row.name === "Pleadings")!.id;
         f.memberPrivate = folders.find((row) => row.name === "Private folder")!.id;
@@ -819,7 +826,7 @@ maybeDescribe("projects under row-level security", () => {
                 const fast = verdicts(user, "select project_id || ':' || role from authz.accessible_projects()");
                 const reference = verdicts(
                     user,
-                    "select project_id || ':' || role from public.project_list_access(auth.uid()::text, authz.email(), null)",
+                    "select project_id || ':' || role from public.project_list_access(authz.uid()::text, authz.email(), null)",
                 );
                 const helper = verdicts(user, "select id::text from authz.project_ids() id");
                 expect({ name, fast }).toEqual({ name, fast: reference });

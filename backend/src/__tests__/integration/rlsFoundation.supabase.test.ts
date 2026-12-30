@@ -6,12 +6,20 @@ import {
     sql,
     type RlsStack,
     type RlsUser,
+    throughDataApi,
 } from "../helpers/rlsStack";
 
 // The request gate and the identity helpers every policy is built on
 // (migrations 20261216_01 and _02). Runs against a real stack; see
 // scripts/test-stack.sh.
 const maybeDescribe = rlsStackAvailable ? describe : describe.skip;
+/**
+ * For what only the data API can be asked. Where the data is reached directly
+ * there is no such route, and rlsUserLogin tries the login in its place; the
+ * test is then not declared at all, so that a skipped test always means a
+ * stack that is not running.
+ */
+const dataApiIt: typeof it = throughDataApi ? it : (((): void => undefined) as unknown as typeof it);
 
 maybeDescribe("authz foundation: request gate and caller identity", () => {
     let stack: RlsStack;
@@ -33,12 +41,15 @@ maybeDescribe("authz foundation: request gate and caller identity", () => {
         expect(through.error).toBeNull();
         expect(through.data).toBe(true);
 
-        const direct = await alice.direct.rpc("authz_ping");
+        // Around the backend, nothing that depends on who is asking is answered.
+        const direct = await alice.direct.rpc("auth_session_state");
         expect(direct.data).toBeNull();
         expect(direct.error?.code).toBe("42501");
+        // The data API refuses even a question that does not.
+        if (throughDataApi) expect((await alice.direct.rpc("authz_ping")).error?.code).toBe("42501");
     });
 
-    it("refuses a wrong gate secret and an anonymous caller", async () => {
+    dataApiIt("refuses a wrong gate secret and an anonymous caller", async () => {
         const url = process.env.SUPABASE_TEST_URL!;
         const anonKey = process.env.SUPABASE_TEST_ANON_KEY!;
         const call = (headers: Record<string, string>) =>
@@ -60,7 +71,7 @@ maybeDescribe("authz foundation: request gate and caller identity", () => {
         expect([401, 403]).toContain(anonymous.status);
     });
 
-    it("refuses a direct request on every route into the data API", async () => {
+    dataApiIt("refuses a direct request on every route into the data API", async () => {
         // A table read, a function call and GraphQL all pass the same gate.
         expect((await outcome(alice.direct.from("user_profiles").select("user_id"))).errorCode).toBe("42501");
         const graphql = await fetch(`${process.env.SUPABASE_TEST_URL}/graphql/v1`, {
@@ -82,8 +93,21 @@ maybeDescribe("authz foundation: request gate and caller identity", () => {
             p_secret: "y".repeat(64),
         });
         expect(register.error).not.toBeNull();
-        const keys = await alice.db.schema("authz" as never).from("gate_keys").select("*");
-        expect(keys.error).not.toBeNull();
+        if (throughDataApi) {
+            const keys = await alice.db.schema("authz" as never).from("gate_keys").select("*");
+            expect(keys.error).not.toBeNull();
+        }
+        // Whichever way a signed-in user's statements arrive, they run as this
+        // role, which holds nothing of the keys the database trusts.
+        const reach = (what: string) =>
+            sql(`select has_table_privilege('authenticated', 'authz.${what}', 'select, insert, update, delete')`);
+        expect([reach("gate_keys"), reach("identity_keys"), reach("jwt_secrets")]).toEqual(["f", "f", "f"]);
+        for (const helper of [
+            "register_gate_key(text, text)", "register_jwt_secret(text, boolean)", "sign_identity(text)",
+            "hmac_sha256(bytea, bytea)", "verified_jwt(text)", "has_verified_factor(uuid, boolean)",
+        ]) {
+            expect(sql(`select has_function_privilege('authenticated', 'authz.${helper}', 'execute')`)).toBe("f");
+        }
     });
 
     it("derives the caller's address from auth.users, and only once confirmed", () => {

@@ -7,6 +7,7 @@ import {
     sql,
     type RlsStack,
     type RlsUser,
+    expectRefused,
 } from "../helpers/rlsStack";
 
 // Row-level security for chats, Word chats and memory
@@ -158,7 +159,7 @@ maybeDescribe("chats, Word chats and memory under row-level security", () => {
     describe("the gate", () => {
         it("refuses every table and function without the backend's header", async () => {
             for (const table of CHAT_TABLES) {
-                expect((await outcome(alice.direct.from(table).select("*"))).errorCode).toBe(PERMISSION_DENIED);
+                await expectRefused(alice.direct.from(table).select("*"));
             }
             const rpc = await alice.direct.rpc("get_chats_overview", {
                 p_user_id: alice.id, p_user_email: alice.email,

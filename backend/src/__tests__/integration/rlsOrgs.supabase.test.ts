@@ -23,6 +23,7 @@ import {
     type RlsStack,
     type RlsUser,
     asDb,
+    expectRefused,
 } from "../helpers/rlsStack";
 
 // Organizations and the audit ledger as the signed-in user
@@ -132,10 +133,9 @@ maybeDescribe("organizations and audit as the signed-in user", () => {
     // -----------------------------------------------------------------------
 
     it("refuses this domain's tables and functions without the gate header", async () => {
-        expect((await outcome(member.direct.from("organizations").select("id"))).errorCode).toBe("42501");
-        expect((await outcome(member.direct.from("audit_events").select("id"))).errorCode).toBe("42501");
-        const call = await member.direct.rpc("personal_org_ids_among", { p_org_ids: [orgA] });
-        expect(call.error?.code).toBe("42501");
+        await expectRefused(member.direct.from("organizations").select("id"));
+        await expectRefused(member.direct.from("audit_events").select("id"));
+        await expectRefused(member.direct.rpc("personal_org_ids_among", { p_org_ids: [orgA] }));
     });
 
     // -----------------------------------------------------------------------

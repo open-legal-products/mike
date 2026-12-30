@@ -1,9 +1,8 @@
-import { createHmac, randomUUID } from "node:crypto";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { firstRow } from "../../lib/db/types";
+import { randomUUID } from "node:crypto";
 import { createRequestAdminAuth } from "../../lib/auth/admin";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-    GATE_HEADER,
     createRlsStack,
     outcome,
     rlsStackAvailable,
@@ -11,6 +10,9 @@ import {
     type RlsStack,
     type RlsUser,
     asDb,
+    addVerifiedFactor,
+    secondFactorToken,
+    userDbFor,
 } from "../helpers/rlsStack";
 import {
     findMissingUserEmails,
@@ -43,35 +45,6 @@ import { saveWebSearchSettings } from "../../modules/user/user.webSearch";
 const maybeDescribe = rlsStackAvailable ? describe : describe.skip;
 
 const PERMISSION_DENIED = "42501";
-
-/** A token for `user` signed with the stack's JWT secret, at a chosen assurance level. */
-function mintToken(user: RlsUser, aal: "aal1" | "aal2"): string {
-    const secret = process.env.SUPABASE_TEST_JWT_SECRET;
-    if (!secret) throw new Error("SUPABASE_TEST_JWT_SECRET is not set");
-    const encode = (value: object) =>
-        Buffer.from(JSON.stringify(value)).toString("base64url");
-    const now = Math.floor(Date.now() / 1000);
-    // The gate refuses a token whose session has ended, so keep the user's own.
-    const { session_id } = JSON.parse(Buffer.from(user.token.split(".")[1], "base64url").toString());
-    const body = `${encode({ alg: "HS256", typ: "JWT" })}.${encode({
-        sub: user.id,
-        session_id,
-        role: "authenticated",
-        aud: "authenticated",
-        email: user.email,
-        aal,
-        iat: now,
-        exp: now + 3600,
-    })}`;
-    return `${body}.${createHmac("sha256", secret).update(body).digest("base64url")}`;
-}
-
-function gatedClient(token: string): SupabaseClient {
-    return createClient(process.env.SUPABASE_TEST_URL!, process.env.SUPABASE_TEST_ANON_KEY!, {
-        accessToken: async () => token,
-        global: { headers: { [GATE_HEADER]: process.env.SUPABASE_TEST_GATE_SECRET! } },
-    });
-}
 
 const quote = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
@@ -140,9 +113,7 @@ maybeDescribe("accounts: row-level security and guarded functions", () => {
         aliceNotAssistant = sql(
             `insert into public.skills (user_id, title, type) values ('${alice.id}', 'Alice tabular', 'tabular') returning id`,
         );
-        sql(
-            `insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, created_at, updated_at, secret) values (gen_random_uuid(), '${eve.id}', 'rls', 'totp', 'verified', now(), now(), 'x')`,
-        );
+        addVerifiedFactor(eve);
     });
 
     afterAll(async () => {
@@ -401,11 +372,13 @@ maybeDescribe("accounts: row-level security and guarded functions", () => {
             expect(sql(`select mfa_on_login from public.user_profiles where user_id = '${alice.id}'`)).toBe("f");
 
             // A factor, but a session that did not use it.
-            const aal1 = gatedClient(mintToken(eve, "aal1"));
+            const aal1 = eve.db;
             expect((await aal1.rpc("set_own_mfa_on_login", { p_user_id: eve.id, p_enabled: true })).error?.code).toBe(PERMISSION_DENIED);
             expect((await eve.db.rpc("set_own_mfa_on_login", { p_user_id: eve.id, p_enabled: false })).error?.code).toBe(PERMISSION_DENIED);
 
-            const aal2 = gatedClient(mintToken(eve, "aal2"));
+            const used = await secondFactorToken(eve);
+            if (!used) throw new Error("this stack cannot make a session that used its second factor");
+            const aal2 = userDbFor(used);
             const on = await aal2.rpc("set_own_mfa_on_login", { p_user_id: eve.id, p_enabled: true });
             expect(on.error).toBeNull();
             expect(on.data).toBe(true);
@@ -687,7 +660,7 @@ maybeDescribe("accounts: row-level security and guarded functions", () => {
         it("saves and reads the caller's own connection per workspace", async () => {
             const personal = await alice.db.rpc("save_courtlistener_connection", { p_user_id: alice.id, p_org_id: null, p_enabled: null, p_set_token: true, p_encrypted_key: "ct", p_iv: "iv", p_auth_tag: "tag" });
             expect(personal.error).toBeNull();
-            const read = await alice.db.rpc("courtlistener_connection_row", { p_user_id: alice.id, p_org_id: null }).maybeSingle();
+            const read = await firstRow(alice.db.rpc("courtlistener_connection_row", { p_user_id: alice.id, p_org_id: null }));
             expect(read.data).toMatchObject({ enabled: true, encrypted_key: "ct" });
 
             // The switch alone leaves the token.
