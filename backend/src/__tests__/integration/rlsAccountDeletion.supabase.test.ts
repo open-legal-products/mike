@@ -71,7 +71,9 @@ maybeDescribe("account deletion where requests act as their user", () => {
 
     // Supabase Auth keeps no such record: there the queue is written only by
     // the function that checks who is asking.
-    const builtinIt = process.env.AUTH_DRIVER === "builtin" ? it : it.skip;
+    // Defined only there, not skipped elsewhere: the run of every suite on
+    // every setup takes a skipped test for one that could not run.
+    const builtinIt = process.env.AUTH_DRIVER === "builtin" ? it : () => undefined;
     builtinIt("does not delete for a job the account never asked for", async () => {
         // What anything able to write to the queue could leave there.
         const forged = sql(

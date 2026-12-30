@@ -176,6 +176,14 @@ const AS_USER: readonly string[] = [
   "user_mcp_oauth_tokens_for", "wipe_org_memories",
 ];
 
+/**
+ * What the built-in sign-in calls as the signed-in user, where requests act as
+ * their user. They read the sessions table as that sign-in keeps it, so they
+ * answer only in a database set up for it, which has no PostgREST to compare
+ * with: rlsUserLogin, rlsAccountDeletion and databaseSession's tests call them.
+ */
+const BUILTIN_AS_USER: readonly string[] = ["auth_end_own_sessions", "auth_request_own_deletion", "auth_session_identity"];
+
 describeStack("every database function the backend calls, through both drivers", () => {
   const both = comparison();
   beforeAll(async () => {
@@ -188,8 +196,8 @@ describeStack("every database function the backend calls, through both drivers",
   });
 
   it("calls each of them", () => {
-    const called = new Set([...CALLS.map(([name]) => name), ...AS_USER]);
-    expect(AS_USER.filter((name) => !(name in inventory.rpcs) || CALLS.some(([call]) => call === name))).toEqual([]);
+    const called = new Set([...CALLS.map(([name]) => name), ...AS_USER, ...BUILTIN_AS_USER]);
+    expect([...AS_USER, ...BUILTIN_AS_USER].filter((name) => !(name in inventory.rpcs) || CALLS.some(([call]) => call === name))).toEqual([]);
     // The built-in sign-in's exist only in a database set up for it, which has no
     // PostgREST to compare with. lib/auth calls those: authContract, builtinAuth.
     expect(Object.keys(inventory.rpcs).filter((name) => !called.has(name) && !name.startsWith("builtin_auth_"))).toEqual([]);
