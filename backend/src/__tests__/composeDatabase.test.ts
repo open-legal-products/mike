@@ -83,6 +83,20 @@ describe("the Compose database settings", () => {
     }
   });
 
+  it("give the backend the login requests act on only where its password is set", () => {
+    // Not one of the passwords setup creates: turning DB_ACCESS_MODE=user on is a choice.
+    expect(template.MIKE_DB_USER_PASSWORD ?? "").toBe("");
+    for (const env of [older, {}, created]) {
+      expect(environment("backend", env).MIKE_USER_DATABASE_URL).toBe("");
+      expect(environment("db-roles", env).MIKE_DB_USER_PASSWORD).toBe("");
+    }
+    const asUser = { ...created, MIKE_DB_USER_PASSWORD: "user5" };
+    expect(environment("backend", asUser).MIKE_USER_DATABASE_URL).toBe("postgres://mike_user:user5@db:5432/postgres");
+    expect(environment("db-roles", asUser).MIKE_DB_USER_PASSWORD).toBe("user5");
+    // The worker's side of a split deployment is not given it.
+    expect(environment("skill-sync", asUser).MIKE_USER_DATABASE_URL).toBeUndefined();
+  });
+
   it("give a new install plain Postgres, connections that are not the owner's, its own sign-in, and nothing of Supabase's", () => {
     expect(interpolate(services.db.image!, created)).toMatch(/^postgres:17-/);
     expect(environment("db", created)).toMatchObject({ POSTGRES_PASSWORD: "owner1", PGDATA: "/var/lib/postgresql/data/pgdata" });
