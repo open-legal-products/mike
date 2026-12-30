@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+    confirmAddress,
     createRlsStack,
     outcome,
     rlsStackAvailable,
@@ -899,7 +900,7 @@ maybeDescribe("playbooks under row-level security", () => {
                 expect((await revoke(OPRIV)).data).toBe(true);
 
                 // Control: once the address is confirmed, both go through.
-                sql(`update auth.users set email_confirmed_at = now() where id = '${ula.id}'`);
+                confirmAddress(ula.id);
                 expect((await call(OPRIV, [ula.email], "viewer")).error).toBeNull();
                 expect((await revoke(OPUB)).data).toBe(true);
             } finally {

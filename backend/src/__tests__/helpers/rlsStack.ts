@@ -239,6 +239,17 @@ export function userDbFor(token: string): StackClient {
  * the stack's sign-in looks.
  */
 
+/** Confirm an account's address, as following the emailed link does on either sign-in. */
+export function confirmAddress(userId: string): void {
+    sql(`do $$ begin
+        if to_regclass('auth.builtin_auth') is not null then
+            update auth.users set email_verified = true where id = '${userId}';
+        else
+            update auth.users set email_confirmed_at = now() where id = '${userId}';
+        end if;
+    end $$`);
+}
+
 /** Give the account a verified authenticator. */
 export function addVerifiedFactor(user: RlsUser): void {
     sql(

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+    confirmAddress,
     createRlsStack,
     outcome,
     rlsStackAvailable,
@@ -710,7 +711,7 @@ maybeDescribe("projects under row-level security", () => {
                 expect((await remove()).error).toMatchObject(notConfirmed);
                 expect(role()).toBe("deny");
                 // Control.
-                sql(`update auth.users set email_confirmed_at = now() where id = '${ula.id}'`);
+                confirmAddress(ula.id);
                 expect((await remove()).data).toBe(true);
                 expect((await set("viewer")).error).toBeNull();
             } finally {
