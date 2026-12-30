@@ -99,4 +99,3 @@ describe("how the deletion is asked for", () => {
         expect(rpc).not.toHaveBeenCalled();
     });
 });
-
