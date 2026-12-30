@@ -33,7 +33,7 @@ maybeDescribe("database catalog: row-level security structure", () => {
         expect(names(open)).toEqual([]);
     });
 
-    it("gives the anonymous role nothing: no table, sequence or function", () => {
+    it("gives the anonymous role nothing: no table, sequence or function but the gate", () => {
         const tables = rows<{ name: string }>(`
             select distinct table_schema || '.' || table_name || ' ' || privilege_type as name
             from information_schema.role_table_grants
@@ -52,7 +52,9 @@ maybeDescribe("database catalog: row-level security structure", () => {
                    or exists (
                      select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
                      where a.grantee = 0 and a.privilege_type = 'EXECUTE'))`);
-        expect(names(functions)).toEqual([]);
+        // The gate itself, which PostgREST calls as the role a request runs
+        // as, and which lets the anonymous role on to be refused by the above.
+        expect(names(functions)).toEqual(["authz.check_request()"]);
     });
 
     it("never grants a signed-in user truncate, references or trigger", () => {

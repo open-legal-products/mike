@@ -71,6 +71,31 @@ maybeDescribe("authz foundation: request gate and caller identity", () => {
         expect([401, 403]).toContain(anonymous.status);
     });
 
+    // What an install that never turns the mode on sees after upgrading:
+    // nothing new. The anonymous role holds no table and no function, so
+    // each refuses it as before the gate, and the API's description, which
+    // a gateway asks for to see that PostgREST is up, is still served.
+    dataApiIt("answers an anonymous request as it did before the gate", async () => {
+        const url = process.env.SUPABASE_TEST_URL!;
+        const anonKey = process.env.SUPABASE_TEST_ANON_KEY!;
+        const ask = async (path: string, init: RequestInit = {}) => {
+            const response = await fetch(`${url}/rest/v1${path}`, {
+                ...init,
+                headers: { "content-type": "application/json", apikey: anonKey, ...(init.headers as Record<string, string>) },
+            });
+            const body = await response.json().catch(() => null);
+            return { status: response.status, message: (body as { message?: string } | null)?.message ?? "" };
+        };
+        expect((await ask("/")).status).toBe(200);
+        expect(await ask("/user_profiles?select=user_id")).toEqual({ status: 401, message: "permission denied for table user_profiles" });
+        expect(await ask("/projects", { method: "POST", body: JSON.stringify({ name: "x" }) }))
+            .toEqual({ status: 401, message: "permission denied for table projects" });
+        expect(await ask("/rpc/authz_ping", { method: "POST", body: "{}" }))
+            .toEqual({ status: 401, message: "permission denied for function authz_ping" });
+        // The gate secret is no key for it either: it has nothing to open.
+        expect((await ask("/user_profiles?select=user_id", { headers: { "x-mike-backend": process.env.SUPABASE_TEST_GATE_SECRET! } })).status).toBe(401);
+    });
+
     dataApiIt("refuses a direct request on every route into the data API", async () => {
         // A table read, a function call and GraphQL all pass the same gate.
         expect((await outcome(alice.direct.from("user_profiles").select("user_id"))).errorCode).toBe("42501");

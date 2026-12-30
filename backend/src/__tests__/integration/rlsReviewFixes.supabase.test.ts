@@ -622,8 +622,14 @@ maybeDescribe("authz review fixes (migration 20261216_21)", () => {
     // 6. Schema authz and the anonymous role
     // -----------------------------------------------------------------------
 
-    it("gives anon no usage on schema authz, while authenticated keeps it (control)", () => {
-        expect(sql(`select has_schema_privilege('anon', 'authz', 'usage')`)).toBe("f");
+    // 20261229_07 gave the anonymous role the schema back, for the one
+    // function PostgREST calls as it before every request.
+    it("gives anon nothing in schema authz but the gate, while authenticated keeps the schema (control)", () => {
+        expect(sql(`select string_agg(p.oid::regprocedure::text, ',') from pg_proc p
+                    where p.pronamespace = 'authz'::regnamespace and has_function_privilege('anon', p.oid, 'execute')`))
+            .toBe("authz.check_request()");
+        expect(sql(`select count(*) from pg_class c where c.relnamespace = 'authz'::regnamespace
+                    and c.relkind in ('r', 'v', 'S') and has_table_privilege('anon', c.oid, 'select')`)).toBe("0");
         expect(sql(`select has_schema_privilege('authenticated', 'authz', 'usage')`)).toBe("t");
     });
 });
