@@ -55,6 +55,7 @@ maybeDescribe("shared calls answer the same in both database access modes", () =
         await stack.cleanup();
     });
 
+    // Kept as two paths to one verdict: see lib/orgPrivateContent.ts.
     it("says whether an organization owner has opened a member's private project", async () => {
         const privateProject = (opened: boolean) => async () => {
             const id = await project(mia, { org_id: teamOrg, visibility: "private" });

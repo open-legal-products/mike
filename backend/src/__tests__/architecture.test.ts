@@ -323,6 +323,7 @@ describe("backend architecture", () => {
       "lib/storedCredentials.ts": 2,
       "lib/routerModels.ts": 1,
       "lib/contentAccess.ts": 1, // a tabular review's grants
+      "lib/orgPrivateContent.ts": 1, // the guarded entry point of the same verdict
       // Profiles: the lookup functions always return photos, which the
       // secret-key reads leave out where they are not shown.
       "lib/userLookup.ts": 1,

@@ -400,7 +400,7 @@ describe("updateSkill visibility", () => {
             { table: "skills", data: { ...skillRow, visibility: "private" } },
             { table: "org_members", data: { role: "admin" } },
             { table: "skill_org_access_overrides", data: null },
-            { rpc: "check_org_private_content_access", data: false },
+            { rpc: "org_private_access_role", data: null },
         ]);
         await expect(
             updateSkill(fake.db, {

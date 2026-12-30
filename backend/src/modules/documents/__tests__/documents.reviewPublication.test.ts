@@ -431,7 +431,7 @@ describe("review preparation uses actual document-edit permissions", () => {
     project(f, { org_id: "org-1" });
     membership(f, "owner");
     f.rpcResults.org_item_is_ownerless = ownerless;
-    f.rpcResults.check_org_private_content_access = true;
+    f.rpcResults.org_private_access_role = "viewer";
     expect(Boolean(await prepareDocumentReviewEdits(f.db, args()))).toBe(ownerless);
     expect(f.calls.find(call => call.target === "rpc/org_item_is_ownerless")?.body)
       .toEqual({ p_kind: "project", p_item_id: "project-1" });
@@ -442,12 +442,12 @@ describe("review preparation uses actual document-edit permissions", () => {
     const f = database();
     Object.assign(f.rows.documents[0], { user_id: "other-user", org_id: "org-1" });
     membership(f, "owner");
-    f.rpcResults.check_org_private_content_access = true;
+    f.rpcResults.org_private_document_access = true;
     expect(await prepareDocumentReviewEdits(f.db, args())).toBeNull();
     expect(storage.downloadFile).not.toHaveBeenCalled();
   });
 
-  it.each(["projects", "project_access_grants", "org_members", "project_org_access_overrides", "rpc/org_item_is_ownerless", "rpc/check_org_private_content_access"])(
+  it.each(["projects", "project_access_grants", "org_members", "project_org_access_overrides", "rpc/org_item_is_ownerless", "rpc/org_private_access_role"])(
     "throws authorization IO errors from %s through real Supabase throwOnError",
     async (target) => {
       const f = database();
@@ -456,7 +456,7 @@ describe("review preparation uses actual document-edit permissions", () => {
         f.rows.projects[0].org_id = "org-1";
         membership(f, "owner");
         f.rpcResults.org_item_is_ownerless = false;
-        f.rpcResults.check_org_private_content_access = true;
+        f.rpcResults.org_private_access_role = "viewer";
       }
       f.failures.push({ matches: call => call.target === target, message: `${target} unavailable` });
       await expectPrepareFailure(prepareDocumentReviewEdits(f.db, args()), { message: `${target} unavailable` });
@@ -469,7 +469,7 @@ describe("review preparation uses actual document-edit permissions", () => {
   it("throws an audited standalone access RPC error rather than permanently recording a text-only review", async () => {
     const f = database();
     Object.assign(f.rows.documents[0], { user_id: "other-user", org_id: "org-1" });
-    f.failures.push({ matches: call => call.target === "rpc/check_org_private_content_access", message: "access unavailable" });
+    f.failures.push({ matches: call => call.target === "rpc/org_private_document_access", message: "access unavailable" });
     await expectPrepareFailure(prepareDocumentReviewEdits(f.db, args()), { message: "access unavailable" });
     expect(storage.downloadFile).not.toHaveBeenCalled();
   });
