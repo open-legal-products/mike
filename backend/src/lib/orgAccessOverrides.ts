@@ -1,5 +1,5 @@
 import type { Db } from "./supabase";
-import { selectInBatches } from "./batchedQuery";
+import { queryFailureCause, selectInBatches } from "./batchedQuery";
 import { loadProfilesByEmails, loadProfilesByIds } from "./userLookup";
 import type { ProjectRole } from "./permissions";
 
@@ -134,11 +134,11 @@ async function findOrgMembersByEmail(
 ): Promise<OrgMemberLookup[]> {
     const emails = emailValues.map((value) => value.trim().toLowerCase());
     try {
-        profiles = (await loadProfilesByEmails(db, emails, "member profiles by email")).map((profile) => ({
+        const profiles = (await loadProfilesByEmails(db, emails, "member profiles by email")).map((profile) => ({
             user_id: profile.user_id,
             email: profile.email ?? "",
         }));
-        memberships = await selectInBatches(
+        const memberships = await selectInBatches<{ user_id: string; role: unknown }>(
             "organization memberships",
             profiles.map((profile) => profile.user_id),
             (batch) =>
@@ -539,39 +539,18 @@ export async function setOrgAccessOverrides(
  */
 export async function deleteOrgAccessOverride(
     db: Db,
-    params: {
-        kind: OrgResourceKind;
-        resourceId: string;
-        orgId: string;
-        userId: string;
-        /** The item's visibility; anything but "organization" is private. */
-        visibility: unknown;
-    },
+    params: OrgAccessOverrideRemoval,
 ): Promise<
     | { ok: true; removed: boolean }
     | { ok: false; kind: "validation"; detail: string }
     | { ok: false; kind: "db_error"; error: unknown }
 > {
-    const { kind, resourceId, orgId, userId, visibility } = params;
+    const { kind, resourceId, userId } = params;
     const config = CONFIG[kind];
-    const current = await getOrgAccessOverrideRole(db, kind, resourceId, orgId, userId);
-    if (!current.ok) return { ok: false, kind: "db_error", error: new Error(current.detail) };
-    const { role } = current;
+    const judged = await orgAccessOverrideToRemove(db, params);
+    if (!judged.ok) return judged;
+    const { role } = judged;
     if (!role) return { ok: true, removed: false };
-
-    if (visibility === "organization" && (config.belowPublic as readonly string[]).includes(role)) {
-        const { data: profile, error } = await db
-            .from("user_profiles")
-            .select("email")
-            .eq("user_id", userId)
-            .maybeSingle();
-        if (error) return { ok: false, kind: "db_error", error };
-        const email = (profile as { email?: string | null } | null)?.email ?? "";
-        const [target] = await findOrgMembersToShareWith(db, orgId, [email]);
-        if (!target.ok && target.kind === "db_error") return target;
-        if (!target.ok || !target.confirmed || target.member.userId !== userId)
-            return { ok: false, kind: "validation", detail: NOT_CONFIRMED };
-    }
 
     // Only the role that was judged, in case somebody has just changed it.
     const { data, error } = await db
@@ -583,4 +562,51 @@ export async function deleteOrgAccessOverride(
         .select("id");
     if (error) return { ok: false, kind: "db_error", error };
     return { ok: true, removed: ((data ?? []) as unknown[]).length > 0 };
+}
+
+type OrgAccessOverrideRemoval = {
+    kind: OrgResourceKind;
+    resourceId: string;
+    orgId: string;
+    userId: string;
+    /** The item's visibility; anything but "organization" is private. */
+    visibility: unknown;
+};
+
+/**
+ * The role deleteOrgAccessOverride would take back (null when the member has
+ * none), or why it may not be. Apart from it for the caller that removes the
+ * role through a database function of its own (lib/projectAccess.ts).
+ */
+export async function orgAccessOverrideToRemove(
+    db: Db,
+    params: OrgAccessOverrideRemoval,
+): Promise<
+    | { ok: true; role: OrgAccessOverrideRole | null }
+    | { ok: false; kind: "validation"; detail: string }
+    | { ok: false; kind: "db_error"; error: unknown }
+> {
+    const { kind, resourceId, orgId, userId, visibility } = params;
+    const config = CONFIG[kind];
+    const current = await getOrgAccessOverrideRole(db, kind, resourceId, orgId, userId);
+    if (!current.ok) return { ok: false, kind: "db_error", error: new Error(current.detail) };
+    const { role } = current;
+    if (!role) return { ok: true, role: null };
+
+    if (visibility === "organization" && (config.belowPublic as readonly string[]).includes(role)) {
+        let email: string;
+        try {
+            // Somebody else's profile: a request that acts as its user reads
+            // it through the lookup functions (lib/userLookup.ts).
+            const [profile] = await loadProfilesByIds(db, [userId], "member profile");
+            email = profile?.email ?? "";
+        } catch (error) {
+            return { ok: false, kind: "db_error", error: queryFailureCause(error) };
+        }
+        const [target] = await findOrgMembersToShareWith(db, orgId, [email]);
+        if (!target.ok && target.kind === "db_error") return target;
+        if (!target.ok || !target.confirmed || target.member.userId !== userId)
+            return { ok: false, kind: "validation", detail: NOT_CONFIRMED };
+    }
+    return { ok: true, role };
 }

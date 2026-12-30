@@ -16,6 +16,7 @@ import { downloadSigningSecretProblem } from "./lib/signingSecret";
 import { createFilesystemStorageAdapter } from "./lib/storage/filesystem";
 import { createS3StorageAdapter } from "./lib/storage/s3";
 import type { StorageAdapter } from "./lib/storage/adapter";
+import { storageDriver } from "./lib/storageSettings";
 import { createDatabaseAuthorizer } from "./lib/storageBroker/authorizer";
 import { createStorageBrokerApp } from "./lib/storageBroker/server";
 import {
@@ -24,7 +25,8 @@ import {
 } from "./lib/storageBroker/userClient";
 
 function configuredAdapter(): StorageAdapter {
-  switch (process.env.STORAGE_DRIVER) {
+  const driver = storageDriver();
+  switch (driver) {
     case "fs":
       return createFilesystemStorageAdapter();
     case "supabase":
@@ -32,7 +34,12 @@ function configuredAdapter(): StorageAdapter {
       // which this role must not hold. Supabase Storage's S3-compatible
       // endpoint and S3 access keys give storage access alone.
       throw new Error(
-        "STORAGE_DRIVER=supabase needs the database secret key; with the storage broker, use Supabase Storage's S3 endpoint (STORAGE_DRIVER unset, R2_ENDPOINT_URL=https://<project>.supabase.co/storage/v1/s3 and its S3 access keys)",
+        "STORAGE_DRIVER=supabase needs the database secret key; with the storage broker, use Supabase Storage's S3 endpoint (STORAGE_DRIVER unset, S3_ENDPOINT_URL=https://<project>.supabase.co/storage/v1/s3 and its S3 access keys)",
+      );
+    case "azure":
+    case "gcs":
+      throw new Error(
+        `STORAGE_DRIVER=${driver} is not available with the storage broker, which serves the S3 and filesystem drivers`,
       );
     default:
       return createS3StorageAdapter();

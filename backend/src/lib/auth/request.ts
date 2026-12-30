@@ -1,5 +1,7 @@
 import { createRequestSupabase } from "../authSession";
+import { requestsActAsUser } from "../requestAccessMode";
 import { supabaseServiceClient } from "../supabaseServiceClient";
+import { createTokenVerifier } from "../userDb";
 import { builtinRequestAuth } from "./builtin/session";
 import { authDriver } from "./driver";
 import type { RequestAuth } from "./types";
@@ -10,7 +12,9 @@ export function createRequestAuth(): RequestAuth {
 }
 
 function gotrueRequestAuth(): RequestAuth {
-  const { auth } = supabaseServiceClient();
+  // Where requests act as their user (DB_ACCESS_MODE=user) a token is verified
+  // with the publishable key: the process may hold no service-role key.
+  const { auth } = requestsActAsUser() ? createTokenVerifier() : supabaseServiceClient();
   return {
     async verifyToken(token) {
       const { data, error } = await auth.getUser(token);

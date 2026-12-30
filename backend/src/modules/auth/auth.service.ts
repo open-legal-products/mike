@@ -24,6 +24,7 @@ import { authDriver, sendsAuthMail } from "../../lib/auth/driver";
 import { providerLandings } from "../../lib/auth/session";
 import type { AdminAuth, SessionClient, SessionTokens, SessionUser } from "../../lib/auth/types";
 import { consumeAuthHandoff, issueAuthHandoff } from "../../lib/authHandoff";
+import type { Db } from "../../lib/supabase";
 import { googleSignIn, signUpClosed, supabaseSessionConfiguration } from "../../lib/runtimeConfig";
 import { ssoConfiguration } from "../../lib/ssoConfig";
 
@@ -295,7 +296,7 @@ export function issueWordHandoff(args: {
   userId: string;
   requestId: string;
   origin: string;
-  session: Session;
+  session: SessionTokens;
   /** Acts as the user the session belongs to (DB_ACCESS_MODE=user). */
   db?: Db;
 }) {
@@ -508,14 +509,43 @@ export type SignInOptions = {
   emailLinks?: false;
 };
 
+const CREATED_BY_THE_OPERATOR = {
+  code: "signup_disabled",
+  detail: "Accounts on this Mike deployment are created by the person who runs it. Ask them to create yours.",
+} as const;
+
+/**
+ * What the built-in sign-in does only where the operator has set it up
+ * (docs/plain-postgres.md): mail links, once it has a mail server, and with them
+ * let people sign up, unless that is closed; and sign in through Google.
+ */
+const BUILTIN_REFUSALS = {
+  signup: CREATED_BY_THE_OPERATOR,
+  google: { code: "provider_disabled", detail: CODE_DETAILS.provider_disabled },
+  emailLinks: { code: "email_links_unavailable", detail: CODE_DETAILS.email_links_unavailable },
+} as const;
+const SET_UP: Record<keyof typeof BUILTIN_REFUSALS, () => boolean> = {
+  signup: () => emailSignupOpen(),
+  google: () => googleSignIn() !== null,
+  emailLinks: () => sendsAuthMail(),
+};
+
+/** Why this deployment's sign-in does not offer `feature`, or null when it does. */
+export function signInRefusal(
+  feature: keyof typeof BUILTIN_REFUSALS,
+): { code: string; detail: string } | null {
+  if (authDriver() !== "builtin" || SET_UP[feature]()) return null;
+  return BUILTIN_REFUSALS[feature];
+}
+
 /**
  * Which sign-in routes the login page should offer, and whether this
- * instance still needs its first account. `db` is a getter: only first-run
- * setup reads Auth's user list, which needs the secret key, so a deployment
- * without first-run setup never builds that client here.
+ * instance still needs its first account. `auth` may be a getter: only
+ * first-run setup reads Auth's user list, which needs the secret key, so a
+ * deployment without first-run setup never builds that client here.
  */
 export async function signInOptions(
-  db: Db | (() => Db),
+  auth: AdminAuth | (() => AdminAuth),
   fetchImpl: typeof fetch = fetch,
 ): Promise<SignInOptions> {
   const builtin = authDriver() === "builtin";
@@ -572,9 +602,9 @@ function withQuery(page: string, values: Record<string, string>): string {
 }
 
 /** True while first-run setup is enabled and nobody has an account yet. */
-export async function instanceSetupAvailable(db: Db | (() => Db)): Promise<boolean> {
+export async function instanceSetupAvailable(auth: AdminAuth | (() => AdminAuth)): Promise<boolean> {
   if (!firstRunSetupEnabled()) return false;
-  return !(await instanceHasAccounts(typeof db === "function" ? db() : db));
+  return !(await instanceHasAccounts(typeof auth === "function" ? auth() : auth));
 }
 
 /** Asks GoTrue for at most one user: any answer at all means setup is done. */

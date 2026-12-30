@@ -44,10 +44,11 @@ function userConfiguration() {
 export function createUserSupabase(token: string): Db {
   if (!token) throw new Error("createUserSupabase requires an access token");
   const { url, key } = userConfiguration();
+  // supabase-js has the shape of `Db`; see lib/db/supabase.ts for the cast.
   return createClient(url, key, {
     accessToken: async () => token,
     global: { headers: { [GATE_HEADER]: gateSecret() } },
-  });
+  }) as unknown as Db;
 }
 
 let cachedAuthClient:

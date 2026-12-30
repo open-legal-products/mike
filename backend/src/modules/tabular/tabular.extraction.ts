@@ -206,7 +206,7 @@ export async function runExtractionJob(
             sourceIds,
             userId,
             // Read from the account, never from the job: a payload is not proof.
-            await loadConfirmedEmail(db, userId),
+            await loadConfirmedEmail(userId),
             db,
         );
         if (readableSourceIds.length !== sourceIds.length)

@@ -29,7 +29,6 @@ import {
 } from "../../lib/disposableEmail";
 import { reportError, setOperation } from "../../lib/observability/sentry";
 import { requestOriginIsWordAddin } from "../../lib/origins";
-import { createServerSupabase } from "../../lib/supabase";
 import { createUserSupabase } from "../../lib/userDb";
 import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { apiRunsWithoutWorkers } from "../../lib/dbAccessMode";
@@ -365,7 +364,7 @@ authRouter.post("/signup/confirm", requires("emailLinks"), asyncRoute(async (req
 authRouter.get("/options", asyncRoute(async (_req, res) => {
   setOperation("auth.options");
   try {
-    res.json(await signInOptions(createServerSupabase));
+    res.json(await signInOptions(createAdminAuth));
   } catch (error) {
     sendInternalError(
       res,

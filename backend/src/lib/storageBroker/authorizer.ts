@@ -3,7 +3,6 @@
 // 20261216_19_storage_object_access.sql). The broker never decides access on
 // its own and never trusts a user id or verdict sent by the API.
 
-import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ObjectAccess } from "../storage/brokerProtocol";
 
 /** The token was refused by the database: missing, malformed or expired. */
@@ -49,8 +48,13 @@ function asAccess(value: unknown): ObjectAccess | null {
 /** Most keys one lookup carries; a listing is asked in chunks of this size. */
 export const ACCESS_BATCH_SIZE = 500;
 
+/** As much of a user's database client as the questions below need. */
+export type BrokerUserClient = {
+  rpc(name: string, args?: Record<string, unknown>): PromiseLike<unknown>;
+};
+
 export function createDatabaseAuthorizer(
-  clientFor: (token: string) => SupabaseClient,
+  clientFor: (token: string) => BrokerUserClient,
 ): BrokerAuthorizer {
   return {
     async access(token, key) {

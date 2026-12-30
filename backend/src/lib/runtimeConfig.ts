@@ -12,7 +12,7 @@ import {
 } from "./signingSecret";
 import path from "node:path";
 import { authConfigurationErrors, needsSupabaseProject } from "./auth/driver";
-import { connectionUrl, databaseConfigurationErrors } from "./db/driver";
+import { connectionUrl, databaseConfigurationErrors, databaseDriver } from "./db/driver";
 import { extractionIsolated, extractionLauncher, extractionUserId } from "./extraction/limits";
 import { parserHelperProblem } from "./extraction/parserUser";
 import { s3BrowserEndpoint, s3Setting, storageDriver } from "./storageSettings";
@@ -533,6 +533,37 @@ export function validateWorkerConfiguration(
 }
 
 /**
+ * Why this deployment's requests cannot act as their user, or an empty list.
+ *
+ * The mode is Supabase's. A request reaches the database through the Supabase
+ * Data API with its user's own token, which the database verifies and whose
+ * session it looks up in Supabase Auth's tables. The direct driver has neither:
+ * it is one connection that would itself tell the database who is asking, so
+ * the database would be taking the API's word for it; and the built-in
+ * sign-in's sessions are not tokens the database can check.
+ */
+export function userModeRefusals(env: NodeJS.ProcessEnv = process.env): string[] {
+  const refusals: string[] = [];
+  let direct = false;
+  try {
+    direct = databaseDriver(env) === "postgres";
+  } catch {
+    // An unusable DB_DRIVER is reported by the database's own check.
+  }
+  if (direct) {
+    refusals.push(
+      'DB_ACCESS_MODE=user needs the Supabase database driver: a request reaches the database as its user through the Supabase Data API. Leave DB_DRIVER and MIKE_DATABASE_URL out, or leave DB_ACCESS_MODE out (docs/deployment.md, "Acting as the signed-in user")',
+    );
+  }
+  if (env.AUTH_DRIVER?.trim().toLowerCase() === "builtin") {
+    refusals.push(
+      'DB_ACCESS_MODE=user needs Supabase Auth: the database checks each request against the session Supabase Auth gave it. Use AUTH_DRIVER=supabase, or leave DB_ACCESS_MODE out (docs/deployment.md, "Acting as the signed-in user")',
+    );
+  }
+  return refusals;
+}
+
+/**
  * Fail before the HTTP listener starts when the authentication boundary is not
  * usable. This deliberately lives outside app.ts so unit tests can import the
  * Express app without supplying production credentials.
@@ -548,10 +579,6 @@ export function validateRuntimeConfiguration(
   const session = supabaseSessionConfiguration(env);
   const builtinAuth = usesBuiltinAuth(env);
 
-  if (!session.url) errors.push("SUPABASE_URL is required");
-  if (!session.key) {
-    errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
-  }
   let accessMode: DbAccessMode = "service";
   try {
     accessMode = dbAccessMode(env);
@@ -559,10 +586,24 @@ export function validateRuntimeConfiguration(
     errors.push((error as Error).message);
   }
   if (accessMode === "service") {
-    if (!env.SUPABASE_SECRET_KEY?.trim()) {
-      errors.push("SUPABASE_SECRET_KEY is required");
+    if (needsSupabaseProject(env)) {
+      if (!session.url) errors.push("SUPABASE_URL is required");
+      if (!session.key && !builtinAuth) {
+        errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
+      }
+      if (!env.SUPABASE_SECRET_KEY?.trim()) {
+        errors.push("SUPABASE_SECRET_KEY is required");
+      }
     }
   } else {
+    // Acting as the signed-in user is Supabase's: the Data API carries each
+    // request's identity, and Supabase Auth issues the session it is checked
+    // against. Neither exists with the direct driver or the built-in sign-in.
+    errors.push(...userModeRefusals(env));
+    if (!session.url) errors.push("SUPABASE_URL is required");
+    if (!session.key) {
+      errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
+    }
     if ((env.SUPABASE_GATE_SECRET?.trim() ?? "").length < GATE_SECRET_MIN_LENGTH) {
       errors.push(
         `SUPABASE_GATE_SECRET is required when DB_ACCESS_MODE=user and must contain at least ${GATE_SECRET_MIN_LENGTH} characters`,
@@ -622,15 +663,28 @@ export function validateRuntimeConfiguration(
       // must not hold the secret (lib/roleSecrets.ts, BROKER_HELD).
       const heldByBroker =
         name === "DOWNLOAD_SIGNING_SECRET" && Boolean(env.STORAGE_BROKER_URL?.trim());
-      if (env.NODE_ENV === "production" && !heldByBroker) {
+      if (builtinAuth && name !== "DOWNLOAD_SIGNING_SECRET") {
+        errors.push(
+          `${name} is required when AUTH_DRIVER=builtin; generate a unique value (openssl rand -hex 32)`,
+        );
+      } else if (env.NODE_ENV === "production" && !heldByBroker) {
         errors.push(
           `${name} is required in production; generate a unique value (openssl rand -hex 32)`,
         );
       }
       continue;
     }
+    const value = rawValue.trim();
     const problem = signingSecretProblem(name, rawValue, placeholder);
-    if (problem) errors.push(problem);
+    if (problem) {
+      errors.push(problem);
+    } else if (name === "AUTH_SESSION_SECRET" && new Set(value).size < 8) {
+      // Whoever guesses this one can sign in as anyone.
+      errors.push(`${name} must be random; generate a unique value (openssl rand -hex 32)`);
+    } else if (name === "AUTH_SESSION_SECRET" && secretChecks.some(([other]) => other !== name && env[other]?.trim() === value)) {
+      // The worker holds the others, and has no business signing sessions.
+      errors.push(`${name} must be a value of its own; generate one (openssl rand -hex 32)`);
+    }
   }
 
   // Guessing passwords is limited by network here, and by Supabase otherwise.

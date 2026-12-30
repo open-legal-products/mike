@@ -2,7 +2,8 @@ import { AppError } from "../appError";
 import { reportError } from "../observability/sentry";
 import { deleteFile } from "../storage";
 import {
-    APP_JOBS_QUEUE,
+    CONVERSION_QUEUE,
+    EXTRACTION_QUEUE,
     deliveryQueueName,
     enqueueAppJobDelivery,
 } from "../queue/appJobsQueue";
@@ -106,7 +107,9 @@ export async function enqueueDbJob(
             const delayMs = input.runAt
                 ? new Date(input.runAt).getTime() - Date.now()
                 : 0;
-            const routed = deliveryQueueName(input.kind) !== APP_JOBS_QUEUE;
+            // Conversion and extraction are looked up by their dedupe key.
+            const queue = deliveryQueueName(input.kind);
+            const routed = queue === CONVERSION_QUEUE || queue === EXTRACTION_QUEUE;
             await enqueueAppJobDelivery(id, {
                 delayMs,
                 kind: input.kind,

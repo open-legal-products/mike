@@ -124,12 +124,19 @@ export function createDeliveryWorker(
     return worker;
 }
 
-let worker: Worker<AppJobDelivery> | null = null;
+let workers: Worker<AppJobDelivery>[] = [];
 
-export function createAppJobsWorker(): Worker<AppJobDelivery> {
-    if (worker) return worker;
-    worker = createDeliveryWorker(APP_JOBS_QUEUE, 5, "app-jobs");
-    return worker;
+/** Start the worker for each of the app-jobs delivery queues (idempotent). */
+export function createAppJobsWorker(): void {
+    if (workers.length) return;
+    workers = [
+        createDeliveryWorker(APP_JOBS_QUEUE, 5, "app-jobs"),
+        // One: a process reads one document at a time (lib/extraction). None
+        // where requests read documents themselves, without claiming the job.
+        ...(dbJobsEnabled()
+            ? [createDeliveryWorker(TEXT_JOBS_QUEUE, 1, "app-jobs")]
+            : []),
+    ];
 }
 
 export async function stopAppJobsWorker(): Promise<void> {

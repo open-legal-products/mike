@@ -42,7 +42,7 @@ export const BACKEND_ROLES = [
  * - `bootstrap`: schema, migrations and first-account setup run by the
  *   deployment before any of the above (scripts/migrate.sh,
  *   scripts/vercel-start.sh). It is the only role that connects to Postgres
- *   directly.
+   as the owner of the schema.
  * - `storage-broker`: the private service that holds the bucket keys and the
  *   download-signing secret for the API (src/storageBroker.ts). It reaches
  *   the database only as the signed-in user whose token it was given, so it
@@ -74,14 +74,34 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
 
   // Database and object storage.
   SUPABASE_SECRET_KEY: [...DATA, "bootstrap"],
-  // The API's grant is withdrawn when it uses the storage broker; see
-  // BROKER_HELD below.
+  // The runtime role's connection. Set, it also chooses the direct driver.
+  MIKE_DATABASE_URL: DATA,
+  // The built-in sign-in's own logins, which can do what that role cannot:
+  // sign people in and change how they do, and find and delete an account.
+  MIKE_AUTH_DATABASE_URL: API,
+  MIKE_ACCOUNTS_DATABASE_URL: SERVING,
+  // The API's grant of the bucket keys is withdrawn when it uses the storage
+  // broker; see BROKER_HELD below. The broker serves the S3 and filesystem
+  // drivers only.
+  S3_ACCESS_KEY_ID: [...DATA, BROKER],
+  S3_SECRET_ACCESS_KEY: [...DATA, BROKER],
+  // The older names of the two above (lib/storageSettings.ts).
   R2_ACCESS_KEY_ID: [...DATA, BROKER],
   R2_SECRET_ACCESS_KEY: [...DATA, BROKER],
+  AZURE_STORAGE_CONNECTION_STRING: DATA,
+  // A key file's path, read by Google's own libraries: file storage
+  // (STORAGE_DRIVER=gcs) in every role, Vertex AI in the serving ones.
+  GOOGLE_APPLICATION_CREDENTIALS: DATA,
   REDIS_URL: SERVING,
 
   // Browser sessions and the Word add-in sign-in handoff: only the API
-  // authenticates a request.
+  // authenticates a request. AUTH_SESSION_SECRET hashes the built-in sign-in's.
+  AUTH_SESSION_SECRET: API,
+  GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET: API,
+  // The mail server's password, for the links the built-in sign-in mails. The
+  // API sends them itself: a job would have to carry the link, and so its token,
+  // through a table that mike_app can read.
+  SMTP_PASSWORD: API,
   SUPABASE_PUBLISHABLE_KEY: [...API, "bootstrap", BROKER],
   SUPABASE_ANON_KEY: [...API, "bootstrap", BROKER],
   AUTH_HANDOFF_ENCRYPTION_SECRET: API,
@@ -208,6 +228,8 @@ export const REQUIRED_SECRETS: Readonly<
  * holds them and the API must not.
  */
 export const BROKER_HELD = [
+  "S3_ACCESS_KEY_ID",
+  "S3_SECRET_ACCESS_KEY",
   "R2_ACCESS_KEY_ID",
   "R2_SECRET_ACCESS_KEY",
   "DOWNLOAD_SIGNING_SECRET",
@@ -364,9 +386,12 @@ export function missingRoleSecrets(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const { always, production } = REQUIRED_SECRETS[role];
-  const names =
-    env.NODE_ENV === "production" ? [...always, ...production] : always;
   const brokered = usesStorageBroker([role], env);
+  const names = [
+    ...always.filter((name) => name !== "SUPABASE_SECRET_KEY" || needsSupabaseProject(env)),
+    ...(env.NODE_ENV === "production" ? production : []),
+    ...connections(role, env),
+  ];
   return names
     .filter((name) => !(brokered && (BROKER_HELD as readonly string[]).includes(name)))
     .filter((name) => !env[name]?.trim());
@@ -446,6 +471,9 @@ export const PRIVILEGED_DATABASE_SECRETS: readonly string[] = [
   "SUPABASE_JWT_SECRET",
   "SUPABASE_RUN_TOKEN_SECRET",
   "DATABASE_URL",
+  "MIKE_DATABASE_URL",
+  "MIKE_AUTH_DATABASE_URL",
+  "MIKE_ACCOUNTS_DATABASE_URL",
   "POSTGRES_URL",
   "POSTGRES_URL_NON_POOLING",
   "POSTGRES_PRISMA_URL",

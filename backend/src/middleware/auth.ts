@@ -1,11 +1,11 @@
 import { Request, Response, NextFunction } from "express";
 import type { ParamsFlatDictionary } from "express-serve-static-core";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { confirmedEmail } from "../lib/auth/confirmedEmail";
+import { authDriver } from "../lib/auth/driver";
+import { createRequestAuth } from "../lib/auth/request";
+import type { AuthUser, RequestAuth } from "../lib/auth/types";
 import { createServerSupabase, type Db } from "../lib/supabase";
-import {
-  createTokenVerifier,
-  createUserSupabase,
-} from "../lib/userDb";
+import { createUserSupabase } from "../lib/userDb";
 import { syncProfileEmail } from "../lib/userLookup";
 import { sendInternalError, sendUpstreamUnavailable } from "../lib/httpError";
 import { authErrorShape, isAuthUpstreamFailure } from "../lib/authUpstream";
@@ -16,8 +16,8 @@ import { requestOriginIsTrusted } from "../lib/origins";
 import { devLog, isDev } from "../lib/log";
 import { AppError } from "../lib/appError";
 import { runWithRequestContext } from "../lib/requestContext";
-import { tokenLastingForRuns } from "../lib/runAccessToken";
-import { streamRunDeadlines } from "../lib/runtimeConfig";
+import { tokenLastingForRuns, type RefreshableSession } from "../lib/runAccessToken";
+import { streamRunDeadlines, userModeRefusals } from "../lib/runtimeConfig";
 import { requestsActAsUser, resolveRequestAccessMode } from "../lib/requestAccessMode";
 import {
   reportError,
@@ -97,7 +97,7 @@ async function enforceLoginMfaIfEnabled(
   req: Request,
   res: Response,
   db: Db,
-  verifier: SupabaseClient,
+  requestAuth: RequestAuth,
   token: string,
   // Already read (auth_session_state, user mode): skips the lookup.
   knownPreference?: boolean,
@@ -138,7 +138,7 @@ async function enforceLoginMfaIfEnabled(
   if (profile?.mfa_on_login !== true) return true;
 
   const { data: assurance, error: assuranceError } =
-    await verifier.auth.mfa.getAuthenticatorAssuranceLevel(token);
+    await requestAuth.assuranceLevel(token);
 
   if (assuranceError) {
     devLog("[auth/mfa] login assurance lookup failed", {
@@ -174,12 +174,6 @@ async function enforceLoginMfaIfEnabled(
   return true;
 }
 
-/**
- * The client that verifies the request's token. With DB_ACCESS_MODE=user, or
- * inside a request that acts as its user, it is built from the publishable
- * key, so authenticating a request needs no secret key; otherwise it is the
- * secret-key client, as before.
- */
 // The request gate's answer to a secret it does not know. Every signed-in
 // request in user mode then fails while /health still answers, so it gets an
 // error code of its own that names the fix.
@@ -190,11 +184,10 @@ function isGateRefusal(error: { code?: string; message: string }) {
   );
 }
 
-function getAdminClient(res: Response): SupabaseClient | null {
+/** `create()`, or null once the response has answered that it is not configured. */
+function configured<T>(res: Response, create: () => T): T | null {
   try {
-    return requestsActAsUser()
-      ? createTokenVerifier()
-      : createServerSupabase();
+    return create();
   } catch (error) {
     // Without the auth provider or the database no request can authenticate:
     // report the configuration failure once, with the route it refused.
@@ -214,12 +207,16 @@ export async function requireAuth(
   next: NextFunction,
 ): Promise<void> {
   const auth = req.headers.authorization ?? "";
+  // With DB_ACCESS_MODE=user every request acts as its user and the process
+  // may hold no secret key, so the secret-key handle is not asked for; the
+  // request's token is then verified with the publishable key
+  // (lib/auth/request.ts).
   const clients = configured(res, () => ({
-    db: createServerSupabase(),
+    serviceDb: requestsActAsUser() ? null : createServerSupabase(),
     requestAuth: createRequestAuth(),
   }));
   if (!clients) return;
-  const { db, requestAuth } = clients;
+  const { serviceDb, requestAuth } = clients;
 
   let token = "";
   let user: AuthUser | null = null;
@@ -320,6 +317,14 @@ export async function requireAuth(
   let actsAsUser: boolean;
   try {
     actsAsUser = (await resolveRequestAccessMode(user.id)) === "user";
+    // A deployment's own resolver may answer `user` where the mode cannot
+    // work (the direct driver, the built-in sign-in); startup only checks
+    // DB_ACCESS_MODE.
+    if (actsAsUser && userModeRefusals().length > 0) {
+      throw new Error(
+        "A request was moved to DB_ACCESS_MODE=user on a deployment that cannot serve it: the mode needs the Supabase database driver and Supabase Auth",
+      );
+    }
   } catch (error) {
     sendInternalError(
       res,
@@ -338,7 +343,7 @@ export async function requireAuth(
     // The run this request may start acts with this token until it ends.
     if (res.locals.authSource === "cookie" && res.locals.authClient) {
       token = await tokenLastingForRuns(
-        res.locals.authClient as SupabaseClient,
+        res.locals.authClient as RefreshableSession,
         token,
         user.id,
         streamRunDeadlines().maxMs,
@@ -357,7 +362,7 @@ export async function requireAuth(
     }
     res.locals.db = db;
   } else {
-    db = admin;
+    db = serviceDb as Db;
   }
 
   // In user mode one database function reports both sign-in rules and
@@ -438,7 +443,7 @@ export async function requireAuth(
     });
   }
   if (
-    !(await enforceLoginMfaIfEnabled(req, res, db, admin, token, loginMfaPreference))
+    !(await enforceLoginMfaIfEnabled(req, res, db, requestAuth, token, loginMfaPreference))
   ) {
     return;
   }

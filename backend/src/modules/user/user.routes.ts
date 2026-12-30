@@ -29,6 +29,8 @@ import crypto from "crypto";
 import { Router, type Request, type Response } from "express";
 import { requireAuth, requireMfaIfEnrolled } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
+import { createRequestAdminAuth } from "../../lib/auth/admin";
+import { createRequestAuth } from "../../lib/auth/request";
 import { type Db } from "../../lib/supabase";
 import { requestDb } from "../../lib/userDb";
 import { sendInternalError } from "../../lib/httpError";
@@ -503,7 +505,7 @@ userRouter.patch(
             return void res.status(400).json({ detail: parsed.detail });
 
         const db = requestDb(res);
-        const result = await setMfaOnLogin(db, userId, parsed.value);
+        const result = await setMfaOnLogin(db, createRequestAdminAuth(), userId, parsed.value);
         if (!result.ok) {
             if (result.kind === "no_factor")
                 return void res.status(400).json({ detail: result.detail });
@@ -1561,7 +1563,7 @@ userRouter.delete(
         const userEmail = res.locals.userEmail as string | undefined;
         const token = res.locals.token as string | undefined;
         const db = requestDb(res);
-        const result = await deleteUserAccount(db, userId, userEmail, token);
+        const result = await deleteUserAccount(db, createRequestAdminAuth(), createRequestAuth(), userId, userEmail, token);
         if (!result.ok) {
             if ("kind" in result && result.kind === "org_successor_required")
                 return void res.status(409).json({

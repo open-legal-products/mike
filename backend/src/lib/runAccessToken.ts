@@ -1,4 +1,3 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
 import { log } from "./log";
 import { AppError } from "./appError";
 
@@ -18,6 +17,16 @@ import { AppError } from "./appError";
  * half its own lifetime when that is shorter, so a JWT expiry below the run
  * lifetime costs one refresh per half lifetime, not one per request.
  */
+
+/** A request's Supabase Auth session, as far as refreshing it goes. */
+export type RefreshableSession = {
+  auth: {
+    refreshSession(): Promise<{
+      data: { session: { access_token?: string; user?: { id?: string } | null } | null };
+      error: unknown;
+    }>;
+  };
+};
 
 type Claims = { exp?: unknown; iat?: unknown; sub?: unknown };
 
@@ -49,7 +58,7 @@ let warnedShortExpiry = false;
  * outlives the token loses access part-way.
  */
 export async function tokenLastingForRuns(
-  client: SupabaseClient,
+  client: RefreshableSession,
   token: string,
   userId: string,
   runMaxMs: number,

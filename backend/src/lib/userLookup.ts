@@ -1,4 +1,7 @@
 import { chunkArray } from "./arrays";
+import { createAdminAuth } from "./auth/admin";
+import { confirmedEmail } from "./auth/confirmedEmail";
+import type { AdminAuth } from "./auth/types";
 import { selectInBatches } from "./batchedQuery";
 import type { Db } from "./supabase";
 import { safeError } from "./safeError";
@@ -268,14 +271,17 @@ export async function findMissingUserEmails(db: Db, emails: string[]) {
 }
 
 /**
- * A user's confirmed address, read from the account with the secret key. For
- * code that acts for a user outside their request (a job): email-keyed grants
- * match only an address the account has proved it owns.
+ * A user's confirmed address, read from the account by the driver that keeps
+ * it (lib/auth/admin.ts). For code that acts for a user outside their request
+ * (a job): email-keyed grants match only an address the account has proved it
+ * owns.
  */
-export async function loadConfirmedEmail(db: Db, userId: string): Promise<string | null> {
-    const { data, error } = await db.auth.admin.getUserById(userId);
-    if (error || !data?.user?.email || !data.user.email_confirmed_at) return null;
-    return data.user.email.toLowerCase();
+export async function loadConfirmedEmail(
+    userId: string,
+    auth?: Pick<AdminAuth, "getUserById">,
+): Promise<string | null> {
+    const { data, error } = await (auth ?? createAdminAuth()).getUserById(userId);
+    return error ? null : confirmedEmail(data?.user ?? null);
 }
 
 export async function syncProfileEmail(

@@ -136,12 +136,7 @@ export async function loadSkillAddonAssetDisplay(
             p_addon_id: addon.id,
             p_asset_id: params.assetId,
           })
-          .maybeSingle<{
-            id: string;
-            filename: string;
-            file_type: string;
-            storage_path: string;
-          }>()
+          .maybeSingle()
       : await db
           .from("mike_skill_assets")
           .select("id, filename, file_type, storage_path")

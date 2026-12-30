@@ -76,7 +76,7 @@ function createConfiguredAdapter(): StorageAdapter {
     brokerClient = createBrokerClient({ baseUrl: url });
     return brokerClient.adapter;
   }
-  switch (process.env.STORAGE_DRIVER) {
+  switch (storageDriver()) {
     case "fs":
       return createFilesystemStorageAdapter();
     case "supabase":
@@ -94,15 +94,9 @@ let adapter: StorageAdapter = createConfiguredAdapter();
 
 export let storageEnabled = adapter.enabled;
 
-export type StorageBackendKind = "s3" | "fs" | "supabase" | "broker" | "custom";
+export type StorageBackendKind = StorageDriver | "broker" | "custom";
 
-let backendKind: StorageBackendKind = brokerClient
-  ? "broker"
-  : process.env.STORAGE_DRIVER === "fs"
-    ? "fs"
-    : process.env.STORAGE_DRIVER === "supabase"
-      ? "supabase"
-      : "s3";
+let backendKind: StorageBackendKind = brokerClient ? "broker" : storageDriver();
 
 /** Which adapter serves storage, for diagnostics. Never an endpoint or bucket. */
 export function storageBackendKind(): StorageBackendKind {

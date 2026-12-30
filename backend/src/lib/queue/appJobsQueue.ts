@@ -54,7 +54,7 @@ const QUEUE_BY_KIND: Readonly<Record<string, string>> = {
 
 /** The delivery queue a job kind's ids travel on. */
 export function deliveryQueueName(kind?: string | null): string {
-    return (kind && QUEUE_BY_KIND[kind]) || APP_JOBS_QUEUE;
+    return (kind && QUEUE_BY_KIND[kind]) || queueNameFor(kind ?? undefined);
 }
 
 const queues = new Map<
@@ -67,23 +67,30 @@ export function getDeliveryQueue(name: string): Queue<AppJobDelivery> {
     // a Queue still holding the dead client can never deliver again, so
     // compare identity on every call and rebuild on a fresh connection.
     const connection = getRedisProducerConnection();
-    const held = queues.get(name);
-    if (held && held.connection !== connection) {
-        queues.delete(name);
+    const current = queues.get(name);
+    if (current?.connection === connection) return current.queue;
+    if (current) {
         void Promise.resolve()
-            .then(() => held.queue.close())
+            .then(() => current.queue.close())
             .catch(() => {});
     }
-    const current = queues.get(name);
-    if (current) return current.queue;
     const queue = new Queue<AppJobDelivery>(name, { connection });
     watchQueueErrors(queue, "producer", name);
     queues.set(name, { queue, connection });
+    // BullMQ keeps a first connection that failed for good: every later add
+    // would fail with it, on a connection that has long recovered.
+    queue.waitUntilReady().catch(() => {
+        if (queues.get(name)?.queue !== queue) return;
+        queues.delete(name);
+        void queue.close().catch(() => {});
+    });
     return queue;
 }
 
-export function getAppJobsQueue(): Queue<AppJobDelivery> {
-    return getDeliveryQueue(APP_JOBS_QUEUE);
+export function getAppJobsQueue(
+    name: string = APP_JOBS_QUEUE,
+): Queue<AppJobDelivery> {
+    return getDeliveryQueue(name);
 }
 
 /**
@@ -92,6 +99,7 @@ export function getAppJobsQueue(): Queue<AppJobDelivery> {
  * never dedupes against a still-draining earlier delivery of the same row;
  * `jobId` overrides it (conversion and extraction use the row's dedupe key,
  * which is also what their stale-work sweeps look a job up by).
+ * Pass the row's `kind` where it may be one with a queue of its own.
  */
 export function enqueueAppJobDelivery(
     dbJobId: string,
@@ -131,8 +139,9 @@ async function closeDeliveryQueue(name: string): Promise<void> {
     await held.queue.close();
 }
 
-export function closeAppJobsQueue(): Promise<void> {
-    return closeDeliveryQueue(APP_JOBS_QUEUE);
+/** The shared queue and text extraction's: both are the app-jobs worker's. */
+export async function closeAppJobsQueue(): Promise<void> {
+    await Promise.all([APP_JOBS_QUEUE, TEXT_JOBS_QUEUE].map(closeDeliveryQueue));
 }
 
 export function closeConversionDeliveryQueue(): Promise<void> {

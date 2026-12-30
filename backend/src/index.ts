@@ -60,7 +60,11 @@ async function validateBootConfiguration(): Promise<void> {
   let stage = "runtime-config";
   try {
     validateRuntimeConfiguration(process.env, WITHHELD_AT_START);
-    for (const warning of storagePublicEndpointWarnings()) {
+    validateMailConfiguration();
+    for (const warning of [
+      ...storageConfigurationWarnings(),
+      ...storagePublicEndpointWarnings(),
+    ]) {
       log.warn(tpl`[storage] ${warning}`);
     }
     for (const warning of extractionLauncherWarnings()) {
