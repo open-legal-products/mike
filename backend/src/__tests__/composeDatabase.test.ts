@@ -4,7 +4,7 @@
 // MIKE_POSTGRES_IMAGE, which no older .env has. scripts/compose-db.test.sh runs
 // the real thing.
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -13,7 +13,7 @@ import { parse as parseYaml } from "yaml";
 import { authDriver, signInUrl } from "../lib/auth/driver";
 import { databaseDriver } from "../lib/db/driver";
 import { signInConfigurationErrors } from "../lib/auth/signInProcess";
-import { assertRoleSecrets, scopeEnvironment } from "../lib/roleSecrets";
+import { assertRoleSecrets, assertStorageBrokerSeparation, scopeEnvironment } from "../lib/roleSecrets";
 import { validateRuntimeConfiguration, validateWorkerConfiguration } from "../lib/runtimeConfig";
 
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -55,7 +55,13 @@ function environment(service: string, env: Record<string, string>): Record<strin
 
 /** What its container gets: that, over the env files it names. */
 function received(service: string, env: Record<string, string>, backendEnv: Record<string, string> = {}): Record<string, string> {
-  const files = (services[service].env_file ?? []).map((file) => (file.path === ".env" ? env : backendEnv));
+  const files = (services[service].env_file ?? []).map((file) => {
+    if (file.path === ".env") return env;
+    if (file.path === "./backend/.env") return backendEnv;
+    // One whose name depends on the settings, and which may not be there.
+    const named = path.join(repoRoot, interpolate(file.path, env));
+    return existsSync(named) ? parseEnv(readFileSync(named, "utf8")) : {};
+  });
   return Object.assign({}, ...files, environment(service, env));
 }
 
@@ -63,9 +69,14 @@ const template = parseEnv(read(".env.example"));
 const DATABASE_SETTINGS = ["MIKE_POSTGRES_IMAGE", "SUPABASE_REPLICAS", "MIKE_DB_OWNER_PASSWORD", "MIKE_DB_APP_PASSWORD", "MIKE_DB_AUTH_PASSWORD", "MIKE_DB_ACCOUNTS_PASSWORD"];
 
 /** Today's .env.example after `npm run setup:secrets`. */
-const created = { ...template, MIKE_DB_OWNER_PASSWORD: "owner1", MIKE_DB_AUTH_PASSWORD: "auth2", MIKE_DB_APP_PASSWORD: "app3", MIKE_DB_ACCOUNTS_PASSWORD: "accounts4" };
+const created = {
+  ...template, MIKE_DB_OWNER_PASSWORD: "owner1", MIKE_DB_AUTH_PASSWORD: "auth2", MIKE_DB_APP_PASSWORD: "app3", MIKE_DB_ACCOUNTS_PASSWORD: "accounts4",
+  MIKE_DB_USER_PASSWORD: "user-password",
+};
 /** One from before these settings existed. */
-const older = Object.fromEntries(Object.entries(template).filter(([name]) => !DATABASE_SETTINGS.includes(name)));
+const older = Object.fromEntries(Object.entries(template).filter(([name]) => !DATABASE_SETTINGS.includes(name) && name !== "MIKE_DB_USER_PASSWORD"));
+/** The services that exist only with MIKE_USER_MODE, and the role each runs as. */
+const USER_MODE_SERVICES = { "user-mode-worker": "worker", "sign-in": "sign-in", "storage-broker": "storage-broker", "user-mode-setup": "bootstrap" } as const;
 
 describe("the Compose database settings", () => {
   it("leave an install without them where it was: Supabase's image, its passwords, PostgREST", () => {
@@ -86,18 +97,19 @@ describe("the Compose database settings", () => {
     }
   });
 
-  it("give the backend the login requests act on only where its password is set", () => {
-    // Not one of the passwords setup creates: turning DB_ACCESS_MODE=user on is a choice.
-    expect(template.MIKE_DB_USER_PASSWORD ?? "").toBe("");
+  it("make the login requests act on, and give it to the backend, only with the switch", () => {
+    // setup:secrets makes its password with the others; nothing uses it until MIKE_USER_MODE.
+    expect(template.MIKE_DB_USER_PASSWORD).toBe("");
+    expect(template.MIKE_USER_MODE).toBeUndefined();
     for (const env of [older, {}, created]) {
       expect(environment("backend", env).MIKE_USER_DATABASE_URL).toBe("");
       expect(environment("db-roles", env).MIKE_DB_USER_PASSWORD).toBe("");
     }
-    const asUser = { ...created, MIKE_DB_USER_PASSWORD: "user5" };
-    expect(environment("backend", asUser).MIKE_USER_DATABASE_URL).toBe("postgres://mike_user:user5@db:5432/postgres");
-    expect(environment("db-roles", asUser).MIKE_DB_USER_PASSWORD).toBe("user5");
+    const asUser = { ...created, MIKE_USER_MODE: "1" };
+    expect(environment("backend", asUser).MIKE_USER_DATABASE_URL).toBe("postgres://mike_user:user-password@db:5432/postgres");
+    expect(environment("db-roles", asUser).MIKE_DB_USER_PASSWORD).toBe("user-password");
     // The worker's side of a split deployment is not given it.
-    expect(environment("skill-sync", asUser).MIKE_USER_DATABASE_URL).toBeUndefined();
+    for (const service of ["skill-sync", "worker", "user-mode-worker"]) expect(environment(service, asUser).MIKE_USER_DATABASE_URL, service).toBeUndefined();
   });
 
   it("give a new install plain Postgres, connections that are not the owner's, its own sign-in, and nothing of Supabase's", () => {
@@ -125,76 +137,123 @@ describe("the Compose database settings", () => {
     expect(JSON.stringify(environment("skill-sync", created))).not.toMatch(/auth2|accounts4/);
   });
 
-  it("give every service that has the backend's data the same connection, the optional worker included", () => {
-    const lines = source.split("\n").filter((line) => line.includes(" MIKE_DATABASE_URL=")).map((line) => line.replace(/^[\s#]*- /, ""));
-    expect(lines).toHaveLength(3);
-    expect(new Set(lines).size).toBe(1);
+  it("give every service that has the backend's data the same connection, from one definition", () => {
+    expect(source.split("\n").filter((line) => /^\s*-? ?MIKE_DATABASE_URL[=:]/.test(line))).toHaveLength(1);
+    for (const env of [created, older]) {
+      const urls = ["backend", "skill-sync", "worker", "user-mode-worker"].map((service) => environment(service, env).MIKE_DATABASE_URL);
+      expect(new Set(urls).size).toBe(1);
+    }
+    // The worker in a container of its own is the backend's environment, less what only the API reads.
+    const backend = environment("backend", created);
+    for (const service of ["worker", "user-mode-worker"]) {
+      const worker = environment(service, created);
+      expect(worker, service).toEqual(Object.fromEntries(Object.keys(worker).map((name) => [name, backend[name]])));
+      expect(Object.keys(backend).filter((name) => !(name in worker)).sort(), service).toEqual([
+        "API_PUBLIC_URL", "MIKE_AUTH_DATABASE_URL", "MIKE_USER_DATABASE_URL", "PORT", "R2_PUBLIC_ENDPOINT_URL", "S3_PUBLIC_ENDPOINT_URL",
+        "SUPABASE_PUBLIC_URL", "SUPABASE_PUBLISHABLE_KEY", "WORKERS_MODE",
+      ]);
+    }
   });
 
   it("settle the driver themselves, whatever DB_DRIVER either env file has", () => {
     for (const env of [created, older]) {
-      for (const service of ["backend", "skill-sync"]) {
+      for (const service of ["backend", "skill-sync", "worker", "user-mode-worker"]) {
         const container = received(service, { ...env, DB_DRIVER: "postgresql", AUTH_DRIVER: "gotrue" }, { DB_DRIVER: "supabase", AUTH_DRIVER: "nobody" });
         expect(databaseDriver(container), service).toBe(container.MIKE_DATABASE_URL ? "postgres" : "supabase");
         expect(container.DB_DRIVER, service).toBe("");
         expect(authDriver(container), service).toBe(env === created ? "builtin" : "supabase");
       }
     }
-    // The optional worker and sign-in process too.
-    expect(source.match(/^\s*(# +)?- DB_DRIVER=$/gm)).toHaveLength(4);
+    expect(environment("sign-in", created).DB_DRIVER).toBe("");
   });
 
-  // docs/deployment.md, "Sign-in as its own process": what `docker compose
-  // config` makes of the settings .env.example names for it, put through the
-  // same launcher and the same startup checks each container runs.
+  // docs/deployment.md, "Acting as the signed-in user": what `docker compose
+  // config` makes of the one line that turns it on, put through the same
+  // launcher and the same startup checks each container runs.
   describe("with requests acting as their user", () => {
-    const asUser = {
-      ...created,
-      COMPOSE_PROFILES: "user-mode",
-      MIKE_DB_USER_PASSWORD: "user-password",
-      WORKERS_MODE: "none",
-      DB_ACCESS_MODE: "user",
-      SIGN_IN_URL: "http://sign-in:3003",
-    };
+    const asUser = { ...created, MIKE_USER_MODE: "1" };
     const fromFiles = {
-      DB_ACCESS_MODE: "user",
-      SIGN_IN_URL: "http://sign-in:3003",
       TRUST_PROXY_HOPS: "1",
       AUTH_SESSION_SECRET: "s".repeat(64),
       USER_API_KEYS_ENCRYPTION_SECRET: "k".repeat(64),
       DOWNLOAD_SIGNING_SECRET: "d".repeat(64),
     };
     /** What the role's process is started with: the container's environment, less what run-role.sh takes out. */
-    const started = (service: string, roles: Parameters<typeof scopeEnvironment>[0]) => {
-      const container = received(service, asUser, fromFiles);
+    const started = (service: string, roles: Parameters<typeof scopeEnvironment>[0], env: Record<string, string> = asUser) => {
+      const container = received(service, env, fromFiles);
       const before = Object.keys(container);
       scopeEnvironment(roles, container);
       return { env: container, withheld: before.filter((name) => !(name in container)) };
     };
+    const scale = (service: string, env: Record<string, string>) => Number(interpolate(String(services[service].scale), env));
 
-    it("starts the three of them only under the profile, each through the launcher as its own role", () => {
-      for (const [service, role] of [["worker", "worker"], ["sign-in", "sign-in"], ["session-secret", "bootstrap"]] as const) {
-        const definition = services[service] as Service & { profiles: string[]; command?: string[]; entrypoint?: string[] };
-        expect(definition.profiles, service).toContain("user-mode");
-        expect((definition.command ?? definition.entrypoint)!.slice(0, 3), service).toEqual(["bash", "/app/scripts/run-role.sh", role]);
-      }
-      expect((services["sign-in"] as Service & { ports?: unknown }).ports, "sign-in is published nowhere").toBeUndefined();
+    it("is one line in .env: nothing else an operator sets differs from an install without it", () => {
+      expect(Object.keys(asUser).filter((name) => asUser[name as keyof typeof asUser] !== (created as Record<string, string>)[name])).toEqual(["MIKE_USER_MODE"]);
+      const backend = received("backend", asUser, fromFiles);
+      expect(backend).toMatchObject({ DB_ACCESS_MODE: "user", WORKERS_MODE: "none", SIGN_IN_URL: "http://sign-in:3003", STORAGE_BROKER_URL: "http://storage-broker:3002" });
+      // The file decides, whatever either .env says of the same settings.
+      expect(received("backend", { ...asUser, DB_ACCESS_MODE: "service", SIGN_IN_URL: "http://elsewhere" }, { DB_ACCESS_MODE: "service" }))
+        .toMatchObject({ DB_ACCESS_MODE: "user", SIGN_IN_URL: "http://sign-in:3003" });
     });
 
-    it("starts the API with nothing that reads past row-level security or signs anybody in, and it accepts that", () => {
+    it("names sign-in and the storage broker where each listens when nothing says otherwise", () => {
+      // Compose sets neither port: the addresses in docker/user-mode.env are the code's defaults.
+      const file = parseEnv(readFileSync(path.join(repoRoot, "docker/user-mode.env"), "utf8"));
+      const source = (name: string) => readFileSync(path.join(repoRoot, "backend/src", name), "utf8");
+      expect(file).toEqual({ DB_ACCESS_MODE: "user", SIGN_IN_URL: "http://sign-in:3003", STORAGE_BROKER_URL: "http://storage-broker:3002" });
+      expect(source("signIn.ts")).toContain('process.env.SIGN_IN_PORT?.trim() || "3003"');
+      expect(source("storageBroker.ts")).toContain("positiveInteger(process.env.STORAGE_BROKER_PORT, 3002)");
+      for (const service of ["sign-in", "storage-broker"]) {
+        const container = received(service, { ...asUser, SIGN_IN_PORT: "", STORAGE_BROKER_PORT: "" }, fromFiles);
+        expect(container.SIGN_IN_PORT || container.STORAGE_BROKER_PORT || "", service).toBe("");
+      }
+      // Each listens beyond loopback only because nothing but the backend is on its network.
+      expect(environment("sign-in", asUser).SIGN_IN_HOST).toBe("0.0.0.0");
+      expect(environment("storage-broker", asUser).STORAGE_BROKER_HOST).toBe("0.0.0.0");
+      expect(JSON.stringify((services["storage-broker"] as Service & { healthcheck: unknown }).healthcheck)).toContain("127.0.0.1:3002/healthz");
+    });
+
+    it("starts the four of them only with the switch, each through the launcher as its own role", () => {
+      for (const [service, role] of Object.entries(USER_MODE_SERVICES)) {
+        const definition = services[service] as Service & { profiles?: string[]; ports?: unknown };
+        expect(definition.profiles ?? [], service).toEqual([]);
+        for (const env of [created, older, {}, { ...created, MIKE_USER_MODE: "" }]) expect(scale(service, env), service).toBe(0);
+        for (const value of ["1", "true", "yes"]) expect(scale(service, { ...created, MIKE_USER_MODE: value }), service).toBe(1);
+        expect([...(definition.entrypoint ?? []), ...(definition.command ?? [])].join(" "), service).toContain(`bash /app/scripts/run-role.sh ${role} `);
+        expect(definition.ports, `${service} is published nowhere`).toBeUndefined();
+      }
+    });
+
+    it("lets nothing but the backend reach sign-in and the storage broker", () => {
+      const networks = (service: string) => (services[service] as Service & { networks?: string[] }).networks ?? ["default"];
+      for (const service of ["sign-in", "storage-broker"]) expect(networks(service).sort(), service).toEqual(["user-mode-api", "user-mode-data"]);
+      const onApiNetwork = Object.keys(services).filter((service) => networks(service).includes("user-mode-api"));
+      expect(onApiNetwork.sort()).toEqual(["backend", "sign-in", "storage-broker"]);
+      // What those two call, and nothing that calls anything.
+      const onDataNetwork = Object.keys(services).filter((service) => networks(service).includes("user-mode-data"));
+      expect(onDataNetwork.sort()).toEqual(["db", "mailpit", "redis", "sign-in", "storage", "storage-broker"]);
+    });
+
+    it("starts the API with nothing that reads past row-level security, signs anybody in or opens a file, and it accepts that", () => {
       const { env, withheld } = started("backend", ["api"]);
       // The passwords the URLs are made from are in the same .env, which every container is given.
-      const passwords = ["MIKE_DB_OWNER_PASSWORD", "MIKE_DB_APP_PASSWORD", "MIKE_DB_AUTH_PASSWORD", "MIKE_DB_ACCOUNTS_PASSWORD"];
-      for (const name of ["MIKE_DATABASE_URL", "MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL", "AUTH_SESSION_SECRET", ...passwords]) {
+      const passwords = ["MIKE_DB_OWNER_PASSWORD", "MIKE_DB_APP_PASSWORD", "MIKE_DB_AUTH_PASSWORD", "MIKE_DB_ACCOUNTS_PASSWORD", "MIKE_DB_USER_PASSWORD"];
+      const storage = ["S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "DOWNLOAD_SIGNING_SECRET"];
+      for (const name of ["MIKE_DATABASE_URL", "MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL", "AUTH_SESSION_SECRET", ...passwords, ...storage]) {
         expect(withheld, name).toContain(name);
         expect(env[name], name).toBeUndefined();
       }
+      // Compose's own names for the bucket's keys, which the root .env has once setup:secrets ran.
+      const withKeys = started("backend", ["api"], { ...asUser, STORAGE_ACCESS_KEY: "access", STORAGE_SECRET_KEY: "secret" });
+      expect(withKeys.withheld).toEqual(expect.arrayContaining(["STORAGE_ACCESS_KEY", "STORAGE_SECRET_KEY"]));
+      expect(JSON.stringify(withKeys.env)).not.toMatch(/"(access|secret)"/);
       expect(env.MIKE_USER_DATABASE_URL).toBe("postgres://mike_user:user-password@db:5432/postgres");
-      expect(env.SIGN_IN_URL).toBe("http://sign-in:3003");
       expect(() => assertRoleSecrets("api", env)).not.toThrow();
+      expect(() => assertStorageBrokerSeparation(["api"], env)).not.toThrow();
       expect(() => validateRuntimeConfiguration(env)).not.toThrow();
       // Had the launcher not taken them out, the API would refuse to start.
       expect(() => validateRuntimeConfiguration(received("backend", asUser, fromFiles))).toThrow(/must not be set for the API/);
+      expect(() => assertStorageBrokerSeparation(["api"], received("backend", asUser, fromFiles))).toThrow(/S3_SECRET_ACCESS_KEY must not be set for the API/);
     });
 
     it("starts the sign-in process with the accounts' logins and the secret, and no login to the data", () => {
@@ -204,16 +263,28 @@ describe("the Compose database settings", () => {
       expect(env.MIKE_AUTH_DATABASE_URL).toContain("mike_auth:");
       expect(env.MIKE_ACCOUNTS_DATABASE_URL).toContain("mike_accounts:");
       expect(env.TRUST_PROXY_HOPS).toBe("1");
-      // Its own address, which the shared .env has for the API, is not for it:
-      // it would pass sign-in on to itself.
-      expect(env.SIGN_IN_URL).toBeUndefined();
       expect(signInUrl(env)).toBeNull();
       expect(() => assertRoleSecrets("sign-in", env)).not.toThrow();
       expect(signInConfigurationErrors(env)).toEqual([]);
     });
 
+    it("starts the storage broker with the bucket's keys and the login that acts as a user, and nothing else of the database", () => {
+      const { env } = started("storage-broker", ["storage-broker"], { ...asUser, STORAGE_ACCESS_KEY: "access", STORAGE_SECRET_KEY: "secret" });
+      expect(env).toMatchObject({
+        S3_ACCESS_KEY_ID: "access", S3_SECRET_ACCESS_KEY: "secret", S3_ENDPOINT_URL: "http://storage:9000",
+        DOWNLOAD_SIGNING_SECRET: fromFiles.DOWNLOAD_SIGNING_SECRET, AUTH_DRIVER: "builtin", STORAGE_BROKER_HOST: "0.0.0.0",
+        MIKE_USER_DATABASE_URL: "postgres://mike_user:user-password@db:5432/postgres",
+      });
+      // Browsers are sent to the same address the backend would have signed for.
+      expect(env.S3_PUBLIC_ENDPOINT_URL).toBe(environment("backend", asUser).S3_PUBLIC_ENDPOINT_URL);
+      for (const name of ["MIKE_DATABASE_URL", "MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL", "AUTH_SESSION_SECRET", "SUPABASE_SECRET_KEY", "MIKE_DB_OWNER_PASSWORD", "USER_API_KEYS_ENCRYPTION_SECRET"]) {
+        expect(env[name], name).toBeUndefined();
+      }
+      expect(() => assertRoleSecrets("storage-broker", env)).not.toThrow();
+    });
+
     it("starts the worker with the login to the data and no session secret", () => {
-      const { env } = started("worker", ["worker"]);
+      const { env } = started("user-mode-worker", ["worker"]);
       expect(env.MIKE_DATABASE_URL).toContain("mike_app:");
       expect(env.MIKE_ACCOUNTS_DATABASE_URL).toContain("mike_accounts:");
       expect(env.AUTH_SESSION_SECRET).toBeUndefined();
@@ -222,21 +293,48 @@ describe("the Compose database settings", () => {
       expect(() => validateWorkerConfiguration(env)).not.toThrow();
     });
 
-    it("has the owner register the session secret before either process that needs it starts", () => {
-      const { env } = started("session-secret", ["bootstrap"]);
+    it("has the owner register the session secret before any process that needs it starts", () => {
+      const { env } = started("user-mode-setup", ["bootstrap"]);
       expect(env.AUTH_SESSION_SECRET).toBe(fromFiles.AUTH_SESSION_SECRET);
       expect(env.DATABASE_URL).toBe("postgres://postgres@db:5432/postgres");
       const waits = (service: string) => Object.keys((services[service] as Service & { depends_on: Record<string, unknown> }).depends_on);
-      expect(waits("sign-in")).toContain("session-secret");
-      expect(waits("backend")).toEqual(expect.arrayContaining(["session-secret", "sign-in", "worker"]));
+      for (const service of ["sign-in", "storage-broker"]) expect(waits(service), service).toContain("user-mode-setup");
+      expect(waits("backend")).toEqual(expect.arrayContaining(Object.keys(USER_MODE_SERVICES)));
     });
 
-    it("leaves an install without the profile exactly as it was", () => {
-      const container = received("backend", created, {});
-      expect(container.SIGN_IN_URL).toBeUndefined();
-      expect(container.MIKE_USER_DATABASE_URL ?? "").toBe("");
-      const optional = (services.backend as Service & { depends_on: Record<string, { required?: boolean }> }).depends_on;
-      for (const service of ["session-secret", "sign-in", "worker"]) expect(optional[service].required, service).toBe(false);
+    // The one-shot's own script, with a stand-in for the launcher it ends in.
+    it.skipIf(process.platform === "win32").each<[string, Record<string, string>, RegExp | null]>([
+      ["a new install with the switch", asUser, null],
+      ["an install on the bundled Supabase", { ...older, MIKE_USER_MODE: "1" }, /MIKE_USER_MODE is for an install on plain Postgres[\s\S]*Remove MIKE_USER_MODE from \.env/],
+      ["one from before setup:secrets made the login's password", { ...created, MIKE_DB_USER_PASSWORD: "", MIKE_USER_MODE: "1" }, /MIKE_DB_USER_PASSWORD is empty in \.env\. Run: npm run setup:secrets/],
+      ["a worker asked for inside the backend as well", { ...asUser, WORKERS_MODE: "thread" }, /WORKERS_MODE=thread in \.env[\s\S]*remove that line/],
+    ])("user-mode-setup, on %s", (_, env, refusal) => {
+      const [script] = services["user-mode-setup"].command!;
+      expect(services["user-mode-setup"].entrypoint).toEqual(["bash", "-c"]);
+      const result = spawnSync("bash", ["-c", script.replace(/\$\$/g, "$").replace("exec bash /app/scripts/run-role.sh", "echo would run:")], {
+        env: { PATH: process.env.PATH ?? "", ...environment("user-mode-setup", env) },
+        encoding: "utf8",
+      });
+      if (refusal === null) {
+        expect(result).toMatchObject({ status: 0, stderr: "", stdout: "would run: bootstrap bash /app/scripts/migrate.sh session-secret\n" });
+      } else {
+        expect(result.status).toBe(1);
+        expect(result.stderr).toMatch(refusal);
+        expect(result.stderr).not.toMatch(/owner1|user-password/);
+      }
+    });
+
+    it("leaves an install without the switch as it was: no such container, setting or file", () => {
+      for (const env of [created, older]) {
+        const container = received("backend", env, {});
+        for (const name of ["DB_ACCESS_MODE", "SIGN_IN_URL", "STORAGE_BROKER_URL"]) expect(container[name], name).toBeUndefined();
+        expect(container.MIKE_USER_DATABASE_URL).toBe("");
+        // Empty is what the backend reads as its default, a thread of its own.
+        expect(container.WORKERS_MODE).toBe("");
+        expect(received("backend", { ...env, WORKERS_MODE: "inline" }, {}).WORKERS_MODE).toBe("inline");
+        // A mode chosen in an env file is still that file's to choose.
+        expect(received("backend", env, { DB_ACCESS_MODE: "user" }).DB_ACCESS_MODE).toBe("user");
+      }
     });
   });
 

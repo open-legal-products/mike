@@ -433,7 +433,8 @@ describe("secrets by role", () => {
       ["docker-compose.yml", /run-role\.sh storage-cors node \/storage-cors\.mjs/],
       ["docker-compose.yml", /run-role\.sh", "worker", "node", "dist\/worker\.js"\]/],
       ["docker-compose.yml", /run-role\.sh", "sign-in", "node", "--enable-source-maps", "dist\/signIn\.js"\]/],
-      ["docker-compose.yml", /run-role\.sh", "bootstrap", "bash", "\/app\/scripts\/migrate\.sh", "session-secret"\]/],
+      ["docker-compose.yml", /run-role\.sh", "storage-broker", "node", "--enable-source-maps", "dist\/storageBroker\.js"\]/],
+      ["docker-compose.yml", /exec bash \/app\/scripts\/run-role\.sh bootstrap bash \/app\/scripts\/migrate\.sh session-secret$/m],
       ["backend/scripts/vercel-start.sh", /"\$run_role" bootstrap bash "\$app_dir\/scripts\/migrate\.sh" up/],
       ["backend/scripts/vercel-start.sh", /"\$run_role" bootstrap node scripts\/vercel-admin-user\.mjs/],
       ["backend/scripts/vercel-start.sh", /exec bash "\$run_role" serving node --enable-source-maps dist\/index\.js/],
@@ -451,7 +452,7 @@ describe("secrets by role", () => {
     for (const file of ["backend/Dockerfile", "docker-compose.yml", "backend/scripts/vercel-start.sh"]) {
       const bare = (read(file) ?? "")
         .split("\n")
-        .filter((text) => /\bnode\b.*\bdist\/(?:index|worker|signIn|jobs\/)|npm", "(?:start|run)|node \/storage-cors/.test(text))
+        .filter((text) => /\bnode\b.*\bdist\/(?:index|worker|signIn|storageBroker|jobs\/)|npm", "(?:start|run)|node \/storage-cors/.test(text))
         .filter((text) => !/run-role|run_role/.test(text))
         .filter((text) => !/^\s*#(?!\s+command:)/.test(text));
       expect(bare, file).toEqual([]);

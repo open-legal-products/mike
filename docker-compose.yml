@@ -21,6 +21,71 @@
 # start the database without them, with Supabase's published demo secret, or
 # with keys the secret did not sign. Don't change one without the others.
 
+# The env files every container of the backend's image is given. The launcher
+# (scripts/run-role.sh) starts each process without the secrets its role does
+# not read. Needs Compose 2.24+.
+x-env-files: &env-files
+  - path: ./backend/.env
+    required: false
+  - path: .env
+    required: false
+
+# The object store, for everything that reads or writes files. Each setting
+# twice: a backend image from before the S3_* names (a pinned MIKE_IMAGE_TAG)
+# reads only the R2_* ones.
+x-storage: &storage-environment
+  S3_ENDPOINT_URL: http://storage:9000
+  R2_ENDPOINT_URL: http://storage:9000
+  S3_ACCESS_KEY_ID: ${STORAGE_ACCESS_KEY:-rustfsadmin}
+  R2_ACCESS_KEY_ID: ${STORAGE_ACCESS_KEY:-rustfsadmin}
+  S3_SECRET_ACCESS_KEY: ${STORAGE_SECRET_KEY:-rustfsadmin}
+  R2_SECRET_ACCESS_KEY: ${STORAGE_SECRET_KEY:-rustfsadmin}
+  S3_BUCKET_NAME: mike
+  R2_BUCKET_NAME: mike
+
+# The storage URL BROWSERS reach for direct uploads/downloads. The default
+# only works when the app is opened on this machine; for any other host set
+# it to a public (https under an https front end) URL that reaches the
+# storage service. See docs/deployment.md.
+x-storage-public: &storage-public-environment
+  S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-${R2_PUBLIC_ENDPOINT_URL:-http://localhost:${STORAGE_PORT:-9000}}}
+  R2_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_ENDPOINT_URL:-${R2_PUBLIC_ENDPOINT_URL:-http://localhost:${STORAGE_PORT:-9000}}}
+
+# The backend's own login on a new install's Postgres. Set, the data goes that
+# way and the Supabase values are not used; empty, it goes through PostgREST.
+# These decide, whatever DB_DRIVER or AUTH_DRIVER an env file has.
+x-data: &data-environment
+  DB_DRIVER: ""
+  AUTH_DRIVER: ${MIKE_POSTGRES_IMAGE:+builtin}
+  MIKE_DATABASE_URL: ${MIKE_POSTGRES_IMAGE:+postgres://mike_app:${MIKE_DB_APP_PASSWORD}@db:5432/postgres}
+  SUPABASE_URL: http://gateway:8001
+  SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
+
+# What the backend and a worker in a container of its own both run with: one
+# definition, so that a job behaves the same wherever it runs.
+x-serving: &serving-environment
+  <<: [*data-environment, *storage-environment]
+  NODE_ENV: ${NODE_ENV:-development}
+  FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+  # What deletes an account (docs/plain-postgres.md, "Three logins").
+  MIKE_ACCOUNTS_DATABASE_URL: ${MIKE_POSTGRES_IMAGE:+postgres://mike_accounts:${MIKE_DB_ACCOUNTS_PASSWORD}@db:5432/postgres}
+  # Local Ollama running on the host. Override OLLAMA_MODEL to change the tag.
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+  # Durable job queues: fresh compose installs run BullMQ-on-Redis for
+  # everything (conversion + extraction async, instant delivery for
+  # background jobs). Deployments without Redis fall back to the
+  # Postgres queue; these flags are compose-level so in-place upgrades
+  # of non-compose installs see no behavior change.
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+  ASYNC_DOCUMENT_CONVERSION: ${ASYNC_DOCUMENT_CONVERSION:-true}
+  ASYNC_TABULAR_EXTRACTION: ${ASYNC_TABULAR_EXTRACTION:-true}
+
+# MIKE_USER_MODE=1 in .env is the one switch for requests acting as their user
+# (docs/deployment.md, "Turning it on"): the backend is then given
+# docker/user-mode.env and the four services below. The login they act on:
+x-user-login: &user-login-environment
+  MIKE_USER_DATABASE_URL: ${MIKE_USER_MODE:+postgres://mike_user:${MIKE_DB_USER_PASSWORD:-}@db:5432/postgres}
+
 services:
   # --- One-shot: refuse to start a database that does not fit the settings, such
   # as an empty one where the volume holds an older install's data
@@ -53,6 +118,7 @@ services:
   # roles, the `auth` schema, auth.uid, etc.) for older ones.
   db:
     image: *db-image
+    networks: [default, user-mode-data]
     ports:
       # ponytail: infra ports bind loopback only — reachable from the host for
       # debugging, never from the internet. Compose networking is unaffected, so
@@ -269,6 +335,9 @@ services:
       MIGRATIONS_DIR: /app/migrations
       # adopt-ledger.sh (pre-ledger volumes) runs migrate.sh from here too.
       MIGRATE_SH: /app/scripts/migrate.sh
+      # Registered with the request gate when .env has one (DB_ACCESS_MODE=user
+      # through Supabase); only its hash is kept.
+      SUPABASE_GATE_SECRET: ${SUPABASE_GATE_SECRET:-}
     entrypoint: ["bash", "-c"]
     command:
       - |
@@ -306,6 +375,7 @@ services:
   # .env, which name this until you put your own mail server there.
   mailpit:
     image: axllent/mailpit:latest
+    networks: [default, user-mode-data]
     ports:
       # Loopback only: the inbox exposes auth + password-reset links.
       - "127.0.0.1:${MAILPIT_PORT:-8025}:8025" # web inbox
@@ -332,7 +402,8 @@ services:
       MIKE_DB_AUTH_PASSWORD: ${MIKE_DB_AUTH_PASSWORD:-}
       MIKE_DB_APP_PASSWORD: ${MIKE_DB_APP_PASSWORD:-}
       MIKE_DB_ACCOUNTS_PASSWORD: ${MIKE_DB_ACCOUNTS_PASSWORD:-}
-      MIKE_DB_USER_PASSWORD: ${MIKE_DB_USER_PASSWORD:-}
+      # The login requests act on (mike_user), made only with MIKE_USER_MODE.
+      MIKE_DB_USER_PASSWORD: ${MIKE_USER_MODE:+${MIKE_DB_USER_PASSWORD:-}}
       MIKE_DB_USER_CONNECTION_LIMIT: ${MIKE_DB_USER_CONNECTION_LIMIT:-}
     entrypoint: ["bash", "-c"]
     # An image from before the built-in sign-in has no such files. Its backend
@@ -367,6 +438,7 @@ services:
   # --- S3-compatible object storage (RustFS, MinIO alternative).
   storage:
     image: rustfs/rustfs:latest
+    networks: [default, user-mode-data]
     ports:
       # Loopback only. The root credentials are STORAGE_ACCESS_KEY and
       # STORAGE_SECRET_KEY from the compose-root .env (npm run setup:secrets).
@@ -436,11 +508,7 @@ services:
   storage-cors:
     build: *backend-build
     image: *backend-image
-    env_file:
-      - path: ./backend/.env
-        required: false
-      - path: .env
-        required: false
+    env_file: *env-files
     environment:
       - NODE_ENV=${NODE_ENV:-development}
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
@@ -488,6 +556,7 @@ services:
   # AOF persistence is on so queued jobs survive a Redis restart.
   redis:
     image: redis:7-alpine
+    networks: [default, user-mode-data]
     command: ["redis-server", "--appendonly", "yes"]
     ports:
       # Loopback only — debugging convenience, never internet-reachable.
@@ -505,31 +574,9 @@ services:
   skill-sync:
     build: *backend-build
     image: *backend-image
-    env_file:
-      - path: ./backend/.env
-        required: false
-      - path: .env
-        required: false
+    env_file: *env-files
     environment:
-      # The backend's own login on a new install's Postgres. Set, the data goes
-      # that way and the Supabase values below are not used; empty, it goes
-      # through PostgREST. The backend and the worker have the same three lines:
-      # they decide, whatever DB_DRIVER or AUTH_DRIVER an env file has.
-      - DB_DRIVER=
-      - AUTH_DRIVER=${MIKE_POSTGRES_IMAGE:+builtin}
-      - MIKE_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_app:${MIKE_DB_APP_PASSWORD}@db:5432/postgres}
-      - SUPABASE_URL=http://gateway:8001
-      - SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY:-}
-      # Each storage setting twice: a backend image from before the S3_*
-      # names (a pinned MIKE_IMAGE_TAG) reads only the R2_* ones.
-      - S3_ENDPOINT_URL=http://storage:9000
-      - R2_ENDPOINT_URL=http://storage:9000
-      - S3_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
-      - R2_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
-      - S3_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
-      - R2_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
-      - S3_BUCKET_NAME=mike
-      - R2_BUCKET_NAME=mike
+      <<: [*data-environment, *storage-environment]
     # Started with the skill-sync role's secrets only (database, storage and
     # the GitHub token): no model provider key, no signing or encryption key.
     command: ["bash", "/app/scripts/run-role.sh", "skill-sync", "npm", "run", "sync:skills"]
@@ -567,61 +614,32 @@ services:
         required: false
       - path: .env
         required: false
+      # Read last, so it decides. No such file without MIKE_USER_MODE.
+      - path: ./docker/user-mode${MIKE_USER_MODE:+.env}
+        required: false
     environment:
       # Topology + local Supabase wiring (override .env placeholders).
-      - PORT=3001
-      - NODE_ENV=${NODE_ENV:-development}
-      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
-      - API_PUBLIC_URL=${API_PUBLIC_URL:-http://localhost:3000/api}
-      - DB_DRIVER=
-      - AUTH_DRIVER=${MIKE_POSTGRES_IMAGE:+builtin}
-      - MIKE_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_app:${MIKE_DB_APP_PASSWORD}@db:5432/postgres}
-      # What signs people in, and what deletes an account (docs/plain-postgres.md,
-      # "Three logins"). The rest of the sign-in's settings are in the env files.
-      - MIKE_AUTH_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_auth:${MIKE_DB_AUTH_PASSWORD}@db:5432/postgres}
-      - MIKE_ACCOUNTS_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_accounts:${MIKE_DB_ACCOUNTS_PASSWORD}@db:5432/postgres}
-      # Only where requests act as their user (DB_ACCESS_MODE=user in
-      # backend/.env; docs/deployment.md, "Acting as the signed-in user").
-      - MIKE_USER_DATABASE_URL=${MIKE_DB_USER_PASSWORD:+postgres://mike_user:${MIKE_DB_USER_PASSWORD}@db:5432/postgres}
-      # Only an older install uses the four SUPABASE_ settings.
-      - SUPABASE_URL=http://gateway:8001
+      <<: [*serving-environment, *storage-public-environment, *user-login-environment]
+      PORT: "3001"
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-http://localhost:3000/api}
+      # What signs people in. The rest of the sign-in's settings are in the
+      # env files.
+      MIKE_AUTH_DATABASE_URL: ${MIKE_POSTGRES_IMAGE:+postgres://mike_auth:${MIKE_DB_AUTH_PASSWORD}@db:5432/postgres}
       # Where BROWSERS reach Auth (the gateway's public listener). The
-      # backend sends them there to start Google sign-in; gateway:8001 above
-      # resolves only inside this network.
-      - SUPABASE_PUBLIC_URL=${SUPABASE_PUBLIC_URL:-http://localhost:54321}
-      - SUPABASE_PUBLISHABLE_KEY=${SUPABASE_PUBLISHABLE_KEY:-}
-      - SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY:-}
-      - S3_ENDPOINT_URL=http://storage:9000
-      - R2_ENDPOINT_URL=http://storage:9000
-      # The storage URL BROWSERS reach for direct uploads/downloads. The
-      # default only works when the app is opened on this machine; for any
-      # other host set it to a public (https under an https front end) URL
-      # that reaches the storage service. See docs/deployment.md.
-      - S3_PUBLIC_ENDPOINT_URL=${S3_PUBLIC_ENDPOINT_URL:-${R2_PUBLIC_ENDPOINT_URL:-http://localhost:${STORAGE_PORT:-9000}}}
-      - R2_PUBLIC_ENDPOINT_URL=${S3_PUBLIC_ENDPOINT_URL:-${R2_PUBLIC_ENDPOINT_URL:-http://localhost:${STORAGE_PORT:-9000}}}
-      - S3_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
-      - R2_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
-      - S3_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
-      - R2_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
-      - S3_BUCKET_NAME=mike
-      - R2_BUCKET_NAME=mike
-      # Local Ollama running on the host. Override OLLAMA_MODEL to change the tag.
-      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
-      # Durable job queues: fresh compose installs run BullMQ-on-Redis for
-      # everything (conversion + extraction async, instant delivery for
-      # background jobs). Deployments without Redis fall back to the
-      # Postgres queue; these flags are compose-level so in-place upgrades
-      # of non-compose installs see no behavior change.
-      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
-      - ASYNC_DOCUMENT_CONVERSION=${ASYNC_DOCUMENT_CONVERSION:-true}
-      - ASYNC_TABULAR_EXTRACTION=${ASYNC_TABULAR_EXTRACTION:-true}
+      # backend sends them there to start Google sign-in; gateway:8001
+      # resolves only inside this network. Only an older install uses the
+      # SUPABASE_ settings.
+      SUPABASE_PUBLIC_URL: ${SUPABASE_PUBLIC_URL:-http://localhost:54321}
+      SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
       # Background workers run in a worker_thread inside this container by
-      # default (off the HTTP event loop). To move them to their own
-      # container/machine, set WORKERS_MODE=none and COMPOSE_PROFILES=worker
-      # in .env, which starts the `worker` service below.
-      - WORKERS_MODE=${WORKERS_MODE:-thread}
+      # default (off the HTTP event loop; empty means that). To move them to
+      # their own container, set WORKERS_MODE=none and COMPOSE_PROFILES=worker
+      # in .env, which starts the `worker` service below. MIKE_USER_MODE does
+      # both itself.
+      WORKERS_MODE: ${WORKERS_MODE:-${MIKE_USER_MODE:+none}}
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks: [default, user-mode-api]
     depends_on:
       skill-sync:
         condition: service_completed_successfully
@@ -631,16 +649,15 @@ services:
         condition: service_started
       redis:
         condition: service_healthy
-      # Only with COMPOSE_PROFILES=user-mode (below).
-      session-secret:
+      # None of these four exists without MIKE_USER_MODE.
+      user-mode-setup:
         condition: service_completed_successfully
-        required: false
       sign-in:
         condition: service_started
-        required: false
-      worker:
+      storage-broker:
+        condition: service_healthy
+      user-mode-worker:
         condition: service_started
-        required: false
     restart: unless-stopped
 
   # --- Optional: dedicated worker process ("async computer" mode).
@@ -650,37 +667,13 @@ services:
   # work runs exactly once. Scale-out is safe by construction: BullMQ
   # partitions per connection and the DB queue claims with FOR UPDATE SKIP
   # LOCKED, so replicas divide jobs, never duplicate them.
-  worker:
-    profiles: [worker, user-mode]
+  worker: &worker
+    profiles: [worker]
     build: *backend-build
     image: *backend-image
     command: ["bash", "/app/scripts/run-role.sh", "worker", "node", "dist/worker.js"]
-    env_file:
-      - path: ./backend/.env
-        required: false
-      - path: .env
-        required: false
-    environment:
-      - NODE_ENV=${NODE_ENV:-development}
-      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
-      - DB_DRIVER=
-      - AUTH_DRIVER=${MIKE_POSTGRES_IMAGE:+builtin}
-      - MIKE_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_app:${MIKE_DB_APP_PASSWORD}@db:5432/postgres}
-      - MIKE_ACCOUNTS_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_accounts:${MIKE_DB_ACCOUNTS_PASSWORD}@db:5432/postgres}
-      - SUPABASE_URL=http://gateway:8001
-      - SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY:-}
-      - S3_ENDPOINT_URL=http://storage:9000
-      - R2_ENDPOINT_URL=http://storage:9000
-      - S3_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
-      - R2_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
-      - S3_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
-      - R2_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
-      - S3_BUCKET_NAME=mike
-      - R2_BUCKET_NAME=mike
-      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
-      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
-      - ASYNC_DOCUMENT_CONVERSION=${ASYNC_DOCUMENT_CONVERSION:-true}
-      - ASYNC_TABULAR_EXTRACTION=${ASYNC_TABULAR_EXTRACTION:-true}
+    env_file: *env-files
+    environment: *serving-environment
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -690,70 +683,102 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # --- Only with COMPOSE_PROFILES=user-mode, on a new install: requests act as
-  # their user, and the API holds nothing that reads past row-level security or
-  # signs anybody in (docs/deployment.md, "Sign-in as its own process"). Beside
-  # the worker above, in .env:
-  #   COMPOSE_PROFILES=user-mode
-  #   MIKE_DB_USER_PASSWORD=<openssl rand -hex 24>
-  #   WORKERS_MODE=none
-  #   DB_ACCESS_MODE=user
-  #   SIGN_IN_URL=http://sign-in:3003
-  #
-  # One-shot: tell the database the secret a session's token is sealed with, so
-  # that it can find a session from the token itself. The owner's to do.
-  session-secret:
-    profiles: [user-mode]
+  # --- The four services of MIKE_USER_MODE. First the same worker, so that
+  # the backend holds no login that reads past row-level security.
+  user-mode-worker:
+    <<: *worker
+    profiles: []
+    scale: 0${MIKE_USER_MODE:+1}
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      # Nothing of the mode starts on an install it refuses.
+      user-mode-setup:
+        condition: service_completed_successfully
+
+  # One-shot, safe on every start: registers the session secret with the
+  # database as its owner, or says why this install cannot have the mode.
+  user-mode-setup:
+    scale: 0${MIKE_USER_MODE:+1}
     build: *backend-build
     image: *backend-image
-    env_file:
-      - path: ./backend/.env
-        required: false
-      - path: .env
-        required: false
+    env_file: *env-files
     environment:
       DATABASE_URL: postgres://postgres@db:5432/postgres
       PGPASSWORD: ${MIKE_DB_OWNER_PASSWORD:-postgres}
-    entrypoint: ["bash", "/app/scripts/run-role.sh", "bootstrap", "bash", "/app/scripts/migrate.sh", "session-secret"]
+      PLAIN_POSTGRES: ${MIKE_POSTGRES_IMAGE:+1}
+      WORKERS_MODE: ${WORKERS_MODE:-}
+      HAS_USER_PASSWORD: ${MIKE_DB_USER_PASSWORD:+1}
+    entrypoint: ["bash", "-c"]
+    command:
+      - |
+        refuse() { echo "user-mode-setup: $$1" >&2; exit 1; }
+        [ -n "$$PLAIN_POSTGRES" ] || refuse "MIKE_USER_MODE is for an install on plain Postgres with the built-in sign-in, and this one runs the bundled Supabase. Remove MIKE_USER_MODE from .env. For this kind, see the Supabase list under \"Turning it on\" in docs/deployment.md."
+        [ -n "$$HAS_USER_PASSWORD" ] || refuse "MIKE_DB_USER_PASSWORD is empty in .env. Run: npm run setup:secrets"
+        case "$$WORKERS_MODE" in "" | none) ;; *) refuse "WORKERS_MODE=$$WORKERS_MODE in .env. With MIKE_USER_MODE the worker runs in a container of its own: remove that line." ;; esac
+        exec bash /app/scripts/run-role.sh bootstrap bash /app/scripts/migrate.sh session-secret
     depends_on:
       db-init:
         condition: service_completed_successfully
     restart: "no"
 
-  # The sign-in routes, in a process of their own: the only one that holds the
-  # logins to the accounts and the session secret. Published nowhere: the
-  # backend passes `/auth` on to it, and it believes what the backend says of
-  # the caller's address, so nothing else may reach it.
+  # The only process that holds the accounts' logins and the session secret.
+  # It believes what its caller says of the visitor's address, so only the
+  # backend may reach it: published nowhere, and off the default network.
   sign-in:
-    profiles: [user-mode]
+    scale: 0${MIKE_USER_MODE:+1}
     build: *backend-build
     image: *backend-image
     command: ["bash", "/app/scripts/run-role.sh", "sign-in", "node", "--enable-source-maps", "dist/signIn.js"]
-    env_file:
-      - path: ./backend/.env
-        required: false
-      - path: .env
-        required: false
+    env_file: *env-files
     environment:
-      - NODE_ENV=${NODE_ENV:-development}
-      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
-      - API_PUBLIC_URL=${API_PUBLIC_URL:-http://localhost:3000/api}
-      - DB_DRIVER=
-      - AUTH_DRIVER=builtin
-      - DB_ACCESS_MODE=user
-      - MIKE_USER_DATABASE_URL=${MIKE_DB_USER_PASSWORD:+postgres://mike_user:${MIKE_DB_USER_PASSWORD}@db:5432/postgres}
-      - MIKE_AUTH_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_auth:${MIKE_DB_AUTH_PASSWORD}@db:5432/postgres}
-      - MIKE_ACCOUNTS_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_accounts:${MIKE_DB_ACCOUNTS_PASSWORD}@db:5432/postgres}
-      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
-      - SIGN_IN_HOST=0.0.0.0
-      - SIGN_IN_PORT=3003
+      <<: *user-login-environment
+      NODE_ENV: ${NODE_ENV:-development}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-http://localhost:3000/api}
+      DB_DRIVER: ""
+      AUTH_DRIVER: builtin
+      DB_ACCESS_MODE: user
+      MIKE_AUTH_DATABASE_URL: ${MIKE_POSTGRES_IMAGE:+postgres://mike_auth:${MIKE_DB_AUTH_PASSWORD}@db:5432/postgres}
+      MIKE_ACCOUNTS_DATABASE_URL: ${MIKE_POSTGRES_IMAGE:+postgres://mike_accounts:${MIKE_DB_ACCOUNTS_PASSWORD}@db:5432/postgres}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      SIGN_IN_HOST: 0.0.0.0
       # The backend is the one proxy in front of it, whatever is in front of that.
-      - TRUST_PROXY_HOPS=1
+      TRUST_PROXY_HOPS: "1"
+    networks: [user-mode-api, user-mode-data]
     depends_on:
-      session-secret:
+      user-mode-setup:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+    restart: unless-stopped
+
+  # Holds the bucket's keys in the backend's place, and asks the database as
+  # the signed-in user before it touches an object. Reached like sign-in.
+  storage-broker:
+    scale: 0${MIKE_USER_MODE:+1}
+    build: *backend-build
+    image: *backend-image
+    command: ["bash", "/app/scripts/run-role.sh", "storage-broker", "node", "--enable-source-maps", "dist/storageBroker.js"]
+    env_file: *env-files
+    environment:
+      <<: [*storage-environment, *storage-public-environment, *user-login-environment]
+      NODE_ENV: ${NODE_ENV:-development}
+      AUTH_DRIVER: builtin
+      STORAGE_BROKER_HOST: 0.0.0.0
+    networks: [user-mode-api, user-mode-data]
+    depends_on:
+      user-mode-setup:
+        condition: service_completed_successfully
+      createbucket:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     restart: unless-stopped
 
   frontend:
@@ -803,6 +828,14 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+
+networks:
+  default: {}
+  # Sign-in and the storage broker are on these two only: the backend calls
+  # them on the first, and they reach the database, Redis, mail and storage on
+  # the second.
+  user-mode-api: {}
+  user-mode-data: {}
 
 volumes:
   db_data:
