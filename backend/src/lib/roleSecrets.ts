@@ -405,8 +405,13 @@ export function withheldSecrets(
   const bypassing = actsAsUsersAlone
     ? new Set(PRIVILEGED_DATABASE_SECRETS.filter((name) => !(builtin && !signedInElsewhere && SIGN_IN_LOGINS.includes(name))))
     : null;
+  // No secret, but the API's setting: the process it names would otherwise
+  // take itself for an API beside a sign-in process, and one environment
+  // file serves both.
+  const isSignIn = roles.includes(SIGN_IN) && !roles.includes("api");
   return Object.keys(env)
     .filter((name) => {
+      if (isSignIn && name === "SIGN_IN_URL") return true;
       if (brokered?.has(name) && !roles.includes(BROKER)) return true;
       if (signedInElsewhere?.has(name) || bypassing?.has(name)) return true;
       const allowed = granted(name, roles);

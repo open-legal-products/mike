@@ -10,7 +10,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse as parseEnv } from "dotenv";
 import { parse as parseYaml } from "yaml";
-import { authDriver } from "../lib/auth/driver";
+import { authDriver, signInUrl } from "../lib/auth/driver";
 import { databaseDriver } from "../lib/db/driver";
 import { signInConfigurationErrors } from "../lib/auth/signInProcess";
 import { assertRoleSecrets, scopeEnvironment } from "../lib/roleSecrets";
@@ -204,6 +204,10 @@ describe("the Compose database settings", () => {
       expect(env.MIKE_AUTH_DATABASE_URL).toContain("mike_auth:");
       expect(env.MIKE_ACCOUNTS_DATABASE_URL).toContain("mike_accounts:");
       expect(env.TRUST_PROXY_HOPS).toBe("1");
+      // Its own address, which the shared .env has for the API, is not for it:
+      // it would pass sign-in on to itself.
+      expect(env.SIGN_IN_URL).toBeUndefined();
+      expect(signInUrl(env)).toBeNull();
       expect(() => assertRoleSecrets("sign-in", env)).not.toThrow();
       expect(signInConfigurationErrors(env)).toEqual([]);
     });

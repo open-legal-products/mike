@@ -276,9 +276,17 @@ data_api() {
     # holds, which is what somebody would take to the data API themselves.
     token=$(node -e '
         const { cookies } = JSON.parse(require("fs").readFileSync(process.env.STATE, "utf8"));
-        const chunks = cookies.filter(([name]) => /auth-token(\.\d+)?$/.test(name)).sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }));
-        const value = chunks.map(([, chunk]) => decodeURIComponent(chunk)).join("").replace(/^base64-/, "");
-        process.stdout.write(JSON.parse(Buffer.from(value, "base64url").toString("utf8")).access_token ?? "");')
+        const whole = new Map();
+        for (const [name, chunk] of [...cookies].sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }))) {
+            const base = name.replace(/\.\d+$/, "");
+            whole.set(base, (whole.get(base) ?? "") + decodeURIComponent(chunk));
+        }
+        for (const value of whole.values()) {
+            try {
+                const { access_token } = JSON.parse(Buffer.from(value.replace(/^base64-/, ""), "base64url").toString("utf8"));
+                if (access_token) process.stdout.write(access_token);
+            } catch { /* another cookie */ }
+        }')
     [ -n "$token" ] || fail "the web app's cookie holds no access token"
     for who in nobody account; do
         for path in / '/projects?select=id' '/user_profiles?select=user_id' /rpc/get_projects_overview; do
