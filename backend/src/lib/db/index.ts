@@ -68,7 +68,7 @@ export function defineLogin(
     verify: () => retried(async () => {
       await open().verify();
       await assertSameDatabase(open(), purpose);
-    }),
+    }, pause, purpose),
   };
 }
 
@@ -104,21 +104,39 @@ export async function verifyDatabase(wait = pause): Promise<void> {
   if (databaseDriver() !== "postgres") return;
   // An API that was given only the login its requests act on has no runtime
   // role to check; that login has its own check (./userLogin.ts).
-  if (holdsDataLogin() || dbAccessMode() !== "user") await retried(() => directDb().verify(), wait);
+  if (holdsDataLogin() || dbAccessMode() !== "user") await retried(() => directDb().verify(), wait, DATA_LOGIN);
 }
 
 /** A database that does not answer yet gets a short retry window, as the document-lifecycle check gives it. */
-async function retried(check: () => Promise<void>, wait = pause): Promise<void> {
+async function retried(check: () => Promise<void>, wait = pause, login?: Pick<LoginPurpose, "variable" | "actsAsUser">): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await check();
     } catch (error) {
       const code = (error as { code?: unknown } | null)?.code;
+      if (attempt === VERIFY_ATTEMPTS && login && typeof code === "string" && LOGIN_REFUSED.has(code)) throw loginRefused(error, code, login);
       if (code === "configuration_invalid" || attempt === VERIFY_ATTEMPTS) throw error;
       console.warn(`[startup] ${(error as Error).message}. Retrying (${attempt}/${VERIFY_ATTEMPTS})...`);
       await wait(Math.min(250 * 2 ** (attempt - 1), 4_000));
     }
   }
+}
+
+/** Postgres's answers to a login it does not have, or a password that is not that login's. */
+const LOGIN_REFUSED = new Set(["28P01", "28000"]);
+
+/** The same failure, saying which setting it is about and where the login is made. */
+function loginRefused(cause: unknown, code: string, login: Pick<LoginPurpose, "variable" | "actsAsUser">): Error {
+  const made = login.actsAsUser
+    ? 'Create it as the database\'s owner: run backend/scripts/plain-postgres-prelude.sql again with -v mike_user_password=... beside the passwords it was given before, or with Docker Compose set MIKE_DB_USER_PASSWORD in the root .env (docs/deployment.md, "On plain Postgres", step 1)'
+    : 'backend/scripts/plain-postgres-prelude.sql creates the logins, as the database\'s owner (docs/plain-postgres.md, "Three logins")';
+  return Object.assign(
+    new Error(
+      `The database refused the login in ${login.variable} (${code}): there is no such login there, or its password is another. ${made}.`,
+      { cause },
+    ),
+    { code: "configuration_invalid", configurationFields: [login.variable], configurationReasons: { [login.variable]: "invalid" } },
+  );
 }
 
 /**

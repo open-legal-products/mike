@@ -257,6 +257,26 @@ describe("startup with the direct driver", () => {
     expect(JSON.stringify(warn.mock.calls)).not.toMatch(/hunter2|db\.internal/);
   });
 
+  it("says which setting a refused login is in, and where logins are made, without the URL", async () => {
+    vi.stubEnv("DB_DRIVER", "postgres");
+    vi.stubEnv("MIKE_DATABASE_URL", URL_WITH_PASSWORD);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    pg.connect = async () => {
+      throw Object.assign(new Error('password authentication failed for user "mike_app"'), { severity: "FATAL", code: "28P01" });
+    };
+    const failure = await verifyDatabase(async () => {}).then(
+      () => new Error("the check passed"),
+      (error: unknown) => error as Error,
+    );
+    expect(failure).toMatchObject({
+      code: "configuration_invalid",
+      configurationFields: ["MIKE_DATABASE_URL"],
+      cause: expect.objectContaining({ code: "28P01" }),
+    });
+    expect(failure.message).toMatch(/refused the login in MIKE_DATABASE_URL \(28P01\).*plain-postgres-prelude\.sql/);
+    expect(failure.message).not.toMatch(/hunter2|db\.internal/);
+  });
+
   it("stops at once for a role the backend cannot run as", async () => {
     vi.stubEnv("DB_DRIVER", "postgres");
     vi.stubEnv("MIKE_DATABASE_URL", URL_WITH_PASSWORD);
