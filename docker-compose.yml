@@ -616,8 +616,8 @@ services:
       - ASYNC_TABULAR_EXTRACTION=${ASYNC_TABULAR_EXTRACTION:-true}
       # Background workers run in a worker_thread inside this container by
       # default (off the HTTP event loop). To move them to their own
-      # container/machine, set WORKERS_MODE=none here and enable the
-      # `worker` service below.
+      # container/machine, set WORKERS_MODE=none and COMPOSE_PROFILES=worker
+      # in .env, which starts the `worker` service below.
       - WORKERS_MODE=${WORKERS_MODE:-thread}
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -630,48 +630,130 @@ services:
         condition: service_started
       redis:
         condition: service_healthy
+      # Only with COMPOSE_PROFILES=user-mode (below).
+      session-secret:
+        condition: service_completed_successfully
+        required: false
+      sign-in:
+        condition: service_started
+        required: false
+      worker:
+        condition: service_started
+        required: false
     restart: unless-stopped
 
   # --- Optional: dedicated worker process ("async computer" mode).
   # Same image as the backend, different command: it runs ONLY the queue
   # workers and maintenance sweeps against the same Postgres/Redis. To use:
-  # uncomment this service AND set WORKERS_MODE=none on the backend above so
-  # background work runs exactly once. Scale-out is safe by construction —
-  # BullMQ partitions per connection and the DB queue claims with
-  # FOR UPDATE SKIP LOCKED, so replicas divide jobs, never duplicate them.
-  # worker:
-  #   build: *backend-build
-  #   image: *backend-image
-  #   command: ["bash", "/app/scripts/run-role.sh", "worker", "node", "dist/worker.js"]
-  #   env_file:
-  #     - path: ./backend/.env
-  #       required: false
-  #     - path: .env
-  #       required: false
-  #   environment:
-  #     - DB_DRIVER=
-  #     - AUTH_DRIVER=${MIKE_POSTGRES_IMAGE:+builtin}
-  #     - MIKE_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_app:${MIKE_DB_APP_PASSWORD}@db:5432/postgres}
-  #     - MIKE_ACCOUNTS_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_accounts:${MIKE_DB_ACCOUNTS_PASSWORD}@db:5432/postgres}
-  #     - SUPABASE_URL=http://gateway:8001
-  #     - SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY:-}
-  #     - S3_ENDPOINT_URL=http://storage:9000
-  #     - R2_ENDPOINT_URL=http://storage:9000
-  #     - S3_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
-  #     - R2_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
-  #     - S3_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
-  #     - R2_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
-  #     - S3_BUCKET_NAME=mike
-  #     - R2_BUCKET_NAME=mike
-  #     - REDIS_URL=${REDIS_URL:-redis://redis:6379}
-  #     - ASYNC_DOCUMENT_CONVERSION=${ASYNC_DOCUMENT_CONVERSION:-true}
-  #     - ASYNC_TABULAR_EXTRACTION=${ASYNC_TABULAR_EXTRACTION:-true}
-  #   depends_on:
-  #     db-init:
-  #       condition: service_completed_successfully
-  #     redis:
-  #       condition: service_healthy
-  #   restart: unless-stopped
+  # put COMPOSE_PROFILES=worker AND WORKERS_MODE=none in .env, so background
+  # work runs exactly once. Scale-out is safe by construction: BullMQ
+  # partitions per connection and the DB queue claims with FOR UPDATE SKIP
+  # LOCKED, so replicas divide jobs, never duplicate them.
+  worker:
+    profiles: [worker, user-mode]
+    build: *backend-build
+    image: *backend-image
+    command: ["bash", "/app/scripts/run-role.sh", "worker", "node", "dist/worker.js"]
+    env_file:
+      - path: ./backend/.env
+        required: false
+      - path: .env
+        required: false
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
+      - DB_DRIVER=
+      - AUTH_DRIVER=${MIKE_POSTGRES_IMAGE:+builtin}
+      - MIKE_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_app:${MIKE_DB_APP_PASSWORD}@db:5432/postgres}
+      - MIKE_ACCOUNTS_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_accounts:${MIKE_DB_ACCOUNTS_PASSWORD}@db:5432/postgres}
+      - SUPABASE_URL=http://gateway:8001
+      - SUPABASE_SECRET_KEY=${SUPABASE_SECRET_KEY:-}
+      - S3_ENDPOINT_URL=http://storage:9000
+      - R2_ENDPOINT_URL=http://storage:9000
+      - S3_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
+      - R2_ACCESS_KEY_ID=${STORAGE_ACCESS_KEY:-rustfsadmin}
+      - S3_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
+      - R2_SECRET_ACCESS_KEY=${STORAGE_SECRET_KEY:-rustfsadmin}
+      - S3_BUCKET_NAME=mike
+      - R2_BUCKET_NAME=mike
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - ASYNC_DOCUMENT_CONVERSION=${ASYNC_DOCUMENT_CONVERSION:-true}
+      - ASYNC_TABULAR_EXTRACTION=${ASYNC_TABULAR_EXTRACTION:-true}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # --- Only with COMPOSE_PROFILES=user-mode, on a new install: requests act as
+  # their user, and the API holds nothing that reads past row-level security or
+  # signs anybody in (docs/deployment.md, "Sign-in as its own process"). Beside
+  # the worker above, in .env:
+  #   COMPOSE_PROFILES=user-mode
+  #   MIKE_DB_USER_PASSWORD=<openssl rand -hex 24>
+  #   WORKERS_MODE=none
+  #   DB_ACCESS_MODE=user
+  #   SIGN_IN_URL=http://sign-in:3003
+  #
+  # One-shot: tell the database the secret a session's token is sealed with, so
+  # that it can find a session from the token itself. The owner's to do.
+  session-secret:
+    profiles: [user-mode]
+    build: *backend-build
+    image: *backend-image
+    env_file:
+      - path: ./backend/.env
+        required: false
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgres://postgres@db:5432/postgres
+      PGPASSWORD: ${MIKE_DB_OWNER_PASSWORD:-postgres}
+    entrypoint: ["bash", "/app/scripts/run-role.sh", "bootstrap", "bash", "/app/scripts/migrate.sh", "session-secret"]
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # The sign-in routes, in a process of their own: the only one that holds the
+  # logins to the accounts and the session secret. Published nowhere: the
+  # backend passes `/auth` on to it, and it believes what the backend says of
+  # the caller's address, so nothing else may reach it.
+  sign-in:
+    profiles: [user-mode]
+    build: *backend-build
+    image: *backend-image
+    command: ["bash", "/app/scripts/run-role.sh", "sign-in", "node", "--enable-source-maps", "dist/signIn.js"]
+    env_file:
+      - path: ./backend/.env
+        required: false
+      - path: .env
+        required: false
+    environment:
+      - NODE_ENV=${NODE_ENV:-development}
+      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
+      - API_PUBLIC_URL=${API_PUBLIC_URL:-http://localhost:3000/api}
+      - DB_DRIVER=
+      - AUTH_DRIVER=builtin
+      - DB_ACCESS_MODE=user
+      - MIKE_USER_DATABASE_URL=${MIKE_DB_USER_PASSWORD:+postgres://mike_user:${MIKE_DB_USER_PASSWORD}@db:5432/postgres}
+      - MIKE_AUTH_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_auth:${MIKE_DB_AUTH_PASSWORD}@db:5432/postgres}
+      - MIKE_ACCOUNTS_DATABASE_URL=${MIKE_POSTGRES_IMAGE:+postgres://mike_accounts:${MIKE_DB_ACCOUNTS_PASSWORD}@db:5432/postgres}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - SIGN_IN_HOST=0.0.0.0
+      - SIGN_IN_PORT=3003
+      # The backend is the one proxy in front of it, whatever is in front of that.
+      - TRUST_PROXY_HOPS=1
+    depends_on:
+      session-secret:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
 
   frontend:
     build:

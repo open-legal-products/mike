@@ -12,6 +12,9 @@ import { parse as parseEnv } from "dotenv";
 import { parse as parseYaml } from "yaml";
 import { authDriver } from "../lib/auth/driver";
 import { databaseDriver } from "../lib/db/driver";
+import { signInConfigurationErrors } from "../lib/auth/signInProcess";
+import { assertRoleSecrets, scopeEnvironment } from "../lib/roleSecrets";
+import { validateRuntimeConfiguration, validateWorkerConfiguration } from "../lib/runtimeConfig";
 
 const repoRoot = path.resolve(__dirname, "../../..");
 const read = (relative: string) => readFileSync(path.join(repoRoot, relative), "utf8");
@@ -137,8 +140,100 @@ describe("the Compose database settings", () => {
         expect(authDriver(container), service).toBe(env === created ? "builtin" : "supabase");
       }
     }
-    // The optional worker, which is commented out.
-    expect(source.match(/^\s*(# +)?- DB_DRIVER=$/gm)).toHaveLength(3);
+    // The optional worker and sign-in process too.
+    expect(source.match(/^\s*(# +)?- DB_DRIVER=$/gm)).toHaveLength(4);
+  });
+
+  // docs/deployment.md, "Sign-in as its own process": what `docker compose
+  // config` makes of the settings .env.example names for it, put through the
+  // same launcher and the same startup checks each container runs.
+  describe("with requests acting as their user", () => {
+    const asUser = {
+      ...created,
+      COMPOSE_PROFILES: "user-mode",
+      MIKE_DB_USER_PASSWORD: "user-password",
+      WORKERS_MODE: "none",
+      DB_ACCESS_MODE: "user",
+      SIGN_IN_URL: "http://sign-in:3003",
+    };
+    const fromFiles = {
+      DB_ACCESS_MODE: "user",
+      SIGN_IN_URL: "http://sign-in:3003",
+      TRUST_PROXY_HOPS: "1",
+      AUTH_SESSION_SECRET: "s".repeat(64),
+      USER_API_KEYS_ENCRYPTION_SECRET: "k".repeat(64),
+      DOWNLOAD_SIGNING_SECRET: "d".repeat(64),
+    };
+    /** What the role's process is started with: the container's environment, less what run-role.sh takes out. */
+    const started = (service: string, roles: Parameters<typeof scopeEnvironment>[0]) => {
+      const container = received(service, asUser, fromFiles);
+      const before = Object.keys(container);
+      scopeEnvironment(roles, container);
+      return { env: container, withheld: before.filter((name) => !(name in container)) };
+    };
+
+    it("starts the three of them only under the profile, each through the launcher as its own role", () => {
+      for (const [service, role] of [["worker", "worker"], ["sign-in", "sign-in"], ["session-secret", "bootstrap"]] as const) {
+        const definition = services[service] as Service & { profiles: string[]; command?: string[]; entrypoint?: string[] };
+        expect(definition.profiles, service).toContain("user-mode");
+        expect((definition.command ?? definition.entrypoint)!.slice(0, 3), service).toEqual(["bash", "/app/scripts/run-role.sh", role]);
+      }
+      expect((services["sign-in"] as Service & { ports?: unknown }).ports, "sign-in is published nowhere").toBeUndefined();
+    });
+
+    it("starts the API with nothing that reads past row-level security or signs anybody in, and it accepts that", () => {
+      const { env, withheld } = started("backend", ["api"]);
+      // The passwords the URLs are made from are in the same .env, which every container is given.
+      const passwords = ["MIKE_DB_OWNER_PASSWORD", "MIKE_DB_APP_PASSWORD", "MIKE_DB_AUTH_PASSWORD", "MIKE_DB_ACCOUNTS_PASSWORD"];
+      for (const name of ["MIKE_DATABASE_URL", "MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL", "AUTH_SESSION_SECRET", ...passwords]) {
+        expect(withheld, name).toContain(name);
+        expect(env[name], name).toBeUndefined();
+      }
+      expect(env.MIKE_USER_DATABASE_URL).toBe("postgres://mike_user:user-password@db:5432/postgres");
+      expect(env.SIGN_IN_URL).toBe("http://sign-in:3003");
+      expect(() => assertRoleSecrets("api", env)).not.toThrow();
+      expect(() => validateRuntimeConfiguration(env)).not.toThrow();
+      // Had the launcher not taken them out, the API would refuse to start.
+      expect(() => validateRuntimeConfiguration(received("backend", asUser, fromFiles))).toThrow(/must not be set for the API/);
+    });
+
+    it("starts the sign-in process with the accounts' logins and the secret, and no login to the data", () => {
+      const { env } = started("sign-in", ["sign-in"]);
+      expect(env.MIKE_DATABASE_URL).toBeUndefined();
+      expect(env.MIKE_USER_DATABASE_URL).toBe("postgres://mike_user:user-password@db:5432/postgres");
+      expect(env.MIKE_AUTH_DATABASE_URL).toContain("mike_auth:");
+      expect(env.MIKE_ACCOUNTS_DATABASE_URL).toContain("mike_accounts:");
+      expect(env.TRUST_PROXY_HOPS).toBe("1");
+      expect(() => assertRoleSecrets("sign-in", env)).not.toThrow();
+      expect(signInConfigurationErrors(env)).toEqual([]);
+    });
+
+    it("starts the worker with the login to the data and no session secret", () => {
+      const { env } = started("worker", ["worker"]);
+      expect(env.MIKE_DATABASE_URL).toContain("mike_app:");
+      expect(env.MIKE_ACCOUNTS_DATABASE_URL).toContain("mike_accounts:");
+      expect(env.AUTH_SESSION_SECRET).toBeUndefined();
+      expect(env.MIKE_USER_DATABASE_URL).toBeUndefined();
+      expect(() => assertRoleSecrets("worker", env)).not.toThrow();
+      expect(() => validateWorkerConfiguration(env)).not.toThrow();
+    });
+
+    it("has the owner register the session secret before either process that needs it starts", () => {
+      const { env } = started("session-secret", ["bootstrap"]);
+      expect(env.AUTH_SESSION_SECRET).toBe(fromFiles.AUTH_SESSION_SECRET);
+      expect(env.DATABASE_URL).toBe("postgres://postgres@db:5432/postgres");
+      const waits = (service: string) => Object.keys((services[service] as Service & { depends_on: Record<string, unknown> }).depends_on);
+      expect(waits("sign-in")).toContain("session-secret");
+      expect(waits("backend")).toEqual(expect.arrayContaining(["session-secret", "sign-in", "worker"]));
+    });
+
+    it("leaves an install without the profile exactly as it was", () => {
+      const container = received("backend", created, {});
+      expect(container.SIGN_IN_URL).toBeUndefined();
+      expect(container.MIKE_USER_DATABASE_URL ?? "").toBe("");
+      const optional = (services.backend as Service & { depends_on: Record<string, { required?: boolean }> }).depends_on;
+      for (const service of ["session-secret", "sign-in", "worker"]) expect(optional[service].required, service).toBe(false);
+    });
   });
 
   it("publish the backend as an older install had it, on IPv4 and IPv6, and where a new install's .env says", () => {
