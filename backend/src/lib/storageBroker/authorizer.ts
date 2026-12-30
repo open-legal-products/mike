@@ -1,8 +1,8 @@
 // What a user token may do with an object key, asked of the database as that
-// user (public.storage_object_access and friends, migration
-// 20261229_22_storage_object_access.sql). The broker never decides access on
-// its own and never trusts a user id or verdict sent by the API.
+// user (public.storage_object_access and friends). The broker never decides
+// access on its own and never trusts a user id or verdict sent by the API.
 
+import { isSessionNotFound } from "../databaseRefusals";
 import type { ObjectAccess } from "../storage/brokerProtocol";
 
 /** The token was refused by the database: missing, malformed or expired. */
@@ -41,7 +41,7 @@ function check(result: RpcResult): unknown {
   // The database's own word for a credential with no live session behind it
   // (authz.enforce_sign_in_rules, authz.begin_request): the only refusal a
   // forged or ended one gets where the database is asked directly.
-  if (result.error.code === "42501" && result.error.message === "session_not_found") {
+  if (isSessionNotFound(result.error)) {
     throw new BrokerUnauthenticatedError();
   }
   throw new BrokerAuthorizationUnavailableError({ cause: result.error });

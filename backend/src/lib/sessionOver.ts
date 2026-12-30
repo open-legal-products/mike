@@ -1,4 +1,5 @@
 import type { Response } from "express";
+import { isSessionNotFound } from "./databaseRefusals";
 
 /** What a client is told when its session is over: it signs in again. */
 export const SESSION_EXPIRED_BODY = { code: "session_expired", detail: "Invalid or expired session" } as const;
@@ -8,11 +9,7 @@ export const SESSION_EXPIRED_BODY = { code: "session_expired", detail: "Invalid 
  * (authz.begin_request, authz.owed_sign_in_rule): ended, signed out, or past
  * its end, however long the token itself has left.
  */
-export function isSessionOver(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const { code, message } = error as { code?: unknown; message?: unknown };
-  return code === "42501" && message === "session_not_found";
-}
+export const isSessionOver = isSessionNotFound;
 
 /** The same, anywhere in what an error was caused by. */
 export function causedBySessionOver(error: unknown): boolean {
