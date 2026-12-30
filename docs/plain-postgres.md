@@ -47,6 +47,16 @@ startup what they use:
 `AUTH_DRIVER` is never guessed: it is `supabase` unless it says `builtin`, which
 also needs the direct connection.
 
+`DB_ACCESS_MODE=user`, where the API reaches the database as the signed-in user
+instead of with the secret key, is for the `supabase` driver with Supabase Auth
+only. The backend does not start with it on `DB_DRIVER=postgres` or with
+`AUTH_DRIVER=builtin`. Here every request shares one database login, so the API
+itself would be telling the database who is asking: the database could not
+check it, and the mode would promise more than it kept.
+[Acting as the signed-in user](deployment.md#acting-as-the-signed-in-user-db_access_modeuser)
+has the whole of it, and what its migrations do on a database like this one:
+nothing that anyone can see.
+
 ## What has been tested
 
 Postgres 17 with the `pgcrypto` and `pg_trgm` extensions. On ordinary Postgres:

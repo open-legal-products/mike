@@ -709,7 +709,7 @@ source disagree.
 | `skill-sync` | `npm run sync:skills` | `SUPABASE_SECRET_KEY`, `MIKE_DATABASE_URL`, storage, `DOWNLOAD_SIGNING_SECRET`, `MIKE_SKILLS_GITHUB_TOKEN` |
 | `storage-cors` | `docker/storage-cors.mjs` | None |
 | `storage-broker` | `node dist/storageBroker.js` | Storage, `DOWNLOAD_SIGNING_SECRET`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_GATE_SECRET`; no database secret key |
-| `bootstrap` | `scripts/migrate.sh`, first-account setup | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password) and the Supabase keys |
+| `bootstrap` | `scripts/migrate.sh`, `scripts/compose-db-roles.sh`, first-account setup, `npm run auth:admin` | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password), Compose's four `MIKE_DB_` passwords, and the Supabase keys |
 
 No serving process holds `DATABASE_URL`, `MIKE_ADMIN_PASSWORD` or the skill
 catalog's GitHub token, and no setup step holds a model-provider key.
@@ -755,6 +755,22 @@ security policies and guarded functions decide what the request may read or
 change. The secret key is then used only by the background worker and the
 deployment's setup steps.
 
+The mode is for the Supabase database driver with Supabase Auth, and for
+nothing else. The backend does not start with `DB_ACCESS_MODE=user` when
+`DB_DRIVER=postgres` (or `MIKE_DATABASE_URL` selects that driver) or when
+`AUTH_DRIVER=builtin`, and its startup error says which. On plain Postgres
+the mode could not mean what it means here. A request reaches Supabase
+through the Data API carrying a token that Supabase Auth signed, and the
+database verifies that token itself and looks up its session before it
+applies any rule: the API cannot claim to be somebody it holds no token
+for. The direct driver is one database login shared by every request. To
+act as a user there, the API would tell the database who is asking, and the
+database would take its word for it, so a copy of the API's environment
+would still open every user's rows. The built-in sign-in's sessions are
+likewise the backend's own, not tokens the database can check.
+[Plain Postgres and the built-in sign-in](plain-postgres.md) describes what
+protects those installs instead.
+
 What the API holds instead:
 
 - `SUPABASE_PUBLISHABLE_KEY`, as before.
@@ -766,8 +782,10 @@ What the API holds instead:
 
 To turn it on:
 
-1. Apply the migrations dated `20261216` (a fresh `schema.sql` includes
-   them). They do not change how the backend behaves in the default mode.
+1. Apply the pending migrations, `20261216_01` to `20261229_03` (a fresh
+   `schema.sql` includes them). They do not change how the backend behaves
+   in the default mode; [what they do change](#what-the-migrations-change-with-the-mode-off)
+   is below.
 2. Generate a gate secret (`openssl rand -hex 32`) and register it with the
    database. Only its SHA-256 is stored:
 
@@ -783,13 +801,43 @@ To turn it on:
    touches rows and files no user may write, so it has to run in a worker;
    the API refuses to start in this mode with the queue off.
 
-Applying the migrations is what closes direct access, in either mode. From
-then on the Data API answers only the secret key and requests that carry a
-registered gate secret: a browser or script holding the publishable key and
-a user's token is refused, and so is the API in `user` mode until its gate
-secret is registered. Mike's own web app, Word add-in and desktop app reach
-the database only through the backend; anything of your own that reads the
-Data API directly with a user's token stops working.
+#### What the migrations change with the mode off
+
+The backend behaves the same after the migrations as before them while
+`DB_ACCESS_MODE` is unset, on every driver. What changes is who else the
+Data API answers, and only where there is one:
+
+- **Supabase (a hosted project, the Supabase CLI stack, self-hosted
+  Supabase) and Compose installs from before that still run the bundled
+  Supabase.** Applying the migrations is what closes direct access, in
+  either mode. From then on the Data API answers only the secret key and
+  requests that carry a registered gate secret. A browser or script holding
+  the publishable key and a user's token is refused with SQLSTATE `42501`;
+  before, such a request was answered with no rows, because the tables had
+  row-level security and no policies. The API in `user` mode is refused too
+  until its gate secret is registered. Mike's own web app, Word add-in and
+  desktop app reach the database only through the backend; anything of your
+  own that calls the Data API directly with the publishable key stops
+  working, and anything that uses the secret key is unaffected.
+- **Plain Postgres, with the built-in sign-in or with Supabase Auth, and no
+  PostgREST** (new Compose installs, `DB_DRIVER=postgres`). Nothing a client
+  or an operator can see changes. The migrations add the `authz` schema, the
+  policies and the guarded functions, and nothing uses them: the direct
+  connection is the backend's privileged path, as it was, and there is no
+  Data API to close.
+- **Plain Postgres with a PostgREST of your own.** The gate is installed as
+  PostgREST's `db_pre_request`, in the `authenticator` role's settings, when
+  that role exists as the migrations run, and PostgREST must read its
+  configuration from the database (`db-config`, its default). Check it after
+  upgrading: a request with the publishable key and no gate secret must be
+  refused. A PostgREST added later, or one that does not read the role's
+  settings, has no gate, and the new policies then give a signed-in user
+  their own rows over it. Set `db-pre-request = "authz.check_request"` in
+  its configuration, or do not expose it.
+
+The functions that used to take the acting user on trust still do for the
+secret key and the direct connection. They now also check a signed-in
+caller against the user they name, which nothing could reach before.
 
 #### Keeping a long run's access
 
