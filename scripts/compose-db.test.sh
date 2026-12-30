@@ -73,7 +73,10 @@ new_checkout() {
     rm -rf "$WORK/mike"
     files_of "$1"
     cp "$1/backend/.env.example" "$WORK/mike/backend/.env"
-    cp "$1/.env.example" "$WORK/mike/.env"
+    # The backend container reads SENTRY_DISABLED from these files, and never
+    # from the shell: without this line every run reports the logins this test
+    # closes on purpose to the Mike Sentry project, as an install's failures.
+    { grep -v '^SENTRY_DISABLED=' "$1/.env.example"; echo SENTRY_DISABLED=true; } >"$WORK/mike/.env"
     # skill-sync reads the catalog from GitHub, which allows few requests from an
     # address that names nobody, and CI's machines share theirs.
     [ -z "${MIKE_SKILLS_GITHUB_TOKEN:-}" ] || printf '\nMIKE_SKILLS_GITHUB_TOKEN=%s\n' "$MIKE_SKILLS_GITHUB_TOKEN" >>"$WORK/mike/backend/.env"
@@ -85,8 +88,9 @@ setup_secrets() { bash "$WORK/mike/scripts/generate-secrets.sh" >/dev/null; }
 up() {
     compose up -d --no-build backend >"$WORK/up.log" 2>&1 || { cat "$WORK/up.log" >&2; return 1; }
     for _ in $(seq 120); do
-        [ "$(curl -fsS "$API_URL/health" 2>/dev/null)" = '{"ok":true}' ] && return 0
-        sleep 1
+        [ "$(curl -fsS "$API_URL/health" 2>/dev/null)" = '{"ok":true}' ] || { sleep 1; continue; }
+        [ "$(compose exec -T backend printenv SENTRY_DISABLED 2>/dev/null)" = true ] || fail "this backend would report the test's failures to Sentry"
+        return 0
     done
     fail "the backend did not come up"
 }
