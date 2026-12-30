@@ -9,6 +9,10 @@
 #   3. The guard: settings that do not fit the data in the volume start nothing.
 #   4. The backend's login: closed while a migration that failed is still to run,
 #      and left alone by a start that runs none.
+#   5. A new install where requests act as their user (docs/deployment.md,
+#      "Sign-in as its own process"): the API, sign-in and the worker each in a
+#      container of their own, and the API started with no login to the data or
+#      the accounts and no session secret.
 #
 # On each, somebody signs up through the mailed link, logs in, and has a worker
 # run a job; after every change the same account and data have to be there.
@@ -21,7 +25,7 @@
 # amd64: elsewhere build <repo>/mike-backend:2.3.0 from it, and give that repo in
 # MIKE_RELEASE_IMAGE_REPO. The test works in a temporary copy, under Compose
 # project names of its own and on ports from COMPOSE_DB_TEST_PORT_BASE (default
-# 29900), and removes what it made. `-- new` or `-- old` runs one half.
+# 29900), and removes what it made. `-- new`, `-- old` or `-- user` runs one part.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -50,9 +54,9 @@ cleanup() {
     local status=$?
     if [ "$status" != 0 ] && [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
         echo "--- the end of the logs" >&2
-        compose logs --no-color --tail 25 db-guard db db-roles auth db-init skill-sync backend >&2 || true
+        compose logs --no-color --tail 25 db-guard db db-roles auth db-init skill-sync session-secret sign-in worker backend >&2 || true
     fi
-    for name in "mike-compose-new-$$" "mike-compose-old-$$"; do
+    for name in "mike-compose-new-$$" "mike-compose-old-$$" "mike-compose-user-$$"; do
         docker compose -p "$name" down -v --remove-orphans >/dev/null 2>&1 || true
     done
     rm -rf "$WORK"
@@ -76,9 +80,17 @@ new_checkout() {
     cp "$1/.env.example" "$WORK/mike/.env"
     # skill-sync reads the catalog from GitHub, which allows few requests from an
     # address that names nobody, and CI's machines share theirs.
+    # These installs are nobody's: what goes wrong in them is reported nowhere.
+    quiet
     [ -z "${MIKE_SKILLS_GITHUB_TOKEN:-}" ] || printf '\nMIKE_SKILLS_GITHUB_TOKEN=%s\n' "$MIKE_SKILLS_GITHUB_TOKEN" >>"$WORK/mike/backend/.env"
     # The template names the published images and ports of its own; the shell's
     # values above win over these.
+}
+# quiet: no error reporting from this install. The root .env is read last.
+quiet() {
+    grep -v '^SENTRY_DISABLED=' "$WORK/mike/.env" >"$WORK/mike/.env.quiet"
+    echo 'SENTRY_DISABLED=true' >>"$WORK/mike/.env.quiet"
+    mv "$WORK/mike/.env.quiet" "$WORK/mike/.env"
 }
 setup_secrets() { bash "$WORK/mike/scripts/generate-secrets.sh" >/dev/null; }
 
@@ -101,8 +113,8 @@ sql() { compose exec -T db psql -U postgres -h 127.0.0.1 -tAc "$1"; }
 # Over the network, where a password is asked for: not on the database's own loopback.
 logs_in() { [ "$(PGPASSWORD=$1 compose exec -T -e PGPASSWORD db psql -w -U mike_app -h db -d postgres -tAc 'select 1' 2>/dev/null)" = 1 ]; }
 flow() {
-    local sign_in=supabase
-    [ "$COMPOSE_PROJECT_NAME" != "mike-compose-new-$$" ] || sign_in=builtin
+    local sign_in=builtin
+    [ "$COMPOSE_PROJECT_NAME" != "mike-compose-old-$$" ] || sign_in=supabase
     SIGN_IN=$sign_in node "$ROOT/scripts/lib/compose-db-flow.mjs" "$1"
 }
 
@@ -164,7 +176,7 @@ runs_on() {
     fi
 }
 
-if [ "$half" != old ]; then
+if [ "$half" = both ] || [ "$half" = new ]; then
     export COMPOSE_PROJECT_NAME="mike-compose-new-$$"
     new_checkout "$ROOT"
 
@@ -255,7 +267,30 @@ if [ "$half" != old ]; then
     compose down -v >/dev/null 2>&1
 fi
 
-if [ "$half" != new ]; then
+# data_api FILE: what PostgREST answers somebody who is not the backend: nobody,
+# and the account's own token, each with the publishable key. Status and message.
+data_api() {
+    local key token who path
+    key=$(sed -n 's/^SUPABASE_PUBLISHABLE_KEY=//p' "$WORK/mike/.env")
+    # The gateway gives no token to a browser: the one the web app's cookie
+    # holds, which is what somebody would take to the data API themselves.
+    token=$(node -e '
+        const { cookies } = JSON.parse(require("fs").readFileSync(process.env.STATE, "utf8"));
+        const chunks = cookies.filter(([name]) => /auth-token(\.\d+)?$/.test(name)).sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }));
+        const value = chunks.map(([, chunk]) => decodeURIComponent(chunk)).join("").replace(/^base64-/, "");
+        process.stdout.write(JSON.parse(Buffer.from(value, "base64url").toString("utf8")).access_token ?? "");')
+    [ -n "$token" ] || fail "the web app's cookie holds no access token"
+    for who in nobody account; do
+        for path in / '/projects?select=id' '/user_profiles?select=user_id' /rpc/get_projects_overview; do
+            printf '%s %s ' "$who" "$path"
+            curl -s -w ' %{http_code}\n' "$SUPABASE_PUBLIC_URL/rest/v1$path" -H "apikey: $key" \
+                -H "Authorization: Bearer $([ $who = nobody ] && echo "$key" || echo "$token")" |
+                sed -E 's/^\{"swagger".*\} ([0-9]+)$/description \1/; s/.*"message":"([^"]*)".* ([0-9]+)$/\1 \2/'
+        done
+    done >"$1"
+}
+
+if [ "$half" = both ] || [ "$half" = old ]; then
     export COMPOSE_PROJECT_NAME="mike-compose-old-$$"
 
     step "An install made with release $RELEASE"
@@ -265,6 +300,7 @@ if [ "$half" != new ]; then
     MIKE_IMAGE_REPO=${MIKE_RELEASE_IMAGE_REPO:-ghcr.io/open-legal-products} MIKE_IMAGE_TAG=$RELEASE up
     flow create
     cp "$WORK/mike/.env" "$WORK/env"
+    data_api "$WORK/data-api-before"
 
     step "Upgrading it"
     files_of "$ROOT"
@@ -274,8 +310,24 @@ if [ "$half" != new ]; then
     runs_on supabase
     flow check
 
+    # The upgrade brings the request gate (DB_ACCESS_MODE=user), which this
+    # install never asked for: nothing it could reach before is closed, and
+    # nothing that was closed is open. A signed-in caller was refused table by
+    # table and is now refused by the gate, with the same status.
+    step "The data API, for anybody but the backend, before and after"
+    data_api "$WORK/data-api-after"
+    grep -q '^nobody / description 200$' "$WORK/data-api-after" || { cat "$WORK/data-api-after" >&2; fail "PostgREST no longer describes itself to the gateway"; }
+    diff <(grep '^nobody ' "$WORK/data-api-before") <(grep '^nobody ' "$WORK/data-api-after") >&2 || fail "an anonymous request is answered differently"
+    diff <(grep '^account /[a-z]' "$WORK/data-api-before" | sed -E 's/.* ([0-9]+)$/\1/') \
+        <(grep '^account /[a-z]' "$WORK/data-api-after" | sed -E 's/.* ([0-9]+)$/\1/') >&2 || fail "the account's own token is answered with another status"
+    ! grep '^account /[a-z]' "$WORK/data-api-after" | grep -qv ' 40[134]$' || { cat "$WORK/data-api-after" >&2; fail "the account's own token reads something"; }
+    [ "$(compose ps --format '{{.Health}}' gateway)" = healthy ] || fail "the gateway is not healthy"
+    ok "anonymous requests are answered as before, the account's token is refused as before, the gateway is healthy"
+    sed 's/^/      /' "$WORK/data-api-before"; echo "      --- after"; sed 's/^/      /' "$WORK/data-api-after"
+
     step "Today's .env.example on that install"
     cp "$ROOT/.env.example" "$WORK/mike/.env"
+    quiet
     setup_secrets
     compose down >/dev/null 2>&1
     up_refused db-guard "already has a database, on Supabase's Postgres image"
@@ -294,6 +346,73 @@ if [ "$half" != new ]; then
     up
     runs_on supabase
     flow check
+    compose down -v >/dev/null 2>&1
+fi
+
+# held SERVICE ENTRY: the names, never the values, of what the process a
+# container runs as ENTRY was started with.
+held() {
+    compose exec -T "$1" sh -c 'for p in /proc/[0-9]*; do
+        if tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "node .*'"$2"'"; then tr "\0" "\n" <"$p/environ"; fi
+    done' | sed 's/=.*//' | sort -u
+}
+
+if [ "$half" = both ] || [ "$half" = user ]; then
+    export COMPOSE_PROJECT_NAME="mike-compose-user-$$"
+    new_checkout "$ROOT"
+
+    step "A new install where requests act as their user"
+    setup_secrets
+    printf '\nCOMPOSE_PROFILES=user-mode\nMIKE_DB_USER_PASSWORD=%s\nWORKERS_MODE=none\nDB_ACCESS_MODE=user\nSIGN_IN_URL=http://sign-in:3003\n' \
+        "$(openssl rand -hex 24)" >>"$WORK/mike/.env"
+    up
+    for service in sign-in worker; do
+        [ -n "$(compose ps -q --status running "$service")" ] || fail "$service is not running"
+    done
+    [ "$(compose ps -a --format '{{.ExitCode}}' session-secret)" = 0 ] || fail "the session secret was not registered"
+    ok "sign-in and the worker run in containers of their own"
+
+    step "What the API was started with"
+    held backend 'dist/index\.js' >"$WORK/api-names"
+    grep -qx MIKE_USER_DATABASE_URL "$WORK/api-names" || { cat "$WORK/api-names" >&2; fail "could not read the API's environment, or it has no login at all"; }
+    for name in MIKE_DATABASE_URL MIKE_AUTH_DATABASE_URL MIKE_ACCOUNTS_DATABASE_URL AUTH_SESSION_SECRET AUTH_HANDOFF_ENCRYPTION_SECRET \
+        MIKE_DB_OWNER_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD SUPABASE_SECRET_KEY DATABASE_URL PGPASSWORD; do
+        ! grep -qx "$name" "$WORK/api-names" || fail "the API holds $name"
+    done
+    held sign-in 'dist/signIn\.js' >"$WORK/sign-in-names"
+    grep -qx AUTH_SESSION_SECRET "$WORK/sign-in-names" || fail "could not read the sign-in process's environment"
+    ! grep -qx MIKE_DATABASE_URL "$WORK/sign-in-names" || fail "the sign-in process holds the login to the data"
+    held worker 'dist/worker\.js' >"$WORK/worker-names"
+    grep -qx MIKE_DATABASE_URL "$WORK/worker-names" || fail "could not read the worker's environment"
+    ! grep -qx AUTH_SESSION_SECRET "$WORK/worker-names" || fail "the worker holds the session secret"
+    ok "the API holds its user login and nothing that reads past row-level security or begins a session"
+    is_connected mike_user
+    [ "$(sql "select has_database_privilege('mike_user', current_database(), 'TEMP')
+        or has_schema_privilege('mike_user', 'auth', 'USAGE') or pg_has_role('mike_user', 'service_role', 'member')")" = f ] ||
+        fail "the API's login can do more than act as a user"
+    ok "its login makes no temporary objects, reads no accounts and is no member of service_role"
+
+    step "Signing up, a job, and logging in again"
+    flow create
+    # Now that somebody has signed in: the sign-in process connects when it is asked.
+    runs_on postgres
+    flow check
+
+    step "A session ended at the database"
+    sql "delete from auth.sessions" >/dev/null
+    flow ended
+
+    step "Deleting the account"
+    flow delete
+    for _ in $(seq 60); do
+        [ "$(sql "select count(*) from auth.users where email like 'compose-%@mike.local'")" != 0 ] || break
+        sleep 1
+    done
+    [ "$(sql "select count(*) from auth.users where email like 'compose-%@mike.local'")" = 0 ] || fail "the worker did not remove the account"
+    [ "$(sql "select count(*) from public.db_jobs where kind = 'account.delete' and status = 'done'")" = 1 ] || fail "no deletion job finished"
+    [ "$(sql "select count(*) from public.db_jobs where status = 'failed'")" = 0 ] || fail "a job failed"
+    ok "the worker removed the account, and no job failed"
+    compose down -v >/dev/null 2>&1
 fi
 
 printf '\ncompose-db: all checks passed\n'

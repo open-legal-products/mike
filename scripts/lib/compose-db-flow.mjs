@@ -3,6 +3,8 @@
 //
 //   node scripts/lib/compose-db-flow.mjs create   # sign up through the mailed link, and make some data
 //   node scripts/lib/compose-db-flow.mjs check    # log in again, and find it
+//   node scripts/lib/compose-db-flow.mjs ended    # the session it kept is over, as an expired one is
+//   node scripts/lib/compose-db-flow.mjs delete   # log in and ask for the account's deletion
 //
 // Environment: API_URL, MAIL_URL (Mailpit), SIGN_IN (builtin or supabase: whose
 // link the mail has), and STATE, a file that carries the made-up account and its
@@ -138,6 +140,20 @@ if (command === "create") {
   done("wrote another project and read it back");
   await exportAccount(state.project);
   writeFileSync(STATE, JSON.stringify({ ...state, cookies: [...cookies] }), { mode: 0o600 });
+} else if (command === "ended") {
+  const state = JSON.parse(readFileSync(STATE, "utf8"));
+  const response = await fetch(new URL("/projects", API_URL), {
+    headers: { Origin: ORIGIN, Cookie: state.cookies.map(([name, value]) => `${name}=${value}`).join("; ") },
+  });
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).code, "session_expired");
+  done("the session it had is over: 401, session_expired");
+} else if (command === "delete") {
+  const state = JSON.parse(readFileSync(STATE, "utf8"));
+  await logIn(state);
+  await api("DELETE", "/user/account", { expect: 204 });
+  await api("GET", "/projects", { expect: [401, 403] });
+  done("asked for the account's deletion, and reads nothing any more");
 } else {
-  throw new Error("say create or check");
+  throw new Error("say create, check, ended or delete");
 }
