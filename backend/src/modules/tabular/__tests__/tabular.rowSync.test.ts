@@ -1,5 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
-import { tableDb } from "../../../__tests__/helpers/tableDb";
+import { tableDb as baseTableDb } from "../../../__tests__/helpers/tableDb";
+
+// Kept rows are renumbered through reorder_tabular_review_rows (only
+// sort_index changes); the in-memory stand-in applies it to its table.
+function tableDb(...args: Parameters<typeof baseTableDb>) {
+  const fake = baseTableDb(...args);
+  const rpc = async (fn: string, params: { p_review_id: string; p_rows: { id: string; sort_index: number }[] }) => {
+    if (fn !== "reorder_tabular_review_rows") return { data: null, error: { message: `unexpected rpc ${fn}` } };
+    let count = 0;
+    for (const { id, sort_index } of params.p_rows) {
+      const row = fake.tables.tabular_review_rows?.find((r) => r.id === id && r.review_id === params.p_review_id);
+      if (row) { row.sort_index = sort_index; count += 1; }
+    }
+    return { data: count, error: null };
+  };
+  Object.assign(fake.db as object, { rpc });
+  return fake;
+}
 
 vi.mock("../../../lib/access", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../lib/access")>()),
@@ -229,5 +246,41 @@ describe("changing a review's document set", () => {
     expect(result.ok).toBe(false);
     expect(fake.tables.tabular_review_rows.map((row) => row.id)).toEqual(["row-F"]);
     expect(fake.tables.tabular_cells).toHaveLength(1);
+  });
+});
+
+describe("changing a review's grouping", () => {
+  it("answers 403 and rebuilds nothing when the database refuses the regroup", async () => {
+    const fake = tableDb({
+      tabular_reviews: [{
+        id: "rev", user_id: "u", project_id: null, org_id: null, document_grouping: "document",
+        document_ids: ["d00"], columns_config: [{ index: 0, name: "A", prompt: "a" }],
+      }],
+      tabular_review_rows: [{ id: "row-d00", review_id: "rev", label: "d00.pdf", row_type: "document", document_id: "d00", sort_index: 0 }],
+    });
+    // As the signed-in user, tabular_reviews_user_write_guard refuses a
+    // regroup by an editor who cannot read every source.
+    const from = fake.db.from.bind(fake.db);
+    Object.assign(fake.db as object, {
+      from: (table: string) => {
+        const builder = from(table) as unknown as Record<string, unknown>;
+        if (table !== "tabular_reviews") return builder;
+        return {
+          ...builder,
+          update: () => ({
+            eq: () => ({
+              select: () => ({
+                single: async () => ({ data: null, error: { code: "42501", message: "refused" } }),
+              }),
+            }),
+          }),
+        };
+      },
+    });
+    const result = await updateTabularReview(fake.db, {
+      reviewId: "rev", userId: "u", userEmail: "u@example.com", body: { document_grouping: "folder" },
+    });
+    expect(result).toMatchObject({ ok: false, kind: "forbidden" });
+    expect(fake.tables.tabular_review_rows.map((row) => row.id)).toEqual(["row-d00"]);
   });
 });

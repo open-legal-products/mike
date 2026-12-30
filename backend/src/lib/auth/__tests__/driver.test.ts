@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const database = vi.hoisted(() => ({ version: vi.fn(), column: vi.fn(), accountsLogin: vi.fn() }));
+const database = vi.hoisted(() => ({ version: vi.fn(), column: vi.fn(), accountsLogin: vi.fn(), accountsVersion: vi.fn() }));
 vi.mock("../../db", () => ({
   createDb: () => ({
     rpc: async (name: string) => (expect(name).toBe("builtin_auth_version"), database.version()),
     from: (table: string) => ({ select: (column: string) => ({ limit: async () => database.column(`${table}.${column}`) }) }),
   }),
 }));
-vi.mock("../builtin/admin", () => ({ verifyAccountsLogin: database.accountsLogin }));
+vi.mock("../builtin/admin", () => ({
+  verifyAccountsLogin: database.accountsLogin,
+  accountsLoginDb: () => ({ rpc: async (name: string) => (expect(name).toBe("builtin_auth_version"), database.accountsVersion()) }),
+}));
 
 import { missingRoleSecrets, withheldSecrets } from "../../roleSecrets";
 import { validateRuntimeConfiguration, validateWorkerConfiguration } from "../../runtimeConfig";
@@ -118,11 +121,20 @@ describe("AUTH_DRIVER", () => {
     expect(failureOf({ ...builtin, ...change })).toEqual(reasons);
   });
 
-  it("gives the session secret to the API alone", () => {
+  it("gives the session secret to what signs people in, and to nothing that does a job", () => {
     expect(withheldSecrets(["api"], builtin)).toEqual([]);
-    for (const role of ["worker", "skill-sync", "storage-cors", "bootstrap"] as const) {
+    for (const role of ["worker", "skill-sync", "storage-cors", "storage-broker"] as const) {
       expect(withheldSecrets([role], builtin), role).toEqual(expect.arrayContaining(["AUTH_SESSION_SECRET", "MIKE_AUTH_DATABASE_URL"]));
     }
+    // The owner's setup steps register it with the database (migrate.sh
+    // session-secret); they have the owner's password already, and no login of the sign-in's.
+    expect(withheldSecrets(["bootstrap"], builtin)).toContain("MIKE_AUTH_DATABASE_URL");
+    expect(withheldSecrets(["bootstrap"], builtin)).not.toContain("AUTH_SESSION_SECRET");
+    // A sign-in process holds both, and the API beside it neither.
+    expect(withheldSecrets(["sign-in"], builtin)).not.toEqual(expect.arrayContaining(["AUTH_SESSION_SECRET"]));
+    expect(withheldSecrets(["sign-in"], builtin)).not.toContain("MIKE_AUTH_DATABASE_URL");
+    const beside = { ...builtin, DB_ACCESS_MODE: "user", WORKERS_MODE: "none", SIGN_IN_URL: "http://127.0.0.1:3003" };
+    expect(withheldSecrets(["api"], beside)).toEqual(expect.arrayContaining(["AUTH_SESSION_SECRET", "MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL", "MIKE_DATABASE_URL"]));
   });
 
   it("gives the worker the login for accounts and no other, and the skill sync neither", () => {
@@ -185,6 +197,28 @@ describe("the startup check of whose accounts the database has", () => {
       message: expect.stringContaining(message),
       configurationReasons: { AUTH_DRIVER: "invalid" },
     });
+  });
+
+  it("asks what it can of an API that acts as its users and was not given the runtime role's connection", async () => {
+    vi.stubEnv("DB_ACCESS_MODE", "user");
+    vi.stubEnv("WORKERS_MODE", "none");
+    vi.stubEnv("MIKE_DATABASE_URL", "");
+    vi.stubEnv("MIKE_USER_DATABASE_URL", "postgres://mike_user:a-fourth-password@db:5432/mike");
+    // The version, on the login for accounts; the column is the worker's to check.
+    database.accountsVersion.mockResolvedValue({ data: 8, error: null });
+    await expect(verifyAuth()).resolves.toBeUndefined();
+    expect(database.accountsLogin).toHaveBeenCalledOnce();
+    expect(database.version).not.toHaveBeenCalled();
+    expect(database.column).not.toHaveBeenCalled();
+    database.accountsVersion.mockResolvedValue({ data: 7, error: null });
+    await expect(verifyAuth()).rejects.toMatchObject({ code: "configuration_invalid", message: expect.stringContaining("version 7") });
+
+    // With Supabase Auth it has no login that could ask.
+    vi.stubEnv("AUTH_DRIVER", "supabase");
+    database.accountsVersion.mockClear();
+    await expect(verifyAuth()).resolves.toBeUndefined();
+    expect(database.accountsVersion).not.toHaveBeenCalled();
+    expect(database.version).not.toHaveBeenCalled();
   });
 
   it("asks nothing where Supabase is reached through its API", async () => {

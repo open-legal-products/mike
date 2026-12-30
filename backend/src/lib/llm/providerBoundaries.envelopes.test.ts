@@ -30,6 +30,8 @@ function emptyDb() {
   for (const key of ["from", "select", "eq", "filter", "order", "in", "is", "limit"]) q[key] = () => q;
   q.then = (resolve: (value: unknown) => unknown) => Promise.resolve({ data: [], error: null }).then(resolve);
   q.maybeSingle = async () => ({ data: null, error: null });
+  // Connector grants are read through functions; an unconnected user has none.
+  q.rpc = async () => ({ data: [], error: null });
   return q;
 }
 it.each([
@@ -130,7 +132,7 @@ it.each([
     const q = emptyDb();
     if (table === "user_router_models") q.then = (resolve: (value: unknown) => unknown) => Promise.resolve({ data: [{ model_id: "openai/gpt-5" }], error: null }).then(resolve);
     return q;
-  } };
+  }, rpc: async () => ({ data: [], error: null }) };
   const error = await runLLMStream({
     apiMessages: [{ role: "user", content: "hello" }], docStore: new Map(), docIndex: {}, userId: "test-user",
     db: db as never, write: vi.fn(), model: "vercel/openai/gpt-5",

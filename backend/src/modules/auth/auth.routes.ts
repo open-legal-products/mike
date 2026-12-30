@@ -29,6 +29,10 @@ import {
 } from "../../lib/disposableEmail";
 import { reportError, setOperation } from "../../lib/observability/sentry";
 import { requestOriginIsWordAddin } from "../../lib/origins";
+import { createUserDb, requestDb } from "../../lib/userDb";
+import { databaseDriver } from "../../lib/db/driver";
+import { sendSessionExpired } from "../../lib/sessionOver";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
 import { requireTrustedOrigin } from "../../middleware/trustedOrigin";
@@ -42,6 +46,8 @@ import {
   confirmEmailChange,
   consumeWordHandoff,
   createFirstAccount,
+  servesWithoutSecretKey,
+  sessionStandsInDatabase,
   emailSignupOpen,
   SIGNUP_EMAIL_NOT_CONFIGURED_DETAIL,
   SIGNUP_PASSWORD_PATH,
@@ -86,6 +92,8 @@ import {
   signupSchema,
 } from "./auth.service";
 import {
+  CODE_DETAILS,
+  NOT_AVAILABLE_ON_THIS_DEPLOYMENT,
   describeAuthProviderError,
   describeAuthValidationIssues,
 } from "./auth.messages";
@@ -361,7 +369,7 @@ authRouter.post("/signup/confirm", requires("emailLinks"), asyncRoute(async (req
 authRouter.get("/options", asyncRoute(async (_req, res) => {
   setOperation("auth.options");
   try {
-    res.json(await signInOptions(createAdminAuth()));
+    res.json(await signInOptions(createAdminAuth));
   } catch (error) {
     sendInternalError(
       res,
@@ -373,8 +381,21 @@ authRouter.get("/options", asyncRoute(async (_req, res) => {
 }));
 
 // First-run setup: create the instance's first account and sign it in.
+/** A refusal the deployment chose (it gave this API no secret key): a 4xx with its own code, not a server failure. */
+function refuseWithoutSecretKey(res: Response): boolean {
+  if (!servesWithoutSecretKey()) return false;
+  res.status(403).json({
+    code: NOT_AVAILABLE_ON_THIS_DEPLOYMENT,
+    detail: CODE_DETAILS[NOT_AVAILABLE_ON_THIS_DEPLOYMENT],
+  });
+  return true;
+}
+
 authRouter.post("/setup", asyncRoute(async (req, res) => {
   setOperation("auth.setup");
+  // The built-in sign-in makes the first account with its own login for
+  // accounts, which whatever serves this route holds: it needs no secret key.
+  if (authDriver() !== "builtin" && refuseWithoutSecretKey(res)) return;
   const parsed = signupSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res, parsed.error.issues);
 
@@ -518,6 +539,12 @@ authRouter.post("/exchange", asyncRoute(async (req, res) => {
         requestId: parsed.data.handoffRequestId,
         origin: requestOrigin(req),
         session: data.session,
+        // No requireAuth here: the session was just made, so the ticket is
+        // stored as its own user rather than with the secret key.
+        db:
+          requestsActAsUser()
+            ? createUserDb(data.session.access_token)
+            : undefined,
       });
       res.json({ handoffTicket });
       return;
@@ -539,6 +566,7 @@ authRouter.post("/handoff", asyncRoute(async (req, res) => {
     });
     return;
   }
+  if (refuseWithoutSecretKey(res)) return;
 
   try {
     const handoff = await consumeWordHandoff({
@@ -632,6 +660,11 @@ authRouter.get("/session", requireAuth, asyncRoute(async (_req, res) => {
   setOperation("auth.session");
   const client = cookieClient(_req, res);
   if (!client) return;
+  // Every data route would refuse a session the database has ended. On the
+  // direct driver requireAuth has already asked it.
+  if (requestsActAsUser() && databaseDriver() !== "postgres" && !(await sessionStandsInDatabase(requestDb(res)))) {
+    return void sendSessionExpired(res);
+  }
   const { user, error } = await currentUser(client);
   if (error || !user) return authError(res, error);
   res.json({ user: publicAuthUser(user) });

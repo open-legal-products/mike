@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { AUTH_SCHEMA_STUB } from "../helpers/authSchemaStub";
 
 // Removing an organization member as the backend does it: as service_role,
 // with auth.users owned by the auth service and readable by service_role
@@ -13,8 +14,12 @@ const container = process.env.MIKE_TEST_POSTGRES_CONTAINER;
 const database = `mike_test_member_removal_${process.pid}_${Date.now()}`;
 const uid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const q = (n: number) => `'${uid(n)}'`;
+// Supabase's image makes `postgres` a non-superuser that cannot act as
+// supabase_auth_admin; its superuser is supabase_admin. A plain Postgres
+// image has only `postgres`, which is a superuser.
+let superuser = "postgres";
 const sql = (query: string): string => execFileSync("docker", [
-    "exec", "-i", container!, "psql", "-U", "postgres", "-d", database,
+    "exec", "-i", container!, "psql", "-U", superuser, "-d", database,
     "-v", "ON_ERROR_STOP=1", "-XqAt",
 ], { input: `${query}\n\\q\n`, encoding: "utf8", timeout: 60_000, stdio: ["pipe", "pipe", "pipe"] }).trim();
 const migration = () => readFileSync(
@@ -27,7 +32,10 @@ const members = () => sql(`select string_agg(user_id::text, ',' order by user_id
 describe.skipIf(!container)("removing an organization member on Supabase's grants", () => {
     let created = false;
     beforeAll(() => {
-        execFileSync("docker", ["exec", container!, "createdb", "-U", "postgres", database]);
+        superuser = execFileSync("docker", ["exec", container!, "psql", "-U", "postgres", "-XqAt", "-c",
+            "select coalesce((select rolname from pg_roles where rolname = 'supabase_admin' and rolsuper), 'postgres')"],
+        { encoding: "utf8" }).trim();
+        execFileSync("docker", ["exec", container!, "createdb", "-U", superuser, database]);
         created = true;
         sql(`do $$ begin
                 if not exists (select from pg_roles where rolname='supabase_auth_admin') then
@@ -40,10 +48,11 @@ describe.skipIf(!container)("removing an organization member on Supabase's grant
             create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb default '{}',created_at timestamptz default now());
             reset role;
             grant all on auth.users to postgres;`);
+        sql(AUTH_SCHEMA_STUB);
         sql(readFileSync(resolve(process.cwd(), "schema.sql"), "utf8"));
     }, 120_000);
     afterAll(() => {
-        if (created) execFileSync("docker", ["exec", container!, "dropdb", "-U", "postgres", "--force", database]);
+        if (created) execFileSync("docker", ["exec", container!, "dropdb", "-U", superuser, "--force", database]);
     });
     beforeEach(() => {
         sql(`truncate auth.users,public.organizations cascade;
@@ -70,7 +79,12 @@ describe.skipIf(!container)("removing an organization member on Supabase's grant
 
     it("is what the migration makes of a database that ran the cleanup as the caller, and re-runs safely", () => {
         sql("alter function public.cleanup_removed_org_member_overrides() security invoker;");
-        expect(removeMember).toThrow(/permission denied for table users/);
+        // remove_org_member is a definer function now, so the trigger would
+        // run as its owner: delete the membership as service_role directly,
+        // as the backend once did.
+        expect(() => sql(`set role service_role;
+            delete from public.org_members where org_id=${q(10)} and user_id=${q(2)};`))
+            .toThrow(/permission denied for table users/);
         sql(migration());
         sql(migration());
         expect(sql(`select prosecdef from pg_proc

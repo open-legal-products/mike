@@ -1,16 +1,24 @@
 import { createRequestSupabase } from "../authSession";
+import { requestsActAsUser } from "../requestAccessMode";
 import { supabaseServiceClient } from "../supabaseServiceClient";
+import { createTokenVerifier } from "../userDb";
 import { builtinRequestAuth } from "./builtin/session";
-import { authDriver } from "./driver";
+import { databaseRequestAuth } from "./databaseSession";
+import { authDriver, signInUrl } from "./driver";
 import type { RequestAuth } from "./types";
 
 /** Request auth from the driver `AUTH_DRIVER` names. Throws when it is not configured. */
 export function createRequestAuth(): RequestAuth {
-  return authDriver() === "builtin" ? builtinRequestAuth() : gotrueRequestAuth();
+  if (authDriver() !== "builtin") return gotrueRequestAuth();
+  // Beside a sign-in process this one holds nothing to read a session with,
+  // and the database says whose it is.
+  return signInUrl() ? databaseRequestAuth() : builtinRequestAuth();
 }
 
 function gotrueRequestAuth(): RequestAuth {
-  const { auth } = supabaseServiceClient();
+  // Where requests act as their user (DB_ACCESS_MODE=user) a token is verified
+  // with the publishable key: the process may hold no service-role key.
+  const { auth } = requestsActAsUser() ? createTokenVerifier() : supabaseServiceClient();
   return {
     async verifyToken(token) {
       const { data, error } = await auth.getUser(token);

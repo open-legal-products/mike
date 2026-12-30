@@ -38,6 +38,9 @@ const TOO_MANY_ATTEMPTS_DETAIL =
   "Too many attempts. Wait a few minutes and try again.";
 
 /** GoTrue error codes → what the user should read. */
+/** A sign-in step this deployment's API was set up without (docs/deployment.md, "Sign-in as its own process"). */
+export const NOT_AVAILABLE_ON_THIS_DEPLOYMENT = "not_available_on_this_deployment";
+
 export const CODE_DETAILS: Readonly<Record<string, string>> = {
   invalid_credentials: "The email or password is incorrect.",
   email_not_confirmed:
@@ -94,6 +97,8 @@ export const CODE_DETAILS: Readonly<Record<string, string>> = {
   // The built-in sign-in's own, not GoTrue's: it sends no mail.
   email_links_unavailable:
     "This Mike deployment can't send email. Ask the person who runs it to reset your password or change your email address.",
+  [NOT_AVAILABLE_ON_THIS_DEPLOYMENT]:
+    "This sign-in step isn't available on this Mike deployment. Ask the person who runs it.",
   // The built-in sign-in's own, for somebody back from Google or a company login.
   access_denied: "Sign-in was cancelled.",
   bad_oauth_state: "This sign-in attempt is no longer valid. Start again.",

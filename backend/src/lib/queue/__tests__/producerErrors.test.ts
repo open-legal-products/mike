@@ -1,9 +1,10 @@
 import { afterAll, expect, it, vi } from "vitest";
 
 // MIKE-BACKEND-42 on the producer side. The stale-cell sweep asks the
-// extraction Queue whether a cell's job still exists. During a Redis outage
-// BullMQ forwards every failed reconnect of the producer connection to that
-// Queue (RedisConnection.handleClientError -> QueueBase.emit); a Queue with no
+// extraction Queue whether a cell's job is still queued there by an earlier
+// release (queuedRedisJobs). During a Redis outage BullMQ forwards every
+// failed reconnect of the producer connection to that Queue
+// (RedisConnection.handleClientError -> QueueBase.emit); a Queue with no
 // 'error' listener prints each one through console.error, and the console
 // bridge filed them as "Failure in maintenance.cells / application /
 // ECONNREFUSED" at error level. With a listener, the outage is the same one
@@ -18,6 +19,7 @@ vi.mock("../../observability/sentry", async (load) => ({
     ...(await load<typeof import("../../observability/sentry")>()),
     reportError: mocks.reportError,
 }));
+
 vi.mock("../../../modules/tabular/tabular.shared", () => ({
     finishGenerationIfIdle: vi.fn(),
 }));
@@ -53,8 +55,9 @@ it("files one outage warning for a real producer Queue, and a sweep during the o
     const failedAttempts: Error[] = [];
     getRedisProducerConnection().on("error", (error) => failedAttempts.push(error));
 
-    // Two cells mid-generation on a review whose lease has lapsed: only the
-    // job lookup decides whether they are flipped, and it cannot answer.
+    // Two cells mid-generation on a review whose lease has lapsed, with no
+    // live db_jobs row: only the Redis lookup decides whether they are
+    // flipped, and it cannot answer.
     const fake = makeFakeDb({
         tables: {
             tabular_cells: {
@@ -69,6 +72,7 @@ it("files one outage warning for a real producer Queue, and a sweep during the o
                 error: null,
             },
         },
+        rpc: () => ({ data: [], error: null }),
     });
     await expect(sweepStaleGeneratingCells(fake.db)).resolves.toBe(0);
     expect(fake.calls.filter((call) => call.op === "update")).toHaveLength(0);

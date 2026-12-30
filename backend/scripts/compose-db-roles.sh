@@ -77,6 +77,15 @@ fi
   printf "\\set mike_app_password '%s'\n" "$MIKE_DB_APP_PASSWORD"
   printf "\\set mike_auth_password '%s'\n" "$MIKE_DB_AUTH_PASSWORD"
   printf "\\set mike_accounts_password '%s'\n" "$MIKE_DB_ACCOUNTS_PASSWORD"
+  # Only where requests act as their user (DB_ACCESS_MODE=user).
+  if [ -n "${MIKE_DB_USER_PASSWORD:-}" ]; then
+    printf "\\set mike_user_password '%s'\n" "$MIKE_DB_USER_PASSWORD"
+    case "${MIKE_DB_USER_CONNECTION_LIMIT:-}" in
+      "") ;;
+      *[!0-9]*) die "MIKE_DB_USER_CONNECTION_LIMIT must be a whole number: how many connections mike_user may hold at once" ;;
+      *) printf "\\set mike_user_connection_limit '%s'\n" "$MIKE_DB_USER_CONNECTION_LIMIT" ;;
+    esac
+  fi
   echo '\set mike_app_opens_later 1'
   cat "$scripts/plain-postgres-prelude.sql"
 } | run_sql

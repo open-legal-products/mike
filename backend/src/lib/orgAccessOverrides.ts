@@ -1,6 +1,8 @@
 import type { Db } from "./supabase";
 import { queryFailureCause, selectInBatches } from "./batchedQuery";
+import { loadProfilesByEmails, loadProfilesByIds } from "./userLookup";
 import type { ProjectRole } from "./permissions";
+import { dbFailureDetail, rethrowSessionOver } from "./dbRefusal";
 
 // Declared here rather than imported from ./access, which imports this file.
 type OrgRole = "owner" | "admin" | "member";
@@ -38,22 +40,18 @@ const CONFIG = {
     project: {
         table: "project_org_access_overrides",
         resourceColumn: "project_id",
-        /** Overrides that give less than every member has on a public item. */
-        belowPublic: ["deny", "viewer"],
     },
     skill: {
         table: "skill_org_access_overrides",
         resourceColumn: "skill_id",
-        belowPublic: ["deny", "viewer"],
     },
     playbook: {
         table: "playbook_org_access_overrides",
         resourceColumn: "playbook_id",
-        belowPublic: ["deny"],
     },
 } as const satisfies Record<
     OrgResourceKind,
-    { table: string; resourceColumn: string; belowPublic: readonly OrgAccessOverrideRole[] }
+    { table: string; resourceColumn: string }
 >;
 
 export function isOrgAssignableRole(value: unknown): value is OrgAssignableRole {
@@ -80,9 +78,10 @@ export type OrgAccessOverride = {
     id: string;
     user_id: string;
     role: OrgAccessOverrideRole;
-    assigned_by: string | null;
+    /** Only on a row just written; rosters do not read who assigned it. */
+    assigned_by?: string | null;
     created_at: string;
-    updated_at: string;
+    updated_at?: string;
 };
 
 export type OrgAccessPerson = {
@@ -132,11 +131,10 @@ async function findOrgMembersByEmail(
 ): Promise<OrgMemberLookup[]> {
     const emails = emailValues.map((value) => value.trim().toLowerCase());
     try {
-        const profiles = await selectInBatches<{ user_id: string; email: string }>(
-            "member profiles by email",
-            emails,
-            (batch) => db.from("user_profiles").select("user_id, email").in("email", batch),
-        );
+        const profiles = (await loadProfilesByEmails(db, emails, "member profiles by email")).map((profile) => ({
+            user_id: profile.user_id,
+            email: profile.email ?? "",
+        }));
         const memberships = await selectInBatches<{ user_id: string; role: unknown }>(
             "organization memberships",
             profiles.map((profile) => profile.user_id),
@@ -321,7 +319,7 @@ export async function listOrgAccessPeople(
             listOrgAccessOverrides(db, params.kind, params.resourceId),
         ]);
     if (membersError)
-        return { ok: false, detail: membersError.message };
+        return { ok: false, detail: dbFailureDetail(membersError) };
     if (!listed.ok) return listed;
 
     const memberRows = (memberships ?? []) as {
@@ -331,14 +329,16 @@ export async function listOrgAccessPeople(
     const userIds = memberRows.map(
         (membership) => membership.user_id,
     );
-    const { data: profiles, error: profilesError } = userIds.length
-        ? await db
-              .from("user_profiles")
-              .select("user_id, email, display_name, profile_photo")
-              .in("user_id", userIds)
-        : { data: [], error: null };
-    if (profilesError)
-        return { ok: false, detail: profilesError.message };
+    let profiles: Awaited<ReturnType<typeof loadProfilesByIds>>;
+    try {
+        profiles = await loadProfilesByIds(db, userIds);
+    } catch (error) {
+        rethrowSessionOver(error);
+        return {
+            ok: false,
+            detail: error instanceof Error ? error.message : "Failed to load people",
+        };
+    }
 
     const overrideByUserId = new Map(
         listed.overrides.map((override) => [override.user_id, override.role]),
@@ -413,7 +413,7 @@ export async function getOrgAccessOverrideRole(
     if (error)
         return {
             ok: false,
-            detail: error.message ?? "Failed to resolve organization access override",
+            detail: dbFailureDetail(error, "Failed to resolve organization access override"),
         };
     const role = (data as { role?: unknown } | null)?.role;
     return {
@@ -433,13 +433,13 @@ export async function listOrgAccessOverrides(
     const config = CONFIG[kind];
     const { data, error } = await db
         .from(config.table)
-        .select("id, user_id, role, assigned_by, created_at, updated_at")
+        .select("id, user_id, role, created_at")
         .eq(config.resourceColumn, resourceId)
         .order("created_at", { ascending: true });
     if (error) {
         return {
             ok: false,
-            detail: error.message ?? "Failed to load organization access overrides",
+            detail: dbFailureDetail(error, "Failed to load organization access overrides"),
         };
     }
     return { ok: true, overrides: (data ?? []) as OrgAccessOverride[] };
@@ -479,106 +479,8 @@ export async function setOrgAccessOverride(
     if (error || !data) {
         return {
             ok: false,
-            detail: error?.message ?? "Failed to save organization access override",
+            detail: dbFailureDetail(error, "Failed to save organization access override"),
         };
     }
     return { ok: true, override: data as OrgAccessOverride };
-}
-
-/**
- * Persist a WHOLE BATCH of overrides in one statement.
- *
- * A loop of single upserts is not atomic: the org-membership triggers on
- * these tables can refuse the fourth row after the first three have already
- * committed, and the caller then answers 500 with access silently changed for
- * three people. One upsert is one statement, so a trigger refusal on any
- * target rolls the whole batch back and nothing is written.
- */
-export async function setOrgAccessOverrides(
-    db: Db,
-    params: {
-        kind: OrgResourceKind;
-        resourceId: string;
-        orgId: string;
-        userIds: string[];
-        role: OrgAssignableRole;
-        assignedBy: string;
-    },
-): Promise<{ ok: true } | { ok: false; detail: string }> {
-    if (params.userIds.length === 0) return { ok: true };
-    const config = CONFIG[params.kind];
-    const updatedAt = new Date().toISOString();
-    const { error } = await db.from(config.table).upsert(
-        params.userIds.map((userId) => ({
-            [config.resourceColumn]: params.resourceId,
-            org_id: params.orgId,
-            user_id: userId,
-            role: params.role,
-            assigned_by: params.assignedBy,
-            updated_at: updatedAt,
-        })),
-        { onConflict: `${config.resourceColumn},user_id` },
-    );
-    if (error)
-        return {
-            ok: false,
-            detail:
-                error.message ??
-                "Failed to save organization access overrides",
-        };
-    return { ok: true };
-}
-
-/**
- * Take back the role a member was given, which leaves them what every member
- * has: nothing on a private item, and on a public one more than somebody who
- * was walled off had. That is giving them access, so it takes a confirmed
- * address like every other way of giving it. Taking access away does not.
- */
-export async function deleteOrgAccessOverride(
-    db: Db,
-    params: {
-        kind: OrgResourceKind;
-        resourceId: string;
-        orgId: string;
-        userId: string;
-        /** The item's visibility; anything but "organization" is private. */
-        visibility: unknown;
-    },
-): Promise<
-    | { ok: true; removed: boolean }
-    | { ok: false; kind: "validation"; detail: string }
-    | { ok: false; kind: "db_error"; error: unknown }
-> {
-    const { kind, resourceId, orgId, userId, visibility } = params;
-    const config = CONFIG[kind];
-    const current = await getOrgAccessOverrideRole(db, kind, resourceId, orgId, userId);
-    if (!current.ok) return { ok: false, kind: "db_error", error: new Error(current.detail) };
-    const { role } = current;
-    if (!role) return { ok: true, removed: false };
-
-    if (visibility === "organization" && (config.belowPublic as readonly string[]).includes(role)) {
-        const { data: profile, error } = await db
-            .from("user_profiles")
-            .select("email")
-            .eq("user_id", userId)
-            .maybeSingle();
-        if (error) return { ok: false, kind: "db_error", error };
-        const email = (profile as { email?: string | null } | null)?.email ?? "";
-        const [target] = await findOrgMembersToShareWith(db, orgId, [email]);
-        if (!target.ok && target.kind === "db_error") return target;
-        if (!target.ok || !target.confirmed || target.member.userId !== userId)
-            return { ok: false, kind: "validation", detail: NOT_CONFIRMED };
-    }
-
-    // Only the role that was judged, in case somebody has just changed it.
-    const { data, error } = await db
-        .from(config.table)
-        .delete()
-        .eq(config.resourceColumn, resourceId)
-        .eq("user_id", userId)
-        .eq("role", role)
-        .select("id");
-    if (error) return { ok: false, kind: "db_error", error };
-    return { ok: true, removed: ((data ?? []) as unknown[]).length > 0 };
 }

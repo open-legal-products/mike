@@ -104,8 +104,9 @@ async function startCluster() {
 }
 
 // GoTrue owns `auth` and creates auth.users at boot; the product schema only
-// references it (foreign keys, the signup/email triggers, and the password
-// capability check). A stub carrying GoTrue's user columns stands in for
+// references it (foreign keys, the signup/email triggers, the password
+// capability check, and the request gate's session and second-factor checks).
+// A stub carrying GoTrue's user, session and factor columns stands in for
 // GoTrue here — the shape of the users table is not under test, but every
 // column a migration reads must be on it, as it is in GoTrue's own table.
 async function resetDatabase(withPg) {
@@ -137,6 +138,32 @@ async function resetDatabase(withPg) {
       is_sso_user boolean not null default false,
       is_anonymous boolean not null default false
     );
+    create table auth.sessions (
+      id uuid primary key,
+      user_id uuid not null references auth.users(id) on delete cascade,
+      created_at timestamptz,
+      updated_at timestamptz,
+      factor_id uuid,
+      aal text,
+      not_after timestamptz
+    );
+    create table auth.mfa_factors (
+      id uuid primary key,
+      user_id uuid not null references auth.users(id) on delete cascade,
+      friendly_name text,
+      factor_type text not null,
+      status text not null,
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    );
+    create function auth.jwt() returns jsonb language sql stable as $$
+      select coalesce(nullif(current_setting('request.jwt.claim', true), ''),
+        nullif(current_setting('request.jwt.claims', true), ''))::jsonb
+    $$;
+    create function auth.uid() returns uuid language sql stable as $$
+      select coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''),
+        (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid
+    $$;
     grant usage on schema auth to anon, authenticated, service_role;
   `, "reset");
 }

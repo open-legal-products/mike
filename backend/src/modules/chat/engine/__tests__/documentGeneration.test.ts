@@ -10,10 +10,7 @@ vi.mock("../../../../lib/storage", () => ({
   generatedDocKey: (userId: string, docId: string, filename: string) =>
     `generated/${userId}/${docId}/${filename}`,
   uploadFile: (...args: unknown[]) => uploadFileMock(...args),
-}));
-
-vi.mock("../../../../lib/downloadTokens", () => ({
-  buildDownloadUrl: () => "/download/test-token",
+  createDownloadUrl: async () => "/download/test-token",
 }));
 
 import { generateDocx } from "../tools/documentOps";

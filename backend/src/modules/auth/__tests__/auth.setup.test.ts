@@ -141,6 +141,35 @@ describe("signInOptions", () => {
     ).resolves.toMatchObject({ setupRequired: false });
   });
 
+  it("asks Auth on every visit while nobody has an account, and for a minute not at all once somebody has", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = settingsFetch({ external: { google: true } });
+      const empty = fakeAuth();
+      for (let visit = 0; visit < 3; visit += 1) {
+        await expect(signInOptions(empty.auth, fetchImpl)).resolves.toMatchObject({ setupRequired: true });
+      }
+      expect(empty.listUsers).toHaveBeenCalledTimes(3);
+
+      const taken = fakeAuth({ accounts: 1 });
+      for (let visit = 0; visit < 3; visit += 1) {
+        await expect(signInOptions(taken.auth, fetchImpl)).resolves.toMatchObject({ setupRequired: false });
+      }
+      expect(taken.listUsers).toHaveBeenCalledTimes(1);
+
+      // Creating the first account never goes by what the page was told.
+      const again = fakeAuth();
+      await expect(createFirstAccount(again.auth, { email: "owner@example.com", password: "correct-horse-battery" })).resolves.toEqual({ ok: true });
+      expect(again.listUsers).toHaveBeenCalledTimes(1);
+
+      // The last account deleted: setup is offered again within the minute.
+      vi.advanceTimersByTime(60_001);
+      await expect(signInOptions(empty.auth, fetchImpl)).resolves.toMatchObject({ setupRequired: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports SSO from the backend's own configuration", async () => {
     process.env.SSO_ENABLED = "true";
     const { auth } = fakeAuth({ accounts: 1 });

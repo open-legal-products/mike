@@ -20,6 +20,7 @@ vi.mock("../../lib/observability/sentry", async (importOriginal) => ({
 
 vi.mock("../../lib/supabase", () => ({
   createServerSupabase: () => ({ from, rpc: async (name: string, args: { p_document_id: string; p_version: Record<string, unknown> }) => {
+    if (name === "get_skill_addon_asset_files") return from("mike_skill_assets");
     expect(name).toBe("create_document_version");
     return from("document_versions").insert({ ...args.p_version, document_id: args.p_document_id });
   } }),

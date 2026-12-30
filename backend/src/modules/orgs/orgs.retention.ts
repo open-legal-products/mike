@@ -6,6 +6,7 @@ import { getOrgRole } from "../../lib/access";
 import { failure, internalFailure, ok, type ServiceResult } from "../../lib/serviceResult";
 import type { Db } from "../../lib/supabase";
 import { captureInlineDocumentCleanup, completeInlineDocumentCleanup } from "../documents/documents.service";
+import { dbRefusalKind } from "../../lib/dbRefusal";
 
 interface ArchiveActor { orgId: string; userId: string }
 
@@ -135,10 +136,10 @@ async function resolveArchive(db: Db, actor: ResolveActor): Promise<ServiceResul
         p_org_id: actor.orgId, p_archive_id: actor.archiveId, p_actor_id: actor.userId,
         p_successor_id: actor.delete ? null : actor.successorId, p_delete: actor.delete,
     });
-    if (error?.code === "42501") return failure("forbidden", "Only organization owners can manage archived work.");
-    if (error?.code === "P0002") return failure("not_found", "Archived item not found.");
-    if (error?.code === "23514") return failure("conflict", "The recovery period has ended or the selected member is no longer available. Refresh and try again.");
-    if (error?.code === "22P02") return failure("validation", "Choose a current organization member.");
+    if (dbRefusalKind(error) === "forbidden") return failure("forbidden", "Only organization owners can manage archived work.");
+    if (dbRefusalKind(error) === "not_found") return failure("not_found", "Archived item not found.");
+    if (dbRefusalKind(error) === "conflict") return failure("conflict", "The recovery period has ended or the selected member is no longer available. Refresh and try again.");
+    if (dbRefusalKind(error) === "invalid_id") return failure("validation", "Choose a current organization member.");
     if (error) return internalFailure(error);
     if (actor.delete) await completeInlineDocumentCleanup(db, keys);
     return ok(null);

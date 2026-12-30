@@ -1,6 +1,7 @@
 import { BACKEND_REPORTING_OWNER } from "./reportedUpstreamCodes";
 import type { Response } from "express";
 import { reportError, requestRoutePattern } from "./observability/sentry";
+import { causedBySessionOver, databaseJudgesSession, sendSessionExpired } from "./sessionOver";
 import { shouldReportUpstreamFailure } from "./upstreamOutage";
 import {
   SCHEMA_OUT_OF_DATE_CODE,
@@ -135,6 +136,11 @@ export function sendInternalError(
   options: InternalErrorOptions = {},
 ): Response {
   const { answer, operation, fingerprint } = options;
+  // The session ended while the request was being served (or, through
+  // Supabase, the request gate is the first to notice it): the database
+  // refused the statement, which is the visitor's to fix by signing in
+  // again, not a failure of ours.
+  if (databaseJudgesSession(res) && causedBySessionOver(error)) return sendSessionExpired(res);
   const requestId =
     typeof res.locals.requestId === "string" ? res.locals.requestId : null;
   // A caller that passes a raw non-Error would otherwise have the reporter

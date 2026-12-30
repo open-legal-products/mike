@@ -121,6 +121,11 @@ export const USER_DATA_INVENTORY: InventoryEntry[] = [
         deleted: { kept: TRANSIENT },
     },
     {
+        table: "public.assistant_turn_runs",
+        exported: { excluded: "a lease on an answer being written; the answer itself is a chat message" },
+        deleted: { kept: TRANSIENT },
+    },
+    {
         table: "public.user_mcp_connector_tools",
         exported: { in: ["account"] },
         deleted: { cascadeFrom: "public.user_mcp_connectors" },

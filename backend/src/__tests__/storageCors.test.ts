@@ -186,16 +186,19 @@ describe("docker/storage-cors.mjs", () => {
   });
 
   it("is what compose installs, generated from exactly the backend's origin inputs", () => {
-    const compose = parseYaml(readFileSync(path.join(repoRoot, "docker-compose.yml"), "utf8"));
+    const compose = parseYaml(readFileSync(path.join(repoRoot, "docker-compose.yml"), "utf8"), { merge: true });
     const { backend, createbucket } = compose.services;
     const generator = compose.services["storage-cors"];
     // Same image (so the same release's origins.ts) and the same inputs as
     // the backend: its env_file list and its origin overrides.
     expect(generator.image).toBe(backend.image);
-    expect(generator.env_file).toEqual(backend.env_file);
+    // The backend's one further file (MIKE_USER_MODE) names no origin.
+    const userMode = (file: { path: string }) => file.path.startsWith("./docker/user-mode");
+    expect(readFileSync(path.join(repoRoot, "docker/user-mode.env"), "utf8")).not.toMatch(/^(FRONTEND_URL|WORD_ADDIN_URL|ALLOWED_ORIGINS|NODE_ENV)=/m);
+    expect(generator.env_file).toEqual(backend.env_file.filter((file: { path: string }) => !userMode(file)));
+    expect(backend.env_file.filter(userMode)).toHaveLength(1);
     for (const name of ["NODE_ENV", "FRONTEND_URL"]) {
-      const line = backend.environment.find((e: string) => e.startsWith(`${name}=`));
-      expect(generator.environment).toContain(line);
+      expect(generator.environment).toContain(`${name}=${backend.environment[name]}`);
     }
     expect(generator.environment).toContain("MIKE_ORIGINS_MODULE=/app/dist/lib/origins.js");
     // The env_file is the backend's, secrets included. The step is started

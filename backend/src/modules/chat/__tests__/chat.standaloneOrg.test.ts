@@ -84,65 +84,19 @@ describe("createChat", () => {
 });
 
 describe("grantChatAccess", () => {
-    const chat = (orgId: string | null) => ({
-        id: "chat-1",
-        title: null,
-        user_id: "u1",
-        project_id: null,
-        model: null,
-        reasoning_level: null,
-        org_id: orgId,
-    });
-
-    it("limits sharing an organization's chat to that organization's members", async () => {
-        upsertContentGrant.mockResolvedValue({
-            ok: false,
-            kind: "validation",
-            detail: "her@example.com is not a member of this organization.",
-        });
-        const fake = scriptedDb([
-            { table: "user_profiles", data: { email: "u1@example.com" } },
-            { table: "organizations", data: { kind: "team" } },
-        ]);
-        const result = await grantChatAccess(fake.db, {
-            chatId: "chat-1",
-            chat: chat("org-1"),
-            userId: "u1",
-            email: "her@example.com",
-            role: "editor",
-        });
-        expect(upsertContentGrant).toHaveBeenCalledWith(
-            fake.db,
-            expect.objectContaining({ orgId: "org-1" }),
-        );
-        expect(result).toMatchObject({ ok: false, kind: "validation" });
-        fake.done();
-    });
-
-    it.each([
-        ["a personal chat", null, []],
-        [
-            "a chat in a personal organization",
-            "mine",
-            [{ table: "organizations", data: { kind: "personal" } }],
-        ],
-    ])("lets %s be shared with anyone", async (_label, orgId, steps) => {
+    // Who may be given a chat is set_chat_access_grant's to decide, in both
+    // access modes (modeParityChat.supabase.test.ts).
+    it("hands the grant to the chat's function without reading anything itself", async () => {
         upsertContentGrant.mockResolvedValue({ ok: true, grant: { id: "g1" } });
-        const fake = scriptedDb([
-            { table: "user_profiles", data: { email: "u1@example.com" } },
-            ...steps,
-        ]);
-        await grantChatAccess(fake.db, {
-            chatId: "chat-1",
-            chat: chat(orgId),
-            userId: "u1",
+        const fake = scriptedDb([]);
+        await grantChatAccess(fake.db, { chatId: "chat-1", userId: "u1", email: "her@example.com", role: "editor" });
+        expect(upsertContentGrant).toHaveBeenCalledWith(fake.db, {
+            kind: "chat",
+            resourceId: "chat-1",
             email: "her@example.com",
             role: "editor",
+            createdBy: "u1",
         });
-        expect(upsertContentGrant).toHaveBeenCalledWith(
-            fake.db,
-            expect.objectContaining({ orgId: null }),
-        );
         fake.done();
     });
 });

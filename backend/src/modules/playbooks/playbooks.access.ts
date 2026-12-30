@@ -10,6 +10,7 @@
 
 import type { Db } from "../../lib/supabase";
 import { selectInBatches } from "../../lib/batchedQuery";
+import { loadProfilesByIds } from "../../lib/userLookup";
 import { isOrgOwner, normalizeEmail, type OrgRole } from "../../lib/access";
 import {
   isOrgAccessOverrideRole,
@@ -210,10 +211,12 @@ export async function playbookRecipientEmails(
     add(String(row.playbook_id), String(row.shared_with_email));
   const granted = overrides.filter((row) => row.role !== "deny");
   if (granted.length) {
-    const profiles = await selectInBatches<{ user_id: string; email: string | null }>(
-      "playbook recipient profiles",
+    // Recipients are members of the playbook's organization, so in user mode
+    // the lookup returns their addresses.
+    const profiles = await loadProfilesByIds(
+      db,
       granted.map((row) => row.user_id),
-      (batch) => db.from("user_profiles").select("user_id, email").in("user_id", batch),
+      "playbook recipient profiles",
     );
     const emailById = new Map(
       profiles.map(

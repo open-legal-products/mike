@@ -1,7 +1,7 @@
-import { createDb } from "../db";
-import { databaseDriver } from "../db/driver";
-import { verifyAccountsLogin } from "./builtin/admin";
-import { authDriver } from "./driver";
+import { createDb, type Db } from "../db";
+import { databaseDriver, holdsDataLogin } from "../db/driver";
+import { accountsLoginDb, verifyAccountsLogin } from "./builtin/admin";
+import { authDriver, signInUrl } from "./driver";
 
 /** The version of backend/scripts/builtin-auth.sql this code speaks to. */
 const BUILTIN_AUTH_VERSION = 8;
@@ -15,7 +15,17 @@ const BUILTIN_AUTH_VERSION = 8;
  */
 export async function verifyAuth(): Promise<void> {
   if (databaseDriver() !== "postgres") return;
-  const installed = await installedVersion();
+  // An API whose requests act as their user, beside a worker, is not given the
+  // runtime role's connection (lib/roleSecrets.ts). It asks what it can with
+  // the logins it has; the worker, which has that connection, asks the rest
+  // before it takes a job.
+  const dataLogin = holdsDataLogin();
+  if (!dataLogin && (authDriver() === "supabase" || signInUrl())) {
+    // Beside a sign-in process this one has no login that reaches the accounts at all.
+    console.log(`[startup] Whose accounts the database has is left to the ${signInUrl() ? "sign-in and worker processes" : "worker process"} to check (DB_ACCESS_MODE=user, WORKERS_MODE=none).`);
+    return;
+  }
+  const installed = await installedVersion(dataLogin ? createDb() : accountsLoginDb());
   if (authDriver() === "supabase") {
     if (installed === null) return;
     throw mismatch("The accounts in this database belong to the built-in sign-in. Set AUTH_DRIVER=builtin, or point MIKE_DATABASE_URL at the database Supabase Auth uses");
@@ -30,12 +40,12 @@ export async function verifyAuth(): Promise<void> {
     throw mismatch(`AUTH_DRIVER=builtin: the database has version ${installed} of backend/scripts/builtin-auth.sql and this backend needs version ${BUILTIN_AUTH_VERSION}. Run the current backend/scripts/plain-postgres-prelude.sql, and then that file, as the database's owner`);
   }
   await verifyAccountsLogin();
-  await verifyLoginMfaPreference();
+  if (dataLogin) await verifyLoginMfaPreference();
 }
 
 /** The version of builtin-auth.sql in the database, or null when it was never run there. */
-async function installedVersion(): Promise<number | null> {
-  const { data, error } = await createDb().rpc("builtin_auth_version");
+async function installedVersion(db: Db): Promise<number | null> {
+  const { data, error } = await db.rpc("builtin_auth_version");
   if (error?.code === "PGRST202") return null;
   if (error) throw error;
   return data as number;

@@ -156,7 +156,8 @@ describe("backend architecture", () => {
         if (!target || target === own) continue;
         if (spec === facadeOf(target)) continue;
         // app.ts mounts routers; a routes file is a module's HTTP entry point.
-        if (file === "app.ts" && /\.routes$/.test(spec)) continue;
+        // signInApp.ts is the same for the sign-in process, which mounts one.
+        if ((file === "app.ts" || file === "signInApp.ts") && /\.routes$/.test(spec)) continue;
         offenders.push(`${file} -> ${spec}`);
       }
     }
@@ -240,7 +241,12 @@ describe("backend architecture", () => {
   it("rule 9: object storage is reached only through lib/storage.ts", () => {
     const offenders: string[] = [];
     for (const file of PRODUCTION_FILES) {
-      const inTransport = file.startsWith("lib/storage/");
+      // The storage broker is the far side of the facade: the process that
+      // holds the bucket keys for the API, so it builds the transports itself.
+      const inTransport =
+        file.startsWith("lib/storage/") ||
+        file.startsWith("lib/storageBroker/") ||
+        file === "storageBroker.ts";
       for (const spec of importsOf(file)) {
         if (spec.startsWith("@aws-sdk/") && file !== "lib/storage/s3.ts") {
           offenders.push(`${file} -> ${spec}`);
@@ -263,6 +269,14 @@ describe("backend architecture", () => {
       "lib/supabaseServiceClient.ts",
       "lib/authSession.ts",
       "lib/storage/supabase.ts",
+      // DB_ACCESS_MODE=user: the handle that acts as one signed-in user, and
+      // the publishable-key client that verifies a token. They are built from
+      // the publishable key, never the service-role one, which is why they are
+      // not the service client above.
+      "lib/userDb.ts",
+      // The same handle for the storage broker, which may not load lib/userDb.ts
+      // (roleSecrets.contract.test.ts).
+      "lib/storageBroker/userClient.ts",
     ]);
     const SERVICE_CLIENT_USERS = new Set(["lib/db/supabase.ts", "lib/auth/admin.ts", "lib/auth/request.ts"]);
     const offenders: string[] = [];
@@ -282,5 +296,66 @@ describe("backend architecture", () => {
     // `import type` is erased; the one that loads it waits for a statement.
     expect(pool.match(/^import (?!type).*"pg"/m)).toBeNull();
     expect(pool).toContain('await import("pg")');
+  });
+
+  it("rule 12: the access mode is asked at a listed seam only (ratchet)", () => {
+    // Calls to requestsActAsUser() per file. A rule is implemented once, in a
+    // database function both modes call; a file listed here still has two
+    // paths, for the reason beside it, and a parity suite
+    // (__tests__/integration/modeParity*.supabase.test.ts) where both paths
+    // answer a request. A number may go DOWN; delete the entry at zero.
+    const SEAMS: Record<string, number> = {
+      // Which handle and which verifier a request gets.
+      "lib/supabase.ts": 1,
+      "lib/auth/admin.ts": 1,
+      "lib/auth/request.ts": 1,
+      "middleware/auth.ts": 1,
+      "modules/auth/auth.routes.ts": 2,
+      // Queue wake-ups and inline fallbacks only the secret key can do.
+      "modules/documents/documents.cleanupJobs.ts": 1,
+      "modules/documents/documents.indexing.ts": 1,
+      "application/accounts/deleteAccount.ts": 2,
+      // Tables closed to a signed-in user, read or written through functions
+      // that return the same rows; with the secret key the table is used.
+      "lib/personalOrgs.ts": 2,
+      "lib/providerCredentials/enabled.ts": 1,
+      "lib/providerCredentials/store.ts": 2,
+      "lib/storedCredentials.ts": 2,
+      "lib/routerModels.ts": 1,
+      "lib/contentAccess.ts": 1, // a tabular review's grants
+      "lib/orgPrivateContent.ts": 1, // the guarded entry point of the same verdict
+      // Profiles: the lookup functions always return photos, which the
+      // secret-key reads leave out where they are not shown.
+      "lib/userLookup.ts": 1,
+      "lib/auditExport.ts": 3,
+      "modules/usage/usage.service.ts": 1,
+      // The function does more or other than the secret-key path, so
+      // using it for both would change what the deployment's own handle does.
+      "lib/audit.ts": 1, // size and format limits
+      "application/exports/exportArtifacts.ts": 1, // files removed by a queued job
+      "application/exports/requestExport.ts": 1, // audit rights checked inside get_export_job
+      "application/organizations/purgeContent.ts": 1, // owner-only purge functions
+      "modules/user/user.mfa.ts": 1, // the factor is read from Auth
+      "modules/playbooks/playbooks.operations.ts": 2, // the job queue is read directly
+      "modules/playbooks/playbooks.sources.ts": 1, // the function builds and checks the row
+      // An answer's row: written directly, or bound to a run the database
+      // opens for the signed-in user.
+      "modules/chat/engine/routeStreaming.ts": 3,
+      "modules/project-chat/projectChat.service.ts": 2,
+    };
+    const counts: Record<string, number> = {};
+    for (const file of PRODUCTION_FILES) {
+      if (file === "lib/requestAccessMode.ts") continue;
+      const n = (read(file).match(/\brequestsActAsUser\(\)/g) ?? []).length;
+      if (n > 0) counts[file] = n;
+    }
+    const added = Object.entries(counts)
+      .filter(([file, n]) => n > (SEAMS[file] ?? 0))
+      .map(([file, n]) => `${file}: ${n} > ${SEAMS[file] ?? 0}`);
+    expect(added, "call the database function in both modes instead (docs/backend-architecture.md, Database access mode)").toEqual([]);
+    const stale = Object.entries(SEAMS)
+      .filter(([file, n]) => (counts[file] ?? 0) < n)
+      .map(([file, n]) => `${file}: listed ${n}, now ${counts[file] ?? 0}`);
+    expect(stale, "lower the number so the ratchet keeps its teeth").toEqual([]);
   });
 });

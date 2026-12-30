@@ -7,6 +7,7 @@ import { ensureProfileRow, loadProfile } from "./user.profile.load";
 import { AppError, type ErrorKind } from "../../lib/appError";
 
 import { PersonalisationUpdate } from "./user.profile.validation";
+import { dbRefusalIs } from "../../lib/dbRefusal";
 
 // ---------------------------------------------------------------------------
 // Profile
@@ -17,8 +18,15 @@ export async function bootstrapUserProfile(
     userId: string,
 ): Promise<{ ok: true } | { ok: false; error: unknown }> {
     const error = await ensureProfileRow(db, userId);
-    if (error) return { ok: false, error };
+    // A session that still owes its second factor may read its profile but
+    // not write it (authz.check_request). Its profile already exists: the
+    // sign-in setting that asks for the factor is stored in it.
+    if (error && !isSecondFactorOwed(error)) return { ok: false, error };
     return { ok: true };
+}
+
+function isSecondFactorOwed(error: unknown): boolean {
+    return dbRefusalIs(error, "forbidden", "secondFactorOwed");
 }
 
 export async function getUserProfile(

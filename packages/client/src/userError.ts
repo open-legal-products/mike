@@ -217,6 +217,8 @@ export const CODE_KINDS: Readonly<Record<string, UserErrorKind>> = {
     setup_complete: "conflict",
     signup_email_not_configured: "forbidden",
     email_links_unavailable: "forbidden",
+    // A sign-in step the deployment's API was set up without; retrying changes nothing.
+    not_available_on_this_deployment: "forbidden",
     account_not_confirmed: "forbidden",
     disposable_email: "validation",
     ask_inputs_stale: "conflict",

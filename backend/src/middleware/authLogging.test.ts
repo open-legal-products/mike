@@ -1,4 +1,5 @@
 import express from "express";
+import rateLimit from "express-rate-limit";
 import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -31,7 +32,9 @@ describe("OAuth callback auth diagnostics", () => {
       next();
     });
     const path = "/user/integrations/google-drive/oauth/finish";
-    app.get(path, requireMfaIfEnrolled, (_req, res) => res.json({ ok: true }));
+    // The real app rate-limits every auth-guarded route (app.ts); CodeQL's
+    // js/missing-rate-limiting query expects the same in front of this one.
+    app.get(path, rateLimit({ windowMs: 60_000, limit: 100 }), requireMfaIfEnrolled, (_req, res) => res.json({ ok: true }));
     const response = await request(app).get(`${path}?code=private-oauth-code&state=private-oauth-state`);
     expect(response.status).toBe(nextLevel === "aal2" ? 403 : 200);
     expect(mocks.devLog).toHaveBeenCalled();

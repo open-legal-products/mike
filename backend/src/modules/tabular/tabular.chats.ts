@@ -542,7 +542,7 @@ export async function prepareTabularChat(
     try {
         memorySharedAudience =
             !reviewAccess.isCreator ||
-            (await hasDirectContentGrants(db, "tabular_review", review.id));
+            (await hasDirectContentGrants(db, "tabular_review", review.id, userId));
         if (review.project_id) {
             const projectAccess = await checkProjectAccess(
                 review.project_id,

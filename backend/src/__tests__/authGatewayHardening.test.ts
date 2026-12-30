@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
 const repoRoot = path.resolve(__dirname, "../../..");
-const compose = parseYaml(readFileSync(path.join(repoRoot, "docker-compose.yml"), "utf8")) as {
+const compose = parseYaml(readFileSync(path.join(repoRoot, "docker-compose.yml"), "utf8"), { merge: true }) as {
   services: Record<string, { environment?: Record<string, string> | string[]; ports?: string[] }>;
 };
 const gateway = readFileSync(path.join(repoRoot, "supabase/gateway.conf"), "utf8")

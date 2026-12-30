@@ -10,6 +10,8 @@ declare
   original_revision uuid;
   edited_revision uuid;
   actual record;
+  outsider_rows bigint;
+  owner_rows bigint;
 begin
   insert into auth.users(id, email)
     values (owner_id, owner_id || '@example.test'), (outsider_id, outsider_id || '@example.test');
@@ -37,7 +39,24 @@ begin
   assert not actual.is_complete and not actual.is_running;
   assert (select count(*) = 0 from public.get_tabular_review_history_status(outsider_id::text, null, array[review_id])),
     'status metadata must preserve review authorization';
-  assert not has_function_privilege('authenticated', 'public.get_tabular_review_history_status(text,text,uuid[])', 'execute');
+  -- Signed-in callers ask only as themselves: naming the owner is refused,
+  -- asking as themselves still respects review authorization.
+  begin
+    perform set_config('role', 'authenticated', true);
+    perform set_config('request.jwt.claims', json_build_object('sub', outsider_id, 'role', 'authenticated')::text, true);
+    perform public.get_tabular_review_history_status(owner_id::text, null, array[review_id]);
+    raise exception 'status metadata: a caller asked as another user';
+  exception when insufficient_privilege then null;
+  end;
+  perform set_config('role', 'authenticated', true);
+  perform set_config('request.jwt.claims', json_build_object('sub', outsider_id, 'role', 'authenticated')::text, true);
+  select count(*) into outsider_rows from public.get_tabular_review_history_status(outsider_id::text, null, array[review_id]);
+  perform set_config('request.jwt.claims', json_build_object('sub', owner_id, 'role', 'authenticated')::text, true);
+  select count(*) into owner_rows from public.get_tabular_review_history_status(owner_id::text, null, array[review_id]);
+  perform set_config('role', 'none', true);
+  perform set_config('request.jwt.claims', '', true);
+  assert outsider_rows = 0, 'status metadata must preserve review authorization for signed-in callers';
+  assert owner_rows = 1, 'the signed-in owner reads their own review status';
 end;
 $$;
 rollback;

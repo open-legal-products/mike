@@ -2,6 +2,7 @@ import { type Db, type DbJob, DbJobDeferredError } from "../../lib/dbq/types";
 import { jobErrorMessage } from "../../lib/dbq/jobError";
 import { retryDelayMs, STALE_SECONDS } from "../../lib/dbq/runner";
 import { requestDocumentCleanupDelivery } from "../../lib/dbq/enqueue";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { mapWithConcurrency } from "../../lib/concurrency";
 import { selectAllByKey, selectInBatches } from "../../lib/batchedQuery";
 import { logError } from "../../lib/log";
@@ -334,7 +335,10 @@ export async function completeInlineDocumentCleanup(
       });
     }
   }
-  await requestDocumentCleanupDelivery(db);
+  // The delivery nudge reads the job queue, which a signed-in user's client
+  // cannot; in user mode the poll backstop delivers the job instead.
+  if (!requestsActAsUser())
+    await requestDocumentCleanupDelivery(db);
 }
 
 /** Mirror the trigger's retired-key selection only when workers are disabled.

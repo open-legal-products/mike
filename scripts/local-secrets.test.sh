@@ -553,15 +553,16 @@ else
     echo "local-secrets: SKIP Supabase key checks (node not found)"
 fi
 
-# 13. Today's .env.example asks for plain Postgres, so its four logins get
-#     passwords of their own that a connection URL can hold. A second run keeps
-#     them: the owner's cannot be changed from here once the database exists.
+# 13. Today's .env.example asks for plain Postgres, so its logins get
+#     passwords of their own that a connection URL can hold, the one requests
+#     act on with MIKE_USER_MODE among them. A second run keeps them: the
+#     owner's cannot be changed from here once the database exists.
 cp "$ROOT/.env.example" "$WORK/.env"
 [ -n "$(value_of MIKE_POSTGRES_IMAGE)" ] || fail ".env.example no longer gives a new install plain Postgres"
 [ "$(value_of SUPABASE_REPLICAS)" = 0 ] || fail ".env.example starts Supabase on plain Postgres"
 out=$(generate_database_passwords "$WORK/.env")
 passwords=""
-for key in MIKE_DB_OWNER_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD; do
+for key in MIKE_DB_OWNER_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD MIKE_DB_USER_PASSWORD; do
     password=$(value_of "$key")
     [[ "$password" =~ ^[0-9a-f]{48}$ ]] || fail "$key was not generated"
     case "$out" in *"$password"*) fail "$key was printed" ;; esac
@@ -571,6 +572,17 @@ done
 generated=$(cat "$WORK/.env")
 generate_database_passwords "$WORK/.env" >/dev/null
 [ "$(cat "$WORK/.env")" = "$generated" ] || fail "database passwords were regenerated"
+# An install made before the fifth existed gets it, and keeps its four.
+grep -v '^MIKE_DB_USER_PASSWORD=' "$ROOT/.env.example" >"$WORK/.env"
+for key in MIKE_DB_OWNER_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD; do
+    set_kv "$WORK/.env" "$key" "kept-$key"
+done
+generate_database_passwords "$WORK/.env" >/dev/null
+for key in MIKE_DB_OWNER_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD; do
+    [ "$(value_of "$key")" = "kept-$key" ] || fail "$key of an existing install was changed"
+done
+[[ "$(value_of MIKE_DB_USER_PASSWORD)" =~ ^[0-9a-f]{48}$ ]] || fail "an existing install did not get the password of the login requests act on"
+[ -z "$(value_of MIKE_USER_MODE)" ] || fail "setup turned MIKE_USER_MODE on"
 # Docker Compose would create the database with a value from the shell, and the
 # file would hold another when the shell is gone.
 cp "$ROOT/.env.example" "$WORK/.env"
@@ -589,5 +601,96 @@ generate_database_passwords "$WORK/.env" >/dev/null
 printf 'MIKE_POSTGRES_IMAGE=\n' >"$WORK/.env"
 generate_database_passwords "$WORK/.env" >/dev/null
 [ "$(cat "$WORK/.env")" = "MIKE_POSTGRES_IMAGE=" ] || fail "an emptied MIKE_POSTGRES_IMAGE got passwords"
+
+# 15. The gate secret, only where the file asks for requests to act as their
+#     user through the Supabase Data API, and never twice.
+printf 'SUPABASE_URL=https://project.supabase.co\n' >"$WORK/.env"
+before=$(cat "$WORK/.env")
+generate_gate_secret "$WORK/.env" >/dev/null
+[ "$(cat "$WORK/.env")" = "$before" ] || fail "a gate secret was generated with the mode off"
+for direct in 'DB_DRIVER=postgres' 'MIKE_DATABASE_URL=postgres://mike_app:x@db/mike' 'MIKE_USER_DATABASE_URL=postgres://mike_user:x@db/mike' 'MIKE_POSTGRES_IMAGE=postgres:17-trixie'; do
+    printf 'DB_ACCESS_MODE=user\n%s\n' "$direct" >"$WORK/.env"
+    generate_gate_secret "$WORK/.env" >/dev/null
+    [ -z "$(value_of SUPABASE_GATE_SECRET)" ] || fail "a gate secret was generated for the direct connection ($direct)"
+done
+printf 'DB_ACCESS_MODE= User \nSUPABASE_GATE_SECRET=\n' >"$WORK/.env"
+out=$(generate_gate_secret "$WORK/.env")
+gate=$(value_of SUPABASE_GATE_SECRET)
+[[ "$gate" =~ ^[0-9a-f]{64}$ ]] || fail "no gate secret was generated for DB_ACCESS_MODE=user"
+case "$out" in *"$gate"*) fail "the gate secret was printed" ;; esac
+generate_gate_secret "$WORK/.env" >/dev/null
+[ "$(value_of SUPABASE_GATE_SECRET)" = "$gate" ] || fail "the gate secret was regenerated"
+
+# 16. scripts/user-mode-setup.sh registers what the file's drivers need, and
+#     nothing else: it hands migrate.sh the values in its environment.
+cat >"$WORK/migrate-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+printf 'migrate %s' "$1"
+for name in SUPABASE_GATE_SECRET AUTH_SESSION_SECRET AUTH_SESSION_MAX_DAYS SUPABASE_JWT_SECRET; do
+    [ -z "${!name:-}" ] || printf ' %s' "$name"
+done
+printf ' args=%s\n' "$#"
+STUB
+user_mode_setup() { DATABASE_URL=postgres://owner@db/mike MIGRATE_SH="$WORK/migrate-stub.sh" bash "$ROOT/scripts/user-mode-setup.sh" "$WORK/.env" 2>&1; }
+refused() {
+    local out
+    if out=$(user_mode_setup); then fail "user-mode-setup ran with $1: $out"; fi
+    case "$out" in *"$2"*) ;; *) fail "user-mode-setup, with $1, said: $out" ;; esac
+    case "$out" in *migrate*) fail "user-mode-setup registered something with $1" ;; esac
+}
+printf 'SUPABASE_URL=https://project.supabase.co\n' >"$WORK/.env"
+refused "the mode off" "does not say DB_ACCESS_MODE=user"
+# Through Supabase: the gate secret, made if missing and kept on a second run.
+printf 'DB_ACCESS_MODE=user\nSUPABASE_URL=https://project.supabase.co\n' >"$WORK/.env"
+out=$(user_mode_setup) || fail "user-mode-setup failed through Supabase: $out"
+case "$out" in *"migrate gate SUPABASE_GATE_SECRET args=1"*) ;; *) fail "the gate secret was not registered: $out" ;; esac
+gate=$(value_of SUPABASE_GATE_SECRET)
+[[ "$gate" =~ ^[0-9a-f]{64}$ ]] || fail "user-mode-setup made no gate secret"
+case "$out" in *"$gate"*) fail "user-mode-setup printed the gate secret" ;; esac
+user_mode_setup >/dev/null
+[ "$(value_of SUPABASE_GATE_SECRET)" = "$gate" ] || fail "user-mode-setup replaced the gate secret"
+# Directly, with the built-in sign-in: the login requests act on, made by the
+# prelude with the passwords the file's URLs hold once each has logged in; then
+# the session secret and how long a session lasts.
+mkdir -p "$WORK/bin"
+cat >"$WORK/bin/psql" <<'STUB'
+#!/usr/bin/env bash
+# Logs in as whoever the URL names unless told to refuse; keeps what the owner is sent.
+case "$*" in
+    *"select current_user"*) [ -z "${PSQL_REFUSES:-}" ] || exit 2; printf '%s\n' "$1" | sed 's|^postgres://\([^@]*\)@.*|\1|' ;;
+    *) { printf 'passwords %s %s %s\n' "$MIKE_APP_PASSWORD" "$MIKE_AUTH_PASSWORD" "$MIKE_ACCOUNTS_PASSWORD"; cat; } >"$PSQL_SENT" ;;
+esac
+STUB
+chmod +x "$WORK/bin/psql"
+with_psql() { PATH="$WORK/bin:$PATH" PSQL_SENT="$WORK/psql-sent" "$@"; }
+direct_env() {
+    printf 'DB_ACCESS_MODE=user\nAUTH_DRIVER=builtin\nMIKE_DATABASE_URL=postgres://mike_app:app%%40pw@db:5432/mike?sslmode=require\n' >"$WORK/.env"
+    printf 'MIKE_AUTH_DATABASE_URL=postgres://mike_auth:authpw@db:5432/mike\nMIKE_ACCOUNTS_DATABASE_URL=postgres://mike_accounts:accountspw@db:5432/mike\n' >>"$WORK/.env"
+}
+printf 'DB_ACCESS_MODE=user\nAUTH_DRIVER=builtin\nMIKE_DATABASE_URL=postgres://mike_app:x@db/mike\n' >"$WORK/.env"
+with_psql refused "no URL for the accounts' logins" "could not read mike_app, mike_auth and mike_accounts"
+direct_env
+before=$(cat "$WORK/.env")
+PSQL_REFUSES=1 with_psql refused "a password that does not log in" "Nothing was changed"
+[ "$(cat "$WORK/.env")" = "$before" ] && [ ! -e "$WORK/psql-sent" ] || fail "user-mode-setup changed something after a login failed"
+with_psql refused "no session secret" "AUTH_SESSION_SECRET is not set"
+user_url=$(value_of MIKE_USER_DATABASE_URL)
+[[ "$user_url" =~ ^postgres://mike_user:[0-9a-f]{48}@db:5432/mike\?sslmode=require$ ]] || fail "MIKE_USER_DATABASE_URL was not written beside the data's: $user_url"
+[ "$(head -1 "$WORK/psql-sent")" = "passwords app@pw authpw accountspw" ] || fail "the prelude was not given the passwords the logins have"
+grep -q '^\\set mike_user_password `printenv MIKE_USER_PASSWORD`$' "$WORK/psql-sent" && grep -q '^\\set auth_driver builtin$' "$WORK/psql-sent" ||
+    fail "the prelude was not asked for the login requests act on"
+grep -q 'create role mike_user' "$WORK/psql-sent" || fail "what the owner was sent is not the prelude"
+! grep -q 'app@pw\|authpw\|accountspw' <(tail -n +2 "$WORK/psql-sent") || fail "a password was written into what psql was sent"
+rm "$WORK/psql-sent"
+printf 'AUTH_SESSION_SECRET=%s\nAUTH_SESSION_MAX_DAYS=14\n' "$(openssl rand -hex 32)" >>"$WORK/.env"
+out=$(with_psql user_mode_setup) || fail "user-mode-setup failed with the built-in sign-in: $out"
+case "$out" in *"migrate session-secret AUTH_SESSION_SECRET AUTH_SESSION_MAX_DAYS args=1"*) ;; *) fail "the session secret was not registered: $out" ;; esac
+[ "$(value_of MIKE_USER_DATABASE_URL)" = "$user_url" ] && [ ! -e "$WORK/psql-sent" ] || fail "user-mode-setup made the login a second time"
+[ -z "$(value_of SUPABASE_GATE_SECRET)" ] || fail "user-mode-setup made a gate secret for the direct connection"
+# Directly, with Supabase Auth: GoTrue's signing secret, from the shell only.
+printf 'DB_ACCESS_MODE=user\nDB_DRIVER=postgres\nMIKE_USER_DATABASE_URL=postgres://mike_user:x@db/mike\n' >"$WORK/.env"
+refused "no signing secret" "SUPABASE_JWT_SECRET is not set"
+out=$(SUPABASE_JWT_SECRET=$(openssl rand -hex 32) user_mode_setup) || fail "user-mode-setup failed with Supabase Auth: $out"
+case "$out" in *"migrate jwt-secret SUPABASE_JWT_SECRET args=1"*) ;; *) fail "the signing secret was not registered: $out" ;; esac
 
 echo "local-secrets: all checks passed"

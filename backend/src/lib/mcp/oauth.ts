@@ -10,7 +10,6 @@ import type {
 } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { OAuthDiscoveryState } from "@modelcontextprotocol/sdk/client/auth.js";
 import { AppError } from "../appError";
-import { createServerSupabase } from "../supabase";
 import {
     authConfigPatch,
     base64Url,
@@ -37,6 +36,15 @@ import {
     type OAuthStateConfig,
     type OAuthTokenRow,
 } from "./types";
+import {
+    createOAuthState,
+    deleteOAuthState,
+    deleteOAuthToken,
+    loadOAuthState,
+    loadOAuthTokens,
+    saveOAuthTokenValues,
+    type OAuthTokenValues,
+} from "./credentialStore";
 
 export class McpOAuthRequiredError extends AppError {
     code = "oauth_required";
@@ -342,14 +350,49 @@ export function mcpConnectorSetupInstructions(
     return provider.setupInstructions();
 }
 
-export async function loadOAuthToken(connectorId: string, db: Db) {
-    const { data, error } = await db
-        .from("user_mcp_oauth_tokens")
-        .select("*")
-        .eq("connector_id", connectorId)
-        .maybeSingle();
-    if (error) throw error;
-    return (data as OAuthTokenRow | null) ?? null;
+export async function loadOAuthToken(
+    connectorId: string,
+    db: Db,
+): Promise<OAuthTokenRow | null> {
+    const rows = await loadOAuthTokens([connectorId], db);
+    return rows.find((row) => row.connector_id === connectorId) ?? null;
+}
+
+/**
+ * The provider whose operator-configured client secret this is. An operator
+ * secret may only ever be presented with that operator's client id, to that
+ * provider's pinned token endpoint: a token row is written by request paths
+ * as the signed-in user, so its client id and endpoint are not trusted to
+ * keep the operator's secret where it belongs.
+ */
+function operatorSecretProvider(
+    clientSecret: string | null | undefined,
+): McpOAuthProviderQuirks | null {
+    if (!clientSecret) return null;
+    return (
+        MCP_OAUTH_PROVIDERS.find((provider) => {
+            const configured = process.env[`${provider.envPrefix}_CLIENT_SECRET`];
+            return (
+                hasConfiguredCredential(configured) &&
+                configured.trim() === clientSecret.trim()
+            );
+        }) ?? null
+    );
+}
+
+/** Whether a stored client secret may be sent with this client id and endpoint. */
+function storedClientSecretUsable(
+    clientSecret: string | null | undefined,
+    clientId: string | null | undefined,
+    tokenEndpoint: string | null | undefined,
+): boolean {
+    const owner = operatorSecretProvider(clientSecret);
+    if (!owner) return true;
+    return (
+        operatorClientProvider(clientId) === owner &&
+        (tokenEndpoint === undefined ||
+            tokenEndpoint === owner.authorizationServer.tokenEndpoint)
+    );
 }
 
 function tokenSecretPatch(prefix: string, value?: string | null) {
@@ -390,8 +433,7 @@ async function storeOAuthToken(
           )
         : null;
     const clientSecret = config.clientSecret;
-    const row = {
-        connector_id: connectorId,
+    const row: OAuthTokenValues = {
         ...tokenSecretPatch("access_token", accessToken),
         ...tokenSecretPatch("refresh_token", refreshToken ?? existingRefresh),
         token_type:
@@ -405,12 +447,8 @@ async function storeOAuthToken(
         client_id: config.clientId,
         ...tokenSecretPatch("client_secret", clientSecret),
         resource: config.resource,
-        updated_at: new Date().toISOString(),
     };
-    const { error } = await db
-        .from("user_mcp_oauth_tokens")
-        .upsert(row, { onConflict: "connector_id" });
-    if (error) throw error;
+    await saveOAuthTokenValues(connectorId, row, db);
     // No updated_at: this runs only on a token refresh, which the background
     // job does with nobody using the connector, and the idle cleanup
     // (lib/storedCredentials.ts) reads the connector's updated_at as its
@@ -478,6 +516,9 @@ export async function refreshOAuthAccessToken(row: OAuthTokenRow, db: Db) {
         row.client_secret_iv,
         row.client_secret_tag,
     );
+    if (!storedClientSecretUsable(clientSecret, row.client_id, row.token_endpoint)) {
+        throw new McpOAuthRequiredError("OAuth reconnect is required for this MCP server.");
+    }
     const body = new URLSearchParams({
         grant_type: "refresh_token",
         refresh_token: refreshToken,
@@ -586,6 +627,11 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
                 token.client_secret_iv,
                 token.client_secret_tag,
             );
+            if (!storedClientSecretUsable(clientSecret, token.client_id, undefined)) {
+                throw new McpOAuthRequiredError(
+                    "OAuth reconnect is required for this MCP server.",
+                );
+            }
             return {
                 client_id: token.client_id,
                 ...(clientSecret ? { client_secret: clientSecret } : {}),
@@ -604,16 +650,14 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             "client_secret" in info && typeof info.client_secret === "string"
                 ? info.client_secret
                 : undefined;
-        const row = {
-            connector_id: this.connector.id,
-            client_id: info.client_id,
-            ...tokenSecretPatch("client_secret", clientSecret),
-            updated_at: new Date().toISOString(),
-        };
-        const { error } = await this.db
-            .from("user_mcp_oauth_tokens")
-            .upsert(row, { onConflict: "connector_id" });
-        if (error) throw error;
+        await saveOAuthTokenValues(
+            this.connector.id,
+            {
+                client_id: info.client_id,
+                ...tokenSecretPatch("client_secret", clientSecret),
+            },
+            this.db,
+        );
     }
 
     async tokens(): Promise<OAuthTokens | undefined> {
@@ -656,9 +700,7 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
         const clientInfo = await this.clientInformation();
         const expiresIn =
             typeof tokens.expires_in === "number" ? tokens.expires_in : null;
-        const row = {
-            connector_id: this.connector.id,
-            ...(this.mode === "initiate" ? { grant_id: crypto.randomUUID() } : {}),
+        const row: OAuthTokenValues = {
             ...tokenSecretPatch("access_token", tokens.access_token),
             ...tokenSecretPatch(
                 "refresh_token",
@@ -678,12 +720,10 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
                     : undefined,
             ),
             resource: new URL(this.connector.server_url).toString(),
-            updated_at: new Date().toISOString(),
         };
-        const { error } = await this.db
-            .from("user_mcp_oauth_tokens")
-            .upsert(row, { onConflict: "connector_id" });
-        if (error) throw error;
+        await saveOAuthTokenValues(this.connector.id, row, this.db, {
+            newGrant: this.mode === "initiate",
+        });
         const authConfig = decryptAuthConfig(this.connector);
         const { error: connectorError } = await this.db
             .from("user_mcp_connectors")
@@ -719,30 +759,26 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
                 redirectUri: this.redirectUri,
             } satisfies OAuthStateConfig),
         );
-        await this.db.from("user_mcp_oauth_states").delete().eq(
-            "state_hash",
+        await createOAuthState(
+            this.db,
+            {
+                user_id: this.userId,
+                connector_id: this.connector.id,
+                encrypted_state_config: encrypted.encrypted,
+                state_config_iv: encrypted.iv,
+                state_config_tag: encrypted.tag,
+                expires_at: new Date(Date.now() + OAUTH_STATE_TTL_MS).toISOString(),
+            },
             stateHash(this.stateToken),
         );
-        const { error } = await this.db.from("user_mcp_oauth_states").insert({
-            user_id: this.userId,
-            connector_id: this.connector.id,
-            state_hash: stateHash(this.stateToken),
-            encrypted_state_config: encrypted.encrypted,
-            state_config_iv: encrypted.iv,
-            state_config_tag: encrypted.tag,
-            expires_at: new Date(Date.now() + OAUTH_STATE_TTL_MS).toISOString(),
-        });
-        if (error) throw error;
     }
 
     async codeVerifier() {
-        const { data, error } = await this.db
-            .from("user_mcp_oauth_states")
-            .select("encrypted_state_config, state_config_iv, state_config_tag")
-            .eq("state_hash", stateHash(this.stateToken))
-            .gt("expires_at", new Date().toISOString())
-            .maybeSingle();
-        if (error) throw error;
+        const data = await loadOAuthState(
+            this.db,
+            this.userId,
+            stateHash(this.stateToken),
+        );
         if (!data) throw new Error("OAuth state is invalid or expired.");
         const decrypted = decryptString(
             String(data.encrypted_state_config),
@@ -765,17 +801,15 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
         scope: "all" | "client" | "tokens" | "verifier" | "discovery",
     ) {
         if (scope === "verifier") {
-            await this.db
-                .from("user_mcp_oauth_states")
-                .delete()
-                .eq("state_hash", stateHash(this.stateToken));
+            await deleteOAuthState(
+                this.db,
+                this.userId,
+                stateHash(this.stateToken),
+            );
             return;
         }
         if (scope === "all") {
-            await this.db
-                .from("user_mcp_oauth_tokens")
-                .delete()
-                .eq("connector_id", this.connector.id);
+            await deleteOAuthToken(this.connector.id, this.db);
             return;
         }
         if (scope === "tokens") {
@@ -789,17 +823,18 @@ export class DbMcpOAuthProvider implements OAuthClientProvider {
             // the registered client — permanently breaking DCR-based servers.
             // `oauthConnected` only checks `encrypted_access_token`, so nulling
             // the token columns is exactly enough to keep it honest.
-            await this.db
-                .from("user_mcp_oauth_tokens")
-                .update({
+            if (!(await loadOAuthToken(this.connector.id, this.db))) return;
+            await saveOAuthTokenValues(
+                this.connector.id,
+                {
                     ...tokenSecretPatch("access_token"),
                     ...tokenSecretPatch("refresh_token"),
                     token_type: null,
                     scope: null,
                     expires_at: null,
-                    updated_at: new Date().toISOString(),
-                })
-                .eq("connector_id", this.connector.id);
+                },
+                this.db,
+            );
         }
     }
 }
@@ -808,7 +843,7 @@ export async function startUserMcpConnectorOAuth(
     userId: string,
     connectorId: string,
     redirectUri: string,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<{ authorizationUrl: string | null; alreadyAuthorized: boolean }> {
     const connector = await loadConnector(userId, connectorId, db);
     const provider = new DbMcpOAuthProvider(
@@ -886,18 +921,11 @@ export async function completeMcpConnectorOAuthAuthorization(
     completingUserId: string,
     state: string,
     code: string,
-    db: Db = createServerSupabase(),
+    db: Db,
 ): Promise<{ userId: string; connectorId: string }> {
     // The state only links the provider's answer to a pending authorization;
     // only the signed-in user who started it may complete it.
-    const { data, error } = await db
-        .from("user_mcp_oauth_states")
-        .select("*")
-        .eq("state_hash", stateHash(state))
-        .eq("user_id", completingUserId)
-        .gt("expires_at", new Date().toISOString())
-        .maybeSingle();
-    if (error) throw error;
+    const data = await loadOAuthState(db, completingUserId, stateHash(state));
     if (!data) throw new Error("OAuth state is invalid or expired.");
     const row = data as {
         id: string;
@@ -939,6 +967,6 @@ export async function completeMcpConnectorOAuthAuthorization(
     if (result !== "AUTHORIZED") {
         throw new Error("OAuth authorization did not complete.");
     }
-    await db.from("user_mcp_oauth_states").delete().eq("id", row.id);
+    await deleteOAuthState(db, row.user_id, stateHash(state));
     return { userId: row.user_id, connectorId: row.connector_id };
 }

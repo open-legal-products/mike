@@ -3,11 +3,18 @@ import type { Db } from "../types";
 import { createBuilder } from "./builder";
 import { Connections, type PostgresSettings } from "./pool";
 export type { SqlClient } from "./pool";
-import { DATA_LOGIN, verifyRole, type LoginPurpose } from "./role";
-import { Session } from "./session";
+import { verifyRole, type LoginPurpose } from "./role";
+import { Session, type Identity } from "./session";
+export type { Identity } from "./session";
 
 export type PostgresDb = {
   db: Db;
+  /**
+   * The handle of one signed-in user's request, on the login that reaches rows
+   * only as one: every statement has the database establish who is asking
+   * first, from the caller's own credential (./pool.ts, Acting).
+   */
+  as(identity: Identity): Db;
   /** A connection for a library that writes its own statements; to be released. As for `db`, only once the role has been checked. */
   lend(): ReturnType<Connections["lend"]>;
   /**
@@ -31,7 +38,7 @@ export type PostgresDb = {
  * `unchecked` is for a connection that is not the backend's: the operator's own
  * (jobs/authAdmin.ts), or a test's, as somebody the backend must never run as.
  */
-export function openPostgresDb(settings: PostgresSettings, purpose: LoginPurpose | "unchecked" = DATA_LOGIN): PostgresDb {
+export function openPostgresDb(settings: PostgresSettings, purpose: LoginPurpose | "unchecked"): PostgresDb {
   const connections = new Connections(settings);
   // Statements go by the last check, and make the first one where nothing has:
   // a script or a worker thread has no boot check of its own.
@@ -44,8 +51,10 @@ export function openPostgresDb(settings: PostgresSettings, purpose: LoginPurpose
     }));
   };
   const accept = (): Promise<void> => accepted ?? check();
+  const session = new Session(connections, accept);
   return {
-    db: createBuilder(new Session(connections, accept)),
+    db: createBuilder(session),
+    as: (identity) => createBuilder(session.as(identity)),
     lend: async () => {
       await accept();
       return connections.lend();

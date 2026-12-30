@@ -29,6 +29,7 @@ import {
     type ApiKeyStatus,
 } from "../../lib/providerCredentials/index";
 import { normalizeRouterModels } from "../../lib/routerModelValidation";
+import { dbFailureDetail, rethrowSessionOver } from "../../lib/dbRefusal";
 
 export type OrgApiKeySettings = {
     /** Which providers the organization has a usable key for. No secrets. */
@@ -64,7 +65,7 @@ async function readSettings(
         .select("id")
         .eq("id", orgId)
         .maybeSingle();
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    if (error) return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
     if (!data) return { ok: false, kind: "not_found" };
     try {
         const [keys, effective, routerModels, effectiveRouterModels] =
@@ -85,6 +86,7 @@ async function readSettings(
             },
         };
     } catch (error) {
+        rethrowSessionOver(error);
         return {
             ok: false,
             kind: "db_error",
@@ -256,6 +258,7 @@ export async function saveOrgRouterModels(
     try {
         await replaceOrgRouterModels(params.orgId, params.provider, models, db);
     } catch (error) {
+        rethrowSessionOver(error);
         return {
             ok: false,
             kind: "db_error",

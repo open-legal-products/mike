@@ -231,7 +231,37 @@ begin
   assert after_rows is not distinct from before_rows,'old 10-position call resolves both defaults';
   assert to_regprocedure('public.get_projects_overview(text,text,text,integer,integer,text,text,text,text,text,text)') is null,'old overload removed without ambiguity';
   assert to_regprocedure('public.get_projects_overview(text,text)') is not null,'legacy two-argument overload retained';
-  assert not has_function_privilege('authenticated','public.get_projects_overview(text,text,text,integer,integer,text,text,text,text,text,text,boolean)','EXECUTE'),'new actor-taking overload is server-only';
+  -- The actor-taking overloads are server-only in effect: a signed-in caller
+  -- naming another user (or another user's address) is refused, and gets
+  -- exactly the trusted answer when asking as themselves.
+  update auth.users set email_confirmed_at=now() where id in (actor,peer);
+  begin
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',peer,'role','authenticated')::text,true);
+    perform public.get_projects_overview(actor::text,actor||'@example.test','all',10,0,'Z target','name','asc',null,null,null,true);
+    raise exception 'new actor-taking overload is server-only: a caller listed another user''s projects';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',peer,'role','authenticated')::text,true);
+    perform public.get_projects_overview(peer::text,actor||'@example.test','all',10,0,'Z target','name','asc',null,null,null,true);
+    raise exception 'new actor-taking overload is server-only: a caller claimed another user''s address';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',peer,'role','authenticated')::text,true);
+    perform public.get_projects_overview(actor::text,actor||'@example.test');
+    raise exception 'legacy overload: a caller listed another user''s projects';
+  exception when insufficient_privilege then null;
+  end;
+  perform set_config('role','authenticated',true);
+  perform set_config('request.jwt.claims',json_build_object('sub',actor,'role','authenticated')::text,true);
+  select array_agg(id) into actual from public.get_projects_overview(actor::text,actor||'@example.test','all',10,0,'Z target','name','asc',null,null,null,true);
+  perform set_config('role','none',true);
+  perform set_config('request.jwt.claims','',true);
+  assert actual=array[own_item,org_public,personal_share,org_private],'a signed-in caller lists their own projects exactly as the server does';
   assert has_function_privilege('service_role','public.get_projects_overview(text,text,text,integer,integer,text,text,text,text,text,text,boolean)','EXECUTE'),'backend service keeps execute permission';
 end;
 $$;

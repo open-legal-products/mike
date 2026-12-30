@@ -19,6 +19,25 @@
 #                   migration it applied. Creates the ledger table if needed.
 #   mark FILE       Record one migration as applied without running it, for
 #                   a file applied by hand (for example in the SQL editor).
+#   gate            Register SUPABASE_GATE_SECRET with the database's request
+#                   gate (authz.register_gate_key). `up` does this too when
+#                   the variable is set. With GATE_ROTATE=1, every other
+#                   registered gate key is removed afterwards.
+#   jwt-secret      Register SUPABASE_JWT_SECRET, the secret Supabase Auth
+#                   signs access tokens with, so that the database can verify
+#                   a token on a direct connection (DB_ACCESS_MODE=user with
+#                   DB_DRIVER=postgres and Supabase Auth). It replaces any
+#                   other, unless JWT_SECRET_KEEP_OTHERS=1. The database
+#                   keeps the secret itself, readable by its owner only.
+#   session-secret  Register AUTH_SESSION_SECRET, the secret the built-in
+#                   sign-in seals session tokens with, so that the database
+#                   can find a session from its token on a direct connection
+#                   (DB_ACCESS_MODE=user with DB_DRIVER=postgres and
+#                   AUTH_DRIVER=builtin), and AUTH_SESSION_MAX_DAYS beside
+#                   it (30 when unset, as the backend takes it): the database
+#                   finds no session older than that, whatever it is told. Run
+#                   it again whenever either changes. The database keeps the
+#                   secret itself, readable by its owner only.
 #
 # Environment:
 #   DATABASE_URL    Connection string for a role that owns the public schema
@@ -26,6 +45,11 @@
 #   MIGRATIONS_DIR  Defaults to backend/migrations beside this script.
 #   MIGRATE_LOCK_WAIT  Seconds to wait for another run's lock before giving
 #                   up (default 900).
+#   SUPABASE_GATE_SECRET  The backend's gate secret (DB_ACCESS_MODE=user). Only
+#                   its SHA-256 is stored. Optional.
+#   SUPABASE_JWT_SECRET  For `jwt-secret` only.
+#   AUTH_SESSION_SECRET  For `session-secret` only.
+#   AUTH_SESSION_MAX_DAYS  For `session-secret` only. Optional.
 #
 # Fresh installs do not need this script: schema.sql creates the ledger with
 # every migration it already contains recorded. Runs against one database
@@ -53,7 +77,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 MIGRATIONS_DIR="${MIGRATIONS_DIR:-$script_dir/../migrations}"
 
 usage() {
-  sed -n '6,28p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '6,41p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -248,6 +272,7 @@ cmd_up() {
   load_state
   if [ ! -s "$tmp/pending" ]; then
     echo "Up to date."
+    register_gate_key
     return 0
   fi
 
@@ -304,6 +329,80 @@ SQL
     die "${name:-a migration} failed; it and every later migration are still pending"
   fi
   echo "Up to date."
+  register_gate_key
+}
+
+# Store the hash of SUPABASE_GATE_SECRET so the request gate accepts the
+# backend's user-mode requests. The secret is read by psql from the
+# environment, never placed on a command line. A no-op when the variable is
+# unset or the database predates the gate.
+register_gate_key() {
+  [ -n "${SUPABASE_GATE_SECRET:-}" ] || return 0
+  if [ "$(query -c "select to_regprocedure('authz.register_gate_key(text,text)') is not null")" != "t" ]; then
+    warn "SUPABASE_GATE_SECRET is set but this database has no request gate yet; nothing registered"
+    return 0
+  fi
+  psql_db > /dev/null <<'SQL' || die "could not register the gate key (it must be at least 32 characters)"
+\set gate `printenv SUPABASE_GATE_SECRET`
+select authz.register_gate_key(:'gate');
+SQL
+  if [ "${GATE_ROTATE:-}" = "1" ]; then
+    psql_db > /dev/null <<'SQL' || die "could not remove the old gate keys"
+\set gate `printenv SUPABASE_GATE_SECRET`
+select authz.revoke_gate_keys(:'gate');
+SQL
+    echo "Gate key registered; other gate keys removed."
+  else
+    echo "Gate key registered."
+  fi
+}
+
+# Give the database the secret Supabase Auth signs access tokens with, so that
+# it can verify one itself on a direct connection (authz.verified_jwt).
+cmd_jwt_secret() {
+  [ -n "${SUPABASE_JWT_SECRET:-}" ] || die "SUPABASE_JWT_SECRET is not set"
+  if [ "$(query -c "select to_regprocedure('authz.register_jwt_secret(text,boolean)') is not null")" != "t" ]; then
+    die "this database cannot verify tokens yet; run up first"
+  fi
+  psql_db > /dev/null <<'SQL' || die "could not register the JWT secret (it must be at least 32 characters)"
+\set secret `printenv SUPABASE_JWT_SECRET`
+\set keep `[ "${JWT_SECRET_KEEP_OTHERS:-}" = 1 ] && echo true || echo false`
+select authz.register_jwt_secret(:'secret', :'keep'::boolean);
+SQL
+  if [ "${JWT_SECRET_KEEP_OTHERS:-}" = "1" ]; then
+    echo "JWT secret registered; earlier ones kept."
+  else
+    echo "JWT secret registered; any other removed."
+  fi
+}
+
+cmd_session_secret() {
+  [ -n "${AUTH_SESSION_SECRET:-}" ] || die "AUTH_SESSION_SECRET is not set"
+  if [ "$(query -c "select to_regprocedure('authz.register_session_secret(text)') is not null")" != "t" ]; then
+    die "this database cannot verify session tokens yet; run up first"
+  fi
+  local days="${AUTH_SESSION_MAX_DAYS:-}"
+  days="${days//[[:space:]]/}"
+  [ -n "$days" ] || days=30
+  case "$days" in
+    *[!0-9]*) die "AUTH_SESSION_MAX_DAYS must be a number of days from 1 to 9999" ;;
+  esac
+  if [ "$(query -c "select to_regprocedure('authz.set_session_max_days(integer)') is not null")" != "t" ]; then
+    die "this database cannot keep the longest a session lasts yet; run up first"
+  fi
+  psql_db > /dev/null <<'SQL' || die "could not register the session secret (it must be at least 32 characters)"
+\set secret `printenv AUTH_SESSION_SECRET`
+select authz.register_session_secret(:'secret');
+SQL
+  psql_db -v days="$days" > /dev/null <<'SQL' || die "could not register AUTH_SESSION_MAX_DAYS (it must be from 1 to 9999)"
+select authz.set_session_max_days(:'days'::integer);
+SQL
+  echo "Session secret registered; sessions last $days days at most."
+}
+
+cmd_gate() {
+  [ -n "${SUPABASE_GATE_SECRET:-}" ] || die "SUPABASE_GATE_SECRET is not set"
+  register_gate_key
 }
 
 cmd_baseline() {
@@ -331,7 +430,9 @@ cmd_mark() {
 main() {
   case "${1:-}" in
     -h | --help | help) usage; exit 0 ;;
-    status | up | baseline | mark) ;;
+    status | up | baseline | mark | gate) ;;
+    jwt-secret) set -- jwt_secret "${@:2}" ;;
+    session-secret) set -- session_secret "${@:2}" ;;
     "") usage >&2; exit 1 ;;
     *) die "unknown command: $1 (see --help)" ;;
   esac

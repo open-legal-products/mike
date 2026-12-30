@@ -42,16 +42,8 @@ export async function loadProfile(
         row.credits_reset_date &&
         new Date() > new Date(row.credits_reset_date)
     ) {
-        const creditsResetDate = new Date();
-        creditsResetDate.setDate(creditsResetDate.getDate() + 30);
-        const { error: resetError } = await db
-            .from("user_profiles")
-            .update({
-                message_credits_used: 0,
-                credits_reset_date: creditsResetDate.toISOString(),
-                updated_at: new Date().toISOString(),
-            })
-            .eq("user_id", userId);
+        // Resets them only once they are due, at the database's clock.
+        const { error: resetError } = await db.rpc("reset_own_message_credits", { p_user_id: userId });
 
         if (resetError) return { data: null, error: resetError };
         const { data: resetData, error: resetLoadError } = await selectProfile(

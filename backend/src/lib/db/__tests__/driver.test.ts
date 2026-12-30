@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { missingRoleSecrets } from "../../roleSecrets";
 import { validateRuntimeConfiguration } from "../../runtimeConfig";
-import { databaseDriver, databaseUrl, describeDatabaseDriver } from "../driver";
+import { databaseConfigurationErrors, databaseDriver, databaseUrl, describeDatabaseDriver } from "../driver";
 
 // Which driver a deployment gets, for every combination of the two settings that
 // decide it (docs/plain-postgres.md has the same table). The first two rows are
@@ -105,6 +105,25 @@ describe("which database driver a deployment gets", () => {
     // And sign-in's settings do not turn a direct connection off.
     expect(databaseDriver({ ...others, MIKE_DATABASE_URL: URL })).toBe("postgres");
     expect(databaseDriver({ MIKE_DATABASE_URL: URL })).toBe("postgres");
+  });
+
+  it("takes the login requests act on as a sign only where they do", () => {
+    const USER_URL = "postgres://mike_user:x@db:5432/postgres";
+    // Set early, with the mode off, it changes nothing: an install on Supabase stays there.
+    expect(databaseDriver({ ...supabaseInstall, MIKE_USER_DATABASE_URL: USER_URL })).toBe("supabase");
+    expect(databaseDriver({ ...supabaseInstall, MIKE_USER_DATABASE_URL: USER_URL, DB_ACCESS_MODE: "service" })).toBe("supabase");
+    expect(databaseConfigurationErrors({ DB_DRIVER: "postgres", MIKE_USER_DATABASE_URL: USER_URL })).toEqual([
+      "MIKE_DATABASE_URL is required when DB_DRIVER=postgres",
+    ]);
+    // With it on, an API that runs no workers is given only this login.
+    const asUser = { MIKE_USER_DATABASE_URL: USER_URL, DB_ACCESS_MODE: "user" };
+    expect(databaseDriver(asUser)).toBe("postgres");
+    expect(describeDatabaseDriver(asUser)).toBe("postgres (MIKE_USER_DATABASE_URL is set)");
+    expect(databaseConfigurationErrors(asUser)).toEqual([]);
+    expect(databaseConfigurationErrors({ ...asUser, MIKE_USER_DATABASE_URL: "not a url" })).toHaveLength(1);
+    // Beside the runtime role's, both are read.
+    expect(databaseConfigurationErrors({ ...asUser, MIKE_DATABASE_URL: "nor this" })).toHaveLength(1);
+    expect(databaseConfigurationErrors({ ...asUser, MIKE_DATABASE_URL: URL })).toEqual([]);
   });
 
   it("still needs Supabase Auth's settings with either, unless sign-in is built in", () => {

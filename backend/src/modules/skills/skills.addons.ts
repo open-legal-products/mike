@@ -12,6 +12,7 @@ import { createDocumentVersion } from "../documents/documents.service";
 import crypto from "crypto";
 import { AppError } from "../../lib/appError";
 import type { Db } from "../../lib/supabase";
+import { firstRow } from "../../lib/db/types";
 import { downloadFile, storageKey, uploadFile } from "../../lib/storage";
 import { enqueueStorageCleanup } from "../../lib/dbq/enqueue";
 import { chunkArray } from "../../lib/arrays";
@@ -126,12 +127,18 @@ export async function loadSkillAddonAssetDisplay(
     return failure("not_found", "Add-on not found");
   }
 
-  const { data: asset, error: assetError } = await db
-    .from("mike_skill_assets")
-    .select("id, filename, file_type, storage_path")
-    .eq("id", params.assetId)
-    .eq("mike_skill_id", addon.id)
-    .maybeSingle();
+  // The database hands over the file of an active add-on only.
+  const { data: asset, error: assetError } = await firstRow<{
+    id: string;
+    filename: string;
+    file_type: string;
+    storage_path: string;
+  }>(
+    db.rpc("get_skill_addon_asset_files", {
+      p_addon_id: addon.id,
+      p_asset_id: params.assetId,
+    }),
+  );
   if (assetError) return internalFailure(assetError);
   if (!asset) {
     return failure("not_found", "Asset not found");
@@ -260,13 +267,19 @@ export async function importSkillAddon(
   const createdStoragePaths: string[] = [];
   try {
     const { data: assets, error: assetsError } =
-      addon.type === "assistant"
-        ? await db
-            .from("mike_skill_assets")
-            .select("filename, file_type, storage_path, size_bytes")
-            .eq("mike_skill_id", addon.id)
-            .order("created_at", { ascending: true })
-        : { data: [], error: null };
+      addon.type !== "assistant"
+        ? { data: [], error: null }
+        : ((await db.rpc("get_skill_addon_asset_files", {
+            p_addon_id: addon.id,
+          })) as {
+            data: {
+              filename: string;
+              file_type: string;
+              storage_path: string;
+              size_bytes: number | null;
+            }[] | null;
+            error: unknown;
+          });
     if (assetsError) throw assetsError;
     for (const asset of assets ?? []) {
       const bytes = await downloadFile(asset.storage_path);

@@ -14,6 +14,7 @@ import { markErrorHandled, reportError, setDiagnosticTags, setOperation } from "
 import { runIsolated } from "../../lib/dbq/jobScope";
 import { logError } from "../../lib/log";
 import { safeError } from "../../lib/safeError";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
 
 export { extractDocumentText } from "../../lib/extraction/documentText";
 
@@ -182,9 +183,11 @@ export async function startDocumentTextWork(db: Db, versionIds: string[]): Promi
   if (process.env.DB_JOBS_ENABLED === "false") {
     await processDocumentTextInline(db, versionIds)
       .catch((err) => logError("document-text", safeError(err)));
-  } else if (redisEnabled()) {
+  } else if (redisEnabled() && !requestsActAsUser()) {
     // Not awaited: the version is saved, and a Redis that does not answer
     // must not hold up the request that saved it, let alone one saving many.
+    // Not for a request that acts as its user: db_jobs is closed to it, and
+    // the worker's poller runs the job the trigger queued.
     void deliverTextJobs(db, versionIds);
   }
 }

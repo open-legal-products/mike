@@ -583,270 +583,100 @@ describe("skills.routes", () => {
   });
 
   describe("skill direct grants", () => {
-    it("rejects a personal grant for an email that has not registered", async () => {
-      supabaseState.tables.skills = {
-        data: { id: "w-personal", user_id: "u1", org_id: null },
-        error: null,
-      };
-      supabaseState.tables.user_profiles = { data: [], error: null };
+    // Who may be given a skill, and whose role may be taken back, is decided
+    // by share_skill and unshare_skill for both access modes
+    // (modeParitySkills.supabase.test.ts). The routes hand them the request
+    // and map what they answer.
+    const SKILL = "11111111-1111-4111-8111-111111111111";
+    const SHARE = "22222222-2222-4222-8222-222222222222";
+    const share = (body: Record<string, unknown>, skillId = SKILL) =>
+      request(app).post(`/skills/${skillId}/share`).set(...AUTH).send(body);
+    const revoke = (shareId = SHARE, skillId = SKILL) =>
+      request(app).delete(`/skills/${skillId}/shares/${shareId}`).set(...AUTH);
+    const calls = (fn: string) => supabaseState.rpcCalls.filter((call) => call.fn === fn);
 
-      const res = await request(app)
-        .post("/skills/w-personal/share")
-        .set(...AUTH)
-        .send({ emails: ["future@firm.test"], role: "viewer" });
-
-      expect(res.status).toBe(400);
-      expect(res.body.detail).toBe(
-        "future@firm.test does not belong to a Mike user.",
-      );
-    });
-
-    it("stores a personal grant for an existing user", async () => {
-      supabaseState.tables.skills = {
-        data: { id: "w-personal", user_id: "u1", org_id: null },
-        error: null,
-      };
-      supabaseState.tables.user_profiles = {
-        data: [{ email: "colleague@firm.test" }],
-        error: null,
-      };
-      supabaseState.tables.skill_shares = { data: null, error: null };
-
-      const res = await request(app)
-        .post("/skills/w-personal/share")
-        .set(...AUTH)
-        .send({ emails: ["colleague@firm.test"], role: "editor" });
-
+    it("hands a normalized batch to share_skill once", async () => {
+      supabaseState.rpc = { data: null, error: null };
+      const res = await share({ emails: [" Colleague@Firm.test", "colleague@firm.test", "b@firm.test"], role: "editor" });
       expect(res.status).toBe(204);
+      expect(calls("share_skill")).toEqual([
+        {
+          fn: "share_skill",
+          args: expect.objectContaining({
+            p_skill_id: SKILL,
+            p_user_id: "u1",
+            p_emails: ["colleague@firm.test", "b@firm.test"],
+            p_role: "editor",
+          }),
+        },
+      ]);
+      expect(supabaseState.operations.filter((op) => op.startsWith("from:"))).toEqual([]);
     });
 
-    // Revoking used to fire the delete and ignore its result: a failed
-    // delete and an unknown share id both answered 204, so the client
-    // dropped the row from the list while the person kept access.
+    it.each([
+      "future@firm.test does not belong to a Mike user.",
+      "This member hasn't confirmed their email address yet, so they can't be given access",
+    ])("answers 400 with the function's sentence: %s", async (message) => {
+      supabaseState.rpc = { data: null, error: { code: "22023", message } };
+      const res = await share({ emails: ["future@firm.test"], role: "viewer" });
+      expect(res.status).toBe(400);
+      expect(res.body.detail).toBe(message);
+    });
+
+    it("refuses the caller's own address before asking the database", async () => {
+      const res = await share({ emails: ["U1@test.local"], role: "viewer" });
+      expect(res.status).toBe(400);
+      expect(res.body.detail).toBe("You cannot share a skill with yourself.");
+      expect(calls("share_skill")).toEqual([]);
+    });
+
+    it("is 404 for a skill the caller does not own, and for an id that is not one", async () => {
+      supabaseState.rpc = { data: null, error: { code: "P0002", message: "Skill not found" } };
+      expect((await share({ emails: ["b@firm.test"], role: "viewer" })).status).toBe(404);
+      expect((await share({ emails: ["b@firm.test"], role: "viewer" }, "w-personal")).status).toBe(404);
+      expect(calls("share_skill")).toHaveLength(1);
+    });
+
+    it("answers a fixed 500 when the function fails", async () => {
+      supabaseState.rpc = { data: null, error: { code: "08006", message: "trigger refused" } };
+      const res = await share({ emails: ["b@firm.test"], role: "viewer" });
+      expect(res.status).toBe(500);
+      expect(JSON.stringify(res.body)).not.toContain("trigger refused");
+    });
+
     describe("DELETE /skills/:skillId/shares/:shareId", () => {
-      beforeEach(() => {
-        supabaseState.tables.skills = {
-          data: { id: "w-personal", user_id: "u1", org_id: null },
-          error: null,
-        };
+      it("returns 204 when the function removed the grant", async () => {
+        supabaseState.rpc = { data: true, error: null };
+        expect((await revoke()).status).toBe(204);
+        expect(calls("unshare_skill")).toEqual([
+          { fn: "unshare_skill", args: expect.objectContaining({ p_skill_id: SKILL, p_share_id: SHARE, p_user_id: "u1" }) },
+        ]);
       });
 
-      it("returns 204 when a row was actually removed", async () => {
-        supabaseState.tables.skill_shares = {
-          data: [{ id: "s1" }],
-          error: null,
-        };
-
-        const res = await request(app)
-          .delete("/skills/w-personal/shares/s1")
-          .set(...AUTH);
-
-        expect(res.status).toBe(204);
-      });
-
+      // A false 204 made the client drop the row while the person kept access.
       it("returns 404 when the share id matched nothing", async () => {
-        supabaseState.tables.skill_shares = { data: [], error: null };
-
-        const res = await request(app)
-          .delete("/skills/w-personal/shares/s-unknown")
-          .set(...AUTH);
-
+        supabaseState.rpc = { data: false, error: null };
+        supabaseState.tables.skills = { data: { org_id: null }, error: null };
+        const res = await revoke();
         expect(res.status).toBe(404);
         expect(res.body.detail).toBe("Access grant not found");
+        expect((await revoke("not-an-id")).body.detail).toBe("Access grant not found");
       });
 
-      it("reports a failed delete instead of a false 204", async () => {
-        supabaseState.tables.skill_shares = {
-          data: null,
-          error: { message: "boom" },
-        };
-
-        const res = await request(app)
-          .delete("/skills/w-personal/shares/s1")
-          .set(...AUTH);
-
-        expect(res.status).toBe(500);
-        expect(res.body.detail).toBe("Something went wrong. Please try again.");
+      it("names an organization's missing role an override", async () => {
+        supabaseState.rpc = { data: false, error: null };
+        supabaseState.tables.skills = { data: { org_id: "org-1" }, error: null };
+        expect((await revoke()).body.detail).toBe("Access override not found");
       });
-    });
 
-    // ── organization overrides are written as ONE statement ─────────────
-    // The loop used to validate and write one email at a time, so a bad
-    // third address returned 400 with the first two overrides already
-    // persisted: the caller read "nothing happened" while access had
-    // silently changed for two people. Validation now completes first, and
-    // the write is a single bulk upsert so a trigger refusal rolls the whole
-    // batch back rather than stopping half way.
-    function orgShareDb(options: { upsertError?: string } = {}) {
-      const upserts: { payload: unknown; options: unknown }[] = [];
-      const lookups: string[] = [];
-      const build = (resolve: (filters: Record<string, unknown>) => unknown) => {
-        const filters: Record<string, unknown> = {};
-        const b: Record<string, unknown> = {};
-        for (const method of ["select", "order", "limit", "is"])
-          b[method] = () => b;
-        b.eq = (column: string, value: unknown) => {
-          filters[column] = value;
-          return b;
-        };
-        // Member lookups are batched: an `.in()` list answers with one row
-        // per match.
-        b.in = (column: string, values: unknown) => {
-          filters[column] = values;
-          return b;
-        };
-        b.upsert = (payload: unknown, upsertOptions?: unknown) => {
-          upserts.push({ payload, options: upsertOptions });
-          return b;
-        };
-        const settle = () => ({
-          data: resolve(filters),
-          error:
-            upserts.length && options.upsertError
-              ? { message: options.upsertError }
-              : null,
-        });
-        b.single = () => Promise.resolve(settle());
-        b.maybeSingle = b.single;
-        b.then = (onResolve: (v: unknown) => unknown) =>
-          Promise.resolve(settle()).then(onResolve);
-        return b;
-      };
-      const db = {
-        from: (table: string) => {
-          if (table === "skills")
-            return build(() => ({
-              id: "w-org",
-              user_id: "u1",
-              org_id: "org-1",
-            }));
-          return build(() => null);
-        },
-        rpc: (name: string, args: { p_emails: string[] }) => {
-          lookups.push(name);
-          // The third address belongs to a real user who is not in this
-          // organization.
-          const data = args.p_emails
-            .filter((email) => email !== "third@firm.test")
-            .map((email) => ({
-              email, user_id: `u-${email.split("@")[0]}`, role: "member", confirmed: email !== "unconfirmed@firm.test",
-            }));
-          return Promise.resolve({ data, error: null });
-        },
-        auth: {
-          getUser: () =>
-            Promise.resolve({ data: { user: { id: "u1" } }, error: null }),
-        },
-      } as unknown as ReturnType<typeof createServerSupabase>;
-      return { db, upserts, lookups };
-    }
-
-    function shareOrgSkill(emails: string[]) {
-      supabaseState.tables.skills = {
-        data: { id: "w-org", user_id: "u1", org_id: "org-1" },
-        error: null,
-      };
-      return request(app)
-        .post("/skills/w-org/share")
-        .set(...AUTH)
-        .send({ emails, role: "viewer" });
-    }
-
-    it("writes no org override when a later email in the batch is invalid", async () => {
-      const { db, upserts } = orgShareDb();
-      vi.mocked(createServerSupabase).mockImplementationOnce(() => db);
-
-      const res = await shareOrgSkill([
-        "first@firm.test",
-        "second@firm.test",
-        "third@firm.test",
-      ]);
-
-      // SOFT, both of them: "nothing was written" is the claim that matters,
-      // and a plain assertion on the status would abandon the run before it
-      // was ever checked — so a regression that wrote the first two rows AND
-      // changed the status code would have been reported as a status bug.
-      expect.soft(res.status).toBe(400);
-      expect.soft(upserts).toEqual([]);
-    });
-
-    it("writes no org override when a member has not confirmed their address", async () => {
-      const { db, upserts } = orgShareDb();
-      vi.mocked(createServerSupabase).mockImplementationOnce(() => db);
-      const res = await shareOrgSkill(["first@firm.test", "unconfirmed@firm.test"]);
-      expect.soft(res.status).toBe(400);
-      expect.soft(res.body.detail).toMatch(/hasn't confirmed their email address/);
-      expect.soft(upserts).toEqual([]);
-    });
-
-    it("resolves a whole share request's members in one batched lookup, not two per address", async () => {
-      const { db, lookups } = orgShareDb();
-      vi.mocked(createServerSupabase).mockImplementationOnce(() => db);
-      const emails = Array.from({ length: 30 }, (_, i) => `person${i}@firm.test`);
-
-      const res = await shareOrgSkill(emails);
-
-      expect(res.status).toBe(204);
-      expect(lookups).toEqual(["org_members_by_email"]);
-    });
-
-    it("writes the whole batch in exactly one upsert", async () => {
-      // One statement, so a trigger refusal on any row rolls back the rest.
-      // Three separate upserts would be three separate transactions.
-      const { db, upserts } = orgShareDb();
-      vi.mocked(createServerSupabase).mockImplementationOnce(() => db);
-
-      const res = await shareOrgSkill([
-        "first@firm.test",
-        "second@firm.test",
-      ]);
-
-      expect(res.status).toBe(204);
-      expect(upserts).toHaveLength(1);
-      expect(upserts[0].payload).toEqual([
-        expect.objectContaining({
-          skill_id: "w-org",
-          org_id: "org-1",
-          user_id: "u-first",
-          role: "viewer",
-          assigned_by: "u1",
-        }),
-        expect.objectContaining({
-          skill_id: "w-org",
-          org_id: "org-1",
-          user_id: "u-second",
-          role: "viewer",
-          assigned_by: "u1",
-        }),
-      ]);
-      // Upsert, not insert: re-sharing with somebody who already has an
-      // override must change their role rather than fail on the key.
-      expect(upserts[0].options).toEqual({
-        onConflict: "skill_id,user_id",
+      it("answers 400 when the role may not be taken back, and 500 for a failed delete", async () => {
+        const message = "This member hasn't confirmed their email address yet, so they can't be given access";
+        supabaseState.rpc = { data: null, error: { code: "22023", message } };
+        const refused = await revoke();
+        expect([refused.status, refused.body.detail]).toEqual([400, message]);
+        supabaseState.rpc = { data: null, error: { code: "08006", message: "boom" } };
+        expect((await revoke()).status).toBe(500);
       });
-    });
-
-    it("answers 500 and writes nothing when the bulk upsert is refused", async () => {
-      // The org-membership triggers can still refuse a row after validation
-      // passed. That is a database failure, not a bad request, and the whole
-      // statement rolls back.
-      const { db, upserts } = orgShareDb({
-        upsertError: "org_members_protect_last_owner",
-      });
-      vi.mocked(createServerSupabase).mockImplementationOnce(() => db);
-
-      const res = await shareOrgSkill([
-        "first@firm.test",
-        "second@firm.test",
-      ]);
-
-      expect.soft(res.status).toBe(500);
-      expect.soft(res.body.detail).toBe(
-        "Something went wrong. Please try again.",
-      );
-      // One attempt, all-or-nothing — not two rows written and a third
-      // refused.
-      expect.soft(upserts).toHaveLength(1);
     });
   });
 

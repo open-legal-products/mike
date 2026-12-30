@@ -1,7 +1,18 @@
 import { accessSync, constants, statSync } from "node:fs";
+import {
+  GATE_SECRET_MIN_LENGTH,
+  apiRunsWithoutWorkers,
+  dbAccessMode,
+  type DbAccessMode,
+} from "./dbAccessMode";
+import { PRIVILEGED_DATABASE_SECRETS, SECRET_GRANTS, SIGN_IN_HELD, SIGN_IN_LOGINS } from "./roleSecrets";
+import {
+  DOWNLOAD_SIGNING_SECRET_PLACEHOLDER,
+  signingSecretProblem,
+} from "./signingSecret";
 import path from "node:path";
-import { authConfigurationErrors, needsSupabaseProject } from "./auth/driver";
-import { connectionUrl, databaseConfigurationErrors } from "./db/driver";
+import { authConfigurationErrors, needsSupabaseProject, signInUrl } from "./auth/driver";
+import { connectionUrl, databaseConfigurationErrors, databaseDriver } from "./db/driver";
 import { extractionIsolated, extractionLauncher, extractionUserId } from "./extraction/limits";
 import { parserHelperProblem } from "./extraction/parserUser";
 import { s3BrowserEndpoint, s3Setting, storageDriver } from "./storageSettings";
@@ -469,6 +480,7 @@ const CONFIGURATION_REASONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/ is still set to the \.env\.example placeholder/, "placeholder"],
   [/ must contain at least \d+ characters/, "too_short"],
   [/ is required/, "missing"],
+  [/ must not be set for the API/, "privileged_secret_present"],
   [/ is a published Supabase demo key/, "demo_key"],
   [/ must use https in production/, "not_https"],
   [/ must be an absolute URL| must use http or https| must be a URL such as/, "malformed"],
@@ -520,6 +532,97 @@ export function validateWorkerConfiguration(
   }
 }
 
+const PUBLISHABLE_KEY_REQUIRED = "SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required";
+const WORKERS_NEED = "is required while this process also runs workers (set WORKERS_MODE=none and run a separate worker to remove it)";
+
+/** What DB_ACCESS_MODE=user asks of the API's settings. `startedWith`: see validateRuntimeConfiguration. */
+export function userModeConfigurationErrors(
+  env: NodeJS.ProcessEnv,
+  startedWith: readonly string[] = [],
+): string[] {
+  const session = supabaseSessionConfiguration(env);
+  const builtinAuth = usesBuiltinAuth(env);
+  let direct = false;
+  try {
+    direct = databaseDriver(env) === "postgres";
+  } catch {
+    // An unusable DB_DRIVER is reported by the database's own check.
+  }
+  const signIn = signInUrl(env);
+  const withoutWorkers = apiRunsWithoutWorkers(env);
+  const set = (name: string) => Boolean(env[name]?.trim());
+  const given = (name: string) => set(name) || startedWith.includes(name);
+  const gate = env.SUPABASE_GATE_SECRET?.trim() ?? "";
+  const verifiesWithSupabase = !direct || !builtinAuth;
+  const errors: string[] = [];
+
+  // [applies, problem]
+  const needed: Array<[boolean, string]> = [
+    [
+      // What is wrong with one that is set is the database settings' to say.
+      direct && !set("MIKE_USER_DATABASE_URL"),
+      "MIKE_USER_DATABASE_URL is required when DB_ACCESS_MODE=user with the direct database driver: the login requests act on (mike_user, which backend/scripts/plain-postgres-prelude.sql creates)",
+    ],
+    [verifiesWithSupabase && !session.url, "SUPABASE_URL is required"],
+    [verifiesWithSupabase && !session.key, PUBLISHABLE_KEY_REQUIRED],
+    [
+      !direct && gate.length < GATE_SECRET_MIN_LENGTH,
+      `SUPABASE_GATE_SECRET is required when DB_ACCESS_MODE=user and must contain at least ${GATE_SECRET_MIN_LENGTH} characters`,
+    ],
+  ];
+  for (const [applies, problem] of needed) if (applies) errors.push(problem);
+
+  // Sent to the database with every request: a value that also signs or
+  // encrypts something would be one secret with two exposures.
+  const shared = direct || gate.length < GATE_SECRET_MIN_LENGTH
+    ? []
+    : Object.keys(SECRET_GRANTS).filter((name) => name !== "SUPABASE_GATE_SECRET" && env[name]?.trim() === gate);
+  if (shared.length > 0) {
+    errors.push(`SUPABASE_GATE_SECRET must be a secret of its own, distinct from ${shared.join(", ")}`);
+  }
+  if (env.DB_JOBS_ENABLED === "false") {
+    errors.push(
+      "DB_JOBS_ENABLED must not be false when DB_ACCESS_MODE=user: background work has to run in a worker, which holds the secret key",
+    );
+  }
+  if (signIn) {
+    parsedUrl(signIn, "SIGN_IN_URL", errors);
+    if (!builtinAuth || !direct || !withoutWorkers) {
+      errors.push(
+        "SIGN_IN_URL needs AUTH_DRIVER=builtin, the direct database driver and WORKERS_MODE=none: it is for an API that acts as its users beside a sign-in process and a worker (docs/deployment.md, \"Sign-in as its own process\")",
+      );
+    }
+  }
+
+  // [applies, names, where they belong]. Refused, not warned about: its
+  // presence is the exposure the arrangement exists to remove.
+  const forbidden: Array<[boolean, readonly string[], string]> = [
+    [signIn !== null, SIGN_IN_HELD, "when SIGN_IN_URL is set; give it only to the sign-in process"],
+    [
+      withoutWorkers,
+      // An API that signs people in itself keeps the sign-in's two logins:
+      // they reach accounts, not Mike's rows (docs/plain-postgres.md).
+      PRIVILEGED_DATABASE_SECRETS.filter((name) => !(builtinAuth && !signIn && SIGN_IN_LOGINS.includes(name))),
+      "when DB_ACCESS_MODE=user and WORKERS_MODE=none; give it only to the worker",
+    ],
+  ];
+  for (const [applies, names, where] of forbidden) {
+    if (!applies) continue;
+    for (const name of names) {
+      if (given(name)) errors.push(`${name} must not be set for the API ${where}`);
+    }
+  }
+
+  if (!withoutWorkers) {
+    // Workers in this process keep their own way to the data and to Auth's administration.
+    if (direct && !set("MIKE_DATABASE_URL")) errors.push(`MIKE_DATABASE_URL ${WORKERS_NEED}`);
+    if ((!direct || needsSupabaseProject(env)) && !set("SUPABASE_SECRET_KEY")) {
+      errors.push(`SUPABASE_SECRET_KEY ${WORKERS_NEED}`);
+    }
+  }
+  return errors;
+}
+
 /**
  * Fail before the HTTP listener starts when the authentication boundary is not
  * usable. This deliberately lives outside app.ts so unit tests can import the
@@ -527,16 +630,26 @@ export function validateWorkerConfiguration(
  */
 export function validateRuntimeConfiguration(
   env: NodeJS.ProcessEnv = process.env,
+  // What role scoping already removed from `env`: the process was still
+  // handed it, so the refusals count it as present.
+  startedWith: readonly string[] = [],
 ): void {
   const errors = authConfigurationErrors(env);
   const session = supabaseSessionConfiguration(env);
   const builtinAuth = usesBuiltinAuth(env);
+  const signsPeopleIn = builtinAuth && signInUrl(env) === null;
 
-  if (needsSupabaseProject(env)) {
+  let accessMode: DbAccessMode = "service";
+  try {
+    accessMode = dbAccessMode(env);
+  } catch (error) {
+    errors.push((error as Error).message);
+  }
+  if (accessMode === "user") {
+    errors.push(...userModeConfigurationErrors(env, startedWith));
+  } else if (needsSupabaseProject(env)) {
     if (!session.url) errors.push("SUPABASE_URL is required");
-    if (!session.key && !builtinAuth) {
-      errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
-    }
+    if (!session.key && !builtinAuth) errors.push(PUBLISHABLE_KEY_REQUIRED);
     if (!env.SUPABASE_SECRET_KEY?.trim()) {
       errors.push("SUPABASE_SECRET_KEY is required");
     }
@@ -554,35 +667,33 @@ export function validateRuntimeConfiguration(
   // built-in sign-in requires its own always: AUTH_SESSION_SECRET hashes
   // sessions, and authenticator secrets are encrypted like the API keys.
   const secretChecks: Array<[string, string]> = [
-    ["DOWNLOAD_SIGNING_SECRET", "replace-with-a-random-32-byte-hex-string"],
+    ["DOWNLOAD_SIGNING_SECRET", DOWNLOAD_SIGNING_SECRET_PLACEHOLDER],
     ["USER_API_KEYS_ENCRYPTION_SECRET", "your-long-random-secret"],
-    ...(builtinAuth
+    ...(signsPeopleIn
       ? [["AUTH_SESSION_SECRET", "replace-with-a-random-32-byte-hex-string"] as [string, string]]
       : []),
   ];
   for (const [name, placeholder] of secretChecks) {
     const rawValue = env[name];
     if (!rawValue) {
+      // The broker signs download links where there is one.
+      const heldByBroker =
+        name === "DOWNLOAD_SIGNING_SECRET" && Boolean(env.STORAGE_BROKER_URL?.trim());
       if (builtinAuth && name !== "DOWNLOAD_SIGNING_SECRET") {
         errors.push(
           `${name} is required when AUTH_DRIVER=builtin; generate a unique value (openssl rand -hex 32)`,
         );
-      } else if (env.NODE_ENV === "production") {
+      } else if (env.NODE_ENV === "production" && !heldByBroker) {
         errors.push(
           `${name} is required in production; generate a unique value (openssl rand -hex 32)`,
         );
       }
       continue;
     }
-    // Consumers use the raw value, so whitespace-only values are configured
-    // secrets, not the absent/empty values they reject on first use.
     const value = rawValue.trim();
-    if (value === placeholder) {
-      errors.push(
-        `${name} is still set to the .env.example placeholder; generate a unique value (openssl rand -hex 32)`,
-      );
-    } else if (value.length < 32) {
-      errors.push(`${name} must contain at least 32 characters`);
+    const problem = signingSecretProblem(name, rawValue, placeholder);
+    if (problem) {
+      errors.push(problem);
     } else if (name === "AUTH_SESSION_SECRET" && new Set(value).size < 8) {
       // Whoever guesses this one can sign in as anyone.
       errors.push(`${name} must be random; generate a unique value (openssl rand -hex 32)`);
@@ -662,7 +773,7 @@ export function validateRuntimeConfiguration(
   }
 
   errors.push(...databaseConfigurationErrors(env));
-  if (builtinAuth) {
+  if (signsPeopleIn) {
     errors.push(...problemWith(() => authDatabaseUrl(env)), ...problemWith(() => accountsDatabaseUrl(env)), ...problemWith(() => googleSignIn(env)));
     const usesProviders = Boolean(env.GOOGLE_SIGN_IN_OAUTH_CLIENT_ID?.trim()) || env.SSO_ENABLED?.trim().toLowerCase() === "true";
     if (usesProviders && env.NODE_ENV !== "production" && !env.API_PUBLIC_URL?.trim()) {

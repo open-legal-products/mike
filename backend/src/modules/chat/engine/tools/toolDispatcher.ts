@@ -70,14 +70,13 @@ import {
   resolveDocLabel,
   createDocLabelResolver,
 } from "../types";
-import { downloadFile, downloadFileIfAvailable, storageKey, uploadFile } from "../../../../lib/storage";
+import { createDownloadUrl, downloadFile, downloadFileIfAvailable, storageKey, uploadFile } from "../../../../lib/storage";
 import { convertedPdfKey, docxToPdf } from "../../../../lib/convert";
 import { enqueueConversion } from "../../../../lib/queue/conversionQueue";
 import {
   contentTypeForDocumentType,
   shouldConvertToPdf,
 } from "../../../../lib/documentTypes";
-import { buildDownloadUrl } from "../../../../lib/downloadTokens";
 import { contentSha256, loadActiveVersion } from "../../../../lib/documentVersions";
 import { parseEditDocumentArgs } from "./editDocumentArgs";
 import {
@@ -2342,7 +2341,7 @@ export async function runToolCalls(
                         fileType: active?.file_type ?? sourceInfo.file_type,
                         pdfKey: convertedPdfKey(userId, d.id),
                         finalizeDocumentStatus: false,
-                      });
+                      }, db);
                     } catch (enqueueError) {
                       devLog(
                         `[replicate_document] rendition enqueue failed for ${d.filename}:`,
@@ -2374,7 +2373,7 @@ export async function runToolCalls(
                     document_id: d.id,
                     version_id: versionId,
                     filename: d.filename,
-                    download_url: buildDownloadUrl(newKey, d.filename),
+                    download_url: await createDownloadUrl(newKey, d.filename),
                   });
                 }
 

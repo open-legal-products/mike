@@ -17,7 +17,7 @@ import { chunkArray } from "../../lib/arrays";
 import { selectAllByKey, selectInBatches } from "../../lib/batchedQuery";
 import { wipeMemoryFiles as wipeMemoryFilesBatch } from "../../lib/memory/files";
 import { dbJobsEnabled } from "../../lib/dbq/runner";
-import { deleteFilesBestEffort } from "../../lib/storage";
+import { deleteFilesBestEffort, storageBroker } from "../../lib/storage";
 import type { Db } from "../../lib/supabase";
 import { playbookImportJobKey, playbookReviewJobKey } from "../playbooks/playbooks.service";
 
@@ -184,7 +184,10 @@ async function inlinePlaybookStorageKeys(
     orgId: string,
     ids: string[],
 ): Promise<string[]> {
-    if (dbJobsEnabled()) return [];
+    // The playbook storage triggers queue the files' durable cleanup with the
+    // delete; inline removal is only for deployments without DB jobs, and
+    // never through the storage broker, which refuses deletes from the API.
+    if (dbJobsEnabled() || storageBroker()) return [];
     const [playbooks, sources] = await Promise.all([
         db
             .from("playbooks")

@@ -6,6 +6,8 @@
 import type { Db } from "./supabase";
 import { isProjectRole, type ProjectRole } from "./permissions";
 import { findProfileUserByEmail } from "./userLookup";
+import { requestsActAsUser } from "./requestAccessMode";
+import { dbFailureDetail, dbRefusalKind } from "./dbRefusal";
 
 const normalizeEmail = (email: string | null | undefined) => {
     const normalized = (email ?? "").trim().toLowerCase();
@@ -14,18 +16,105 @@ const normalizeEmail = (email: string | null | undefined) => {
 
 export type ContentGrantKind = "chat" | "tabular_review";
 
-const GRANT_CONFIG = {
+/*
+ * Grant rows are permissions. A chat's are written by its functions in both
+ * access modes, and read from the table, which stays readable to the chat's
+ * members. A tabular review's are closed to users entirely, so in user mode
+ * they are read and written through functions that resolve the actor's role
+ * again; with the secret key the caller has resolved it already and the rows
+ * are used directly.
+ */
+type RpcCall = { fn: string; args: Record<string, unknown> };
+
+type GrantFunctions = {
+    set(p: { resourceId: string; email: string; role: ProjectRole; actorId: string }): RpcCall;
+    remove(p: { resourceId: string; email: string; actorId: string }): RpcCall;
+    /** Null where the user may read the grants table itself. */
+    read: {
+        list(resourceId: string, actorId: string): RpcCall;
+        has(resourceId: string, actorId: string): RpcCall;
+        role(resourceId: string, actorId: string, email: string): RpcCall;
+    } | null;
+    /** Null where the user deletes their own grants from the table. */
+    removeForEmail: ((email: string) => RpcCall) | null;
+};
+
+const GRANT_CONFIG: Record<
+    ContentGrantKind,
+    {
+        table: string;
+        resourceColumn: string;
+        label: string;
+        functions: GrantFunctions;
+    }
+> = {
     chat: {
         table: "chat_access_grants",
         resourceColumn: "chat_id",
         label: "chat",
+        functions: {
+            set: (p) => ({
+                fn: "set_chat_access_grant",
+                args: { p_resource_id: p.resourceId, p_email: p.email, p_role: p.role, p_actor_id: p.actorId },
+            }),
+            remove: (p) => ({
+                fn: "remove_chat_access_grant",
+                args: { p_resource_id: p.resourceId, p_email: p.email, p_actor_id: p.actorId },
+            }),
+            read: null,
+            removeForEmail: null,
+        },
     },
     tabular_review: {
         table: "tabular_review_access_grants",
         resourceColumn: "tabular_review_id",
         label: "tabular review",
+        // The functions take the acting user's address too; a signed-in
+        // caller's is read from the session instead, so none is sent.
+        functions: {
+            set: (p) => ({
+                fn: "upsert_tabular_review_grant",
+                args: { p_user_id: p.actorId, p_user_email: null, p_review_id: p.resourceId, p_email: p.email, p_role: p.role },
+            }),
+            remove: (p) => ({
+                fn: "delete_tabular_review_grant",
+                args: { p_user_id: p.actorId, p_user_email: null, p_review_id: p.resourceId, p_email: p.email },
+            }),
+            read: {
+                list: (resourceId, actorId) => ({
+                    fn: "list_tabular_review_grants",
+                    args: { p_user_id: actorId, p_user_email: null, p_review_id: resourceId },
+                }),
+                has: (resourceId, actorId) => ({
+                    fn: "tabular_review_has_grants",
+                    args: { p_user_id: actorId, p_user_email: null, p_review_id: resourceId },
+                }),
+                role: (resourceId, actorId, email) => ({
+                    fn: "get_tabular_review_grant_role",
+                    args: { p_user_id: actorId, p_user_email: email, p_review_id: resourceId },
+                }),
+            },
+            removeForEmail: (email) => ({
+                fn: "remove_tabular_review_grants_for_email",
+                args: { p_email: email },
+            }),
+        },
     },
-} as const;
+};
+
+/** The functions that write this kind's grants, where they are written by function. */
+function grantFunctions(kind: ContentGrantKind): GrantFunctions | null {
+    return kind === "chat" || requestsActAsUser() ? GRANT_CONFIG[kind].functions : null;
+}
+
+/** This kind's read functions, where its table is closed. */
+function grantReadFunctions(kind: ContentGrantKind): GrantFunctions["read"] {
+    return grantFunctions(kind)?.read ?? null;
+}
+
+function missingActor(kind: ContentGrantKind): Error {
+    return new Error(`Reading ${GRANT_CONFIG[kind].label} grants needs the acting user`);
+}
 
 export type ContentAccessGrant = {
     id: string;
@@ -51,8 +140,18 @@ export async function hasDirectContentGrants(
   db: Db,
   kind: ContentGrantKind,
   resourceId: string,
+  /** The acting user; required in user mode for a kind whose grants are closed. */
+  actorId?: string,
 ): Promise<boolean> {
   const config = GRANT_CONFIG[kind];
+  const read = grantReadFunctions(kind);
+  if (read) {
+    if (!actorId) throw missingActor(kind);
+    const call = read.has(resourceId, actorId);
+    const { data, error } = await db.rpc(call.fn, call.args);
+    if (error) throw new Error(`Failed to resolve ${config.label} audience`);
+    return data === true;
+  }
   const { data, error } = await db
     .from(config.table)
     .select("id")
@@ -68,8 +167,22 @@ export async function listContentGrants(
   db: Db,
   kind: ContentGrantKind,
     resourceId: string,
+    /** The acting user; required in user mode for a kind whose grants are closed. */
+    actorId?: string,
 ): Promise<ContentGrantListResult> {
     const config = GRANT_CONFIG[kind];
+    const read = grantReadFunctions(kind);
+    if (read) {
+        if (!actorId) return { ok: false, detail: missingActor(kind).message };
+        const call = read.list(resourceId, actorId);
+        const { data, error } = await db.rpc(call.fn, call.args);
+        if (error)
+            return {
+                ok: false,
+                detail: dbFailureDetail(error, `Failed to load ${config.label} grants`),
+            };
+        return { ok: true, grants: (data ?? []) as ContentAccessGrant[] };
+    }
     const { data, error } = await db
         .from(config.table)
         .select("*")
@@ -78,7 +191,7 @@ export async function listContentGrants(
     if (error)
         return {
             ok: false,
-            detail: error.message ?? `Failed to load ${config.label} grants`,
+            detail: dbFailureDetail(error, `Failed to load ${config.label} grants`),
         };
     return { ok: true, grants: (data ?? []) as ContentAccessGrant[] };
 }
@@ -88,10 +201,20 @@ export async function getContentGrantRole(
     kind: ContentGrantKind,
     resourceId: string,
     userEmail: string | null | undefined,
+    /** The acting user; required in user mode for a kind whose grants are closed. */
+    actorId?: string,
 ): Promise<ProjectRole | null> {
     const email = normalizeEmail(userEmail);
     if (!email) return null;
     const config = GRANT_CONFIG[kind];
+    const read = grantReadFunctions(kind);
+    if (read) {
+        if (!actorId) throw missingActor(kind);
+        const call = read.role(resourceId, actorId, email);
+        const { data, error } = await db.rpc(call.fn, call.args);
+        if (error) throw new Error(`Failed to resolve ${config.label} access`);
+        return isProjectRole(data) ? data : null;
+    }
     const { data } = await db
         .from(config.table)
         .select("role")
@@ -141,6 +264,30 @@ export async function upsertContentGrant(
         };
     const creatorEmail = normalizeEmail(params.creatorEmail);
     const config = GRANT_CONFIG[params.kind];
+    const functions = grantFunctions(params.kind);
+    if (functions) {
+        // The function checks the caller, the creator, the recipient and the
+        // organization itself.
+        const call = functions.set({
+            resourceId: params.resourceId,
+            email,
+            role: params.role,
+            actorId: params.createdBy,
+        });
+        const { data, error } = await db.rpc(call.fn, call.args);
+        if (error)
+            return dbRefusalKind(error) === "validation"
+                ? { ok: false, kind: "validation", detail: dbFailureDetail(error) }
+                : {
+                      ok: false,
+                      kind: "db_error",
+                      detail: dbFailureDetail(error, `Failed to save ${config.label} grant`),
+                  };
+        const grant = (Array.isArray(data) ? data[0] : data) as ContentAccessGrant | null;
+        if (!grant)
+            return { ok: false, kind: "db_error", detail: `Failed to save ${config.label} grant` };
+        return { ok: true, grant };
+    }
     if (creatorEmail && creatorEmail === email)
         return {
             ok: false,
@@ -200,7 +347,7 @@ export async function upsertContentGrant(
         return {
             ok: false,
             kind: "db_error",
-            detail: error?.message ?? `Failed to save ${config.label} grant`,
+            detail: dbFailureDetail(error, `Failed to save ${config.label} grant`),
         };
     return { ok: true, grant: data as ContentAccessGrant };
 }
@@ -211,18 +358,33 @@ export async function deleteContentGrant(
         kind: ContentGrantKind;
         resourceId: string;
         email: string;
+        /** The user revoking; required where grants are written by function. */
+        actorId?: string;
     },
 ): Promise<{ ok: true; removed: boolean } | { ok: false; detail: string }> {
     const email = normalizeEmail(params.email);
     if (!email) return { ok: true, removed: false };
     const config = GRANT_CONFIG[params.kind];
+    const functions = grantFunctions(params.kind);
+    if (functions) {
+        if (!params.actorId)
+            return { ok: false, detail: `Removing a ${config.label} grant needs the acting user` };
+        const call = functions.remove({
+            resourceId: params.resourceId,
+            email,
+            actorId: params.actorId,
+        });
+        const { data, error } = await db.rpc(call.fn, call.args);
+        if (error) return { ok: false, detail: dbFailureDetail(error) };
+        return { ok: true, removed: data === true };
+    }
     const { data, error } = await db
         .from(config.table)
         .delete()
         .eq(config.resourceColumn, params.resourceId)
         .eq("email", email)
         .select("id");
-    if (error) return { ok: false, detail: error.message };
+    if (error) return { ok: false, detail: dbFailureDetail(error) };
     return { ok: true, removed: ((data ?? []) as unknown[]).length > 0 };
 }
 
@@ -233,9 +395,15 @@ export async function removeContentGrantsForEmail(
     const normalized = normalizeEmail(email);
     if (!normalized) return;
     const results = await Promise.all(
-        Object.values(GRANT_CONFIG).map((config) =>
-            db.from(config.table).delete().eq("email", normalized),
-        ),
+        (Object.keys(GRANT_CONFIG) as ContentGrantKind[]).map(async (kind) => {
+            const config = GRANT_CONFIG[kind];
+            const removeForEmail = grantFunctions(kind)?.removeForEmail;
+            if (removeForEmail) {
+                const call = removeForEmail(normalized);
+                return db.rpc(call.fn, call.args);
+            }
+            return db.from(config.table).delete().eq("email", normalized);
+        }),
     );
     const failed = results.find((result) => result.error)?.error;
     if (failed)

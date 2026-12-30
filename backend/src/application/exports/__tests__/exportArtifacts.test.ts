@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { enqueue, removeFile, jobsEnabled } = vi.hoisted(() => ({
+const { actsAsUser, enqueue, removeFile, jobsEnabled } = vi.hoisted(() => ({
+    actsAsUser: { value: false },
     enqueue: vi.fn(async () => ({ id: "cleanup", deduped: false })),
     removeFile: vi.fn(async () => undefined),
     jobsEnabled: { value: true },
@@ -8,6 +9,7 @@ const { enqueue, removeFile, jobsEnabled } = vi.hoisted(() => ({
 vi.mock("../../../lib/dbq/enqueue", () => ({ enqueueDbJob: enqueue }));
 vi.mock("../../../lib/dbq/runner", () => ({ dbJobsEnabled: () => jobsEnabled.value }));
 vi.mock("../../../lib/storage", () => ({ deleteFile: removeFile }));
+vi.mock("../../../lib/requestAccessMode", () => ({ requestsActAsUser: () => actsAsUser.value }));
 import { deleteExportArtifacts, exportInWorkspace, EXPORTS_DELETED_WITH } from "../exportArtifacts";
 import { exportArtifactPaths } from "../../../lib/dbq/exportJob";
 
@@ -16,7 +18,9 @@ type Job = { id: string; status: string; payload: Record<string, unknown>; resul
 function fakeDb(jobs: Job[]) {
     const deleted: string[] = [];
     const canceled: string[] = [];
+    const rpc = vi.fn(async () => ({ data: { deleted: 2, kept: 1 }, error: null }));
     const db: any = {
+        rpc,
         from: (table: string) => {
             expect(table).toBe("db_jobs");
             let rows = [...jobs];
@@ -67,7 +71,7 @@ function fakeDb(jobs: Job[]) {
             return builder;
         },
     };
-    return { db, deleted, canceled };
+    return { db, deleted, canceled, rpc };
 }
 
 const job = (id: string, type: string, status: string, extra: Record<string, unknown> = {}, result?: unknown): Job => ({
@@ -79,6 +83,7 @@ const job = (id: string, type: string, status: string, extra: Record<string, unk
 
 beforeEach(() => {
     jobsEnabled.value = true;
+    actsAsUser.value = false;
     enqueue.mockClear();
     removeFile.mockClear();
 });
@@ -164,5 +169,16 @@ describe("deleteExportArtifacts", () => {
         await deleteExportArtifacts(db, "u1", null, null);
         expect(removeFile).toHaveBeenCalledWith("exports/u1/a-account.json");
         expect(enqueue).not.toHaveBeenCalled();
+    });
+
+    it("asks public.delete_own_exports when the request acts as the user", async () => {
+        actsAsUser.value = true;
+        const { db, rpc } = fakeDb([]);
+        expect(await deleteExportArtifacts(db, "u1", "firm", ["skills"])).toEqual({ deleted: 2, kept: 1 });
+        expect(rpc).toHaveBeenCalledWith("delete_own_exports", {
+            p_actor_id: "u1",
+            p_org_id: "firm",
+            p_types: ["skills"],
+        });
     });
 });

@@ -3,9 +3,6 @@ import type { SessionTokens } from "./auth/types";
 import { createServerSupabase } from "./supabase";
 import { authHandoffEncryptionSecret } from "./runtimeConfig";
 import type { Db } from "./supabase";
-import { AppError } from "./appError";
-import { reportError } from "./observability/sentry";
-import { log } from "./log";
 
 const HANDOFF_TABLE = "auth_handoff_tickets";
 const DEFAULT_TTL_SECONDS = 120;
@@ -135,32 +132,19 @@ export async function issueAuthHandoff(input: {
     request_id: input.requestId,
     origin: input.origin,
   };
-  const expiresAt = new Date(Date.now() + ttlSeconds() * 1000).toISOString();
   const encrypted = encryptSession(input.session, context);
 
-  // Keep cleanup opportunistic so issuing tickets has no scheduler dependency.
-  const cleanup = await db
-    .from(HANDOFF_TABLE)
-    .delete()
-    .lt("expires_at", new Date().toISOString());
-  if (cleanup.error) {
-    // Issuing goes ahead; a cleanup that keeps failing leaves consumed and
-    // expired tickets accumulating, which is worth seeing.
-    reportError(
-      new AppError("auth.handoff_failed", "expired-ticket cleanup failed", {
-        cause: cleanup.error,
-      }),
-      { level: "warning" },
-    );
-    log.warn("auth/handoff", "expired-ticket cleanup failed", {
-      code: cleanup.error.code,
-    });
-  }
-
-  const { error } = await db.from(HANDOFF_TABLE).insert({
-    ...context,
-    ...encrypted,
-    expires_at: expiresAt,
+  // One call stores the ticket and clears expired ones, so issuing has no
+  // scheduler dependency; a failed cleanup does not fail the ticket.
+  const { error } = await db.rpc("issue_auth_handoff", {
+    p_user_id: input.userId,
+    p_ticket_hash: hash,
+    p_request_id: input.requestId,
+    p_origin: input.origin,
+    p_encrypted_session: encrypted.encrypted_session,
+    p_session_iv: encrypted.session_iv,
+    p_session_tag: encrypted.session_tag,
+    p_ttl_seconds: ttlSeconds(),
   });
   if (error) throw error;
   return ticket;

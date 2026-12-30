@@ -1,18 +1,26 @@
 // Sentry must hook http/express before anything else loads (see file).
 import "./instrument";
+import { WITHHELD_AT_START } from "./scopeRoleSecrets";
 import type { Server } from "node:http";
 import { Worker as ThreadWorker } from "node:worker_threads";
 import path from "node:path";
 import { app } from "./app";
 import { finishSignInMail, verifySignIn } from "./lib/auth/session";
 import { verifyAuth } from "./lib/auth/verify";
+import { verifySessionSecret } from "./lib/auth/builtin/sessionSecret";
+import { verifySessionLookup } from "./lib/auth/databaseSession";
+import { authDriver, signInUrl } from "./lib/auth/driver";
 import { closeDb, verifyDatabase } from "./lib/db";
+import { databaseDriver } from "./lib/db/driver";
+import { verifyUserLogin } from "./lib/db/userLogin";
+import { dbAccessMode } from "./lib/dbAccessMode";
 import { createServerSupabase } from "./lib/supabase";
 import { preloadDesktopJournal, recoverDesktopChatTurns } from "./modules/chat/chat.service";
 import { preloadPiModelLayer } from "./lib/llm/pi/load";
 import { isDesktopBackend } from "./lib/desktop";
 import { redisEnabled } from "./lib/dbq/driver";
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
+import { firstRunSetupNotice } from "./modules/auth/auth.service";
 import { validateMailConfiguration } from "./lib/mail/settings";
 import { flushRateLimits } from "./lib/rateLimiter";
 import { getAppJobsQueue } from "./lib/queue/appJobsQueue";
@@ -58,7 +66,7 @@ const HOST = process.env.HOST?.trim() || undefined;
 async function validateBootConfiguration(): Promise<void> {
   let stage = "runtime-config";
   try {
-    validateRuntimeConfiguration();
+    validateRuntimeConfiguration(process.env, WITHHELD_AT_START);
     validateMailConfiguration();
     for (const warning of [
       ...storageConfigurationWarnings(),
@@ -76,9 +84,21 @@ async function validateBootConfiguration(): Promise<void> {
     }
     stage = "database-role";
     await verifyDatabase();
+    // The login requests act on, before the sign-in's own are compared with it.
+    if (dbAccessMode() === "user" && databaseDriver() === "postgres") {
+      await verifyUserLogin();
+      // The database finds a session from its token, with the secret its
+      // owner registered: this process's own, or the sign-in process's.
+      if (authDriver() === "builtin") await (signInUrl() ? verifySessionLookup() : verifySessionSecret());
+    }
+    if (dbAccessMode() !== "user" && process.env.SIGN_IN_URL?.trim()) {
+      console.log("[startup] SIGN_IN_URL is not used while DB_ACCESS_MODE is not user: this process signs people in itself");
+    }
     stage = "auth-driver";
     await verifyAuth();
     await verifySignIn();
+    const setupNotice = firstRunSetupNotice();
+    if (setupNotice) console.log(setupNotice);
   } catch (err) {
     await failBoot(err, stage);
   }

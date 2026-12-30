@@ -50,8 +50,16 @@ maybeDescribe("db_jobs claim SQL", () => {
         return data as Record<string, unknown>;
     };
 
-    beforeAll(() => {
+    beforeAll(async () => {
         db = stackDb();
+        // Other suites delete documents and playbooks, whose triggers queue
+        // cleanup jobs. Left claimable, they would fill a claim batch ahead
+        // of the jobs these tests insert. This stack is disposable.
+        const { error } = await db
+            .from("db_jobs")
+            .delete()
+            .in("status", ["pending", "running"]);
+        if (error) throw new Error(error.message);
     });
 
     afterAll(async () => {

@@ -15,7 +15,10 @@ begin
   assert (select count(*)=0 from public.organization_audit_actors(org,member_id)), 'members cannot use admin picker';
   assert (select count(*)=1 from public.organization_audit_actors(org,owner_id,'recorded-10000')), 'latest recorded email is searchable';
   assert (select count(*)=0 from public.organization_audit_actors(org,owner_id,'recorded-2@')), 'old recorded email is not the latest identity';
-  select prosrc into body from pg_proc where oid='public.organization_audit_actors(uuid,uuid,text,integer,integer)'::regprocedure;
+  -- The function is plpgsql (it checks the caller first); measure the one
+  -- statement it returns.
+  select substring(prosrc from 'return query\s+(.*);\s*end;\s*$') into body from pg_proc where oid='public.organization_audit_actors(uuid,uuid,text,integer,integer)'::regprocedure;
+  assert body is not null, 'organization_audit_actors no longer returns a single query to measure';
   body:=replace(replace(replace(replace(replace(body,'p_org_id',quote_literal(org)||'::uuid'),
     'p_actor_id',quote_literal(owner_id)||'::uuid'),'p_search',quote_literal('')),'p_offset','0'),'p_limit','21');
   execute 'explain (analyze,format json) '||body into plan;

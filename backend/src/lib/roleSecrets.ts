@@ -20,7 +20,7 @@
 // This file is loaded before Sentry and before any other module has read the
 // environment. What it imports is as plain as itself and imports nothing.
 
-import { needsSupabaseProject } from "./auth/driver";
+import { needsSupabaseProject, signInUrl } from "./auth/driver";
 import { DEPLOYMENT_SECRET_GRANTS } from "./roleSecrets.deployment";
 
 export const BACKEND_ROLES = [
@@ -29,6 +29,8 @@ export const BACKEND_ROLES = [
   "skill-sync",
   "storage-cors",
   "bootstrap",
+  "storage-broker",
+  "sign-in",
 ] as const;
 
 /**
@@ -41,7 +43,9 @@ export const BACKEND_ROLES = [
  * - `bootstrap`: schema, migrations and first-account setup run by the
  *   deployment before any of the above (scripts/migrate.sh,
  *   scripts/vercel-start.sh). It is the only role that connects to Postgres
- *   as the owner of the schema.
+   as the owner of the schema.
+ * - `storage-broker`: holds the bucket keys and the download-signing secret
+ *   in the API's place (src/storageBroker.ts), and no database secret key.
  */
 export type BackendRole = (typeof BACKEND_ROLES)[number];
 
@@ -53,6 +57,8 @@ const SERVING = ["api", "worker"] as const;
 const DATA = ["api", "worker", "skill-sync"] as const;
 const API = ["api"] as const;
 const BOOTSTRAP = ["bootstrap"] as const;
+const BROKER = "storage-broker" as const;
+const SIGN_IN = "sign-in" as const;
 
 // Checked here, so a role misspelt in the deployment's table fails the build.
 const DEPLOYMENT_GRANTS: Readonly<Record<string, readonly BackendRole[]>> =
@@ -71,36 +77,41 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   MIKE_DATABASE_URL: DATA,
   // The built-in sign-in's own logins, which can do what that role cannot:
   // sign people in and change how they do, and find and delete an account.
-  MIKE_AUTH_DATABASE_URL: API,
-  MIKE_ACCOUNTS_DATABASE_URL: SERVING,
-  S3_ACCESS_KEY_ID: DATA,
-  S3_SECRET_ACCESS_KEY: DATA,
+  // Bypasses nothing: row-level security decides for the session each request carries.
+  MIKE_USER_DATABASE_URL: [...API, BROKER, SIGN_IN],
+  MIKE_AUTH_DATABASE_URL: [...API, SIGN_IN],
+  MIKE_ACCOUNTS_DATABASE_URL: [...SERVING, SIGN_IN],
+  // Withdrawn from an API that uses the storage broker (BROKER_HELD).
+  S3_ACCESS_KEY_ID: [...DATA, BROKER],
+  S3_SECRET_ACCESS_KEY: [...DATA, BROKER],
   // The older names of the two above (lib/storageSettings.ts).
-  R2_ACCESS_KEY_ID: DATA,
-  R2_SECRET_ACCESS_KEY: DATA,
+  R2_ACCESS_KEY_ID: [...DATA, BROKER],
+  R2_SECRET_ACCESS_KEY: [...DATA, BROKER],
   AZURE_STORAGE_CONNECTION_STRING: DATA,
   // A key file's path, read by Google's own libraries: file storage
   // (STORAGE_DRIVER=gcs) in every role, Vertex AI in the serving ones.
   GOOGLE_APPLICATION_CREDENTIALS: DATA,
-  REDIS_URL: SERVING,
+  REDIS_URL: [...SERVING, SIGN_IN],
 
   // Browser sessions and the Word add-in sign-in handoff: only the API
   // authenticates a request. AUTH_SESSION_SECRET hashes the built-in sign-in's.
-  AUTH_SESSION_SECRET: API,
-  GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET: API,
+  AUTH_SESSION_SECRET: [...API, SIGN_IN, ...BOOTSTRAP],
+  GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET: [...API, SIGN_IN],
   // The mail server's password, for the links the built-in sign-in mails. The
   // API sends them itself: a job would have to carry the link, and so its token,
   // through a table that mike_app can read.
-  SMTP_PASSWORD: API,
-  SUPABASE_PUBLISHABLE_KEY: [...API, "bootstrap"],
-  SUPABASE_ANON_KEY: [...API, "bootstrap"],
-  AUTH_HANDOFF_ENCRYPTION_SECRET: API,
+  SMTP_PASSWORD: [...API, SIGN_IN],
+  SUPABASE_PUBLISHABLE_KEY: [...API, "bootstrap", BROKER],
+  SUPABASE_ANON_KEY: [...API, "bootstrap", BROKER],
+  AUTH_HANDOFF_ENCRYPTION_SECRET: [...API, SIGN_IN],
+  SUPABASE_GATE_SECRET: [...API, BROKER, "bootstrap"],
 
   // Signing and at-rest encryption.
-  DOWNLOAD_SIGNING_SECRET: DATA,
+  DOWNLOAD_SIGNING_SECRET: [...DATA, BROKER],
   SPOTLIGHT_NONCE_SECRET: SERVING,
   MANIFEST_SIGNING_KEY: SERVING,
-  USER_API_KEYS_ENCRYPTION_SECRET: SERVING,
+  // Authenticator secrets are encrypted with it too.
+  USER_API_KEYS_ENCRYPTION_SECRET: [...SERVING, SIGN_IN],
   MCP_CONNECTORS_ENCRYPTION_SECRET: SERVING,
 
   // Model providers. Jobs call models too (tabular extraction, memory
@@ -142,8 +153,8 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   MIKE_WORKFLOWS_GITHUB_TOKEN: ["skill-sync"],
 
   // Error reporting.
-  SENTRY_DSN: DATA,
-  MIKE_BUILD_SENTRY_DSN: DATA,
+  SENTRY_DSN: [...DATA, SIGN_IN],
+  MIKE_BUILD_SENTRY_DSN: [...DATA, SIGN_IN],
 
   // The passwords Compose gives a new install's database logins (npm run
   // setup:secrets). Its services build the URLs above and DATABASE_URL from
@@ -151,6 +162,8 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   MIKE_DB_OWNER_PASSWORD: BOOTSTRAP,
   MIKE_DB_AUTH_PASSWORD: BOOTSTRAP,
   MIKE_DB_APP_PASSWORD: BOOTSTRAP,
+  MIKE_DB_ACCOUNTS_PASSWORD: BOOTSTRAP,
+  MIKE_DB_USER_PASSWORD: BOOTSTRAP,
 
   // The schema owner's connection and first-account setup: deployment steps only.
   // scripts/vercel-start.sh copies the Vercel Supabase integration's names
@@ -200,7 +213,104 @@ export const REQUIRED_SECRETS: Readonly<
   "skill-sync": { always: ["SUPABASE_SECRET_KEY"], production: [] },
   "storage-cors": { always: [], production: [] },
   bootstrap: { always: ["DATABASE_URL"], production: [] },
+  "storage-broker": {
+    always: ["DOWNLOAD_SIGNING_SECRET", "SUPABASE_GATE_SECRET"],
+    production: [],
+  },
+  "sign-in": {
+    always: [
+      "AUTH_SESSION_SECRET",
+      "USER_API_KEYS_ENCRYPTION_SECRET",
+      "MIKE_AUTH_DATABASE_URL",
+      "MIKE_ACCOUNTS_DATABASE_URL",
+      "MIKE_USER_DATABASE_URL",
+    ],
+    production: [],
+  },
 };
+
+/** What begins a session for any account: only the sign-in process holds these where there is one (SIGN_IN_URL). */
+export const SIGN_IN_HELD = [
+  "MIKE_AUTH_DATABASE_URL",
+  "MIKE_ACCOUNTS_DATABASE_URL",
+  "AUTH_SESSION_SECRET",
+  "GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET",
+  "AUTH_HANDOFF_ENCRYPTION_SECRET",
+] as const;
+
+export function signInRunsElsewhere(
+  roles: readonly BackendRole[],
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return roles.includes("api") && !roles.includes(SIGN_IN) && signInUrl(env) !== null;
+}
+
+/** What opens stored objects or mints download links: the broker's, not the API's, with STORAGE_BROKER_URL. */
+export const BROKER_HELD = [
+  "S3_ACCESS_KEY_ID",
+  "S3_SECRET_ACCESS_KEY",
+  "R2_ACCESS_KEY_ID",
+  "R2_SECRET_ACCESS_KEY",
+  "DOWNLOAD_SIGNING_SECRET",
+  "STORAGE_FS_ROOT",
+  // The same bucket keys under the names Compose's root .env has for them.
+  "STORAGE_ACCESS_KEY",
+  "STORAGE_SECRET_KEY",
+] as const;
+
+export function usesStorageBroker(
+  roles: readonly BackendRole[],
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return roles.includes("api") && Boolean(env.STORAGE_BROKER_URL?.trim());
+}
+
+/**
+ * Checked before the environment is scoped: a key the API was started with
+ * and then deleted from process.env was still readable by it.
+ */
+export function storageBrokerViolations(
+  roles: readonly BackendRole[],
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (!usesStorageBroker(roles, env)) return [];
+  const problems: string[] = [];
+  if (roles.includes("worker")) {
+    problems.push(
+      "WORKERS_MODE must be none: in-process workers would need the bucket keys",
+    );
+  }
+  if (env.DB_JOBS_ENABLED === "false") {
+    problems.push(
+      "DB_JOBS_ENABLED must not be false: inline background work (cleanup, text extraction) would run in the API without a user to act for",
+    );
+  }
+  for (const name of BROKER_HELD) {
+    if (env[name]?.trim()) {
+      problems.push(`${name} must not be set for the API when STORAGE_BROKER_URL is set`);
+    }
+  }
+  return problems;
+}
+
+export function assertStorageBrokerSeparation(
+  roles: readonly BackendRole[],
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const problems = storageBrokerViolations(roles, env);
+  if (problems.length === 0) return;
+  throw Object.assign(
+    new Error(
+      `The API is configured to use the storage broker (STORAGE_BROKER_URL) but:\n- ${problems.join(
+        "\n- ",
+      )}\n\nGive these settings to the storage-broker role only (docs/deployment.md, "Secrets by role").`,
+    ),
+    {
+      code: "configuration_invalid",
+      configurationFields: problems.map((problem) => problem.split(" ")[0].replace(/:$/, "")),
+    },
+  );
+}
 
 /**
  * What an unlisted variable's name has to look like to be treated as a
@@ -249,8 +359,27 @@ export function withheldSecrets(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const keepsUnlisted = roles.some((role) => KEEPS_UNLISTED.has(role));
+  // With in-process workers it is refused at boot instead: they need the keys.
+  const brokered =
+    usesStorageBroker(roles, env) && !roles.includes("worker")
+      ? new Set<string>(BROKER_HELD)
+      : null;
+  const signedInElsewhere = signInRunsElsewhere(roles, env) ? new Set<string>(SIGN_IN_HELD) : null;
+  // So that one environment file serves every role: run-role.sh takes these
+  // out, and a process started with them all the same is refused.
+  const actsAsUsersAlone = roles.length === 1 && roles[0] === "api"
+    && env.DB_ACCESS_MODE?.trim().toLowerCase() === "user";
+  const builtin = env.AUTH_DRIVER?.trim().toLowerCase() === "builtin";
+  const bypassing = actsAsUsersAlone
+    ? new Set(PRIVILEGED_DATABASE_SECRETS.filter((name) => !(builtin && !signedInElsewhere && SIGN_IN_LOGINS.includes(name))))
+    : null;
+  // The process SIGN_IN_URL names would otherwise take itself for the API beside it.
+  const isSignIn = roles.includes(SIGN_IN) && !roles.includes("api");
   return Object.keys(env)
     .filter((name) => {
+      if (isSignIn && name === "SIGN_IN_URL") return true;
+      if (brokered?.has(name) && !roles.includes(BROKER)) return true;
+      if (signedInElsewhere?.has(name) || bypassing?.has(name)) return true;
       const allowed = granted(name, roles);
       if (allowed !== null) return !allowed;
       return !keepsUnlisted && looksLikeSecret(name);
@@ -274,9 +403,16 @@ export function scopeEnvironment(
  * driver: without either, the data goes through Supabase.
  */
 function connections(role: BackendRole, env: NodeJS.ProcessEnv): string[] {
+  const direct = env.DB_DRIVER?.trim().toLowerCase() === "postgres";
+  const asUser = env.DB_ACCESS_MODE?.trim().toLowerCase() === "user";
+  const apiAlone = role === "api" && asUser && env.WORKERS_MODE === "none";
   const names = [
-    ...(env.DB_DRIVER?.trim().toLowerCase() === "postgres" ? ["MIKE_DATABASE_URL"] : []),
-    ...(env.AUTH_DRIVER?.trim().toLowerCase() === "builtin" ? ["MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL"] : []),
+    ...(direct && !apiAlone ? ["MIKE_DATABASE_URL"] : []),
+    ...(direct && asUser ? ["MIKE_USER_DATABASE_URL"] : []),
+    // Beside a sign-in process the API has neither of the sign-in's logins.
+    ...(env.AUTH_DRIVER?.trim().toLowerCase() === "builtin" && !signInRunsElsewhere([role], env)
+      ? ["MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL"]
+      : []),
   ];
   return names.filter((name) => SECRET_GRANTS[name].includes(role));
 }
@@ -287,12 +423,18 @@ export function missingRoleSecrets(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const { always, production } = REQUIRED_SECRETS[role];
+  const brokered = usesStorageBroker([role], env);
   const names = [
-    ...always.filter((name) => name !== "SUPABASE_SECRET_KEY" || needsSupabaseProject(env)),
+    ...always
+      .filter((name) => name !== "SUPABASE_SECRET_KEY" || needsSupabaseProject(env))
+      // The direct connection has no gate.
+      .filter((name) => name !== "SUPABASE_GATE_SECRET" || role !== BROKER || !env.MIKE_USER_DATABASE_URL?.trim()),
     ...(env.NODE_ENV === "production" ? production : []),
     ...connections(role, env),
   ];
-  return names.filter((name) => !env[name]?.trim());
+  return [...new Set(names)]
+    .filter((name) => !(brokered && (BROKER_HELD as readonly string[]).includes(name)))
+    .filter((name) => !env[name]?.trim());
 }
 
 /**
@@ -334,6 +476,8 @@ export function processRoles(input: {
 }): BackendRole[] {
   if (!input.mainThread) return ["worker"];
   if (input.entry.startsWith("worker")) return ["worker"];
+  if (input.entry.startsWith("storageBroker")) return ["storage-broker"];
+  if (input.entry.startsWith("signIn")) return ["sign-in"];
   if (input.entry.startsWith("syncSkills")) return ["skill-sync"];
   return input.workersMode === "none" ? ["api"] : ["api", "worker"];
 }
@@ -354,3 +498,26 @@ export function parseRoles(value: string): BackendRole[] {
   }
   return names as BackendRole[];
 }
+
+/** An API that signs people in itself keeps these, whatever else it gives up. */
+export const SIGN_IN_LOGINS: readonly string[] = ["MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL"];
+
+/**
+ * What bypasses row-level security. An API that acts as its users and runs no
+ * workers refuses to start with any of them: a copy of its environment must
+ * not be enough to read another user's rows.
+ */
+export const PRIVILEGED_DATABASE_SECRETS: readonly string[] = [
+  "SUPABASE_SECRET_KEY",
+  "SUPABASE_SERVICE_ROLE_KEY",
+  "SUPABASE_JWT_SECRET",
+  "DATABASE_URL",
+  "MIKE_DATABASE_URL",
+  "MIKE_AUTH_DATABASE_URL",
+  "MIKE_ACCOUNTS_DATABASE_URL",
+  "POSTGRES_URL",
+  "POSTGRES_URL_NON_POOLING",
+  "POSTGRES_PRISMA_URL",
+  "POSTGRES_PASSWORD",
+  "PGPASSWORD",
+];

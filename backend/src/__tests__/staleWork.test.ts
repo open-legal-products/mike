@@ -4,16 +4,30 @@ vi.mock("../lib/supabase", () => ({
     createServerSupabase: vi.fn(),
 }));
 
-const conversionGetJob = vi.fn();
+// Liveness is the job's db_jobs row (liveDbJobDedupeKeys), never a Redis
+// entry: each stub answers whether one job id still has a live row.
+const conversionJobLive = vi.fn();
+const extractionJobLive = vi.fn();
+vi.mock("../lib/dbq/enqueue", () => ({
+    liveDbJobDedupeKeys: async (_db: unknown, keys: string[]) => {
+        const live: string[] = [];
+        for (const key of keys)
+            if (key.startsWith("convert_") ? await conversionJobLive(key) : await extractionJobLive(key))
+                live.push(key);
+        return live;
+    },
+}));
+// Jobs an earlier release left in Redis (no db_jobs row yet).
+const queuedRedis = vi.fn(async (_kind: string, _ids: readonly string[]): Promise<string[]> => []);
+vi.mock("../lib/queue/legacyJobs", () => ({
+    queuedRedisJobs: (kind: string, ids: readonly string[]) => queuedRedis(kind, ids),
+}));
 vi.mock("../lib/queue/conversionQueue", () => ({
-    getConversionQueue: () => ({ getJob: conversionGetJob }),
     conversionJobId: (versionId: string, storagePath: string) =>
         `convert_${versionId}_${storagePath}`,
 }));
 
-const extractionGetJob = vi.fn();
 vi.mock("../lib/queue/extractionQueue", () => ({
-    getExtractionQueue: () => ({ getJob: extractionGetJob }),
     extractionJobId: (reviewId: string, rowId: string, columnIndex?: number) =>
         columnIndex == null
             ? `extract_${reviewId}_${rowId}`
@@ -145,8 +159,10 @@ beforeEach(() => {
         saved[k] = process.env[k];
         delete process.env[k];
     }
-    conversionGetJob.mockReset();
-    extractionGetJob.mockReset();
+    conversionJobLive.mockReset();
+    extractionJobLive.mockReset();
+    queuedRedis.mockReset();
+    queuedRedis.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -168,7 +184,7 @@ describe("sweepStaleProcessingDocuments", () => {
         const flipped = await sweepStaleProcessingDocuments(db as never);
 
         expect(flipped).toBe(2);
-        expect(conversionGetJob).not.toHaveBeenCalled();
+        expect(conversionJobLive).not.toHaveBeenCalled();
         const updates = db.calls.filter((c) => c.op === "update");
         expect(updates).toHaveLength(1);
         expect(updates[0].filters["in:id"]).toEqual(["doc-1", "doc-2"]);
@@ -179,7 +195,7 @@ describe("sweepStaleProcessingDocuments", () => {
 
     it("skips documents whose conversion job is still live (queue on)", async () => {
         process.env.ASYNC_DOCUMENT_CONVERSION = "true";
-        conversionGetJob.mockImplementation(async (jobId: string) =>
+        conversionJobLive.mockImplementation(async (jobId: string) =>
             jobId === "convert_ver-live_uploads/live.docx" ? { id: jobId } : null,
         );
         const db = makeDb({
@@ -198,6 +214,31 @@ describe("sweepStaleProcessingDocuments", () => {
         expect(flipped).toBe(1);
         const updates = db.calls.filter((c) => c.op === "update");
         expect(updates).toHaveLength(1);
+        expect(updates[0].filters["in:id"]).toEqual(["doc-dead"]);
+    });
+
+    it("skips a document whose conversion an earlier release left waiting in Redis", async () => {
+        process.env.ASYNC_DOCUMENT_CONVERSION = "true";
+        conversionJobLive.mockResolvedValue(null); // no db_jobs row yet
+        queuedRedis.mockImplementation(async (_kind, ids) =>
+            ids.filter((id) => id === "convert_ver-old_uploads/old.docx"),
+        );
+        const db = makeDb({
+            documents: [
+                { id: "doc-old", current_version_id: "ver-old" },
+                { id: "doc-dead", current_version_id: "ver-dead" },
+            ],
+            document_versions: [
+                { id: "ver-old", storage_path: "uploads/old.docx" },
+                { id: "ver-dead", storage_path: "uploads/dead.docx" },
+            ],
+        });
+
+        const flipped = await sweepStaleProcessingDocuments(db as never);
+
+        expect(flipped).toBe(1);
+        expect(queuedRedis).toHaveBeenCalledWith("conversion", expect.arrayContaining(["convert_ver-old_uploads/old.docx"]));
+        const updates = db.calls.filter((c) => c.op === "update");
         expect(updates[0].filters["in:id"]).toEqual(["doc-dead"]);
     });
 
@@ -225,7 +266,7 @@ describe("sweepStaleProcessingDocuments", () => {
     // an owner keeping the document alive.
     it("asks about the version's current storage key, not a stale one", async () => {
         process.env.ASYNC_DOCUMENT_CONVERSION = "true";
-        conversionGetJob.mockResolvedValue(null);
+        conversionJobLive.mockResolvedValue(null);
         const db = makeDb({
             documents: [{ id: "doc-1", current_version_id: "ver-1" }],
             document_versions: [
@@ -235,7 +276,7 @@ describe("sweepStaleProcessingDocuments", () => {
 
         await sweepStaleProcessingDocuments(db as never);
 
-        expect(conversionGetJob).toHaveBeenCalledWith(
+        expect(conversionJobLive).toHaveBeenCalledWith(
             "convert_ver-1_uploads/current.docx",
         );
     });
@@ -253,7 +294,7 @@ describe("sweepStaleGeneratingCells", () => {
 
     it("flips orphaned generating cells and spares those with a live job", async () => {
         process.env.ASYNC_TABULAR_EXTRACTION = "true";
-        extractionGetJob.mockImplementation(async (jobId: string) =>
+        extractionJobLive.mockImplementation(async (jobId: string) =>
             jobId === "extract_rev-1_row-live" ? { id: jobId } : null,
         );
         const db = makeDb({
@@ -313,7 +354,7 @@ describe("sweepStaleGeneratingCells", () => {
 
     it("flips a page of orphaned cells with one write per generation, not one per cell", async () => {
         process.env.ASYNC_TABULAR_EXTRACTION = "true";
-        extractionGetJob.mockResolvedValue(null);
+        extractionJobLive.mockResolvedValue(null);
         const db = makeDb({
             tabular_reviews: NO_LEASE,
             tabular_cells: (call) =>
@@ -337,8 +378,27 @@ describe("sweepStaleGeneratingCells", () => {
 
     it("spares a cell whose single-cell (regenerate) job is live", async () => {
         process.env.ASYNC_TABULAR_EXTRACTION = "true";
-        extractionGetJob.mockImplementation(async (jobId: string) =>
+        extractionJobLive.mockImplementation(async (jobId: string) =>
             jobId === "extract_rev-1_row-1_2" ? { id: jobId } : null,
+        );
+        const db = makeDb({
+            tabular_reviews: NO_LEASE,
+            tabular_cells: [
+                { id: "c2", review_id: "rev-1", row_id: "row-1", column_index: 2 },
+            ],
+        });
+
+        const flipped = await sweepStaleGeneratingCells(db as never);
+
+        expect(flipped).toBe(0);
+        expect(db.calls.filter((c) => c.op === "update")).toHaveLength(0);
+    });
+
+    it("spares a cell whose extraction an earlier release left waiting in Redis, after its lease lapsed", async () => {
+        process.env.ASYNC_TABULAR_EXTRACTION = "true";
+        extractionJobLive.mockResolvedValue(null); // no db_jobs row yet
+        queuedRedis.mockImplementation(async (kind, ids) =>
+            kind === "extraction" ? ids.filter((id) => id === "extract_rev-1_row-1_2") : [],
         );
         const db = makeDb({
             tabular_reviews: NO_LEASE,
@@ -355,7 +415,7 @@ describe("sweepStaleGeneratingCells", () => {
 
     it("spares every cell of a review that still holds its generation lease", async () => {
         process.env.ASYNC_TABULAR_EXTRACTION = "true";
-        extractionGetJob.mockResolvedValue(null); // no job yet — mid hand-off
+        extractionJobLive.mockResolvedValue(null); // no job yet — mid hand-off
         const db = makeDb({
             tabular_reviews: LIVE_LEASE,
             tabular_cells: [
@@ -373,14 +433,14 @@ describe("sweepStaleGeneratingCells", () => {
 
         expect(flipped).toBe(0);
         // The lease alone settles it — no job lookup, no write.
-        expect(extractionGetJob).not.toHaveBeenCalled();
+        expect(extractionJobLive).not.toHaveBeenCalled();
         expect(db.calls.filter((c) => c.op === "update")).toHaveLength(0);
         expect(db.rpcCalls).toHaveLength(0);
     });
 
     it("keeps the lease when other cells of the run are still stamped", async () => {
         process.env.ASYNC_TABULAR_EXTRACTION = "true";
-        extractionGetJob.mockResolvedValue(null);
+        extractionJobLive.mockResolvedValue(null);
         const db = makeDb({
             tabular_reviews: NO_LEASE,
             tabular_cells: (call) =>

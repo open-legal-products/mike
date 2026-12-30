@@ -4,29 +4,47 @@
 // Reading the roster needs view access; changing it needs Owner.
 
 import { createServerSupabase, type Db } from "../../lib/supabase";
-import {
-  deleteOrgAccessOverride,
-  findAssignableOrgMembers,
-  isOrgAssignableRole,
-  listOrgAccessPeople,
-  setOrgAccessOverrides,
-} from "../../lib/orgAccessOverrides";
-import { findMissingUserEmails, loadProfileUsersByEmail } from "../../lib/userLookup";
+import type { OrgAccessPerson } from "../../lib/orgAccessOverrides";
+import { loadProfileUsersByEmail } from "../../lib/userLookup";
 import { editablePlaybook, getPlaybook, PlaybookRequestError } from "./playbooks.operations";
 import { type Playbook } from "./playbooks.types";
 import type { PlaybookRole } from "./playbooks.access";
+import { dbFailureDetail, dbRefusalKind } from "../../lib/dbRefusal";
+
+/** A refusal from one of the sharing functions, whose sentences are the user's. */
+function sharingRefusal(error: { code?: string; message?: string }): Error {
+  if (dbRefusalKind(error) === "validation")
+    return new PlaybookRequestError(error.message ?? "The request was refused.");
+  if (dbRefusalKind(error) === "forbidden")
+    return new PlaybookRequestError(
+      error.message ?? "Only an owner of this playbook can do that.",
+      403,
+    );
+  return error as Error;
+}
+
+type RosterRow = {
+  user_id: string;
+  email: string;
+  display_name: string | null;
+  profile_photo: string | null;
+  role: OrgAccessPerson["role"];
+  has_override: boolean;
+};
 
 /** Playbook-specific roster rules; see playbooks.access.ts. */
-function orgRoster(db: Db, playbook: Playbook) {
-  return listOrgAccessPeople(db, {
-    kind: "playbook",
-    resourceId: playbook.id,
-    orgId: playbook.orgId!,
-    creatorId: playbook.userId,
-    visibility: playbook.visibility,
-    publicRole: "viewer",
-    ownerlessTakeover: false,
+async function orgRoster(
+  db: Db,
+  playbook: Playbook,
+  caller: { userId: string; email: string | undefined },
+): Promise<{ ok: true; people: OrgAccessPerson[] } | { ok: false; detail: string }> {
+  const { data, error } = await db.rpc("playbook_member_roster", {
+    p_playbook_id: playbook.id,
+    p_user_id: caller.userId,
+    p_user_email: caller.email ?? "",
   });
+  if (error) return { ok: false, detail: dbFailureDetail(error) };
+  return { ok: true, people: (data ?? []) as RosterRow[] };
 }
 
 /** The access roster, in the shape the shared people dialog reads. */
@@ -38,7 +56,7 @@ export async function listPlaybookPeople(
 ) {
   const playbook = await getPlaybook(userId, playbookId, db, userEmail);
   if (playbook.orgId) {
-    const listed = await orgRoster(db, playbook);
+    const listed = await orgRoster(db, playbook, { userId, email: userEmail });
     if (!listed.ok) throw new Error(listed.detail);
     // Who is walled off is for the playbook's owners to see.
     const people = playbook.canManageAccess
@@ -112,7 +130,7 @@ export async function listPlaybookShares(
 ): Promise<PlaybookShare[]> {
   const playbook = await editablePlaybook(userId, playbookId, db, userEmail, "owner");
   if (playbook.orgId) {
-    const listed = await orgRoster(db, playbook);
+    const listed = await orgRoster(db, playbook, { userId, email: userEmail });
     if (!listed.ok) throw new Error(listed.detail);
     return listed.people
       .filter(
@@ -168,51 +186,16 @@ export async function sharePlaybook(
   const playbook = await editablePlaybook(userId, playbookId, db, userEmail, "owner");
   const role = input.role;
 
-  if (playbook.orgId) {
-    if (!isOrgAssignableRole(role))
-      throw new PlaybookRequestError("Choose owner, editor, viewer or deny.");
-    const found = await findAssignableOrgMembers(
-      db,
-      playbook.orgId,
-      emails,
-      role,
-      playbook.userId,
-      playbook.visibility,
-    );
-    if (!found.ok) {
-      if (found.kind === "db_error") throw found.error;
-      throw new PlaybookRequestError(found.detail);
-    }
-    const targets = found.members.map((member) => member.userId);
-    // One statement, so a refusal from the database trigger rolls back the
-    // whole batch.
-    const written = await setOrgAccessOverrides(db, {
-      kind: "playbook",
-      resourceId: playbook.id,
-      orgId: playbook.orgId,
-      userIds: targets,
-      role,
-      assignedBy: userId,
-    });
-    if (!written.ok) throw new Error(written.detail);
-    return;
-  }
-
-  if (role !== "owner" && role !== "editor" && role !== "viewer")
-    throw new PlaybookRequestError("Choose owner, editor or viewer.");
-  const missing = await findMissingUserEmails(db, emails);
-  if (missing.length)
-    throw new PlaybookRequestError(`${missing[0]} does not belong to a Mike user.`);
-  const { error } = await db.from("playbook_shares").upsert(
-    emails.map((email) => ({
-      playbook_id: playbook.id,
-      shared_by_user_id: userId,
-      shared_with_email: email,
-      role,
-    })),
-    { onConflict: "playbook_id,shared_with_email" },
-  );
-  if (error) throw error;
+  // share_playbook checks the caller owns the playbook and every target
+  // before it writes any of them.
+  const { error } = await db.rpc("share_playbook", {
+    p_playbook_id: playbook.id,
+    p_user_id: userId,
+    p_user_email: userEmail ?? "",
+    p_emails: emails,
+    p_role: role,
+  });
+  if (error) throw sharingRefusal(error);
 }
 
 /** Remove one grant: a share id, or a member's user id in an organization. */
@@ -224,30 +207,13 @@ export async function revokePlaybookShare(
   db: Db = createServerSupabase(),
 ): Promise<void> {
   const playbook = await editablePlaybook(userId, playbookId, db, userEmail, "owner");
-  if (playbook.orgId) {
-    const result = await deleteOrgAccessOverride(db, {
-      kind: "playbook",
-      resourceId: playbook.id,
-      orgId: playbook.orgId,
-      userId: shareId,
-      visibility: playbook.visibility,
-    });
-    if (!result.ok) {
-      if (result.kind === "db_error") throw result.error;
-      throw new PlaybookRequestError(result.detail);
-    }
-    if (!result.removed)
-      throw new PlaybookRequestError("That person's access was not found.", 404);
-    return;
-  }
-  // Read the result: a failed delete must not look like a revocation.
-  const { data, error } = await db
-    .from("playbook_shares")
-    .delete()
-    .eq("id", shareId)
-    .eq("playbook_id", playbook.id)
-    .select("id");
-  if (error) throw error;
-  if (!((data ?? []) as unknown[]).length)
+  const { data, error } = await db.rpc("revoke_playbook_access", {
+    p_playbook_id: playbook.id,
+    p_user_id: userId,
+    p_user_email: userEmail ?? "",
+    p_grant_id: shareId,
+  });
+  if (error) throw sharingRefusal(error);
+  if (data !== true)
     throw new PlaybookRequestError("That person's access was not found.", 404);
 }

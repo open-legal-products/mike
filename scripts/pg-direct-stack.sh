@@ -176,6 +176,14 @@ answers() {
     [ "$(curl -s --noproxy '*' -m 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1$2")" = "$3" ]
 }
 
+# PostgREST answers the secret key and nobody without one: the request gate
+# (authz.check_request) refuses everything else. The key goes on stdin, so it
+# is not in a process list.
+rest_answers() {
+    [ "$(printf 'header = "Authorization: Bearer %s"\n' "$SERVICE_ROLE_KEY" |
+        curl -s --noproxy '*' -m 2 -K - -o /dev/null -w '%{http_code}' "http://127.0.0.1:$REST_PORT/")" = 200 ]
+}
+
 # --- State ------------------------------------------------------------------
 
 absolute_data_dir() {
@@ -289,7 +297,8 @@ load_secrets() {
         mv "$DATA/secrets.env.new" "$DATA/secrets.env"
     fi
     # A stack from before the built-in sign-in had logins of its own.
-    for name in MIKE_AUTH_PASSWORD MIKE_ACCOUNTS_PASSWORD; do
+    # ... and one from before requests could act as their user had no login for that.
+    for name in MIKE_AUTH_PASSWORD MIKE_ACCOUNTS_PASSWORD MIKE_USER_PASSWORD; do
         grep -q "^$name=" "$DATA/secrets.env" ||
             echo "$name=$(NODE_OPTIONS='' node -p 'crypto.randomBytes(24).toString("hex")')" >>"$DATA/secrets.env"
     done
@@ -388,6 +397,7 @@ run_prelude() {
         printf "\\set mike_auth_password '%s'\n" "$MIKE_AUTH_PASSWORD"
         printf "\\set mike_accounts_password '%s'\n" "$MIKE_ACCOUNTS_PASSWORD"
         printf "\\set authenticator_password '%s'\n" "$AUTHENTICATOR_PASSWORD"
+        printf "\\set mike_user_password '%s'\n" "$MIKE_USER_PASSWORD"
         cat "$ROOT/backend/scripts/plain-postgres-prelude.sql"
     } | owner_psql "$DB_NAME" -f - || die "plain-postgres-prelude.sql failed"
 }
@@ -504,6 +514,8 @@ AUTH_DRIVER=builtin
 MIKE_DATABASE_URL=postgres://mike_app:$MIKE_APP_PASSWORD@$at
 MIKE_AUTH_DATABASE_URL=postgres://mike_auth:$MIKE_AUTH_PASSWORD@$at
 MIKE_ACCOUNTS_DATABASE_URL=postgres://mike_accounts:$MIKE_ACCOUNTS_PASSWORD@$at
+# Used only with DB_ACCESS_MODE=user: the login a request's statements run on.
+MIKE_USER_DATABASE_URL=postgres://mike_user:$MIKE_USER_PASSWORD@$at
 AUTH_SESSION_SECRET=$AUTH_SESSION_SECRET
 USER_API_KEYS_ENCRYPTION_SECRET=$USER_API_KEYS_ENCRYPTION_SECRET
 # The web app, which is what connects to the backend here.
@@ -534,6 +546,8 @@ SUPABASE_URL=$gateway
 SUPABASE_SECRET_KEY=$SERVICE_ROLE_KEY
 SUPABASE_PUBLISHABLE_KEY=$ANON_KEY
 MIKE_DATABASE_URL=postgres://mike_app:$MIKE_APP_PASSWORD@$at
+# Used only with DB_ACCESS_MODE=user: the login a request's statements run on.
+MIKE_USER_DATABASE_URL=postgres://mike_user:$MIKE_USER_PASSWORD@$at
 EOT
     cat >"$DATA/owner.env.new" <<EOT
 # Written by scripts/pg-direct-stack.sh up. Never for a running backend.
@@ -544,6 +558,8 @@ SUPABASE_TEST_URL=$gateway
 SUPABASE_TEST_SERVICE_ROLE_KEY=$SERVICE_ROLE_KEY
 SUPABASE_TEST_ANON_KEY=$ANON_KEY
 SUPABASE_TEST_DB_URL=postgres://postgres:$OWNER_PASSWORD@$at
+# Lets the request-gate suite re-sign a session as one that used its second factor.
+SUPABASE_TEST_JWT_SECRET=$JWT_SECRET
 EOT
     mv "$DATA/owner.env.new" "$DATA/owner.env"
     mv "$DATA/stack.env.new" "$DATA/stack.env"
@@ -583,6 +599,10 @@ cmd_up() {
     if [ "$AUTH" = builtin ]; then
         install_builtin_auth
         install_schema
+        # So that the database can find a session from its token itself, for a
+        # backend that acts as its users.
+        owner_psql "$DB_NAME" -c "select authz.register_session_secret('$AUTH_SESSION_SECRET')" >/dev/null ||
+            die "could not register the session secret"
         write_builtin_env_files
         log "Ready, with Postgres alone. Settings are in $DATA/stack.env"
         return 0
@@ -595,6 +615,10 @@ cmd_up() {
     wait_for "GoTrue to create auth.users" 60 gotrue auth_ready
 
     install_schema
+    # So that the database can verify GoTrue's tokens itself, for a backend
+    # that acts as its users on the direct driver.
+    owner_psql "$DB_NAME" -c "select authz.register_jwt_secret('$JWT_SECRET')" >/dev/null ||
+        die "could not register the JWT secret"
 
     if [ "$rest" = 0 ]; then
         stop_service postgrest
@@ -602,7 +626,7 @@ cmd_up() {
         log "Starting PostgREST on 127.0.0.1:$REST_PORT"
         launch postgrest exec_postgrest
     fi
-    [ "$rest" = 0 ] || wait_for "PostgREST" 60 postgrest answers "$REST_PORT" / 200
+    [ "$rest" = 0 ] || wait_for "PostgREST" 60 postgrest rest_answers
 
     if ! running gateway; then
         log "Starting the gateway on 127.0.0.1:$GATEWAY_PORT"

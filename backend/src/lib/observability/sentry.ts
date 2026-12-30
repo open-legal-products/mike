@@ -26,7 +26,7 @@ import { restoreDomExceptionType, retainExceptionTypes, diagnosticRoute, diagnos
 import { eventBudget, eventBudgetLimits } from "./sentryVolume";
 import { setLogForwarder } from "../log";
 
-export type SentryRole = "api" | "worker" | "worker-thread" | "job";
+export type SentryRole = "api" | "worker" | "worker-thread" | "job" | "sign-in";
 
 export type ReportLevel = "fatal" | "error" | "warning";
 

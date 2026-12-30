@@ -28,13 +28,11 @@ vi.mock("../../../../../lib/storage", () => ({
   downloadFile: mocks.downloadFile,
   uploadFile: mocks.uploadFile,
   deleteFileBestEffort: mocks.deleteFileBestEffort,
+  createDownloadUrl: async (path: string, filename: string) =>
+    `download:${filename}:${path}`,
 }));
 vi.mock("../../../../../lib/docxEditEngine", () => ({
   applyDocxEdits: mocks.apply,
-}));
-vi.mock("../../../../../lib/downloadTokens", () => ({
-  buildDownloadUrl: (path: string, filename: string) =>
-    `download:${filename}:${path}`,
 }));
 import { runEditDocument } from "../documentOps";
 import { applyTrackedEditsToDocument } from "../../../../documents/documents.service";
@@ -373,13 +371,15 @@ describe("assistant document-edit lifecycle", () => {
     mocks.active.mockResolvedValue({ id: "reused", filename: "Renamed.docx", storage_path: "same-turn" });
     const fake = scriptedDb([
       ...initial(),
-      { table: "document_versions", op: "update", data: { id: "reused" } },
       { table: "document_edits", op: "insert", data: [editRow] },
     ]);
-    const rpc = vi.fn().mockResolvedValue({ data: true, error: null });
+    const rpc = vi.fn(async (name: string) =>
+      name === "update_document_version_file"
+        ? { data: { id: "reused" }, error: null }
+        : { data: true, error: null });
     mocks.uploadFile.mockImplementation(async (path) => {
       expect(path).not.toBe("same-turn");
-      expect(fake.calls.some((call) => call.op === "update")).toBe(false);
+      expect(rpc).not.toHaveBeenCalled();
     });
     const result = await run({ ...fake.db, rpc } as unknown as Db, {
       versionId: "reused",
@@ -393,12 +393,17 @@ describe("assistant document-edit lifecycle", () => {
       storage_path: expect.stringMatching(/^documents\/actor\/doc\/edits\/.*\.docx$/),
       annotations: [{ version_id: "reused", version_number: 7 }],
     });
-    expect(rpc).toHaveBeenCalledExactlyOnceWith("activate_document_version", {
+    expect(rpc.mock.calls.map(([name]) => name)).toEqual([
+      "update_document_version_file",
+      "activate_document_version",
+    ]);
+    expect(rpc).toHaveBeenCalledWith("activate_document_version", {
       p_document_id: "doc",
       p_version_id: "reused",
     });
-    expect(fake.calls[2].filters).toContainEqual(["eq", "storage_path", "same-turn"]);
-    expect(fake.calls[2].payload).toMatchObject({
+    const replace = rpc.mock.calls[0] as unknown as [string, { p_expected_storage_path: string; p_patch: unknown }];
+    expect(replace[1].p_expected_storage_path).toBe("same-turn");
+    expect(replace[1].p_patch).toMatchObject({
       storage_path: mocks.uploadFile.mock.calls[0][0],
       content_sha256: "hash",
       pdf_storage_path: null,
@@ -419,7 +424,7 @@ describe("assistant document-edit lifecycle", () => {
   });
   it("retires only the new object when a concurrent edit wins publication", async () => {
     mocks.active.mockResolvedValue({ id: "reused", filename: "Renamed.docx", storage_path: "same-turn" });
-    const fake = scriptedDb([...initial(), { table: "document_versions", op: "update", data: null }]);
+    const fake = scriptedDb([...initial(), { rpc: "update_document_version_file", data: null }]);
     expect(await run(fake.db, { versionId: "reused", versionNumber: 7, storagePath: "same-turn" })).toMatchObject({ ok: false });
     const uploadedPath = mocks.uploadFile.mock.calls[0][0];
     expect(uploadedPath).not.toBe("same-turn");
@@ -429,7 +434,7 @@ describe("assistant document-edit lifecycle", () => {
 
   it("preserves the uploaded object when an update error leaves commit success unknown", async () => {
     mocks.active.mockResolvedValue({ id: "reused", filename: "Renamed.docx", storage_path: "same-turn" });
-    const fake = scriptedDb([...initial(), { table: "document_versions", op: "update", data: null, error: { message: "connection lost after commit" } }]);
+    const fake = scriptedDb([...initial(), { rpc: "update_document_version_file", data: null, error: { message: "connection lost after commit" } }]);
     expect(await run(fake.db, { versionId: "reused", versionNumber: 7, storagePath: "same-turn" })).toMatchObject({ ok: false });
     expect(mocks.uploadFile).toHaveBeenCalledOnce();
     expect(mocks.deleteFileBestEffort).not.toHaveBeenCalled();

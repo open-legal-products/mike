@@ -105,11 +105,29 @@ process.exit(failed || exited !== "0" ? 1 : 0);
 JS
 }
 
+# The suites of DB_ACCESS_MODE=user reach the database as signed-in users, on
+# every driver: through PostgREST and past its request gate, or directly on
+# the login that mode has (MIKE_USER_DATABASE_URL), with the credential of
+# whichever sign-in the stack has. One suite tries that login in SQL of its
+# own, and has nothing to try where there is none.
+direct_login_suite() { case "$1" in */rlsUserLogin.*) return 0 ;; *) return 1 ;; esac; }
+register_gate_key() {
+    SUPABASE_TEST_GATE_SECRET="$(node -p 'crypto.randomBytes(32).toString("hex")')"
+    export SUPABASE_TEST_GATE_SECRET
+    "$PSQL" "$SUPABASE_TEST_DB_URL" -X -q --set ON_ERROR_STOP=1 >/dev/null <<'SQL'
+\set gate `printenv SUPABASE_TEST_GATE_SECRET`
+select authz.register_gate_key(:'gate', 'stack-tests');
+SQL
+}
+
 driver_suites() {
     local file others=()
     for file in src/__tests__/integration/*.supabase.test.ts; do
-        case "$file" in */dbJobs.*) ;; *) others+=("$file") ;; esac
+        case "$file" in */dbJobs.*) continue ;; esac
+        if [ "$1" = supabase ] && direct_login_suite "$file"; then continue; fi
+        others+=("$file")
     done
+    if [ "$1" = supabase ]; then register_gate_key; fi
     # Alone and first: it claims the ten oldest due jobs and looks for its own
     # among them, and the other suites leave more than ten behind.
     suites "$1" src/__tests__/integration/dbJobs.supabase.test.ts

@@ -133,8 +133,31 @@ const ready = process.env.SUPABASE_TEST_URL && process.env.SUPABASE_TEST_SERVICE
 
   it("is not for anyone else to look up", async () => {
     const { rows } = await sql.query(
-      `select r.rolname from pg_roles r where r.rolname in ('anon', 'authenticated', 'mike_auth', 'mike_accounts')
+      `select r.rolname from pg_roles r where r.rolname in ('anon', 'mike_auth', 'mike_accounts')
          and has_function_privilege(r.oid, 'public.org_members_by_email(uuid, text[])', 'execute')`);
     expect(rows).toEqual([]);
+  });
+
+  it("answers a signed-in caller about an organization of their own, and no other", async () => {
+    // As a request that acts as its user asks (DB_ACCESS_MODE=user): the role
+    // and the token's subject are what the Data API sets for one.
+    const asked = async (userId: string) => {
+      await sql.query("begin");
+      try {
+        await sql.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: userId, role: "authenticated" })]);
+        await sql.query("set local role authenticated");
+        const { rows } = await sql.query("select user_id from public.org_members_by_email($1, $2)", [org, [owner.email]]);
+        return rows.map((row) => row.user_id);
+      } finally {
+        await sql.query("rollback");
+      }
+    };
+    const outsider = await account(address("outsider"));
+    try {
+      expect(await asked(owner.id)).toEqual([owner.id]);
+      expect(await asked(outsider)).toEqual([]);
+    } finally {
+      await stackAccounts().deleteUser(outsider);
+    }
   });
 });

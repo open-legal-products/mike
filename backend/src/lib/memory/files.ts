@@ -214,6 +214,18 @@ async function ensureOwnerMemoryFile(
   if (readError) throw new Error("Failed to load memory settings");
   if (existing) return existing as MemoryFileRow;
 
+  // A project's file is created for anyone who can open the project.
+  if (scope === "project") {
+    const { data: ensured, error: ensureError } = await db.rpc(
+      "ensure_project_memory_file",
+      { p_project_id: ownerId },
+    );
+    if (ensureError) throw new Error("Failed to create memory settings");
+    const row = Array.isArray(ensured) ? ensured[0] : ensured;
+    if (!row) throw new Error("Failed to create memory settings");
+    return row as MemoryFileRow;
+  }
+
   const { data, error } = await db
     .from("memory_files")
     .upsert(

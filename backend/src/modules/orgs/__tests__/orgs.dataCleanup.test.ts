@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../lib/storage", () => ({
     deleteFilesBestEffort: vi.fn(async () => undefined),
+    storageBroker: () => null,
     // The inline cleanup fallback (DB_JOBS_ENABLED=false) deletes one key at a time.
     assertStorageConfigured: vi.fn(),
     deleteFile: vi.fn(async () => undefined),

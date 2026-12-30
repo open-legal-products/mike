@@ -112,7 +112,7 @@ describe("docker/supabase-guard.mjs", () => {
 
 describe("Compose", () => {
   const raw = readFileSync(path.join(repoRoot, "docker-compose.yml"), "utf8");
-  const compose = parseYaml(raw) as {
+  const compose = parseYaml(raw, { merge: true }) as {
     services: Record<
       string,
       {

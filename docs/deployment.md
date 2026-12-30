@@ -708,7 +708,9 @@ source disagree.
 | `worker` | `node dist/worker.js`, or a thread of the API | The same, without `SUPABASE_PUBLISHABLE_KEY`, `AUTH_HANDOFF_ENCRYPTION_SECRET`, `AUTH_SESSION_SECRET`, `SMTP_PASSWORD` and `MIKE_AUTH_DATABASE_URL`: a job never authenticates a browser, nor mails a link that does |
 | `skill-sync` | `npm run sync:skills` | `SUPABASE_SECRET_KEY`, `MIKE_DATABASE_URL`, storage, `DOWNLOAD_SIGNING_SECRET`, `MIKE_SKILLS_GITHUB_TOKEN` |
 | `storage-cors` | `docker/storage-cors.mjs` | None |
-| `bootstrap` | `scripts/migrate.sh`, `scripts/compose-db-roles.sh`, first-account setup, `npm run auth:admin` | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password), Compose's four `MIKE_DB_` passwords, and the Supabase keys |
+| `storage-broker` | `node dist/storageBroker.js` | Storage, `DOWNLOAD_SIGNING_SECRET`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_GATE_SECRET`; no database secret key |
+| `sign-in` | `node dist/signIn.js`, only in the arrangement under [Sign-in as its own process](#sign-in-as-its-own-process) | `MIKE_AUTH_DATABASE_URL`, `MIKE_ACCOUNTS_DATABASE_URL`, `MIKE_USER_DATABASE_URL`, `AUTH_SESSION_SECRET`, `USER_API_KEYS_ENCRYPTION_SECRET`, `AUTH_HANDOFF_ENCRYPTION_SECRET`, `GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET`, `SMTP_PASSWORD`, Redis; no login to Mike's data, no storage or model key. The API beside it is started without the first two, the session secret, the handoff secret and the Google client secret |
+| `bootstrap` | `scripts/migrate.sh`, `scripts/compose-db-roles.sh`, first-account setup, `npm run auth:admin` | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password), Compose's five `MIKE_DB_` passwords, and the Supabase keys |
 
 No serving process holds `DATABASE_URL`, `MIKE_ADMIN_PASSWORD` or the skill
 catalog's GitHub token, and no setup step holds a model-provider key.
@@ -741,6 +743,705 @@ database URLs).
 A worker or skill sync that is missing a secret it needs stops at startup and
 names the variable, as the API already did. A secret meant for another role
 is ignored, set or not.
+
+### Acting as the signed-in user (`DB_ACCESS_MODE=user`)
+
+By default the backend reaches the database with `SUPABASE_SECRET_KEY`, a
+key the database's access rules do not apply to. Whoever copies the API
+process's environment can then read every table over the Supabase Data API.
+
+With `DB_ACCESS_MODE=user` the API makes each request as the user who sent
+it: it forwards that user's own session token, and the database's row-level
+security policies and guarded functions decide what the request may read or
+change. The secret key is then used only by the background worker and the
+deployment's setup steps.
+
+The mode works on both database drivers and with both sign-ins. What the
+API presents is always the user's own credential, and it is always the
+database that checks it:
+
+- **Through Supabase** (`DB_DRIVER=supabase`), the request goes to the Data
+  API carrying the token Supabase Auth signed. The database verifies it and
+  looks up its session before it applies any rule.
+- **On the direct connection** (`DB_DRIVER=postgres`), every statement of a
+  request runs in a transaction that first hands the database that
+  credential: [on plain Postgres](#on-plain-postgres-db_driverpostgres),
+  below.
+
+#### Turning it on
+
+The mode is off unless you turn it on. Each list below is the whole of it for
+one kind of install; what the steps do, and every setting that changes them, is
+in the sections after.
+
+**Docker Compose** (plain Postgres with the built-in sign-in, which is what a
+new install is):
+
+1. Add `MIKE_USER_MODE=1` to the root `.env`.
+2. Run `docker compose up -d`.
+
+Compose then creates the login requests act on, registers the session secret
+with the database, and starts sign-in, the worker and the storage broker in
+containers of their own, so that the backend's holds no login that reads past
+row-level security, nothing that begins a session and no key to the stored
+files. Removing the line and running `docker compose up -d` again turns it
+off; accounts, sessions, data and files stay as they are either way. An
+install whose `.env` was made before this release has no
+`MIKE_DB_USER_PASSWORD`: run `npm run setup:secrets` once first, which adds it
+and changes nothing else. An
+[install from before plain Postgres](plain-postgres.md#installs-from-before),
+which still runs the bundled Supabase, is refused with the reason. For that
+kind add `DB_ACCESS_MODE=user` to the root `.env` instead, run
+`npm run setup:secrets`, which makes `SUPABASE_GATE_SECRET` there, and
+`docker compose up -d`, where `db-init` registers it.
+
+**Plain Postgres without Compose**, with the built-in sign-in:
+
+1. Set `DB_ACCESS_MODE=user` in `backend/.env`.
+2. Run `DATABASE_URL=<the owner's connection> bash scripts/user-mode-setup.sh`.
+3. Restart the backend.
+
+The script creates the login (`mike_user`), writes `MIKE_USER_DATABASE_URL`
+to the file and registers `AUTH_SESSION_SECRET` with the database, and prints
+each thing it did. With Supabase Auth on the direct connection it cannot
+create the login, because the file does not hold GoTrue's password: create it
+with the prelude ([step 1 below](#on-plain-postgres-db_driverpostgres)), set
+`MIKE_USER_DATABASE_URL`, and give the script `SUPABASE_JWT_SECRET` in the
+shell beside `DATABASE_URL`.
+
+**Supabase** (the Data API):
+
+1. Set `DB_ACCESS_MODE=user` in `backend/.env`.
+2. Run `DATABASE_URL=<the owner's connection> bash scripts/user-mode-setup.sh`.
+3. Restart the backend.
+
+The script makes `SUPABASE_GATE_SECRET` in the file if it has none and
+registers it with the database. Where the backend's settings are not a file
+(a hosting platform's variables), set `SUPABASE_GATE_SECRET` there yourself
+(`openssl rand -hex 32`) and run `backend/scripts/migrate.sh gate` with it.
+
+All three need this release's migrations applied first, which starting the
+release does for Compose and `backend/scripts/migrate.sh up` does otherwise.
+Run the script again whenever a value it registers changes; it is safe to
+repeat.
+
+| Before this arrangement | Settings to write | Commands to run |
+| --- | --- | --- |
+| Docker Compose | 5, one of them a password to generate by hand | 2 |
+| Plain Postgres without Compose | 2, one of them a password to generate by hand | 2, the prelude with every login's password among them |
+| Supabase | 2, one of them a secret to generate by hand | 2 |
+
+Each is now one setting and one command.
+
+Every setting the mode reads beyond that has a default, and none has to be
+set:
+
+| Setting | Default | Set it when |
+| --- | --- | --- |
+| `DB_ACCESS_MODE` | `service` | `user` turns the mode on. Compose sets it from `MIKE_USER_MODE` |
+| `SUPABASE_GATE_SECRET` | Made by `user-mode-setup.sh` | Through Supabase only. At least 32 characters and no other secret's value |
+| `MIKE_USER_DATABASE_URL` | Written by `user-mode-setup.sh`, or by Compose from `MIKE_DB_USER_PASSWORD` | On the direct connection only |
+| `MIKE_DB_USER_PASSWORD` | Made by `npm run setup:secrets` | Compose only. Not used until `MIKE_USER_MODE` |
+| `MIKE_DB_USER_CONNECTION_LIMIT` (Compose), `MIKE_USER_CONNECTION_LIMIT` (the script) | 60 | You run more processes on the login, or larger pools, than three of ten connections |
+| `AUTH_SESSION_MAX_DAYS` | 30 | Sessions of the built-in sign-in should end sooner or later than that. Registered with the database by the same command as the secret |
+| `WORKERS_MODE` | `thread`; `none` with `MIKE_USER_MODE` | `none` takes the worker, and with it every login that bypasses row-level security, out of the API process. Then start `dist/worker.js` yourself |
+| `SIGN_IN_URL` | Unset: the API signs people in | [Sign-in as its own process](#sign-in-as-its-own-process). Compose sets it |
+| `SIGN_IN_HOST`, `SIGN_IN_PORT` | `127.0.0.1`, `3003` | The sign-in process listens elsewhere |
+| `STORAGE_BROKER_URL` | Unset: the API holds the bucket's keys | [Object storage through the storage broker](#object-storage-through-the-storage-broker). Compose sets it |
+| `STORAGE_BROKER_HOST`, `STORAGE_BROKER_PORT` | `127.0.0.1`, `3002` | The broker listens elsewhere |
+
+A combination that cannot work is refused when the process starts, with the
+setting's name and what to change.
+
+The API, sign-in and the storage broker are three processes because each
+exists to keep something out of the API's memory, and a process cannot keep a
+value from itself. On plain Postgres the API is trusted with nothing: what it
+may read is decided by the database from the caller's own token. Sign-in holds
+the login and the secret that begin a session for any account, and the broker
+holds the keys that open any stored file. Merged into the API, or into each
+other and then reachable through one fault, those values would again sit
+where a single flaw in request handling reaches them, which is the exposure
+the mode removes. The worker is the fourth for the same reason: its login
+bypasses row-level security. An install that does not need that separation
+leaves `SIGN_IN_URL`, `STORAGE_BROKER_URL` and `WORKERS_MODE` alone and runs
+one process.
+
+#### Through Supabase
+
+What the API holds instead of the secret key:
+
+- `SUPABASE_PUBLISHABLE_KEY`, as before.
+- `SUPABASE_GATE_SECRET`, at least 32 characters, distinct from every other
+  secret: the API refuses to start with one that is also, say,
+  `DOWNLOAD_SIGNING_SECRET`. It proves a request came through the backend and opens nothing by
+  itself: the database refuses any Data API request that does not carry it,
+  refuses anonymous requests whether or not they carry it, and with it a
+  request still has only its user's access.
+
+What turning it on consists of (`scripts/user-mode-setup.sh` does step 2 and
+tells you step 3):
+
+1. Apply the pending migrations, `20261229_11` to `20261229_24` (a fresh
+   `schema.sql` includes them). They do not change how the backend behaves
+   in the default mode; [what they do change](#what-the-migrations-change-with-the-mode-off)
+   is below.
+2. Generate a gate secret (`openssl rand -hex 32`) and register it with the
+   database. Only its SHA-256 is stored:
+
+   ```bash
+   DATABASE_URL=... SUPABASE_GATE_SECRET=... backend/scripts/migrate.sh gate
+   ```
+
+   `migrate.sh up` also registers it when the variable is set. To replace a
+   secret, register the new one, deploy it, then run the command with
+   `GATE_ROTATE=1`, which removes every other registered secret.
+
+   The API cannot check this when it starts: the gate is asked with a
+   signed-in user's token, and a process has none until somebody signs in.
+   With a secret the database was not told, the API starts, signing in
+   works, and every signed-in request is answered 503. The API then logs
+   and reports `the database refused SUPABASE_GATE_SECRET: register it with
+   scripts/migrate.sh gate`, at the first such request and again at most
+   every 15 minutes with how many were refused in between.
+3. Set `DB_ACCESS_MODE=user` and `SUPABASE_GATE_SECRET` for the API.
+4. Keep the job queue on (`DB_JOBS_ENABLED`, the default). Background work
+   touches rows and files no user may write, so it has to run in a worker;
+   the API refuses to start in this mode with the queue off.
+
+#### On plain Postgres (`DB_DRIVER=postgres`)
+
+The direct connection is a database login, and the backend's own, `mike_app`,
+bypasses row-level security. In this mode a request does not use it. It
+uses a second login, `mike_user`, which bypasses nothing and holds nothing:
+it is a member of `authenticated`, the role the policies are written for,
+does not inherit even that role's rights until it takes the role on, and
+cannot become any other.
+
+Every statement of a request is sent as one transaction:
+
+```sql
+begin;
+set local role authenticated;
+select authz.begin_request('session', '<the caller's credential>', 'GET', '/projects');
+-- the statement
+commit;
+```
+
+`authz.begin_request` is where the database learns whose request it is, and
+it does not take the API's word for it. It looks the credential up:
+
+| Sign-in | The credential | What the database checks |
+| --- | --- | --- |
+| Built-in (`AUTH_DRIVER=builtin`) | The session's token, as the browser holds it | The database seals it with `AUTH_SESSION_SECRET`, which its owner registered with it, and looks for the result in `auth.sessions`: the row exists and has not expired. Signing out, or an administrator ending the session, ends it for the next statement |
+| Supabase Auth | The access token | Its HS256 signature, against a signing secret registered with the database; its expiry and role; and that its session still exists in `auth.sessions` and is not past `not_after` |
+
+Only then does it note the user for the rest of the transaction, and the
+same sign-in rules run that the request gate runs through Supabase (a
+second factor still owed, an account being deleted). The policies and the
+guarded functions are the ones Supabase installs use; they read the user
+from that note.
+
+What the table holds is not what the database accepts. `auth.sessions`
+keeps a token sealed (an HMAC under `AUTH_SESSION_SECRET`), and
+`begin_request` is handed the token itself and seals it with a copy of that
+secret in a table only the schema's owner reads. A value read out of
+`auth.sessions`, by a login that reaches it or from a backup, opens nothing.
+
+The method and path a statement is announced with are the backend's words,
+not PostgREST's, so the database does not let them buy anything. The rules
+spare a session that still owes its second factor a few things: reading its
+own profile, and the calls that report the rules or end the session. For a
+session that owes a rule, `begin_request` leaves a note that is good for
+the one thing it named and nothing else: every other policy and function
+refuses it with the rule's own name (`mfa_verification_required`,
+`account_deletion_pending`).
+
+What `mike_user` cannot do, each of which
+`backend/src/__tests__/integration/rlsUserLogin.supabase.test.ts` tries
+against a real database:
+
+- read a row of anybody's before a session has been looked up: a policy or
+  function that asks who is there raises `42501`, `direct access to the
+  database is not allowed`;
+- say who it is by setting `request.jwt.claims`, as PostgREST would: a login
+  like this one is not believed;
+- write the note itself. Postgres has no setting that only some roles may
+  set, so the note is signed, with a key in a table only the schema's owner
+  reads, and names the connection and the transaction it was made in. One
+  that is forged, altered, or copied into another transaction or connection
+  is refused;
+- read the key, the registered signing secrets, the registered session
+  secret, or the sign-in's own tables;
+- act as a session from what `auth.sessions` holds of it, without the token;
+- get past the second factor an account asks for at sign-in, or a deletion
+  under way, by saying its statement is one of those the rules spare;
+- make anything, even a temporary table or function for the length of its
+  connection, that a function acting as the owner could find in place of the
+  real one;
+- switch row-level security off, or become `service_role`, `mike_app` or the
+  owner.
+
+What turning it on consists of, on a database the migrations have been
+applied to. `scripts/user-mode-setup.sh` does steps 1 to 3 (step 1 with the
+built-in sign-in only), and Docker Compose does all five with
+`MIKE_USER_MODE=1`:
+
+1. Create the login. Run `backend/scripts/plain-postgres-prelude.sql` again
+   as the owner, with `-v mike_user_password=...` beside the passwords it
+   was given before. With Docker Compose, `db-roles` creates the login from
+   `MIKE_DB_USER_PASSWORD` and Compose gives the
+   backend its URL. The login may hold 60 connections at once, so that a
+   copy of its URL cannot take every connection the server has. Each
+   process that holds the URL (the API, the sign-in process, the storage
+   broker) opens up to `MIKE_DATABASE_POOL_MAX` of them, ten unless set: if
+   you run more of them, or larger pools, give the prelude
+   `-v mike_user_connection_limit=...`, or set
+   `MIKE_DB_USER_CONNECTION_LIMIT` for Compose. The API says once at
+   startup if the login has no limit.
+2. With Supabase Auth only, register the secret its tokens are signed with
+   (GoTrue's `GOTRUE_JWT_SECRET`), which the database keeps to verify them:
+
+   ```bash
+   DATABASE_URL=... SUPABASE_JWT_SECRET=... backend/scripts/migrate.sh jwt-secret
+   ```
+
+   Do not skip it, and the API cannot check it at startup: only a token
+   Supabase Auth has signed shows whether the database can verify one. A
+   database that was not given the secret answers every token as it answers
+   a session that has ended. Signing in then works and every request after
+   it is answered 401 `session_expired`, so the browser goes back to the
+   sign-in page. The API logs and reports `[auth/jwt-secret]`, naming this
+   command, the first time the database refuses a session Supabase Auth had
+   just accepted while it has accepted none since the process started (or
+   five in a row later, as after GoTrue's secret was changed), and again at
+   most every 15 minutes.
+
+   To replace a secret, register the new one with `JWT_SECRET_KEEP_OTHERS=1`,
+   change GoTrue, then run the command again without it. Tokens signed with
+   an asymmetric key cannot be verified in the database: a project that
+   signs with one uses the Supabase driver for this mode.
+3. With the built-in sign-in only, register the secret sessions are sealed
+   with, which the database keeps to find a session from its token:
+
+   ```bash
+   DATABASE_URL=... AUTH_SESSION_SECRET=... backend/scripts/migrate.sh session-secret
+   ```
+
+   Run it again whenever `AUTH_SESSION_SECRET` changes. Until it has been
+   run every request is answered 500 and the API refuses to start, saying
+   so. Nobody is signed out by it.
+
+   The same command registers how old a session may get: give it
+   `AUTH_SESSION_MAX_DAYS` if the backend has one (30 without). The
+   database finds no session older than that, whatever a caller on the
+   user's login asks for, and the process that signs people in refuses to
+   start while its own number and the database's differ. Run the command
+   again when the number changes.
+4. Set `DB_ACCESS_MODE=user` and `MIKE_USER_DATABASE_URL`
+   (`postgres://mike_user:...@host:5432/database`) for the API. There is no
+   gate secret on this route: `SUPABASE_GATE_SECRET` is the Data API's.
+5. Keep the job queue on, as above.
+
+At startup the API checks the login the same way it checks `mike_app`
+([What the backend checks at startup](plain-postgres.md#what-the-backend-checks-at-startup)):
+that it is a member of `authenticated`, of nothing that bypasses row-level
+security and not of `service_role`, that it may not make temporary objects,
+that `authz.begin_request` is installed, and that it reaches the same
+database as the other logins. With the built-in sign-in it also checks that
+the session secret registered with the database is the one it holds.
+
+Each statement costs three more round trips' worth of work in the database
+(they are sent together, so not three more waits): the session is looked
+up, the sign-in rules are checked and the note is signed, for every
+statement, and row-level security then decides each row. That is about 0.5
+to 0.7 ms a statement before the statement itself, and a request pays it for
+every statement it issues, so a page that reads many things costs
+proportionally more than one that reads a list.
+
+Measured on one machine with the database beside the backend, as medians of
+the API's own response time with the mode off and on:
+
+| Setup | `GET /projects` (a list) | A project's page, its documents and directory |
+| --- | --- | --- |
+| Plain Postgres, built-in sign-in | 1.5 to 2 times | about 4.5 times: the project page 4.0 → 18.1 ms |
+| Plain Postgres, Supabase Auth | 1.5 to 2 times | about 6 times for documents and the directory, about 8 for the project page: 3.9 → 30.8 ms. On a nearly empty project, 3.5 times: 3.1 → 10.8 ms |
+| Supabase (the Data API) | 1.5 to 2 times | 1.5 to 2 times: 23.5 → 47.8 ms |
+
+Through Supabase every statement is an HTTP request to the Data API with
+the mode on or off, which costs more than the checks do; on the direct
+connection the statements are so fast that the checks are most of what is
+left. In absolute terms it is from a few milliseconds to about 25 a request,
+and at these data sizes it could not be seen in the browser. With Supabase
+Auth the database also verifies the token's signature for each statement,
+which the built-in sign-in's session lookup does not need; measured alone
+that is under 0.1 ms a statement. Measure your own workload before turning
+the mode on for many users.
+
+#### What the migrations change with the mode off
+
+The backend behaves the same after the migrations as before them while
+`DB_ACCESS_MODE` is unset, on every driver. What changes is who else the
+Data API answers, and only where there is one:
+
+- **Supabase (a hosted project, the Supabase CLI stack, self-hosted
+  Supabase) and Compose installs from before that still run the bundled
+  Supabase.** Upgrading closes nothing that was open and opens nothing that
+  was closed. The Data API already refused everybody but the secret key:
+  every table and function of Mike's is revoked from the publishable key's
+  two roles. It still does:
+
+  | Who asks, with the publishable key | Before | After |
+  | --- | --- | --- |
+  | Nobody (`anon`): `GET /rest/v1/` | 200, the API's description | The same |
+  | Nobody: a table or a function | 401, `42501`, `permission denied for table ...` | The same, word for word |
+  | A signed-in user's token: a table or a function | 403, `42501`, `permission denied for table ...` | 403, `42501`, `direct access to the database API is not allowed` |
+  | The same: `GET /rest/v1/` | 200, the API's description | 403, as the line above |
+  | The secret key | Everything | Everything |
+
+  The one difference is the wording of a refusal, and that a signed-in
+  token is refused the API's description too. A gateway or monitor that
+  asks `GET /rest/v1/` with the publishable key alone, as the bundled
+  gateway's health check does, is answered as before. What the migrations
+  add is for the mode: policies and grants for signed-in users, which the
+  request gate keeps shut for every request that does not carry a
+  registered gate secret. There is nothing to opt into and nothing to
+  register while the mode is off: the backend uses the secret key, which
+  the gate does not concern. No key is registered by a migration or by a
+  first start; the gate refuses without one.
+  `scripts/compose-db.test.sh` asks these questions of an install made with
+  an older release, before and after upgrading it.
+- **Plain Postgres, with the built-in sign-in or with Supabase Auth, and no
+  PostgREST** (new Compose installs, `DB_DRIVER=postgres`). Nothing a client
+  or an operator can see changes. The migrations add the `authz` schema, the
+  policies and the guarded functions, and nothing uses them until the mode
+  is on: the direct connection is the backend's privileged path, as it was,
+  and there is no Data API to close. One thing is stricter for a login of
+  your own: a login that is a member of `authenticated` or `anon`, is not a
+  superuser, does not bypass row-level security and does not own the schema
+  is treated as a user's and not as the deployment's, so the guarded
+  functions no longer take its word for who is acting. `mike_app`, the
+  owner and `service_role` are none of these.
+- **Plain Postgres with a PostgREST of your own.** The gate is installed as
+  PostgREST's `db_pre_request`, in the `authenticator` role's settings, when
+  that role exists as the migrations run, and PostgREST must read its
+  configuration from the database (`db-config`, its default). Check it after
+  upgrading: a request with the publishable key and no gate secret must be
+  refused. A PostgREST added later, or one that does not read the role's
+  settings, has no gate, and the new policies then give a signed-in user
+  their own rows over it. Set `db-pre-request = "authz.check_request"` in
+  its configuration, or do not expose it.
+
+The functions that used to take the acting user on trust still do for the
+secret key and the direct connection. They now also check a signed-in
+caller against the user they name, which nothing could reach before.
+
+#### Keeping a long run's access
+
+An answer or a tabular generation keeps running on the server after the
+request that started it, for up to `STREAM_MAX_LIFETIME_MS` (four hours by
+default), and acts with the access token of that request the whole time.
+Nothing renews that token, so set the Supabase Auth JWT expiry (Dashboard:
+Authentication, Sessions; locally `auth.jwt_expiry`) longer than the run
+lifetime, for example 12 hours against four.
+
+Two things keep that safe and working:
+
+- The request gate refuses a token whose session has ended (signed out,
+  "sign out everywhere", the account deleted, a time-boxed session past its
+  end), on its next request, however long the token itself has left. The
+  API answers that request 401 `session_expired` and clears the cookie, on
+  every route and whichever of them is first to ask the database, so the
+  browser goes to the sign-in page; Supabase Auth itself goes on answering
+  for a time-boxed session until its token runs out. A user's token also
+  reaches the Data API only with the backend's gate secret, so a copied
+  token is no use on its own.
+- For a web session (the auth cookie), the backend refreshes the session
+  while handling a request when its token has less left than the run
+  lifetime, or than half the token's own lifetime when that is shorter, and
+  sets the new cookie in that response. Every run then starts with a token
+  that outlasts it. A client that sends its own bearer token refreshes it
+  itself.
+
+With a JWT expiry shorter than the run lifetime, a run can lose database
+access part-way, and the API logs a warning the first time it sees one.
+Turn on Supabase Auth's secure password change and secure email change too:
+a longer token is otherwise a longer window to change those with a copied
+token.
+
+#### Taking the secret key out of the API process
+
+In one process (`WORKERS_MODE=thread` or `inline`) the worker's secret key is
+still in the API's memory, even though no request uses it. To remove it, run
+the worker separately and give the API no privileged database secret:
+
+- API: `DB_ACCESS_MODE=user`, `WORKERS_MODE=none`, `SUPABASE_URL`,
+  `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_GATE_SECRET`.
+- Worker: `node dist/worker.js` through `scripts/run-role.sh worker`, with
+  `SUPABASE_SECRET_KEY`.
+
+On plain Postgres the same split is:
+
+- API: `DB_ACCESS_MODE=user`, `WORKERS_MODE=none`, `MIKE_USER_DATABASE_URL`,
+  and no `MIKE_DATABASE_URL`. With Supabase Auth also `SUPABASE_URL` and
+  `SUPABASE_PUBLISHABLE_KEY`. With the built-in sign-in, either its own
+  settings (`MIKE_AUTH_DATABASE_URL`, `MIKE_ACCOUNTS_DATABASE_URL` and
+  `AUTH_SESSION_SECRET`, which an API cannot sign anybody in without), or
+  none of them and `SIGN_IN_URL`: see
+  [Sign-in as its own process](#sign-in-as-its-own-process).
+- Worker: `MIKE_DATABASE_URL`, and with the built-in sign-in
+  `MIKE_ACCOUNTS_DATABASE_URL`.
+
+With workers in the process (`WORKERS_MODE=thread` or `inline`) and Supabase
+Auth, the process still needs `SUPABASE_SECRET_KEY` on either driver:
+account deletion and memory consolidation reach Supabase Auth's
+administration from the worker.
+
+In this arrangement the API refuses to start if `SUPABASE_SECRET_KEY`, a JWT
+signing secret, a database URL or a database password is present in its
+environment. `scripts/run-role.sh` takes them out before the process starts,
+so one environment file can serve every role; a process started without the
+launcher, from a file that has them, is refused. Keep that shared file
+somewhere other than `backend/.env`: the backend reads `backend/.env` again as
+it starts, which puts back what the launcher took out, and the API is refused.
+
+#### Sign-in as its own process
+
+With the built-in sign-in, an API that signs people in holds what begins a
+session: the login that writes `auth.sessions` and the secret a token is
+sealed with. Whoever copies both can write a session for any account. To
+take that out of the API as well, run the sign-in routes as a third
+process, beside the API and the worker. It is for plain Postgres with
+`AUTH_DRIVER=builtin` and `DB_ACCESS_MODE=user`; Supabase Auth is a service
+of its own already.
+
+```bash
+bash scripts/run-role.sh sign-in node dist/signIn.js
+```
+
+- Sign-in: `AUTH_DRIVER=builtin`, `DB_ACCESS_MODE=user`,
+  `MIKE_AUTH_DATABASE_URL`, `MIKE_ACCOUNTS_DATABASE_URL`,
+  `MIKE_USER_DATABASE_URL`, `AUTH_SESSION_SECRET`,
+  `USER_API_KEYS_ENCRYPTION_SECRET` (authenticator secrets are encrypted
+  with it), the mail settings, Redis where the API uses it, and
+  `TRUST_PROXY_HOPS=1`. No `MIKE_DATABASE_URL`: the few rows of a profile it
+  needs it reads as the person who has just signed in. It listens on
+  `SIGN_IN_HOST:SIGN_IN_PORT` (default `127.0.0.1:3003`) and serves `/auth`
+  and nothing else.
+- API: as above, with `SIGN_IN_URL` naming that address and none of
+  `MIKE_AUTH_DATABASE_URL`, `MIKE_ACCOUNTS_DATABASE_URL`,
+  `AUTH_SESSION_SECRET`, `AUTH_HANDOFF_ENCRYPTION_SECRET` and
+  `GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET`. It refuses to start with any of
+  them. It passes every request under `/auth` on to the sign-in process as
+  it came and the answer back, so browsers, the web app and the Word add-in
+  keep the one address they have. A proxy of your own may send `/auth`
+  there directly instead.
+- Worker: as above.
+- The database: `migrate.sh session-secret`, as in step 3 above.
+
+The API then learns whose request it has by handing the database the token
+it was sent (`auth_session_identity`), on the login that acts only as a
+user. The same call keeps a session that is used alive and ends one older
+than `AUTH_SESSION_MAX_DAYS`. Ending an account's sessions and asking for
+its deletion are functions the user's own session calls. Nothing the API
+holds names anybody whose token it was not given.
+
+Bind the sign-in process where only the API can reach it. It takes the
+caller's network address, which its attempt limits go by, from what the API
+says, and anything else that can reach it could say otherwise.
+
+Docker Compose runs this arrangement with `MIKE_USER_MODE=1`
+([Turning it on](#turning-it-on)). `db-roles` creates the login, the one-shot
+`user-mode-setup` registers the secret, and `sign-in`, `user-mode-worker` and
+`storage-broker` start beside `backend`. Sign-in and the broker are on a
+network of their own with the backend, published nowhere: no other container
+reaches either. Every container is given the same env files; the launcher
+starts each process with what its role holds, which is what the API's own
+startup check then confirms. `scripts/compose-db.test.sh` runs this
+arrangement, and switches an install off and on again. What that protects is
+the API process: what it was started with, and so what a fault in it or a
+copy of its environment gives away. The host's `.env` files and the
+container's definition still hold every value, for whoever can read those.
+
+Without the line the API reaches the database with its own rights and signs
+people in itself, with the same accounts, sessions and data, and no migration
+is involved in going either way. Outside Compose, `SIGN_IN_URL` counts only
+where requests act as their user: with `DB_ACCESS_MODE=service` the backend
+says once at startup that it is not used. `STORAGE_BROKER_URL` does not go by
+the mode: an API that keeps it still needs the broker and `WORKERS_MODE=none`,
+and refuses to start otherwise. On an install whose `.env` sets
+`WORKERS_MODE` to something other than `none`, the one-shot refuses and says
+to remove that line. Starting this release also puts the database, the
+object store, Redis and the mail catcher on a second network, which
+recreates those containers once; their volumes are untouched.
+
+Not available where the API holds no secret key, because each needs it in a
+request that has no signed-in user, or to write a table users may not:
+
+- with Supabase Auth, first-run account setup (`POST /auth/setup`): see
+  [The first account without the secret key](#the-first-account-without-the-secret-key).
+  The built-in sign-in's own process serves it;
+- redeeming the Word add-in's sign-in handoff (`POST /auth/handoff`), so the
+  add-in's Google sign-in does not complete;
+- usage totals for model calls made by the API (chat, tabular and memory
+  turns): they are not recorded, for the deployment's own key or a stored
+  one, and the usage page under-reports. Calls the worker makes are recorded.
+
+The sign-in routes that are not available answer 403 with the code
+`not_available_on_this_deployment`: a refusal the deployment chose, which
+the web app and the Word add-in show as such, and not a server error.
+
+Long runs need nothing extra in this arrangement: see "Keeping a long
+run's access".
+
+##### The first account without the secret key
+
+Whether a deployment on Supabase Auth still needs its first account is a
+question for Supabase Auth's administration, which takes the secret key. An
+API that holds none cannot ask it, so with `MIKE_FIRST_RUN_SETUP=true` (the
+`.env.example` default) it does not offer the setup page at all:
+`GET /auth/options` answers `setupRequired: false`, whether or not anybody
+has an account, `POST /auth/setup` is refused as above, and the API says so
+once at startup. The login page then shows the ordinary sign-in form. Make
+the first account one of these ways:
+
+- **Before switching.** Start the deployment once in the default mode
+  (`DB_ACCESS_MODE` unset), open the web app, and create the account on the
+  setup page it shows. Then turn the mode on. An existing deployment that
+  already has accounts needs nothing.
+- **In Supabase Auth itself**, at any time. In the Supabase dashboard:
+  Authentication, Users, Add user, with "Auto Confirm User". Or with the
+  secret key, from a machine that holds it (never the API's environment):
+
+  ```bash
+  curl -X POST "$SUPABASE_URL/auth/v1/admin/users" \
+    -H "apikey: $SUPABASE_SECRET_KEY" -H "Authorization: Bearer $SUPABASE_SECRET_KEY" \
+    -H "Content-Type: application/json" \
+    -d '{"email":"you@example.com","password":"...","email_confirm":true}'
+  ```
+
+  The database makes the account's profile with it.
+- **By ordinary sign-up**, where the deployment sends mail and sign-up is
+  open.
+
+In one process (`WORKERS_MODE=thread` or `inline`) the API holds the secret
+key for its workers, and first-run setup works as in the default mode.
+
+#### Object storage through the storage broker
+
+The API also holds the bucket's keys and the secret that signs download
+links. The storage broker takes those out of it: a small private service
+that holds them and, before touching any object, asks the database as the
+signed-in user whether that user may read or write it.
+
+```bash
+bash scripts/run-role.sh storage-broker node dist/storageBroker.js
+```
+
+- Broker: the storage settings (`R2_*` or `STORAGE_DRIVER=fs`),
+  `DOWNLOAD_SIGNING_SECRET`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
+  `SUPABASE_GATE_SECRET`. With `STORAGE_DRIVER=fs` also `BACKEND_PUBLIC_URL`,
+  the API's public address: upload and download links are signed against it,
+  and default to `http://localhost:3001` (the worker needs it too when it
+  does not share the API's port). It listens on
+  `STORAGE_BROKER_HOST:STORAGE_BROKER_PORT` (default `127.0.0.1:3002`).
+- API: `STORAGE_BROKER_URL` pointing at it, and none of the bucket keys or
+  the signing secret; the API refuses to start if it has them.
+- On plain Postgres the broker asks the database directly: give it
+  `MIKE_USER_DATABASE_URL` in place of the three `SUPABASE_*` settings, and
+  the same `AUTH_DRIVER` as the API, which says how the database checks a
+  token. The API then sends it the same credential it hands the database: the
+  caller's own token, as with Supabase.
+- Docker Compose starts it with `MIKE_USER_MODE=1`, holding the bundled
+  object store's keys, which the launcher then starts the backend without.
+  Browsers still upload to and download from the object store's own
+  address, with links the broker signed.
+
+Bind the broker where only the API can reach it. It accepts any signed-in
+user's token and serves exactly what that user may read, and it does not
+authenticate the API itself. With Supabase Storage, use its S3-compatible
+endpoint and S3 access keys: `STORAGE_DRIVER=supabase` needs the database
+secret key, which the broker does not hold. The worker keeps its own storage
+settings and does not use the broker.
+
+#### What this does and does not cover
+
+A copy of the API's environment no longer contains a credential that reads
+other people's rows or files. It still contains what the API needs to act
+for the users it serves, so:
+
+- **With the built-in sign-in, an API that signs people in can still begin
+  a session.** It holds `MIKE_AUTH_DATABASE_URL`, which writes the sessions
+  table, and `AUTH_SESSION_SECRET`, which seals a session's token. Whoever
+  copies both can write a session for any account and then present it as
+  that user. Either alone is not enough: the table holds only sealed
+  tokens, and the secret writes no row. To take both out of the API, run
+  [sign-in as its own process](#sign-in-as-its-own-process); the API's
+  environment then holds nothing that begins or reads a session. With
+  Supabase Auth the API holds neither: sessions are GoTrue's, and the API
+  has no key that signs a token.
+- The sign-in process, where there is one, is then what the API was: a copy
+  of its environment can begin a session for any account. It serves the
+  sign-in routes and nothing else of the application, holds no login to
+  Mike's data, and is reached by nothing but the API.
+- On plain Postgres the database keeps what it verifies a credential with:
+  the secret Supabase Auth's tokens are signed with, or the built-in
+  sign-in's session secret. Each is readable by the schema's owner only,
+  who can read every row anyway; no login of the backend reaches it.
+- A session that reaches the database with `mike_user`'s URL can call, as
+  that user, any function a signed-in user may call, with arguments of its
+  own choosing, as it can through the Data API with the gate secret. Each
+  function that acts for a user checks who is calling; a few answer yes or
+  no about ids the caller must already hold (whether a version belongs to a
+  document, whether an organization is personal) without asking.
+- **What Compose's `MIKE_USER_MODE` leaves in the API.** It takes the
+  database's privileged logins, what begins a session and the bucket's keys
+  and `DOWNLOAD_SIGNING_SECRET` out of the API. The API still holds
+  `USER_API_KEYS_ENCRYPTION_SECRET`, `MCP_CONNECTORS_ENCRYPTION_SECRET` and
+  `REDIS_URL`, so code running in it can decrypt stored provider and
+  connector credentials it can get the rows of. An install outside Compose
+  that sets no `STORAGE_BROKER_URL` also leaves the bucket's keys there:
+  code in that API can read and write every stored file directly in storage,
+  without the database being asked.
+- **The API still sees what it passes on to sign-in.** Every `/auth`
+  request goes through it: the passwords, one-time codes and authenticator
+  codes people type, and the session cookies that come back. Code running
+  in the API can read them as they pass, for the people who sign in while
+  it runs. It also tells the sign-in process the caller's network address,
+  and shares Redis with it, so it can make attempts look as if they came
+  from elsewhere or clear the counters: the sign-in attempt limits do not
+  hold against the API itself. Point a proxy of your own at the sign-in
+  process for `/auth` if the API should see none of this.
+- **What a copy of `mike_user`'s URL can do without any session.** It
+  reads no row. It can use the server: hold its share of connections (the
+  login's connection limit, 60 unless set, bounds that; other logins keep
+  theirs), take advisory locks, send `NOTIFY`, and create large objects,
+  which Postgres lets any role do and which fill disk until an
+  administrator removes them (`lo_compat_privileges` is off by default, so
+  it reads and changes only its own). `LOCK TABLE` needs a privilege on the
+  table; as `authenticated` it has one on the tables signed-in users read
+  or write, and while it holds such a lock other statements on that table
+  wait, and give up at their own statement timeout (a minute, for the
+  backend's). None of it reads or changes anybody's data; all of it ends
+  when the login's password is changed and its connections are closed.
+  Revoking these from one role needs a superuser and is not something every
+  managed Postgres allows, so the scripts do not. If the server is yours,
+  `revoke execute on function lo_creat(integer), lo_create(oid),
+  lo_from_bytea(oid, bytea) from public` closes the large objects.
+- **An open transaction is believed for five minutes.** The database ties a
+  request's identity to its transaction. The backend's are one statement
+  long. Somebody using the login directly can keep one open; after five
+  minutes the database stops believing it, signed out or not.
+
+- The gate secret plus an attacker's own account gives that account's own
+  access, including to the database functions directly. Rules the backend
+  enforces in its own code and the database does not (rate limits, some
+  step-up checks on personal settings) do not bind such requests, and they
+  leave no entry in the audit log, which the backend writes.
+- Stored provider keys are encrypted with `USER_API_KEYS_ENCRYPTION_SECRET`,
+  which the API holds, and any member of an organization can make the API
+  use the organization's key. A copied environment together with a member's
+  account can therefore decrypt that organization's provider keys. Rotate
+  them when a member with access you no longer trust leaves.
 
 ### Deleting stored credentials nobody uses
 

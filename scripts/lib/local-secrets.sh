@@ -394,7 +394,10 @@ restrict_env_file() {
 # asks for one, as today's .env.example does. An .env from before that has no
 # such line, and its database stays as it is: Supabase's image, with the
 # passwords that come with it.
-DATABASE_PASSWORDS=(MIKE_DB_OWNER_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD)
+# The last is the login requests act on with MIKE_USER_MODE (mike_user): made
+# here so that turning the mode on is one line, and not created in the database
+# or handed to anything until then.
+DATABASE_PASSWORDS=(MIKE_DB_OWNER_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD MIKE_DB_USER_PASSWORD)
 generate_database_passwords() {
     local file=$1
     local key value
@@ -433,6 +436,27 @@ generate_auth_session_secret() {
     value=$(openssl rand -hex 32) || return 1
     set_kv "$file" AUTH_SESSION_SECRET "$value"
     echo "AUTH_SESSION_SECRET: generated"
+}
+
+# The request gate's secret, only where FILE says DB_ACCESS_MODE=user through
+# the Supabase Data API: the direct connection has no gate. Registering it is
+# scripts/user-mode-setup.sh's, or Compose's db-init.
+generate_gate_secret() {
+    local file=$1 value mode
+    mode=$(env_value "$file" DB_ACCESS_MODE | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+    [ "$mode" = user ] || return 0
+    if [ "$(env_value "$file" DB_DRIVER | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" = postgres ] ||
+        ! secret_unset "$file" MIKE_DATABASE_URL "" || ! secret_unset "$file" MIKE_USER_DATABASE_URL "" ||
+        ! secret_unset "$file" MIKE_POSTGRES_IMAGE ""; then
+        return 0
+    fi
+    if ! secret_unset "$file" SUPABASE_GATE_SECRET ""; then
+        echo "SUPABASE_GATE_SECRET: already set, left alone"
+        return 0
+    fi
+    value=$(openssl rand -hex 32) || return 1
+    set_kv "$file" SUPABASE_GATE_SECRET "$value"
+    echo "SUPABASE_GATE_SECRET: generated"
 }
 
 generate_secrets() {

@@ -26,6 +26,16 @@
 --                           not (builtin-auth.sql says what each may do)
 --   authenticator_password  optional: also create PostgREST's login. Leave it
 --                           out when nothing uses PostgREST.
+--   mike_user_password      optional: also create mike_user, the login a
+--                           request's statements run on where requests act as
+--                           their user (DB_ACCESS_MODE=user). Leave it out
+--                           otherwise.
+--   mike_user_connection_limit  optional, with mike_user_password: how many
+--                           connections that login may hold at once, 60 when
+--                           left out. Every process that holds its URL (the
+--                           API, the sign-in process, the storage broker)
+--                           opens up to MIKE_DATABASE_POOL_MAX of them, ten
+--                           unless set.
 --   mike_app_opens_later    optional: leave mike_app open or closed as it is, and
 --                           a new one closed. compose-db-roles.sh opens it, after
 --                           the migrations.
@@ -75,7 +85,7 @@ begin
   if exists (select from pg_roles where rolname = 'supabase_admin') then
     raise exception 'this is a Supabase database: it already has these roles, and this file would change them';
   end if;
-  if current_user in ('mike_app', 'mike_auth', 'mike_accounts') then
+  if current_user in ('mike_app', 'mike_auth', 'mike_accounts', 'mike_user') then
     raise exception 'connect as the role that owns the schema, not as %', current_user;
   end if;
 end $$;
@@ -169,12 +179,52 @@ alter role mike_accounts set search_path = public;
 alter role mike_accounts set timezone = 'UTC';
 \endif
 
+-- mike_user: what a request's statements run on where requests act as their
+-- user. It holds nothing and inherits nothing. For each statement it becomes
+-- `authenticated`, the role the row-level security policies are written for,
+-- and hands the database the caller's own session, which the database looks up
+-- (authz.begin_request). Without one it reads no row, so the URL of this login
+-- is worth nothing to whoever copies it.
+\if :{?mike_user_password}
+select 'create role mike_user nologin'
+where not exists (select from pg_roles where rolname = 'mike_user')
+\gexec
+alter role mike_user with login noinherit nobypassrls password :'mike_user_password';
+alter role mike_user set search_path = public;
+alter role mike_user set timezone = 'UTC';
+alter role mike_user reset row_security;
+grant authenticated to mike_user;
+-- Its URL is the one the API holds. Without a limit, whoever has that URL
+-- could hold every connection the server allows, and nobody else would get
+-- one. With it, what such a holder can exhaust is this login's own share.
+\if :{?mike_user_connection_limit}
+\else
+\set mike_user_connection_limit 60
+\endif
+select format('alter role mike_user connection limit %s', (:'mike_user_connection_limit')::integer)
+\gexec
+-- Nor may it make anything, not even for the length of a connection: a
+-- temporary table or type is looked for before the ones a function that acts
+-- as the owner names without their schema. Every role has that right on a
+-- database until it is taken from all of them, so it is, and given back by
+-- name to every role there is but this login and the two a request of
+-- anybody's runs as: nothing changes for the others. A role made later starts
+-- without it.
+select format('revoke temporary on database %I from public', current_database())
+\gexec
+select format('grant temporary on database %I to %I', current_database(), rolname)
+from pg_roles
+where rolname not in ('mike_user', 'authenticated', 'anon', 'authenticator')
+  and rolname !~ '^pg_'
+\gexec
+\endif
+
 do $$
 declare
   v_name text;
 begin
   select rolname into v_name from pg_roles
-  where rolname in ('mike_app', 'mike_auth', 'mike_accounts')
+  where rolname in ('mike_app', 'mike_auth', 'mike_accounts', 'mike_user')
     and (rolsuper or rolcreaterole or rolcreatedb or rolreplication);
   if found then
     raise exception '% already existed with administrator attributes; remove them first', v_name;

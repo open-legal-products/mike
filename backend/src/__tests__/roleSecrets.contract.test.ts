@@ -25,6 +25,8 @@ const ENTRY_POINTS: Partial<Record<BackendRole, readonly string[]>> = {
   "skill-sync": ["jobs/syncSkills.ts"],
   // docker/storage-cors.mjs loads exactly this module.
   "storage-cors": ["lib/origins.ts"],
+  "storage-broker": ["storageBroker.ts"],
+  "sign-in": ["signIn.ts"],
 };
 
 /** Deployment scripts stand in for an entry point for the bootstrap role. */
@@ -65,8 +67,14 @@ const UNCALLED_READERS: ReadonlyArray<{
   functions: readonly string[];
 }> = [
   // The worker loads runtimeConfig for its own settings. Sessions and the
-  // sign-in handoff are read there only by these three, which the API calls.
-  ...["SUPABASE_PUBLISHABLE_KEY", "SUPABASE_ANON_KEY", "AUTH_HANDOFF_ENCRYPTION_SECRET"].map(
+  // sign-in handoff and the request gate are read there only by these three,
+  // which the API calls.
+  ...[
+    "SUPABASE_PUBLISHABLE_KEY",
+    "SUPABASE_ANON_KEY",
+    "AUTH_HANDOFF_ENCRYPTION_SECRET",
+    "SUPABASE_GATE_SECRET",
+  ].map(
     (secret) => ({
       secret,
       role: "worker" as const,
@@ -96,7 +104,84 @@ const UNCALLED_READERS: ReadonlyArray<{
     file: "lib/runtimeConfig.ts",
     functions: ["authDatabaseUrl", "validateRuntimeConfiguration"],
   },
+  // The login requests act on (DB_ACCESS_MODE=user on the direct driver) is
+  // the API's and the storage broker's. Every process loads the driver
+  // settings, which ask whether it is set to choose a driver; its value is
+  // read by userDatabaseUrl alone, and required by the startup check, which
+  // the API runs.
+  ...(["worker", "skill-sync"] as const).flatMap((role) => [
+    {
+      secret: "MIKE_USER_DATABASE_URL",
+      role,
+      file: "lib/db/driver.ts",
+      functions: ["userDatabaseUrl"],
+    },
+    {
+      secret: "MIKE_USER_DATABASE_URL",
+      role,
+      file: "lib/runtimeConfig.ts",
+      functions: ["validateRuntimeConfiguration"],
+    },
+  ]),
+  // The storage broker loads the driver settings to learn which secrets it
+  // needs and which storage it serves. Choosing a driver asks only whether
+  // MIKE_DATABASE_URL is set; its value is read by databaseUrl alone. The
+  // Azure connection string is read by the startup warnings, which the broker
+  // does not print.
+  {
+    secret: "MIKE_DATABASE_URL",
+    role: "storage-broker",
+    file: "lib/db/driver.ts",
+    functions: ["databaseUrl"],
+  },
+  {
+    secret: "AZURE_STORAGE_CONNECTION_STRING",
+    role: "storage-broker",
+    file: "lib/storageSettings.ts",
+    functions: ["storageConfigurationWarnings"],
+  },
 ];
+
+/**
+ * The sign-in process is the API's own `/auth` router in a process of its
+ * own (signInApp.ts), so it can load whatever that router's imports reach:
+ * the request middleware, and behind it the settings of the data API and of
+ * file storage. It serves none of that. What it is not given, and why the
+ * code it loads does not come to read it there, is said here by secret; the
+ * process is run without them, through every route it serves, by the
+ * sign-in suite of the plain-Postgres stack tests (docs/plain-postgres.md).
+ */
+const LOADED_NOT_SERVED: Readonly<Record<string, { evidence: [file: string, text: string]; because: string }>> = {
+  ...Object.fromEntries(
+    ["SUPABASE_SECRET_KEY", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_ANON_KEY", "SUPABASE_GATE_SECRET"].map((name) => [
+      name,
+      {
+        evidence: ["lib/auth/signInProcess.ts", 'authDriver(env) !== "builtin"'] as [string, string],
+        because: "it starts only with the backend's own sign-in on the direct driver, where nothing is Supabase's",
+      },
+    ]),
+  ),
+  MIKE_DATABASE_URL: {
+    evidence: ["lib/auth/signInProcess.ts", 'dbAccessMode(env) !== "user"'],
+    because: "it starts only where requests act as their user, and reads a profile as the person signing in",
+  },
+  ...Object.fromEntries(
+    [
+      "DOWNLOAD_SIGNING_SECRET",
+      "S3_ACCESS_KEY_ID",
+      "S3_SECRET_ACCESS_KEY",
+      "R2_ACCESS_KEY_ID",
+      "R2_SECRET_ACCESS_KEY",
+      "AZURE_STORAGE_CONNECTION_STRING",
+    ].map((name) => [
+      name,
+      {
+        evidence: ["signInApp.ts", 'signInApp.use("/auth", authRouter)'] as [string, string],
+        because: "it mounts the sign-in routes alone, and none of them reads, writes or signs a link to a file",
+      },
+    ]),
+  ),
+};
 
 /** Set by the Vercel Supabase integration; no script of ours reads them. */
 const SET_BY_AN_INTEGRATION = new Set([
@@ -244,6 +329,7 @@ describe("secrets by role", () => {
               entry.file === relative(file),
           );
           if (!proof) {
+            if (role === "sign-in" && Object.hasOwn(LOADED_NOT_SERVED, name)) continue;
             problems.push(`${role} can load ${relative(file)}, which reads ${name}`);
             continue;
           }
@@ -264,6 +350,16 @@ describe("secrets by role", () => {
       }
     }
     expect(problems, problems.join("\n")).toEqual([]);
+  });
+
+  it("can point at why the sign-in process is not given each secret its code can load", () => {
+    const reach = REACH["sign-in"]!;
+    for (const [name, { evidence }] of Object.entries(LOADED_NOT_SERVED)) {
+      expect(SECRET_GRANTS[name], name).not.toContain("sign-in");
+      expect([...reach].some((file) => reads(file, name)), `sign-in loads nothing that reads ${name}`).toBe(true);
+      expect(reach.has(path.join(SRC, evidence[0])), evidence[0]).toBe(true);
+      expect(SOURCES.get(path.join(SRC, evidence[0])), name).toContain(evidence[1]);
+    }
   });
 
   it("names only functions that exist as uncalled readers", () => {
@@ -336,6 +432,9 @@ describe("secrets by role", () => {
       ["docker-compose.yml", /run-role\.sh", "skill-sync", "npm", "run", "sync:skills"\]/],
       ["docker-compose.yml", /run-role\.sh storage-cors node \/storage-cors\.mjs/],
       ["docker-compose.yml", /run-role\.sh", "worker", "node", "dist\/worker\.js"\]/],
+      ["docker-compose.yml", /run-role\.sh", "sign-in", "node", "--enable-source-maps", "dist\/signIn\.js"\]/],
+      ["docker-compose.yml", /run-role\.sh", "storage-broker", "node", "--enable-source-maps", "dist\/storageBroker\.js"\]/],
+      ["docker-compose.yml", /exec bash \/app\/scripts\/run-role\.sh bootstrap bash \/app\/scripts\/migrate\.sh session-secret$/m],
       ["backend/scripts/vercel-start.sh", /"\$run_role" bootstrap bash "\$app_dir\/scripts\/migrate\.sh" up/],
       ["backend/scripts/vercel-start.sh", /"\$run_role" bootstrap node scripts\/vercel-admin-user\.mjs/],
       ["backend/scripts/vercel-start.sh", /exec bash "\$run_role" serving node --enable-source-maps dist\/index\.js/],
@@ -353,7 +452,7 @@ describe("secrets by role", () => {
     for (const file of ["backend/Dockerfile", "docker-compose.yml", "backend/scripts/vercel-start.sh"]) {
       const bare = (read(file) ?? "")
         .split("\n")
-        .filter((text) => /\bnode\b.*\bdist\/(?:index|worker|jobs\/)|npm", "(?:start|run)|node \/storage-cors/.test(text))
+        .filter((text) => /\bnode\b.*\bdist\/(?:index|worker|signIn|storageBroker|jobs\/)|npm", "(?:start|run)|node \/storage-cors/.test(text))
         .filter((text) => !/run-role|run_role/.test(text))
         .filter((text) => !/^\s*#(?!\s+command:)/.test(text));
       expect(bare, file).toEqual([]);

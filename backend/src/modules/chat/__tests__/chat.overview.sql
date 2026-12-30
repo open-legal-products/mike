@@ -270,6 +270,34 @@ begin
 end;
 $$;
 
+-- The browser path: a signed-in user reading chats directly (row-level
+-- security) gets exactly the chats the verdict grants them, and none of
+-- another user's private chats. Checked before the tripwires below because
+-- the policy's insert branch may consult the per-row verdict.
+do $$
+declare a record; visible uuid[]; expected uuid[]; leaked text;
+begin
+  -- Grants by email only match a confirmed address under the signed-in path.
+  update auth.users set email_confirmed_at=now()
+    where id in (select id from actors where id is not null);
+  for a in select * from actors where id is not null and email is not null loop
+    perform set_config('role','authenticated',true);
+    perform set_config('request.jwt.claims',json_build_object('sub',a.id,'role','authenticated')::text,true);
+    select array_agg(id order by id) into visible from public.chats;
+    perform set_config('role','none',true);
+    perform set_config('request.jwt.claims','',true);
+    select array_agg(id order by id) into expected from expected_chats
+      where actor=a.label and access_role is not null;
+    select string_agg(k.label,', ' order by k.label) into leaked
+      from chat_cases k where k.id=any(visible) and k.id<>all(coalesce(expected,'{}'));
+    perform pg_temp.assert_true(leaked is null,
+      format('browser still cannot read backend-owned chats: %s reads chats the verdict hides (%s)',a.label,leaked));
+    perform pg_temp.assert_true(visible is not distinct from expected,
+      format('%s: a signed-in session reads exactly the chats the verdict grants',a.label));
+  end loop;
+end;
+$$;
+
 -- H1 was already repaired on main by the candidate-based chat RPC. Guard
 -- the nested failure as well: a project verdict or full private catalogue per
 -- child chat would make a shared project's cost grow with its child count.
@@ -357,8 +385,6 @@ begin
 
   perform pg_temp.assert_true((select last_value=0 and not is_called from pg_temp.role_calls),
     'get_chats_overview never evaluates chat_access_role per row');
-  perform pg_temp.assert_true(not has_table_privilege('authenticated','chats','SELECT'),
-    'browser still cannot read backend-owned chats');
 end;
 $$;
 rollback;

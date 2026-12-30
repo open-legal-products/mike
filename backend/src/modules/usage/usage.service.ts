@@ -21,6 +21,8 @@ import type { Db } from "../../lib/supabase";
 import { getOrgRoleOrThrow, isOrgAdmin } from "../../lib/access";
 import { isPersonalOrg } from "../../lib/personalOrgs";
 import { selectAllByKey, selectInBatches } from "../../lib/batchedQuery";
+import { requestsActAsUser } from "../../lib/requestAccessMode";
+import { loadProfileIdentitiesByIds } from "../../lib/userLookup";
 import { listPriceCostMicros } from "../../lib/llm/modelPrices";
 import {
   failure,
@@ -242,13 +244,17 @@ async function memberIdentities(
   db: Db,
   userIds: string[],
 ): Promise<Map<string, { name: string | null; email: string | null }>> {
-  const profiles = await selectInBatches<{
-    user_id: string;
-    email: string | null;
-    display_name: string | null;
-  }>("usage member profiles", userIds, (batch) =>
-    db.from("user_profiles").select("user_id, email, display_name").in("user_id", batch),
-  );
+  // Other members' profiles are not readable as a signed-in user: user mode
+  // goes through the exact-id lookup function.
+  const profiles = requestsActAsUser()
+    ? await loadProfileIdentitiesByIds(db, userIds)
+    : await selectInBatches<{
+        user_id: string;
+        email: string | null;
+        display_name: string | null;
+      }>("usage member profiles", userIds, (batch) =>
+        db.from("user_profiles").select("user_id, email, display_name").in("user_id", batch),
+      );
   return new Map(
     profiles.map((profile) => [
       profile.user_id,

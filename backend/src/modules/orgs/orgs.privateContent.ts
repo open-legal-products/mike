@@ -10,6 +10,7 @@ import {
   ok,
   type ServiceResult,
 } from "../../lib/serviceResult";
+import { dbRefusalKind } from "../../lib/dbRefusal";
 
 const KINDS = new Set<OrgPrivateContentKind>([
   "project",
@@ -23,14 +24,14 @@ type Actor = { orgId: string; userId: string };
 type RpcError = { code?: string; message?: string };
 
 function rpcFailure(error: RpcError) {
-  if (error.code === "42501")
+  if (dbRefusalKind(error) === "forbidden")
     return failure(
       "forbidden",
       "You do not have permission to access private organization content.",
     );
-  if (error.code === "P0002")
+  if (dbRefusalKind(error) === "not_found")
     return failure("not_found", "Organization or item not found.");
-  if (error.code === "23514" || error.code === "22P02")
+  if (dbRefusalKind(error) === "conflict" || dbRefusalKind(error) === "invalid_id")
     return failure(
       "validation",
       "Choose a valid item or current organization admin.",

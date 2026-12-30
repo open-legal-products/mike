@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { shippedMigration } from "../helpers/shippedMigration";
 import { buildUserAccountExport, buildUserChatsExport } from "../../application/exports/buildJsonExport";
 import { makeExportDb, type Row } from "../../application/exports/__tests__/exportDb.fixture";
+import { AUTH_SCHEMA_STUB } from "../helpers/authSchemaStub";
 
 // Opt in with MIKE_TEST_POSTGRES_CONTAINER=supabase_db_backend. All writes
 // target a disposable database; the container's application DB is untouched.
@@ -29,6 +30,7 @@ describe.skipIf(!container)("organization offboarding retention in PostgreSQL", 
         created = true;
         sql(`create schema auth;
             create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb default '{}',created_at timestamptz default now());`);
+        sql(AUTH_SCHEMA_STUB);
         sql(readFileSync(resolve(process.cwd(), "schema.sql"), "utf8"));
         const migration = shippedMigration("20261013_05_org_departure_retention.sql");
         sql(migration);

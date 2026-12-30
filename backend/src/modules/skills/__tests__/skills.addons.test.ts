@@ -87,11 +87,19 @@ function makeDb(results: Record<string, Result[]>) {
     };
     return builder;
   }
-  return { db: { from, rpc: async (name: string, args: { p_document_id: string; p_version: Record<string, unknown> }) => {
+  // Functions stand in as the table they read or write.
+  const rpc = async (name: string, args: Record<string, unknown>) => {
+    if (name === "get_skill_addon_asset_files") {
+      const query = from("mike_skill_assets") as { eq: (...a: unknown[]) => unknown; then: PromiseLike<Result>["then"] };
+      query.eq("mike_skill_id", args.p_addon_id);
+      if (args.p_asset_id) query.eq("id", args.p_asset_id);
+      return query;
+    }
     expect(name).toBe("create_document_version");
-    calls.push({ table: "document_versions", op: "insert", payload: { ...args.p_version, document_id: args.p_document_id }, filters: [] });
+    calls.push({ table: "document_versions", op: "insert", payload: { ...(args.p_version as object), document_id: args.p_document_id }, filters: [] });
     return results.document_versions?.shift() ?? { data: null, error: null };
-  } } as unknown as Db, calls };
+  };
+  return { db: { from, rpc } as unknown as Db, calls };
 }
 
 const filtersOf = (calls: Call[], table: string) =>

@@ -3,6 +3,7 @@ import { Client } from "pg";
 import { describe } from "vitest";
 import type { Db, DbResponse } from "../../../types";
 import { openPostgresDb, type PostgresDb } from "../../index";
+import { DATA_LOGIN } from "../../dataLogin";
 import { seed } from "./seed";
 import type { Rows } from "./snapshot";
 
@@ -162,7 +163,7 @@ export async function openStack(given: Settings = settings): Promise<Stack> {
   });
   const rest = client as unknown as Db;
   const directUrl = on(appUrl, COPY);
-  const directDb = openPostgresDb({ connectionString: directUrl });
+  const directDb = openPostgresDb({ connectionString: directUrl }, DATA_LOGIN);
   const owners = {
     rest: await connect(on(ownerUrl, database)),
     direct: await connect(on(ownerUrl, COPY)),

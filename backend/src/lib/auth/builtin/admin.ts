@@ -27,6 +27,9 @@ const login = defineLogin(
 /** Boot check that the login can do that, and nothing else. */
 export const verifyAccountsLogin = () => login.verify();
 
+/** The same login's handle, for the one question an API without the runtime role's connection asks at boot (../verify.ts). */
+export const accountsLoginDb = () => login.db();
+
 /**
  * It can create one account, the deployment's first, and tell whether there is
  * one. Any other is made by signing up, or by the database's owner (npm run

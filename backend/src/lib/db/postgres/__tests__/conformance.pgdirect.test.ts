@@ -1,5 +1,6 @@
 import { expect, it, describe } from "vitest";
 import { openPostgresDb } from "../index";
+import { DATA_LOGIN } from "../dataLogin";
 import { comparison, type Operation } from "./stack/compare";
 import { email, id } from "./stack/seed";
 import { describeStack } from "./stack/stack";
@@ -657,7 +658,7 @@ describeStack("the direct driver answers as supabase-js does", () => {
 
   it("stores the first value after a column changed its type exactly", async () => {
     // The catalog of another process, which nothing in this one can tell.
-    const elsewhere = openPostgresDb({ connectionString: both.stack.directUrl });
+    const elsewhere = openPostgresDb({ connectionString: both.stack.directUrl }, DATA_LOGIN);
     try {
       await both.stack.migrate(`
         create table public.zz_changing (id integer primary key, amount numeric(10,2), n integer, label character varying(4), at date);
@@ -693,7 +694,7 @@ describeStack("the direct driver answers as supabase-js does", () => {
   });
 
   it("calls a function as it is now, not as it was", async () => {
-    const elsewhere = openPostgresDb({ connectionString: both.stack.directUrl });
+    const elsewhere = openPostgresDb({ connectionString: both.stack.directUrl }, DATA_LOGIN);
     try {
       await both.stack.migrate(`
         create function public.zz_changed(p date) returns text language sql as 'select p::text';

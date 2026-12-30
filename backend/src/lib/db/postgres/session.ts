@@ -9,7 +9,15 @@ import {
   type Statement,
 } from "./compile";
 import { CatalogMiss, StatementError } from "./errors";
-import type { Connections, TextRow } from "./pool";
+import type { Acting, Connections, TextRow } from "./pool";
+
+/** Whose request a handle's statements are (./pool.ts, Acting). */
+export type Identity = Pick<Acting, "scheme" | "credential">;
+/** What a builder asks of a session. */
+export type Statements = Pick<Session, "run" | "call">;
+
+/** A statement in PostgREST's words, which the database's sign-in rules are written in. */
+const METHOD = { select: "GET", insert: "POST", upsert: "POST", update: "PATCH", delete: "DELETE" } as const;
 
 /** How long the catalog is believed after looking again found nothing new. */
 const CATALOG_REFRESH_MS = 1_000;
@@ -110,7 +118,9 @@ export class Session {
    * makes another statement of it, send that one. A first one that was sent
    * failed or called nothing, so it left nothing behind.
    */
-  private async execute<C extends Compiled, T>(compile: (catalog: Catalog) => C, send: (compiled: C) => Promise<T>): Promise<T> {
+  private async execute<C extends Compiled, T>(
+    compile: (catalog: Catalog) => C, send: (compiled: C) => Promise<T>, acting?: Acting,
+  ): Promise<T> {
     const seen = this.current();
     let first: C | null = null;
     let refusal: StatementError | null = null;
@@ -125,7 +135,7 @@ export class Session {
     let changed = false;
     try {
       const second = compile(await this.newerThan(seen, refusal instanceof Replaced));
-      if (second.unknownColumn !== null) return await this.refuse(second);
+      if (second.unknownColumn !== null) return await this.refuse(second, acting);
       if (refusal && second.text === first?.text) throw refusal;
       changed = true;
       return await send(second);
@@ -139,8 +149,8 @@ export class Session {
    * because `t.name` can also mean a function of the row. EXPLAIN gets
    * Postgres's own words for the refusal, with its hint, without running it.
    */
-  private async refuse({ text, values, unknownColumn }: Compiled): Promise<never> {
-    await this.connections.read(`EXPLAIN ${text}`, values);
+  private async refuse({ text, values, unknownColumn }: Compiled, acting?: Acting): Promise<never> {
+    await this.connections.read(`EXPLAIN ${text}`, values, acting);
     throw new StatementError({ code: "42703", message: `column ${unknownColumn} does not exist` }, 400);
   }
 
@@ -148,18 +158,28 @@ export class Session {
     return this.connections.admit(() => this.accept().then(work));
   }
 
-  run(statement: Statement): Promise<Response> {
-    return this.admit(() => (statement.verb === "select" ? this.select(statement) : this.write(statement)));
+  /**
+   * The same statements as one signed-in user. The catalog is the session's:
+   * it says what exists, which is the same for everybody.
+   */
+  as(identity: Identity): Statements {
+    return { run: (statement) => this.run(statement, identity), call: (call) => this.call(call, identity) };
   }
 
-  private async select(statement: Extract<Statement, { verb: "select" }>): Promise<Response> {
+  run(statement: Statement, identity?: Identity): Promise<Response> {
+    const acting = identity && { ...identity, method: METHOD[statement.verb], path: `/${statement.table}` };
+    return this.admit(() => (statement.verb === "select" ? this.select(statement, acting) : this.write(statement, acting)));
+  }
+
+  private async select(statement: Extract<Statement, { verb: "select" }>, acting?: Acting): Promise<Response> {
     const { limit, offset, rows } = statement;
     if (limit !== null && (limit < 0 || (limit === 0 && offset > 0))) {
       throw unsatisfiable("Limit should be greater than or equal to zero.");
     }
     const [row] = await this.execute(
       (catalog) => compileStatement(catalog, statement),
-      ({ text, values }) => this.connections.read(text, values),
+      ({ text, values }) => this.connections.read(text, values, acting),
+      acting,
     );
     const returned = Number(row.returned);
     const total = row.total === null ? null : Number(row.total);
@@ -171,7 +191,7 @@ export class Session {
     return answer(parsed(row.body), total !== null && returned < total ? 206 : 200, total);
   }
 
-  private write(statement: Exclude<Statement, { verb: "select" }>): Promise<Response> {
+  private write(statement: Exclude<Statement, { verb: "select" }>, acting?: Acting): Promise<Response> {
     const respond = (row: TextRow): Response => {
       checkRows(statement.rows, Number(row.returned));
       const created =
@@ -185,20 +205,23 @@ export class Session {
       // PostgREST undoes a write whose single() finds no row or several.
       ({ text, values }) =>
         statement.rows === "one"
-          ? this.connections.queryIf(text, values, ([row]) => respond(row))
-          : this.connections.query(text, values).then(([row]) => respond(row)),
+          ? this.connections.queryIf(text, values, ([row]) => respond(row), acting)
+          : this.connections.query(text, values, acting).then(([row]) => respond(row)),
+      acting,
     );
   }
 
-  call(call: Call): Promise<Response> {
+  call(call: Call, identity?: Identity): Promise<Response> {
+    const acting = identity && { ...identity, method: "POST", path: `/rpc/${call.name}` };
     return this.admit(() =>
       this.execute(
         (catalog) => compileCall(catalog, call),
         async ({ text, values, returns }) => {
-          const [row] = await this.connections.query(text, values);
+          const [row] = await this.connections.query(text, values, acting);
           if (row.current === "f") throw new Replaced(call.name);
           return answer(parsed(row.body), returns === "void" ? 204 : 200);
         },
+        acting,
       ),
     );
   }

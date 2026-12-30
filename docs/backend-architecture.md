@@ -8,6 +8,8 @@ the rules that keep the layers honest, and the test that enforces them.
 backend/src/
 ├── app.ts                 Express app: middleware, rate limits, mounts one router per module
 ├── index.ts               HTTP entrypoint
+├── httpShell.ts           what every HTTP process puts in front of its routes: headers, CORS, the sign-in limits
+├── signIn.ts, signInApp.ts  the sign-in process: the `/auth` router alone (docs/deployment.md, "Sign-in as its own process")
 ├── workerRuntime.ts       queue workers entrypoint (imports modules through facades)
 ├── middleware/            request plumbing (auth, trusted origin) — depends on lib/ only
 ├── modules/<domain>/      one directory per HTTP surface (see "Module anatomy")
@@ -257,6 +259,8 @@ new code uses the shared one.
     database functions only; `RequestAuth` and `AdminAuth` (`lib/auth/`) verify
     callers and manage accounts. Only the drivers behind them may import the
     Supabase client that can do both. See "The data and auth seams" below.
+12. **A rule is written once, in the database.** Service code does not ask
+    which access mode the process runs in. See "Database access mode" below.
 
 ## Enforcement
 
@@ -331,6 +335,39 @@ declares only what the backend uses, in the shapes `supabase-js` answers with.
 `authContract.supabase.test.ts` holds both drivers to the same behaviour: add a
 case there when you use something new.
 
+### Database access mode
+
+`DB_ACCESS_MODE` is a process setting, read once (`lib/dbAccessMode.ts`).
+With `service`, the default, a request's `db` is the deployment's own handle;
+with `user` it acts as the signed-in user and row-level security applies.
+`requestsActAsUser()` (`lib/requestAccessMode.ts`) answers which.
+
+Service code should not need the answer. A rule about who may do what is a
+database function that takes the acting user (`p_user_id`, `p_actor_id`),
+checks them with `authz.assert_actor`, and skips only the checks its caller
+has already made when `authz.is_trusted_caller()`. Both modes call it:
+
+```ts
+const { data, error } = await db.rpc("leave_chat", { p_chat_id, p_user_id, p_user_email });
+if (error) return rpcFailure(error);
+```
+
+`lib/dbRefusal.ts` names what a function's error means: `dbRefusalKind`
+maps the SQLSTATEs functions raise on purpose (22023 validation, 42501
+forbidden, P0002 not found, 22P02 malformed id, 23514 conflict), and
+`rpcFailure` turns one into a `ServiceResult` failure. Do not compare
+`error.code` or an error's text at a call site.
+
+A second TypeScript path beside the function is allowed only at a seam listed
+in rule 12 of `architecture.test.ts`, with its reason: which handle a request
+gets, a table closed to users that the secret key reads directly, or a
+function that does more than the secret-key path. The list is a ratchet. Where
+both paths answer a request, a suite in
+`__tests__/integration/modeParity*.supabase.test.ts` runs the same scenarios
+through each on a real stack (`helpers/modeParity.ts`) and compares answers
+and rows; a known difference is pinned there until the function closes it.
+Do not cache in the API anything that decides access.
+
 ### The built-in sign-in
 
 `lib/auth/builtin/` keeps accounts in the `auth` schema that
@@ -404,6 +441,16 @@ through these files in order:
 | `session.ts` | Runs it and words the answer: status, count, row-count refusals |
 | `pool.ts`, `errors.ts` | Connections, and every failure in the codes callers already branch on |
 | `role.ts` | The check of the database role, made at startup and in any case before the first statement. At startup `lib/db/index.ts` also checks that all logins of a process reach one database |
+
+Where requests act as their user (`DB_ACCESS_MODE=user`), a request's handle
+comes from `PostgresDb.as(identity)` on a second login
+(`lib/db/userLogin.ts`). `session.ts` then gives every statement the caller's
+credential and PostgREST's words for what is asked, and `pool.ts` sends it as
+one transaction that opens with `authz.begin_request`. The driver never says
+who the user is: the database looks the credential up.
+`dataLogin.ts` and `userLogin.ts` hold the two logins' settings apart from
+`role.ts`, so that a process given one of them loads nothing that names the
+other (`roleSecrets.contract.test.ts`).
 
 Rules to keep when changing it:
 

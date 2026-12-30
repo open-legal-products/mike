@@ -5,7 +5,7 @@ import { leaveChat, withChatLeaveAccess } from "../chat.sharing";
 
 vi.mock("../chat.access", () => ({ getAccessibleChat: vi.fn() }));
 
-function database(data: unknown[], error: unknown = null) {
+function database(data: unknown[], error: unknown = null, left: unknown = true) {
     const query = {
         select: vi.fn().mockReturnThis(),
         delete: vi.fn().mockReturnThis(),
@@ -13,7 +13,8 @@ function database(data: unknown[], error: unknown = null) {
         in: vi.fn().mockReturnThis(),
         then: (resolve: (value: unknown) => unknown) => Promise.resolve({ data, error }).then(resolve),
     };
-    return { query, db: { from: vi.fn(() => query) } as unknown as Db };
+    const rpc = vi.fn(async () => ({ data: error ? null : left, error }));
+    return { query, rpc, db: { from: vi.fn(() => query), rpc } as unknown as Db };
 }
 
 beforeEach(() => {
@@ -65,23 +66,24 @@ describe("chat leave availability", () => {
 });
 
 describe("leaving a chat", () => {
-    it("normalizes the authenticated email and checks the role in the delete itself", async () => {
-        const { db, query } = database([{ id: "grant-1" }]);
+    it("asks the database to remove the authenticated address's own grant", async () => {
+        const { db, rpc } = database([]);
         expect(await leaveChat(db, { chatId: "chat-1", userId: "u1", userEmail: "  MEMBER@Example.com " })).toEqual({ ok: true, data: undefined });
-        expect(db.from).toHaveBeenCalledWith("chat_access_grants");
-        expect(query.eq.mock.calls).toEqual([["chat_id", "chat-1"], ["email", "member@example.com"]]);
-        expect(query.in).toHaveBeenCalledWith("role", ["editor", "viewer"]);
+        expect(rpc.mock.calls).toEqual([
+            ["leave_chat", { p_chat_id: "chat-1", p_user_id: "u1", p_user_email: "member@example.com" }],
+        ]);
+        expect(db.from).not.toHaveBeenCalled();
     });
 
     it("does not claim success for audited access or a grant promoted to owner", async () => {
-        const { db } = database([]);
+        const { db } = database([], null, false);
         expect(await leaveChat(db, { chatId: "chat-1", userId: "u1", userEmail: "member@example.com" })).toMatchObject({ ok: false, kind: "forbidden" });
     });
 
     it("does not mutate anything when the authenticated email is missing", async () => {
-        const { db } = database([]);
+        const { db, rpc } = database([]);
         expect(await leaveChat(db, { chatId: "chat-1", userId: "u1", userEmail: null })).toMatchObject({ ok: false, kind: "forbidden" });
-        expect(db.from).not.toHaveBeenCalled();
+        expect(rpc).not.toHaveBeenCalled();
     });
 
     it("returns an internal failure when revoking the grant fails", async () => {

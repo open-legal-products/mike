@@ -375,7 +375,7 @@ cut -d= -f2- "$PG_DIRECT_DATA_DIR/secrets.env" >"$WORK/secrets"
 if grep -qF -f "$WORK/secrets" <<<"$OUT"; then fail "up prints no secret"; else pass "up prints no secret"; fi
 is "stack.env has what a backend needs, and no Supabase setting" \
     "$(sed -n 's/^\([A-Z_]*\)=.*/\1/p' "$PG_DIRECT_DATA_DIR/stack.env" | LC_ALL=C sort | paste -sd' ' -)" \
-    "AUTH_DRIVER AUTH_SESSION_SECRET DB_DRIVER MIKE_ACCOUNTS_DATABASE_URL MIKE_AUTH_DATABASE_URL MIKE_DATABASE_URL TRUST_PROXY_HOPS USER_API_KEYS_ENCRYPTION_SECRET"
+    "AUTH_DRIVER AUTH_SESSION_SECRET DB_DRIVER MIKE_ACCOUNTS_DATABASE_URL MIKE_AUTH_DATABASE_URL MIKE_DATABASE_URL MIKE_USER_DATABASE_URL TRUST_PROXY_HOPS USER_API_KEYS_ENCRYPTION_SECRET"
 is "owner.env has all that the database suites ask for before they run" \
     "$(sed -n 's/^\(SUPABASE_TEST_[A-Z_]*\)=..*/\1/p' "$PG_DIRECT_DATA_DIR/owner.env" | LC_ALL=C sort | paste -sd' ' -)" \
     "SUPABASE_TEST_ANON_KEY SUPABASE_TEST_DB_URL SUPABASE_TEST_SERVICE_ROLE_KEY SUPABASE_TEST_URL"
@@ -414,6 +414,21 @@ done
 for login in MIKE_AUTH_DATABASE_URL MIKE_ACCOUNTS_DATABASE_URL; do
     has "$login cannot read the application's tables" "$(sql "${!login}" 'select * from public.projects')" "permission denied for table projects"
 done
+# The login requests act on where DB_ACCESS_MODE=user: it can become
+# `authenticated` and is nothing else, so alone it reads no row of anybody's.
+is "mike_user bypasses nothing, owns nothing, and is a member of authenticated alone" "$(sql "$DATABASE_URL" "
+    select count(*) from pg_roles r where rolname = 'mike_user' and rolcanlogin and not rolinherit and not (
+        rolsuper or rolcreaterole or rolcreatedb or rolreplication or rolbypassrls
+        or exists (select from pg_auth_members m where m.member = r.oid and m.roleid <> 'authenticated'::regrole)
+        or exists (select from pg_shdepend d where d.refclassid = 'pg_authid'::regclass and d.refobjid = r.oid and d.deptype = 'o'))")" 1
+is "and may hold sixty connections at once, not every one the server has" "$(sql "$DATABASE_URL" "select rolconnlimit from pg_roles where rolname = 'mike_user'")" 60
+has "MIKE_USER_DATABASE_URL cannot read the application's tables" "$(sql "$MIKE_USER_DATABASE_URL" 'select * from public.projects')" "permission denied for table projects"
+has "and as authenticated it is nobody before the database has looked a session up, whatever it claims" \
+    "$(sql "$MIKE_USER_DATABASE_URL" "begin; set local role authenticated; select set_config('request.jwt.claims', '{\"sub\":\"00000000-0000-4000-8000-000000000001\"}', true) is not null; select authz.uid()")" \
+    "direct access to the database is not allowed"
+has "nor with a session it made up" \
+    "$(sql "$MIKE_USER_DATABASE_URL" "begin; set local role authenticated; select authz.begin_request('session', 'made-up', 'GET', '/projects')")" "session_not_found"
+has "and it cannot read auth.sessions" "$(sql "$MIKE_USER_DATABASE_URL" 'select * from auth.sessions')" "permission denied"
 is "the backend would start with the three" "$(refusals)" ""
 CREATED="$(sql "$DATABASE_URL" "insert into auth.users (email, name) values ('proof@example.test', 'Proof') returning id")"
 is "the owner can, and the auth.users trigger creates the profile" \

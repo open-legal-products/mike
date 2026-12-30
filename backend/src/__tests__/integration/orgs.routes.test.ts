@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ownerlessRpcResult } from "../helpers/ownerlessRpc";
 import { handoverRpcResult } from "../helpers/handoverRpc";
+import { projectSharingRpcResult } from "../helpers/projectSharingRpc";
+import { orgRpcResult } from "../helpers/orgRpc";
 import { membersByEmailRpcResult } from "../helpers/membersByEmailRpc";
 
 // ---------------------------------------------------------------------------
@@ -288,6 +290,14 @@ vi.mock("../../lib/supabase", () => ({
             // ... and so is what a departing member alone owns.
             const handover = handoverRpcResult(tables, name ?? "", args);
             if (handover) return Promise.resolve(handover);
+            // Sharing a project goes through the database's sharing functions.
+            const sharing = projectSharingRpcResult(tables, name ?? "", args);
+            if (sharing) return Promise.resolve(sharing);
+            // Membership and invitations are written by their functions.
+            if (name && /invitation|create_organization|set_org_member_role/.test(name) && writeErrors.org_invitations)
+                return Promise.resolve({ data: null, error: writeErrors.org_invitations });
+            const membership = orgRpcResult(tables, name ?? "", args);
+            if (membership) return Promise.resolve(membership);
             if (name === "org_members_by_email" && writeErrors.org_members_by_email)
                 return Promise.resolve({ data: null, error: writeErrors.org_members_by_email });
             const members = membersByEmailRpcResult(tables, name ?? "", args);
@@ -1301,7 +1311,7 @@ describe("project organization overrides over HTTP", () => {
         expect(await remove("organization", "deny", false)).toEqual([204, 0]);
     });
 
-    it("before the lookup's migration is applied, says so when sharing and still takes access away", async () => {
+    it("before the lookup's migration is applied, says so when sharing; taking a role back is the database's to judge", async () => {
         const share = (role: string) =>
             request(app)
                 .post("/projects/proj-1/access")
@@ -1323,13 +1333,6 @@ describe("project organization overrides over HTTP", () => {
             .set(...AUTH);
         expect(gone.status).toBe(204);
         expect(tables.project_org_access_overrides).toEqual([]);
-        expect((await share("deny")).status).toBe(201);
-        // Letting somebody back in is giving access, which has to wait.
-        const back = await request(app)
-            .delete("/projects/proj-1/access/member%40firm.example")
-            .set(...AUTH);
-        expect(back.status).toBe(503);
-        expect(tables.project_org_access_overrides).toHaveLength(1);
     });
 
     it("does not let a direct grant cross into an organization project", async () => {

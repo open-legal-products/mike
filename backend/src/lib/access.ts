@@ -880,6 +880,7 @@ async function ensureSharedRowAccess(
             kind,
             row.id,
             userEmail,
+            userId,
         );
         const privateAccess = !granted && isOrgAdmin(orgRole)
             && await hasOrgPrivateContentAccess(db, orgId, userId, kind, row.id);
@@ -893,6 +894,7 @@ async function ensureSharedRowAccess(
         kind,
         row.id,
         userEmail,
+        userId,
     );
     return role ? resourceAccessFor(role, null, false) : { ok: false };
 }

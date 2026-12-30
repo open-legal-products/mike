@@ -25,6 +25,7 @@ import {
     webSearchSettingsToStored,
     type WebSearchSettings,
 } from "../../lib/webSearch";
+import { dbFailureDetail, rethrowSessionOver } from "../../lib/dbRefusal";
 
 export type { OrgPreferences } from "../../lib/orgPreferences";
 
@@ -147,6 +148,7 @@ export async function getOrgPreferences(
         if (!preferences) return { ok: false, kind: "not_found" };
         return { ok: true, preferences: preferencesResponse(preferences) };
     } catch (error) {
+        rethrowSessionOver(error);
         return {
             ok: false,
             kind: "db_error",
@@ -217,7 +219,7 @@ export async function updateOrgPreferences(
                 ),
             );
         const { data, error } = await query.select(ORG_PREFERENCE_COLUMNS);
-        if (error) return { ok: false, kind: "db_error", detail: error.message };
+        if (error) return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
         saved = (data as unknown[] | null)?.[0];
         if (saved || !parsed.update.webSearch) break;
     }

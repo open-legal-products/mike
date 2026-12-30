@@ -34,6 +34,16 @@ export function sendsAuthMail(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.AUTH_DRIVER?.trim().toLowerCase() === "builtin" && Boolean(env.SMTP_HOST?.trim());
 }
 
+/**
+ * `SIGN_IN_URL`: where the API reaches a sign-in process (src/signIn.ts), or
+ * null when it signs people in itself. Counts only with DB_ACCESS_MODE=user,
+ * so that turning the mode off takes one setting.
+ */
+export function signInUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (env.DB_ACCESS_MODE?.trim().toLowerCase() !== "user") return null;
+  return env.SIGN_IN_URL?.trim().replace(/\/+$/, "") || null;
+}
+
 /** What is wrong with the setting, for the startup check. An unusable DB_DRIVER is reported by the database's own. */
 export function authConfigurationErrors(env: NodeJS.ProcessEnv = process.env): string[] {
   try {
