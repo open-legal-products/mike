@@ -7,7 +7,12 @@ import type { WorkbookInstance } from "@fortune-sheet/react";
 import type { Cell, Sheet } from "@fortune-sheet/core";
 import "./fortuneSheet.css";
 import { useFetchDocxBytes } from "@/app/hooks/useFetchDocxBytes";
+import { readUses1904Dates } from "@/app/lib/spreadsheetDateSystem";
 import { normalizeSpreadsheetImages } from "@/app/lib/spreadsheetImages";
+import {
+    applyNumberFormats,
+    hasFormattedNumbers,
+} from "@/app/lib/spreadsheetNumberFormats";
 import {
     SpreadsheetWorkbook,
     type SpreadsheetSession,
@@ -243,6 +248,22 @@ function applyExcelTextOverflow(sheets: LuckyExcelSheet[]): void {
 }
 
 /**
+ * Give formatted cells their Excel display text. If the formatter cannot be
+ * loaded, the sheets are left unchanged and show their stored numbers.
+ */
+async function formatNumbers(
+    bytes: ArrayBuffer,
+    sheets: LuckyExcelSheet[],
+): Promise<void> {
+    // Fortune-sheet touches browser-only APIs while loading.
+    const [formatter, uses1904] = await Promise.all([
+        import("@fortune-sheet/core").catch(() => null),
+        readUses1904Dates(bytes),
+    ]);
+    if (formatter) applyNumberFormats(sheets, formatter, uses1904);
+}
+
+/**
  * Tint a row/column header cell gray via Fortune-sheet's own header render
  * hooks. Fortune-sheet paints the header labels (A/B/C, 1/2/3) onto the grid
  * canvas with a white fill and dark text; we lay a translucent gray over that
@@ -393,6 +414,13 @@ function SpreadsheetSourceView({
             window.clearTimeout(timer);
             setError("unreadable");
         }
+        function finish(parsed: LuckyExcelSheet[]) {
+            if (cancelled || settled) return;
+            settled = true;
+            window.clearTimeout(timer);
+            setSheets(parsed as unknown as Sheet[]);
+            setWorkbookGeneration((generation) => generation + 1);
+        }
 
         try {
             const file = new File([bytes], "spreadsheet.xlsx");
@@ -408,10 +436,13 @@ function SpreadsheetSourceView({
                     for (const sheet of exportJson.sheets) {
                         sheet.images = normalizeSpreadsheetImages(sheet.images);
                     }
-                    settled = true;
-                    window.clearTimeout(timer);
-                    setSheets(exportJson.sheets as unknown as Sheet[]);
-                    setWorkbookGeneration((generation) => generation + 1);
+                    if (!hasFormattedNumbers(exportJson.sheets)) {
+                        finish(exportJson.sheets);
+                        return;
+                    }
+                    formatNumbers(bytes, exportJson.sheets)
+                        .then(() => finish(exportJson.sheets))
+                        .catch(fail);
                 } catch {
                     fail();
                 }
