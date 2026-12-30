@@ -293,6 +293,10 @@ describe("the Compose database settings", () => {
       expect(() => validateWorkerConfiguration(env)).not.toThrow();
     });
 
+    it("tells the sign-in process it has no worker, so a route that needs a data login refuses and does not fail", () => {
+      expect(started("sign-in", ["sign-in"]).env.WORKERS_MODE).toBe("none");
+    });
+
     it("has the owner register the session secret before any process that needs it starts", () => {
       const { env } = started("user-mode-setup", ["bootstrap"]);
       expect(env.AUTH_SESSION_SECRET).toBe(fromFiles.AUTH_SESSION_SECRET);

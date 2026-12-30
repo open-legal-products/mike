@@ -743,6 +743,9 @@ services:
       DB_DRIVER: ""
       AUTH_DRIVER: builtin
       DB_ACCESS_MODE: user
+      # It runs no worker and holds no login for data, which is how the routes
+      # that need one know to refuse (403) and not fail.
+      WORKERS_MODE: none
       MIKE_AUTH_DATABASE_URL: ${MIKE_POSTGRES_IMAGE:+postgres://mike_auth:${MIKE_DB_AUTH_PASSWORD}@db:5432/postgres}
       MIKE_ACCOUNTS_DATABASE_URL: ${MIKE_POSTGRES_IMAGE:+postgres://mike_accounts:${MIKE_DB_ACCOUNTS_PASSWORD}@db:5432/postgres}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
