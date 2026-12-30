@@ -1,3 +1,4 @@
+import { log } from "../../log";
 import type { Connections } from "./pool";
 
 /**
@@ -191,6 +192,7 @@ select
    where n.nspname = 'authz' and p.proname = 'begin_request') as installed,
   pg_catalog.has_database_privilege(current_user, pg_catalog.current_database(), 'TEMP')
     or pg_catalog.has_database_privilege('authenticated', pg_catalog.current_database(), 'TEMP') as temporary,
+  (select rolconnlimit from pg_catalog.pg_roles where rolname = current_user) as connection_limit,
   pg_catalog.current_setting('row_security') as row_security`;
 
 const UTC = new Set(["UTC", "ETC/UTC", "GMT", "ETC/GMT", "UCT", "ETC/UCT", "ZULU"]);
@@ -320,6 +322,12 @@ async function userProblems(connections: Connections, name: string, useAnother: 
     problems.push("it may make temporary tables and types, which a function that acts as the owner would find before the real ones; run backend/scripts/plain-postgres-prelude.sql again with mike_user_password, as the database's owner, or: revoke temporary on database <name> from public");
   }
   if (user.row_security !== "on") problems.push(`its row_security setting is off; run: alter role ${name} reset row_security`);
+  // Not a refusal: the login works. But it is the one login whose URL the API
+  // holds, and without a limit whoever has that URL can take every connection
+  // the server has, for every other login too.
+  if (problems.length === 0 && Number(user.connection_limit) < 0) {
+    log.warn("db", "The login requests act on has no connection limit. Run backend/scripts/plain-postgres-prelude.sql again with mike_user_password, as the database's owner, or: alter role <login> connection limit <n>");
+  }
   return problems;
 }
 

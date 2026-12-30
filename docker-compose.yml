@@ -333,6 +333,7 @@ services:
       MIKE_DB_APP_PASSWORD: ${MIKE_DB_APP_PASSWORD:-}
       MIKE_DB_ACCOUNTS_PASSWORD: ${MIKE_DB_ACCOUNTS_PASSWORD:-}
       MIKE_DB_USER_PASSWORD: ${MIKE_DB_USER_PASSWORD:-}
+      MIKE_DB_USER_CONNECTION_LIMIT: ${MIKE_DB_USER_CONNECTION_LIMIT:-}
     entrypoint: ["bash", "-c"]
     # An image from before the built-in sign-in has no such files. Its backend
     # could not use this database either, so say so here.

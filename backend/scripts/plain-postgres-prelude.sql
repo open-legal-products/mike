@@ -30,6 +30,12 @@
 --                           request's statements run on where requests act as
 --                           their user (DB_ACCESS_MODE=user). Leave it out
 --                           otherwise.
+--   mike_user_connection_limit  optional, with mike_user_password: how many
+--                           connections that login may hold at once, 60 when
+--                           left out. Every process that holds its URL (the
+--                           API, the sign-in process, the storage broker)
+--                           opens up to MIKE_DATABASE_POOL_MAX of them, ten
+--                           unless set.
 --   mike_app_opens_later    optional: leave mike_app open or closed as it is, and
 --                           a new one closed. compose-db-roles.sh opens it, after
 --                           the migrations.
@@ -188,6 +194,15 @@ alter role mike_user set search_path = public;
 alter role mike_user set timezone = 'UTC';
 alter role mike_user reset row_security;
 grant authenticated to mike_user;
+-- Its URL is the one the API holds. Without a limit, whoever has that URL
+-- could hold every connection the server allows, and nobody else would get
+-- one. With it, what such a holder can exhaust is this login's own share.
+\if :{?mike_user_connection_limit}
+\else
+\set mike_user_connection_limit 60
+\endif
+select format('alter role mike_user connection limit %s', (:'mike_user_connection_limit')::integer)
+\gexec
 -- Nor may it make anything, not even for the length of a connection: a
 -- temporary table or type is looked for before the ones a function that acts
 -- as the owner names without their schema. Every role has that right on a

@@ -421,6 +421,7 @@ is "mike_user bypasses nothing, owns nothing, and is a member of authenticated a
         rolsuper or rolcreaterole or rolcreatedb or rolreplication or rolbypassrls
         or exists (select from pg_auth_members m where m.member = r.oid and m.roleid <> 'authenticated'::regrole)
         or exists (select from pg_shdepend d where d.refclassid = 'pg_authid'::regclass and d.refobjid = r.oid and d.deptype = 'o'))")" 1
+is "and may hold sixty connections at once, not every one the server has" "$(sql "$DATABASE_URL" "select rolconnlimit from pg_roles where rolname = 'mike_user'")" 60
 has "MIKE_USER_DATABASE_URL cannot read the application's tables" "$(sql "$MIKE_USER_DATABASE_URL" 'select * from public.projects')" "permission denied for table projects"
 has "and as authenticated it is nobody before the database has looked a session up, whatever it claims" \
     "$(sql "$MIKE_USER_DATABASE_URL" "begin; set local role authenticated; select set_config('request.jwt.claims', '{\"sub\":\"00000000-0000-4000-8000-000000000001\"}', true) is not null; select authz.uid()")" \
