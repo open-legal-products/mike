@@ -8,6 +8,8 @@ the rules that keep the layers honest, and the test that enforces them.
 backend/src/
 ├── app.ts                 Express app: middleware, rate limits, mounts one router per module
 ├── index.ts               HTTP entrypoint
+├── httpShell.ts           what every HTTP process puts in front of its routes: headers, CORS, the sign-in limits
+├── signIn.ts, signInApp.ts  the sign-in process: the `/auth` router alone (docs/deployment.md, "Sign-in as its own process")
 ├── workerRuntime.ts       queue workers entrypoint (imports modules through facades)
 ├── middleware/            request plumbing (auth, trusted origin) — depends on lib/ only
 ├── modules/<domain>/      one directory per HTTP surface (see "Module anatomy")
