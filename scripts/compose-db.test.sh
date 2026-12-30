@@ -378,9 +378,9 @@ if [ "$half" = both ] || [ "$half" = old ]; then
     setup_secrets
     [[ "$(sed -n 's/^SUPABASE_GATE_SECRET=//p' "$WORK/mike/.env")" =~ ^[0-9a-f]{64}$ ]] || fail "setup:secrets made no gate secret"
     up
-    compose logs --no-color db-init | grep -q 'Gate key registered' || fail "db-init did not register the gate secret"
+    compose logs --no-color db-init | grep 'Gate key registered' >/dev/null || fail "db-init did not register the gate secret"
     flow check
-    ! compose logs --no-color backend | grep -q 'refused SUPABASE_GATE_SECRET' || fail "the database refused the gate secret"
+    ! compose logs --no-color backend | grep 'refused SUPABASE_GATE_SECRET' >/dev/null || fail "the database refused the gate secret"
     ok "one setting and setup:secrets: db-init registered the gate secret, and the same account reads and writes its data"
     compose down -v >/dev/null 2>&1
 fi
