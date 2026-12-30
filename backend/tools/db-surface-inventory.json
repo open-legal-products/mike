@@ -1,26 +1,26 @@
 {
   "generatedBy": "backend/tools/db-surface-inventory.mjs",
   "handleMembers": {
-    "from": 677,
+    "from": 660,
     "rpc": 207
   },
   "builderMethods": {
     "verbs": {
-      "delete": 87,
-      "insert": 41,
-      "select": 496,
-      "update": 127,
-      "upsert": 15
+      "delete": 81,
+      "insert": 39,
+      "select": 486,
+      "update": 125,
+      "upsert": 12
     },
     "filters": {
-      "eq": 855,
+      "eq": 833,
       "filter": 10,
       "gt": 8,
       "gte": 3,
       "ilike": 1,
-      "in": 160,
+      "in": 159,
       "is": 71,
-      "lt": 21,
+      "lt": 20,
       "lte": 7,
       "neq": 12,
       "not": 20,
@@ -28,17 +28,17 @@
     },
     "modifiers": {
       "limit": 33,
-      "maybeSingle": 141,
-      "order": 68,
+      "maybeSingle": 138,
+      "order": 67,
       "range": 12,
-      "single": 81,
+      "single": 79,
       "throwOnError": 1
     }
   },
   "options": {
     "order.ascending=false": 22,
     "order.ascending=q.sortDirection === \"asc\"": 1,
-    "order.ascending=true": 42,
+    "order.ascending=true": 41,
     "order.nullsFirst=false": 2,
     "select.count=exact": 3,
     "select.head=true": 2,
@@ -50,12 +50,10 @@
     "job_id,memory_file_id": 1,
     "org_id": 1,
     "org_id,provider": 1,
-    "playbook_id,shared_with_email": 1,
-    "playbook_id,user_id": 2,
+    "playbook_id,user_id": 1,
     "project_id": 1,
-    "project_id,user_id": 2,
-    "skill_id,shared_with_email": 1,
-    "skill_id,user_id": 2,
+    "project_id,user_id": 1,
+    "skill_id,user_id": 1,
     "tabular_review_id,email": 1,
     "user_id": 2,
     "user_id,client_document_id": 1,
@@ -67,9 +65,9 @@
     "active_org_members": 1,
     "api_key_usage_daily": 2,
     "audit_events": 6,
-    "auth_handoff_tickets": 3,
-    "chat_access_grants": 9,
-    "chat_messages": 18,
+    "auth_handoff_tickets": 1,
+    "chat_access_grants": 8,
+    "chat_messages": 17,
     "chat_subagent_runs": 4,
     "chats": 23,
     "courtlistener_citation_index": 2,
@@ -87,7 +85,7 @@
     "memory_conversation_activity": 1,
     "memory_conversation_turn_leases": 1,
     "memory_files": 12,
-    "mike_skill_assets": 4,
+    "mike_skill_assets": 2,
     "mike_skills": 9,
     "org_api_keys": 12,
     "org_departure_archives": 2,
@@ -97,19 +95,19 @@
     "org_router_models": 1,
     "organizations": 19,
     "playbook_imports": 15,
-    "playbook_org_access_overrides": 8,
+    "playbook_org_access_overrides": 6,
     "playbook_runs": 16,
-    "playbook_shares": 11,
+    "playbook_shares": 9,
     "playbook_sources": 7,
     "playbooks": 26,
     "project_access_grants": 9,
-    "project_org_access_overrides": 10,
+    "project_org_access_overrides": 8,
     "project_subfolders": 18,
     "projects": 24,
     "quick_actions": 6,
-    "skill_open_source_submissions": 6,
-    "skill_org_access_overrides": 7,
-    "skill_shares": 9,
+    "skill_open_source_submissions": 3,
+    "skill_org_access_overrides": 5,
+    "skill_shares": 7,
     "skills": 25,
     "tabular_cells": 27,
     "tabular_review_access_grants": 8,
@@ -129,7 +127,7 @@
     "user_mcp_connectors": 11,
     "user_mcp_oauth_tokens": 1,
     "user_mcp_tool_audit_logs": 1,
-    "user_profiles": 43,
+    "user_profiles": 41,
     "user_router_models": 2,
     "word_chat_messages": 14,
     "word_chats": 10,
@@ -137,9 +135,9 @@
     "word_documents": 4
   },
   "selects": {
-    "distinct": 254,
+    "distinct": 252,
     "withoutColumns": 0,
-    "star": 95,
+    "star": 94,
     "embedded": {
       "document_versions: text_revision,document_version_texts(extractor_version,source_revision,status,text_content,textless_page_count)": [
         "src/lib/documentTextCache.ts"
@@ -379,9 +377,7 @@
       "memory_files: id,epoch",
       "memory_files: project_id,content",
       "memory_files: project_id,enabled",
-      "mike_skill_assets: filename,file_type,storage_path,size_bytes",
       "mike_skill_assets: id,filename,file_type,size_bytes,created_at",
-      "mike_skill_assets: id,filename,file_type,storage_path",
       "mike_skill_assets: id,mike_skill_id,filename,file_type,size_bytes,created_at",
       "mike_skills: *",
       "mike_skills: id",
@@ -457,7 +453,6 @@
       "playbook_imports: id,status,stage,error,filename,requested_name,playbook_id,started_at,completed_at,updated_at",
       "playbook_imports: id,status,started_at,updated_at,target_updated_at",
       "playbook_imports: id,tabular_review_id",
-      "playbook_org_access_overrides: id",
       "playbook_org_access_overrides: id,user_id,role,assigned_by,created_at,updated_at",
       "playbook_org_access_overrides: id,user_id,role,created_at",
       "playbook_org_access_overrides: playbook_id,role",
@@ -547,7 +542,6 @@
       "project_access_grants: project_id",
       "project_access_grants: role",
       "project_access_grants: skill_id",
-      "project_org_access_overrides: id",
       "project_org_access_overrides: id,user_id,role,assigned_by,created_at,updated_at",
       "project_org_access_overrides: id,user_id,role,created_at",
       "project_org_access_overrides: project_id",
@@ -611,7 +605,6 @@
       "skill_open_source_submissions: id,provider,settings,enabled,created_at,updated_at",
       "skill_open_source_submissions: id,status,submitted_at,updated_at,reviewed_at",
       "skill_open_source_submissions: id,tabular_review_id",
-      "skill_org_access_overrides: id",
       "skill_org_access_overrides: id,user_id,role,assigned_by,created_at,updated_at",
       "skill_org_access_overrides: id,user_id,role,created_at",
       "skill_org_access_overrides: project_id,role",
@@ -1913,13 +1906,15 @@
     "lookup_profiles_by_emails": {
       "calls": 1,
       "args": [
-        "p_emails"
+        "p_emails",
+        "p_with_photo"
       ]
     },
     "lookup_profiles_by_ids": {
       "calls": 1,
       "args": [
-        "p_user_ids"
+        "p_user_ids",
+        "p_with_photo"
       ]
     },
     "merge_user_response_style": {
@@ -2746,28 +2741,20 @@
   },
   "responseFields": {
     "count": 3,
-    "data": 527,
-    "error": 700,
+    "data": 518,
+    "error": 685,
     "status": 6
   },
   "errorFields": {
     "cause": 6,
-    "code": 85,
+    "code": 44,
     "details": 1,
     "hint": 1,
-    "message": 124,
+    "message": 76,
     "name": 4,
     "status": 2
   },
   "errorCodes": {
-    "22023": [
-      "src/lib/contentAccess.ts",
-      "src/lib/projectAccess.ts",
-      "src/modules/playbooks/playbooks.sharing.ts",
-      "src/modules/playbooks/playbooks.sources.ts",
-      "src/modules/skills/skills.sharing.ts",
-      "src/modules/skills/skills.submissions.ts"
-    ],
     "23503": [
       "src/modules/uploads/uploads.processing.ts"
     ],
@@ -2776,11 +2763,7 @@
       "src/modules/playbooks/playbooks.operations.ts"
     ],
     "23514": [
-      "src/application/accounts/deleteAccount.ts",
-      "src/lib/orgs.ts",
-      "src/modules/orgs/orgs.lifecycle.ts",
-      "src/modules/orgs/orgs.privateContent.ts",
-      "src/modules/orgs/orgs.retention.ts"
+      "src/application/accounts/deleteAccount.ts"
     ],
     "28000": [
       "src/lib/db/index.ts"
@@ -2791,17 +2774,7 @@
     "42501": [
       "src/jobs/authAdmin.ts",
       "src/lib/auth/databaseSession.ts",
-      "src/lib/orgs.ts",
-      "src/lib/projectAccess.ts",
-      "src/lib/sessionOver.ts",
-      "src/lib/storageBroker/authorizer.ts",
-      "src/middleware/auth.ts",
-      "src/modules/orgs/orgs.lifecycle.ts",
-      "src/modules/orgs/orgs.privateContent.ts",
-      "src/modules/orgs/orgs.retention.ts",
-      "src/modules/playbooks/playbooks.sharing.ts",
-      "src/modules/tabular/tabular.reviews.ts",
-      "src/modules/user/user.profile.operations.ts"
+      "src/lib/databaseRefusals.ts"
     ],
     "42703": [
       "src/lib/auth/verify.ts",
@@ -2851,13 +2824,6 @@
       "src/lib/observability/pollFailureGate.ts",
       "src/modules/chat/engine/tools/documentSearchErrors.ts"
     ],
-    "22P02": [
-      "src/lib/dbq/exportJob.ts",
-      "src/lib/orgs.ts",
-      "src/modules/orgs/orgs.lifecycle.ts",
-      "src/modules/orgs/orgs.privateContent.ts",
-      "src/modules/orgs/orgs.retention.ts"
-    ],
     "28P01": [
       "src/lib/db/index.ts"
     ],
@@ -2884,14 +2850,7 @@
       "src/lib/observability/pollFailureGate.ts"
     ],
     "P0002": [
-      "src/lib/orgs.ts",
-      "src/modules/documents/documents.reviewPublication.ts",
-      "src/modules/orgs/orgs.lifecycle.ts",
-      "src/modules/orgs/orgs.privateContent.ts",
-      "src/modules/orgs/orgs.retention.ts",
-      "src/modules/skills/skills.sharing.ts",
-      "src/modules/skills/skills.submissions.ts",
-      "src/modules/uploads/uploads.processing.ts"
+      "src/modules/documents/documents.reviewPublication.ts"
     ],
     "PGRST000": [
       "src/lib/observability/pollFailureGate.ts"
@@ -2945,7 +2904,7 @@
       "src/lib/observability/pollFailureGate.ts"
     ],
     "at least one owner": [
-      "src/lib/orgs.ts"
+      "src/lib/dbRefusal.ts"
     ],
     "custom_instructions": [
       "src/modules/user/user.customInstructions.ts"
@@ -2998,6 +2957,9 @@
     ],
     "mfa_on_login": [
       "src/modules/user/user.profile.storage.ts"
+    ],
+    "mfa_verification_required": [
+      "src/lib/dbRefusal.ts"
     ],
     "onboarding_version": [
       "src/modules/user/user.profile.storage.ts"
@@ -3096,6 +3058,26 @@
       "kind": "error code outside a comparison",
       "at": "src/lib/auth/builtin/errors.ts:71",
       "detail": "23503 in \"23503\": sessionOver"
+    },
+    {
+      "kind": "error code outside a comparison",
+      "at": "src/lib/dbRefusal.ts:12",
+      "detail": "22023 in \"22023\": \"validation\""
+    },
+    {
+      "kind": "error code outside a comparison",
+      "at": "src/lib/dbRefusal.ts:13",
+      "detail": "42501 in \"42501\": \"forbidden\""
+    },
+    {
+      "kind": "error code outside a comparison",
+      "at": "src/lib/dbRefusal.ts:15",
+      "detail": "22P02 in \"22P02\": \"invalid_id\""
+    },
+    {
+      "kind": "error code outside a comparison",
+      "at": "src/lib/dbRefusal.ts:16",
+      "detail": "23514 in \"23514\": \"conflict\""
     },
     {
       "kind": "order() column",
