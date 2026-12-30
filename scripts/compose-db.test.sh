@@ -10,9 +10,10 @@
 #   4. The backend's login: closed while a migration that failed is still to run,
 #      and left alone by a start that runs none.
 #   5. A new install where requests act as their user (docs/deployment.md,
-#      "Sign-in as its own process"): the API, sign-in and the worker each in a
-#      container of their own, and the API started with no login to the data or
-#      the accounts and no session secret.
+#      "Acting as the signed-in user"), turned on by the one line MIKE_USER_MODE=1:
+#      the API, sign-in, the worker and the storage broker each in a container of
+#      their own, and the API started with no login to the data or the accounts,
+#      no session secret and no key to the stored files.
 #
 # On each, somebody signs up through the mailed link, logs in, and has a worker
 # run a job; after every change the same account and data have to be there.
@@ -43,7 +44,8 @@ export SUPABASE_PUBLIC_URL="http://localhost:$GATEWAY_PORT" SENTRY_DISABLED=true
 export API_URL="http://localhost:$BACKEND_PORT" MAIL_URL="http://localhost:$MAILPIT_PORT" STATE="$WORK/account.json"
 # Any of these in the shell would win over the .env files under test.
 unset MIKE_POSTGRES_IMAGE SUPABASE_REPLICAS MIKE_DB_OWNER_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD MIKE_DB_USER_PASSWORD MIKE_USER_DATABASE_URL \
-    MIKE_AUTH_DATABASE_URL MIKE_ACCOUNTS_DATABASE_URL AUTH_SESSION_SECRET MIKE_DATABASE_URL DB_DRIVER AUTH_DRIVER DATABASE_URL COMPOSE_FILE COMPOSE_PROFILES
+    MIKE_AUTH_DATABASE_URL MIKE_ACCOUNTS_DATABASE_URL AUTH_SESSION_SECRET MIKE_DATABASE_URL DB_DRIVER AUTH_DRIVER DATABASE_URL COMPOSE_FILE COMPOSE_PROFILES \
+    MIKE_USER_MODE WORKERS_MODE DB_ACCESS_MODE SIGN_IN_URL STORAGE_BROKER_URL STORAGE_ACCESS_KEY STORAGE_SECRET_KEY S3_PUBLIC_ENDPOINT_URL R2_PUBLIC_ENDPOINT_URL
 
 step() { printf '\n== %s\n' "$*"; }
 ok() { printf '  ok  %s\n' "$*"; }
@@ -54,7 +56,7 @@ cleanup() {
     local status=$?
     if [ "$status" != 0 ] && [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
         echo "--- the end of the logs" >&2
-        compose logs --no-color --tail 25 db-guard db db-roles auth db-init skill-sync session-secret sign-in worker backend >&2 || true
+        compose logs --no-color --tail 25 db-guard db db-roles auth db-init skill-sync user-mode-setup sign-in storage-broker user-mode-worker backend >&2 || true
     fi
     for name in "mike-compose-new-$$" "mike-compose-old-$$" "mike-compose-user-$$"; do
         docker compose -p "$name" down -v --remove-orphans >/dev/null 2>&1 || true
@@ -188,6 +190,11 @@ if [ "$half" = both ] || [ "$half" = new ]; then
     up
     runs_on postgres
     flow create
+    flow files
+    # Its password is made with the others, and nothing is made of it.
+    [ -n "$(sed -n 's/^MIKE_DB_USER_PASSWORD=//p' "$WORK/mike/.env")" ] || fail "setup:secrets made no password for the login requests act on"
+    [ "$(sql "select count(*) from pg_roles where rolname = 'mike_user'")" = 0 ] || fail "the login requests act on exists without MIKE_USER_MODE"
+    [ -z "$(compose ps -a -q sign-in storage-broker user-mode-worker user-mode-setup)" ] || fail "a container of MIKE_USER_MODE exists without it"
 
     step "Starting it again, with new passwords for the backend"
     for name in MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD; do
@@ -349,11 +356,27 @@ if [ "$half" = both ] || [ "$half" = old ]; then
         up_refused db-guard "stays on Supabase's sign-in and data API"
     done
 
+    step "MIKE_USER_MODE on that install"
+    { cat "$WORK/env"; echo MIKE_USER_MODE=1; } >"$WORK/mike/.env"
+    up_refused user-mode-setup 'MIKE_USER_MODE is for an install on plain Postgres'
+    [ -z "$(compose ps -q --status running sign-in storage-broker user-mode-worker)" ] || fail "something of the mode was started all the same"
+
     step "Its own .env again"
     cp "$WORK/env" "$WORK/mike/.env"
     up
     runs_on supabase
     flow check
+
+    # docs/deployment.md, "Turning it on": this kind's own way to the mode.
+    step "Requests acting as their user on that install"
+    echo DB_ACCESS_MODE=user >>"$WORK/mike/.env"
+    setup_secrets
+    [[ "$(sed -n 's/^SUPABASE_GATE_SECRET=//p' "$WORK/mike/.env")" =~ ^[0-9a-f]{64}$ ]] || fail "setup:secrets made no gate secret"
+    up
+    compose logs --no-color db-init | grep -q 'Gate key registered' || fail "db-init did not register the gate secret"
+    flow check
+    ! compose logs --no-color backend | grep -q 'refused SUPABASE_GATE_SECRET' || fail "the database refused the gate secret"
+    ok "one setting and setup:secrets: db-init registered the gate secret, and the same account reads and writes its data"
     compose down -v >/dev/null 2>&1
 fi
 
@@ -371,29 +394,55 @@ if [ "$half" = both ] || [ "$half" = user ]; then
 
     step "A new install where requests act as their user"
     setup_secrets
-    printf '\nCOMPOSE_PROFILES=user-mode\nMIKE_DB_USER_PASSWORD=%s\nWORKERS_MODE=none\nDB_ACCESS_MODE=user\nSIGN_IN_URL=http://sign-in:3003\n' \
-        "$(openssl rand -hex 24)" >>"$WORK/mike/.env"
+    cp "$WORK/mike/.env" "$WORK/env-off"
+    printf '\nMIKE_USER_MODE=1\n' >>"$WORK/mike/.env"
+    [ "$(diff "$WORK/env-off" "$WORK/mike/.env" | grep -c '^[<>] .')" = 1 ] || fail "the mode took more than one line"
     up
-    for service in sign-in worker; do
+    for service in sign-in user-mode-worker storage-broker; do
         [ -n "$(compose ps -q --status running "$service")" ] || fail "$service is not running"
     done
-    [ "$(compose ps -a --format '{{.ExitCode}}' session-secret)" = 0 ] || fail "the session secret was not registered"
-    ok "sign-in and the worker run in containers of their own"
+    [ "$(compose ps -a --format '{{.ExitCode}}' user-mode-setup)" = 0 ] || fail "the session secret was not registered"
+    ok "one line: sign-in, the worker and the storage broker run in containers of their own"
 
     step "What the API was started with"
     held backend 'dist/index\.js' >"$WORK/api-names"
     grep -qx MIKE_USER_DATABASE_URL "$WORK/api-names" || { cat "$WORK/api-names" >&2; fail "could not read the API's environment, or it has no login at all"; }
     for name in MIKE_DATABASE_URL MIKE_AUTH_DATABASE_URL MIKE_ACCOUNTS_DATABASE_URL AUTH_SESSION_SECRET AUTH_HANDOFF_ENCRYPTION_SECRET \
-        MIKE_DB_OWNER_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD SUPABASE_SECRET_KEY DATABASE_URL PGPASSWORD; do
+        MIKE_DB_OWNER_PASSWORD MIKE_DB_APP_PASSWORD MIKE_DB_AUTH_PASSWORD MIKE_DB_ACCOUNTS_PASSWORD SUPABASE_SECRET_KEY DATABASE_URL PGPASSWORD \
+        S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY STORAGE_ACCESS_KEY STORAGE_SECRET_KEY DOWNLOAD_SIGNING_SECRET STORAGE_FS_ROOT; do
         ! grep -qx "$name" "$WORK/api-names" || fail "the API holds $name"
     done
+    # By value too: the bucket's secret under no name at all. This shell is
+    # given the container's own environment, so it has the value to look for.
+    found=$(compose exec -T backend sh -c '[ -n "$STORAGE_SECRET_KEY" ] || { echo "no secret to look for"; exit 0; }
+        for p in /proc/[0-9]*; do
+            if tr "\0" " " <"$p/cmdline" 2>/dev/null | grep -q "node .*dist/index\.js"; then
+                tr "\0" "\n" <"$p/environ" | grep -F "$STORAGE_SECRET_KEY" | sed "s/=.*//" | sed "s/^/held as /"
+                echo looked
+            fi
+        done')
+    [ -n "$found" ] && ! printf '%s\n' "$found" | grep -qvx looked || fail "the API holds the bucket's secret: $found"
     held sign-in 'dist/signIn\.js' >"$WORK/sign-in-names"
     grep -qx AUTH_SESSION_SECRET "$WORK/sign-in-names" || fail "could not read the sign-in process's environment"
     ! grep -qx MIKE_DATABASE_URL "$WORK/sign-in-names" || fail "the sign-in process holds the login to the data"
-    held worker 'dist/worker\.js' >"$WORK/worker-names"
+    held user-mode-worker 'dist/worker\.js' >"$WORK/worker-names"
     grep -qx MIKE_DATABASE_URL "$WORK/worker-names" || fail "could not read the worker's environment"
     ! grep -qx AUTH_SESSION_SECRET "$WORK/worker-names" || fail "the worker holds the session secret"
-    ok "the API holds its user login and nothing that reads past row-level security or begins a session"
+    held storage-broker 'dist/storageBroker\.js' >"$WORK/broker-names"
+    grep -qx S3_SECRET_ACCESS_KEY "$WORK/broker-names" && grep -qx DOWNLOAD_SIGNING_SECRET "$WORK/broker-names" || fail "could not read the storage broker's environment, or it has no key"
+    for name in MIKE_DATABASE_URL MIKE_AUTH_DATABASE_URL MIKE_ACCOUNTS_DATABASE_URL AUTH_SESSION_SECRET MIKE_DB_OWNER_PASSWORD USER_API_KEYS_ENCRYPTION_SECRET; do
+        ! grep -qx "$name" "$WORK/broker-names" || fail "the storage broker holds $name"
+    done
+    ok "the API holds its user login and nothing that reads past row-level security, begins a session or opens a stored file"
+    # Sign-in believes what its caller says of the visitor's address, and the
+    # broker serves whoever brings a session: only the backend may call either.
+    reaches() { compose exec -T "$1" node -e "fetch('$2', { signal: AbortSignal.timeout(4000) }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"; }
+    reaches backend http://storage-broker:3002/healthz && reaches backend http://sign-in:3003/health || fail "the backend does not reach sign-in or the storage broker"
+    for target in http://storage-broker:3002/healthz http://sign-in:3003/health; do
+        ! reaches user-mode-worker "$target" || fail "the worker reaches $target"
+    done
+    reaches user-mode-worker http://backend:3001/health || fail "this check shows nothing: the worker reaches nothing at all"
+    ok "the backend reaches sign-in and the storage broker; the worker reaches neither"
     is_connected mike_user
     [ "$(sql "select has_database_privilege('mike_user', current_database(), 'TEMP')
         or has_schema_privilege('mike_user', 'auth', 'USAGE') or pg_has_role('mike_user', 'service_role', 'member')")" = f ] ||
@@ -410,28 +459,40 @@ if [ "$half" = both ] || [ "$half" = user ]; then
     [ "$(sql "select authz.session_max_seconds()")" = 1209600 ] || fail "AUTH_SESSION_MAX_DAYS was not registered with the database"
     ok "its login holds 60 connections at most, or the number .env gives; the database ends sessions at the age .env gives"
 
-    step "Signing up, a job, and logging in again"
+    step "Signing up, a job, a file, and logging in again"
     flow create
     # Now that somebody has signed in: the sign-in process connects when it is asked.
     runs_on postgres
     flow check
+    flow files
+    [ "$(compose logs --no-color --no-log-prefix storage-broker | grep -c 'Storage broker listening')" -ge 1 ] || fail "the storage broker did not start"
 
-    # The mode is the one switch: with it off, the same containers run and the
-    # backend signs people in and reaches the data itself, as an install
-    # without any of this does.
+    # The line is the switch. Without it the containers of the mode are gone and
+    # the backend signs people in and reaches the data and the files itself, as
+    # an install that never had it does.
     step "Turning the mode off, and on again"
-    sed -i.bak 's/^DB_ACCESS_MODE=user$/DB_ACCESS_MODE=service/' "$WORK/mike/.env"
+    grep -v '^MIKE_USER_MODE=' "$WORK/mike/.env" >"$WORK/env-without" && cp "$WORK/env-without" "$WORK/mike/.env"
     up
     held backend 'dist/index\.js' >"$WORK/api-names"
-    grep -qx MIKE_DATABASE_URL "$WORK/api-names" && grep -qx AUTH_SESSION_SECRET "$WORK/api-names" || fail "with the mode off, the API was not given its own logins"
-    compose logs --no-color --no-log-prefix backend | grep -q 'SIGN_IN_URL is not used while DB_ACCESS_MODE is not user' || fail "the backend did not say that it signs people in itself"
+    grep -qx MIKE_DATABASE_URL "$WORK/api-names" && grep -qx AUTH_SESSION_SECRET "$WORK/api-names" && grep -qx S3_SECRET_ACCESS_KEY "$WORK/api-names" ||
+        fail "with the mode off, the API was not given its own logins and keys"
+    ! grep -qx 'DB_ACCESS_MODE\|SIGN_IN_URL\|STORAGE_BROKER_URL' "$WORK/api-names" || fail "with the mode off, the API still has a setting of the mode"
+    [ -z "$(compose ps -q sign-in storage-broker user-mode-worker)" ] || fail "with the mode off, a container of the mode is still there"
     flow check
-    sed -i.bak 's/^DB_ACCESS_MODE=service$/DB_ACCESS_MODE=user/' "$WORK/mike/.env"
+    flow files
+    echo MIKE_USER_MODE=1 >>"$WORK/mike/.env"
     up
     held backend 'dist/index\.js' >"$WORK/api-names"
-    ! grep -qx MIKE_DATABASE_URL "$WORK/api-names" || fail "back in the mode, the API still holds the login to the data"
+    ! grep -qx 'MIKE_DATABASE_URL\|S3_SECRET_ACCESS_KEY' "$WORK/api-names" || fail "back in the mode, the API still holds the login to the data or the bucket's key"
     flow check
-    ok "off: the backend holds its own logins and serves the same account and data; on again: it holds neither"
+    flow files
+    ok "off: the backend holds its own logins and keys and serves the same account, data and files; on again: it holds none"
+
+    step "The mode with a worker asked for inside the backend"
+    echo WORKERS_MODE=thread >>"$WORK/mike/.env"
+    up_refused user-mode-setup 'WORKERS_MODE=thread in .env'
+    grep -v '^WORKERS_MODE=' "$WORK/mike/.env" >"$WORK/env-without" && cp "$WORK/env-without" "$WORK/mike/.env"
+    up
 
     step "A session ended at the database"
     sql "delete from auth.sessions" >/dev/null

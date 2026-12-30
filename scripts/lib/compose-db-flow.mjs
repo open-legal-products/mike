@@ -3,6 +3,7 @@
 //
 //   node scripts/lib/compose-db-flow.mjs create   # sign up through the mailed link, and make some data
 //   node scripts/lib/compose-db-flow.mjs check    # log in again, and find it
+//   node scripts/lib/compose-db-flow.mjs files    # upload a file as the browser does, and download it
 //   node scripts/lib/compose-db-flow.mjs ended    # the session it kept is over, as an expired one is
 //   node scripts/lib/compose-db-flow.mjs delete   # log in and ask for the account's deletion
 //
@@ -111,6 +112,80 @@ async function exportAccount(project) {
   done("a worker ran a job (an export)");
 }
 
+/** A one-page PDF, with the offsets its cross-reference table needs. */
+function pdf(text) {
+  const stream = `BT /F1 18 Tf 72 720 Td (${text}) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets = objects.map((object, index) => {
+    const at = body.length;
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return at;
+  });
+  const xref = body.length;
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, "0")} 00000 n \n`).join("")}`;
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(body, "latin1");
+}
+
+/**
+ * A file as the browser sends it (a session, a PUT to the signed address,
+ * completion, the worker) and as it reads it back: through the API, and from
+ * the signed address the API hands out.
+ */
+async function uploadAndDownload(project) {
+  const content = pdf(`Harbour lease ${randomBytes(4).toString("hex")}`);
+  const session = await api("POST", "/upload-sessions", {
+    json: {
+      purpose: "document_create",
+      destination: { scope: "project", project_id: project.id },
+      files: [{ client_id: "one", filename: "lease.pdf", size_bytes: content.length }],
+    },
+    expect: 201,
+  });
+  const id = session.id ?? session.session.id;
+  const [file] = session.files;
+  const put = await fetch(file.upload.url, { method: file.upload.method ?? "PUT", headers: file.upload.headers, body: content });
+  assert.ok(put.ok, `the signed upload address answered ${put.status}`);
+  await api("POST", `/upload-sessions/${id}/files/${file.id}/complete`, { json: {}, expect: [200, 202] });
+  const document = await until("the upload to be processed", async () => {
+    const [uploaded] = (await api("GET", `/upload-sessions/${id}`)).files;
+    assert.ok(!["failed", "error"].includes(uploaded.status), `the upload ended ${uploaded.status}: ${uploaded.error_code}`);
+    return ["completed", "complete", "ready", "done"].includes(uploaded.status) && uploaded.resource_id;
+  });
+  const direct = await fetch(new URL(`/single-documents/${document}/file`, API_URL), {
+    headers: { Origin: ORIGIN, Cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join("; ") },
+  });
+  assert.equal(direct.status, 200);
+  assert.ok(Buffer.from(await direct.arrayBuffer()).equals(content), "the API returned other bytes than were uploaded");
+  const { url } = await api("GET", `/single-documents/${document}/url`);
+  const signed = await fetch(new URL(url, API_URL));
+  assert.equal(signed.status, 200, `the signed download address answered ${signed.status}`);
+  assert.ok(Buffer.from(await signed.arrayBuffer()).equals(content), "the signed address returned other bytes than were uploaded");
+  // For whoever compares the two modes: the API's own part of a download.
+  const median = async (path) => {
+    const times = [];
+    for (let i = 0; i < 15; i += 1) {
+      const started = performance.now();
+      const response = await fetch(new URL(path, API_URL), {
+        headers: { Origin: ORIGIN, Cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join("; ") },
+      });
+      await response.arrayBuffer();
+      assert.equal(response.status, 200);
+      times.push(performance.now() - started);
+    }
+    return times.sort((a, b) => a - b)[7].toFixed(1);
+  };
+  const timings = `the file ${await median(`/single-documents/${document}/file`)} ms, a signed address ${await median(`/single-documents/${document}/url`)} ms (medians of 15)`;
+  done(`uploaded a file to a signed address, and downloaded it through the API and from a signed address: ${timings}`);
+}
+
 const names = (body, key) => (Array.isArray(body) ? body : body[key]).map((row) => row.name ?? row.title);
 
 const command = process.argv[2];
@@ -140,6 +215,10 @@ if (command === "create") {
   done("wrote another project and read it back");
   await exportAccount(state.project);
   writeFileSync(STATE, JSON.stringify({ ...state, cookies: [...cookies] }), { mode: 0o600 });
+} else if (command === "files") {
+  const state = JSON.parse(readFileSync(STATE, "utf8"));
+  await logIn(state);
+  await uploadAndDownload(state.project);
 } else if (command === "ended") {
   const state = JSON.parse(readFileSync(STATE, "utf8"));
   const response = await fetch(new URL("/projects", API_URL), {
@@ -155,5 +234,5 @@ if (command === "create") {
   await api("GET", "/projects", { expect: [401, 403] });
   done("asked for the account's deletion, and reads nothing any more");
 } else {
-  throw new Error("say create, check, ended or delete");
+  throw new Error("say create, check, files, ended or delete");
 }
