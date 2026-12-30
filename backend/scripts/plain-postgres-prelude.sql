@@ -26,6 +26,10 @@
 --                           not (builtin-auth.sql says what each may do)
 --   authenticator_password  optional: also create PostgREST's login. Leave it
 --                           out when nothing uses PostgREST.
+--   mike_user_password      optional: also create mike_user, the login a
+--                           request's statements run on where requests act as
+--                           their user (DB_ACCESS_MODE=user). Leave it out
+--                           otherwise.
 --   mike_app_opens_later    optional: leave mike_app open or closed as it is, and
 --                           a new one closed. compose-db-roles.sh opens it, after
 --                           the migrations.
@@ -75,7 +79,7 @@ begin
   if exists (select from pg_roles where rolname = 'supabase_admin') then
     raise exception 'this is a Supabase database: it already has these roles, and this file would change them';
   end if;
-  if current_user in ('mike_app', 'mike_auth', 'mike_accounts') then
+  if current_user in ('mike_app', 'mike_auth', 'mike_accounts', 'mike_user') then
     raise exception 'connect as the role that owns the schema, not as %', current_user;
   end if;
 end $$;
@@ -169,12 +173,29 @@ alter role mike_accounts set search_path = public;
 alter role mike_accounts set timezone = 'UTC';
 \endif
 
+-- mike_user: what a request's statements run on where requests act as their
+-- user. It holds nothing and inherits nothing. For each statement it becomes
+-- `authenticated`, the role the row-level security policies are written for,
+-- and hands the database the caller's own session, which the database looks up
+-- (authz.begin_request). Without one it reads no row, so the URL of this login
+-- is worth nothing to whoever copies it.
+\if :{?mike_user_password}
+select 'create role mike_user nologin'
+where not exists (select from pg_roles where rolname = 'mike_user')
+\gexec
+alter role mike_user with login noinherit nobypassrls password :'mike_user_password';
+alter role mike_user set search_path = public;
+alter role mike_user set timezone = 'UTC';
+alter role mike_user reset row_security;
+grant authenticated to mike_user;
+\endif
+
 do $$
 declare
   v_name text;
 begin
   select rolname into v_name from pg_roles
-  where rolname in ('mike_app', 'mike_auth', 'mike_accounts')
+  where rolname in ('mike_app', 'mike_auth', 'mike_accounts', 'mike_user')
     and (rolsuper or rolcreaterole or rolcreatedb or rolreplication);
   if found then
     raise exception '% already existed with administrator attributes; remove them first', v_name;

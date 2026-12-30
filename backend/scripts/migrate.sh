@@ -23,6 +23,12 @@
 #                   gate (authz.register_gate_key). `up` does this too when
 #                   the variable is set. With GATE_ROTATE=1, every other
 #                   registered gate key is removed afterwards.
+#   jwt-secret      Register SUPABASE_JWT_SECRET, the secret Supabase Auth
+#                   signs access tokens with, so that the database can verify
+#                   a token on a direct connection (DB_ACCESS_MODE=user with
+#                   DB_DRIVER=postgres and Supabase Auth). It replaces any
+#                   other, unless JWT_SECRET_KEEP_OTHERS=1. The database
+#                   keeps the secret itself, readable by its owner only.
 #
 # Environment:
 #   DATABASE_URL    Connection string for a role that owns the public schema
@@ -32,6 +38,7 @@
 #                   up (default 900).
 #   SUPABASE_GATE_SECRET  The backend's gate secret (DB_ACCESS_MODE=user). Only
 #                   its SHA-256 is stored. Optional.
+#   SUPABASE_JWT_SECRET  For `jwt-secret` only.
 #
 # Fresh installs do not need this script: schema.sql creates the ledger with
 # every migration it already contains recorded. Runs against one database
@@ -339,6 +346,25 @@ SQL
   fi
 }
 
+# Give the database the secret Supabase Auth signs access tokens with, so that
+# it can verify one itself on a direct connection (authz.verified_jwt).
+cmd_jwt_secret() {
+  [ -n "${SUPABASE_JWT_SECRET:-}" ] || die "SUPABASE_JWT_SECRET is not set"
+  if [ "$(query -c "select to_regprocedure('authz.register_jwt_secret(text,boolean)') is not null")" != "t" ]; then
+    die "this database cannot verify tokens yet; run up first"
+  fi
+  psql_db > /dev/null <<'SQL' || die "could not register the JWT secret (it must be at least 32 characters)"
+\set secret `printenv SUPABASE_JWT_SECRET`
+\set keep `[ "${JWT_SECRET_KEEP_OTHERS:-}" = 1 ] && echo true || echo false`
+select authz.register_jwt_secret(:'secret', :'keep'::boolean);
+SQL
+  if [ "${JWT_SECRET_KEEP_OTHERS:-}" = "1" ]; then
+    echo "JWT secret registered; earlier ones kept."
+  else
+    echo "JWT secret registered; any other removed."
+  fi
+}
+
 cmd_gate() {
   [ -n "${SUPABASE_GATE_SECRET:-}" ] || die "SUPABASE_GATE_SECRET is not set"
   register_gate_key
@@ -370,6 +396,7 @@ main() {
   case "${1:-}" in
     -h | --help | help) usage; exit 0 ;;
     status | up | baseline | mark | gate) ;;
+    jwt-secret) set -- jwt_secret "${@:2}" ;;
     "") usage >&2; exit 1 ;;
     *) die "unknown command: $1 (see --help)" ;;
   esac
