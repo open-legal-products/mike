@@ -33,9 +33,11 @@
 #                   sign-in seals session tokens with, so that the database
 #                   can find a session from its token on a direct connection
 #                   (DB_ACCESS_MODE=user with DB_DRIVER=postgres and
-#                   AUTH_DRIVER=builtin). Run it again whenever that secret
-#                   changes. The database keeps the secret itself, readable
-#                   by its owner only.
+#                   AUTH_DRIVER=builtin), and AUTH_SESSION_MAX_DAYS beside
+#                   it (30 when unset, as the backend takes it): the database
+#                   finds no session older than that, whatever it is told. Run
+#                   it again whenever either changes. The database keeps the
+#                   secret itself, readable by its owner only.
 #
 # Environment:
 #   DATABASE_URL    Connection string for a role that owns the public schema
@@ -47,6 +49,7 @@
 #                   its SHA-256 is stored. Optional.
 #   SUPABASE_JWT_SECRET  For `jwt-secret` only.
 #   AUTH_SESSION_SECRET  For `session-secret` only.
+#   AUTH_SESSION_MAX_DAYS  For `session-secret` only. Optional.
 #
 # Fresh installs do not need this script: schema.sql creates the ledger with
 # every migration it already contains recorded. Runs against one database
@@ -378,11 +381,23 @@ cmd_session_secret() {
   if [ "$(query -c "select to_regprocedure('authz.register_session_secret(text)') is not null")" != "t" ]; then
     die "this database cannot verify session tokens yet; run up first"
   fi
+  local days="${AUTH_SESSION_MAX_DAYS:-}"
+  days="${days//[[:space:]]/}"
+  [ -n "$days" ] || days=30
+  case "$days" in
+    *[!0-9]*) die "AUTH_SESSION_MAX_DAYS must be a number of days from 1 to 9999" ;;
+  esac
+  if [ "$(query -c "select to_regprocedure('authz.set_session_max_days(integer)') is not null")" != "t" ]; then
+    die "this database cannot keep the longest a session lasts yet; run up first"
+  fi
   psql_db > /dev/null <<'SQL' || die "could not register the session secret (it must be at least 32 characters)"
 \set secret `printenv AUTH_SESSION_SECRET`
 select authz.register_session_secret(:'secret');
 SQL
-  echo "Session secret registered."
+  psql_db -v days="$days" > /dev/null <<'SQL' || die "could not register AUTH_SESSION_MAX_DAYS (it must be from 1 to 9999)"
+select authz.set_session_max_days(:'days'::integer);
+SQL
+  echo "Session secret registered; sessions last $days days at most."
 }
 
 cmd_gate() {

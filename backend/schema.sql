@@ -26984,6 +26984,565 @@ grant execute on function authz.check_request() to anon, authenticated, service_
 
 notify pgrst, 'reload schema';
 
+-- ---------------------------------------------------------------------------
+-- How old a session may get is the database's to say
+-- (20261229_08_session_lifetime_in_database.sql)
+-- ---------------------------------------------------------------------------
+-- How old a session may get is the database's to say.
+--
+-- The built-in sign-in ends a session AUTH_SESSION_MAX_DAYS after it began,
+-- however much it is used. Where requests act as their user the backend
+-- passed that number to public.auth_session_identity on each request, and
+-- the function believed it: a caller that passed nothing, on the login
+-- requests act on, kept a session alive for as long as it liked, and
+-- authz.begin_request never asked how old a session was at all.
+--
+-- The number now lives beside the secret sessions are sealed with, which
+-- only the schema's owner writes: `migrate.sh session-secret` registers both.
+-- begin_request finds no session older than it, and auth_session_identity
+-- (20261229_09) takes its argument only as a wish for less. Thirty days, the
+-- backend's own default, until another number is registered.
+--
+-- Nothing changes through PostgREST, for a privileged login, or for Supabase
+-- Auth, which ends its own sessions.
+
+-- ---------------------------------------------------------------------------
+-- 1. The number, and who sets it
+-- ---------------------------------------------------------------------------
+alter table authz.session_secrets
+  add column if not exists max_seconds integer not null default 2592000;
+
+alter table authz.session_secrets drop constraint if exists session_secrets_max_seconds_check;
+alter table authz.session_secrets
+  add constraint session_secrets_max_seconds_check check (max_seconds between 86400 and 863913600);
+
+-- AUTH_SESSION_MAX_DAYS, in days as the backend takes it.
+create or replace function authz.set_session_max_days(p_days integer)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if p_days is null or p_days < 1 or p_days > 9999 then
+    raise exception 'the longest a session lasts must be from 1 to 9999 days';
+  end if;
+  update authz.session_secrets set max_seconds = p_days * 86400, updated_at = now();
+  if not found then
+    raise exception 'register the session secret first';
+  end if;
+end;
+$$;
+
+revoke all on function authz.set_session_max_days(integer) from public, anon, authenticated, service_role;
+
+-- What is registered. Thirty days where no secret is: nothing is looked up
+-- by a token there anyway. A signed-in login may read it, so that a backend
+-- can tell at startup that the database goes by the number it was given.
+create or replace function authz.session_max_seconds()
+returns integer
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce((select k.max_seconds from authz.session_secrets k), 2592000);
+$$;
+
+revoke all on function authz.session_max_seconds() from public, anon;
+grant execute on function authz.session_max_seconds() to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- 2. begin_request finds no session older than that
+-- ---------------------------------------------------------------------------
+-- As 20261229_06 has it, but for the one condition.
+create or replace function authz.begin_request(
+  p_scheme text,
+  p_credential text,
+  p_method text,
+  p_path text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid;
+  v_aal text;
+  v_session text;
+  v_claims jsonb;
+  v_payload text;
+  v_sealed text;
+  v_owes text;
+begin
+  if authz.request_role() <> 'authenticated' then
+    raise exception 'begin_request is for a signed-in user''s request'
+      using errcode = '42501';
+  end if;
+  perform set_config('authz.identity', '', true);
+
+  if p_scheme = 'session' then
+    -- Only where the accounts are the backend's own: Supabase Auth keeps
+    -- other things in a table of the same name.
+    if to_regclass('auth.builtin_auth') is not null then
+      v_sealed := authz.sealed_session(coalesce(p_credential, ''));
+      if v_sealed is null then
+        raise exception 'session_secret_not_registered' using errcode = '55000';
+      end if;
+      select s.user_id, s.aal, s.id::text
+        into v_user, v_aal, v_session
+      from auth.sessions s
+      where s.token = v_sealed
+        and s.expires_at > now()
+        and s.created_at > now() - make_interval(secs => authz.session_max_seconds());
+    end if;
+  elsif p_scheme = 'jwt' then
+    v_claims := authz.verified_jwt(p_credential);
+    if v_claims is not null
+       and v_claims ->> 'role' = 'authenticated'
+       and to_regclass('auth.builtin_auth') is null then
+      select s.user_id, coalesce(v_claims ->> 'aal', 'aal1'), s.id::text
+        into v_user, v_aal, v_session
+      from auth.sessions s
+      where s.id = nullif(v_claims ->> 'session_id', '')::uuid
+        and s.user_id = nullif(v_claims ->> 'sub', '')::uuid
+        and (s.not_after is null or s.not_after > now());
+    end if;
+  else
+    raise exception 'unknown credential scheme' using errcode = '22023';
+  end if;
+
+  if v_user is null then
+    raise exception 'session_not_found' using errcode = '42501';
+  end if;
+
+  v_payload := jsonb_build_object(
+    'sub', v_user,
+    'aal', v_aal,
+    'session_id', v_session,
+    'pid', pg_backend_pid(),
+    'at', to_char(transaction_timestamp() at time zone 'UTC', 'YYYYMMDDHH24MISSUS')
+  )::text;
+  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
+
+  -- A session that owes a sign-in rule is refused, or, for the few things
+  -- such a session may still ask, noted as good for that one thing only.
+  -- What is asked is the caller's word, so it must not be worth more.
+  v_owes := authz.owed_sign_in_rule();
+  if v_owes is null then
+    return;
+  end if;
+  if not authz.sign_in_rule_spares(v_owes, p_method, p_path) then
+    perform set_config('authz.identity', '', true);
+    raise exception '%', v_owes using errcode = '42501';
+  end if;
+  v_payload := (v_payload::jsonb || jsonb_build_object('scope', p_path, 'owes', v_owes))::text;
+  perform set_config('authz.identity', authz.sign_identity(v_payload) || '.' || v_payload, true);
+end;
+$$;
+
+revoke all on function authz.begin_request(text, text, text, text) from public, anon;
+grant execute on function authz.begin_request(text, text, text, text) to authenticated;
+
+notify pgrst, 'reload schema';
+
+-- ---------------------------------------------------------------------------
+-- A limited identity is never widened; a note is believed for minutes
+-- (20261229_09_limited_identity_is_never_widened.sql)
+-- ---------------------------------------------------------------------------
+-- A session that owes a sign-in rule is never anything but limited; and a
+-- request's identity does not outlive a few minutes.
+--
+-- 20261229_06 gave a session that owes a sign-in rule a limited note, and
+-- had each function such a session may still call trade it for a full one
+-- while it ran: authz.enter_spared rewrote the note, authz.leave_spared wrote
+-- it back. That left the trade to every exit of every such function. One
+-- returned early without the second call (public.auth_session_identity, for
+-- a session past the age its caller named), and the full note then stood for
+-- the rest of the transaction: a session that owed its second factor, on the
+-- login requests act on, read and wrote as its account.
+--
+-- Now nothing is traded, so there is nothing to give back. The note is
+-- written once, by authz.begin_request, and by nothing else. A spared
+-- function asks for the caller the way the two spared tables' policies
+-- already do, authz.uid_in('<its own path>'), which answers a limited note
+-- only for the path the note names. authz.uid() refuses a limited note
+-- wherever it is asked, inside these functions too. enter_spared and
+-- leave_spared are dropped.
+--
+-- The second part bounds what an open transaction is worth. The note names
+-- its transaction, and a transaction can be kept open past the end of its
+-- session: signed out, revoked or expired, the note went on being believed.
+-- The backend's statements are each a transaction of their own, ended within
+-- its statement timeout (a minute). A note is now refused once its
+-- transaction is older than authz.identity_max_age(), five minutes. Nothing
+-- is looked up for it.
+--
+-- Nothing changes through PostgREST or for a privileged login.
+
+-- ---------------------------------------------------------------------------
+-- 1. How long a note is believed
+-- ---------------------------------------------------------------------------
+create or replace function authz.identity_max_age()
+returns interval
+language sql
+immutable
+set search_path = ''
+as $$
+  select interval '5 minutes';
+$$;
+
+revoke all on function authz.identity_max_age() from public, anon, authenticated, service_role;
+
+-- As 20261229_04 has it, and: no note older than identity_max_age().
+create or replace function authz.verified_identity()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_note text := nullif(current_setting('authz.identity', true), '');
+  v_signature text;
+  v_payload text;
+  v_identity jsonb;
+begin
+  if v_note is null then
+    return null;
+  end if;
+  v_signature := split_part(v_note, '.', 1);
+  v_payload := substr(v_note, length(v_signature) + 2);
+  if v_signature = '' or v_payload = '' then
+    return null;
+  end if;
+  -- Hashed before they are compared, so how long the comparison takes says
+  -- nothing about how much of a guess was right.
+  if sha256(convert_to(v_signature, 'UTF8'))
+     is distinct from sha256(convert_to(authz.sign_identity(v_payload), 'UTF8')) then
+    return null;
+  end if;
+  v_identity := v_payload::jsonb;
+  if v_identity ->> 'pid' is distinct from pg_backend_pid()::text
+     or v_identity ->> 'at' is distinct from
+        to_char(transaction_timestamp() at time zone 'UTC', 'YYYYMMDDHH24MISSUS') then
+    return null;
+  end if;
+  if clock_timestamp() > transaction_timestamp() + authz.identity_max_age() then
+    return null;
+  end if;
+  return v_identity;
+end;
+$$;
+
+revoke all on function authz.verified_identity() from public, anon;
+grant execute on function authz.verified_identity() to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- 2. The spared functions ask for their caller by their own name
+-- ---------------------------------------------------------------------------
+-- What public.sync_own_profile_email does, for an account its caller has
+-- already established. The owner's to call.
+create or replace function authz.sync_profile_email(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_email text;
+begin
+  if p_user_id is null then
+    return;
+  end if;
+  select lower(btrim(u.email)) into v_email from auth.users u where u.id = p_user_id;
+  if coalesce(v_email, '') = '' then
+    return;
+  end if;
+  insert into public.user_profiles as p (user_id, email)
+  values (p_user_id, v_email)
+  on conflict (user_id) do update
+    set email = excluded.email,
+        updated_at = now()
+    where p.email is distinct from excluded.email;
+end;
+$$;
+
+revoke all on function authz.sync_profile_email(uuid) from public, anon, authenticated, service_role;
+
+create or replace function public.sync_own_profile_email()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := authz.uid();
+begin
+  if v_uid is null then
+    raise exception 'sync_own_profile_email needs a signed-in caller'
+      using errcode = '42501';
+  end if;
+  perform authz.sync_profile_email(v_uid);
+end;
+$$;
+
+revoke all on function public.sync_own_profile_email() from public, anon;
+grant execute on function public.sync_own_profile_email() to authenticated, service_role;
+
+create or replace function public.auth_session_state()
+returns table (
+  account_deletion_requested_at timestamptz,
+  mfa_on_login boolean
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid;
+begin
+  v_uid := authz.uid_in('/rpc/auth_session_state');
+  if v_uid is null then
+    raise exception 'auth_session_state needs a signed-in caller'
+      using errcode = '42501';
+  end if;
+  perform authz.sync_profile_email(v_uid);
+  return query
+    select p.account_deletion_requested_at, coalesce(p.mfa_on_login, false)
+    from public.user_profiles p
+    where p.user_id = v_uid;
+end;
+$$;
+
+revoke all on function public.auth_session_state() from public, anon;
+grant execute on function public.auth_session_state() to authenticated, service_role;
+
+create or replace function public.own_api_key_status()
+returns table (
+  source text,
+  provider text,
+  settings jsonb,
+  enabled boolean,
+  has_secret boolean
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  return query
+    select 'key'::text, k.provider, k.settings, k.enabled,
+           k.encrypted_key is not null
+    from public.user_api_keys k
+    where k.user_id = (select authz.uid_in('/rpc/own_api_key_status'))
+    union all
+    select 'courtlistener'::text, 'courtlistener'::text, null::jsonb, c.enabled,
+           c.encrypted_key is not null and c.iv is not null and c.auth_tag is not null
+    from public.user_courtlistener_connections c
+    where c.user_id = (select authz.uid_in('/rpc/own_api_key_status'))
+      and c.org_id is null;
+end;
+$$;
+
+revoke all on function public.own_api_key_status() from public, anon;
+grant execute on function public.own_api_key_status() to authenticated, service_role;
+
+create or replace function public.reset_own_message_credits(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  -- authz.assert_actor, asked of the one identity this function may be
+  -- called with.
+  if not (authz.is_trusted_caller()
+          or coalesce(p_user_id = authz.uid_in('/rpc/reset_own_message_credits'), false)) then
+    raise exception 'caller is not the acting user' using errcode = '42501';
+  end if;
+  update public.user_profiles
+     set message_credits_used = 0,
+         credits_reset_date = now() + interval '30 days',
+         updated_at = now()
+   where user_id = p_user_id
+     and credits_reset_date < now();
+end;
+$$;
+
+revoke all on function public.reset_own_message_credits(uuid) from public, anon;
+grant execute on function public.reset_own_message_credits(uuid) to authenticated, service_role;
+
+-- With the registered limit in place of the caller's (20261229_08).
+create or replace function public.auth_session_identity(p_max_seconds integer default null)
+returns table (
+  user_id uuid,
+  email text,
+  email_confirmed boolean,
+  aal text,
+  second_factor boolean,
+  session_created_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid;
+  v_session uuid;
+  v_created timestamptz;
+  v_max integer := authz.session_max_seconds();
+begin
+  v_uid := authz.uid_in('/rpc/auth_session_identity');
+  v_session := nullif(authz.claim('session_id'), '')::uuid;
+  if v_uid is null or v_session is null then
+    raise exception 'auth_session_identity needs a signed-in caller'
+      using errcode = '42501';
+  end if;
+  if to_regclass('auth.builtin_auth') is null then
+    raise exception 'auth_session_identity is for the built-in sign-in'
+      using errcode = '0A000';
+  end if;
+
+  select s.created_at into v_created
+  from auth.sessions s
+  where s.id = v_session and s.user_id = v_uid and s.expires_at > now();
+  if v_created is null then
+    raise exception 'session_not_found' using errcode = '42501';
+  end if;
+  -- The caller may ask for less than the database allows, never for more.
+  if p_max_seconds is not null and p_max_seconds < v_max then
+    v_max := p_max_seconds;
+  end if;
+  if v_created < now() - make_interval(secs => v_max) then
+    delete from auth.sessions s where s.id = v_session;
+    return;
+  end if;
+
+  update auth.sessions s
+  set expires_at = now() + interval '30 days', updated_at = now()
+  where s.id = v_session
+    and s.expires_at < now() + interval '29 days';
+
+  return query
+    select u.id,
+           u.email::text,
+           u.email_verified,
+           s.aal,
+           (select f.verified from auth.two_factors f where f.user_id = u.id limit 1),
+           s.created_at
+    from auth.sessions s
+    join auth.users u on u.id = s.user_id
+    where s.id = v_session;
+end;
+$$;
+
+revoke all on function public.auth_session_identity(integer) from public, anon;
+grant execute on function public.auth_session_identity(integer) to authenticated;
+
+create or replace function public.auth_end_own_sessions()
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid;
+  v_ended integer;
+begin
+  v_uid := authz.uid_in('/rpc/auth_end_own_sessions');
+  if v_uid is null then
+    raise exception 'auth_end_own_sessions needs a signed-in caller'
+      using errcode = '42501';
+  end if;
+  if to_regclass('auth.builtin_auth') is null then
+    raise exception 'auth_end_own_sessions is for the built-in sign-in'
+      using errcode = '0A000';
+  end if;
+  if coalesce(authz.claim('aal'), '') <> 'aal2' and authz.has_verified_factor(v_uid) then
+    raise exception 'insufficient_aal' using errcode = '42501';
+  end if;
+  delete from auth.sessions s where s.user_id = v_uid;
+  get diagnostics v_ended = row_count;
+  return v_ended;
+end;
+$$;
+
+revoke all on function public.auth_end_own_sessions() from public, anon;
+grant execute on function public.auth_end_own_sessions() to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 3. Nothing rewrites a note any more
+-- ---------------------------------------------------------------------------
+drop function if exists authz.enter_spared(text);
+drop function if exists authz.leave_spared();
+
+notify pgrst, 'reload schema';
+
+-- ---------------------------------------------------------------------------
+-- Owner-rights search paths end in pg_temp; no sequence for the Data API's roles
+-- (20261229_10_definer_paths_and_sequences.sql)
+-- ---------------------------------------------------------------------------
+-- Two loose ends that nothing reaches today, tied so that nothing can later.
+--
+-- 1. Eight functions that act as the schema's owner name `public` as their
+--    whole search path. A session's temporary schema is searched before any
+--    listed one unless the path says where it comes, so a temporary table of
+--    the caller's would be found before the real one. No role that reaches
+--    these can make a temporary object, and each now says so itself: pg_temp
+--    last. The loop takes any other function of this kind the same way, so
+--    running it again later is harmless. A path of '' is left: nothing is
+--    looked up by a bare name there.
+-- 2. A sequence gives its next number to whoever holds USAGE on it. The one
+--    sequence in public feeds a table only an owner-rights function writes.
+--    Where a platform's default privileges handed it to the Data API's roles
+--    when it was made, they are taken back.
+--
+-- Checked from now on by rlsCatalog.supabase.test.ts: no owner-rights
+-- function with a path that could meet a temporary object, no function of
+-- authz executable by PUBLIC, no sequence in public usable by anon or
+-- authenticated.
+
+do $$
+declare
+  v_function record;
+begin
+  for v_function in
+    select p.oid::regprocedure as signature,
+           substr(c.setting, length('search_path=') + 1) as path
+    from pg_catalog.pg_proc p
+    join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+    cross join lateral unnest(p.proconfig) as c(setting)
+    where n.nspname in ('public', 'authz')
+      and p.prosecdef
+      and c.setting like 'search\_path=%'
+      and c.setting <> 'search_path=""'
+      and c.setting !~ '(^search_path=|, *)"?pg_temp"?$'
+      and pg_catalog.pg_get_userbyid(p.proowner) = current_user
+  loop
+    execute format('alter function %s set search_path = %s, pg_temp', v_function.signature, v_function.path);
+  end loop;
+end
+$$;
+
+do $$
+declare
+  v_sequence regclass;
+begin
+  for v_sequence in
+    select c.oid::regclass
+    from pg_catalog.pg_class c
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind = 'S'
+  loop
+    execute format('revoke all on sequence %s from public, anon, authenticated', v_sequence);
+  end loop;
+end
+$$;
+
+notify pgrst, 'reload schema';
+
 insert into public.schema_migrations (filename) values
   ('20260419_tabular_chat_jsonb.sql'),
   ('20260421_01_docx_editing.sql'),
@@ -27234,5 +27793,8 @@ insert into public.schema_migrations (filename) values
   ('20261229_04_request_identity.sql'),
   ('20261229_05_session_token_in_database.sql'),
   ('20261229_06_limited_request_identity.sql'),
-  ('20261229_07_anonymous_requests_as_before.sql')
+  ('20261229_07_anonymous_requests_as_before.sql'),
+  ('20261229_08_session_lifetime_in_database.sql'),
+  ('20261229_09_limited_identity_is_never_widened.sql'),
+  ('20261229_10_definer_paths_and_sequences.sql')
 on conflict (filename) do nothing;

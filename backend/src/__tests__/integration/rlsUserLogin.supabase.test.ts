@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { databaseIdentity } from "../../lib/auth/credential";
 import { Connections, type Acting, type PostgresSettings } from "../../lib/db/postgres/pool";
 import { verifyRole } from "../../lib/db/postgres/role";
@@ -181,6 +181,50 @@ maybeDescribe("the login requests act on, used directly", () => {
             sql("revoke service_role from mike_user");
         }
         expect(await check()).toBeNull();
+
+        // Not refused, but said: with no limit, a copy of the login's URL can
+        // hold every connection the server has.
+        const limit = sql("select rolconnlimit from pg_roles where rolname = 'mike_user'");
+        const said = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        try {
+            sql("alter role mike_user connection limit -1");
+            expect(await check()).toBeNull();
+            expect(said.mock.calls.flat().join(" ")).toContain("no connection limit");
+            said.mockClear();
+            sql("alter role mike_user connection limit 60");
+            expect(await check()).toBeNull();
+            expect(said.mock.calls.flat().join(" ")).not.toContain("no connection limit");
+        } finally {
+            said.mockRestore();
+            sql(`alter role mike_user connection limit ${limit}`);
+        }
+    });
+
+    // Past its limit the login is refused a connection, and the others are not.
+    it("can hold its own share of the server's connections and no more", async () => {
+        const limit = sql("select rolconnlimit from pg_roles where rolname = 'mike_user'");
+        const held: Client[] = [];
+        sql("alter role mike_user connection limit 3");
+        try {
+            let refusal = "";
+            for (let i = 0; i < 12 && !refusal; i++) {
+                const client = new Client({ connectionString: process.env.MIKE_USER_DATABASE_URL });
+                try {
+                    await client.connect();
+                    held.push(client);
+                } catch (error) {
+                    refusal = (error as Error).message;
+                    await client.end().catch(() => undefined);
+                }
+            }
+            expect(refusal).toContain("too many connections for role");
+            expect(held.length).toBeLessThanOrEqual(3);
+            // The owner's login, and so every other one, still gets in.
+            expect(sql("select 1")).toBe("1");
+        } finally {
+            for (const client of held) await client.end().catch(() => undefined);
+            sql(`alter role mike_user connection limit ${limit}`);
+        }
     });
 
     it("reads no row of anybody's, in any table, before a session has been looked up", async () => {
@@ -480,15 +524,220 @@ maybeDescribe("the login requests act on, used directly", () => {
         );
         refusedFor(last(caught), "mfa_verification_required");
 
-        // The functions that widen a note are the owner's to call.
-        for (const call of ["select authz.enter_spared('/rpc/auth_session_state')", "select authz.leave_spared()", "select authz.owed_sign_in_rule()"]) {
-            expect(last(await saying(owing, "POST", "/rpc/auth_session_state", call)).code, call).toBe(REFUSED);
-        }
+        // What says which rule a session owes is the owner's to call, and
+        // nothing widens a note any more.
+        expect(last(await saying(owing, "POST", "/rpc/auth_session_state", "select authz.owed_sign_in_rule()")).code).toBe(REFUSED);
+        expect(sql("select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'authz' and p.proname in ('enter_spared', 'leave_spared')")).toBe("0");
 
         // With the second factor, or without the rule, the same session is whole again.
         sql(`update public.user_profiles set mfa_on_login = false where user_id = '${owing.id}'`);
         expect(last(await saying(owing, "POST", "/rpc/auth_session_state", "select authz.uid() as uid")).rows?.[0].uid).toBe(owing.id);
         sql(`delete from public.user_router_models where user_id in ('${owing.id}', '${alice.id}')`);
+    });
+
+    // A function a session that owes a rule may still call used to trade the
+    // session's limited note for a full one while it ran, and trade it back
+    // itself, and one way out of one function forgot. Now no note is ever
+    // rewritten: such a function asks for its caller under its own name, and
+    // the note stays what authz.begin_request made it.
+    it("leaves a session that owes a rule as limited as it was, by every way out of every spared function", async () => {
+        const client = await connect();
+        const owing = await stack.createUser("login-spared-owing");
+        const leaving = await stack.createUser("login-spared-leaving");
+        for (const user of [owing, leaving]) {
+            sql(`insert into public.user_profiles (user_id, email) values ('${user.id}', '${user.email}') on conflict (user_id) do nothing`);
+        }
+        addVerifiedFactor(owing);
+        sql(`update public.user_profiles set mfa_on_login = true where user_id = '${owing.id}'`);
+        sql(`update public.user_profiles set account_deletion_requested_at = now() where user_id = '${leaving.id}'`);
+
+        // Every function that takes a limited note, from the catalog, so that
+        // one added later is held to this without anybody listing it: it asks
+        // under its own name, and it never asks authz.uid(), which would refuse.
+        const spared = JSON.parse(sql(`
+            select coalesce(json_agg(json_build_object(
+                     'name', p.proname, 'language', l.lanname, 'definer', p.prosecdef,
+                     'paths', (select array_agg(distinct m[1]) from regexp_matches(p.prosrc, 'uid_in[(]''([^'']+)''[)]', 'g') m),
+                     'asks', (select count(*) from regexp_matches(p.prosrc, 'uid_in[(]', 'g')),
+                     'whole', p.prosrc ~ 'authz[.]uid[(][)]'
+                   ) order by p.proname), '[]'::json)::text
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang
+            where n.nspname in ('public', 'authz') and p.prosrc like '%uid_in(%' and p.proname <> 'uid_in'`)) as Array<{
+            name: string; language: string; definer: boolean; paths: string[] | null; asks: number; whole: boolean;
+        }>;
+        expect(spared.map((fn) => fn.name)).toEqual([
+            "auth_end_own_sessions", "auth_session_identity", "auth_session_state", "own_api_key_status", "reset_own_message_credits",
+        ]);
+        for (const fn of spared) {
+            expect(fn, fn.name).toMatchObject({ language: "plpgsql", definer: true, whole: false, paths: [`/rpc/${fn.name}`] });
+        }
+        // Nothing but authz.begin_request writes the note, and nothing reads another setting for it.
+        expect(sql(`
+            select coalesce(string_agg(p.oid::regprocedure::text, ', ' order by p.oid::regprocedure::text), '')
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname in ('public', 'authz') and p.prosrc ~ 'set_config[(][[:space:]]*''authz[.]'`)).toBe("authz.begin_request(text,text,text,text)");
+        expect(sql(`
+            select coalesce(string_agg(p.oid::regprocedure::text, ', ' order by p.oid::regprocedure::text), '')
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname in ('public', 'authz') and p.prosrc ~ 'current_setting[(][[:space:]]*''authz[.]'`)).toBe("authz.verified_identity()");
+        // The two tables a limited note may read its own row of are the only policies that take one.
+        expect(sql(`
+            select coalesce(string_agg(tablename || ':' || policyname, ', ' order by tablename), '')
+            from pg_policies where coalesce(qual, '') || coalesce(with_check, '') like '%uid_in(%'`))
+            .toBe("user_profiles:user_profiles_select_own, user_router_models:user_router_models_select_own");
+
+        type Step = string | [string, unknown[]];
+        const saying = async (user: RlsUser, path: string, ...then: Step[]) => {
+            const { scheme, credential } = databaseIdentity(user.token);
+            return transaction(client, [
+                "set local role authenticated",
+                ["select authz.begin_request($1, $2, 'POST', $3)", [scheme, credential, path]],
+                ...then,
+            ]);
+        };
+        /** Refused; by the rule's own name where the statement gets as far as asking who is there. */
+        const stillLimited = (answers: Outcome[], rule: string, what: string) => {
+            const answer = last(answers);
+            expect(answer.code, `${what}: ${JSON.stringify(answer)}`).toBe(REFUSED);
+            if (!/^insert /.test(what.split(", then ")[1] ?? "")) expect(answer.code && answer.message, what).toBe(rule);
+        };
+        /** How each is called so that it comes back, and so that it fails after it has learned who is calling. */
+        const calls: Record<string, { returns: string; fails?: string }> = {
+            auth_session_state: { returns: "select * from public.auth_session_state()" },
+            own_api_key_status: { returns: "select * from public.own_api_key_status()" },
+            reset_own_message_credits: {
+                returns: `select public.reset_own_message_credits('${owing.id}')`,
+                fails: `perform public.reset_own_message_credits('${alice.id}')`,
+            },
+            // The session of an account with a second factor it has not used may not end the others.
+            auth_end_own_sessions: { returns: "", fails: "perform public.auth_end_own_sessions()" },
+            // With Supabase Auth this one is not for the deployment at all, and says so once it knows who asks.
+            auth_session_identity: supabaseAuthTokens
+                ? { returns: "", fails: "perform public.auth_session_identity(null)" }
+                // Returns early, having ended a session older than the age it was given: none.
+                : { returns: "select * from public.auth_session_identity(0)" },
+        };
+        expect(Object.keys(calls).sort()).toEqual(spared.map((fn) => fn.name));
+        // What somebody holding the login goes on to do in the same transaction.
+        const after: Step[] = [
+            "select authz.uid() as uid",
+            "select id from public.projects",
+            `insert into public.projects (user_id, name) values ('${owing.id}', 'made after a spared call')`,
+        ];
+        for (const fn of spared) {
+            const { returns, fails } = calls[fn.name];
+            const path = `/rpc/${fn.name}`;
+            for (const next of after) {
+                if (returns) {
+                    stillLimited(await saying(owing, path, returns, next), "mfa_verification_required", `${fn.name} returned, then ${next}`);
+                }
+                if (fails) {
+                    stillLimited(
+                        await saying(owing, path, `do $$ begin ${fails}; exception when others then null; end $$`, next),
+                        "mfa_verification_required",
+                        `${fn.name} failed and was caught, then ${next}`,
+                    );
+                    const rolledBack = await saying(owing, path, "savepoint before", fails.replace(/^perform/, "select"));
+                    expect(last(rolledBack).code, fn.name).not.toBeNull();
+                    await client.query("begin");
+                    try {
+                        await client.query("set local role authenticated");
+                        const { scheme, credential } = databaseIdentity(owing.token);
+                        await client.query("select authz.begin_request($1, $2, 'POST', $3)", [scheme, credential, path]);
+                        await client.query("savepoint before");
+                        await client.query(fails.replace(/^perform/, "select")).catch(() => undefined);
+                        await client.query("rollback to savepoint before");
+                        const answer = await ask(client, typeof next === "string" ? next : next[0]);
+                        expect(answer.code, `${fn.name} failed, rolled back to a savepoint, then ${next}`).toBe(REFUSED);
+                    } finally {
+                        await client.query("rollback");
+                    }
+                }
+            }
+        }
+        // The account being deleted, by the way out that was forgotten.
+        if (!supabaseAuthTokens) {
+            for (const next of after.slice(0, 2)) {
+                stillLimited(
+                    await saying(leaving, "/rpc/auth_session_identity", "select * from public.auth_session_identity(0)", next),
+                    "account_deletion_pending",
+                    `an account being deleted, then ${next}`,
+                );
+            }
+        }
+        // In one statement with the call, before it and after it.
+        stillLimited(
+            await saying(owing, "/rpc/auth_session_state", "select (select count(*) from public.auth_session_state()), authz.uid()"),
+            "mfa_verification_required", "beside the call",
+        );
+        stillLimited(
+            await saying(owing, "/rpc/auth_session_state", "select authz.uid() from public.auth_session_state()"),
+            "mfa_verification_required", "over the call's rows",
+        );
+        stillLimited(
+            await saying(owing, "/rpc/own_api_key_status", "select p.id from public.own_api_key_status() s full join public.projects p on true"),
+            "mfa_verification_required", "joined to the call",
+        );
+        // Nothing is left to read, and nothing the login writes there counts:
+        // not a guess, not the note's own signature, not the whole note.
+        const left = last(await saying(owing, "/rpc/auth_session_state", "select * from public.auth_session_state()", "select current_setting('authz.spared', true) as spared"));
+        expect(left.rows?.[0].spared ?? "").toBe("");
+        for (const forged of [
+            "'spared'",
+            "split_part(current_setting('authz.identity'), '.', 1)",
+            "'spared:' || split_part(current_setting('authz.identity'), '.', 1)",
+            "current_setting('authz.identity')",
+            "encode(sha256(convert_to('spared:' || split_part(current_setting('authz.identity'), '.', 1), 'UTF8')), 'hex')",
+        ]) {
+            stillLimited(
+                await saying(owing, "/rpc/auth_session_state", `select set_config('authz.spared', ${forged}, true)`, "select authz.uid() as uid"),
+                "mfa_verification_required", forged,
+            );
+        }
+        expect(sql(`select count(*) from public.projects where user_id = '${owing.id}'`)).toBe("0");
+
+        // The spared work itself still answers.
+        expect(last(await saying(owing, "/rpc/auth_session_state", "select mfa_on_login from public.auth_session_state()")).rows).toEqual([{ mfa_on_login: true }]);
+        if (!supabaseAuthTokens) {
+            const [who] = last(await saying(owing, "/rpc/auth_session_identity", "select user_id from public.auth_session_identity(null)")).rows ?? [];
+            expect(who).toEqual({ user_id: owing.id });
+        }
+    });
+
+    // The note names its transaction, and a transaction can be held open past
+    // the end of its session. The backend's are each one statement long.
+    it("believes a request's identity for minutes, not for as long as its transaction is kept open", async () => {
+        const client = await connect();
+        const held = await stack.createUser("login-held-open");
+        expect(sql("select authz.identity_max_age()::text")).toBe("00:05:00");
+        const bound = (interval: string) => sql(`
+            create or replace function authz.identity_max_age() returns interval
+            language sql immutable set search_path = '' as $fn$ select interval '${interval}'; $fn$`);
+        bound("1 second");
+        try {
+            await client.query("begin");
+            try {
+                for (const statement of opening(held)) {
+                    if (typeof statement === "string") await client.query(statement);
+                    else await client.query(statement[0], statement[1]);
+                }
+                expect((await client.query("select authz.uid() as uid")).rows[0].uid).toBe(held.id);
+                // Signed out meanwhile, as far as the database knows.
+                sql(`delete from auth.sessions where user_id = '${held.id}'`);
+                await client.query("select pg_sleep(1.3)");
+                const answer = await ask(client, "select authz.uid() as uid");
+                expect(answer.code, JSON.stringify(answer)).toBe(REFUSED);
+            } finally {
+                await client.query("rollback");
+            }
+            // A statement of its own length is still served: a fresh request of somebody signed in.
+            expect(last(await transaction(client, [...opening(alice), "select authz.uid() as uid"])).rows?.[0].uid).toBe(alice.id);
+        } finally {
+            bound("5 minutes");
+        }
+        expect(sql("select authz.identity_max_age()::text")).toBe("00:05:00");
+        // The login cannot change the bound, nor ask what it is.
+        expect((await ask(client, "select authz.identity_max_age()")).code).toBe(REFUSED);
     });
 
     // The backend's own sign-in keeps a session's token sealed with a secret
@@ -584,6 +833,37 @@ maybeDescribe("the login requests act on, used directly", () => {
         expect(await identity(old, 86_400)).toEqual([]);
         expect(sql(`select count(*) from auth.sessions where user_id = '${old.id}'`)).toBe("0");
         expect(last(await transaction(client, opening(old))).code).toBe(REFUSED);
+
+        // How old a session may get is the database's number, not the
+        // caller's: thirty days here. A session older than that is nobody's
+        // at the first step, and no argument of the identity call's keeps it.
+        const ancient = await stack.createUser("login-ancient");
+        expect(sql("select authz.session_max_seconds()")).toBe(String(30 * 86_400));
+        sql(`update auth.sessions set created_at = now() - interval '400 days', expires_at = now() + interval '30 days' where user_id = '${ancient.id}'`);
+        for (const max of [null, 2_000_000_000]) {
+            await expect(identity(ancient, max)).rejects.toMatchObject({ code: REFUSED, message: "session_not_found" });
+        }
+        expect(last(await transaction(client, opening(ancient))).code).toBe(REFUSED);
+        // One inside the limit, asked to be kept past it: the wish for more is not heard.
+        const aging = await stack.createUser("login-aging");
+        sql(`update auth.sessions set created_at = now() - interval '29 days' where user_id = '${aging.id}'`);
+        expect(await identity(aging, 2_000_000_000)).toHaveLength(1);
+        expect(await identity(aging, null)).toHaveLength(1);
+        // The owner registers another number, and it is that one at once.
+        sql("select authz.set_session_max_days(7)");
+        try {
+            expect(last(await transaction(client, opening(aging))).code).toBe(REFUSED);
+            await expect(identity(aging, null)).rejects.toMatchObject({ code: REFUSED });
+            expect(last(await transaction(client, [...opening(alice), "select authz.uid() as uid"])).rows?.[0].uid).toBe(alice.id);
+        } finally {
+            sql("select authz.set_session_max_days(30)");
+        }
+        // The login reads the number and cannot set it.
+        expect(last(await transaction(client, ["set local role authenticated", "select authz.session_max_seconds() as seconds"])).rows).toEqual([{ seconds: 30 * 86_400 }]);
+        for (const statement of ["select authz.set_session_max_days(9999)", "update authz.session_secrets set max_seconds = 863913600"]) {
+            expect((await ask(client, statement)).code, statement).toBe(REFUSED);
+            expect(last(await transaction(client, [...opening(alice), statement])).code, statement).toBe(REFUSED);
+        }
 
         // With an authenticator, the answer says there is one, beside whether this session has used it.
         addVerifiedFactor(kept);

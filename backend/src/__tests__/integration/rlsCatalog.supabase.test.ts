@@ -55,6 +55,30 @@ maybeDescribe("database catalog: row-level security structure", () => {
         // The gate itself, which PostgREST calls as the role a request runs
         // as, and which lets the anonymous role on to be refused by the above.
         expect(names(functions)).toEqual(["authz.check_request()"]);
+
+        // A sequence hands its next number to whoever holds USAGE on it, and
+        // a platform's default privileges can hand a new one to these roles
+        // without a migration saying so.
+        const sequences = rows<{ name: string }>(`
+            select n.nspname || '.' || c.relname || ' ' || r.rolname as name
+            from pg_class c join pg_namespace n on n.oid = c.relnamespace,
+                 (values ('anon'), ('authenticated'), ('public')) as r(rolname)
+            where n.nspname in ${SERVICE_SCHEMAS} and c.relkind = 'S'
+              and (has_sequence_privilege(r.rolname, c.oid, 'usage')
+                   or has_sequence_privilege(r.rolname, c.oid, 'select')
+                   or has_sequence_privilege(r.rolname, c.oid, 'update'))`);
+        expect(names(sequences)).toEqual([]);
+    });
+
+    it("leaves no function of the authz schema to PUBLIC, of any kind", () => {
+        const open = rows<{ name: string }>(`
+            select p.oid::regprocedure::text as name
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'authz'
+              and exists (
+                select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                where a.grantee = 0 and a.privilege_type = 'EXECUTE')`);
+        expect(names(open)).toEqual([]);
     });
 
     it("never grants a signed-in user truncate, references or trigger", () => {
@@ -130,6 +154,28 @@ maybeDescribe("database catalog: function hygiene", () => {
                 select 1 from unnest(coalesce(p.proconfig, '{}')) setting
                 where setting like 'search_path=%')`);
         expect(names(loose)).toEqual([]);
+    });
+
+    // A session's temporary schema is searched before every schema a path
+    // lists, unless the path says where it comes. So a path either lists
+    // nothing, and every name in the function says its schema, or it puts
+    // pg_temp last. One that lists a schema and stops there would find a
+    // caller's temporary table before the real one.
+    it("gives no owner-rights function a search path a temporary object could get in front of", () => {
+        const open = rows<{ name: string }>(`
+            select p.oid::regprocedure::text || ' ' || setting as name
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace,
+                 unnest(coalesce(p.proconfig, '{}')) setting
+            where n.nspname in ${SERVICE_SCHEMAS} and p.prosecdef
+              and setting like 'search_path=%'
+              and setting <> 'search_path=""'
+              and setting !~ '(^search_path=|, *)"?pg_temp"?$'`);
+        expect(names(open)).toEqual([]);
+        // And nobody a request runs as can make one to begin with, where the
+        // database is reached directly.
+        if (sql("select count(*) from pg_roles where rolname = 'mike_user'") === "1") {
+            expect(sql("select has_database_privilege('mike_user', current_database(), 'TEMP') or has_database_privilege('authenticated', current_database(), 'TEMP')")).toBe("f");
+        }
     });
 
     it("lets a signed-in user call an owner-rights function only if it identifies the caller", () => {

@@ -399,6 +399,16 @@ if [ "$half" = both ] || [ "$half" = user ]; then
         or has_schema_privilege('mike_user', 'auth', 'USAGE') or pg_has_role('mike_user', 'service_role', 'member')")" = f ] ||
         fail "the API's login can do more than act as a user"
     ok "its login makes no temporary objects, reads no accounts and is no member of service_role"
+    # Whoever holds that login's URL can exhaust its own share of the server's
+    # connections and nobody else's; and how old a session may get is the
+    # database's number, registered with the secret.
+    [ "$(sql "select rolconnlimit from pg_roles where rolname = 'mike_user'")" = 60 ] || fail "mike_user has no connection limit, or not the default"
+    [ "$(sql "select authz.session_max_seconds()")" = 2592000 ] || fail "the database was not told how long a session lasts"
+    printf '\nMIKE_DB_USER_CONNECTION_LIMIT=45\nAUTH_SESSION_MAX_DAYS=14\n' >>"$WORK/mike/.env"
+    up
+    [ "$(sql "select rolconnlimit from pg_roles where rolname = 'mike_user'")" = 45 ] || fail "MIKE_DB_USER_CONNECTION_LIMIT was not applied"
+    [ "$(sql "select authz.session_max_seconds()")" = 1209600 ] || fail "AUTH_SESSION_MAX_DAYS was not registered with the database"
+    ok "its login holds 60 connections at most, or the number .env gives; the database ends sessions at the age .env gives"
 
     step "Signing up, a job, and logging in again"
     flow create
