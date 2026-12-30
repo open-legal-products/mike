@@ -710,10 +710,9 @@ maybeDescribe("the login requests act on, used directly", () => {
         const client = await connect();
         const held = await stack.createUser("login-held-open");
         expect(sql("select authz.identity_max_age()::text")).toBe("00:05:00");
-        const bound = (interval: string) => sql(`
-            create or replace function authz.identity_max_age() returns interval
-            language sql immutable set search_path = '' as $fn$ select interval '${interval}'; $fn$`);
-        bound("1 second");
+        // Put back word for word afterwards: the schema's fingerprint reads function bodies.
+        const asInstalled = sql("select pg_get_functiondef('authz.identity_max_age()'::regprocedure)");
+        sql(asInstalled.replace("5 minutes", "1 second"));
         try {
             await client.query("begin");
             try {
@@ -733,9 +732,10 @@ maybeDescribe("the login requests act on, used directly", () => {
             // A statement of its own length is still served: a fresh request of somebody signed in.
             expect(last(await transaction(client, [...opening(alice), "select authz.uid() as uid"])).rows?.[0].uid).toBe(alice.id);
         } finally {
-            bound("5 minutes");
+            sql(asInstalled);
         }
         expect(sql("select authz.identity_max_age()::text")).toBe("00:05:00");
+        expect(sql("select pg_get_functiondef('authz.identity_max_age()'::regprocedure)")).toBe(asInstalled);
         // The login cannot change the bound, nor ask what it is.
         expect((await ask(client, "select authz.identity_max_age()")).code).toBe(REFUSED);
     });
