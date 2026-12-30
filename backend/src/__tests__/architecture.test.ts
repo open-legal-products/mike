@@ -309,7 +309,7 @@ describe("backend architecture", () => {
       "lib/supabase.ts": 1,
       "lib/auth/admin.ts": 1,
       "lib/auth/request.ts": 1,
-      "middleware/auth.ts": 2,
+      "middleware/auth.ts": 1,
       "modules/auth/auth.routes.ts": 2,
       // Queue wake-ups and inline fallbacks only the secret key can do.
       "modules/documents/documents.cleanupJobs.ts": 1,
