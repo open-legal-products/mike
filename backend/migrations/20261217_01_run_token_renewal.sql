@@ -13,12 +13,16 @@
 
 create or replace function public.run_token_renewable()
 returns boolean
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select authz.uid() is not null
+begin
+  -- plpgsql, so that this is read when it is called: auth.jwt() and
+  -- auth.sessions.not_after are Supabase Auth's, and a database whose sign-in
+  -- is the backend's own has neither. Nothing calls this there.
+  return authz.uid() is not null
     and exists (
       select 1
       from auth.sessions s
@@ -26,6 +30,7 @@ as $$
         and s.user_id = authz.uid()
         and (s.not_after is null or s.not_after > now())
     );
+end;
 $$;
 
 revoke all on function public.run_token_renewable() from public, anon;

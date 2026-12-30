@@ -12628,8 +12628,10 @@ language sql
 stable
 set search_path = ''
 as $$
+  -- Never null: with no signed-in user the comparison is unknown, and a guard
+  -- that reads `if not actor_is(...)` would let an unknown pass.
   select authz.is_trusted_caller()
-    or (p_user_id is not null and p_user_id = authz.uid());
+    or coalesce(p_user_id = authz.uid(), false);
 $$;
 
 create or replace function authz.actor_is(p_user_id text)
@@ -12639,7 +12641,7 @@ stable
 set search_path = ''
 as $$
   select authz.is_trusted_caller()
-    or (p_user_id is not null and p_user_id = authz.uid()::text);
+    or coalesce(p_user_id = authz.uid()::text, false);
 $$;
 
 -- An empty address is accepted: it matches no grant, which is how the backend
@@ -25008,12 +25010,16 @@ grant execute on function authz.check_request() to authenticated, service_role;
 
 create or replace function public.run_token_renewable()
 returns boolean
-language sql
+language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-  select authz.uid() is not null
+begin
+  -- plpgsql, so that this is read when it is called: auth.jwt() and
+  -- auth.sessions.not_after are Supabase Auth's, and a database whose sign-in
+  -- is the backend's own has neither. Nothing calls this there.
+  return authz.uid() is not null
     and exists (
       select 1
       from auth.sessions s
@@ -25021,6 +25027,7 @@ as $$
         and s.user_id = authz.uid()
         and (s.not_after is null or s.not_after > now())
     );
+end;
 $$;
 
 revoke all on function public.run_token_renewable() from public, anon;
@@ -25256,6 +25263,96 @@ create policy word_documents_delete_unused on public.word_documents
 notify pgrst, 'reload schema';
 
 -- <<< User-scoped database access
+-- The members of an organization that have these addresses, and whether each has
+-- confirmed theirs. user_profiles has an address from the moment it is entered;
+-- auth.users, which the backend cannot read, settles whether it is theirs.
+create or replace function public.org_members_by_email(p_org_id uuid, p_emails text[])
+returns table (email text, user_id uuid, role text, confirmed boolean)
+language plpgsql stable security definer set search_path = ''
+as $$
+-- Not `language sql`, which Postgres would check against auth.users when this
+-- file is loaded: what that table has is the sign-in's business, not this one's.
+begin
+  return query
+  select p.email, m.user_id, m.role, u.email_confirmed_at is not null and lower(u.email) = p.email
+  from public.user_profiles p
+  join public.org_members m on m.user_id = p.user_id and m.org_id = p_org_id
+  join auth.users u on u.id = p.user_id
+  where p.email = any (p_emails);
+end;
+$$;
+
+revoke all on function public.org_members_by_email(uuid, text[])
+  from public, anon, authenticated;
+grant execute on function public.org_members_by_email(uuid, text[])
+  to service_role;
+
+-- Owner-rights trigger functions run from the triggers above and nowhere else.
+-- Firing one takes no EXECUTE; attaching it to another table does, and so
+-- nobody has it.
+revoke all on function
+  public.handle_new_user(),
+  public.handle_user_email_updated(),
+  public.initialize_new_user_memory(),
+  public.org_members_protect_last_owner(),
+  public.capture_upload_session_user_email(),
+  public.touch_chat_from_message(),
+  public.fence_memory_conversation_delete(),
+  public.cleanup_removed_org_member_overrides(),
+  public.queue_document_version_cleanup(),
+  public.queue_playbook_storage_cleanup(),
+  public.document_text_revision_changed(),
+  public.document_text_changed(),
+  public.document_text_job_failed()
+from public, anon, authenticated, service_role;
+
+-- A request that acts as its user (DB_ACCESS_MODE=user) asks this too when it
+-- shares with a member, about an organization it belongs to
+-- (20261229_02_org_members_by_email_as_user.sql).
+create or replace function public.org_members_by_email(p_org_id uuid, p_emails text[])
+returns table (email text, user_id uuid, role text, confirmed boolean)
+language plpgsql stable security definer set search_path = ''
+as $$
+-- Not `language sql`, which Postgres would check against auth.users when this
+-- file is loaded: what that table has is the sign-in's business, not this one's.
+begin
+  -- A signed-in caller is answered about an organization it belongs to, and
+  -- about no other.
+  if not authz.is_trusted_caller() and authz.org_role(p_org_id) is null then
+    return;
+  end if;
+  return query
+  select p.email, m.user_id, m.role, u.email_confirmed_at is not null and lower(u.email) = p.email
+  from public.user_profiles p
+  join public.org_members m on m.user_id = p.user_id and m.org_id = p_org_id
+  join auth.users u on u.id = p.user_id
+  where p.email = any (p_emails);
+end;
+$$;
+
+revoke all on function public.org_members_by_email(uuid, text[])
+  from public, anon;
+grant execute on function public.org_members_by_email(uuid, text[])
+  to authenticated, service_role;
+
+-- Every trigger function that runs as its owner, whichever section above made
+-- it one: executable by nobody (20261229_01_owner_rights_trigger_functions.sql).
+do $$
+declare
+  f regprocedure;
+begin
+  for f in
+    select p.oid::regprocedure
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname in ('public', 'authz')
+      and p.prosecdef
+      and p.prorettype = 'trigger'::regtype
+  loop
+    execute format('revoke all on function %s from public, anon, authenticated, service_role', f);
+  end loop;
+end;
+$$;
 
 insert into public.schema_migrations (filename) values
   ('20260419_tabular_chat_jsonb.sql'),
@@ -25496,5 +25593,12 @@ insert into public.schema_migrations (filename) values
   ('20261217_01_run_token_renewal.sql'),
   ('20261218_08_gate_session_check.sql'),
   ('20261218_13_privacy_data_every_feature.sql'),
-  ('20261218_24_privacy_data_export_everything.sql')
+  ('20261218_24_privacy_data_export_everything.sql'),
+  ('20261222_01_retain_audit_actor.sql'),
+  ('20261222_02_owner_rights_triggers.sql'),
+  ('20261222_03_confirmed_sharing_recipients.sql'),
+  ('20261222_04_email_change_requires_confirmed_address.sql'),
+  ('20261229_01_owner_rights_trigger_functions.sql'),
+  ('20261229_02_org_members_by_email_as_user.sql'),
+  ('20261229_03_authz_definitions_restated.sql')
 on conflict (filename) do nothing;

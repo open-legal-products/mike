@@ -117,8 +117,10 @@ language sql
 stable
 set search_path = ''
 as $$
+  -- Never null: with no signed-in user the comparison is unknown, and a guard
+  -- that reads `if not actor_is(...)` would let an unknown pass.
   select authz.is_trusted_caller()
-    or (p_user_id is not null and p_user_id = authz.uid());
+    or coalesce(p_user_id = authz.uid(), false);
 $$;
 
 create or replace function authz.actor_is(p_user_id text)
@@ -128,7 +130,7 @@ stable
 set search_path = ''
 as $$
   select authz.is_trusted_caller()
-    or (p_user_id is not null and p_user_id = authz.uid()::text);
+    or coalesce(p_user_id = authz.uid()::text, false);
 $$;
 
 -- An empty address is accepted: it matches no grant, which is how the backend
