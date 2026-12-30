@@ -406,6 +406,23 @@ if [ "$half" = both ] || [ "$half" = user ]; then
     runs_on postgres
     flow check
 
+    # The mode is the one switch: with it off, the same containers run and the
+    # backend signs people in and reaches the data itself, as an install
+    # without any of this does.
+    step "Turning the mode off, and on again"
+    sed -i.bak 's/^DB_ACCESS_MODE=user$/DB_ACCESS_MODE=service/' "$WORK/mike/.env"
+    up
+    held backend 'dist/index\.js' >"$WORK/api-names"
+    grep -qx MIKE_DATABASE_URL "$WORK/api-names" && grep -qx AUTH_SESSION_SECRET "$WORK/api-names" || fail "with the mode off, the API was not given its own logins"
+    compose logs --no-color --no-log-prefix backend | grep -q 'SIGN_IN_URL is not used while DB_ACCESS_MODE is not user' || fail "the backend did not say that it signs people in itself"
+    flow check
+    sed -i.bak 's/^DB_ACCESS_MODE=service$/DB_ACCESS_MODE=user/' "$WORK/mike/.env"
+    up
+    held backend 'dist/index\.js' >"$WORK/api-names"
+    ! grep -qx MIKE_DATABASE_URL "$WORK/api-names" || fail "back in the mode, the API still holds the login to the data"
+    flow check
+    ok "off: the backend holds its own logins and serves the same account and data; on again: it holds neither"
+
     step "A session ended at the database"
     sql "delete from auth.sessions" >/dev/null
     flow ended

@@ -918,8 +918,15 @@ database as the other logins. With the built-in sign-in it also checks that
 the session secret registered with the database is the one it holds.
 
 Each statement costs three more round trips' worth of work in the database
-(they are sent together, so not three more waits), and one lookup of the
-session. A request that reads many tables pays it for each.
+(they are sent together, so not three more waits): the session is looked
+up, the sign-in rules are checked and the note is signed, for every
+statement, and row-level security then decides each row. A request that
+issues many statements pays it for each. Measured on one machine with the
+database beside the backend, typical requests took 5 to 15 ms where they
+took 2 to 5 ms with the mode off: two to five times as long, and a few
+milliseconds in absolute terms. Through Supabase's Data API the difference
+was between none and about half as much again. Measure your own workload
+before turning it on for many users.
 
 #### What the migrations change with the mode off
 
@@ -1111,6 +1118,14 @@ WORKERS_MODE=none
 DB_ACCESS_MODE=user
 SIGN_IN_URL=http://sign-in:3003
 ```
+
+To go back, set `DB_ACCESS_MODE=service` (or remove the line) and start
+again; nothing else has to change, and no migration is involved. The API then
+reaches the database with its own rights and signs people in itself, with
+the same accounts, sessions and data: `SIGN_IN_URL` counts only where
+requests act as their user, and the backend says once at startup that it is
+not used. `DB_ACCESS_MODE=user` turns the arrangement back on.
+`scripts/compose-db.test.sh` switches an install off and on again.
 
 `db-roles` creates the login, the one-shot `session-secret` registers the
 secret, and `sign-in` and `worker` start beside `backend`. Every container
