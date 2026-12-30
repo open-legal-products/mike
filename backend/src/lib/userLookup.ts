@@ -24,20 +24,21 @@ type ProfileLookupRow = {
     profile_photo?: string | null;
 };
 
-async function lookupByIds(db: Db, ids: string[]): Promise<ProfileLookupRow[]> {
+/** `withPhoto: false` where the caller shows none: a photo can be most of a megabyte. */
+async function lookupByIds(db: Db, ids: string[], withPhoto = true): Promise<ProfileLookupRow[]> {
     const rows: ProfileLookupRow[] = [];
     for (const batch of chunkArray([...new Set(ids.filter(Boolean))], 50)) {
-        const { data, error } = await db.rpc("lookup_profiles_by_ids", { p_user_ids: batch });
+        const { data, error } = await db.rpc("lookup_profiles_by_ids", { p_user_ids: batch, p_with_photo: withPhoto });
         if (error) throw error;
         rows.push(...((data ?? []) as ProfileLookupRow[]));
     }
     return rows;
 }
 
-async function lookupByEmails(db: Db, emails: string[]): Promise<ProfileLookupRow[]> {
+async function lookupByEmails(db: Db, emails: string[], withPhoto = true): Promise<ProfileLookupRow[]> {
     const rows: ProfileLookupRow[] = [];
     for (const batch of chunkArray([...new Set(emails.filter(Boolean))], 50)) {
-        const { data, error } = await db.rpc("lookup_profiles_by_emails", { p_emails: batch });
+        const { data, error } = await db.rpc("lookup_profiles_by_emails", { p_emails: batch, p_with_photo: withPhoto });
         if (error) throw error;
         rows.push(...((data ?? []) as ProfileLookupRow[]));
     }
@@ -123,7 +124,7 @@ export async function loadProfileIdentitiesByIds(
     db: Db,
     userIds: string[],
 ): Promise<ProfileLookupRow[]> {
-    if (viaLookupFunctions()) return lookupByIds(db, userIds);
+    if (viaLookupFunctions()) return lookupByIds(db, userIds, false);
     return selectInBatches<ProfileLookupRow>("profile identity lookup", userIds, (batch) =>
         db.from("user_profiles").select("user_id, email, display_name").in("user_id", batch),
     );
@@ -218,7 +219,7 @@ export async function findProfileUserByEmail(db: Db, email: string) {
     if (!normalized) return null;
 
     if (viaLookupFunctions()) {
-        const [found] = await lookupByEmails(db, [normalized]);
+        const [found] = await lookupByEmails(db, [normalized], false);
         return found
             ? {
                   id: found.user_id,
@@ -249,7 +250,7 @@ export async function findMissingUserEmails(db: Db, emails: string[]) {
 
     if (viaLookupFunctions()) {
         const found = new Set(
-            (await lookupByEmails(db, normalizedEmails))
+            (await lookupByEmails(db, normalizedEmails, false))
                 .map((row) => normalizeEmail(row.email))
                 .filter(Boolean),
         );
