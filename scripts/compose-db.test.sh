@@ -13,7 +13,8 @@
 #      "Acting as the signed-in user"), turned on by the one line MIKE_USER_MODE=1:
 #      the API, sign-in, the worker and the storage broker each in a container of
 #      their own, and the API started with no login to the data or the accounts,
-#      no session secret and no key to the stored files.
+#      no session secret and no key to the stored files. MIKE_USER_MODE=0 is an
+#      install without the line, and any other value starts and stops nothing.
 #
 # On each, somebody signs up through the mailed link, logs in, and has a worker
 # run a job; after every change the same account and data have to be there.
@@ -392,13 +393,50 @@ held() {
     done' | sed 's/=.*//' | sort -u
 }
 
+# switch VALUE: the one line in .env, or none of it for "".
+switch() {
+    grep -v '^MIKE_USER_MODE=' "$WORK/mike/.env" >"$WORK/env-without" && cp "$WORK/env-without" "$WORK/mike/.env"
+    [ -z "$1" ] || echo "MIKE_USER_MODE=$1" >>"$WORK/mike/.env"
+}
+containers() { docker ps -a --no-trunc --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" --format '{{.ID}} {{.State}}' | sort; }
+# switch_refused VALUE: Compose names the file it has none of, and no container is made, stopped or replaced.
+switch_refused() {
+    local before
+    before=$(containers)
+    switch "$1"
+    if compose up -d --no-build backend >"$WORK/up.log" 2>&1; then fail "it started with MIKE_USER_MODE=$1"; fi
+    grep -q "MIKE_USER_MODE-is-1-or-0/$1.yml" "$WORK/up.log" || { cat "$WORK/up.log" >&2; fail "Compose did not name the file for MIKE_USER_MODE=$1"; }
+    [ "$(containers)" = "$before" ] || fail "MIKE_USER_MODE=$1 changed the containers"
+    ok "refused: $(grep "MIKE_USER_MODE-is-1-or-0/$1.yml" "$WORK/up.log" | tail -1)"
+}
+mode_is_off() {
+    [ -z "$(compose ps -a -q sign-in storage-broker user-mode-worker user-mode-setup)" ] || fail "$1, a container of the mode is there"
+    held backend 'dist/index\.js' >"$WORK/api-names"
+    grep -qx MIKE_DATABASE_URL "$WORK/api-names" && grep -qx AUTH_SESSION_SECRET "$WORK/api-names" && grep -qx S3_SECRET_ACCESS_KEY "$WORK/api-names" ||
+        fail "$1, the API was not given its own logins and keys"
+    ! grep -qx 'DB_ACCESS_MODE\|SIGN_IN_URL\|STORAGE_BROKER_URL' "$WORK/api-names" || fail "$1, the API has a setting of the mode"
+}
+
 if [ "$half" = both ] || [ "$half" = user ]; then
     export COMPOSE_PROJECT_NAME="mike-compose-user-$$"
     new_checkout "$ROOT"
-
-    step "A new install where requests act as their user"
     setup_secrets
     cp "$WORK/mike/.env" "$WORK/env-off"
+
+    step "A value that is neither 1 nor 0"
+    switch_refused yes
+    [ -z "$(containers)" ] || fail "something was started"
+
+    step "MIKE_USER_MODE=0 on a new install"
+    switch 0
+    up
+    runs_on postgres
+    mode_is_off "with MIKE_USER_MODE=0"
+    [ "$(sql "select count(*) from pg_roles where rolname = 'mike_user'")" = 0 ] || fail "the login requests act on exists with MIKE_USER_MODE=0"
+    ok "the install of no such line: no container of the mode, no login for it, the backend with its own logins and keys"
+
+    step "That install with requests acting as their user"
+    cp "$WORK/env-off" "$WORK/mike/.env"
     printf '\nMIKE_USER_MODE=1\n' >>"$WORK/mike/.env"
     [ "$(diff "$WORK/env-off" "$WORK/mike/.env" | grep -c '^[<>] .')" = 1 ] || fail "the mode took more than one line"
     up
@@ -471,26 +509,28 @@ if [ "$half" = both ] || [ "$half" = user ]; then
     flow files
     [ "$(compose logs --no-color --no-log-prefix storage-broker | grep -c 'Storage broker listening')" -ge 1 ] || fail "the storage broker did not start"
 
-    # The line is the switch. Without it the containers of the mode are gone and
-    # the backend signs people in and reaches the data and the files itself, as
-    # an install that never had it does.
+    # The line is the switch. At 0 or without it the containers of the mode are
+    # gone and the backend signs people in and reaches the data and the files
+    # itself, as an install that never had it does. A value that is neither
+    # leaves the running install as it is.
     step "Turning the mode off, and on again"
-    grep -v '^MIKE_USER_MODE=' "$WORK/mike/.env" >"$WORK/env-without" && cp "$WORK/env-without" "$WORK/mike/.env"
+    switch_refused off
+    [ "$(curl -fsS "$API_URL/health")" = '{"ok":true}' ] || fail "the backend stopped answering"
+    switch ""
     up
-    held backend 'dist/index\.js' >"$WORK/api-names"
-    grep -qx MIKE_DATABASE_URL "$WORK/api-names" && grep -qx AUTH_SESSION_SECRET "$WORK/api-names" && grep -qx S3_SECRET_ACCESS_KEY "$WORK/api-names" ||
-        fail "with the mode off, the API was not given its own logins and keys"
-    ! grep -qx 'DB_ACCESS_MODE\|SIGN_IN_URL\|STORAGE_BROKER_URL' "$WORK/api-names" || fail "with the mode off, the API still has a setting of the mode"
-    [ -z "$(compose ps -q sign-in storage-broker user-mode-worker)" ] || fail "with the mode off, a container of the mode is still there"
+    mode_is_off "without the line"
+    switch 0
+    up
+    mode_is_off "with MIKE_USER_MODE=0"
     flow check
     flow files
-    echo MIKE_USER_MODE=1 >>"$WORK/mike/.env"
+    switch 1
     up
     held backend 'dist/index\.js' >"$WORK/api-names"
     ! grep -qx 'MIKE_DATABASE_URL\|S3_SECRET_ACCESS_KEY' "$WORK/api-names" || fail "back in the mode, the API still holds the login to the data or the bucket's key"
     flow check
     flow files
-    ok "off: the backend holds its own logins and keys and serves the same account, data and files; on again: it holds none"
+    ok "off, by 0 and by no line: the backend holds its own logins and keys and serves the same account, data and files; on again: it holds none"
 
     step "The mode with a worker asked for inside the backend"
     echo WORKERS_MODE=thread >>"$WORK/mike/.env"

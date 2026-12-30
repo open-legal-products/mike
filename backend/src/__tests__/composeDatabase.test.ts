@@ -4,7 +4,7 @@
 // MIKE_POSTGRES_IMAGE, which no older .env has. scripts/compose-db.test.sh runs
 // the real thing.
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -26,6 +26,7 @@ type Service = {
   command?: string[];
   environment?: Record<string, string> | string[];
   env_file?: { path: string }[];
+  extends?: { file: string; service: string };
   depends_on?: string[] | Record<string, { condition: string }>;
 };
 const source = read("docker-compose.yml");
@@ -45,12 +46,20 @@ function interpolate(text: string, env: Record<string, string>): string {
   return out;
 }
 
+/** What the service extends: its part of the file MIKE_USER_MODE names, which is not there for a value other than 1 and 0. */
+function extended(service: string, env: Record<string, string>): { scale?: number; environment?: Record<string, string> } {
+  const base = services[service].extends;
+  if (!base) return {};
+  return (parseYaml(read(interpolate(base.file, env)), { merge: true }) as { services: Record<string, object> }).services[base.service];
+}
+
+/** The service's own settings, over those it extends. */
 function environment(service: string, env: Record<string, string>): Record<string, string> {
   const raw = services[service].environment ?? {};
   const pairs = Array.isArray(raw)
     ? raw.map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)])
     : Object.entries(raw);
-  return Object.fromEntries(pairs.map(([name, value]) => [name, interpolate(String(value ?? ""), env)]));
+  return Object.fromEntries([...Object.entries(extended(service, env).environment ?? {}), ...pairs].map(([name, value]) => [name, interpolate(String(value ?? ""), env)]));
 }
 
 /** What its container gets: that, over the env files it names. */
@@ -58,9 +67,7 @@ function received(service: string, env: Record<string, string>, backendEnv: Reco
   const files = (services[service].env_file ?? []).map((file) => {
     if (file.path === ".env") return env;
     if (file.path === "./backend/.env") return backendEnv;
-    // One whose name depends on the settings, and which may not be there.
-    const named = path.join(repoRoot, interpolate(file.path, env));
-    return existsSync(named) ? parseEnv(readFileSync(named, "utf8")) : {};
+    throw new Error(`an env file this test does not know: ${file.path}`);
   });
   return Object.assign({}, ...files, environment(service, env));
 }
@@ -101,7 +108,7 @@ describe("the Compose database settings", () => {
     // setup:secrets makes its password with the others; nothing uses it until MIKE_USER_MODE.
     expect(template.MIKE_DB_USER_PASSWORD).toBe("");
     expect(template.MIKE_USER_MODE).toBeUndefined();
-    for (const env of [older, {}, created]) {
+    for (const env of [older, {}, created, { ...created, MIKE_USER_MODE: "0" }, { ...created, MIKE_USER_MODE: "" }]) {
       expect(environment("backend", env).MIKE_USER_DATABASE_URL).toBe("");
       expect(environment("db-roles", env).MIKE_DB_USER_PASSWORD).toBe("");
     }
@@ -185,22 +192,21 @@ describe("the Compose database settings", () => {
       scopeEnvironment(roles, container);
       return { env: container, withheld: before.filter((name) => !(name in container)) };
     };
-    const scale = (service: string, env: Record<string, string>) => Number(interpolate(String(services[service].scale), env));
+    const scale = (service: string, env: Record<string, string>) => extended(service, env).scale;
 
     it("is one line in .env: nothing else an operator sets differs from an install without it", () => {
       expect(Object.keys(asUser).filter((name) => asUser[name as keyof typeof asUser] !== (created as Record<string, string>)[name])).toEqual(["MIKE_USER_MODE"]);
       const backend = received("backend", asUser, fromFiles);
       expect(backend).toMatchObject({ DB_ACCESS_MODE: "user", WORKERS_MODE: "none", SIGN_IN_URL: "http://sign-in:3003", STORAGE_BROKER_URL: "http://storage-broker:3002" });
-      // The file decides, whatever either .env says of the same settings.
+      // The switch decides, whatever either .env says of the same settings.
       expect(received("backend", { ...asUser, DB_ACCESS_MODE: "service", SIGN_IN_URL: "http://elsewhere" }, { DB_ACCESS_MODE: "service" }))
         .toMatchObject({ DB_ACCESS_MODE: "user", SIGN_IN_URL: "http://sign-in:3003" });
     });
 
     it("names sign-in and the storage broker where each listens when nothing says otherwise", () => {
-      // Compose sets neither port: the addresses in docker/user-mode.env are the code's defaults.
-      const file = parseEnv(readFileSync(path.join(repoRoot, "docker/user-mode.env"), "utf8"));
+      // Compose sets neither port: the addresses the switch's file gives are the code's defaults.
       const source = (name: string) => readFileSync(path.join(repoRoot, "backend/src", name), "utf8");
-      expect(file).toEqual({ DB_ACCESS_MODE: "user", SIGN_IN_URL: "http://sign-in:3003", STORAGE_BROKER_URL: "http://storage-broker:3002" });
+      expect(extended("backend", asUser).environment).toMatchObject({ DB_ACCESS_MODE: "user", SIGN_IN_URL: "http://sign-in:3003", STORAGE_BROKER_URL: "http://storage-broker:3002" });
       expect(source("signIn.ts")).toContain('process.env.SIGN_IN_PORT?.trim() || "3003"');
       expect(source("storageBroker.ts")).toContain("positiveInteger(process.env.STORAGE_BROKER_PORT, 3002)");
       for (const service of ["sign-in", "storage-broker"]) {
@@ -217,8 +223,9 @@ describe("the Compose database settings", () => {
       for (const [service, role] of Object.entries(USER_MODE_SERVICES)) {
         const definition = services[service] as Service & { profiles?: string[]; ports?: unknown };
         expect(definition.profiles ?? [], service).toEqual([]);
-        for (const env of [created, older, {}, { ...created, MIKE_USER_MODE: "" }]) expect(scale(service, env), service).toBe(0);
-        for (const value of ["1", "true", "yes"]) expect(scale(service, { ...created, MIKE_USER_MODE: value }), service).toBe(1);
+        expect(definition.scale, `${service}: only the switch's file says how many`).toBeUndefined();
+        for (const env of [created, older, {}, { ...created, MIKE_USER_MODE: "" }, { ...created, MIKE_USER_MODE: "0" }]) expect(scale(service, env), service).toBe(0);
+        expect(scale(service, { ...created, MIKE_USER_MODE: "1" }), service).toBe(1);
         expect([...(definition.entrypoint ?? []), ...(definition.command ?? [])].join(" "), service).toContain(`bash /app/scripts/run-role.sh ${role} `);
         expect(definition.ports, `${service} is published nowhere`).toBeUndefined();
       }
@@ -312,7 +319,6 @@ describe("the Compose database settings", () => {
       ["an install on the bundled Supabase", { ...older, MIKE_USER_MODE: "1" }, /MIKE_USER_MODE is for an install on plain Postgres[\s\S]*Remove MIKE_USER_MODE from \.env/],
       ["one from before setup:secrets made the login's password", { ...created, MIKE_DB_USER_PASSWORD: "", MIKE_USER_MODE: "1" }, /MIKE_DB_USER_PASSWORD is empty in \.env\. Run: npm run setup:secrets/],
       ["a worker asked for inside the backend as well", { ...asUser, WORKERS_MODE: "thread" }, /WORKERS_MODE=thread in \.env[\s\S]*remove that line/],
-      ["a value that reads as off", { ...created, MIKE_USER_MODE: "0" }, /MIKE_USER_MODE=0 in \.env does not turn the mode off[\s\S]*Remove the line/],
     ])("user-mode-setup, on %s", (_, env, refusal) => {
       const [script] = services["user-mode-setup"].command!;
       expect(services["user-mode-setup"].entrypoint).toEqual(["bash", "-c"]);
@@ -329,8 +335,30 @@ describe("the Compose database settings", () => {
       }
     });
 
-    it("leaves an install without the switch as it was: no such container, setting or file", () => {
-      for (const env of [created, older]) {
+    it("reads the switch as 1 or 0, and has no file for Compose to read on any other value", () => {
+      // Everything the switch changes is in the file its value names, so a value cannot turn on a part of it.
+      expect(source.match(/\$\{MIKE_USER_MODE\b[^}]*\}/g)).toEqual(["${MIKE_USER_MODE:-0}"]);
+      const file = "docker/MIKE_USER_MODE-is-1-or-0/${MIKE_USER_MODE:-0}.yml";
+      const switched = Object.keys(services).filter((service) => services[service].extends);
+      expect(switched.sort()).toEqual(["backend", "db-roles", ...Object.keys(USER_MODE_SERVICES)].sort());
+      for (const service of switched) expect(services[service].extends!.file, service).toBe(file);
+      // What either file sets, the Compose file itself does not: there its own line would win.
+      const [off, on] = ["0", "1"].map((value) => parseYaml(read(interpolate(file, { MIKE_USER_MODE: value })), { merge: true }).services as Record<string, Service>);
+      expect(Object.keys(on).sort()).toEqual(Object.keys(off).sort());
+      for (const service of switched) {
+        const base = services[service].extends!.service;
+        expect(Object.keys(off[base]).sort(), service).toEqual(Object.keys(on[base]).sort());
+        for (const name of Object.keys({ ...off[base].environment, ...on[base].environment })) {
+          expect(services[service].environment, `${service} ${name}`).not.toHaveProperty(name);
+        }
+      }
+      for (const value of ["true", "yes", "on", "2", "01", "false", "off", "no"]) {
+        expect(() => environment("backend", { ...created, MIKE_USER_MODE: value }), value).toThrow(/MIKE_USER_MODE-is-1-or-0/);
+      }
+    });
+
+    it("leaves an install without the switch, or with it at 0, as it was: no such container or setting", () => {
+      for (const env of [created, older, { ...created, MIKE_USER_MODE: "0" }, { ...older, MIKE_USER_MODE: "0" }]) {
         const container = received("backend", env, {});
         for (const name of ["DB_ACCESS_MODE", "SIGN_IN_URL", "STORAGE_BROKER_URL"]) expect(container[name], name).toBeUndefined();
         expect(container.MIKE_USER_DATABASE_URL).toBe("");

@@ -1,0 +1,17 @@
+# What docker-compose.yml takes from here without MIKE_USER_MODE, or with
+# MIKE_USER_MODE=0: requests do not act as their user. Not for editing.
+services:
+  backend:
+    environment:
+      MIKE_USER_DATABASE_URL: ""
+      WORKERS_MODE: ${WORKERS_MODE:-}
+  db-roles:
+    environment:
+      MIKE_DB_USER_PASSWORD: ""
+  # The mode's own services: none runs.
+  service:
+    scale: 0
+  with-login:
+    scale: 0
+    environment:
+      MIKE_USER_DATABASE_URL: ""

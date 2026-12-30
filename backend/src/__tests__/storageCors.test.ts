@@ -192,11 +192,12 @@ describe("docker/storage-cors.mjs", () => {
     // Same image (so the same release's origins.ts) and the same inputs as
     // the backend: its env_file list and its origin overrides.
     expect(generator.image).toBe(backend.image);
-    // The backend's one further file (MIKE_USER_MODE) names no origin.
-    const userMode = (file: { path: string }) => file.path.startsWith("./docker/user-mode");
-    expect(readFileSync(path.join(repoRoot, "docker/user-mode.env"), "utf8")).not.toMatch(/^(FRONTEND_URL|WORD_ADDIN_URL|ALLOWED_ORIGINS|NODE_ENV)=/m);
-    expect(generator.env_file).toEqual(backend.env_file.filter((file: { path: string }) => !userMode(file)));
-    expect(backend.env_file.filter(userMode)).toHaveLength(1);
+    // What MIKE_USER_MODE gives the backend besides names no origin.
+    for (const value of ["0", "1"]) {
+      const file = backend.extends.file.replace("${MIKE_USER_MODE:-0}", value);
+      expect(readFileSync(path.join(repoRoot, file), "utf8"), file).not.toMatch(/^\s*(FRONTEND_URL|WORD_ADDIN_URL|ALLOWED_ORIGINS|NODE_ENV):/m);
+    }
+    expect(generator.env_file).toEqual(backend.env_file);
     for (const name of ["NODE_ENV", "FRONTEND_URL"]) {
       expect(generator.environment).toContain(`${name}=${backend.environment[name]}`);
     }

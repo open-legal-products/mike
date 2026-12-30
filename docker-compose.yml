@@ -81,10 +81,11 @@ x-serving: &serving-environment
   ASYNC_TABULAR_EXTRACTION: ${ASYNC_TABULAR_EXTRACTION:-true}
 
 # MIKE_USER_MODE=1 in .env is the one switch for requests acting as their user
-# (docs/deployment.md, "Turning it on"): the backend is then given
-# docker/user-mode.env and the four services below. The login they act on:
-x-user-login: &user-login-environment
-  MIKE_USER_DATABASE_URL: ${MIKE_USER_MODE:+postgres://mike_user:${MIKE_DB_USER_PASSWORD:-}@db:5432/postgres}
+# (docs/deployment.md, "Turning it on"); 0, empty or no such line is off.
+# Compose can tell values apart only by a file's name, so what the switch
+# changes is in the file its value names, and any other value has no file:
+# Compose then says it cannot read it, and starts and stops nothing.
+x-user-mode: &user-mode docker/MIKE_USER_MODE-is-1-or-0/${MIKE_USER_MODE:-0}.yml
 
 services:
   # --- One-shot: refuse to start a database that does not fit the settings, such
@@ -395,6 +396,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # MIKE_DB_USER_PASSWORD, of the login requests act on (mike_user): empty,
+    # and the login not made, without MIKE_USER_MODE=1.
+    extends:
+      file: *user-mode
+      service: db-roles
     environment:
       DATABASE_URL: postgres://postgres@db:5432/postgres
       PGPASSWORD: ${MIKE_DB_OWNER_PASSWORD:-postgres}
@@ -402,8 +408,6 @@ services:
       MIKE_DB_AUTH_PASSWORD: ${MIKE_DB_AUTH_PASSWORD:-}
       MIKE_DB_APP_PASSWORD: ${MIKE_DB_APP_PASSWORD:-}
       MIKE_DB_ACCOUNTS_PASSWORD: ${MIKE_DB_ACCOUNTS_PASSWORD:-}
-      # The login requests act on (mike_user), made only with MIKE_USER_MODE.
-      MIKE_DB_USER_PASSWORD: ${MIKE_USER_MODE:+${MIKE_DB_USER_PASSWORD:-}}
       MIKE_DB_USER_CONNECTION_LIMIT: ${MIKE_DB_USER_CONNECTION_LIMIT:-}
     entrypoint: ["bash", "-c"]
     # An image from before the built-in sign-in has no such files. Its backend
@@ -614,12 +618,14 @@ services:
         required: false
       - path: .env
         required: false
-      # Read last, so it decides. No such file without MIKE_USER_MODE.
-      - path: ./docker/user-mode${MIKE_USER_MODE:+.env}
-        required: false
+    # WORKERS_MODE and, with MIKE_USER_MODE=1, what makes requests act as their
+    # user. Like the settings below, they decide over both env files.
+    extends:
+      file: *user-mode
+      service: backend
     environment:
       # Topology + local Supabase wiring (override .env placeholders).
-      <<: [*serving-environment, *storage-public-environment, *user-login-environment]
+      <<: [*serving-environment, *storage-public-environment]
       PORT: "3001"
       API_PUBLIC_URL: ${API_PUBLIC_URL:-http://localhost:3000/api}
       # What signs people in. The rest of the sign-in's settings are in the
@@ -631,12 +637,11 @@ services:
       # SUPABASE_ settings.
       SUPABASE_PUBLIC_URL: ${SUPABASE_PUBLIC_URL:-http://localhost:54321}
       SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
-      # Background workers run in a worker_thread inside this container by
-      # default (off the HTTP event loop; empty means that). To move them to
-      # their own container, set WORKERS_MODE=none and COMPOSE_PROFILES=worker
-      # in .env, which starts the `worker` service below. MIKE_USER_MODE does
-      # both itself.
-      WORKERS_MODE: ${WORKERS_MODE:-${MIKE_USER_MODE:+none}}
+      # WORKERS_MODE is in the file above. Background workers run in a
+      # worker_thread inside this container by default (off the HTTP event
+      # loop; empty means that). To move them to their own container, set
+      # WORKERS_MODE=none and COMPOSE_PROFILES=worker in .env, which starts
+      # the `worker` service below. MIKE_USER_MODE=1 does both itself.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks: [default, user-mode-api]
@@ -649,7 +654,7 @@ services:
         condition: service_started
       redis:
         condition: service_healthy
-      # None of these four exists without MIKE_USER_MODE.
+      # None of these four exists without MIKE_USER_MODE=1.
       user-mode-setup:
         condition: service_completed_successfully
       sign-in:
@@ -688,7 +693,9 @@ services:
   user-mode-worker:
     <<: *worker
     profiles: []
-    scale: 0${MIKE_USER_MODE:+1}
+    extends: &user-mode-service
+      file: *user-mode
+      service: service
     depends_on:
       db-init:
         condition: service_completed_successfully
@@ -701,7 +708,7 @@ services:
   # One-shot, safe on every start: registers the session secret with the
   # database as its owner, or says why this install cannot have the mode.
   user-mode-setup:
-    scale: 0${MIKE_USER_MODE:+1}
+    extends: *user-mode-service
     build: *backend-build
     image: *backend-image
     env_file: *env-files
@@ -711,12 +718,10 @@ services:
       PLAIN_POSTGRES: ${MIKE_POSTGRES_IMAGE:+1}
       WORKERS_MODE: ${WORKERS_MODE:-}
       HAS_USER_PASSWORD: ${MIKE_DB_USER_PASSWORD:+1}
-      SWITCH: ${MIKE_USER_MODE:-}
     entrypoint: ["bash", "-c"]
     command:
       - |
         refuse() { echo "user-mode-setup: $$1" >&2; exit 1; }
-        case "$$SWITCH" in 0 | false | no | off) refuse "MIKE_USER_MODE=$$SWITCH in .env does not turn the mode off: any value turns it on. Remove the line." ;; esac
         [ -n "$$PLAIN_POSTGRES" ] || refuse "MIKE_USER_MODE is for an install on plain Postgres with the built-in sign-in, and this one runs the bundled Supabase. Remove MIKE_USER_MODE from .env. For this kind, see the Supabase list under \"Turning it on\" in docs/deployment.md."
         [ -n "$$HAS_USER_PASSWORD" ] || refuse "MIKE_DB_USER_PASSWORD is empty in .env. Run: npm run setup:secrets"
         case "$$WORKERS_MODE" in "" | none) ;; *) refuse "WORKERS_MODE=$$WORKERS_MODE in .env. With MIKE_USER_MODE the worker runs in a container of its own: remove that line." ;; esac
@@ -730,13 +735,14 @@ services:
   # It believes what its caller says of the visitor's address, so only the
   # backend may reach it: published nowhere, and off the default network.
   sign-in:
-    scale: 0${MIKE_USER_MODE:+1}
+    extends: &user-mode-login
+      file: *user-mode
+      service: with-login
     build: *backend-build
     image: *backend-image
     command: ["bash", "/app/scripts/run-role.sh", "sign-in", "node", "--enable-source-maps", "dist/signIn.js"]
     env_file: *env-files
     environment:
-      <<: *user-login-environment
       NODE_ENV: ${NODE_ENV:-development}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
       API_PUBLIC_URL: ${API_PUBLIC_URL:-http://localhost:3000/api}
@@ -763,13 +769,13 @@ services:
   # Holds the bucket's keys in the backend's place, and asks the database as
   # the signed-in user before it touches an object. Reached like sign-in.
   storage-broker:
-    scale: 0${MIKE_USER_MODE:+1}
+    extends: *user-mode-login
     build: *backend-build
     image: *backend-image
     command: ["bash", "/app/scripts/run-role.sh", "storage-broker", "node", "--enable-source-maps", "dist/storageBroker.js"]
     env_file: *env-files
     environment:
-      <<: [*storage-environment, *storage-public-environment, *user-login-environment]
+      <<: [*storage-environment, *storage-public-environment]
       NODE_ENV: ${NODE_ENV:-development}
       AUTH_DRIVER: builtin
       STORAGE_BROKER_HOST: 0.0.0.0
