@@ -14,6 +14,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
+import rateLimit from "express-rate-limit";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -119,8 +120,11 @@ beforeAll(async () => {
   const identity = (_req: express.Request, res: express.Response) => {
     res.json({ userId: res.locals.userId, tokenSubject: subjectOf(res.locals.token as string) });
   };
-  app.get("/projects", requireAuth, identity);
-  app.get("/step-up", requireAuth, requireMfaIfEnrolled, identity);
+  // The real app rate-limits every auth-guarded route (app.ts); CodeQL's
+  // js/missing-rate-limiting query expects the same in front of these.
+  const limiter = rateLimit({ windowMs: 60_000, limit: 1000 });
+  app.get("/projects", limiter, requireAuth, identity);
+  app.get("/step-up", limiter, requireAuth, requireMfaIfEnrolled, identity);
   const { authRouter } = await import("../../modules/auth/auth.routes.js");
   app.use("/auth", express.json(), authRouter);
 });
