@@ -280,8 +280,26 @@ export async function updateUserMcpConnector(
         if (!name) throw new Error("Connector name is required.");
         update.name = name;
     }
+    const needsCurrent =
+        typeof input.serverUrl === "string" ||
+        "bearerToken" in input ||
+        "headers" in input;
+    const current = needsCurrent
+        ? await loadConnector(userId, connectorId, db)
+        : null;
+    let originChanged = false;
     if (typeof input.serverUrl === "string") {
-        update.server_url = await validateRemoteMcpUrl(input.serverUrl.trim());
+        const nextServerUrl = await validateRemoteMcpUrl(input.serverUrl.trim());
+        update.server_url = nextServerUrl;
+        if (current) {
+            try {
+                originChanged =
+                    new URL(nextServerUrl).origin !==
+                    new URL(current.server_url).origin;
+            } catch {
+                originChanged = true;
+            }
+        }
     }
     if (typeof input.enabled === "boolean") {
         update.enabled = input.enabled;
@@ -290,13 +308,12 @@ export async function updateUserMcpConnector(
     if (typeof input.requireWriteApproval === "boolean") {
         update.require_write_approval = input.requireWriteApproval;
     }
-    if ("bearerToken" in input || "headers" in input) {
-        const current = await loadConnector(userId, connectorId, db).catch(
-            () => null,
-        );
-        const nextConfig: McpConnectorAuthConfig = current
-            ? decryptAuthConfig(current)
-            : {};
+    if (originChanged || "bearerToken" in input || "headers" in input) {
+        // Never carry previously stored bearer tokens or custom headers across
+        // an origin change; only credentials explicitly supplied with the new
+        // URL may be persisted for the new host.
+        const nextConfig: McpConnectorAuthConfig =
+            !originChanged && current ? decryptAuthConfig(current) : {};
         if ("bearerToken" in input) {
             if (input.bearerToken?.trim()) {
                 nextConfig.bearerToken = input.bearerToken.trim();
@@ -309,7 +326,23 @@ export async function updateUserMcpConnector(
         }
         Object.assign(update, authConfigPatch(nextConfig));
         if (nextConfig.bearerToken?.trim()) update.auth_type = "bearer";
-        else if (current?.auth_type !== "oauth") update.auth_type = "none";
+        else if (originChanged || current?.auth_type !== "oauth")
+            update.auth_type = "none";
+    }
+
+    // Clear OAuth rows before moving server_url to a new origin so a delete
+    // failure aborts fail-closed without leaving stale tokens on the new host.
+    if (originChanged) {
+        const { error: tokenDeleteError } = await db
+            .from("user_mcp_oauth_tokens")
+            .delete()
+            .eq("connector_id", connectorId);
+        if (tokenDeleteError) throw tokenDeleteError;
+        const { error: stateDeleteError } = await db
+            .from("user_mcp_oauth_states")
+            .delete()
+            .eq("connector_id", connectorId);
+        if (stateDeleteError) throw stateDeleteError;
     }
 
     const { data, error } = await db
