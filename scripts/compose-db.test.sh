@@ -108,7 +108,7 @@ up() {
 up_refused() {
     if compose up -d --no-build backend >"$WORK/up.log" 2>&1; then fail "it started"; fi
     compose logs --no-color "$1" >"$WORK/refusal.log" 2>&1
-    grep -q "$2" "$WORK/refusal.log" || { cat "$WORK/refusal.log" >&2; fail "$1 did not say: $2"; }
+    grep -q "$2" "$WORK/refusal.log" || { cat "$WORK/up.log" "$WORK/refusal.log" >&2; fail "$1 did not say: $2"; }
     ok "refused: $(grep "$2" "$WORK/refusal.log" | tail -1 | sed 's/^[^|]*| *//')"
 }
 sql() { compose exec -T db psql -U postgres -h 127.0.0.1 -tAc "$1"; }

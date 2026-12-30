@@ -1200,7 +1200,9 @@ In this arrangement the API refuses to start if `SUPABASE_SECRET_KEY`, a JWT
 signing secret, a database URL or a database password is present in its
 environment. `scripts/run-role.sh` takes them out before the process starts,
 so one environment file can serve every role; a process started without the
-launcher, from a file that has them, is refused.
+launcher, from a file that has them, is refused. Keep that shared file
+somewhere other than `backend/.env`: the backend reads `backend/.env` again as
+it starts, which puts back what the launcher took out, and the API is refused.
 
 #### Sign-in as its own process
 
