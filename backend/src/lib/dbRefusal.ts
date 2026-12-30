@@ -29,6 +29,25 @@ export function dbRefusalMessage(error: unknown): string {
 }
 
 /**
+ * Refusals that share a SQLSTATE with others and are told apart by their
+ * text. Each appears in backend/schema.sql (dbRefusal.test.ts checks).
+ */
+export const DB_REFUSAL_TEXT = {
+    secondFactorOwed: "mfa_verification_required",
+    lastOwner: "at least one owner",
+    documentNotFound: "document_not_found",
+} as const;
+
+/** Whether `error` is the named refusal: its kind, and its text. */
+export function dbRefusalIs(
+    error: unknown,
+    kind: DbRefusalKind,
+    text: keyof typeof DB_REFUSAL_TEXT,
+): boolean {
+    return dbRefusalKind(error) === kind && dbRefusalMessage(error).includes(DB_REFUSAL_TEXT[text]);
+}
+
+/**
  * A database function's error as a service failure. A refusal carries the
  * function's own sentence unless `details` names another for its kind; a
  * malformed id reads as not found. Everything else is an internal failure.

@@ -18,6 +18,7 @@ import {
   type PlaybookSourceRow,
 } from "./playbooks.sourceStore";
 import { isStagedPlaybookSourceKey } from "./playbooks.staging";
+import { dbRefusalKind } from "../../lib/dbRefusal";
 
 export const MAX_PLAYBOOK_SOURCES = 20;
 export const MAX_PLAYBOOK_SOURCE_FILE_BYTES = 25 * 1024 * 1024;
@@ -214,7 +215,7 @@ async function storeSource(
     createdAt,
   });
   if (error) {
-    if (error.code === "22023") {
+    if (dbRefusalKind(error) === "validation") {
       await removePlaybookObjects([storageKey], { ids: { playbook_id: playbook.id } });
       throw new PlaybookRequestError(error.message ?? "The document could not be added.");
     }

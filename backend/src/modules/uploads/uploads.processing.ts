@@ -56,6 +56,7 @@ import { MAX_UPLOAD_SIZE_BYTES, UPLOAD_VERIFICATION_LEASE_SECONDS, type UploadSe
 import { validateDestinationAccess, validateSkillAssetAccess } from "./uploads.access";
 import { startClaimLoop } from "./uploads.claimLoop";
 import { listenForRemoteUploadJobs, notifyUploadJobDueAt, onUploadJobQueued } from "./uploads.wake";
+import { DB_REFUSAL_TEXT, dbRefusalKind, dbRefusalMessage } from "../../lib/dbRefusal";
 
 type UploadSessionRow = {
   id: string;
@@ -287,12 +288,9 @@ async function validatePdfFile(filePath: string): Promise<void> {
  * still holds if a caller ever inserts directly again.
  */
 function isMissingDocumentError(error: unknown): boolean {
-  const { code, message } = (error ?? {}) as {
-    code?: unknown;
-    message?: unknown;
-  };
-  if (code === "P0002" || code === "23503") return true;
-  return typeof message === "string" && message.includes("document_not_found");
+  if (dbRefusalKind(error) === "not_found") return true;
+  if ((error as { code?: unknown } | null)?.code === "23503") return true;
+  return dbRefusalMessage(error).includes(DB_REFUSAL_TEXT.documentNotFound);
 }
 
 type SealedFileArtifact = {

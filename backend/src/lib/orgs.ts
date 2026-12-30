@@ -50,6 +50,7 @@ import { isOrgAccessOverrideRole } from "./orgAccessOverrides";
 import { isPersonalOrgRow } from "./personalOrgs";
 import { log } from "./log";
 import { loadProfilesByIds } from "./userLookup";
+import { dbRefusalIs, dbRefusalKind } from "./dbRefusal";
 
 type DbError = { code?: string; message: string } | null;
 
@@ -93,10 +94,7 @@ export type InvitationStatus =
  * into the same `last_owner` result the sequential in-process check produces.
  */
 function isLastOwnerViolation(error: DbError): boolean {
-    return (
-        error?.code === "23514" &&
-        (error?.message ?? "").includes("at least one owner")
-    );
+    return dbRefusalIs(error, "conflict", "lastOwner");
 }
 
 /** The first row of a set-returning function's result. */
@@ -304,8 +302,8 @@ export async function deleteOrg(
     if (!isOrgAdmin(role)) return { ok: false, kind: "forbidden" };
     if (!isOrgOwner(role)) return { ok: false, kind: "owner_required" };
     const { error } = await db.rpc("soft_delete_organization", { p_org_id: params.orgId, p_actor_id: params.userId });
-    if (error?.code === "P0002" || error?.code === "22P02") return { ok: false, kind: "not_found" };
-    if (error?.code === "42501") return { ok: false, kind: "owner_required" };
+    if (dbRefusalKind(error) === "not_found" || dbRefusalKind(error) === "invalid_id") return { ok: false, kind: "not_found" };
+    if (dbRefusalKind(error) === "forbidden") return { ok: false, kind: "owner_required" };
     if (error) return { ok: false, kind: "db_error", detail: error.message };
     return { ok: true };
 }
@@ -600,8 +598,8 @@ export async function updateMember(
     if (error || !member) {
         if (isLastOwnerViolation(error))
             return { ok: false, kind: "last_owner" };
-        if (error?.code === "42501") return { ok: false, kind: "owner_required" };
-        if (error?.code === "P0002" || (!error && !member))
+        if (dbRefusalKind(error) === "forbidden") return { ok: false, kind: "owner_required" };
+        if (dbRefusalKind(error) === "not_found" || (!error && !member))
             return { ok: false, kind: "not_found" };
         return {
             ok: false,
@@ -836,9 +834,9 @@ export async function removeMember(
     }
     if (error) {
         if (isLastOwnerViolation(error)) return { ok: false, kind: "last_owner" };
-        if (error.code === "42501") return { ok: false, kind: "forbidden" };
-        if (error.code === "P0002") return { ok: false, kind: "not_found" };
-        if (error.code === "23514") return { ok: false, kind: "validation", detail: "Choose another current organization member." };
+        if (dbRefusalKind(error) === "forbidden") return { ok: false, kind: "forbidden" };
+        if (dbRefusalKind(error) === "not_found") return { ok: false, kind: "not_found" };
+        if (dbRefusalKind(error) === "conflict") return { ok: false, kind: "validation", detail: "Choose another current organization member." };
         return { ok: false, kind: "db_error", detail: error.message };
     }
     const profiles = await attachProfiles(db, [
@@ -1059,7 +1057,7 @@ export async function listInvitations(
         p_org_id: params.orgId,
         p_actor_id: params.userId,
     });
-    if (error?.code === "42501") return { ok: false, kind: "forbidden" };
+    if (dbRefusalKind(error) === "forbidden") return { ok: false, kind: "forbidden" };
     if (error) return { ok: false, kind: "db_error", detail: error.message };
     const rows = (data ?? []) as (InvitationRow & {
         invited_by_email?: string | null;
@@ -1099,7 +1097,7 @@ async function changeInvitation(
         p_action: action,
     });
     // A malformed id names nothing.
-    if (error?.code === "22P02") return { ok: false, kind: "not_found" };
+    if (dbRefusalKind(error) === "invalid_id") return { ok: false, kind: "not_found" };
     if (error) return { ok: false, kind: "db_error", detail: error.message };
     const result = firstRow<InvitationOutcome>(data);
     const failed = invitationFailure(result?.outcome);
@@ -1222,7 +1220,7 @@ async function answerInvitation(
         p_user_email: email,
         p_accept: accept,
     });
-    if (error?.code === "22P02") return { ok: false, kind: "not_found" };
+    if (dbRefusalKind(error) === "invalid_id") return { ok: false, kind: "not_found" };
     if (error) return { ok: false, kind: "db_error", detail: error.message };
     const answer = firstRow<AnswerOutcome>(data);
     switch (answer?.outcome) {

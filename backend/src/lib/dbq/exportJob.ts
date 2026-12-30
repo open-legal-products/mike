@@ -1,4 +1,5 @@
 import type { Db } from "./types";
+import { dbRefusalKind } from "../dbRefusal";
 
 /** What a request may see of one export.build job. */
 export interface ExportJobView {
@@ -26,7 +27,7 @@ export async function getExportJob(
     });
     if (error) {
         // A malformed id is an unknown id, as it was for the table read.
-        if (error.code === "22P02") return null;
+        if (dbRefusalKind(error) === "invalid_id") return null;
         throw error;
     }
     const row = (Array.isArray(data) ? data[0] : data) as

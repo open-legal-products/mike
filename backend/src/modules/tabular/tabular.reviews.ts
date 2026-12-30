@@ -65,6 +65,7 @@ import {
     type TabularFailure,
     type TabularResult,
 } from "./tabular.shared";
+import { dbRefusalKind } from "../../lib/dbRefusal";
 
 export type DocumentGrouping = "document" | "folder";
 
@@ -1391,7 +1392,7 @@ export async function updateTabularReview(
     // As the signed-in user, the write guard refuses a change the checks
     // above cannot see, such as regrouping a review with documents the
     // editor cannot read (tabular_reviews_user_write_guard).
-    if (updateError?.code === "42501")
+    if (dbRefusalKind(updateError) === "forbidden")
         return failure(
             "forbidden",
             body.document_grouping != null &&

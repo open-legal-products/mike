@@ -17,15 +17,16 @@ import { findMissingUserEmails, loadProfileUsersByEmail } from "../../lib/userLo
 import { editablePlaybook, getPlaybook, PlaybookRequestError } from "./playbooks.operations";
 import { type Playbook } from "./playbooks.types";
 import type { PlaybookRole } from "./playbooks.access";
+import { dbRefusalKind } from "../../lib/dbRefusal";
 
 /**
  * A refusal from one of the sharing functions (20261229_19_rls_playbooks.sql),
  * which word their messages as this module does.
  */
 function sharingRefusal(error: { code?: string; message?: string }): Error {
-  if (error.code === "22023")
+  if (dbRefusalKind(error) === "validation")
     return new PlaybookRequestError(error.message ?? "The request was refused.");
-  if (error.code === "42501")
+  if (dbRefusalKind(error) === "forbidden")
     return new PlaybookRequestError(
       error.message ?? "Only an owner of this playbook can do that.",
       403,

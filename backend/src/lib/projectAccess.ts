@@ -23,6 +23,7 @@ import { normalizeEmail } from "./access";
 import { isProjectRole, type ProjectRole } from "./permissions";
 import { listOrgAccessPeople, type OrgAssignableRole } from "./orgAccessOverrides";
 import { loadProfilesByEmails, loadProfilesByIds } from "./userLookup";
+import { dbRefusalKind } from "./dbRefusal";
 
 export type ProjectGrant = {
     id: string;
@@ -211,7 +212,7 @@ export async function listProjectGrantsForManager(
     if (error)
         return {
             ok: false,
-            kind: error.code === "42501" ? "forbidden" : "db_error",
+            kind: dbRefusalKind(error) === "forbidden" ? "forbidden" : "db_error",
             detail: error.message ?? "Failed to load access grants",
         };
     return { ok: true, grants: (data ?? []) as ProjectGrant[] };
@@ -226,9 +227,9 @@ export type GrantWriteResult =
 /** How the sharing functions refuse: 22023 is a validation message for the
  * client, 42501 a caller who may not manage access. */
 function sharingFailure(error: { code?: string; message?: string }) {
-    if (error.code === "22023")
+    if (dbRefusalKind(error) === "validation")
         return { ok: false as const, kind: "validation" as const, detail: error.message ?? "Invalid access grant" };
-    if (error.code === "42501")
+    if (dbRefusalKind(error) === "forbidden")
         return { ok: false as const, kind: "forbidden" as const, detail: error.message ?? "Forbidden" };
     return { ok: false as const, kind: "db_error" as const, detail: error.message ?? "Failed to save access grant" };
 }

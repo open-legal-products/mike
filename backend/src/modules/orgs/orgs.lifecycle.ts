@@ -6,6 +6,7 @@ import {
     ok,
     type ServiceResult,
 } from "../../lib/serviceResult";
+import { dbRefusalKind } from "../../lib/dbRefusal";
 
 /** Recovery is deliberately separate from the active workspace list. */
 export async function listDeletedOrganizations(
@@ -38,11 +39,11 @@ export async function restoreOrganization(
         p_org_id: orgId,
         p_actor_id: userId,
     });
-    if (error?.code === "P0002" || error?.code === "22P02")
+    if (dbRefusalKind(error) === "not_found" || dbRefusalKind(error) === "invalid_id")
         return failure("not_found", "Organization not found.");
-    if (error?.code === "42501")
+    if (dbRefusalKind(error) === "forbidden")
         return failure("forbidden", "Only organization owners can restore it.");
-    if (error?.code === "23514")
+    if (dbRefusalKind(error) === "conflict")
         return failure(
             "conflict",
             "The organization's recovery period has ended.",

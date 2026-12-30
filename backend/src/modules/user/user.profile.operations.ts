@@ -7,6 +7,7 @@ import { ensureProfileRow, loadProfile } from "./user.profile.load";
 import { AppError, type ErrorKind } from "../../lib/appError";
 
 import { PersonalisationUpdate } from "./user.profile.validation";
+import { dbRefusalIs } from "../../lib/dbRefusal";
 
 // ---------------------------------------------------------------------------
 // Profile
@@ -25,8 +26,7 @@ export async function bootstrapUserProfile(
 }
 
 function isSecondFactorOwed(error: unknown): boolean {
-    const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-    return code === "42501" && message === "mfa_verification_required";
+    return dbRefusalIs(error, "forbidden", "secondFactorOwed");
 }
 
 export async function getUserProfile(

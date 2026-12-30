@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { dbRefusalKind, rpcFailure } from "../dbRefusal";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { DB_REFUSAL_TEXT, dbRefusalIs, dbRefusalKind, rpcFailure } from "../dbRefusal";
 
 describe("a database function's refusal", () => {
     it("is named by its SQLSTATE", () => {
@@ -31,5 +33,14 @@ describe("a database function's refusal", () => {
     it("leaves a fault internal, with the error kept", () => {
         const error = { code: "XX000", message: "boom" };
         expect(rpcFailure(error)).toMatchObject({ ok: false, kind: "error", error });
+    });
+
+    it("tells apart by text only refusals the schema really raises", () => {
+        const schema = readFileSync(path.resolve(__dirname, "../../../schema.sql"), "utf8");
+        for (const text of Object.values(DB_REFUSAL_TEXT)) expect(schema).toContain(text);
+        const owed = { code: "42501", message: "mfa_verification_required" };
+        expect(dbRefusalIs(owed, "forbidden", "secondFactorOwed")).toBe(true);
+        expect(dbRefusalIs({ ...owed, code: "22023" }, "forbidden", "secondFactorOwed")).toBe(false);
+        expect(dbRefusalIs({ code: "42501", message: "other" }, "forbidden", "secondFactorOwed")).toBe(false);
     });
 });
