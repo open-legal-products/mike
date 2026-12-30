@@ -124,6 +124,8 @@ const MAX_RETRY_DELAY_MS = 4_000;
 
 type LifecycleGuardOptions = {
   attempts?: number;
+  /** The worker process always makes the check: it is the one the API leaves it to. */
+  role?: "api" | "worker";
   sleep?: (delayMs: number) => Promise<void>;
 };
 
@@ -144,11 +146,13 @@ export async function enforceDocumentLifecycleMigration(
   options: LifecycleGuardOptions = {},
 ): Promise<LifecycleVerdict> {
   if (process.env.DOCUMENT_LIFECYCLE_GUARD === "off") return { status: "ok" };
-  if (!db && splitApiWithoutSecretKey()) {
+  if (!db && options.role !== "worker" && splitApiWithoutSecretKey()) {
     // The split deployment's API holds no key that can call the probe
     // outside a signed-in request. The worker process, which holds the
-    // secret key and runs every job that depends on the contract, makes the
-    // same check before it starts.
+    // privileged connection and runs every job that depends on the contract,
+    // makes the same check before it starts (`role: "worker"`): on plain
+    // Postgres it has no SUPABASE_SECRET_KEY either, and one env file may
+    // give it the API's WORKERS_MODE=none.
     console.log(
       "[startup] The document-lifecycle check is left to the worker process (DB_ACCESS_MODE=user, WORKERS_MODE=none).",
     );

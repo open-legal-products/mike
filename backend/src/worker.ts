@@ -60,7 +60,7 @@ async function main(): Promise<void> {
   for (const warning of extractionLauncherWarnings()) {
     log.warn(tpl`[extraction] ${warning}`);
   }
-  await enforceDocumentLifecycleMigration();
+  await enforceDocumentLifecycleMigration(undefined, undefined, { role: "worker" });
   startAllWorkers(undefined, { apiInProcess: false });
   console.log("Mike worker process running");
 }

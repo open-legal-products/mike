@@ -152,6 +152,20 @@ describe("document lifecycle boot guard", () => {
     expect(exit).not.toHaveBeenCalled();
   });
 
+  it("makes the check in the worker of a split on plain Postgres, which has the API's settings and no secret key", async () => {
+    vi.stubEnv("DB_ACCESS_MODE", "user");
+    vi.stubEnv("WORKERS_MODE", "none");
+    vi.stubEnv("SUPABASE_SECRET_KEY", "");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const exit = vi.fn();
+    // The mocked privileged client has no rpc: an inconclusive probe, and so
+    // a refusal to start, is the proof that the probe was made.
+    await enforceDocumentLifecycleMigration(undefined, exit as never, { attempts: 1, role: "worker" });
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining("left to the worker"));
+  });
+
   it("still probes in user mode when the process holds the secret key", async () => {
     vi.stubEnv("DB_ACCESS_MODE", "user");
     vi.stubEnv("WORKERS_MODE", "none");
