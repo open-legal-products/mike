@@ -230,3 +230,46 @@ describe("the catalog", () => {
     expect(await broken.db.from("projects").select("id")).toEqual(await db.from("projects").select("id"));
   });
 });
+
+describe("a signed-in user's request (DB_ACCESS_MODE=user)", () => {
+  const identity = { scheme: "session", credential: "sealed-token" } as const;
+
+  it("sends the caller's credential with every statement, and what PostgREST would call it", async () => {
+    const { as, sent } = fakeDb(
+      reply(1, '[{"id":1}]'), reply(1, null), reply(1, null), reply(1, null), reply(1, null),
+      { body: "7", current: "t" },
+    );
+    const db = as(identity);
+    await db.from("projects").select("id");
+    await db.from("projects").insert({ name: "x" });
+    await db.from("projects").upsert({ id: "1", name: "x" });
+    await db.from("projects").update({ name: "y" }).eq("id", "1");
+    await db.from("projects").delete().eq("id", "1");
+    await db.rpc("version");
+    expect(sent.map(({ via, acting }) => [via, acting])).toEqual([
+      ["read", { ...identity, method: "GET", path: "/projects" }],
+      ["query", { ...identity, method: "POST", path: "/projects" }],
+      ["query", { ...identity, method: "POST", path: "/projects" }],
+      ["query", { ...identity, method: "PATCH", path: "/projects" }],
+      ["query", { ...identity, method: "DELETE", path: "/projects" }],
+      ["query", { ...identity, method: "POST", path: "/rpc/version" }],
+    ]);
+    // The credential is the database's to look up: no statement carries it.
+    expect(sent.some(({ text, values }) => text.includes("sealed-token") || values.includes("sealed-token"))).toBe(false);
+  });
+
+  it("keeps one user's handle from another's, and from the backend's own", async () => {
+    const { db, as, sent } = fakeDb();
+    const other = { scheme: "jwt", credential: "a.b.c" } as const;
+    await Promise.all([as(identity).from("projects").select("id"), as(other).from("projects").select("id"), db.from("projects").select("id")]);
+    expect(sent.map(({ acting }) => acting?.credential)).toEqual(["sealed-token", "a.b.c", undefined]);
+  });
+
+  it("asks as the user even to explain a column that is not there", async () => {
+    const { as, sent } = fakeDb();
+    const answer = await as(identity).from("projects").select("nope");
+    expect(answer.error?.code).toBe("42703");
+    expect(sent.map(({ text }) => text.slice(0, 7))).toEqual(["EXPLAIN"]);
+    expect(sent.every(({ acting }) => acting?.credential === "sealed-token")).toBe(true);
+  });
+});

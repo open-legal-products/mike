@@ -6,11 +6,19 @@
  */
 export type DatabaseDriver = "supabase" | "postgres";
 
+/** Whether the login requests act on is both given and asked for. */
+function userLoginInUse(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(env.MIKE_USER_DATABASE_URL?.trim()) && env.DB_ACCESS_MODE?.trim().toLowerCase() === "user";
+}
+
 /**
  * `DB_DRIVER` when it is set. Otherwise the direct driver exactly when
  * `MIKE_DATABASE_URL` is set, which no install from before that driver has: so
  * an install that changes nothing goes on through Supabase, and a new one, which
- * is given that URL, does not have to choose.
+ * is given that URL, does not have to choose. Where requests act as their
+ * user (`DB_ACCESS_MODE=user`), `MIKE_USER_DATABASE_URL` says the same: an API
+ * that runs no workers is given only that one. With the mode off it is no sign
+ * of anything, so setting it early changes nothing.
  *
  * Nothing else is a sign. `SUPABASE_URL` and its keys are needed for sign-in
  * with either driver, and `DATABASE_URL`, the owner's connection, is what older
@@ -18,7 +26,7 @@ export type DatabaseDriver = "supabase" | "postgres";
  */
 export function databaseDriver(env: NodeJS.ProcessEnv = process.env): DatabaseDriver {
   const driver = env.DB_DRIVER?.trim().toLowerCase();
-  if (!driver) return env.MIKE_DATABASE_URL?.trim() ? "postgres" : "supabase";
+  if (!driver) return env.MIKE_DATABASE_URL?.trim() || userLoginInUse(env) ? "postgres" : "supabase";
   if (driver === "supabase" || driver === "postgres") return driver;
   throw refusal("DB_DRIVER", "invalid", 'DB_DRIVER must be "postgres" or "supabase", or left out to go by MIKE_DATABASE_URL');
 }
@@ -39,7 +47,8 @@ function refusal(name: string, reason: "invalid" | "missing" | "malformed", mess
 export function describeDatabaseDriver(env: NodeJS.ProcessEnv = process.env): string {
   const driver = databaseDriver(env);
   if (env.DB_DRIVER?.trim()) return `${driver} (DB_DRIVER)`;
-  return driver === "postgres" ? "postgres (MIKE_DATABASE_URL is set)" : "supabase (MIKE_DATABASE_URL is not set)";
+  if (driver === "supabase") return "supabase (MIKE_DATABASE_URL is not set)";
+  return `postgres (${env.MIKE_DATABASE_URL?.trim() ? "MIKE_DATABASE_URL" : "MIKE_USER_DATABASE_URL"} is set)`;
 }
 
 /**
@@ -67,6 +76,24 @@ export function databaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   return connectionUrl("MIKE_DATABASE_URL", env.MIKE_DATABASE_URL, "mike_app", "DB_DRIVER=postgres");
 }
 
+/**
+ * The connection URL of the login that reaches rows only as a signed-in user
+ * (DB_ACCESS_MODE=user). It bypasses nothing: the database establishes who is
+ * asking from the caller's own credential, and row-level security decides.
+ */
+export function userDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  return connectionUrl("MIKE_USER_DATABASE_URL", env.MIKE_USER_DATABASE_URL, "mike_user", "DB_ACCESS_MODE=user with DB_DRIVER=postgres");
+}
+
+/**
+ * Whether this process was given the runtime role's connection. An API that
+ * acts as its users and leaves the background work to a worker is not
+ * (lib/roleSecrets.ts), and then has only the login above.
+ */
+export function holdsDataLogin(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.MIKE_DATABASE_URL?.trim());
+}
+
 /** How many connections each process and worker thread may open. */
 export function databasePoolMax(env: NodeJS.ProcessEnv = process.env): number | undefined {
   const value = env.MIKE_DATABASE_POOL_MAX?.trim();
@@ -90,7 +117,10 @@ export function databaseConfigurationErrors(env: NodeJS.ProcessEnv = process.env
     }
   };
   if (read(databaseDriver) === "postgres") {
-    read(databaseUrl);
+    // One of the two logins, at least: which one a process needs is the
+    // startup check's to say (runtimeConfig.ts), which knows its role.
+    if (holdsDataLogin(env) || !userLoginInUse(env)) read(databaseUrl);
+    if (userLoginInUse(env)) read(userDatabaseUrl);
     read(databasePoolMax);
   }
   return errors;

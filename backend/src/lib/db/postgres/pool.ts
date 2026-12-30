@@ -21,7 +21,22 @@ export type PostgresSettings = {
   statementTimeoutMs?: number;
   /** When to give up on an answer, whatever the server does. `?query_timeout=` in the URL wins. */
   answerTimeoutMs?: number;
+  /**
+   * For the login that reaches rows only as a signed-in user: row-level
+   * security stays on, where every other login of the backend switches it off
+   * to be told when it would lose rows.
+   */
+  rowSecurity?: true;
 };
+
+/**
+ * Whose request a statement is, for the login above. The database is handed
+ * the caller's own credential and looks the session up itself
+ * (authz.begin_request, in migrations/20261229_04_request_identity.sql); the
+ * method and path are PostgREST's words for what is asked, which the sign-in
+ * rules there go by.
+ */
+export type Acting = { scheme: "session" | "jwt"; credential: string; method: string; path: string };
 
 /** What {@link Connections.lend} is for, wherever it is passed on: a connection that is asked, and not let go of. */
 export type SqlClient = Pick<PoolClient, "query">;
@@ -120,7 +135,8 @@ export class Connections {
       onConnect: async (client) => {
         const { openBy, connection } = client as unknown as { openBy: number; connection: Connection };
         try {
-          await client.query({ text: "SET row_security = off", query_timeout: Math.max(1, openBy - Date.now()) } as QueryConfig);
+          const rowSecurity = this.settings.rowSecurity ? "on" : "off";
+          await client.query({ text: `SET row_security = ${rowSecurity}`, query_timeout: Math.max(1, openBy - Date.now()) } as QueryConfig);
         } catch (error) {
           // pg-pool says that this failed only once the connection is gone, and
           // for that it waits for the other side to close it as well.
@@ -209,8 +225,49 @@ export class Connections {
     return client;
   }
 
+  /**
+   * One statement as a signed-in user: in a transaction that first takes the
+   * role the policies are written for and has the database establish who is
+   * asking. All of it is sent at once. If the database refuses the credential
+   * the transaction is over, so the statement behind it is refused too, and
+   * the refusal reported is the first one.
+   */
+  private as<T>(
+    acting: Acting, begin: "BEGIN" | "BEGIN READ ONLY", text: string, values: readonly string[] | undefined,
+    accept?: (rows: TextRow[]) => T,
+  ): Promise<T | TextRow[]> {
+    return this.using(async (run) => {
+      const steps = [
+        run(begin),
+        run("SET LOCAL ROLE authenticated"),
+        run("SELECT authz.begin_request($1, $2, $3, $4)", [acting.scheme, acting.credential, acting.method, acting.path]),
+        run(text, values),
+      ];
+      // After a failure this ends the transaction without keeping anything.
+      if (!accept) steps.push(run("COMMIT"));
+      const settled = await Promise.allSettled(steps);
+      const failed = settled.find((step): step is PromiseRejectedResult => step.status === "rejected");
+      if (failed) {
+        if (accept && !(failed.reason instanceof Unreachable)) await run("ROLLBACK").catch(() => {});
+        throw failed.reason;
+      }
+      const rows = (settled[3] as PromiseFulfilledResult<TextRow[]>).value;
+      if (!accept) return rows;
+      let accepted: T;
+      try {
+        accepted = accept(rows);
+      } catch (error) {
+        await run("ROLLBACK").catch(() => {});
+        throw error;
+      }
+      await run("COMMIT");
+      return accepted;
+    });
+  }
+
   /** One statement, committed on its own. */
-  query(text: string, values?: readonly string[]): Promise<TextRow[]> {
+  query(text: string, values?: readonly string[], acting?: Acting): Promise<TextRow[]> {
+    if (acting) return this.as(acting, "BEGIN", text, values) as Promise<TextRow[]>;
     return this.using((run) => run(text, values));
   }
 
@@ -219,17 +276,18 @@ export class Connections {
    * a GET. That is what makes it safe to run again, and it does once if the
    * connection was lost.
    */
-  async read(text: string, values?: readonly string[]): Promise<TextRow[]> {
+  async read(text: string, values?: readonly string[], acting?: Acting): Promise<TextRow[]> {
     try {
-      return await this.readOnly(text, values);
+      return await this.readOnly(text, values, acting);
     } catch (error) {
       const lost = error instanceof Unreachable && (LOST.has(error.code) || error.code.startsWith("57P"));
       if (!lost) throw error;
-      return await this.readOnly(text, values);
+      return await this.readOnly(text, values, acting);
     }
   }
 
-  private readOnly(text: string, values?: readonly string[]): Promise<TextRow[]> {
+  private readOnly(text: string, values?: readonly string[], acting?: Acting): Promise<TextRow[]> {
+    if (acting) return this.as(acting, "BEGIN READ ONLY", text, values) as Promise<TextRow[]>;
     return this.using(async (run) => {
       // Sent together, so the transaction costs no round trip of its own.
       // COMMIT ends a failed transaction too, by rolling it back.
@@ -241,7 +299,8 @@ export class Connections {
   }
 
   /** One statement, committed only if `accept` returns without throwing. */
-  queryIf<T>(text: string, values: readonly string[], accept: (rows: TextRow[]) => T): Promise<T> {
+  queryIf<T>(text: string, values: readonly string[], accept: (rows: TextRow[]) => T, acting?: Acting): Promise<T> {
+    if (acting) return this.as(acting, "BEGIN", text, values, accept) as Promise<T>;
     return this.using(async (run) => {
       await run("BEGIN");
       let accepted: T;

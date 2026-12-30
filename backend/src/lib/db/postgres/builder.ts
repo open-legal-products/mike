@@ -2,7 +2,7 @@ import type { Db, DbQuery, DbResult, DbTable } from "../types";
 import type { Call, Payload, Rows, Statement } from "./compile";
 import { StatementError, unsupported } from "./errors";
 import { parseAlternatives, parseCondition, parseMembership, parseName, parseSelect, type Filter } from "./grammar";
-import type { Response, Session } from "./session";
+import type { Response, Statements } from "./session";
 
 /**
  * The chainable builder. Like supabase-js, a mistake in a chain becomes the
@@ -31,7 +31,7 @@ class Query implements DbQuery<any> {
   private throws = false;
 
   constructor(
-    private readonly session: Session,
+    private readonly session: Statements,
     start: () => Draft,
   ) {
     this.attempt(() => {
@@ -206,7 +206,7 @@ function payload(method: string, values: unknown): Payload {
 }
 
 /** The data handle over a session. */
-export function createBuilder(session: Session): Db {
+export function createBuilder(session: Statements): Db {
   const from = (name: string): DbTable => {
     if (typeof name !== "string" || name.trim() === "") {
       throw new Error("Invalid relation name: relation must be a non-empty string.");

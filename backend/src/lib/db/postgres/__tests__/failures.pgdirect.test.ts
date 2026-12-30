@@ -4,6 +4,7 @@ import { pollFailureClass } from "../../../observability/pollFailureGate";
 import { schemaOutOfDateCode } from "../../../schemaOutOfDate";
 import type { Db } from "../../types";
 import { openPostgresDb, type PostgresDb } from "../index";
+import { DATA_LOGIN } from "../dataLogin";
 import type { PostgresSettings } from "../pool";
 import { openProxy, type Proxy } from "./stack/proxy";
 import { id } from "./stack/seed";
@@ -18,7 +19,7 @@ describeStack("the direct driver when the database fails", () => {
   let proxy: Proxy;
   const opened: PostgresDb[] = [];
   const open = (settings: Partial<PostgresSettings> = {}): PostgresDb => {
-    const db = openPostgresDb({ connectionString: stack.directUrl, ...settings });
+    const db = openPostgresDb({ connectionString: stack.directUrl, ...settings }, DATA_LOGIN);
     opened.push(db);
     return db;
   };

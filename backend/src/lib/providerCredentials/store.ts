@@ -9,6 +9,7 @@ export type {
 import crypto from "crypto";
 import { createServerSupabase } from "../supabase";
 import type { Db } from "../supabase";
+import { firstRow } from "../db/types";
 import { requestsActAsUser } from "../requestAccessMode";
 import { logError } from "../log";
 import { AppError } from "../appError";
@@ -937,12 +938,12 @@ async function readCourtListenerConnection(
     db: Db,
 ): Promise<(CourtListenerConnection & { id?: string }) | "unmigrated"> {
     const { data, error } = personalCredentialsViaFunctions({ kind: "user" })
-        ? await db
-              .rpc("courtlistener_connection_row", {
+        ? await firstRow(
+              db.rpc("courtlistener_connection_row", {
                   p_user_id: owner.userId,
                   p_org_id: owner.orgId,
-              })
-              .maybeSingle()
+              }),
+          )
         : await db
               .from("user_courtlistener_connections")
               .select("id, enabled, encrypted_key, iv, auth_tag")

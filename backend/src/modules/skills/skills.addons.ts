@@ -12,6 +12,7 @@ import { createDocumentVersion } from "../documents/documents.service";
 import crypto from "crypto";
 import { AppError } from "../../lib/appError";
 import type { Db } from "../../lib/supabase";
+import { firstRow } from "../../lib/db/types";
 import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { downloadFile, storageKey, uploadFile } from "../../lib/storage";
 import { enqueueStorageCleanup } from "../../lib/dbq/enqueue";
@@ -131,12 +132,12 @@ export async function loadSkillAddonAssetDisplay(
   // of an active add-on's file to the backend (get_skill_addon_asset_files).
   const { data: asset, error: assetError } =
     requestsActAsUser()
-      ? await db
-          .rpc("get_skill_addon_asset_files", {
+      ? await firstRow<{ id: string; filename: string; file_type: string; storage_path: string }>(
+          db.rpc("get_skill_addon_asset_files", {
             p_addon_id: addon.id,
             p_asset_id: params.assetId,
-          })
-          .maybeSingle()
+          }),
+        )
       : await db
           .from("mike_skill_assets")
           .select("id, filename, file_type, storage_path")

@@ -125,3 +125,16 @@ export interface Db {
   /** Call a function in `public` with named arguments. */
   rpc(name: string, args?: Record<string, any>): DbQuery<any>;
 }
+
+/**
+ * The one row a function that returns rows gave, or null for none: what
+ * `.maybeSingle()` is on a table. The direct driver's builder takes that
+ * after `from()` only, so a call says it this way on either driver.
+ */
+export async function firstRow<T = unknown>(
+  call: PromiseLike<{ data: unknown; error: DbError | null }>,
+): Promise<{ data: T | null; error: DbError | null }> {
+  const { data, error } = await call;
+  if (error) return { data: null, error };
+  return { data: ((Array.isArray(data) ? data[0] : data) ?? null) as T | null, error: null };
+}

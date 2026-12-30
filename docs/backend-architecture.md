@@ -405,6 +405,16 @@ through these files in order:
 | `pool.ts`, `errors.ts` | Connections, and every failure in the codes callers already branch on |
 | `role.ts` | The check of the database role, made at startup and in any case before the first statement. At startup `lib/db/index.ts` also checks that all logins of a process reach one database |
 
+Where requests act as their user (`DB_ACCESS_MODE=user`), a request's handle
+comes from `PostgresDb.as(identity)` on a second login
+(`lib/db/userLogin.ts`). `session.ts` then gives every statement the caller's
+credential and PostgREST's words for what is asked, and `pool.ts` sends it as
+one transaction that opens with `authz.begin_request`. The driver never says
+who the user is: the database looks the credential up.
+`dataLogin.ts` and `userLogin.ts` hold the two logins' settings apart from
+`role.ts`, so that a process given one of them loads nothing that names the
+other (`roleSecrets.contract.test.ts`).
+
 Rules to keep when changing it:
 
 - **PostgREST decides what is right.** The answers must be the ones

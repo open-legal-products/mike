@@ -1,7 +1,9 @@
 import { authDriver } from "../auth/driver";
-import { databaseDriver, databasePoolMax, databaseUrl, describeDatabaseDriver } from "./driver";
+import { dbAccessMode } from "../dbAccessMode";
+import { databaseDriver, databasePoolMax, databaseUrl, describeDatabaseDriver, holdsDataLogin } from "./driver";
 import { openPostgresDb, type PostgresDb } from "./postgres";
-import { DATA_LOGIN, type LoginPurpose } from "./postgres/role";
+import { DATA_LOGIN } from "./postgres/dataLogin";
+import type { LoginPurpose } from "./postgres/role";
 import { createSupabaseDb } from "./supabase";
 import type { Db } from "./types";
 
@@ -31,26 +33,37 @@ export type Login = {
   db(): Db;
   /** As {@link PostgresDb.lend}. */
   lend: PostgresDb["lend"];
+  /** As {@link PostgresDb.as}: a handle for one signed-in user's request, on a login that acts as its users. */
+  as: PostgresDb["as"];
   /** Boot check that it can do that, and nothing else, in the same database as the data handle. */
   verify(): Promise<void>;
 };
 
 /** The connections of {@link defineLogin}, for {@link closeDb}. */
 const logins = new Set<PostgresDb>();
+/** The login requests act on, where one was declared (./userLogin.ts). */
+let standIn: { open: () => PostgresDb; variable: string } | null = null;
 
 /**
  * Declare a login that one part of the backend keeps to itself: the built-in
  * sign-in has two (lib/auth/builtin). Connects on first use, like the data
  * handle, and is closed with it.
  */
-export function defineLogin(purpose: LoginPurpose, settings: () => { connectionString: string; poolMax?: number }): Login {
+export function defineLogin(
+  purpose: LoginPurpose, settings: () => { connectionString: string; poolMax?: number; rowSecurity?: true },
+): Login {
   let opened: PostgresDb | null = null;
   const open = () => {
     if (!opened) logins.add((opened = openPostgresDb(settings(), purpose)));
     return opened;
   };
+  // What the other logins are compared with in a process that was not given
+  // the runtime role's: an API whose requests act as their user, and which
+  // leaves the background work to a worker.
+  if (purpose.actsAsUser) standIn = { open, variable: purpose.variable };
   return {
     db: () => open().db,
+    as: (identity) => open().as(identity),
     lend: () => open().lend(),
     verify: () => retried(async () => {
       await open().verify();
@@ -65,11 +78,14 @@ export function defineLogin(purpose: LoginPurpose, settings: () => { connectionS
  * signing in there, and the data it is then given is this database's.
  */
 async function assertSameDatabase(login: PostgresDb, purpose: LoginPurpose): Promise<void> {
-  if (await directDb().sharesDatabaseWith(login)) return;
-  const fields = ["MIKE_DATABASE_URL", purpose.variable];
+  // The data is where the process reaches it: as the runtime role, or, for an
+  // API that was given only the login its requests act on, as that.
+  const [data, variable] = holdsDataLogin() || !standIn ? [directDb(), DATA_LOGIN.variable] : [standIn.open(), standIn.variable];
+  if (data === login || (await data.sharesDatabaseWith(login))) return;
+  const fields = [variable, purpose.variable];
   throw Object.assign(
     new Error(
-      `MIKE_DATABASE_URL and ${purpose.variable} reach different databases. Both must name the same one, on its primary server, or accounts and their data come apart. See docs/plain-postgres.md.`,
+      `${variable} and ${purpose.variable} reach different databases. Both must name the same one, on its primary server, or accounts and their data come apart. See docs/plain-postgres.md.`,
     ),
     { code: "configuration_invalid", configurationFields: fields, configurationReasons: Object.fromEntries(fields.map((field) => [field, "invalid"])) },
   );
@@ -86,7 +102,9 @@ const pause = (delayMs: number) => new Promise<void>((resolve) => setTimeout(res
 export async function verifyDatabase(wait = pause): Promise<void> {
   console.log(`[startup] Database driver: ${describeDatabaseDriver()}`);
   if (databaseDriver() !== "postgres") return;
-  await retried(() => directDb().verify(), wait);
+  // An API that was given only the login its requests act on has no runtime
+  // role to check; that login has its own check (./userLogin.ts).
+  if (holdsDataLogin() || dbAccessMode() !== "user") await retried(() => directDb().verify(), wait);
 }
 
 /** A database that does not answer yet gets a short retry window, as the document-lifecycle check gives it. */

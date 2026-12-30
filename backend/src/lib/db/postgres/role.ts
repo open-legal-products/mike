@@ -172,10 +172,24 @@ export type LoginPurpose = {
   signIn: readonly string[] | null;
   /** Whether it is the one login that reads and writes the accounts' tables themselves, as Better Auth does. */
   accountRows?: true;
+  /**
+   * Whether it is the login a request's statements run on where requests act
+   * as their user (DB_ACCESS_MODE=user): it reaches Mike's rows as
+   * `authenticated`, under row-level security, and in no other way.
+   */
+  actsAsUser?: true;
 };
 
-/** The data handle's, while the accounts are GoTrue's. */
-export const DATA_LOGIN: LoginPurpose = { variable: "MIKE_DATABASE_URL", login: "mike_app", data: true, signIn: null };
+/** What that login must be, and must not: asked of the catalogs, which it cannot argue with. */
+const USER_SQL = `
+with ${MEMBER_OF}
+select
+  (select pg_catalog.bool_or(rolname = 'authenticated') from member_of) as authenticated,
+  (select pg_catalog.bool_or(rolname = 'service_role') from member_of) as service,
+  (select pg_catalog.bool_or(rolbypassrls) from member_of) as bypasses,
+  exists (select from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'authz' and p.proname = 'begin_request') as installed,
+  pg_catalog.current_setting('row_security') as row_security`;
 
 const UTC = new Set(["UTC", "ETC/UTC", "GMT", "ETC/GMT", "UCT", "ETC/UCT", "ZULU"]);
 /** What takes back what no login of the backend needs on Mike's own objects. */
@@ -246,7 +260,8 @@ export async function verifyRole(connections: Connections, purpose: LoginPurpose
         `it can create objects in ${role.creates_in}, where the names in Mike's own functions are looked up; as the owner of each: revoke create on that schema from public, or from whom else it has that`,
       );
     }
-    if (!purpose.data) problems.push(...(await dataProblems(connections, useAnother)));
+    if (purpose.actsAsUser) problems.push(...(await userProblems(connections, name, useAnother)));
+    else if (!purpose.data) problems.push(...(await dataProblems(connections, useAnother)));
     if (purpose.signIn) problems.push(...(await signInProblems(connections, purpose, purpose.signIn, useAnother)));
     if (purpose.data && role.bypasses !== "t" && Number(role.hidden) > 0) {
       problems.push(
@@ -281,6 +296,26 @@ export async function verifyRole(connections: Connections, purpose: LoginPurpose
       configurationReasons: { [purpose.variable]: "invalid" },
     },
   );
+}
+
+/**
+ * The login of requests that act as their user can become `authenticated` and
+ * nothing that sees more: what it reads is then what the policies give the
+ * user the database found behind the request's credential.
+ */
+async function userProblems(connections: Connections, name: string, useAnother: string): Promise<string[]> {
+  const [user] = await connections.read(USER_SQL);
+  const problems: string[] = [];
+  if (user.installed !== "t") {
+    problems.push("the database has no authz.begin_request; run backend/scripts/migrate.sh up, as the database's owner");
+  }
+  if (user.authenticated !== "t") {
+    problems.push(`it cannot become authenticated, the role the policies are written for; ${useAnother}, or run as the owner: grant authenticated to ${name}`);
+  }
+  if (user.service === "t") problems.push(`it is a member of service_role, which row-level security does not hold; ${useAnother}`);
+  if (user.bypasses === "t") problems.push(`it, or a role it can become, bypasses row-level security; ${useAnother}`);
+  if (user.row_security !== "on") problems.push(`its row_security setting is off; run: alter role ${name} reset row_security`);
+  return problems;
 }
 
 /** The logins that reach the accounts hold nothing of Mike's own data, so that neither they nor mike_app is both. */
