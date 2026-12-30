@@ -25,6 +25,7 @@ import { providerLandings } from "../../lib/auth/session";
 import type { AdminAuth, SessionClient, SessionTokens, SessionUser } from "../../lib/auth/types";
 import { consumeAuthHandoff, issueAuthHandoff } from "../../lib/authHandoff";
 import { apiRunsWithoutWorkers, dbAccessMode } from "../../lib/dbAccessMode";
+import { isSessionOver } from "../../lib/sessionOver";
 import type { Db } from "../../lib/supabase";
 import { googleSignIn, signUpClosed, supabaseSessionConfiguration } from "../../lib/runtimeConfig";
 import { ssoConfiguration } from "../../lib/ssoConfig";
@@ -603,6 +604,19 @@ function withQuery(page: string, values: Record<string, string>): string {
   const url = new URL(page);
   for (const [name, value] of Object.entries(values)) url.searchParams.set(name, value);
   return url.toString();
+}
+
+/**
+ * Whether the database still has the session `db` acts for. Through Supabase
+ * the request gate lets the one call requireAuth makes pass without looking
+ * the session up, so a session Supabase Auth still answers for can be one the
+ * database refuses (past `not_after`). Reading the caller's own profile is
+ * the cheapest statement the gate does look it up for, and one it spares a
+ * session that still owes its second factor.
+ */
+export async function sessionStandsInDatabase(db: Db): Promise<boolean> {
+  const { error } = await db.from("user_profiles").select("user_id").limit(1);
+  return !isSessionOver(error);
 }
 
 /**

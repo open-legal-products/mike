@@ -29,7 +29,9 @@ import {
 } from "../../lib/disposableEmail";
 import { reportError, setOperation } from "../../lib/observability/sentry";
 import { requestOriginIsWordAddin } from "../../lib/origins";
-import { createUserDb } from "../../lib/userDb";
+import { createUserDb, requestDb } from "../../lib/userDb";
+import { databaseDriver } from "../../lib/db/driver";
+import { sendSessionExpired } from "../../lib/sessionOver";
 import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
@@ -45,6 +47,7 @@ import {
   consumeWordHandoff,
   createFirstAccount,
   servesWithoutSecretKey,
+  sessionStandsInDatabase,
   emailSignupOpen,
   SIGNUP_EMAIL_NOT_CONFIGURED_DETAIL,
   SIGNUP_PASSWORD_PATH,
@@ -662,6 +665,12 @@ authRouter.get("/session", requireAuth, asyncRoute(async (_req, res) => {
   setOperation("auth.session");
   const client = cookieClient(_req, res);
   if (!client) return;
+  // Where requests act as their user, this answer is the database's too:
+  // every data route would refuse a session it has ended. On the direct
+  // driver requireAuth's own statement has already asked it.
+  if (requestsActAsUser() && databaseDriver() !== "postgres" && !(await sessionStandsInDatabase(requestDb(res)))) {
+    return void sendSessionExpired(res);
+  }
   const { user, error } = await currentUser(client);
   if (error || !user) return authError(res, error);
   res.json({ user: publicAuthUser(user) });

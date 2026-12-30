@@ -8,6 +8,7 @@ import { createServerSupabase, type Db } from "../lib/supabase";
 import { createUserDb } from "../lib/userDb";
 import { syncProfileEmail } from "../lib/userLookup";
 import { sendInternalError, sendUpstreamUnavailable } from "../lib/httpError";
+import { CLEAR_SESSION_COOKIES, isSessionOver } from "../lib/sessionOver";
 import { authErrorShape, isAuthUpstreamFailure } from "../lib/authUpstream";
 import { noteUpstreamReachable } from "../lib/upstreamOutage";
 import { clearRequestAuthCookies } from "../lib/authSession";
@@ -184,11 +185,6 @@ function isGateRefusal(error: { code?: string; message: string }) {
   );
 }
 
-/** The database's own word that the session a request came with is not there (authz.begin_request, authz.check_request). */
-function isSessionOver(error: { code?: string; message: string }) {
-  return error.code === "42501" && error.message === "session_not_found";
-}
-
 /** `create()`, or null once the response has answered that it is not configured. */
 function configured<T>(res: Response, create: () => T): T | null {
   try {
@@ -358,6 +354,9 @@ export async function requireAuth(
       return;
     }
     res.locals.db = db;
+    // For a statement the database refuses later because the session ended
+    // (lib/sessionOver.ts): a bearer client keeps its own token.
+    if (!auth.startsWith("Bearer ")) res.locals[CLEAR_SESSION_COOKIES] = () => clearRequestAuthCookies(req, res);
   } else {
     db = serviceDb as Db;
   }

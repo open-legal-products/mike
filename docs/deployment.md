@@ -1013,9 +1013,13 @@ Two things keep that safe and working:
 
 - The request gate refuses a token whose session has ended (signed out,
   "sign out everywhere", the account deleted, a time-boxed session past its
-  end), on its next request, however long the token itself has left. A
-  user's token also reaches the Data API only with the backend's gate
-  secret, so a copied token is no use on its own.
+  end), on its next request, however long the token itself has left. The
+  API answers that request 401 `session_expired` and clears the cookie, on
+  every route and whichever of them is first to ask the database, so the
+  browser goes to the sign-in page; Supabase Auth itself goes on answering
+  for a time-boxed session until its token runs out. A user's token also
+  reaches the Data API only with the backend's gate secret, so a copied
+  token is no use on its own.
 - For a web session (the auth cookie), the backend refreshes the session
   while handling a request when its token has less left than the run
   lifetime, or than half the token's own lifetime when that is shorter, and

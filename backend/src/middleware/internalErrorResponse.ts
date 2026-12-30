@@ -11,6 +11,7 @@ import {
   failureAlreadyReported,
   sendInternalError,
 } from "../lib/httpError";
+import { databaseJudgesSession, sendSessionExpired } from "../lib/sessionOver";
 import {
   reportMessage,
   requestRoutePattern,
@@ -31,6 +32,17 @@ export function protectInternalErrorResponses(
 
   res.json = ((body?: unknown) => {
     if (res.statusCode < 500) return originalJson(body);
+
+    // A handler that passed the database's refusal of an ended session on as
+    // its own 5xx: the same 401 sendInternalError gives it.
+    if (
+      databaseJudgesSession(res) &&
+      body && typeof body === "object" &&
+      (body as ErrorBody).detail === "session_not_found"
+    ) {
+      sendSessionExpired(res);
+      return res;
+    }
 
     const requestId =
       typeof res.locals.requestId === "string" ? res.locals.requestId : null;
