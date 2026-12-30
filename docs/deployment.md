@@ -1131,21 +1131,26 @@ not used. `DB_ACCESS_MODE=user` turns the arrangement back on.
 secret, and `sign-in` and `worker` start beside `backend`. Every container
 is given the same two env files; the launcher starts each process with what
 its role holds, which is what the API's own startup check then confirms.
-`scripts/compose-db.test.sh` runs this arrangement.
+`scripts/compose-db.test.sh` runs this arrangement. What that protects is
+the API process: what it was started with, and so what a fault in it or a
+copy of its environment gives away. The host's `.env` files and the
+container's definition still hold every value, for whoever can read those.
 
-Not available in this arrangement, because each needs the secret key in a
+Not available where the API holds no secret key, because each needs it in a
 request that has no signed-in user, or to write a table users may not:
 
-- first-run account setup (`/auth/setup`) and the sign-in options it reads
-  when first-run setup is enabled: create the first account with the setup
-  step before switching;
+- with Supabase Auth, first-run account setup (`/auth/setup`) and the
+  sign-in options it reads when first-run setup is enabled: create the
+  first account with the setup step before switching. The built-in
+  sign-in's own process serves both;
 - redeeming the Word add-in's sign-in handoff (`POST /auth/handoff`), so the
   add-in's Google sign-in does not complete;
 - usage totals for model calls made by the API (chat, tabular and memory
   turns): they are not recorded, for the deployment's own key or a stored
   one, and the usage page under-reports. Calls the worker makes are recorded.
 
-The two sign-in routes answer 501 `not_available_on_this_deployment`.
+The sign-in routes that are not available answer 501
+`not_available_on_this_deployment`.
 
 Long runs need nothing extra in this arrangement: see "Keeping a long
 run's access".
