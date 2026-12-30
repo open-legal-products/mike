@@ -29,7 +29,8 @@ function detectRole(): SentryRole {
     override === "api" ||
     override === "worker" ||
     override === "worker-thread" ||
-    override === "job"
+    override === "job" ||
+    override === "sign-in"
   ) {
     return override;
   }
@@ -37,6 +38,7 @@ function detectRole(): SentryRole {
   const entry = path.basename(process.argv[1] ?? "");
   if (entry.startsWith("worker")) return "worker";
   if (entry.startsWith("syncSkills")) return "job";
+  if (entry.startsWith("signIn")) return "sign-in";
   return "api";
 }
 

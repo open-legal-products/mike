@@ -228,7 +228,7 @@ however many users hit it.
   raised it, is reported instead. `--no-warnings` silences this too.
 
 Backend events carry `service=mike-backend` and `role` (`api`, `worker`,
-`worker-thread`, or `job`). Every API request starts its own isolation scope
+`worker-thread`, `job`, or `sign-in` for the sign-in process). Every API request starts its own isolation scope
 before parsing, authentication or routing, with `component=http`, the fallback
 `operation=http.request`, HTTP method, sanitized route and generated request ID.
 Domain `setOperation` calls replace that fallback. Thus a leftover console error
