@@ -13,6 +13,7 @@ import type { OrgResult } from "../../lib/orgs";
 import type { Db } from "../../lib/supabase";
 
 import { MAX_PROFILE_IMAGE_BYTES, parseProfileImageDataUrl } from "../../lib/profileImage";
+import { dbFailureDetail } from "../../lib/dbRefusal";
 
 export const MAX_ORG_LOGO_BYTES = MAX_PROFILE_IMAGE_BYTES;
 /** Applies shared raster size, encoding, and signature validation with logo-specific error messages. */
@@ -32,7 +33,7 @@ export async function getOrgLogo(
         .select("content_type, data_base64, updated_at")
         .eq("org_id", params.orgId)
         .maybeSingle();
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    if (error) return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
     const row = data as {
         content_type?: string;
         data_base64?: string;
@@ -81,7 +82,7 @@ export async function saveOrgLogo(
         },
         { onConflict: "org_id" },
     );
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    if (error) return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
 
     await recordAudit(db, {
         userId: params.actorId,
@@ -107,7 +108,7 @@ export async function removeOrgLogo(
         .delete()
         .eq("org_id", params.orgId)
         .select("org_id");
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    if (error) return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
     // Removing a logo that is not there is not worth an audit line.
     if (((data ?? []) as unknown[]).length > 0)
         await recordAudit(db, {

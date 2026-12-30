@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { DB_REFUSAL_TEXT, dbRefusalIs, dbRefusalKind, rpcFailure } from "../dbRefusal";
+import {
+    DB_REFUSAL_TEXT,
+    dbFailureDetail,
+    dbRefusalIs,
+    dbRefusalKind,
+    rethrowSessionOver,
+    rpcFailure,
+} from "../dbRefusal";
 
 describe("a database function's refusal", () => {
     it("is named by its SQLSTATE", () => {
@@ -23,6 +30,15 @@ describe("a database function's refusal", () => {
         expect(dbRefusalKind(over)).toBeNull();
         expect(dbRefusalKind(gate)).toBeNull();
         expect(rpcFailure(over)).toEqual({ ok: false, kind: "error", error: over });
+    });
+
+    it("gives a failed query's message as a detail, and throws an ended session on", () => {
+        expect(dbFailureDetail({ code: "57014", message: "statement timeout" })).toBe("statement timeout");
+        expect(dbFailureDetail(null, "Failed to load")).toBe("Failed to load");
+        const over = { code: "42501", message: "session_not_found" };
+        expect(() => dbFailureDetail(over)).toThrow();
+        expect(() => rethrowSessionOver(new Error("lookup failed", { cause: over }))).toThrow("lookup failed");
+        expect(() => rethrowSessionOver(new Error("lookup failed"))).not.toThrow();
     });
 
     it("becomes a service failure with the function's sentence", () => {

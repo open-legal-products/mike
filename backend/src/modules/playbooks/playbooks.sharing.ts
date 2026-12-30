@@ -9,7 +9,7 @@ import { loadProfileUsersByEmail } from "../../lib/userLookup";
 import { editablePlaybook, getPlaybook, PlaybookRequestError } from "./playbooks.operations";
 import { type Playbook } from "./playbooks.types";
 import type { PlaybookRole } from "./playbooks.access";
-import { dbRefusalKind } from "../../lib/dbRefusal";
+import { dbFailureDetail, dbRefusalKind } from "../../lib/dbRefusal";
 
 /** A refusal from one of the sharing functions, whose sentences are the user's. */
 function sharingRefusal(error: { code?: string; message?: string }): Error {
@@ -43,7 +43,7 @@ async function orgRoster(
     p_user_id: caller.userId,
     p_user_email: caller.email ?? "",
   });
-  if (error) return { ok: false, detail: error.message };
+  if (error) return { ok: false, detail: dbFailureDetail(error) };
   return { ok: true, people: (data ?? []) as RosterRow[] };
 }
 

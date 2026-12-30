@@ -23,7 +23,7 @@ import { normalizeEmail } from "./access";
 import { isProjectRole, type ProjectRole } from "./permissions";
 import { listOrgAccessPeople, type OrgAssignableRole } from "./orgAccessOverrides";
 import { loadProfilesByEmails, loadProfilesByIds } from "./userLookup";
-import { dbRefusalKind } from "./dbRefusal";
+import { dbFailureDetail, dbRefusalKind, rethrowSessionOver } from "./dbRefusal";
 
 export type ProjectGrant = {
     id: string;
@@ -109,12 +109,13 @@ export async function listProjectPeople(
     ]);
     if (!listed.ok) return listed;
     if (creatorProfile.error)
-        return { ok: false, detail: creatorProfile.error.message };
+        return { ok: false, detail: dbFailureDetail(creatorProfile.error) };
     const emails = listed.grants.map((grant) => grant.email);
     let profiles: Awaited<ReturnType<typeof loadProfilesByEmails>>;
     try {
         profiles = await loadProfilesByEmails(db, emails);
     } catch (error) {
+        rethrowSessionOver(error);
         return {
             ok: false,
             detail: error instanceof Error ? error.message : "Failed to load people",
@@ -189,7 +190,7 @@ export async function listProjectGrants(
     if (error)
         return {
             ok: false,
-            detail: error.message ?? "Failed to load access grants",
+            detail: dbFailureDetail(error, "Failed to load access grants"),
         };
     return { ok: true, grants: (data ?? []) as ProjectGrantSummary[] };
 }
@@ -213,7 +214,7 @@ export async function listProjectGrantsForManager(
         return {
             ok: false,
             kind: dbRefusalKind(error) === "forbidden" ? "forbidden" : "db_error",
-            detail: error.message ?? "Failed to load access grants",
+            detail: dbFailureDetail(error, "Failed to load access grants"),
         };
     return { ok: true, grants: (data ?? []) as ProjectGrant[] };
 }
@@ -228,10 +229,10 @@ export type GrantWriteResult =
  * client, 42501 a caller who may not manage access. */
 function sharingFailure(error: { code?: string; message?: string }) {
     if (dbRefusalKind(error) === "validation")
-        return { ok: false as const, kind: "validation" as const, detail: error.message ?? "Invalid access grant" };
+        return { ok: false as const, kind: "validation" as const, detail: dbFailureDetail(error, "Invalid access grant") };
     if (dbRefusalKind(error) === "forbidden")
-        return { ok: false as const, kind: "forbidden" as const, detail: error.message ?? "Forbidden" };
-    return { ok: false as const, kind: "db_error" as const, detail: error.message ?? "Failed to save access grant" };
+        return { ok: false as const, kind: "forbidden" as const, detail: dbFailureDetail(error, "Forbidden") };
+    return { ok: false as const, kind: "db_error" as const, detail: dbFailureDetail(error, "Failed to save access grant") };
 }
 
 /**

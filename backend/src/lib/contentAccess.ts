@@ -7,7 +7,7 @@ import type { Db } from "./supabase";
 import { isProjectRole, type ProjectRole } from "./permissions";
 import { findProfileUserByEmail } from "./userLookup";
 import { requestsActAsUser } from "./requestAccessMode";
-import { dbRefusalKind } from "./dbRefusal";
+import { dbFailureDetail, dbRefusalKind } from "./dbRefusal";
 
 const normalizeEmail = (email: string | null | undefined) => {
     const normalized = (email ?? "").trim().toLowerCase();
@@ -179,7 +179,7 @@ export async function listContentGrants(
         if (error)
             return {
                 ok: false,
-                detail: error.message ?? `Failed to load ${config.label} grants`,
+                detail: dbFailureDetail(error, `Failed to load ${config.label} grants`),
             };
         return { ok: true, grants: (data ?? []) as ContentAccessGrant[] };
     }
@@ -191,7 +191,7 @@ export async function listContentGrants(
     if (error)
         return {
             ok: false,
-            detail: error.message ?? `Failed to load ${config.label} grants`,
+            detail: dbFailureDetail(error, `Failed to load ${config.label} grants`),
         };
     return { ok: true, grants: (data ?? []) as ContentAccessGrant[] };
 }
@@ -277,11 +277,11 @@ export async function upsertContentGrant(
         const { data, error } = await db.rpc(call.fn, call.args);
         if (error)
             return dbRefusalKind(error) === "validation"
-                ? { ok: false, kind: "validation", detail: error.message }
+                ? { ok: false, kind: "validation", detail: dbFailureDetail(error) }
                 : {
                       ok: false,
                       kind: "db_error",
-                      detail: error.message ?? `Failed to save ${config.label} grant`,
+                      detail: dbFailureDetail(error, `Failed to save ${config.label} grant`),
                   };
         const grant = (Array.isArray(data) ? data[0] : data) as ContentAccessGrant | null;
         if (!grant)
@@ -347,7 +347,7 @@ export async function upsertContentGrant(
         return {
             ok: false,
             kind: "db_error",
-            detail: error?.message ?? `Failed to save ${config.label} grant`,
+            detail: dbFailureDetail(error, `Failed to save ${config.label} grant`),
         };
     return { ok: true, grant: data as ContentAccessGrant };
 }
@@ -375,7 +375,7 @@ export async function deleteContentGrant(
             actorId: params.actorId,
         });
         const { data, error } = await db.rpc(call.fn, call.args);
-        if (error) return { ok: false, detail: error.message };
+        if (error) return { ok: false, detail: dbFailureDetail(error) };
         return { ok: true, removed: data === true };
     }
     const { data, error } = await db
@@ -384,7 +384,7 @@ export async function deleteContentGrant(
         .eq(config.resourceColumn, params.resourceId)
         .eq("email", email)
         .select("id");
-    if (error) return { ok: false, detail: error.message };
+    if (error) return { ok: false, detail: dbFailureDetail(error) };
     return { ok: true, removed: ((data ?? []) as unknown[]).length > 0 };
 }
 

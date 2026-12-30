@@ -2,6 +2,7 @@ import type { Db } from "./supabase";
 import { queryFailureCause, selectInBatches } from "./batchedQuery";
 import { loadProfilesByEmails, loadProfilesByIds } from "./userLookup";
 import type { ProjectRole } from "./permissions";
+import { dbFailureDetail, rethrowSessionOver } from "./dbRefusal";
 
 // Declared here rather than imported from ./access, which imports this file.
 type OrgRole = "owner" | "admin" | "member";
@@ -318,7 +319,7 @@ export async function listOrgAccessPeople(
             listOrgAccessOverrides(db, params.kind, params.resourceId),
         ]);
     if (membersError)
-        return { ok: false, detail: membersError.message };
+        return { ok: false, detail: dbFailureDetail(membersError) };
     if (!listed.ok) return listed;
 
     const memberRows = (memberships ?? []) as {
@@ -332,6 +333,7 @@ export async function listOrgAccessPeople(
     try {
         profiles = await loadProfilesByIds(db, userIds);
     } catch (error) {
+        rethrowSessionOver(error);
         return {
             ok: false,
             detail: error instanceof Error ? error.message : "Failed to load people",
@@ -411,7 +413,7 @@ export async function getOrgAccessOverrideRole(
     if (error)
         return {
             ok: false,
-            detail: error.message ?? "Failed to resolve organization access override",
+            detail: dbFailureDetail(error, "Failed to resolve organization access override"),
         };
     const role = (data as { role?: unknown } | null)?.role;
     return {
@@ -437,7 +439,7 @@ export async function listOrgAccessOverrides(
     if (error) {
         return {
             ok: false,
-            detail: error.message ?? "Failed to load organization access overrides",
+            detail: dbFailureDetail(error, "Failed to load organization access overrides"),
         };
     }
     return { ok: true, overrides: (data ?? []) as OrgAccessOverride[] };
@@ -477,7 +479,7 @@ export async function setOrgAccessOverride(
     if (error || !data) {
         return {
             ok: false,
-            detail: error?.message ?? "Failed to save organization access override",
+            detail: dbFailureDetail(error, "Failed to save organization access override"),
         };
     }
     return { ok: true, override: data as OrgAccessOverride };

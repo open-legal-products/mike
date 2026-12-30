@@ -1,5 +1,6 @@
 import { isGateRefusal, isSessionNotFound } from "./databaseRefusals";
 import { failure, internalFailure, type ServiceFailure } from "./serviceResult";
+import { causedBySessionOver } from "./sessionOver";
 
 /**
  * What a database function's refusal means. Functions raise with these
@@ -32,6 +33,21 @@ export function dbRefusalKind(error: unknown): DbRefusalKind | null {
 export function dbRefusalMessage(error: unknown): string {
     const message = (error as DbError | null | undefined)?.message;
     return typeof message === "string" ? message : "";
+}
+
+/**
+ * An ended session is no result of the service's. A service that answers a
+ * failed query with a result of its own calls this first: the error is
+ * thrown, and the request answers 401 like any other the session ends under.
+ */
+export function rethrowSessionOver(error: unknown): void {
+    if (causedBySessionOver(error)) throw error;
+}
+
+/** A failed query's message for a result's `detail`, unless the session is over. */
+export function dbFailureDetail(error: unknown, fallback = ""): string {
+    rethrowSessionOver(error);
+    return dbRefusalMessage(error) || fallback;
 }
 
 /**

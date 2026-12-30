@@ -5,6 +5,7 @@ import {
 } from "./contentAccess";
 import { listProjectPeople } from "./projectAccess";
 import { loadProfilesByEmails, loadProfilesByIds } from "./userLookup";
+import { dbFailureDetail, rethrowSessionOver } from "./dbRefusal";
 
 export type ResourcePeopleResult =
     | {
@@ -53,7 +54,7 @@ export async function listContentPeople(
         if (error || !project)
             return {
                 ok: false,
-                detail: error?.message ?? "Parent project not found",
+                detail: dbFailureDetail(error, "Parent project not found"),
             };
         const people = await listProjectPeople(
             db,
@@ -80,6 +81,7 @@ export async function listContentPeople(
             loadProfilesByIds(db, profileIds),
         ]);
     } catch (error) {
+        rethrowSessionOver(error);
         return {
             ok: false,
             detail: error instanceof Error ? error.message : "Failed to load people",

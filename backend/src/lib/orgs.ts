@@ -50,7 +50,7 @@ import { isOrgAccessOverrideRole } from "./orgAccessOverrides";
 import { isPersonalOrgRow } from "./personalOrgs";
 import { log } from "./log";
 import { loadProfilesByIds } from "./userLookup";
-import { dbRefusalIs, dbRefusalKind } from "./dbRefusal";
+import { dbFailureDetail, dbRefusalIs, dbRefusalKind, rethrowSessionOver } from "./dbRefusal";
 
 type DbError = { code?: string; message: string } | null;
 
@@ -153,7 +153,7 @@ export async function listMyOrgs(
         .from("org_members")
         .select("org_id, role")
         .eq("user_id", userId);
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    if (error) return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
 
     const rows = (memberships ?? []) as { org_id: string; role: OrgRole }[];
     const roleByOrg = new Map<string, OrgRole>();
@@ -167,7 +167,7 @@ export async function listMyOrgs(
         .in("id", orgIds)
         .is("deleted_at", null);
     if (orgsError)
-        return { ok: false, kind: "db_error", detail: orgsError.message };
+        return { ok: false, kind: "db_error", detail: dbFailureDetail(orgsError) };
     // A person's own organization is not one of "their organizations".
     const orgs = ((allOrgs ?? []) as { id: string }[]).filter(
         (org) => !isPersonalOrgRow(org),
@@ -213,7 +213,7 @@ export async function createOrg(
         return {
             ok: false,
             kind: "db_error",
-            detail: error?.message ?? "Failed to create organization",
+            detail: dbFailureDetail(error, "Failed to create organization"),
         };
 
     await recordAudit(db, {
@@ -242,7 +242,7 @@ export async function getOrg(
         .eq("org_id", params.orgId)
         .eq("user_id", params.userId)
         .maybeSingle();
-    if (permissionError) return { ok: false, kind: "db_error", detail: permissionError.message };
+    if (permissionError) return { ok: false, kind: "db_error", detail: dbFailureDetail(permissionError) };
     return {
         ok: true,
         org: {
@@ -281,7 +281,7 @@ export async function updateOrg(
         return {
             ok: false,
             kind: "db_error",
-            detail: error?.message ?? "Failed to update organization",
+            detail: dbFailureDetail(error, "Failed to update organization"),
         };
     if (previousName !== name)
         await recordAudit(db, {
@@ -304,7 +304,7 @@ export async function deleteOrg(
     const { error } = await db.rpc("soft_delete_organization", { p_org_id: params.orgId, p_actor_id: params.userId });
     if (dbRefusalKind(error) === "not_found" || dbRefusalKind(error) === "invalid_id") return { ok: false, kind: "not_found" };
     if (dbRefusalKind(error) === "forbidden") return { ok: false, kind: "owner_required" };
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    if (error) return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
     return { ok: true };
 }
 
@@ -384,6 +384,7 @@ export async function listOrgResources(
                 ),
             ]);
     } catch (error) {
+        rethrowSessionOver(error);
         return {
             ok: false,
             kind: "db_error",
@@ -519,7 +520,7 @@ export async function listMembers(
         .from("org_members")
         .select("id, user_id, role, created_at, can_access_private_content")
         .eq("org_id", params.orgId);
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    if (error) return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
 
     const rows = (data ?? []) as {
         id: string;
@@ -604,7 +605,7 @@ export async function updateMember(
         return {
             ok: false,
             kind: "db_error",
-            detail: error?.message ?? "Failed to update member",
+            detail: dbFailureDetail(error, "Failed to update member"),
         };
     }
     // Role changes move real standing (an org role inherits onto every
@@ -646,7 +647,7 @@ async function loadMemberHandover(
     });
     // Fail closed until the migration is installed: an empty fallback could
     // remove a member without the shared handover or private retention preview.
-    if (error) return { ok: false, detail: error.message };
+    if (error) return { ok: false, detail: dbFailureDetail(error) };
     const handover: MemberHandover = {
         projects: [],
         skills: [],
@@ -837,7 +838,7 @@ export async function removeMember(
         if (dbRefusalKind(error) === "forbidden") return { ok: false, kind: "forbidden" };
         if (dbRefusalKind(error) === "not_found") return { ok: false, kind: "not_found" };
         if (dbRefusalKind(error) === "conflict") return { ok: false, kind: "validation", detail: "Choose another current organization member." };
-        return { ok: false, kind: "db_error", detail: error.message };
+        return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
     }
     const profiles = await attachProfiles(db, [
         { user_id: params.targetUserId },
@@ -980,7 +981,7 @@ export async function createInvitation(
         p_role: role,
     });
     if (error)
-        return { ok: false, kind: "db_error", detail: error.message };
+        return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
     const result = firstRow<InvitationOutcome>(data);
     const failed = invitationFailure(result?.outcome);
     if (failed) return failed;
@@ -1058,7 +1059,7 @@ export async function listInvitations(
         p_actor_id: params.userId,
     });
     if (dbRefusalKind(error) === "forbidden") return { ok: false, kind: "forbidden" };
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    if (error) return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
     const rows = (data ?? []) as (InvitationRow & {
         invited_by_email?: string | null;
     })[];
@@ -1098,7 +1099,7 @@ async function changeInvitation(
     });
     // A malformed id names nothing.
     if (dbRefusalKind(error) === "invalid_id") return { ok: false, kind: "not_found" };
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    if (error) return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
     const result = firstRow<InvitationOutcome>(data);
     const failed = invitationFailure(result?.outcome);
     if (failed) return failed;
@@ -1168,7 +1169,7 @@ export async function listMyInvitations(
     const { data, error } = await db.rpc("list_my_org_invitations", {
         p_user_email: email,
     });
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    if (error) return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
     const rows = (data ?? []) as (InvitationRow & {
         org_name?: string | null;
         invited_by_email?: string | null;
@@ -1221,7 +1222,7 @@ async function answerInvitation(
         p_accept: accept,
     });
     if (dbRefusalKind(error) === "invalid_id") return { ok: false, kind: "not_found" };
-    if (error) return { ok: false, kind: "db_error", detail: error.message };
+    if (error) return { ok: false, kind: "db_error", detail: dbFailureDetail(error) };
     const answer = firstRow<AnswerOutcome>(data);
     switch (answer?.outcome) {
         case "accepted":
