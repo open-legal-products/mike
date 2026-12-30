@@ -281,8 +281,9 @@ grant execute on function public.sync_own_profile_email() to authenticated, serv
 -- Name, address and photo of exact user ids (loadCreatorProfiles,
 -- loadProfileUsersByEmail). Any id gets its display name; the address and
 -- photo only for people related to the caller (authz.related_user_ids). The
--- trusted path gets everything, as before. At most 200 ids per call.
-create or replace function public.lookup_profiles_by_ids(p_user_ids uuid[])
+-- trusted path gets everything. At most 200 ids per call. Without
+-- p_with_photo the photo (up to 700 KB a row) is not read at all.
+create or replace function public.lookup_profiles_by_ids(p_user_ids uuid[], p_with_photo boolean default true)
 returns table (user_id uuid, display_name text, email text, profile_photo text)
 language plpgsql
 stable
@@ -298,7 +299,8 @@ begin
   end if;
   if authz.is_trusted_caller() then
     return query
-      select p.user_id, p.display_name, p.email, p.profile_photo
+      select p.user_id, p.display_name, p.email,
+             case when p_with_photo then p.profile_photo end
       from public.user_profiles p
       where p.user_id = any (p_user_ids);
     return;
@@ -313,7 +315,7 @@ begin
     select p.user_id,
            p.display_name,
            case when rel.user_id is not null then p.email end,
-           case when rel.user_id is not null then p.profile_photo end
+           case when p_with_photo and rel.user_id is not null then p.profile_photo end
     from public.user_profiles p
     left join related rel on rel.user_id = p.user_id
     where p.user_id = any (p_user_ids);
@@ -325,7 +327,7 @@ $$;
 -- user whether an address has an account and its display name; this adds
 -- the account id. The photo only for people related to the caller. At most
 -- 200 addresses per call; matching is case-insensitive and exact.
-create or replace function public.lookup_profiles_by_emails(p_emails text[])
+create or replace function public.lookup_profiles_by_emails(p_emails text[], p_with_photo boolean default true)
 returns table (user_id uuid, email text, display_name text, profile_photo text)
 language plpgsql
 stable
@@ -347,7 +349,8 @@ begin
   end if;
   if authz.is_trusted_caller() then
     return query
-      select p.user_id, lower(p.email), p.display_name, p.profile_photo
+      select p.user_id, lower(p.email), p.display_name,
+             case when p_with_photo then p.profile_photo end
       from public.user_profiles p
       where lower(p.email) = any (v_emails)
         and p.email is not null and btrim(p.email) <> '';
@@ -358,7 +361,8 @@ begin
   end if;
   return query
     with found as materialized (
-      select p.user_id, lower(p.email) as email, p.display_name, p.profile_photo
+      select p.user_id, lower(p.email) as email, p.display_name,
+             case when p_with_photo then p.profile_photo end as profile_photo
       from public.user_profiles p
       where lower(p.email) = any (v_emails)
         and p.email is not null and btrim(p.email) <> ''
@@ -374,10 +378,10 @@ begin
 end;
 $$;
 
-revoke all on function public.lookup_profiles_by_ids(uuid[]) from public, anon;
-revoke all on function public.lookup_profiles_by_emails(text[]) from public, anon;
-grant execute on function public.lookup_profiles_by_ids(uuid[]) to authenticated, service_role;
-grant execute on function public.lookup_profiles_by_emails(text[]) to authenticated, service_role;
+revoke all on function public.lookup_profiles_by_ids(uuid[], boolean) from public, anon;
+revoke all on function public.lookup_profiles_by_emails(text[], boolean) from public, anon;
+grant execute on function public.lookup_profiles_by_ids(uuid[], boolean) to authenticated, service_role;
+grant execute on function public.lookup_profiles_by_emails(text[], boolean) to authenticated, service_role;
 
 -- The monthly message-credit reset loadProfile performs when the reset date
 -- has passed. Credits are server-owned, so a user cannot reset them at will.
@@ -1009,7 +1013,12 @@ begin
   if p_ticket_hash is null or p_ticket_hash !~ '^[0-9a-f]{64}$' then
     raise exception 'invalid ticket hash' using errcode = '22023';
   end if;
-  delete from public.auth_handoff_tickets where expires_at < now();
+  -- Tidying up must not cost the caller their ticket.
+  begin
+    delete from public.auth_handoff_tickets where expires_at < now();
+  exception when others then
+    null;
+  end;
   insert into public.auth_handoff_tickets (
     user_id, ticket_hash, request_id, origin,
     encrypted_session, session_iv, session_tag, expires_at

@@ -746,7 +746,8 @@ begin
           m.user_id = b.user_id
           or (m.role = 'owner' and b.visibility = 'organization')
         )
-      ) as has_override
+      ) as has_override,
+      m.created_at as joined_at
     from public.playbooks b
     join public.org_members m on m.org_id = b.org_id
     join public.user_profiles p on p.user_id = m.user_id
@@ -758,7 +759,8 @@ begin
   ) r
   where r.role is not null
     and (v_role = 'owner' or r.role <> 'deny')
-  order by r.email;
+  -- In the order people joined, as the member list has them.
+  order by r.joined_at, r.user_id;
 end;
 $$;
 

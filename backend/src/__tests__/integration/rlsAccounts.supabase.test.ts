@@ -321,6 +321,24 @@ maybeDescribe("accounts: row-level security and guarded functions", () => {
             expect(error).toBeNull();
             expect(data).toEqual([{ user_id: bob.id, display_name: "Bob B", email: bob.email, profile_photo: "data:image/png;base64,AAAA" }]);
         });
+
+        it("leaves the photo out when it is not asked for, for a user and for the secret key", async () => {
+            // carol is related to alice, who would otherwise get her photo.
+            const byIds = await alice.db.rpc("lookup_profiles_by_ids", { p_user_ids: [carol.id], p_with_photo: false });
+            expect(byIds.data).toEqual([{ user_id: carol.id, display_name: "Carol C", email: carol.email, profile_photo: null }]);
+            const byEmails = await alice.db.rpc("lookup_profiles_by_emails", { p_emails: [carol.email], p_with_photo: false });
+            expect(byEmails.data).toEqual([{ user_id: carol.id, email: carol.email, display_name: "Carol C", profile_photo: null }]);
+            for (const [fn, args] of [
+                ["lookup_profiles_by_ids", { p_user_ids: [bob.id] }],
+                ["lookup_profiles_by_emails", { p_emails: [bob.email] }],
+            ] as const) {
+                const trusted = await stack.admin.rpc(fn, { ...args, p_with_photo: false });
+                expect(trusted.error, fn).toBeNull();
+                expect(trusted.data, fn).toEqual([expect.objectContaining({ user_id: bob.id, email: bob.email, profile_photo: null })]);
+            }
+            // The limits and the caller check are the same either way.
+            expect((await alice.direct.rpc("lookup_profiles_by_ids", { p_user_ids: [bob.id], p_with_photo: false })).error?.code).toBe(PERMISSION_DENIED);
+        });
     });
 
     // -----------------------------------------------------------------------
@@ -784,7 +802,7 @@ maybeDescribe("accounts: row-level security and guarded functions", () => {
 
     it("leaves no function of this domain executable by anon, and no worker-only one by users", () => {
         const fns = [
-            "sync_own_profile_email()", "lookup_profiles_by_ids(uuid[])", "lookup_profiles_by_emails(text[])",
+            "sync_own_profile_email()", "lookup_profiles_by_ids(uuid[],boolean)", "lookup_profiles_by_emails(text[],boolean)",
             "reset_own_message_credits(uuid)", "set_own_mfa_on_login(uuid,boolean)",
             "merge_user_response_style(uuid,jsonb)", "merge_user_web_search(uuid,jsonb)",
             "sync_user_password_set(uuid)", "request_account_deletion(uuid,text)",

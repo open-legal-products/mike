@@ -924,6 +924,10 @@ maybeDescribe("playbooks under row-level security", () => {
             expect(await roster(mallory)).toBe("42501");
             expect(await roster(larry)).toBe("42501");
             expect(await roster(mike, OPRIV)).toEqual(["alice:owner", "mike:viewer*", "olga:viewer*", "oscar:editor*"]);
+            // In the order people joined, as the member list has them.
+            const listed = (await alice.db.rpc("playbook_member_roster", { p_playbook_id: OPUB, p_user_id: alice.id, p_user_email: alice.email })).data as { user_id: string }[];
+            const joined = sql(`select string_agg(user_id::text, ',' order by created_at, user_id) from public.org_members where org_id = '${org}'`).split(",");
+            expect(listed.map((person) => person.user_id)).toEqual(joined.filter((id) => listed.some((person) => person.user_id === id)));
             const spoof = await mallory.db.rpc("playbook_member_roster", { p_playbook_id: OPUB, p_user_id: alice.id, p_user_email: alice.email });
             expect(spoof.error?.code).toBe("42501");
         });

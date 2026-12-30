@@ -98,5 +98,9 @@ $$;
 drop function if exists public.run_token_renewable();
 drop function if exists authz.skill_content_role(uuid);
 drop function if exists authz.assert_trusted();
+-- There, the profile lookups also have a form without p_with_photo, which a
+-- call that leaves the argument out could not be told from.
+drop function if exists public.lookup_profiles_by_ids(uuid[]);
+drop function if exists public.lookup_profiles_by_emails(text[]);
 
 notify pgrst, 'reload schema';

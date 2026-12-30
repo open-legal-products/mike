@@ -1628,21 +1628,25 @@ declare
 begin
   perform authz.assert_actor(p_user_id, p_user_email);
 
-  if p_action is null or length(p_action) > 100
-     or p_action !~ '^[a-z][a-z0-9_]*(\.[a-z0-9_]+){0,5}$' then
-    raise exception 'Invalid audit action' using errcode = '22023';
-  end if;
-  if coalesce(p_status, 'completed') not in ('completed', 'cancelled', 'failed') then
-    raise exception 'Invalid audit status' using errcode = '22023';
-  end if;
-  if p_surface is not null and p_surface !~ '^[a-z][a-z0-9_]{0,49}$' then
-    raise exception 'Invalid audit surface' using errcode = '22023';
-  end if;
-  if p_model is not null and length(p_model) > 200 then
-    raise exception 'Invalid audit model' using errcode = '22023';
-  end if;
-  if p_detail is not null and (jsonb_typeof(p_detail) <> 'object' or octet_length(p_detail::text) > 16384) then
-    raise exception 'Invalid audit detail' using errcode = '22023';
+  -- The shape of what a signed-in caller sends. The trusted path is the
+  -- backend's own events, written as it always wrote them.
+  if not v_trusted then
+    if p_action is null or length(p_action) > 100
+       or p_action !~ '^[a-z][a-z0-9_]*(\.[a-z0-9_]+){0,5}$' then
+      raise exception 'Invalid audit action' using errcode = '22023';
+    end if;
+    if coalesce(p_status, 'completed') not in ('completed', 'cancelled', 'failed') then
+      raise exception 'Invalid audit status' using errcode = '22023';
+    end if;
+    if p_surface is not null and p_surface !~ '^[a-z][a-z0-9_]{0,49}$' then
+      raise exception 'Invalid audit surface' using errcode = '22023';
+    end if;
+    if p_model is not null and length(p_model) > 200 then
+      raise exception 'Invalid audit model' using errcode = '22023';
+    end if;
+    if p_detail is not null and (jsonb_typeof(p_detail) <> 'object' or octet_length(p_detail::text) > 16384) then
+      raise exception 'Invalid audit detail' using errcode = '22023';
+    end if;
   end if;
 
   if not v_trusted then

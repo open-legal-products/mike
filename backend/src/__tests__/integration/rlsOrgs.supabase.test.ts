@@ -899,6 +899,16 @@ maybeDescribe("organizations and audit as the signed-in user", () => {
             expect(error).toBeNull();
         });
 
+        it("holds a signed-in caller's event to a shape, and writes the backend's own as given", async () => {
+            const odd = { p_surface: "Word Add-in", p_model: "m".repeat(201) };
+            for (const [name, value] of Object.entries(odd)) {
+                expect((await record(member, { [name]: value })).error?.code, name).toBe("22023");
+            }
+            const trusted = await stack.admin.rpc("record_audit_event", { p_user_id: member.id, p_action: "chat.message", ...odd });
+            expect(trusted.error).toBeNull();
+            expect(sql(`select surface from public.audit_events where id = '${trusted.data}'`)).toBe("Word Add-in");
+        });
+
         it("serves an organization's log only to its owners and admins, as themselves", async () => {
             const page = (user: RlsUser, actorId = user.id, email = user.email) =>
                 user.db.rpc("organization_audit_events_page", {
