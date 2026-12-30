@@ -1,13 +1,7 @@
-// The storage broker: a small private HTTP service, and the only
-// request-serving process that holds the bucket keys and the download-signing
-// secret. The API reaches object storage through it (lib/storage/broker.ts)
-// when STORAGE_BROKER_URL is set; see lib/storageBroker/server.ts.
-//
+// The storage broker (lib/storageBroker/server.ts):
 //   scripts/run-role.sh storage-broker node dist/storageBroker.js
-//
-// Listens on STORAGE_BROKER_HOST:STORAGE_BROKER_PORT (default
-// 127.0.0.1:3002). Bind it to an address only the API can reach: it accepts
-// any signed-in user's token and serves exactly what that user may read.
+// Bind it where only the API reaches it: it serves any signed-in user's token
+// exactly what that user may read, and does not authenticate the API.
 
 import "dotenv/config";
 import "./scopeRoleSecrets";
@@ -33,9 +27,7 @@ function configuredAdapter(): StorageAdapter {
     case "fs":
       return createFilesystemStorageAdapter();
     case "supabase":
-      // The Supabase Storage API is reached with the database secret key,
-      // which this role must not hold. Supabase Storage's S3-compatible
-      // endpoint and S3 access keys give storage access alone.
+      // Supabase Storage's own API takes the database secret key, which this role must not hold.
       throw new Error(
         "STORAGE_DRIVER=supabase needs the database secret key; with the storage broker, use Supabase Storage's S3 endpoint (STORAGE_DRIVER unset, S3_ENDPOINT_URL=https://<project>.supabase.co/storage/v1/s3 and its S3 access keys)",
       );
@@ -54,7 +46,6 @@ function positiveInteger(value: string | undefined, fallback: number): number {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-/** How the broker asks the database about one user: directly, or through the data API. */
 async function userClients(): Promise<(token: string) => BrokerUserClient> {
   const direct = brokerDirectDatabaseUrl();
   if (direct) {

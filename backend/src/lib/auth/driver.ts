@@ -35,16 +35,9 @@ export function sendsAuthMail(env: NodeJS.ProcessEnv = process.env): boolean {
 }
 
 /**
- * Where sign-in runs when it is a process of its own (src/signIn.ts), as the
- * API reaches it: `SIGN_IN_URL`. Set for the API, it says that this process
- * signs nobody in. It then holds neither the login that writes sessions nor
- * the secret they are sealed with, learns whose request it has from the
- * database (./databaseSession.ts), and passes `/auth` on. Null otherwise.
- *
- * It counts only where requests act as their user (DB_ACCESS_MODE=user). An
- * API that reaches the database with its own rights signs people in itself,
- * whatever this says: turning the mode off is then the one setting it takes,
- * and the sign-in process is left with nothing to do.
+ * `SIGN_IN_URL`: where the API reaches a sign-in process (src/signIn.ts), or
+ * null when it signs people in itself. Counts only with DB_ACCESS_MODE=user,
+ * so that turning the mode off takes one setting.
  */
 export function signInUrl(env: NodeJS.ProcessEnv = process.env): string | null {
   if (env.DB_ACCESS_MODE?.trim().toLowerCase() !== "user") return null;

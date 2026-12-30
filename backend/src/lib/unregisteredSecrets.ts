@@ -1,18 +1,8 @@
-// Two things the database must have been told before a request can act as
-// its user, which no process can check when it starts: the check takes a
-// signed-in user's token, and a process has none until somebody signs in.
-//
-//   - Through Supabase, the gate secret (`migrate.sh gate`). Unregistered,
-//     the request gate refuses every signed-in request.
-//   - On the direct driver with Supabase Auth, the secret its tokens are
-//     signed with (`migrate.sh jwt-secret`). Unregistered, the database can
-//     verify no token and answers as for a session that has ended, which
-//     alone looks like every user's session expiring at once.
-//
-// Both are said at the first refusal and again at most once per window, with
-// how many requests were refused in between: every request fails the same
-// way until the owner registers the secret, and one event each would spend
-// the day's reports on a single install problem.
+// The gate secret (through Supabase) and Supabase Auth's signing secret (on
+// the direct driver) cannot be checked at startup: that takes a signed-in
+// user's token. Unregistered, every request fails the same way, so each is
+// said at the first refusal and then once per window with a count, not once
+// per request.
 
 import { AppError } from "./appError";
 import { reportError } from "./observability/sentry";
@@ -47,10 +37,7 @@ function createState(now: () => number) {
 }
 let state = createState(Date.now);
 
-/**
- * The request gate refused SUPABASE_GATE_SECRET. Whether this refusal is the
- * one to report: the first, then one per window.
- */
+/** Whether this refusal of SUPABASE_GATE_SECRET is one to report. */
 export function gateSecretRefused(): boolean {
   const { report, since } = state.gate.next();
   if (report && since > 0) {
@@ -59,17 +46,15 @@ export function gateSecretRefused(): boolean {
   return report;
 }
 
-/** The database looked a Supabase Auth token up and found its session. */
 export function tokenAcceptedByDatabase(): void {
   state.acceptedEver = true;
   state.refusedInARow = 0;
 }
 
 /**
- * The database refused, as a session that has ended, a token Supabase Auth
- * had accepted a moment before. One such refusal is a session that ended in
- * between. Every one since the process started, or several in a row, is a
- * database that cannot verify the tokens at all.
+ * The database refused a token Supabase Auth had just accepted. One is a
+ * session that ended in between; every one since startup, or several in a
+ * row, is a database that cannot verify the tokens at all.
  */
 export function tokenRefusedByDatabase(): void {
   state.refusedInARow += 1;

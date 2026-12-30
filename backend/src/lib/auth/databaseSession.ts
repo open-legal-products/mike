@@ -6,12 +6,9 @@ import { answer, BuiltinAuthError, secondFactorRequired, sessionOver, storeFailu
 import type { AssuranceAnswer, AuthUser, RequestAuth } from "./types";
 
 /**
- * Whose request this is, asked of the database, for an API beside which
- * sign-in runs as a process of its own (./driver.ts, signInUrl). This process
- * then has neither the login that reads sessions nor the secret they are
- * sealed with. It hands the database the token it was sent, on the login that
- * acts only as a user, and is told whose session that is: nothing here can
- * name anybody whose token it was not given.
+ * Whose request this is, asked of the database, for an API beside a sign-in
+ * process (./driver.ts, signInUrl): it holds neither the login that reads
+ * sessions nor their secret, and can name nobody whose token it was not given.
  */
 type Found = {
   user_id: string;
@@ -22,7 +19,6 @@ type Found = {
   second_factor: boolean | null;
 };
 
-/** What the sign-in issues. Anything else is not worth asking the database about. */
 const TOKEN = /^[A-Za-z0-9]{32}$/;
 /** Raised by authz.begin_request while the owner has not registered the secret. */
 const NOT_REGISTERED = "session_secret_not_registered";
@@ -40,7 +36,6 @@ async function found(token: string): Promise<Found> {
   if (error) {
     const refusal = error as Refusal;
     if (refusal.message === NOT_REGISTERED) throw notRegistered(error);
-    // The database knows no such session, or it has just ended.
     if (refusal.code === "42501") throw sessionOver();
     throw storeFailure(error, status);
   }
@@ -53,7 +48,6 @@ async function found(token: string): Promise<Found> {
 const userOf = (row: Found): AuthUser => ({
   id: row.user_id,
   email: row.email,
-  // Only whether there is one is asked of it.
   email_confirmed_at: row.email_confirmed ? new Date(0).toISOString() : null,
   factors: row.second_factor === null ? [] : [{ factor_type: "totp", status: row.second_factor ? "verified" : "unverified" }],
 });
@@ -89,10 +83,7 @@ export function databaseRequestAuth(): RequestAuth {
   };
 }
 
-/**
- * Boot check that the database can verify a session at all: a token nobody
- * holds is refused as no session, not for want of the secret.
- */
+/** Boot check: a token nobody holds is refused as no session, not for want of the secret. */
 export async function verifySessionLookup(): Promise<void> {
   const { error } = await answer(() => found("0".repeat(32)));
   if (error && error.status !== 403) {

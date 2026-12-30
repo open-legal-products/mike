@@ -3,11 +3,9 @@ import { authSessionMaxMs } from "../../runtimeConfig";
 import { sealedToken } from "./betterAuth";
 
 /**
- * Boot check, for a process that signs people in where requests act as their
- * user on the direct driver: the database seals a session token itself to
- * find its session (authz.begin_request), with the secret its owner
- * registered. If that is not the secret this process seals with, every
- * session it begins is unknown to the database on its first request.
+ * Boot check: the database finds a session by sealing its token with the
+ * secret its owner registered. If that is not the one this process seals
+ * with, every session it begins is unknown on its first request.
  */
 export async function verifySessionSecret(): Promise<void> {
   const [row] = await askAsNobody("select authz.session_secret_is($1) as same", [sealedToken("mike-session-secret-probe")]);
@@ -20,12 +18,7 @@ export async function verifySessionSecret(): Promise<void> {
   );
 }
 
-/**
- * The same for how old a session may get: the database ends sessions by the
- * number its owner registered, not by this process's AUTH_SESSION_MAX_DAYS,
- * so the two have to be one number or people are logged out at another age
- * than the deployment says.
- */
+/** The same for how old a session may get: the database ends sessions by the number it was given, not this process's. */
 async function verifySessionMaxAge(): Promise<void> {
   const [row] = await askAsNobody("select authz.session_max_seconds() as seconds", []);
   const wanted = Math.round(authSessionMaxMs() / 1000);

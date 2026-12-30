@@ -1,7 +1,5 @@
-// The broker's database client: one user's own credential, so every question
-// it asks is answered about that user. Built here, not imported from
-// lib/userDb.ts, which loads code that reads SUPABASE_SECRET_KEY: this role
-// may load none (src/__tests__/roleSecrets.contract.test.ts).
+// Built here, not imported from lib/userDb.ts, which loads code that reads
+// SUPABASE_SECRET_KEY: this role may load none (roleSecrets.contract.test.ts).
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { databaseIdentity } from "../auth/credential";
@@ -16,7 +14,6 @@ export type BrokerDatabaseConfiguration = {
   gateSecret: string;
 };
 
-/** Read and check the broker's database settings. Throws naming what is missing. */
 export function brokerDatabaseConfiguration(
   env: NodeJS.ProcessEnv = process.env,
 ): BrokerDatabaseConfiguration {
@@ -40,7 +37,6 @@ export function brokerDatabaseConfiguration(
   return { url, publishableKey, gateSecret };
 }
 
-/** A client acting as the user whose `token` it carries. */
 export function createBrokerUserClient(
   config: BrokerDatabaseConfiguration,
   token: string,
@@ -57,7 +53,6 @@ export function brokerDirectDatabaseUrl(env: NodeJS.ProcessEnv = process.env): s
   return env.MIKE_USER_DATABASE_URL?.trim() || null;
 }
 
-/** Verify it before serving. */
 export function openBrokerDirectDatabase(connectionString: string): PostgresDb {
   // Each credential is named by AUTH_DRIVER: a bad value stops the broker here.
   authDriver();
@@ -66,10 +61,8 @@ export function openBrokerDirectDatabase(connectionString: string): PostgresDb {
 }
 
 /**
- * A handle acting as the user whose credential `token` is. Which kind of
- * credential that is comes from AUTH_DRIVER, as for the API
- * (databaseIdentity), never from how the token looks: the caller chooses the
- * token, and must not choose with it how the database verifies it.
+ * AUTH_DRIVER says which kind of credential `token` is, never how it looks:
+ * the caller chooses the token, and must not choose how the database verifies it.
  */
 export function createBrokerDirectClient(database: PostgresDb, token: string) {
   if (!token) throw new Error("createBrokerDirectClient requires a credential");

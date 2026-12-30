@@ -178,7 +178,6 @@ async function enforceLoginMfaIfEnabled(
   return true;
 }
 
-/** Whether the database itself verifies Supabase Auth's tokens: the direct driver, where requests act as their user. */
 const verifiesSupabaseTokens = () => databaseDriver() === "postgres" && authDriver() === "supabase";
 
 function sendDeletionLookupFailed(res: Response, cause: unknown) {
@@ -192,11 +191,7 @@ function sendDeletionPending(res: Response) {
   res.status(401).json({ code: "account_deletion_pending", detail: "This account is being deleted." });
 }
 
-/**
- * DB_ACCESS_MODE=user: the handle this request's queries go through, which
- * acts as `user` under row-level security, and what the database says of the
- * session. Null once the response has been answered.
- */
+/** DB_ACCESS_MODE=user: the handle that acts as `user`, and what the database says of the session. Null once the response has been answered. */
 async function openUserRequest(
   req: Request<ParamsFlatDictionary>,
   res: Response,
@@ -225,17 +220,12 @@ async function openUserRequest(
     );
     return null;
   }
-  // Published for the handlers, which otherwise obtain the secret-key handle.
   res.locals.db = db;
   const clearCookies = cookieSession ? () => clearRequestAuthCookies(req, res) : null;
-  // For a statement the database refuses later because the session ended
-  // (lib/sessionOver.ts): a bearer client keeps its own token.
   if (clearCookies) res.locals[CLEAR_SESSION_COOKIES] = clearCookies;
 
-  // One function reports both sign-in rules and copies the address into the
-  // profile. It is the only call the database's request gate lets a session
-  // make before it has met those rules (authz.check_request), so nothing
-  // else may precede it.
+  // The only call the request gate lets a session make before it has met the
+  // sign-in rules (authz.check_request): nothing else may precede it.
   const state = await db.rpc("auth_session_state");
   if (state.error) {
     if (isGateRefusal(state.error)) {
@@ -252,10 +242,7 @@ async function openUserRequest(
         { operation: "auth.gate", fingerprint: ["auth.gate_secret_rejected"], report: gateSecretRefused() },
       );
     } else if (isSessionOver(state.error)) {
-      // On the direct driver the same word is all a database says that
-      // cannot verify Supabase Auth's tokens at all.
       if (verifiesSupabaseTokens()) tokenRefusedByDatabase();
-      // The session ended between the sign-in's lookup and this one.
       clearCookies?.();
       res.status(401).json(SESSION_EXPIRED_BODY);
     } else {
@@ -299,9 +286,7 @@ export async function requireAuth(
 ): Promise<void> {
   const auth = req.headers.authorization ?? "";
   const clients = configured(res, () => {
-    // The process's DB_ACCESS_MODE; carried in the request context below.
-    // Acting as the user it may hold no secret key, so that handle is not
-    // asked for.
+    // Acting as the user the process may hold no secret key: that handle is not asked for.
     const actsAsUser = requestsActAsUser();
     return {
       actsAsUser,
@@ -406,8 +391,6 @@ export async function requireAuth(
     return;
   }
 
-  // Acting as the user, the request gets the user's own handle and one
-  // database function answers what the lookup below asks (openUserRequest).
   const asUser = actsAsUser ? await openUserRequest(req, res, user, token) : null;
   if (actsAsUser && !asUser) return;
   const db = asUser?.db ?? (serviceDb as Db);
@@ -455,8 +438,7 @@ export async function requireAuth(
   if (!(await enforceLoginMfaIfEnabled(req, res, db, requestAuth, token, asUser?.mfaOnLogin))) {
     return;
   }
-  // The rest of the request runs with the user's token in context, so that
-  // storage calls reach the storage broker as this user (lib/requestContext).
+  // In context so that storage calls reach the storage broker as this user.
   runWithRequestContext({ accessToken: token }, () => next());
 }
 

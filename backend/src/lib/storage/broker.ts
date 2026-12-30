@@ -1,18 +1,7 @@
 /**
- * Storage adapter that reaches object storage through the storage broker
- * (src/storageBroker.ts) instead of holding the bucket's keys.
- *
- * Selected by STORAGE_BROKER_URL in the API process (see ../storage.ts). Each
- * call presents the current request's user token (lib/requestContext.ts); the
- * broker asks the database, as that user, what the token may do with the key.
- * A call with no signed-in user in context is refused here, before anything
- * is sent: the API has no identity of its own to fall back on.
- *
- * The API holds no bucket key and no download-signing secret in this mode, so
- * download links are signed and verified by the broker as well
- * (signDownloadLinkViaBroker / redeemDownloadLinkViaBroker), and the
- * filesystem driver's blob capabilities are redeemed by it
- * (openBlobViaBroker / storeBlobViaBroker).
+ * Object storage through the storage broker (src/storageBroker.ts), for an
+ * API that holds no bucket key. Each call carries the request's own user
+ * token, and the broker asks the database what that user may do with the key.
  */
 
 import { createReadStream } from "node:fs";
@@ -28,11 +17,7 @@ import {
 } from "./brokerProtocol";
 import { storageReadTimeoutMs } from "./timeouts";
 
-/**
- * The broker refused an operation, or could not perform it. `code` is a
- * BROKER_ERROR_CODES value or the store's own fixed code and `status` the
- * HTTP status, which is what storageFailureClass in ../storage.ts reads.
- */
+/** `status` is what storageFailureClass in ../storage.ts reads. */
 export class StorageBrokerError extends Error {
   constructor(
     readonly code: string,
@@ -43,14 +28,12 @@ export class StorageBrokerError extends Error {
   }
 }
 
-/** Writes may carry large bodies; they get a longer bound than reads. */
 const WRITE_TIMEOUT_MS = 10 * 60_000;
 
 function accessToken(): string {
   const token = currentRequestContext()?.accessToken;
   if (!token) {
-    // Fail closed: storage reached outside a signed-in request (a boot task,
-    // a route without requireAuth) has no user to act for.
+    // Outside a signed-in request there is no user to act for.
     throw new StorageBrokerError(BROKER_ERROR_CODES.unauthenticated, 401);
   }
   return token;
@@ -80,9 +63,7 @@ function combinedSignal(timeoutMs: number, outer?: AbortSignal): AbortSignal {
 }
 
 export type BrokerClientOptions = {
-  /** Base URL of the broker, e.g. http://storage-broker:3002 */
   baseUrl: string;
-  /** For tests: the fetch to use. */
   fetch?: typeof fetch;
 };
 
@@ -199,8 +180,6 @@ export function createBrokerClient(options: BrokerClientOptions) {
       const response = await call(objectPath(key), {
         method: "GET",
         token,
-        // The facade bounds each wait on the stream; this bounds nothing
-        // beyond the caller's own signal.
         timeoutMs: 24 * 60 * 60_000,
         signal: options?.signal,
       });
@@ -214,7 +193,6 @@ export function createBrokerClient(options: BrokerClientOptions) {
       const response = await call(objectPath(key), { method: "HEAD", token });
       if (response.status === 404) return null;
       if (!response.ok) {
-        // A HEAD answer has no body: the status is all there is.
         throw new StorageBrokerError(
           response.status === 403
             ? BROKER_ERROR_CODES.denied
@@ -275,7 +253,6 @@ export function createBrokerClient(options: BrokerClientOptions) {
   return {
     adapter,
 
-    /** A non-expiring chat download token for `key`, signed by the broker. */
     async signDownloadLink(key: string, filename: string): Promise<string> {
       const { token } = await json<{ token: string }>(
         BROKER_ROUTES.signLink,
@@ -285,10 +262,7 @@ export function createBrokerClient(options: BrokerClientOptions) {
       return token;
     },
 
-    /**
-     * The object a download link names, or null when the link's signature
-     * does not hold or the signed-in user may no longer read the object.
-     */
+    /** Null when the signature does not hold or the user may no longer read the object. */
     async redeemDownloadLink(
       link: string,
     ): Promise<{ key: string; filename: string } | null> {
@@ -307,11 +281,7 @@ export function createBrokerClient(options: BrokerClientOptions) {
       return (await response.json()) as { key: string; filename: string };
     },
 
-    /**
-     * Redeem a filesystem blob capability (GET or HEAD). No user token: the
-     * capability is the authorisation. Resolves null for an invalid link or a
-     * missing object.
-     */
+    /** No user token: the capability is the authorisation. */
     async openBlob(
       blobToken: string,
       method: "GET" | "HEAD",
@@ -350,7 +320,6 @@ export function createBrokerClient(options: BrokerClientOptions) {
       };
     },
 
-    /** Redeem a filesystem upload capability by streaming `body` to it. */
     async storeBlob(
       blobToken: string,
       contentType: string,
@@ -382,11 +351,7 @@ export function createBrokerClient(options: BrokerClientOptions) {
 
 export type BrokerClient = ReturnType<typeof createBrokerClient>;
 
-/**
- * The broker URL this process should use, or null to use a direct adapter.
- * Only the API process uses the broker: the worker has no user to act for
- * and keeps its own keys (lib/roleSecrets.ts).
- */
+/** Null outside the API: a worker has no user to act for and keeps its own keys. */
 export function storageBrokerUrl(env: NodeJS.ProcessEnv = process.env): string | null {
   const value = env.STORAGE_BROKER_URL?.trim();
   return value ? value : null;

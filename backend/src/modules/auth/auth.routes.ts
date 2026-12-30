@@ -381,12 +381,7 @@ authRouter.get("/options", asyncRoute(async (_req, res) => {
 }));
 
 // First-run setup: create the instance's first account and sign it in.
-/**
- * A route that has no signed-in user to act as needs the secret key, which
- * the API of a split deployment is never given (docs/deployment.md, "Taking
- * the secret key out of the API process"). Says so: a refusal the deployment
- * chose, so a 4xx with its own code, not a server failure.
- */
+/** A refusal the deployment chose (it gave this API no secret key): a 4xx with its own code, not a server failure. */
 function refuseWithoutSecretKey(res: Response): boolean {
   if (!servesWithoutSecretKey()) return false;
   res.status(403).json({
@@ -665,9 +660,8 @@ authRouter.get("/session", requireAuth, asyncRoute(async (_req, res) => {
   setOperation("auth.session");
   const client = cookieClient(_req, res);
   if (!client) return;
-  // Where requests act as their user, this answer is the database's too:
-  // every data route would refuse a session it has ended. On the direct
-  // driver requireAuth's own statement has already asked it.
+  // Every data route would refuse a session the database has ended. On the
+  // direct driver requireAuth has already asked it.
   if (requestsActAsUser() && databaseDriver() !== "postgres" && !(await sessionStandsInDatabase(requestDb(res)))) {
     return void sendSessionExpired(res);
   }

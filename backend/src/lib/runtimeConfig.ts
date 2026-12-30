@@ -535,12 +535,7 @@ export function validateWorkerConfiguration(
 const PUBLISHABLE_KEY_REQUIRED = "SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required";
 const WORKERS_NEED = "is required while this process also runs workers (set WORKERS_MODE=none and run a separate worker to remove it)";
 
-/**
- * What DB_ACCESS_MODE=user asks of the API's settings. The database is given
- * each request's own token and decides by it: through the Supabase Data API,
- * or, on the direct driver, on a login that holds nothing itself.
- * `startedWith`: see validateRuntimeConfiguration.
- */
+/** What DB_ACCESS_MODE=user asks of the API's settings. `startedWith`: see validateRuntimeConfiguration. */
 export function userModeConfigurationErrors(
   env: NodeJS.ProcessEnv,
   startedWith: readonly string[] = [],
@@ -556,16 +551,12 @@ export function userModeConfigurationErrors(
   const signIn = signInUrl(env);
   const withoutWorkers = apiRunsWithoutWorkers(env);
   const set = (name: string) => Boolean(env[name]?.trim());
-  // Role scoping may already have removed it from `env`; the process still
-  // had it.
   const given = (name: string) => set(name) || startedWith.includes(name);
   const gate = env.SUPABASE_GATE_SECRET?.trim() ?? "";
-  // Supabase Auth verifies the token, with the publishable key.
   const verifiesWithSupabase = !direct || !builtinAuth;
   const errors: string[] = [];
 
-  // [applies, problem]: every setting this mode needs that is missing or
-  // unusable.
+  // [applies, problem]
   const needed: Array<[boolean, string]> = [
     [
       // What is wrong with one that is set is the database settings' to say.
@@ -581,9 +572,8 @@ export function userModeConfigurationErrors(
   ];
   for (const [applies, problem] of needed) if (applies) errors.push(problem);
 
-  // The gate secret is sent to the database with every request, where its
-  // hash is kept: a value that also signs or encrypts something else would
-  // be one secret in two places with different exposure.
+  // Sent to the database with every request: a value that also signs or
+  // encrypts something would be one secret with two exposures.
   const shared = direct || gate.length < GATE_SECRET_MIN_LENGTH
     ? []
     : Object.keys(SECRET_GRANTS).filter((name) => name !== "SUPABASE_GATE_SECRET" && env[name]?.trim() === gate);
@@ -591,16 +581,11 @@ export function userModeConfigurationErrors(
     errors.push(`SUPABASE_GATE_SECRET must be a secret of its own, distinct from ${shared.join(", ")}`);
   }
   if (env.DB_JOBS_ENABLED === "false") {
-    // Inline background work (file cleanup, text extraction, account
-    // deletion) touches rows and files no user may write.
     errors.push(
       "DB_JOBS_ENABLED must not be false when DB_ACCESS_MODE=user: background work has to run in a worker, which holds the secret key",
     );
   }
   if (signIn) {
-    // Sign-in runs as a process of its own (src/signIn.ts) and the database
-    // tells this one whose request it has, which takes a process that does
-    // nothing else on anybody's behalf.
     parsedUrl(signIn, "SIGN_IN_URL", errors);
     if (!builtinAuth || !direct || !withoutWorkers) {
       errors.push(
@@ -609,9 +594,8 @@ export function userModeConfigurationErrors(
     }
   }
 
-  // [applies, names, where they belong]: what this process must not have
-  // been given. Its presence is the exposure the arrangement exists to
-  // remove, so it is a refusal to start rather than a warning.
+  // [applies, names, where they belong]. Refused, not warned about: its
+  // presence is the exposure the arrangement exists to remove.
   const forbidden: Array<[boolean, readonly string[], string]> = [
     [signIn !== null, SIGN_IN_HELD, "when SIGN_IN_URL is set; give it only to the sign-in process"],
     [
@@ -630,9 +614,7 @@ export function userModeConfigurationErrors(
   }
 
   if (!withoutWorkers) {
-    // Workers share this process and keep their own way to the data and to
-    // Supabase Auth's administration (deleting an account, finding whose
-    // memory a job is for), whichever way requests reach the data.
+    // Workers in this process keep their own way to the data and to Auth's administration.
     if (direct && !set("MIKE_DATABASE_URL")) errors.push(`MIKE_DATABASE_URL ${WORKERS_NEED}`);
     if ((!direct || needsSupabaseProject(env)) && !set("SUPABASE_SECRET_KEY")) {
       errors.push(`SUPABASE_SECRET_KEY ${WORKERS_NEED}`);
@@ -648,16 +630,13 @@ export function userModeConfigurationErrors(
  */
 export function validateRuntimeConfiguration(
   env: NodeJS.ProcessEnv = process.env,
-  // Variables the process was started with that role scoping has already
-  // removed from `env` (scopeRoleSecrets.ts). They were still handed to the
-  // process, so the split deployment's refusal counts them as present.
+  // What role scoping already removed from `env`: the process was still
+  // handed it, so the refusals count it as present.
   startedWith: readonly string[] = [],
 ): void {
   const errors = authConfigurationErrors(env);
   const session = supabaseSessionConfiguration(env);
   const builtinAuth = usesBuiltinAuth(env);
-  // Beside a sign-in process the API seals no session: that process holds the
-  // sign-in's secret, logins and providers' settings, and checks them.
   const signsPeopleIn = builtinAuth && signInUrl(env) === null;
 
   let accessMode: DbAccessMode = "service";
@@ -669,8 +648,6 @@ export function validateRuntimeConfiguration(
   if (accessMode === "user") {
     errors.push(...userModeConfigurationErrors(env, startedWith));
   } else if (needsSupabaseProject(env)) {
-    // SIGN_IN_URL is not read in this mode (lib/auth/driver.ts, signInUrl):
-    // this API signs people in itself, and index.ts says so once at startup.
     if (!session.url) errors.push("SUPABASE_URL is required");
     if (!session.key && !builtinAuth) errors.push(PUBLISHABLE_KEY_REQUIRED);
     if (!env.SUPABASE_SECRET_KEY?.trim()) {
@@ -699,8 +676,7 @@ export function validateRuntimeConfiguration(
   for (const [name, placeholder] of secretChecks) {
     const rawValue = env[name];
     if (!rawValue) {
-      // With a storage broker the broker signs download links, and the API
-      // must not hold the secret (lib/roleSecrets.ts, BROKER_HELD).
+      // The broker signs download links where there is one.
       const heldByBroker =
         name === "DOWNLOAD_SIGNING_SECRET" && Boolean(env.STORAGE_BROKER_URL?.trim());
       if (builtinAuth && name !== "DOWNLOAD_SIGNING_SECRET") {

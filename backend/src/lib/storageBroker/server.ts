@@ -1,13 +1,7 @@
-// The storage broker's HTTP server: the only request-serving process that
-// holds the bucket keys and the download-signing secret.
-//
-// Every user operation is authorised for the bearer token it carries by the
-// database (./authorizer.ts) before the store is touched; a refused request
-// reads and writes no bytes. The protocol is in lib/storage/brokerProtocol.ts.
-//
-// Nothing here logs a token, a key or object contents: failures are logged as
-// the operation, a fixed category (lib/safeError.ts) and the store's fixed
-// error code.
+// The storage broker's HTTP server (protocol: lib/storage/brokerProtocol.ts).
+// The database authorises every user operation for the token it carries
+// (./authorizer.ts) before the store is touched. Nothing here logs a token, a
+// key or object contents.
 
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
@@ -52,7 +46,6 @@ export type StorageBrokerOptions = {
   maxUploadBytes?: number;
   /** Longest lifetime of a presigned URL. Default 3600 s (today's longest). */
   maxUrlSeconds?: number;
-  /** Where a PUT body is spooled before it is handed to the store. */
   spoolDir?: string;
   /** Failure log; defaults to console.error. Receives no key or token. */
   logFailure?: (operation: string, details: Record<string, string>) => void;
@@ -121,7 +114,6 @@ const asyncRoute =
     handler(req, res).catch(next);
   };
 
-/** Copy `body` to a fresh spool file, refusing more than `maxBytes`. */
 async function spool(body: Readable, dir: string, maxBytes: number): Promise<string> {
   const file = path.join(dir, `broker-${randomUUID()}.part`);
   let written = 0;
@@ -151,14 +143,12 @@ export function createStorageBrokerApp(options: StorageBrokerOptions): express.E
     ((operation: string, details: Record<string, string>) =>
       console.error(`[storage-broker] ${operation} failed`, details));
 
-  /** Authorise `token` for `key` at `needed`, or refuse the request. */
   async function authorize(token: string, key: string, needed: ObjectAccess): Promise<void> {
     const access = await authorizer.access(token, key);
     if (access === "write" || (needed === "read" && access === "read")) return;
     fail(403, BROKER_ERROR_CODES.denied);
   }
 
-  /** Run a store operation, translating its failure into the store's fixed code. */
   async function store<T>(operation: string, work: () => Promise<T>): Promise<T> {
     try {
       return await work();
@@ -181,7 +171,6 @@ export function createStorageBrokerApp(options: StorageBrokerOptions): express.E
     if (metadata.contentType) res.setHeader(BROKER_HEADERS.contentType, metadata.contentType);
   }
 
-  /** Stream an object the request is already authorised to read. */
   async function sendObject(req: Request, res: Response, key: string, extra?: Record<string, string>) {
     const metadata = await store("head", () => adapter.headFile(key));
     if (!metadata) fail(404, BROKER_ERROR_CODES.missing);
@@ -274,9 +263,7 @@ export function createStorageBrokerApp(options: StorageBrokerOptions): express.E
       const token = bearerToken(req);
       const prefix = req.query.prefix;
       if (!isWellFormedStoragePrefix(prefix)) fail(400, BROKER_ERROR_CODES.invalid);
-      // The answer holds only keys the caller may read, each decided by the
-      // same per-key rule as a read. Names the caller may not read are never
-      // returned, so a listing reveals nothing a read would not.
+      // Only keys the caller may read: a listing reveals nothing a read would not.
       const listed = await store("list", () => adapter.listFiles(prefix));
       const candidates = listed.filter((key) => isWellFormedStorageKey(key) && key.startsWith(prefix));
       if (candidates.length > MAX_LIST_KEYS) fail(413, BROKER_ERROR_CODES.tooLarge);
@@ -372,10 +359,9 @@ export function createStorageBrokerApp(options: StorageBrokerOptions): express.E
       const link = req.body?.token;
       const info = typeof link === "string" && link.length <= 8192 ? verifyDownload(link) : null;
       if (!info || !isWellFormedStorageKey(info.path)) fail(404, BROKER_ERROR_CODES.invalidLink);
-      // The signature only says the link was issued. Whether the signed-in
-      // user may read the object is decided now, by the same rule as a read,
-      // so a user who has lost access loses the link with it. A refusal is a
-      // 404 like a bad signature: a link must not reveal what it names.
+      // The signature only says the link was issued: access is decided now,
+      // so a user who lost it loses the link. 404 like a bad signature, so
+      // that a link does not reveal what it names.
       const access = await authorizer.access(token, info.path);
       if (!access) fail(404, BROKER_ERROR_CODES.invalidLink);
       res.json({ key: info.path, filename: info.filename });
