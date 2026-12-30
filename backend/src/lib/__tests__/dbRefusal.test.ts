@@ -1,0 +1,35 @@
+import { describe, expect, it } from "vitest";
+import { dbRefusalKind, rpcFailure } from "../dbRefusal";
+
+describe("a database function's refusal", () => {
+    it("is named by its SQLSTATE", () => {
+        expect(dbRefusalKind({ code: "22023" })).toBe("validation");
+        expect(dbRefusalKind({ code: "42501" })).toBe("forbidden");
+        expect(dbRefusalKind({ code: "P0002" })).toBe("not_found");
+        expect(dbRefusalKind({ code: "22P02" })).toBe("invalid_id");
+        expect(dbRefusalKind({ code: "23514" })).toBe("conflict");
+    });
+
+    it("is not a fault, a missing error or a code that is not text", () => {
+        for (const error of [null, undefined, {}, { code: "XX000" }, { code: 42501 }, new Error("22023")])
+            expect(dbRefusalKind(error)).toBeNull();
+    });
+
+    it("becomes a service failure with the function's sentence", () => {
+        expect(rpcFailure({ code: "22023", message: "emails is required" })).toEqual({
+            ok: false,
+            kind: "validation",
+            detail: "emails is required",
+        });
+        expect(rpcFailure({ code: "22P02", message: "invalid input syntax for type uuid" }, { invalid_id: "Not found" })).toEqual({
+            ok: false,
+            kind: "not_found",
+            detail: "Not found",
+        });
+    });
+
+    it("leaves a fault internal, with the error kept", () => {
+        const error = { code: "XX000", message: "boom" };
+        expect(rpcFailure(error)).toMatchObject({ ok: false, kind: "error", error });
+    });
+});
