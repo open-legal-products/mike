@@ -5,7 +5,7 @@ import {
   dbAccessMode,
   type DbAccessMode,
 } from "./dbAccessMode";
-import { PRIVILEGED_DATABASE_SECRETS, SIGN_IN_HELD, SIGN_IN_LOGINS } from "./roleSecrets";
+import { PRIVILEGED_DATABASE_SECRETS, SECRET_GRANTS, SIGN_IN_HELD, SIGN_IN_LOGINS } from "./roleSecrets";
 import {
   DOWNLOAD_SIGNING_SECRET_PLACEHOLDER,
   signingSecretProblem,
@@ -594,6 +594,16 @@ export function validateRuntimeConfiguration(
       errors.push(
         `SUPABASE_GATE_SECRET is required when DB_ACCESS_MODE=user and must contain at least ${GATE_SECRET_MIN_LENGTH} characters`,
       );
+    }
+    // It is sent to the database with every request, where its hash is
+    // kept: a value that also signs or encrypts something else would be
+    // one secret in two places with different exposure.
+    const gate = env.SUPABASE_GATE_SECRET?.trim() ?? "";
+    const shared = direct || gate.length < GATE_SECRET_MIN_LENGTH
+      ? []
+      : Object.keys(SECRET_GRANTS).filter((name) => name !== "SUPABASE_GATE_SECRET" && env[name]?.trim() === gate);
+    if (shared.length > 0) {
+      errors.push(`SUPABASE_GATE_SECRET must be a secret of its own, distinct from ${shared.join(", ")}`);
     }
     if (env.DB_JOBS_ENABLED === "false") {
       // With the job queue off, background work (file cleanup, text

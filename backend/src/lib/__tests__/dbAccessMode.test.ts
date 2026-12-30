@@ -94,6 +94,21 @@ describe("runtime configuration by database access mode", () => {
     ).toThrow(/SUPABASE_GATE_SECRET is required when DB_ACCESS_MODE=user/);
   });
 
+  it("refuses a gate secret that is also another secret, naming which and never the value", () => {
+    const env = { ...base, DB_ACCESS_MODE: "user", SUPABASE_SECRET_KEY: "secret" };
+    const failure = (() => {
+      try {
+        validateRuntimeConfiguration({ ...env, SUPABASE_GATE_SECRET: base.DOWNLOAD_SIGNING_SECRET });
+      } catch (error) {
+        return error as Error;
+      }
+      return null;
+    })();
+    expect(failure?.message).toMatch(/SUPABASE_GATE_SECRET must be a secret of its own, distinct from DOWNLOAD_SIGNING_SECRET/);
+    expect(failure?.message).not.toContain("d".repeat(64));
+    expect(() => validateRuntimeConfiguration({ ...env, SUPABASE_GATE_SECRET: "g".repeat(64) })).not.toThrow();
+  });
+
   it("user mode with workers in the same process still needs the secret key", () => {
     const env = {
       ...base,
