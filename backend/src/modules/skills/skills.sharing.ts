@@ -5,6 +5,7 @@ import { type ProjectRole } from "../../lib/permissions";
 import { deleteOrgAccessOverride, findAssignableOrgMembers, isOrgAssignableRole, listOrgAccessPeople, setOrgAccessOverrides } from "../../lib/orgAccessOverrides";
 import { resolveSkillAccess, resolveCreatorScopedSkill } from "./skills.access";
 import { requestsActAsUser } from "../../lib/requestAccessMode";
+import { dbRefusalKind, dbRefusalMessage } from "../../lib/dbRefusal";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -172,8 +173,9 @@ export async function deleteSkillShare(
 > {
   const { skillId, shareId, userId, userEmail } = params;
 
-  // As the signed-in user, grant rows are closed to direct writes: the
-  // database's unshare_skill applies the Owner check and removes the row.
+  // Branches until unshare_skill refuses to lift a wall from an unconfirmed
+  // address (modeParitySkills pins the difference); then this block serves
+  // both modes and the rest of the function goes.
   if (requestsActAsUser()) {
     if (!UUID_RE.test(skillId)) return { ok: false, kind: "not_found" };
     if (!UUID_RE.test(shareId))
@@ -188,7 +190,7 @@ export async function deleteSkillShare(
       p_user_email: userEmail ?? "",
       p_share_id: shareId,
     });
-    if (error?.code === "P0002") return { ok: false, kind: "not_found" };
+    if (dbRefusalKind(error) === "not_found") return { ok: false, kind: "not_found" };
     if (error) return { ok: false, kind: "db_error", error };
     if (data !== true) {
       const { data: skill } = await db
@@ -292,9 +294,9 @@ export async function shareSkill(
     };
   }
 
-  // As the signed-in user, grant rows are closed to direct writes: the
-  // database's share_skill runs every check below, in the same order and
-  // with the same messages, and writes the batch in one statement.
+  // Branches until share_skill refuses an unconfirmed address
+  // (modeParitySkills pins the difference); then this block serves both
+  // modes and the rest of the function goes.
   if (requestsActAsUser()) {
     if (!UUID_RE.test(skillId)) return { ok: false, kind: "not_found" };
     const { error } = await db.rpc("share_skill", {
@@ -305,9 +307,10 @@ export async function shareSkill(
       p_role: typeof role === "string" ? role : null,
     });
     if (!error) return { ok: true };
-    if (error.code === "P0002") return { ok: false, kind: "not_found" };
-    if (error.code === "22023")
-      return { ok: false, kind: "validation", detail: error.message };
+    const refusal = dbRefusalKind(error);
+    if (refusal === "not_found") return { ok: false, kind: "not_found" };
+    if (refusal === "validation")
+      return { ok: false, kind: "validation", detail: dbRefusalMessage(error) };
     return { ok: false, kind: "db_error", error };
   }
 
