@@ -1,12 +1,9 @@
+// Import-free: the runtime configuration check, the database clients and the
+// storage broker all read it.
+
 /**
- * How a user request reaches the database. Kept free of imports so both the
- * runtime configuration check and the database clients can read it.
- *
- * - `service`: with the secret key, which bypasses row-level security. Access
- *   is decided by application code alone. The default.
- * - `user`: as the signed-in user. The request carries the user's own token
- *   and the backend's gate header; row-level security policies and guarded
- *   functions decide what it can touch.
+ * How a user request reaches the database: `service`, with the secret key
+ * (the default), or `user`, as the signed-in user under row-level security.
  */
 export type DbAccessMode = "service" | "user";
 
@@ -19,14 +16,12 @@ export function dbAccessMode(env: NodeJS.ProcessEnv = process.env): DbAccessMode
   );
 }
 
+/** The header authz.check_request() reads SUPABASE_GATE_SECRET from. */
+export const GATE_HEADER = "x-mike-backend";
+
 export const GATE_SECRET_MIN_LENGTH = 32;
 
-/**
- * True when this API process runs no background workers of its own
- * (WORKERS_MODE=none: a separate worker process owns them). Together with
- * DB_ACCESS_MODE=user that is the split deployment, in which the API must
- * hold no credential that bypasses row-level security.
- */
+/** WORKERS_MODE=none: a separate worker process runs the background work. */
 export function apiRunsWithoutWorkers(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {

@@ -4,7 +4,8 @@ import {
   BrokerUnauthenticatedError,
   createDatabaseAuthorizer,
 } from "./authorizer";
-import { brokerDatabaseConfiguration, brokerDirectDatabaseUrl, brokerIdentity } from "./userClient";
+import { databaseIdentity } from "../auth/credential";
+import { brokerDatabaseConfiguration, brokerDirectDatabaseUrl } from "./userClient";
 
 describe("the broker's way to the database", () => {
   it("is the data API unless it was given the login requests act on", () => {
@@ -14,11 +15,19 @@ describe("the broker's way to the database", () => {
     expect(() => brokerDatabaseConfiguration({})).toThrow(/SUPABASE_GATE_SECRET/);
   });
 
-  it("tells a Supabase Auth token from a session of the backend's own sign-in", () => {
-    expect(brokerIdentity("aaa.bbb.ccc")).toEqual({ scheme: "jwt", credential: "aaa.bbb.ccc" });
-    // What the built-in sign-in issues: thirty-two letters and digits, no dot.
-    const session = "ab12".repeat(8);
-    expect(brokerIdentity(session)).toEqual({ scheme: "session", credential: session });
+  it("names the kind of credential by AUTH_DRIVER, as the API does, not by how the token looks", () => {
+    const before = process.env.AUTH_DRIVER;
+    try {
+      for (const token of ["aaa.bbb.ccc", "ab12".repeat(8)]) {
+        process.env.AUTH_DRIVER = "builtin";
+        expect(databaseIdentity(token)).toEqual({ scheme: "session", credential: token });
+        process.env.AUTH_DRIVER = "supabase";
+        expect(databaseIdentity(token)).toEqual({ scheme: "jwt", credential: token });
+      }
+    } finally {
+      if (before === undefined) delete process.env.AUTH_DRIVER;
+      else process.env.AUTH_DRIVER = before;
+    }
   });
 });
 
