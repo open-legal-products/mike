@@ -1163,8 +1163,9 @@ request that has no signed-in user, or to write a table users may not:
   turns): they are not recorded, for the deployment's own key or a stored
   one, and the usage page under-reports. Calls the worker makes are recorded.
 
-The sign-in routes that are not available answer 501
-`not_available_on_this_deployment`.
+The sign-in routes that are not available answer 403 with the code
+`not_available_on_this_deployment`: a refusal the deployment chose, which
+the web app and the Word add-in show as such, and not a server error.
 
 Long runs need nothing extra in this arrangement: see "Keeping a long
 run's access".

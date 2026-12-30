@@ -24,6 +24,7 @@ import { authDriver, sendsAuthMail } from "../../lib/auth/driver";
 import { providerLandings } from "../../lib/auth/session";
 import type { AdminAuth, SessionClient, SessionTokens, SessionUser } from "../../lib/auth/types";
 import { consumeAuthHandoff, issueAuthHandoff } from "../../lib/authHandoff";
+import { apiRunsWithoutWorkers, dbAccessMode } from "../../lib/dbAccessMode";
 import type { Db } from "../../lib/supabase";
 import { googleSignIn, signUpClosed, supabaseSessionConfiguration } from "../../lib/runtimeConfig";
 import { ssoConfiguration } from "../../lib/ssoConfig";
@@ -599,6 +600,15 @@ function withQuery(page: string, values: Record<string, string>): string {
   const url = new URL(page);
   for (const [name, value] of Object.entries(values)) url.searchParams.set(name, value);
   return url.toString();
+}
+
+/**
+ * True in the API of a split deployment on Supabase Auth, which holds no
+ * secret key (DB_ACCESS_MODE=user, WORKERS_MODE=none): what needs Supabase
+ * Auth's administration outside a signed-in request cannot be served there.
+ */
+export function servesWithoutSecretKey(env: NodeJS.ProcessEnv = process.env): boolean {
+  return dbAccessMode(env) === "user" && apiRunsWithoutWorkers(env) && !env.SUPABASE_SECRET_KEY?.trim();
 }
 
 /** True while first-run setup is enabled and nobody has an account yet. */

@@ -31,7 +31,6 @@ import { reportError, setOperation } from "../../lib/observability/sentry";
 import { requestOriginIsWordAddin } from "../../lib/origins";
 import { createUserDb } from "../../lib/userDb";
 import { requestsActAsUser } from "../../lib/requestAccessMode";
-import { apiRunsWithoutWorkers } from "../../lib/dbAccessMode";
 import { requireAuth } from "../../middleware/auth";
 import { asyncRoute, routerErrorHandler } from "../../middleware/asyncRoute";
 import { requireTrustedOrigin } from "../../middleware/trustedOrigin";
@@ -45,6 +44,7 @@ import {
   confirmEmailChange,
   consumeWordHandoff,
   createFirstAccount,
+  servesWithoutSecretKey,
   emailSignupOpen,
   SIGNUP_EMAIL_NOT_CONFIGURED_DETAIL,
   SIGNUP_PASSWORD_PATH,
@@ -89,6 +89,8 @@ import {
   signupSchema,
 } from "./auth.service";
 import {
+  CODE_DETAILS,
+  NOT_AVAILABLE_ON_THIS_DEPLOYMENT,
   describeAuthProviderError,
   describeAuthValidationIssues,
 } from "./auth.messages";
@@ -379,20 +381,14 @@ authRouter.get("/options", asyncRoute(async (_req, res) => {
 /**
  * A route that has no signed-in user to act as needs the secret key, which
  * the API of a split deployment is never given (docs/deployment.md, "Taking
- * the secret key out of the API process"). Says so, instead of failing as an
- * internal error.
+ * the secret key out of the API process"). Says so: a refusal the deployment
+ * chose, so a 4xx with its own code, not a server failure.
  */
 function refuseWithoutSecretKey(res: Response): boolean {
-  if (
-    !requestsActAsUser() ||
-    !apiRunsWithoutWorkers(process.env) ||
-    process.env.SUPABASE_SECRET_KEY
-  ) {
-    return false;
-  }
-  res.status(501).json({
-    code: "not_available_on_this_deployment",
-    detail: "This sign-in step is not available on this deployment.",
+  if (!servesWithoutSecretKey()) return false;
+  res.status(403).json({
+    code: NOT_AVAILABLE_ON_THIS_DEPLOYMENT,
+    detail: CODE_DETAILS[NOT_AVAILABLE_ON_THIS_DEPLOYMENT],
   });
   return true;
 }
