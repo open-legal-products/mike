@@ -207,12 +207,14 @@ vi.mock("../../lib/supabase", () => ({
     createServerSupabase: vi.fn(() => mockSupabase()),
 }));
 
-vi.mock("../../lib/auth/admin", () => ({
-    createAdminAuth: () => ({
+vi.mock("../../lib/auth/admin", () => {
+    const createAdminAuth = () => ({
         getUserById: () => Promise.resolve(supabaseState.adminGetUserById),
         deleteUser: (...a: unknown[]) => adminDeleteUser(...a),
-    }),
-}));
+    });
+    // What a request is given: the same, while it does not act as its user.
+    return { createAdminAuth, createRequestAdminAuth: createAdminAuth };
+});
 
 vi.mock("../../lib/auth/request", () => ({
     createRequestAuth: () => ({

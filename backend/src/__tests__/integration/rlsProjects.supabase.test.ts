@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     createRlsStack,
@@ -33,6 +34,8 @@ maybeDescribe("projects under row-level security", () => {
     const doc: Record<string, string> = {};
 
     const admin = () => stack.admin;
+    // supabase-js itself, for its insert options the data handle does not declare.
+    const rawAdmin = () => stack.admin as unknown as SupabaseClient;
     const must = async <T>(
         query: PromiseLike<{ data: T; error: { message?: string } | null }>,
     ): Promise<T> => {
@@ -60,14 +63,14 @@ maybeDescribe("projects under row-level security", () => {
         u.unconfirmed = await stack.createUser("unconfirmed", { confirmed: false });
 
         const orgs = (await must(
-            admin().from("organizations").insert([
+            rawAdmin().from("organizations").insert([
                 { name: "RLS Projects Firm", kind: "team", created_by: u.orgOwner.id },
                 { name: "RLS Projects Gone", kind: "team", created_by: u.deadOrgUser.id },
             ], { defaultToNull: false }).select("id"),
         )) as { id: string }[];
         orgId = orgs[0].id;
         deadOrgId = orgs[1].id;
-        await must(admin().from("org_members").insert([
+        await must(rawAdmin().from("org_members").insert([
             { org_id: orgId, user_id: u.orgOwner.id, role: "owner" },
             { org_id: orgId, user_id: u.orgAdmin.id, role: "admin", can_access_private_content: true },
             ...["member1", "member2", "denied", "ovViewer", "ovEditor", "ovOwner", "former"].map((name) => ({
@@ -77,7 +80,7 @@ maybeDescribe("projects under row-level security", () => {
         ], { defaultToNull: false }));
 
         const projects = (await must(
-            admin().from("projects").insert([
+            rawAdmin().from("projects").insert([
                 { user_id: u.alice.id, name: "Alice shared matter", practice: "Tax" },
                 { user_id: u.alice.id, name: "Alice private matter", practice: "IP" },
                 { user_id: u.member1.id, org_id: orgId, name: "Member private", visibility: "private" },
@@ -123,7 +126,7 @@ maybeDescribe("projects under row-level security", () => {
         await must(admin().from("org_members").delete().eq("org_id", orgId).eq("user_id", u.former.id));
 
         const folders = (await must(
-            admin().from("project_subfolders").insert([
+            rawAdmin().from("project_subfolders").insert([
                 { project_id: p.shared, user_id: u.alice.id, name: "Pleadings" },
                 { project_id: p.memberPrivate, user_id: u.member1.id, name: "Private folder" },
                 { project_id: p.public, user_id: u.member1.id, name: "Public folder" },

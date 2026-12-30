@@ -15,6 +15,18 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type { Db } from "../../lib/supabase";
+
+/**
+ * A supabase-js client whose tables and functions are typed as the
+ * application's data handle, so a suite can hand it to the application's own
+ * functions. The client has that shape, but the checker cannot compare the two
+ * builders (lib/db/supabase.ts), so the helper says so once.
+ */
+export type StackClient = Omit<SupabaseClient, "from" | "rpc"> & Db;
+
+/** `client` as the application's data handle. */
+export const asDb = (client: unknown): Db => client as Db;
 
 const url = process.env.SUPABASE_TEST_URL;
 const serviceKey = process.env.SUPABASE_TEST_SERVICE_ROLE_KEY;
@@ -50,13 +62,13 @@ export type RlsUser = {
     email: string;
     token: string;
     /** Acts as this user the way the backend does. */
-    db: SupabaseClient;
+    db: StackClient;
     /** This user's token sent straight to the data API, without the gate. */
     direct: SupabaseClient;
 };
 
 export type RlsStack = {
-    admin: SupabaseClient;
+    admin: StackClient;
     /** Create a user with a session. `confirmed: false` clears the address's
      *  confirmation after sign-in: GoTrue issues no session to an unconfirmed
      *  account, but one can exist (a session that predates an address change). */
@@ -71,7 +83,7 @@ export function createRlsStack(): RlsStack {
             "RLS stack tests need SUPABASE_TEST_URL, SUPABASE_TEST_SERVICE_ROLE_KEY, SUPABASE_TEST_ANON_KEY, SUPABASE_TEST_GATE_SECRET and SUPABASE_TEST_DB_URL",
         );
     }
-    const admin = createClient(url!, serviceKey!, { auth: noSession });
+    const admin = createClient(url!, serviceKey!, { auth: noSession }) as unknown as StackClient;
     const created: string[] = [];
     const password = `Rls-${randomUUID()}`;
 
@@ -109,7 +121,7 @@ export function createRlsStack(): RlsStack {
                 id,
                 email,
                 token,
-                db: clientFor(token, true),
+                db: clientFor(token, true) as unknown as StackClient,
                 direct: clientFor(token, false),
             };
         },

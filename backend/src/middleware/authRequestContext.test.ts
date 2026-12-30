@@ -5,14 +5,17 @@ import { currentRequestContext } from "../lib/requestContext";
 // requireAuth carries the signed-in user's token through the rest of the
 // request, so storage calls can reach the storage broker as that user.
 vi.mock("../lib/userLookup", () => ({ syncProfileEmail: async () => null }));
+vi.mock("../lib/auth/request", () => ({
+  createRequestAuth: () => ({
+    verifyToken: async (token: string) => ({
+      user: { id: `user-of-${token}`, email: null, email_confirmed_at: null },
+      error: null,
+    }),
+    assuranceLevel: async () => ({ data: { currentLevel: "aal1" }, error: null }),
+  }),
+}));
 vi.mock("../lib/supabase", () => ({
   createServerSupabase: () => ({
-    auth: {
-      getUser: async (token: string) => ({
-        data: { user: { id: `user-of-${token}`, email: null, email_confirmed_at: null } },
-        error: null,
-      }),
-    },
     from: () => {
       const builder = {
         select: () => builder,

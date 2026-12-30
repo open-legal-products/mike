@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Db } from "../../lib/supabase";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     createRlsStack,
@@ -6,8 +7,8 @@ import {
     sql,
     type RlsStack,
     type RlsUser,
+    asDb,
 } from "../helpers/rlsStack";
-import type { Db } from "../../lib/supabase";
 import { startUserExport } from "../../application/exports/requestExport";
 import {
     deleteAllUserLibrary,
@@ -166,7 +167,7 @@ maybeDescribe("Privacy & Data for every feature, as the signed-in user", () => {
             { id: projectDoc, user_id: alice.id, project_id: project, library_kind: "file" },
         ]);
 
-        await expect(deleteAllUserLibrary(alice.db as Db, alice.id, null)).resolves.toEqual({
+        await expect(deleteAllUserLibrary(asDb(alice.db), alice.id, null)).resolves.toEqual({
             deleted: 2,
             kept: 0,
         });

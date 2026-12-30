@@ -268,6 +268,14 @@ describe("backend architecture", () => {
       "lib/supabaseServiceClient.ts",
       "lib/authSession.ts",
       "lib/storage/supabase.ts",
+      // DB_ACCESS_MODE=user: the handle that acts as one signed-in user, and
+      // the publishable-key client that verifies a token. They are built from
+      // the publishable key, never the service-role one, which is why they are
+      // not the service client above.
+      "lib/userDb.ts",
+      // The same handle for the storage broker, which may not load lib/userDb.ts
+      // (roleSecrets.contract.test.ts).
+      "lib/storageBroker/userClient.ts",
     ]);
     const SERVICE_CLIENT_USERS = new Set(["lib/db/supabase.ts", "lib/auth/admin.ts", "lib/auth/request.ts"]);
     const offenders: string[] = [];

@@ -2,6 +2,7 @@
 // well as recording writes, shared by the playbook module tests.
 import type { Db } from "../../../lib/supabase";
 import { dbJobsRpc } from "../../../__tests__/helpers/enqueueJobRpc";
+import { membersByEmailRpcResult } from "../../../__tests__/helpers/membersByEmailRpc";
 
 export const ORG = "11111111-1111-4111-8111-111111111111";
 export const OTHER = "22222222-2222-4222-8222-222222222222";
@@ -175,6 +176,8 @@ export function publicationRpc(
   return async (name: string, args: Row) => {
     const queued = jobs(name, args);
     if (queued) return queued;
+    const members = membersByEmailRpcResult(tables, name, args);
+    if (members) return members;
     if (name !== "publish_playbook_review") throw new Error(`Unexpected RPC: ${name}`);
     const run = tables.playbook_runs.find((row) => row.id === args.p_run_id && row.user_id === args.p_user_id);
     if (!run) return { data: { disposition: "missing" }, error: null };

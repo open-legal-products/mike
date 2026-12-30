@@ -176,6 +176,14 @@ answers() {
     [ "$(curl -s --noproxy '*' -m 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1$2")" = "$3" ]
 }
 
+# PostgREST answers the secret key and nobody without one: the request gate
+# (authz.check_request) refuses everything else. The key goes on stdin, so it
+# is not in a process list.
+rest_answers() {
+    [ "$(printf 'header = "Authorization: Bearer %s"\n' "$SERVICE_ROLE_KEY" |
+        curl -s --noproxy '*' -m 2 -K - -o /dev/null -w '%{http_code}' "http://127.0.0.1:$REST_PORT/")" = 200 ]
+}
+
 # --- State ------------------------------------------------------------------
 
 absolute_data_dir() {
@@ -544,6 +552,8 @@ SUPABASE_TEST_URL=$gateway
 SUPABASE_TEST_SERVICE_ROLE_KEY=$SERVICE_ROLE_KEY
 SUPABASE_TEST_ANON_KEY=$ANON_KEY
 SUPABASE_TEST_DB_URL=postgres://postgres:$OWNER_PASSWORD@$at
+# Lets the request-gate suite re-sign a session as one that used its second factor.
+SUPABASE_TEST_JWT_SECRET=$JWT_SECRET
 EOT
     mv "$DATA/owner.env.new" "$DATA/owner.env"
     mv "$DATA/stack.env.new" "$DATA/stack.env"
@@ -602,7 +612,7 @@ cmd_up() {
         log "Starting PostgREST on 127.0.0.1:$REST_PORT"
         launch postgrest exec_postgrest
     fi
-    [ "$rest" = 0 ] || wait_for "PostgREST" 60 postgrest answers "$REST_PORT" / 200
+    [ "$rest" = 0 ] || wait_for "PostgREST" 60 postgrest rest_answers
 
     if ! running gateway; then
         log "Starting the gateway on 127.0.0.1:$GATEWAY_PORT"

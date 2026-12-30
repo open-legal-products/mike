@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     createRlsStack,
@@ -8,6 +8,7 @@ import {
     sql,
     type RlsStack,
     type RlsUser,
+    type StackClient,
 } from "../helpers/rlsStack";
 
 // Regression tests for the fixes in migration 20261216_21_authz_review_fixes:
@@ -63,16 +64,16 @@ function asAal2(token: string): string | null {
 }
 
 /** A client that acts the way the backend does, for a given token. */
-function gatedClient(token: string): SupabaseClient {
+function gatedClient(token: string): StackClient {
     return createClient(process.env.SUPABASE_TEST_URL!, process.env.SUPABASE_TEST_ANON_KEY!, {
         accessToken: async () => token,
         global: { headers: { [GATE_HEADER]: process.env.SUPABASE_TEST_GATE_SECRET! } },
         auth: { persistSession: false, autoRefreshToken: false },
-    });
+    }) as unknown as StackClient;
 }
 
 const enqueue = (
-    db: SupabaseClient,
+    db: StackClient,
     kind: string,
     payload: unknown,
     opts: { dedupe?: string | null; max?: number | null } = {},
@@ -408,7 +409,7 @@ maybeDescribe("authz review fixes (migration 20261216_21)", () => {
         });
 
         // Each call as the routes make it; the PATCH is the member-data-policy write.
-        const calls: [string, (db: SupabaseClient) => PromiseLike<Rpc>][] = [
+        const calls: [string, (db: StackClient) => PromiseLike<Rpc>][] = [
             ["save_org_api_key", (db) => db.rpc("save_org_api_key", {
                 p_org_id: org, p_provider: "claude", p_encrypted_key: "NEW-KEY", p_iv: "iv2",
                 p_auth_tag: "tag2", p_settings: null, p_saved_by: stu.id })],

@@ -249,6 +249,8 @@ describe("storage broker", () => {
       "DOWNLOAD_SIGNING_SECRET",
       "R2_ACCESS_KEY_ID",
       "R2_SECRET_ACCESS_KEY",
+      "S3_ACCESS_KEY_ID",
+      "S3_SECRET_ACCESS_KEY",
       "SUPABASE_ANON_KEY",
       "SUPABASE_GATE_SECRET",
       "SUPABASE_PUBLISHABLE_KEY",

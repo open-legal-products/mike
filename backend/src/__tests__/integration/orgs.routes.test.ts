@@ -6,6 +6,7 @@ import { ownerlessRpcResult } from "../helpers/ownerlessRpc";
 import { handoverRpcResult } from "../helpers/handoverRpc";
 import { projectSharingRpcResult } from "../helpers/projectSharingRpc";
 import { orgRpcResult } from "../helpers/orgRpc";
+import { membersByEmailRpcResult } from "../helpers/membersByEmailRpc";
 
 // ---------------------------------------------------------------------------
 // Organizations, invitations and project organization overrides, over HTTP.
@@ -297,6 +298,10 @@ vi.mock("../../lib/supabase", () => ({
                 return Promise.resolve({ data: null, error: writeErrors.org_invitations });
             const membership = orgRpcResult(tables, name ?? "", args);
             if (membership) return Promise.resolve(membership);
+            if (name === "org_members_by_email" && writeErrors.org_members_by_email)
+                return Promise.resolve({ data: null, error: writeErrors.org_members_by_email });
+            const members = membersByEmailRpcResult(tables, name ?? "", args);
+            if (members) return Promise.resolve(members);
             // The one function these routes rely on for its effect: replace
             // an organization's model list for one provider.
             if (name === "replace_org_router_models" && args) {

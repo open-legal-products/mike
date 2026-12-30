@@ -7,6 +7,7 @@ import {
     sql,
     type RlsStack,
     type RlsUser,
+    asDb,
 } from "../helpers/rlsStack";
 import * as operations from "../../modules/playbooks/playbooks.operations";
 import * as sharing from "../../modules/playbooks/playbooks.sharing";
@@ -245,7 +246,7 @@ maybeDescribe("playbooks under row-level security", () => {
                 .select("id, user_id, org_id, visibility")
                 .in("id", playbookIds);
             const listed = await resolvePlaybookRoles(
-                admin(),
+                asDb(admin()),
                 (rows ?? []) as PlaybookAccessRow[],
                 user.id,
                 email,

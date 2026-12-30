@@ -901,5 +901,3 @@ describe("generation lease", () => {
         expect(db.rpcs).toHaveLength(0);
     });
 });
-
-

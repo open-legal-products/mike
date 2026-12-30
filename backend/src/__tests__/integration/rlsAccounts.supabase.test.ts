@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createRequestAdminAuth } from "../../lib/auth/admin";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     GATE_HEADER,
@@ -9,6 +10,7 @@ import {
     sql,
     type RlsStack,
     type RlsUser,
+    asDb,
 } from "../helpers/rlsStack";
 import {
     findMissingUserEmails,
@@ -874,7 +876,7 @@ maybeDescribe("accounts: application code in DB_ACCESS_MODE=user", () => {
     });
 
     it("looks people up through the narrow functions", async () => {
-        const people = await loadProfileUsersByEmail(alice.db, { userIds: [carol.id, bob.id], emails: [bob.email] });
+        const people = await loadProfileUsersByEmail(asDb(alice.db), { userIds: [carol.id, bob.id], emails: [bob.email] });
         expect(people.userById.get(carol.id)).toMatchObject({ email: carol.email, display_name: "App Carol", profile_photo: "data:image/png;base64,AAAA" });
         // Bob is unrelated: found by the address alice already has, without his photo.
         expect(people.userByEmail.get(bob.email)).toMatchObject({ id: bob.id, display_name: "App Bob", profile_photo: null });
@@ -942,9 +944,9 @@ maybeDescribe("accounts: application code in DB_ACCESS_MODE=user", () => {
         expect((await saveWebSearchSettings(alice.db, alice.id, {})).ok).toBe(true);
         expect((await recordPasswordSet(alice.db, alice.id)).ok).toBe(true);
 
-        const mfa = await setMfaOnLogin(alice.db, alice.id, true);
+        const mfa = await setMfaOnLogin(alice.db, createRequestAdminAuth(), alice.id, true);
         expect(mfa).toMatchObject({ ok: false, kind: "no_factor" });
-        expect((await setMfaOnLogin(alice.db, alice.id, false)).ok).toBe(true);
+        expect((await setMfaOnLogin(alice.db, createRequestAdminAuth(), alice.id, false)).ok).toBe(true);
     });
 
     it("issues a Word handoff ticket as the user and redeems it with the secret key", async () => {

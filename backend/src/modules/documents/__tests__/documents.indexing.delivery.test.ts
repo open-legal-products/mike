@@ -77,9 +77,9 @@ describe("delivery of the text jobs the database queues", () => {
 
   it("delivers when a version's file is replaced, and asks nothing for a rename", async () => {
     const replaced = scriptedDb([
-      { table: "document_versions", op: "update", data: { id: "v1" } },
+      { rpc: "update_document_version_file", data: { id: "v1" } },
       // The replaced file's cleanup is looked up first (documents.cleanupJobs.ts).
-      { table: "db_jobs", data: [] },
+      { rpc: "pending_document_cleanup_job_ids", data: [] },
       { table: "db_jobs", data: [job("job-1")] },
     ]);
     await updateDocumentVersion(replaced.db, "doc", "v1", { content_sha256: "new" });
@@ -87,8 +87,8 @@ describe("delivery of the text jobs the database queues", () => {
     replaced.done();
 
     const renamed = scriptedDb([
-      { table: "document_versions", op: "update", data: { id: "v1" } },
-      { table: "db_jobs", data: [] },
+      { rpc: "update_document_version_file", data: { id: "v1" } },
+      { rpc: "pending_document_cleanup_job_ids", data: [] },
     ]);
     await updateDocumentVersion(renamed.db, "doc", "v1", { filename: "Lease 2.pdf" });
     expect(enqueueAppJobDelivery).toHaveBeenCalledTimes(1);

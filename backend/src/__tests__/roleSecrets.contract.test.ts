@@ -103,6 +103,23 @@ const UNCALLED_READERS: ReadonlyArray<{
     file: "lib/runtimeConfig.ts",
     functions: ["authDatabaseUrl", "validateRuntimeConfiguration"],
   },
+  // The storage broker loads the driver settings to learn which secrets it
+  // needs and which storage it serves. Choosing a driver asks only whether
+  // MIKE_DATABASE_URL is set; its value is read by databaseUrl alone. The
+  // Azure connection string is read by the startup warnings, which the broker
+  // does not print.
+  {
+    secret: "MIKE_DATABASE_URL",
+    role: "storage-broker",
+    file: "lib/db/driver.ts",
+    functions: ["databaseUrl"],
+  },
+  {
+    secret: "AZURE_STORAGE_CONNECTION_STRING",
+    role: "storage-broker",
+    file: "lib/storageSettings.ts",
+    functions: ["storageConfigurationWarnings"],
+  },
 ];
 
 /** Set by the Vercel Supabase integration; no script of ours reads them. */

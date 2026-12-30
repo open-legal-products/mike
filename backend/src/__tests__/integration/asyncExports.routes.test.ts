@@ -64,10 +64,6 @@ vi.mock("../../lib/supabase", () => ({
             insertedJobs.push(enqueuedJobRow(args));
             return enqueuedJobResult();
         }),
-        auth: {
-            getUser: async () => ({ data: { user: { id: "u1" } }, error: null }),
-            admin: { deleteUser: vi.fn(async () => ({ error: null })) },
-        },
     })),
 }));
 

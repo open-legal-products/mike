@@ -301,8 +301,8 @@ maybeDescribe("storage broker over the filesystem driver", () => {
     });
 
     it("signs an upload capability only while the session file awaits it, binding its size", async () => {
-        const url = await as(owner, () => storage.getSignedUploadUrl(stagingKey, "application/pdf", 5, 60));
-        const token = decodeURIComponent(url!.split("/download/signed/")[1]);
+        const upload = await as(owner, () => storage.getSignedUpload(stagingKey, "application/pdf", 5, 60));
+        const token = decodeURIComponent(upload!.url.split("/download/signed/")[1]);
         expect(await client.storeBlob(token, "application/pdf", Readable.from([Buffer.from("too long")]))).toBe("size_mismatch");
         expect(existsSync(disk(stagingKey))).toBe(false);
         expect(await client.storeBlob(token, "text/plain", Readable.from([Buffer.from("12345")]))).toBe("type_mismatch");
@@ -310,11 +310,11 @@ maybeDescribe("storage broker over the filesystem driver", () => {
         expect(await client.storeBlob(token, "application/pdf", Readable.from([Buffer.from("12345")]))).toBe("stored");
         expect(readFileSync(disk(stagingKey), "utf8")).toBe("12345");
 
-        await expect(as(stranger, () => storage.getSignedUploadUrl(stagingKey, "application/pdf", 5, 60))).rejects.toThrow();
-        await expect(as(viewer, () => storage.getSignedUploadUrl(sourceKey, "application/pdf", 5, 60))).rejects.toThrow();
+        await expect(as(stranger, () => storage.getSignedUpload(stagingKey, "application/pdf", 5, 60))).rejects.toThrow();
+        await expect(as(viewer, () => storage.getSignedUpload(sourceKey, "application/pdf", 5, 60))).rejects.toThrow();
         // Once the file has moved on, the staging key is no longer writable.
         sql(`update public.upload_session_files set status = 'verifying' where id = ${q(file)}`);
-        await expect(as(owner, () => storage.getSignedUploadUrl(stagingKey, "application/pdf", 5, 60))).rejects.toThrow();
+        await expect(as(owner, () => storage.getSignedUpload(stagingKey, "application/pdf", 5, 60))).rejects.toThrow();
     });
 
     it("signs chat download links in the broker and checks access again when one is redeemed", async () => {

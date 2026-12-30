@@ -1,42 +1,42 @@
 {
   "generatedBy": "backend/tools/db-surface-inventory.mjs",
   "handleMembers": {
-    "from": 747,
-    "rpc": 112
+    "from": 675,
+    "rpc": 204
   },
   "builderMethods": {
     "verbs": {
-      "delete": 100,
-      "insert": 50,
-      "select": 536,
-      "update": 141,
-      "upsert": 21
+      "delete": 87,
+      "insert": 41,
+      "select": 494,
+      "update": 127,
+      "upsert": 15
     },
     "filters": {
-      "eq": 935,
-      "filter": 26,
-      "gt": 12,
+      "eq": 854,
+      "filter": 10,
+      "gt": 8,
       "gte": 3,
       "ilike": 1,
-      "in": 174,
-      "is": 74,
-      "lt": 23,
+      "in": 160,
+      "is": 71,
+      "lt": 21,
       "lte": 7,
       "neq": 12,
       "not": 20,
       "or": 14
     },
     "modifiers": {
-      "limit": 37,
-      "maybeSingle": 159,
-      "order": 70,
+      "limit": 32,
+      "maybeSingle": 142,
+      "order": 68,
       "range": 12,
-      "single": 88,
+      "single": 81,
       "throwOnError": 1
     }
   },
   "options": {
-    "order.ascending=false": 24,
+    "order.ascending=false": 22,
     "order.ascending=q.sortDirection === \"asc\"": 1,
     "order.ascending=true": 42,
     "order.nullsFirst=false": 2,
@@ -46,16 +46,13 @@
   },
   "onConflictTargets": {
     "chat_id,email": 1,
-    "connector_id": 3,
-    "connector_id,tool_name": 1,
-    "id": 2,
+    "id": 1,
     "job_id,memory_file_id": 1,
     "org_id": 1,
     "org_id,provider": 1,
     "playbook_id,shared_with_email": 1,
     "playbook_id,user_id": 2,
     "project_id": 1,
-    "project_id,email": 1,
     "project_id,user_id": 2,
     "skill_id,shared_with_email": 1,
     "skill_id,user_id": 2,
@@ -77,13 +74,12 @@
     "chats": 23,
     "courtlistener_citation_index": 2,
     "courtlistener_opinion_cluster_index": 2,
-    "db_jobs": 31,
+    "db_jobs": 26,
     "default_skill_installations": 4,
     "document_edits": 9,
     "document_version_texts": 2,
     "document_versions": 31,
     "documents": 79,
-    "google_workspace_oauth_states": 10,
     "hidden_skills": 2,
     "library_folders": 15,
     "memory_consolidation_results": 3,
@@ -95,18 +91,18 @@
     "mike_skills": 9,
     "org_api_keys": 12,
     "org_departure_archives": 2,
-    "org_invitations": 14,
+    "org_invitations": 2,
     "org_logos": 3,
-    "org_members": 28,
+    "org_members": 24,
     "org_router_models": 1,
-    "organizations": 22,
+    "organizations": 19,
     "playbook_imports": 15,
     "playbook_org_access_overrides": 8,
     "playbook_runs": 16,
     "playbook_shares": 11,
     "playbook_sources": 7,
     "playbooks": 26,
-    "project_access_grants": 11,
+    "project_access_grants": 9,
     "project_org_access_overrides": 10,
     "project_subfolders": 18,
     "projects": 24,
@@ -114,27 +110,26 @@
     "skill_open_source_submissions": 6,
     "skill_org_access_overrides": 7,
     "skill_shares": 9,
-    "skills": 24,
+    "skills": 25,
     "tabular_cells": 27,
     "tabular_review_access_grants": 8,
     "tabular_review_chat_messages": 8,
     "tabular_review_chats": 20,
     "tabular_review_row_sources": 4,
     "tabular_review_rows": 8,
-    "tabular_reviews": 35,
+    "tabular_reviews": 36,
     "upload_processing_jobs": 8,
     "upload_session_files": 18,
     "upload_sessions": 13,
     "user_api_keys": 12,
     "user_courtlistener_connections": 5,
-    "user_google_drive_tokens": 8,
-    "user_google_workspace_tokens": 8,
-    "user_mcp_connector_tools": 11,
+    "user_google_drive_tokens": 3,
+    "user_google_workspace_tokens": 3,
+    "user_mcp_connector_tools": 8,
     "user_mcp_connectors": 11,
-    "user_mcp_oauth_states": 6,
-    "user_mcp_oauth_tokens": 9,
-    "user_mcp_tool_audit_logs": 2,
-    "user_profiles": 52,
+    "user_mcp_oauth_tokens": 1,
+    "user_mcp_tool_audit_logs": 1,
+    "user_profiles": 42,
     "user_router_models": 2,
     "word_chat_messages": 14,
     "word_chats": 10,
@@ -142,15 +137,12 @@
     "word_documents": 4
   },
   "selects": {
-    "distinct": 256,
+    "distinct": 254,
     "withoutColumns": 0,
-    "star": 115,
+    "star": 95,
     "embedded": {
       "document_versions: text_revision,document_version_texts(extractor_version,source_revision,status,text_content,textless_page_count)": [
         "src/lib/documentTextCache.ts"
-      ],
-      "org_invitations: *,organizations!inner(id)": [
-        "src/lib/orgs.ts"
       ],
       "org_members: id,org_id,role,organizations!inner(id)": [
         "src/application/accounts/dataCleanup.ts"
@@ -183,8 +175,8 @@
     "otherSpecial": {},
     "byTable": [
       "(untraced): *",
+      "(untraced): claimed_at",
       "(untraced): id",
-      "(untraced): id,version_number,source,created_at,filename,file_type,size_bytes,page_count,textless_page_count",
       "(untraced): provider",
       "(untraced): title_model,tabular_model,memory_curator_model,subagent_model,subagent_reasoning,quick_actions_visible,response_details_visible,web_search",
       "(untraced): user_id,display_name",
@@ -260,9 +252,6 @@
       "courtlistener_citation_index: volume,reporter,page",
       "courtlistener_opinion_cluster_index: id,case_name,case_name_short,case_name_full,slug,date_filed,filepath_pdf_harvard",
       "db_jobs: *",
-      "db_jobs: dedupe_key",
-      "db_jobs: id",
-      "db_jobs: id,kind,status,payload,result",
       "db_jobs: id,payload",
       "db_jobs: id,payload,created_at",
       "db_jobs: id,result",
@@ -357,8 +346,6 @@
       "documents: id,user_id,project_id,org_id,skill_id",
       "documents: id,user_id,project_id,org_id,skill_id,current_version_id",
       "documents: id,user_id,project_id,skill_id,org_id",
-      "google_workspace_oauth_states: *",
-      "google_workspace_oauth_states: id",
       "hidden_skills: *",
       "hidden_skills: id",
       "hidden_skills: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
@@ -408,7 +395,6 @@
       "org_api_keys: settings",
       "org_departure_archives: kind,item_id",
       "org_invitations: *",
-      "org_invitations: *,organizations!inner(id)",
       "org_invitations: id",
       "org_invitations: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
       "org_invitations: id,org_id,day,model,provider,key_source,surface,requests,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,updated_at",
@@ -473,6 +459,7 @@
       "playbook_imports: id,tabular_review_id",
       "playbook_org_access_overrides: id",
       "playbook_org_access_overrides: id,user_id,role,assigned_by,created_at,updated_at",
+      "playbook_org_access_overrides: id,user_id,role,created_at",
       "playbook_org_access_overrides: playbook_id,role",
       "playbook_org_access_overrides: playbook_id,user_id,role",
       "playbook_org_access_overrides: role",
@@ -552,6 +539,7 @@
       "project_access_grants: id,org_id,provider,account_email,scope,write_enabled,enabled,require_write_approval,read_only,disabled_tools,last_used_at,updated_at",
       "project_access_grants: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
       "project_access_grants: id,project_id",
+      "project_access_grants: id,project_id,email,role,created_at",
       "project_access_grants: id,provider,settings,enabled,created_at,updated_at",
       "project_access_grants: id,tabular_review_id",
       "project_access_grants: id,user_id,org_id,name,cm_number,created_at,updated_at",
@@ -561,6 +549,7 @@
       "project_access_grants: skill_id",
       "project_org_access_overrides: id",
       "project_org_access_overrides: id,user_id,role,assigned_by,created_at,updated_at",
+      "project_org_access_overrides: id,user_id,role,created_at",
       "project_org_access_overrides: project_id",
       "project_org_access_overrides: project_id,role",
       "project_org_access_overrides: role",
@@ -624,6 +613,7 @@
       "skill_open_source_submissions: id,tabular_review_id",
       "skill_org_access_overrides: id",
       "skill_org_access_overrides: id,user_id,role,assigned_by,created_at,updated_at",
+      "skill_org_access_overrides: id,user_id,role,created_at",
       "skill_org_access_overrides: project_id,role",
       "skill_org_access_overrides: role",
       "skill_org_access_overrides: skill_id,role",
@@ -657,6 +647,7 @@
       "skills: id,user_id,org_id,visibility,title,type,practice,created_at",
       "skills: id,user_id,title,type,org_id",
       "skills: id,user_id,type",
+      "skills: org_id",
       "tabular_cells: *",
       "tabular_cells: id",
       "tabular_cells: id,column_index,status,content,generation_id",
@@ -725,6 +716,7 @@
       "tabular_review_row_sources: document_id",
       "tabular_review_row_sources: row_id,document_id,sort_index",
       "tabular_review_rows: *",
+      "tabular_review_rows: id",
       "tabular_review_rows: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
       "tabular_review_rows: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
       "tabular_review_rows: id,document_id",
@@ -732,6 +724,7 @@
       "tabular_review_rows: id,user_id,org_id,name,cm_number,created_at,updated_at",
       "tabular_review_rows: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
       "tabular_reviews: *",
+      "tabular_reviews: active_generation_id",
       "tabular_reviews: columns_config,model,org_id",
       "tabular_reviews: id",
       "tabular_reviews: id,active_generation_id,generation_lease_expires_at",
@@ -798,7 +791,6 @@
       "user_google_drive_tokens: id,project_id",
       "user_google_drive_tokens: id,provider,settings,enabled,created_at,updated_at",
       "user_google_drive_tokens: id,tabular_review_id",
-      "user_google_drive_tokens: user_id",
       "user_google_workspace_tokens: *",
       "user_google_workspace_tokens: id",
       "user_google_workspace_tokens: id,org_id,account_email,scope,enabled,require_write_approval,read_only,disabled_tools,last_used_at,created_at,updated_at",
@@ -809,14 +801,12 @@
       "user_google_workspace_tokens: id,project_id",
       "user_google_workspace_tokens: id,provider,settings,enabled,created_at,updated_at",
       "user_google_workspace_tokens: id,tabular_review_id",
-      "user_google_workspace_tokens: user_id",
       "user_mcp_connector_tools: *",
       "user_mcp_connector_tools: *,user_mcp_connectors!inner(*)",
       "user_mcp_connector_tools: connector_id",
       "user_mcp_connector_tools: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
       "user_mcp_connector_tools: id,connector_id,tool_name,title,description,enabled,requires_confirmation,last_seen_at,created_at,updated_at",
       "user_mcp_connector_tools: id,playbook_id,filename,file_type,storage_key,size_bytes,text_length,created_at",
-      "user_mcp_connector_tools: id,tool_name",
       "user_mcp_connector_tools: id,user_id,org_id,name,cm_number,created_at,updated_at",
       "user_mcp_connector_tools: id,user_id,project_id,org_id,archived_at,title,practice,created_at,updated_at",
       "user_mcp_connector_tools: openai_tool_name,tool_name,title,description,input_schema,annotations,requires_confirmation,enabled,user_mcp_connectors!inner(id,user_id,org_id,name,enabled,read_only)",
@@ -830,9 +820,6 @@
       "user_mcp_connectors: id,project_id",
       "user_mcp_connectors: id,provider,settings,enabled,created_at,updated_at",
       "user_mcp_connectors: id,tabular_review_id",
-      "user_mcp_oauth_states: *",
-      "user_mcp_oauth_states: encrypted_state_config,state_config_iv,state_config_tag",
-      "user_mcp_oauth_tokens: *",
       "user_mcp_oauth_tokens: connector_id,expires_at",
       "user_mcp_tool_audit_logs: *",
       "user_mcp_tool_audit_logs: id,connector_id,tool_id,tool_name,status,duration_ms,result_size_chars,created_at",
@@ -890,9 +877,7 @@
       "user_profiles: title_model,tabular_model,last_selected_chat_model,last_selected_reasoning_level,display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas",
       "user_profiles: title_model,tabular_model,memory_curator_model,last_selected_chat_model,last_selected_reasoning_level,display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas",
       "user_profiles: title_model,tabular_model,memory_curator_model,subagent_model,subagent_reasoning,last_selected_chat_model,last_selected_reasoning_level,display_name,organisation,jurisdiction,practice_setting,professional_title,practice_areas",
-      "user_profiles: user_id",
       "user_profiles: user_id,display_name,email,profile_photo",
-      "user_profiles: user_id,email",
       "user_profiles: user_id,email,display_name",
       "user_profiles: user_id,email,display_name,profile_photo",
       "user_profiles: web_search",
@@ -959,8 +944,6 @@
       "src/lib/mcp/servers.ts"
     ],
     "filter(user_mcp_connectors.org_id)": [
-      "src/lib/integrations/googleDrive.ts",
-      "src/lib/integrations/googleWorkspaceAuth.ts",
       "src/lib/mcp/servers.ts",
       "src/lib/providerCredentials/store.ts"
     ],
@@ -1000,14 +983,10 @@
   },
   "filterStrings": {
     "filter(org_id, eq, ${value})": [
-      "src/lib/integrations/googleDrive.ts",
-      "src/lib/integrations/googleWorkspaceAuth.ts",
       "src/lib/mcp/servers.ts",
       "src/lib/providerCredentials/store.ts"
     ],
     "filter(org_id, is, ${value})": [
-      "src/lib/integrations/googleDrive.ts",
-      "src/lib/integrations/googleWorkspaceAuth.ts",
       "src/lib/mcp/servers.ts",
       "src/lib/providerCredentials/store.ts"
     ],
@@ -1021,14 +1000,10 @@
       "src/application/jobs/accountDelete.ts"
     ],
     "filter(user_mcp_connectors.org_id, eq, ${value})": [
-      "src/lib/integrations/googleDrive.ts",
-      "src/lib/integrations/googleWorkspaceAuth.ts",
       "src/lib/mcp/servers.ts",
       "src/lib/providerCredentials/store.ts"
     ],
     "filter(user_mcp_connectors.org_id, is, ${value})": [
-      "src/lib/integrations/googleDrive.ts",
-      "src/lib/integrations/googleWorkspaceAuth.ts",
       "src/lib/mcp/servers.ts",
       "src/lib/providerCredentials/store.ts"
     ],
@@ -1096,6 +1071,28 @@
         "p_version_id"
       ]
     },
+    "add_playbook_source": {
+      "calls": 1,
+      "args": [
+        "p_extracted_text",
+        "p_file_type",
+        "p_filename",
+        "p_playbook_id",
+        "p_size_bytes",
+        "p_source_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "answer_org_invitation": {
+      "calls": 1,
+      "args": [
+        "p_accept",
+        "p_invitation_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
     "append_chat_ask_inputs_response": {
       "calls": 1,
       "args": [
@@ -1115,6 +1112,17 @@
         "p_events",
         "p_message_id"
       ]
+    },
+    "audit_organization_names": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_org_ids"
+      ]
+    },
+    "auth_session_state": {
+      "calls": 1,
+      "args": []
     },
     "backfill_document_text": {
       "calls": 1,
@@ -1190,9 +1198,52 @@
       "args": []
     },
     "cancel_db_jobs": {
-      "calls": 3,
+      "calls": 2,
       "args": [
         "p_dedupe_keys"
+      ]
+    },
+    "cancel_extraction_jobs": {
+      "calls": 1,
+      "args": [
+        "p_dedupe_keys",
+        "p_review_id"
+      ]
+    },
+    "cancel_google_oauth_state": {
+      "calls": 1,
+      "args": [
+        "p_org_id",
+        "p_provider",
+        "p_state_hash",
+        "p_user_id"
+      ]
+    },
+    "cancel_playbook_work": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_import_ids",
+        "p_playbook_ids",
+        "p_run_ids"
+      ]
+    },
+    "change_org_invitation": {
+      "calls": 1,
+      "args": [
+        "p_action",
+        "p_actor_id",
+        "p_invitation_id",
+        "p_org_id"
+      ]
+    },
+    "check_org_private_content_access": {
+      "calls": 1,
+      "args": [
+        "p_item_id",
+        "p_kind",
+        "p_org_id",
+        "p_user_id"
       ]
     },
     "claim_db_job": {
@@ -1216,6 +1267,12 @@
         "target_lease_seconds",
         "target_max_running_per_user",
         "target_worker_id"
+      ]
+    },
+    "close_assistant_turn": {
+      "calls": 1,
+      "args": [
+        "p_message_id"
       ]
     },
     "close_org_private_content": {
@@ -1242,6 +1299,13 @@
         "p_tokens"
       ]
     },
+    "courtlistener_connection_row": {
+      "calls": 1,
+      "args": [
+        "p_org_id",
+        "p_user_id"
+      ]
+    },
     "create_document_version": {
       "calls": 1,
       "args": [
@@ -1254,6 +1318,35 @@
       "calls": 1,
       "args": [
         "p_versions"
+      ]
+    },
+    "create_google_oauth_state": {
+      "calls": 1,
+      "args": [
+        "p_encrypted_state_config",
+        "p_expires_at",
+        "p_org_id",
+        "p_provider",
+        "p_state_config_iv",
+        "p_state_config_tag",
+        "p_state_hash",
+        "p_user_id"
+      ]
+    },
+    "create_org_invitation": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_email",
+        "p_org_id",
+        "p_role"
+      ]
+    },
+    "create_organization": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_name"
       ]
     },
     "create_project_with_memory": {
@@ -1279,6 +1372,18 @@
         "target_user_id"
       ]
     },
+    "create_user_mcp_oauth_state": {
+      "calls": 1,
+      "args": [
+        "p_connector_id",
+        "p_encrypted_state_config",
+        "p_expires_at",
+        "p_state_config_iv",
+        "p_state_config_tag",
+        "p_state_hash",
+        "p_user_id"
+      ]
+    },
     "delete_document_version": {
       "calls": 1,
       "args": [
@@ -1287,10 +1392,97 @@
         "p_version_id"
       ]
     },
+    "delete_google_drive_grant": {
+      "calls": 1,
+      "args": [
+        "p_match",
+        "p_org_id",
+        "p_user_id"
+      ]
+    },
+    "delete_google_workspace_grant": {
+      "calls": 1,
+      "args": [
+        "p_grant_id",
+        "p_org_id",
+        "p_provider",
+        "p_user_id"
+      ]
+    },
+    "delete_org_api_key": {
+      "calls": 1,
+      "args": [
+        "p_org_id",
+        "p_provider"
+      ]
+    },
+    "delete_own_exports": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_org_id",
+        "p_types"
+      ]
+    },
+    "delete_project_access_grant": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_email",
+        "p_project_id"
+      ]
+    },
+    "delete_project_org_access_override": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_project_id",
+        "p_user_id"
+      ]
+    },
+    "delete_tabular_review_grant": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_email",
+        "p_resource_id",
+        "p_review_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "delete_user_api_key": {
+      "calls": 1,
+      "args": [
+        "p_provider",
+        "p_user_id"
+      ]
+    },
+    "delete_user_mcp_oauth_state": {
+      "calls": 1,
+      "args": [
+        "p_state_hash",
+        "p_user_id"
+      ]
+    },
+    "delete_user_mcp_oauth_token": {
+      "calls": 1,
+      "args": [
+        "p_connector_id"
+      ]
+    },
     "delete_user_private_memories": {
       "calls": 1,
       "args": [
         "p_org_id",
+        "p_user_id"
+      ]
+    },
+    "discard_rejected_chat_input": {
+      "calls": 1,
+      "args": [
+        "p_chat_id",
+        "p_message_id",
         "p_user_id"
       ]
     },
@@ -1338,6 +1530,22 @@
       "args": [
         "p_memory_file_id",
         "p_updated_by"
+      ]
+    },
+    "enqueue_job": {
+      "calls": 1,
+      "args": [
+        "p_dedupe_key",
+        "p_kind",
+        "p_max_attempts",
+        "p_payload",
+        "p_run_at"
+      ]
+    },
+    "ensure_project_memory_file": {
+      "calls": 1,
+      "args": [
+        "p_project_id"
       ]
     },
     "ensure_user_memory_file": {
@@ -1391,6 +1599,13 @@
         "p_user_email",
         "p_user_id",
         "p_workspace"
+      ]
+    },
+    "get_export_job": {
+      "calls": 1,
+      "args": [
+        "p_job_id",
+        "p_user_id"
       ]
     },
     "get_library_document_ids": {
@@ -1462,6 +1677,13 @@
         "p_workspace"
       ]
     },
+    "get_skill_addon_asset_files": {
+      "calls": 2,
+      "args": [
+        "p_addon_id",
+        "p_asset_id"
+      ]
+    },
     "get_skill_filter_options": {
       "calls": 1,
       "args": [
@@ -1506,6 +1728,14 @@
         "p_workspace"
       ]
     },
+    "get_tabular_review_grant_role": {
+      "calls": 1,
+      "args": [
+        "p_review_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
     "get_tabular_review_history_status": {
       "calls": 1,
       "args": [
@@ -1544,10 +1774,62 @@
         "p_workspace"
       ]
     },
+    "google_drive_grant": {
+      "calls": 1,
+      "args": [
+        "p_org_id",
+        "p_record_use",
+        "p_user_id"
+      ]
+    },
+    "google_oauth_state": {
+      "calls": 1,
+      "args": [
+        "p_provider",
+        "p_state_hash",
+        "p_user_id"
+      ]
+    },
+    "google_workspace_grant": {
+      "calls": 1,
+      "args": [
+        "p_org_id",
+        "p_provider",
+        "p_record_use",
+        "p_user_id"
+      ]
+    },
     "install_missing_default_skills": {
       "calls": 1,
       "args": [
         "p_user_id"
+      ]
+    },
+    "issue_auth_handoff": {
+      "calls": 1,
+      "args": [
+        "p_encrypted_session",
+        "p_origin",
+        "p_request_id",
+        "p_session_iv",
+        "p_session_tag",
+        "p_ticket_hash",
+        "p_ttl_seconds",
+        "p_user_id"
+      ]
+    },
+    "leave_chat": {
+      "calls": 1,
+      "args": [
+        "p_chat_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "list_my_org_invitations": {
+      "calls": 1,
+      "args": [
+        "p_user_email"
       ]
     },
     "list_org_departure_archives": {
@@ -1564,6 +1846,13 @@
       "args": [
         "p_actor_id",
         "p_limit",
+        "p_org_id"
+      ]
+    },
+    "list_org_invitations": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
         "p_org_id"
       ]
     },
@@ -1585,6 +1874,39 @@
         "p_user_id"
       ]
     },
+    "list_project_access_grants": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_project_id"
+      ]
+    },
+    "list_tabular_review_grants": {
+      "calls": 1,
+      "args": [
+        "p_review_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "live_db_job_keys": {
+      "calls": 1,
+      "args": [
+        "p_dedupe_keys"
+      ]
+    },
+    "lookup_profiles_by_emails": {
+      "calls": 1,
+      "args": [
+        "p_emails"
+      ]
+    },
+    "lookup_profiles_by_ids": {
+      "calls": 1,
+      "args": [
+        "p_user_ids"
+      ]
+    },
     "merge_user_response_style": {
       "calls": 1,
       "args": [
@@ -1599,12 +1921,34 @@
         "p_user_id"
       ]
     },
+    "open_assistant_turn": {
+      "calls": 1,
+      "args": [
+        "p_author_user_id",
+        "p_chat_id",
+        "p_input_message_id",
+        "p_message_id",
+        "p_surface"
+      ]
+    },
     "open_org_private_content": {
       "calls": 1,
       "args": [
         "p_actor_id",
         "p_item_id",
         "p_kind",
+        "p_org_id"
+      ]
+    },
+    "org_api_key_secrets": {
+      "calls": 1,
+      "args": [
+        "p_org_id"
+      ]
+    },
+    "org_api_key_status": {
+      "calls": 3,
+      "args": [
         "p_org_id"
       ]
     },
@@ -1622,18 +1966,19 @@
         "p_kind"
       ]
     },
+    "org_member_departure_preview": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_org_id",
+        "p_user_ids"
+      ]
+    },
     "org_members_by_email": {
       "calls": 1,
       "args": [
         "p_emails",
         "p_org_id"
-      ]
-    },
-    "org_members_departure_items": {
-      "calls": 1,
-      "args": [
-        "p_org_id",
-        "p_user_ids"
       ]
     },
     "org_private_access_role": {
@@ -1676,10 +2021,42 @@
         "p_sort_direction"
       ]
     },
+    "own_api_key_status": {
+      "calls": 1,
+      "args": []
+    },
     "ownerless_org_item_ids": {
       "calls": 1,
       "args": [
         "p_org_ids"
+      ]
+    },
+    "pending_document_cleanup_job_ids": {
+      "calls": 1,
+      "args": [
+        "p_limit"
+      ]
+    },
+    "personal_org_ids_among": {
+      "calls": 1,
+      "args": [
+        "p_org_ids"
+      ]
+    },
+    "playbook_member_roster": {
+      "calls": 1,
+      "args": [
+        "p_playbook_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "playbook_running_replacements": {
+      "calls": 1,
+      "args": [
+        "p_playbook_id",
+        "p_user_email",
+        "p_user_id"
       ]
     },
     "prepare_account_org_departures": {
@@ -1718,6 +2095,42 @@
         "p_limit"
       ]
     },
+    "purge_org_chats": {
+      "calls": 1,
+      "args": [
+        "p_org_id"
+      ]
+    },
+    "purge_org_library": {
+      "calls": 1,
+      "args": [
+        "p_org_id"
+      ]
+    },
+    "purge_org_playbooks": {
+      "calls": 1,
+      "args": [
+        "p_org_id"
+      ]
+    },
+    "purge_org_projects": {
+      "calls": 1,
+      "args": [
+        "p_org_id"
+      ]
+    },
+    "purge_org_skills": {
+      "calls": 1,
+      "args": [
+        "p_org_id"
+      ]
+    },
+    "purge_org_tabular_reviews": {
+      "calls": 1,
+      "args": [
+        "p_org_id"
+      ]
+    },
     "queue_upload_session_file_processing": {
       "calls": 1,
       "args": [
@@ -1740,6 +2153,45 @@
       "args": [
         "p_batch_id",
         "p_rows"
+      ]
+    },
+    "record_audit_event": {
+      "calls": 1,
+      "args": [
+        "p_action",
+        "p_chat_id",
+        "p_detail",
+        "p_document_id",
+        "p_model",
+        "p_org_id",
+        "p_project_id",
+        "p_review_id",
+        "p_status",
+        "p_surface",
+        "p_title",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "record_own_credential_use": {
+      "calls": 1,
+      "args": [
+        "p_id",
+        "p_table"
+      ]
+    },
+    "record_user_mcp_tool_call": {
+      "calls": 1,
+      "args": [
+        "p_connector_id",
+        "p_duration_ms",
+        "p_error_message",
+        "p_openai_tool_name",
+        "p_result_size_chars",
+        "p_status",
+        "p_tool_id",
+        "p_tool_name",
+        "p_user_id"
       ]
     },
     "refresh_memory_file_status": {
@@ -1767,6 +2219,17 @@
         "p_surface"
       ]
     },
+    "remove_chat_access_grant": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_email",
+        "p_resource_id",
+        "p_review_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
     "remove_org_member": {
       "calls": 1,
       "args": [
@@ -1776,12 +2239,25 @@
         "p_user_id"
       ]
     },
+    "remove_tabular_review_grants_for_email": {
+      "calls": 1,
+      "args": [
+        "p_email"
+      ]
+    },
     "renew_tabular_review_generation": {
       "calls": 2,
       "args": [
         "lease_seconds",
         "target_generation_id",
         "target_review_id"
+      ]
+    },
+    "reorder_tabular_review_rows": {
+      "calls": 1,
+      "args": [
+        "p_review_id",
+        "p_rows"
       ]
     },
     "replace_mike_skills": {
@@ -1811,6 +2287,12 @@
       "calls": 1,
       "args": [
         "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "reset_own_message_credits": {
+      "calls": 1,
+      "args": [
         "p_user_id"
       ]
     },
@@ -1852,6 +2334,68 @@
         "p_org_id"
       ]
     },
+    "revoke_playbook_access": {
+      "calls": 1,
+      "args": [
+        "p_grant_id",
+        "p_playbook_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "save_assistant_turn": {
+      "calls": 2,
+      "args": [
+        "p_chat_id",
+        "p_citations",
+        "p_content",
+        "p_message_id",
+        "p_surface"
+      ]
+    },
+    "save_courtlistener_connection": {
+      "calls": 1,
+      "args": [
+        "p_auth_tag",
+        "p_enabled",
+        "p_encrypted_key",
+        "p_iv",
+        "p_org_id",
+        "p_set_token",
+        "p_user_id"
+      ]
+    },
+    "save_org_api_key": {
+      "calls": 1,
+      "args": [
+        "p_auth_tag",
+        "p_encrypted_key",
+        "p_iv",
+        "p_org_id",
+        "p_provider",
+        "p_saved_by",
+        "p_settings"
+      ]
+    },
+    "save_user_api_key": {
+      "calls": 1,
+      "args": [
+        "p_auth_tag",
+        "p_encrypted_key",
+        "p_iv",
+        "p_provider",
+        "p_settings",
+        "p_user_id"
+      ]
+    },
+    "save_user_mcp_oauth_token": {
+      "calls": 1,
+      "args": [
+        "p_connector_id",
+        "p_new_grant",
+        "p_values"
+      ]
+    },
     "schedule_memory_consolidation": {
       "calls": 1,
       "args": [
@@ -1889,6 +2433,18 @@
         "p_workspace"
       ]
     },
+    "set_chat_access_grant": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_email",
+        "p_resource_id",
+        "p_review_id",
+        "p_role",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
     "set_memory_consolidation_status": {
       "calls": 1,
       "args": [
@@ -1897,6 +2453,23 @@
         "p_mark_processed",
         "p_state_id",
         "p_status"
+      ]
+    },
+    "set_org_api_key_enabled": {
+      "calls": 1,
+      "args": [
+        "p_enabled",
+        "p_org_id",
+        "p_provider"
+      ]
+    },
+    "set_org_member_role": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_org_id",
+        "p_role",
+        "p_target_user_id"
       ]
     },
     "set_org_private_content_permission": {
@@ -1908,6 +2481,50 @@
         "p_target_id"
       ]
     },
+    "set_own_mfa_on_login": {
+      "calls": 1,
+      "args": [
+        "p_enabled",
+        "p_user_id"
+      ]
+    },
+    "set_project_org_access_overrides": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_project_id",
+        "p_role",
+        "p_user_ids"
+      ]
+    },
+    "set_user_api_key_enabled": {
+      "calls": 1,
+      "args": [
+        "p_enabled",
+        "p_provider",
+        "p_user_id"
+      ]
+    },
+    "share_playbook": {
+      "calls": 1,
+      "args": [
+        "p_emails",
+        "p_playbook_id",
+        "p_role",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "share_skill": {
+      "calls": 1,
+      "args": [
+        "p_emails",
+        "p_role",
+        "p_skill_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
     "soft_delete_organization": {
       "calls": 1,
       "args": [
@@ -1915,10 +2532,156 @@
         "p_org_id"
       ]
     },
+    "storage_object_access": {
+      "calls": 1,
+      "args": [
+        "p_key"
+      ]
+    },
+    "storage_object_deletable": {
+      "calls": 1,
+      "args": [
+        "p_key"
+      ]
+    },
+    "storage_objects_access": {
+      "calls": 1,
+      "args": [
+        "p_keys"
+      ]
+    },
+    "submit_skill_open_source": {
+      "calls": 1,
+      "args": [
+        "p_contributor_mode",
+        "p_skill_id",
+        "p_snapshot",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "sync_user_mcp_connector_tools": {
+      "calls": 1,
+      "args": [
+        "p_connector_id",
+        "p_tools",
+        "p_user_id"
+      ]
+    },
     "sync_user_password_set": {
       "calls": 1,
       "args": [
         "p_user_id"
+      ]
+    },
+    "tabular_review_has_grants": {
+      "calls": 1,
+      "args": [
+        "p_review_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "touch_org_api_key": {
+      "calls": 1,
+      "args": [
+        "p_key_id",
+        "p_stale_before"
+      ]
+    },
+    "unshare_skill": {
+      "calls": 1,
+      "args": [
+        "p_share_id",
+        "p_skill_id",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "update_document_version_file": {
+      "calls": 1,
+      "args": [
+        "p_check_content_sha256",
+        "p_document_id",
+        "p_expected_content_sha256",
+        "p_expected_storage_path",
+        "p_patch",
+        "p_version_id"
+      ]
+    },
+    "update_google_drive_grant": {
+      "calls": 1,
+      "args": [
+        "p_match",
+        "p_org_id",
+        "p_patch",
+        "p_user_id"
+      ]
+    },
+    "update_google_workspace_grant": {
+      "calls": 1,
+      "args": [
+        "p_match",
+        "p_org_id",
+        "p_patch",
+        "p_provider",
+        "p_user_id"
+      ]
+    },
+    "update_org_api_key_settings": {
+      "calls": 1,
+      "args": [
+        "p_org_id",
+        "p_provider",
+        "p_settings"
+      ]
+    },
+    "update_user_api_key_settings": {
+      "calls": 1,
+      "args": [
+        "p_provider",
+        "p_settings",
+        "p_user_id"
+      ]
+    },
+    "upsert_project_access_grant": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_email",
+        "p_project_id",
+        "p_role"
+      ]
+    },
+    "upsert_tabular_review_grant": {
+      "calls": 1,
+      "args": [
+        "p_actor_id",
+        "p_email",
+        "p_resource_id",
+        "p_review_id",
+        "p_role",
+        "p_user_email",
+        "p_user_id"
+      ]
+    },
+    "user_api_key_rows": {
+      "calls": 1,
+      "args": [
+        "p_user_id"
+      ]
+    },
+    "user_mcp_oauth_state": {
+      "calls": 1,
+      "args": [
+        "p_state_hash",
+        "p_user_id"
+      ]
+    },
+    "user_mcp_oauth_tokens_for": {
+      "calls": 1,
+      "args": [
+        "p_connector_ids"
       ]
     },
     "wipe_memory_file": {
@@ -1937,6 +2700,12 @@
         "p_ids",
         "p_source",
         "p_updated_by"
+      ]
+    },
+    "wipe_org_memories": {
+      "calls": 1,
+      "args": [
+        "p_org_id"
       ]
     },
     "write_memory_file": {
@@ -1962,27 +2731,33 @@
   },
   "responseFields": {
     "count": 3,
-    "data": 515,
-    "error": 678,
-    "status": 3
+    "data": 524,
+    "error": 693,
+    "status": 4
   },
   "errorFields": {
     "cause": 5,
-    "code": 61,
+    "code": 81,
     "details": 1,
     "hint": 1,
-    "message": 117,
+    "message": 120,
     "name": 4,
     "status": 2
   },
   "errorCodes": {
+    "22023": [
+      "src/lib/contentAccess.ts",
+      "src/lib/projectAccess.ts",
+      "src/modules/playbooks/playbooks.sharing.ts",
+      "src/modules/playbooks/playbooks.sources.ts",
+      "src/modules/skills/skills.sharing.ts",
+      "src/modules/skills/skills.submissions.ts"
+    ],
     "23503": [
       "src/modules/uploads/uploads.processing.ts"
     ],
     "23505": [
       "src/jobs/authAdmin.ts",
-      "src/lib/dbq/enqueue.ts",
-      "src/lib/orgs.ts",
       "src/modules/playbooks/playbooks.operations.ts"
     ],
     "23514": [
@@ -1998,9 +2773,14 @@
     "42501": [
       "src/jobs/authAdmin.ts",
       "src/lib/orgs.ts",
+      "src/lib/projectAccess.ts",
+      "src/middleware/auth.ts",
       "src/modules/orgs/orgs.lifecycle.ts",
       "src/modules/orgs/orgs.privateContent.ts",
-      "src/modules/orgs/orgs.retention.ts"
+      "src/modules/orgs/orgs.retention.ts",
+      "src/modules/playbooks/playbooks.sharing.ts",
+      "src/modules/tabular/tabular.reviews.ts",
+      "src/modules/user/user.profile.operations.ts"
     ],
     "42703": [
       "src/lib/auth/verify.ts",
@@ -2020,6 +2800,7 @@
     "42883": [
       "src/jobs/authAdmin.ts",
       "src/lib/dbq/lifecycleGuard.ts",
+      "src/lib/integrations/googleGrantStore.ts",
       "src/lib/memory/files.ts",
       "src/modules/user/user.responseStyle.ts",
       "src/modules/user/user.webSearch.ts"
@@ -2036,6 +2817,9 @@
     "57014": [
       "src/modules/chat/engine/tools/documentSearchErrors.ts"
     ],
+    "/^PGRST30\\d$/": [
+      "src/lib/storageBroker/authorizer.ts"
+    ],
     "08001": [
       "src/lib/observability/pollFailureGate.ts"
     ],
@@ -2047,6 +2831,7 @@
       "src/modules/chat/engine/tools/documentSearchErrors.ts"
     ],
     "22P02": [
+      "src/lib/dbq/exportJob.ts",
       "src/lib/orgs.ts",
       "src/modules/orgs/orgs.lifecycle.ts",
       "src/modules/orgs/orgs.privateContent.ts",
@@ -2060,8 +2845,7 @@
     ],
     "42P01": [
       "src/jobs/authAdmin.ts",
-      "src/lib/integrations/googleDrive.ts",
-      "src/lib/integrations/googleWorkspaceAuth.ts",
+      "src/lib/integrations/googleGrantStore.ts",
       "src/lib/providerCredentials/store.ts",
       "src/lib/routerModels.ts",
       "src/lib/schemaOutOfDate.ts"
@@ -2081,6 +2865,8 @@
       "src/modules/orgs/orgs.lifecycle.ts",
       "src/modules/orgs/orgs.privateContent.ts",
       "src/modules/orgs/orgs.retention.ts",
+      "src/modules/skills/skills.sharing.ts",
+      "src/modules/skills/skills.submissions.ts",
       "src/modules/uploads/uploads.processing.ts"
     ],
     "PGRST000": [
@@ -2101,6 +2887,7 @@
     "PGRST202": [
       "src/lib/auth/verify.ts",
       "src/lib/dbq/lifecycleGuard.ts",
+      "src/lib/integrations/googleGrantStore.ts",
       "src/lib/memory/files.ts",
       "src/lib/schemaOutOfDate.ts",
       "src/modules/user/user.responseStyle.ts",
@@ -2120,8 +2907,7 @@
       "src/modules/user/user.webSearch.ts"
     ],
     "PGRST205": [
-      "src/lib/integrations/googleDrive.ts",
-      "src/lib/integrations/googleWorkspaceAuth.ts",
+      "src/lib/integrations/googleGrantStore.ts",
       "src/lib/providerCredentials/store.ts",
       "src/lib/routerModels.ts",
       "src/lib/schemaOutOfDate.ts"
@@ -2289,8 +3075,13 @@
     },
     {
       "kind": "order() column",
-      "at": "src/lib/auditExport.ts:367",
+      "at": "src/lib/auditExport.ts:393",
       "detail": "q.sortBy"
+    },
+    {
+      "kind": "rpc arguments",
+      "at": "src/application/organizations/purgeContent.ts:66",
+      "detail": "{ p_org_id: orgId, [purge.actor]: userId }"
     },
     {
       "kind": "rpc name",

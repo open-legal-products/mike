@@ -146,6 +146,36 @@ const CALLS: [name: string, args?: Record<string, unknown>][] = [
   ["purge_expired_organizations", { p_limit: 5 }],
 ];
 
+/**
+ * The functions a request calls as the signed-in user (DB_ACCESS_MODE=user).
+ * Each decides by who is asking, so a call as the service role, which is all
+ * this comparison makes, would say little about it. The suites that sign in
+ * (helpers/rlsStack.ts) call them and check what each caller gets, through
+ * both drivers: scripts/test-pg-direct-stack.sh runs them on each.
+ */
+const AS_USER: readonly string[] = [
+  "add_playbook_source", "answer_org_invitation", "audit_organization_names", "auth_session_state", "cancel_extraction_jobs",
+  "cancel_google_oauth_state", "cancel_playbook_work", "change_org_invitation", "check_org_private_content_access", "close_assistant_turn",
+  "courtlistener_connection_row", "create_google_oauth_state", "create_org_invitation", "create_organization", "create_user_mcp_oauth_state",
+  "delete_google_drive_grant", "delete_google_workspace_grant", "delete_org_api_key", "delete_own_exports", "delete_project_access_grant",
+  "delete_project_org_access_override", "delete_tabular_review_grant", "delete_user_api_key", "delete_user_mcp_oauth_state",
+  "delete_user_mcp_oauth_token", "discard_rejected_chat_input", "enqueue_job", "ensure_project_memory_file", "get_export_job",
+  "get_skill_addon_asset_files", "get_tabular_review_grant_role", "google_drive_grant", "google_oauth_state", "google_workspace_grant",
+  "issue_auth_handoff", "leave_chat", "list_my_org_invitations", "list_org_invitations", "list_project_access_grants", "list_tabular_review_grants",
+  "live_db_job_keys", "lookup_profiles_by_emails", "lookup_profiles_by_ids", "open_assistant_turn", "org_api_key_secrets", "org_api_key_status",
+  "org_member_departure_preview", "own_api_key_status", "pending_document_cleanup_job_ids", "personal_org_ids_among", "playbook_member_roster",
+  "playbook_running_replacements", "purge_org_chats", "purge_org_library", "purge_org_playbooks", "purge_org_projects", "purge_org_skills",
+  "purge_org_tabular_reviews", "record_audit_event", "record_own_credential_use", "record_user_mcp_tool_call", "remove_chat_access_grant",
+  "remove_tabular_review_grants_for_email", "reorder_tabular_review_rows", "reset_own_message_credits", "revoke_playbook_access",
+  "save_assistant_turn", "save_courtlistener_connection", "save_org_api_key", "save_user_api_key", "save_user_mcp_oauth_token",
+  "set_chat_access_grant", "set_org_api_key_enabled", "set_org_member_role", "set_own_mfa_on_login", "set_project_org_access_overrides",
+  "set_user_api_key_enabled", "share_playbook", "share_skill", "storage_object_access", "storage_object_deletable", "storage_objects_access",
+  "submit_skill_open_source", "sync_user_mcp_connector_tools", "tabular_review_has_grants", "touch_org_api_key", "unshare_skill",
+  "update_document_version_file", "update_google_drive_grant", "update_google_workspace_grant", "update_org_api_key_settings",
+  "update_user_api_key_settings", "upsert_project_access_grant", "upsert_tabular_review_grant", "user_api_key_rows", "user_mcp_oauth_state",
+  "user_mcp_oauth_tokens_for", "wipe_org_memories",
+];
+
 describeStack("every database function the backend calls, through both drivers", () => {
   const both = comparison();
   beforeAll(async () => {
@@ -158,7 +188,8 @@ describeStack("every database function the backend calls, through both drivers",
   });
 
   it("calls each of them", () => {
-    const called = new Set(CALLS.map(([name]) => name));
+    const called = new Set([...CALLS.map(([name]) => name), ...AS_USER]);
+    expect(AS_USER.filter((name) => !(name in inventory.rpcs) || CALLS.some(([call]) => call === name))).toEqual([]);
     // The built-in sign-in's exist only in a database set up for it, which has no
     // PostgREST to compare with. lib/auth calls those: authContract, builtinAuth.
     expect(Object.keys(inventory.rpcs).filter((name) => !called.has(name) && !name.startsWith("builtin_auth_"))).toEqual([]);

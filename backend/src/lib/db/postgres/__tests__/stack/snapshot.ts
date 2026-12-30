@@ -21,6 +21,7 @@ export type Rows = Record<string, unknown[]>;
 const CLOCK_COLUMNS: Record<string, string> = {
   api_key_usage_batches: "recorded_at",
   api_key_usage_daily: "updated_at",
+  assistant_turn_runs: "closed_at expires_at opened_at",
   audit_events: "created_at detail.purge_after",
   chat_messages: "created_at memory_eligible_at",
   chats: "created_at updated_at",

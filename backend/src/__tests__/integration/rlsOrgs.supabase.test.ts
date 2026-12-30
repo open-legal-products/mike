@@ -22,6 +22,7 @@ import {
     sql,
     type RlsStack,
     type RlsUser,
+    asDb,
 } from "../helpers/rlsStack";
 
 // Organizations and the audit ledger as the signed-in user
@@ -945,7 +946,7 @@ maybeDescribe("organizations and audit as the signed-in user", () => {
         it("creates an organization, invites, and the invitee joins and is promoted", async () => {
             const founder = await stack.createUser("svc-founder");
             const joiner = await stack.createUser("svc-joiner");
-            const created = await createOrg(founder.db, { userId: founder.id, name: `Service ${tag}` });
+            const created = await createOrg(asDb(founder.db), { userId: founder.id, name: `Service ${tag}` });
             expect(created.ok).toBe(true);
             const orgId = String((created as unknown as { org: { id: string } }).org.id);
 

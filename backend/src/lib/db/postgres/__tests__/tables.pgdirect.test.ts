@@ -6,16 +6,19 @@ import { describeStack } from "./stack/stack";
 
 const TABLES = Object.keys(inventory.tables);
 
+/** A job's claim is renewed through a helper that adds the filters (lib/dbq/runner.ts). */
+const UNTRACED: Record<string, string> = { claimed_at: "db_jobs" };
+
 /**
  * Select lists by table. The scan pairs every list a shared helper is given
  * with every table it is given, so some pairs name columns the table does not
  * have; those must be refused in the same words. Lists whose table it could
- * not trace belong to profile lookups.
+ * not trace belong to profile lookups, but for the one above.
  */
 const SELECTS = new Map<string, string[]>(TABLES.map((table) => [table, []]));
 for (const entry of inventory.selects.byTable) {
   const [table, columns] = entry.split(": ");
-  SELECTS.get(table === "(untraced)" ? "user_profiles" : table)?.push(columns);
+  SELECTS.get(table === "(untraced)" ? (UNTRACED[columns] ?? "user_profiles") : table)?.push(columns);
 }
 
 /** Times and ids, whose types other columns of the same tables cover. */

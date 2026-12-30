@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { apiRunsWithoutWorkers, dbAccessMode } from "../dbAccessMode";
 import { gateSecret } from "../userDb";
-import { validateRuntimeConfiguration } from "../runtimeConfig";
+import { userModeRefusals, validateRuntimeConfiguration } from "../runtimeConfig";
 
 const base = {
   NODE_ENV: "production",
@@ -102,6 +102,37 @@ describe("runtime configuration by database access mode", () => {
     );
     expect(() =>
       validateRuntimeConfiguration({ ...env, SUPABASE_SECRET_KEY: "secret" }),
+    ).not.toThrow();
+  });
+
+  it("user mode is refused on the direct driver and with the built-in sign-in", () => {
+    const user = {
+      ...base,
+      DB_ACCESS_MODE: "user",
+      SUPABASE_GATE_SECRET: "g".repeat(64),
+      SUPABASE_SECRET_KEY: "secret",
+    };
+    const direct = "postgres://mike_app:password@db.example.test:5432/mike";
+    const needsDriver = /DB_ACCESS_MODE=user needs the Supabase database driver/;
+    const needsAuth = /DB_ACCESS_MODE=user needs Supabase Auth/;
+    expect(() => validateRuntimeConfiguration(user)).not.toThrow();
+
+    // Named, or chosen by the connection string alone.
+    expect(() =>
+      validateRuntimeConfiguration({ ...user, DB_DRIVER: "postgres", MIKE_DATABASE_URL: direct }),
+    ).toThrow(needsDriver);
+    expect(() => validateRuntimeConfiguration({ ...user, MIKE_DATABASE_URL: direct })).toThrow(needsDriver);
+    expect(userModeRefusals({ MIKE_DATABASE_URL: direct, DB_DRIVER: "supabase" })).toEqual([]);
+
+    const builtin = { ...user, DB_DRIVER: "postgres", MIKE_DATABASE_URL: direct, AUTH_DRIVER: "builtin" };
+    expect(() => validateRuntimeConfiguration(builtin)).toThrow(needsDriver);
+    expect(() => validateRuntimeConfiguration(builtin)).toThrow(needsAuth);
+    expect(userModeRefusals({ AUTH_DRIVER: " Builtin " })).toHaveLength(1);
+
+    // The same deployments start as they always did with the mode left out.
+    const { DB_ACCESS_MODE: _mode, SUPABASE_GATE_SECRET: _gate, ...service } = user;
+    expect(() =>
+      validateRuntimeConfiguration({ ...service, DB_DRIVER: "postgres", MIKE_DATABASE_URL: direct }),
     ).not.toThrow();
   });
 

@@ -152,14 +152,13 @@ suite("Google Drive: real database atomic lifecycle and authorization", () => {
                     })
                 ).error,
             ).not.toBeNull();
-            expect(
-                (
-                    await client.rpc("complete_google_drive_oauth", {
-                        p_state_hash: hash,
-                        p_tokens: patch,
-                    })
-                ).error,
-            ).not.toBeNull();
+            // Refused by the Data API's gate, or by the function, which
+            // answers false to anyone the state was not made for.
+            const completed = await client.rpc("complete_google_drive_oauth", {
+                p_state_hash: hash,
+                p_tokens: patch,
+            });
+            expect(completed.error !== null || completed.data === false).toBe(true);
         }
         expect(await rows("user_google_drive_tokens")).toHaveLength(1);
     });

@@ -314,7 +314,10 @@ export async function openApp({ driver, auth = "supabase", portBase, apiPort = p
         assert.deepEqual(Object.keys(settings).filter((name) => name.startsWith("SUPABASE")), []);
         return;
       }
-      const answer = await fetch(`${settings.SUPABASE_URL}/rest/v1/`, { headers: { apikey: settings.SUPABASE_SECRET_KEY } });
+      // As the secret key: PostgREST's request gate (authz.check_request) answers nobody else.
+      const answer = await fetch(`${settings.SUPABASE_URL}/rest/v1/`, {
+        headers: { apikey: settings.SUPABASE_SECRET_KEY, Authorization: `Bearer ${settings.SUPABASE_SECRET_KEY}` },
+      });
       await answer.body?.cancel();
       assert.equal(answer.status, driver === "postgres" ? 502 : 200, "/rest/v1 on the gateway");
       assert.equal(await listening(ports.rest), driver === "supabase", "a listener on PostgREST's port");

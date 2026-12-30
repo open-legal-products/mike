@@ -109,6 +109,19 @@ describe("requireAuth where a resolver chooses the mode per request", () => {
     expect(seen).toEqual({ actsAsUser: false, secretKeyClient: "allowed" });
   });
 
+  it("answers 500 and runs nothing when an account is moved on a deployment the mode is not for", async () => {
+    // The direct driver: startup checks DB_ACCESS_MODE, not what a resolver says later.
+    process.env.MIKE_DATABASE_URL = "postgres://mike_app:password@db.example.test:5432/mike";
+    try {
+      const { res, seen } = await request("moved");
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(seen).toEqual({});
+      expect(mocks.rpc).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.MIKE_DATABASE_URL;
+    }
+  });
+
   it("answers 500 and runs nothing when the mode cannot be decided", async () => {
     setRequestAccessModeResolver(() => {
       throw new Error("the rollout setting could not be read");

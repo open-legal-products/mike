@@ -51,9 +51,7 @@ maybeDescribe("db_jobs claim SQL", () => {
     };
 
     beforeAll(async () => {
-        db = createClient(url!, serviceKey!, {
-            auth: { persistSession: false, autoRefreshToken: false },
-        });
+        db = stackDb();
         // Other suites delete documents and playbooks, whose triggers queue
         // cleanup jobs. Left claimable, they would fill a claim batch ahead
         // of the jobs these tests insert. This stack is disposable.

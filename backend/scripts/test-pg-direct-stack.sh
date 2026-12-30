@@ -105,11 +105,29 @@ process.exit(failed || exited !== "0" ? 1 : 0);
 JS
 }
 
+# The suites of DB_ACCESS_MODE=user reach the database as signed-in users,
+# through PostgREST and past its request gate. They run where that mode does:
+# on the supabase driver, with Supabase Auth.
+as_user_suite() { grep -q -e 'helpers/rlsStack' -e 'SUPABASE_TEST_GATE_SECRET' "$1"; }
+register_gate_key() {
+    SUPABASE_TEST_GATE_SECRET="$(node -p 'crypto.randomBytes(32).toString("hex")')"
+    export SUPABASE_TEST_GATE_SECRET
+    "$PSQL" "$SUPABASE_TEST_DB_URL" -X -q --set ON_ERROR_STOP=1 >/dev/null <<'SQL'
+\set gate `printenv SUPABASE_TEST_GATE_SECRET`
+select authz.register_gate_key(:'gate', 'stack-tests');
+SQL
+}
+
 driver_suites() {
-    local file others=()
+    local file others=() left_out=0
     for file in src/__tests__/integration/*.supabase.test.ts; do
-        case "$file" in */dbJobs.*) ;; *) others+=("$file") ;; esac
+        case "$file" in */dbJobs.*) continue ;; esac
+        if [ "$1" != supabase ] && as_user_suite "$file"; then left_out=$((left_out + 1)); continue; fi
+        others+=("$file")
     done
+    if [ "$1" = supabase ]; then register_gate_key; else
+        echo "  --   $1: $left_out suites of DB_ACCESS_MODE=user left out, which is for the supabase driver with Supabase Auth"
+    fi
     # Alone and first: it claims the ten oldest due jobs and looks for its own
     # among them, and the other suites leave more than ten behind.
     suites "$1" src/__tests__/integration/dbJobs.supabase.test.ts

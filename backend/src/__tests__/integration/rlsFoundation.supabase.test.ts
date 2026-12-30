@@ -72,7 +72,8 @@ maybeDescribe("authz foundation: request gate and caller identity", () => {
             },
             body: JSON.stringify({ query: "{ __typename }" }),
         });
-        expect(graphql.status).toBe(403);
+        // 404 where the stack has no GraphQL at all (plain Postgres with PostgREST).
+        expect([403, 404]).toContain(graphql.status);
     });
 
     it("keeps the gate helpers and key store out of reach", async () => {
