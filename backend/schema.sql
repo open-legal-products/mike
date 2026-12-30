@@ -13680,17 +13680,21 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  -- Asked before anything is read: inside the query Postgres would work it
+  -- out only when a row needed it, and refuse or not by what the table holds.
+  v_uid uuid := authz.uid_in('/rpc/own_api_key_status');
 begin
   return query
     select 'key'::text, k.provider, k.settings, k.enabled,
            k.encrypted_key is not null
     from public.user_api_keys k
-    where k.user_id = (select authz.uid_in('/rpc/own_api_key_status'))
+    where k.user_id = v_uid
     union all
     select 'courtlistener'::text, 'courtlistener'::text, null::jsonb, c.enabled,
            c.encrypted_key is not null and c.iv is not null and c.auth_tag is not null
     from public.user_courtlistener_connections c
-    where c.user_id = (select authz.uid_in('/rpc/own_api_key_status'))
+    where c.user_id = v_uid
       and c.org_id is null;
 end;
 $$;
@@ -25926,5 +25930,6 @@ insert into public.schema_migrations (filename) values
   ('20261229_22_storage_object_access.sql'),
   ('20261229_23_privacy_data.sql'),
   ('20261229_24_authz_finalize.sql'),
-  ('20261230_01_policies_never_refuse.sql')
+  ('20261230_01_policies_never_refuse.sql'),
+  ('20261230_02_key_status_refuses_first.sql')
 on conflict (filename) do nothing;
