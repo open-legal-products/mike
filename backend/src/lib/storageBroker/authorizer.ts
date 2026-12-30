@@ -30,12 +30,18 @@ export type BrokerAuthorizer = {
   deletable(token: string, key: string): Promise<boolean>;
 };
 
-type RpcResult = { data: unknown; error: { code?: string } | null; status?: number };
+type RpcResult = { data: unknown; error: { code?: string; message?: string } | null; status?: number };
 
 function check(result: RpcResult): unknown {
   if (!result.error) return result.data;
   // PostgREST answers 401 (PGRST301/302/303) for a token it cannot accept.
   if (result.status === 401 || /^PGRST30\d$/.test(result.error.code ?? "")) {
+    throw new BrokerUnauthenticatedError();
+  }
+  // The database's own word for a credential with no live session behind it
+  // (authz.enforce_sign_in_rules, authz.begin_request): the only refusal a
+  // forged or ended one gets where the database is asked directly.
+  if (result.error.code === "42501" && result.error.message === "session_not_found") {
     throw new BrokerUnauthenticatedError();
   }
   throw new BrokerAuthorizationUnavailableError({ cause: result.error });

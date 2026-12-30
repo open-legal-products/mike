@@ -7,8 +7,16 @@
 // lib/supabase.ts and lib/runtimeConfig.ts, which read SUPABASE_SECRET_KEY:
 // the storage-broker role must not be able to load any code that reads the
 // database secret key (src/__tests__/roleSecrets.contract.test.ts proves it).
+//
+// Where the data is reached directly (MIKE_USER_DATABASE_URL), the broker
+// has the login requests act on instead, and hands the database the caller's
+// credential with every question (authz.begin_request). That login reads
+// nothing by itself, so the broker still cannot ask about anybody whose
+// credential the API has not presented.
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { openPostgresDb, type Identity, type PostgresDb } from "../db/postgres";
+import { USER_LOGIN } from "../db/postgres/userLogin";
 
 /** The header authz.check_request() looks for; equal to GATE_HEADER in lib/userDb.ts. */
 export const BROKER_GATE_HEADER = "x-mike-backend";
@@ -55,4 +63,33 @@ export function createBrokerUserClient(
     accessToken: async () => token,
     global: { headers: { [BROKER_GATE_HEADER]: config.gateSecret } },
   });
+}
+
+/** The broker's settings where it asks the database directly. Null where it goes through the data API. */
+export function brokerDirectDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  return env.MIKE_USER_DATABASE_URL?.trim() || null;
+}
+
+/**
+ * Which kind of credential the API presented. A Supabase Auth access token is
+ * a JWT, three parts with dots between; a session of the backend's own sign-in
+ * arrives as the database keeps it (lib/auth/credential.ts), which has none.
+ * Saying it wrongly gains nothing: the database looks either up itself.
+ */
+export function brokerIdentity(token: string): Identity {
+  return token.includes(".")
+    ? { scheme: "jwt", credential: token }
+    : { scheme: "session", credential: token };
+}
+
+/** The login the broker's questions are asked on. Verify it before serving. */
+export function openBrokerDirectDatabase(connectionString: string): PostgresDb {
+  // Whose sign-in the database has is not the broker's to check: it never signs anybody in.
+  return openPostgresDb({ connectionString, rowSecurity: true }, { ...USER_LOGIN, signIn: null });
+}
+
+/** A handle acting as the user whose credential `token` is. */
+export function createBrokerDirectClient(database: PostgresDb, token: string) {
+  if (!token) throw new Error("createBrokerDirectClient requires a credential");
+  return database.as(brokerIdentity(token));
 }

@@ -17,11 +17,14 @@ import { createFilesystemStorageAdapter } from "./lib/storage/filesystem";
 import { createS3StorageAdapter } from "./lib/storage/s3";
 import type { StorageAdapter } from "./lib/storage/adapter";
 import { storageDriver } from "./lib/storageSettings";
-import { createDatabaseAuthorizer } from "./lib/storageBroker/authorizer";
+import { createDatabaseAuthorizer, type BrokerUserClient } from "./lib/storageBroker/authorizer";
 import { createStorageBrokerApp } from "./lib/storageBroker/server";
 import {
   brokerDatabaseConfiguration,
+  brokerDirectDatabaseUrl,
+  createBrokerDirectClient,
   createBrokerUserClient,
+  openBrokerDirectDatabase,
 } from "./lib/storageBroker/userClient";
 
 function configuredAdapter(): StorageAdapter {
@@ -51,19 +54,29 @@ function positiveInteger(value: string | undefined, fallback: number): number {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function main(): void {
+/** How the broker asks the database about one user: directly, or through the data API. */
+async function userClients(): Promise<(token: string) => BrokerUserClient> {
+  const direct = brokerDirectDatabaseUrl();
+  if (direct) {
+    const database = openBrokerDirectDatabase(direct);
+    await database.verify();
+    return (token) => createBrokerDirectClient(database, token);
+  }
+  const database = brokerDatabaseConfiguration();
+  return (token) => createBrokerUserClient(database, token);
+}
+
+async function main(): Promise<void> {
   assertRoleSecrets("storage-broker");
   const secretProblem = downloadSigningSecretProblem();
   if (secretProblem) throw new Error(secretProblem);
-  const database = brokerDatabaseConfiguration();
+  const clientFor = await userClients();
   const adapter = configuredAdapter();
   if (!adapter.enabled) throw new Error(adapter.configurationHint);
 
   const app = createStorageBrokerApp({
     adapter,
-    authorizer: createDatabaseAuthorizer((token) =>
-      createBrokerUserClient(database, token),
-    ),
+    authorizer: createDatabaseAuthorizer(clientFor),
     maxUploadBytes: positiveInteger(process.env.STORAGE_BROKER_MAX_UPLOAD_BYTES, 2 * 1024 ** 3),
     maxUrlSeconds: positiveInteger(process.env.STORAGE_BROKER_MAX_URL_SECONDS, 3600),
     spoolDir: process.env.STORAGE_BROKER_SPOOL_DIR?.trim() || undefined,
@@ -83,9 +96,7 @@ function main(): void {
   process.on("SIGINT", stop);
 }
 
-try {
-  main();
-} catch (error) {
+main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : "storage broker failed to start");
   process.exit(1);
-}
+});
