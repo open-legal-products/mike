@@ -27,31 +27,22 @@ describe("private organization content access", () => {
     ).toBe(false);
     expect(rpc).not.toHaveBeenCalled();
   });
-  it.each(["project", "skill", "chat", "tabular_review"] as const)(
-    "accepts only an explicit viewer verdict for %s",
+  it.each(["project", "skill", "chat", "tabular_review", "document"] as const)(
+    "accepts only an explicit yes for %s, asked again on every read",
     async (kind) => {
       const rpc = vi
         .fn()
-        .mockResolvedValueOnce({ data: "viewer" })
+        .mockResolvedValueOnce({ data: true })
+        .mockResolvedValueOnce({ data: false })
         .mockResolvedValueOnce({ data: null })
-        .mockResolvedValueOnce({ data: "owner" })
-        .mockResolvedValueOnce({
-          data: "viewer",
-          error: { message: "failure" },
-        });
+        .mockResolvedValueOnce({ data: true, error: { message: "failure" } });
       const check = () =>
-        hasOrgPrivateContentAccess(
-          { rpc } as never,
-          "org",
-          "actor",
-          kind,
-          "item",
-        );
+        hasOrgPrivateContentAccess({ rpc } as never, "org", "actor", kind, "item");
       expect(await check()).toBe(true);
       expect(await check()).toBe(false);
       expect(await check()).toBe(false);
       expect(await check()).toBe(false);
-      expect(rpc).toHaveBeenCalledWith("org_private_access_role", {
+      expect(rpc).toHaveBeenCalledWith("check_org_private_content_access", {
         p_org_id: "org",
         p_user_id: "actor",
         p_kind: kind,
@@ -59,35 +50,6 @@ describe("private organization content access", () => {
       });
     },
   );
-  it("checks current document scope and revocation on every read", async () => {
-    const rpc = vi
-      .fn()
-      .mockResolvedValueOnce({ data: true })
-      .mockResolvedValueOnce({ data: false });
-    expect(
-      await hasOrgPrivateContentAccess(
-        { rpc } as never,
-        "org",
-        "actor",
-        "document",
-        "doc",
-      ),
-    ).toBe(true);
-    expect(
-      await hasOrgPrivateContentAccess(
-        { rpc } as never,
-        "org",
-        "actor",
-        "document",
-        "doc",
-      ),
-    ).toBe(false);
-    expect(rpc).toHaveBeenCalledWith("org_private_document_access", {
-      p_org_id: "org",
-      p_document_id: "doc",
-      p_user_id: "actor",
-    });
-  });
   it("pages directory access beyond a REST response cap and fails closed on errors", async () => {
     const rpc = vi
       .fn()

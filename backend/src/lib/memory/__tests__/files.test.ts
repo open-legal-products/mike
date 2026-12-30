@@ -115,28 +115,17 @@ describe("direct memory file writes", () => {
       size_bytes: 0,
       revision: 0,
     };
-    const maybeSingle = vi
-      .fn()
-      .mockResolvedValueOnce({ data: null, error: null })
-      .mockResolvedValueOnce({ data: projectFile, error: null });
     const builder: Record<string, ReturnType<typeof vi.fn>> = {};
     builder.select = vi.fn(() => builder);
     builder.eq = vi.fn(() => builder);
-    builder.upsert = vi.fn(() => builder);
-    builder.maybeSingle = maybeSingle;
-    const db = { from: vi.fn(() => builder) };
+    builder.maybeSingle = vi.fn().mockResolvedValueOnce({ data: null, error: null });
+    const rpc = vi.fn().mockResolvedValue({ data: [projectFile], error: null });
+    const db = { from: vi.fn(() => builder), rpc };
 
     await expect(
       ensureMemoryFile(db as never, "project", "project-1"),
     ).resolves.toEqual(projectFile);
-    expect(builder.upsert).toHaveBeenCalledWith(
-      {
-        scope: "project",
-        project_id: "project-1",
-        enabled: true,
-      },
-      { onConflict: "project_id", ignoreDuplicates: true },
-    );
+    expect(rpc).toHaveBeenCalledWith("ensure_project_memory_file", { p_project_id: "project-1" });
   });
 
   // A person has one memory per workspace: Personal, and one for each team

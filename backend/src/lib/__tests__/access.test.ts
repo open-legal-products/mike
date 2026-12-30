@@ -2125,7 +2125,7 @@ describe("explicit private organization access", () => {
             projects: [row], skills: [row],
         });
         let opened = false;
-        db.rpc = vi.fn(async (name: string) => ({ data: name === "org_private_document_access" ? opened : opened ? "viewer" : null, error: null }));
+        db.rpc = vi.fn(async (name: string) => ({ data: name === "check_org_private_content_access" ? opened : null, error: null }));
         const checks = [
             () => checkProjectAccess("item", "admin", "admin@example.test", db),
             () => checkSkillAccess("item", "admin", "admin@example.test", db),
@@ -2179,7 +2179,7 @@ it("bounds standalone private-document verdict concurrency and preserves per-doc
         active++; peak = Math.max(peak, active);
         await new Promise(resolve => setTimeout(resolve, 1));
         active--;
-        return { data: Number(String(args.p_document_id).slice(1)) % 2 === 0, error: null };
+        return { data: Number(String(args.p_item_id).slice(1)) % 2 === 0, error: null };
     });
     expect(await filterAccessibleDocumentIds(docs.map(d => d.id), "reader", null, db))
         .toEqual(docs.filter((_, i) => i % 2 === 0).map(d => d.id));

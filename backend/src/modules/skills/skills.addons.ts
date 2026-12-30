@@ -13,7 +13,6 @@ import crypto from "crypto";
 import { AppError } from "../../lib/appError";
 import type { Db } from "../../lib/supabase";
 import { firstRow } from "../../lib/db/types";
-import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { downloadFile, storageKey, uploadFile } from "../../lib/storage";
 import { enqueueStorageCleanup } from "../../lib/dbq/enqueue";
 import { chunkArray } from "../../lib/arrays";
@@ -128,22 +127,18 @@ export async function loadSkillAddonAssetDisplay(
     return failure("not_found", "Add-on not found");
   }
 
-  // A signed-in user cannot read storage keys; the database hands the key
-  // of an active add-on's file to the backend (get_skill_addon_asset_files).
-  const { data: asset, error: assetError } =
-    requestsActAsUser()
-      ? await firstRow<{ id: string; filename: string; file_type: string; storage_path: string }>(
-          db.rpc("get_skill_addon_asset_files", {
-            p_addon_id: addon.id,
-            p_asset_id: params.assetId,
-          }),
-        )
-      : await db
-          .from("mike_skill_assets")
-          .select("id, filename, file_type, storage_path")
-          .eq("id", params.assetId)
-          .eq("mike_skill_id", addon.id)
-          .maybeSingle();
+  // The database hands over the file of an active add-on only.
+  const { data: asset, error: assetError } = await firstRow<{
+    id: string;
+    filename: string;
+    file_type: string;
+    storage_path: string;
+  }>(
+    db.rpc("get_skill_addon_asset_files", {
+      p_addon_id: addon.id,
+      p_asset_id: params.assetId,
+    }),
+  );
   if (assetError) return internalFailure(assetError);
   if (!asset) {
     return failure("not_found", "Asset not found");
@@ -274,23 +269,17 @@ export async function importSkillAddon(
     const { data: assets, error: assetsError } =
       addon.type !== "assistant"
         ? { data: [], error: null }
-        : requestsActAsUser()
-          ? ((await db.rpc("get_skill_addon_asset_files", {
-              p_addon_id: addon.id,
-            })) as {
-              data: {
-                filename: string;
-                file_type: string;
-                storage_path: string;
-                size_bytes: number | null;
-              }[] | null;
-              error: unknown;
-            })
-          : await db
-              .from("mike_skill_assets")
-              .select("filename, file_type, storage_path, size_bytes")
-              .eq("mike_skill_id", addon.id)
-              .order("created_at", { ascending: true });
+        : ((await db.rpc("get_skill_addon_asset_files", {
+            p_addon_id: addon.id,
+          })) as {
+            data: {
+              filename: string;
+              file_type: string;
+              storage_path: string;
+              size_bytes: number | null;
+            }[] | null;
+            error: unknown;
+          });
     if (assetsError) throw assetsError;
     for (const asset of assets ?? []) {
       const bytes = await downloadFile(asset.storage_path);
