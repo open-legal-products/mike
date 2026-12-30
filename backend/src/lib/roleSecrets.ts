@@ -30,6 +30,7 @@ export const BACKEND_ROLES = [
   "storage-cors",
   "bootstrap",
   "storage-broker",
+  "sign-in",
 ] as const;
 
 /**
@@ -60,6 +61,9 @@ const DATA = ["api", "worker", "skill-sync"] as const;
 const API = ["api"] as const;
 const BOOTSTRAP = ["bootstrap"] as const;
 const BROKER = "storage-broker" as const;
+// Where sign-in runs as a process of its own (src/signIn.ts). It is granted
+// what makes a session and nothing that reaches Mike's data but as a user.
+const SIGN_IN = "sign-in" as const;
 
 // Checked here, so a role misspelt in the deployment's table fails the build.
 const DEPLOYMENT_GRANTS: Readonly<Record<string, readonly BackendRole[]>> =
@@ -83,9 +87,9 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   // database looks up each request's own session and row-level security
   // decides, so a copy of it reads nobody's rows.
   // The storage broker asks what a user may do with an object the same way.
-  MIKE_USER_DATABASE_URL: [...API, BROKER],
-  MIKE_AUTH_DATABASE_URL: API,
-  MIKE_ACCOUNTS_DATABASE_URL: SERVING,
+  MIKE_USER_DATABASE_URL: [...API, BROKER, SIGN_IN],
+  MIKE_AUTH_DATABASE_URL: [...API, SIGN_IN],
+  MIKE_ACCOUNTS_DATABASE_URL: [...SERVING, SIGN_IN],
   // The API's grant of the bucket keys is withdrawn when it uses the storage
   // broker; see BROKER_HELD below. The broker serves the S3 and filesystem
   // drivers only.
@@ -98,19 +102,21 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   // A key file's path, read by Google's own libraries: file storage
   // (STORAGE_DRIVER=gcs) in every role, Vertex AI in the serving ones.
   GOOGLE_APPLICATION_CREDENTIALS: DATA,
-  REDIS_URL: SERVING,
+  REDIS_URL: [...SERVING, SIGN_IN],
 
   // Browser sessions and the Word add-in sign-in handoff: only the API
   // authenticates a request. AUTH_SESSION_SECRET hashes the built-in sign-in's.
-  AUTH_SESSION_SECRET: API,
-  GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET: API,
+  // The owner registers it in the database where requests act as their user
+  // (scripts/migrate.sh session-secret).
+  AUTH_SESSION_SECRET: [...API, SIGN_IN, ...BOOTSTRAP],
+  GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET: [...API, SIGN_IN],
   // The mail server's password, for the links the built-in sign-in mails. The
   // API sends them itself: a job would have to carry the link, and so its token,
   // through a table that mike_app can read.
-  SMTP_PASSWORD: API,
+  SMTP_PASSWORD: [...API, SIGN_IN],
   SUPABASE_PUBLISHABLE_KEY: [...API, "bootstrap", BROKER],
   SUPABASE_ANON_KEY: [...API, "bootstrap", BROKER],
-  AUTH_HANDOFF_ENCRYPTION_SECRET: API,
+  AUTH_HANDOFF_ENCRYPTION_SECRET: [...API, SIGN_IN],
   // Proves to the database's request gate that a signed-in user's request
   // came through this backend (DB_ACCESS_MODE=user). The broker sends it
   // with the user's token to ask what the user may do with an object, and
@@ -121,7 +127,8 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   DOWNLOAD_SIGNING_SECRET: [...DATA, BROKER],
   SPOTLIGHT_NONCE_SECRET: SERVING,
   MANIFEST_SIGNING_KEY: SERVING,
-  USER_API_KEYS_ENCRYPTION_SECRET: SERVING,
+  // The sign-in encrypts authenticator secrets with a key derived from it.
+  USER_API_KEYS_ENCRYPTION_SECRET: [...SERVING, SIGN_IN],
   MCP_CONNECTORS_ENCRYPTION_SECRET: SERVING,
 
   // Model providers. Jobs call models too (tabular extraction, memory
@@ -163,8 +170,8 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   MIKE_WORKFLOWS_GITHUB_TOKEN: ["skill-sync"],
 
   // Error reporting.
-  SENTRY_DSN: DATA,
-  MIKE_BUILD_SENTRY_DSN: DATA,
+  SENTRY_DSN: [...DATA, SIGN_IN],
+  MIKE_BUILD_SENTRY_DSN: [...DATA, SIGN_IN],
 
   // The passwords Compose gives a new install's database logins (npm run
   // setup:secrets). Its services build the URLs above and DATABASE_URL from
@@ -172,6 +179,7 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   MIKE_DB_OWNER_PASSWORD: BOOTSTRAP,
   MIKE_DB_AUTH_PASSWORD: BOOTSTRAP,
   MIKE_DB_APP_PASSWORD: BOOTSTRAP,
+  MIKE_DB_ACCOUNTS_PASSWORD: BOOTSTRAP,
 
   // The schema owner's connection and first-account setup: deployment steps only.
   // scripts/vercel-start.sh copies the Vercel Supabase integration's names
@@ -225,7 +233,40 @@ export const REQUIRED_SECRETS: Readonly<
     always: ["DOWNLOAD_SIGNING_SECRET", "SUPABASE_GATE_SECRET"],
     production: [],
   },
+  "sign-in": {
+    always: [
+      "AUTH_SESSION_SECRET",
+      "USER_API_KEYS_ENCRYPTION_SECRET",
+      "MIKE_AUTH_DATABASE_URL",
+      "MIKE_ACCOUNTS_DATABASE_URL",
+      "MIKE_USER_DATABASE_URL",
+    ],
+    production: [],
+  },
 };
+
+/**
+ * What only the sign-in process holds where there is one: with these a
+ * process can begin a session for any account, or reach the accounts. The API
+ * names that process with SIGN_IN_URL, and is then started without them.
+ */
+export const SIGN_IN_HELD = [
+  "MIKE_AUTH_DATABASE_URL",
+  "MIKE_ACCOUNTS_DATABASE_URL",
+  "AUTH_SESSION_SECRET",
+  "GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET",
+  "AUTH_HANDOFF_ENCRYPTION_SECRET",
+] as const;
+
+/** Whether this process is an API beside which sign-in runs as a process of its own. */
+export function signInRunsElsewhere(
+  roles: readonly BackendRole[],
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  // Only where requests act as their user: lib/auth/driver.ts, signInUrl.
+  return roles.includes("api") && !roles.includes(SIGN_IN) && Boolean(env.SIGN_IN_URL?.trim())
+    && env.DB_ACCESS_MODE?.trim().toLowerCase() === "user";
+}
 
 /**
  * What gives a process direct access to stored objects or lets it mint
@@ -353,9 +394,21 @@ export function withheldSecrets(
     usesStorageBroker(roles, env) && !roles.includes("worker")
       ? new Set<string>(BROKER_HELD)
       : null;
+  const signedInElsewhere = signInRunsElsewhere(roles, env) ? new Set<string>(SIGN_IN_HELD) : null;
+  // An API that acts as its users beside a worker keeps no credential that
+  // bypasses row-level security. One environment file can then serve every
+  // role: scripts/run-role.sh takes these out before the process starts. A
+  // process started with them all the same is refused (runtimeConfig.ts).
+  const actsAsUsersAlone = roles.length === 1 && roles[0] === "api"
+    && env.DB_ACCESS_MODE?.trim().toLowerCase() === "user";
+  const builtin = env.AUTH_DRIVER?.trim().toLowerCase() === "builtin";
+  const bypassing = actsAsUsersAlone
+    ? new Set(PRIVILEGED_DATABASE_SECRETS.filter((name) => !(builtin && !signedInElsewhere && SIGN_IN_LOGINS.includes(name))))
+    : null;
   return Object.keys(env)
     .filter((name) => {
       if (brokered?.has(name) && !roles.includes(BROKER)) return true;
+      if (signedInElsewhere?.has(name) || bypassing?.has(name)) return true;
       const allowed = granted(name, roles);
       if (allowed !== null) return !allowed;
       return !keepsUnlisted && looksLikeSecret(name);
@@ -387,7 +440,10 @@ function connections(role: BackendRole, env: NodeJS.ProcessEnv): string[] {
   const names = [
     ...(direct && !apiAlone ? ["MIKE_DATABASE_URL"] : []),
     ...(direct && asUser ? ["MIKE_USER_DATABASE_URL"] : []),
-    ...(env.AUTH_DRIVER?.trim().toLowerCase() === "builtin" ? ["MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL"] : []),
+    // Beside a sign-in process the API has neither of the sign-in's logins.
+    ...(env.AUTH_DRIVER?.trim().toLowerCase() === "builtin" && !signInRunsElsewhere([role], env)
+      ? ["MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL"]
+      : []),
   ];
   return names.filter((name) => SECRET_GRANTS[name].includes(role));
 }
@@ -408,7 +464,7 @@ export function missingRoleSecrets(
     ...(env.NODE_ENV === "production" ? production : []),
     ...connections(role, env),
   ];
-  return names
+  return [...new Set(names)]
     .filter((name) => !(brokered && (BROKER_HELD as readonly string[]).includes(name)))
     .filter((name) => !env[name]?.trim());
 }
@@ -453,6 +509,7 @@ export function processRoles(input: {
   if (!input.mainThread) return ["worker"];
   if (input.entry.startsWith("worker")) return ["worker"];
   if (input.entry.startsWith("storageBroker")) return ["storage-broker"];
+  if (input.entry.startsWith("signIn")) return ["sign-in"];
   if (input.entry.startsWith("syncSkills")) return ["skill-sync"];
   return input.workersMode === "none" ? ["api"] : ["api", "worker"];
 }

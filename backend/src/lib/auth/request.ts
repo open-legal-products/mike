@@ -3,12 +3,16 @@ import { requestsActAsUser } from "../requestAccessMode";
 import { supabaseServiceClient } from "../supabaseServiceClient";
 import { createTokenVerifier } from "../userDb";
 import { builtinRequestAuth } from "./builtin/session";
-import { authDriver } from "./driver";
+import { databaseRequestAuth } from "./databaseSession";
+import { authDriver, signInUrl } from "./driver";
 import type { RequestAuth } from "./types";
 
 /** Request auth from the driver `AUTH_DRIVER` names. Throws when it is not configured. */
 export function createRequestAuth(): RequestAuth {
-  return authDriver() === "builtin" ? builtinRequestAuth() : gotrueRequestAuth();
+  if (authDriver() !== "builtin") return gotrueRequestAuth();
+  // Beside a sign-in process this one holds nothing to read a session with,
+  // and the database says whose it is.
+  return signInUrl() ? databaseRequestAuth() : builtinRequestAuth();
 }
 
 function gotrueRequestAuth(): RequestAuth {

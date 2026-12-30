@@ -7,6 +7,9 @@ import path from "node:path";
 import { app } from "./app";
 import { finishSignInMail, verifySignIn } from "./lib/auth/session";
 import { verifyAuth } from "./lib/auth/verify";
+import { verifySessionSecret } from "./lib/auth/builtin/sessionSecret";
+import { verifySessionLookup } from "./lib/auth/databaseSession";
+import { authDriver, signInUrl } from "./lib/auth/driver";
 import { closeDb, verifyDatabase } from "./lib/db";
 import { databaseDriver } from "./lib/db/driver";
 import { verifyUserLogin } from "./lib/db/userLogin";
@@ -81,7 +84,15 @@ async function validateBootConfiguration(): Promise<void> {
     stage = "database-role";
     await verifyDatabase();
     // The login requests act on, before the sign-in's own are compared with it.
-    if (dbAccessMode() === "user" && databaseDriver() === "postgres") await verifyUserLogin();
+    if (dbAccessMode() === "user" && databaseDriver() === "postgres") {
+      await verifyUserLogin();
+      // The database finds a session from its token, with the secret its
+      // owner registered: this process's own, or the sign-in process's.
+      if (authDriver() === "builtin") await (signInUrl() ? verifySessionLookup() : verifySessionSecret());
+    }
+    if (dbAccessMode() !== "user" && process.env.SIGN_IN_URL?.trim()) {
+      console.log("[startup] SIGN_IN_URL is not used while DB_ACCESS_MODE is not user: this process signs people in itself");
+    }
     stage = "auth-driver";
     await verifyAuth();
     await verifySignIn();

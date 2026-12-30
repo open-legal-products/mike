@@ -156,7 +156,8 @@ describe("backend architecture", () => {
         if (!target || target === own) continue;
         if (spec === facadeOf(target)) continue;
         // app.ts mounts routers; a routes file is a module's HTTP entry point.
-        if (file === "app.ts" && /\.routes$/.test(spec)) continue;
+        // signInApp.ts is the same for the sign-in process, which mounts one.
+        if ((file === "app.ts" || file === "signInApp.ts") && /\.routes$/.test(spec)) continue;
         offenders.push(`${file} -> ${spec}`);
       }
     }

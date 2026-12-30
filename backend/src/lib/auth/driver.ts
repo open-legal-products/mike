@@ -34,6 +34,23 @@ export function sendsAuthMail(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.AUTH_DRIVER?.trim().toLowerCase() === "builtin" && Boolean(env.SMTP_HOST?.trim());
 }
 
+/**
+ * Where sign-in runs when it is a process of its own (src/signIn.ts), as the
+ * API reaches it: `SIGN_IN_URL`. Set for the API, it says that this process
+ * signs nobody in. It then holds neither the login that writes sessions nor
+ * the secret they are sealed with, learns whose request it has from the
+ * database (./databaseSession.ts), and passes `/auth` on. Null otherwise.
+ *
+ * It counts only where requests act as their user (DB_ACCESS_MODE=user). An
+ * API that reaches the database with its own rights signs people in itself,
+ * whatever this says: turning the mode off is then the one setting it takes,
+ * and the sign-in process is left with nothing to do.
+ */
+export function signInUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (env.DB_ACCESS_MODE?.trim().toLowerCase() !== "user") return null;
+  return env.SIGN_IN_URL?.trim().replace(/\/+$/, "") || null;
+}
+
 /** What is wrong with the setting, for the startup check. An unusable DB_DRIVER is reported by the database's own. */
 export function authConfigurationErrors(env: NodeJS.ProcessEnv = process.env): string[] {
   try {

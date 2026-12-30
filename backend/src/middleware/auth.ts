@@ -1,6 +1,5 @@
 import { Request, Response, NextFunction } from "express";
 import type { ParamsFlatDictionary } from "express-serve-static-core";
-import { brokerCredential } from "../lib/auth/credential";
 import { confirmedEmail } from "../lib/auth/confirmedEmail";
 import { authDriver } from "../lib/auth/driver";
 import { createRequestAuth } from "../lib/auth/request";
@@ -183,6 +182,11 @@ function isGateRefusal(error: { code?: string; message: string }) {
     error.code === "42501" &&
     error.message === "direct access to the database API is not allowed"
   );
+}
+
+/** The database's own word that the session a request came with is not there (authz.begin_request, authz.check_request). */
+function isSessionOver(error: { code?: string; message: string }) {
+  return error.code === "42501" && error.message === "session_not_found";
 }
 
 /** `create()`, or null once the response has answered that it is not configured. */
@@ -396,6 +400,14 @@ export async function requireAuth(
       );
       return;
     }
+    if (actsAsUser && isSessionOver(deletionError)) {
+      // The session ended between the lookup above and this one (signed out
+      // in another tab, expired this second): the same answer as a moment
+      // earlier would have had.
+      if (!auth.startsWith("Bearer ")) clearRequestAuthCookies(req, res);
+      res.status(401).json({ code: "session_expired", detail: "Invalid or expired session" });
+      return;
+    }
     sendInternalError(
       res,
       new AppError("db.query_failed", "account deletion state lookup failed", {
@@ -442,7 +454,7 @@ export async function requireAuth(
   }
   // The rest of the request runs with the user's token in context, so that
   // storage calls reach the storage broker as this user (lib/requestContext).
-  runWithRequestContext({ accessToken: token, storageCredential: () => brokerCredential(token), actsAsUser }, () => next());
+  runWithRequestContext({ accessToken: token, actsAsUser }, () => next());
 }
 
 export async function requireMfaIfEnrolled(

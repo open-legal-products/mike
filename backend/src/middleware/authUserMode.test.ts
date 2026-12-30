@@ -145,6 +145,17 @@ describe("requireAuth with DB_ACCESS_MODE=user", () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it("answers a session that ended between the two lookups as an expired session, not as a fault", async () => {
+    // Signed out in another tab, or run out this second: the sign-in still
+    // knew the token when it was asked, and the database no longer does.
+    mocks.rpc.mockResolvedValue({ data: null, error: { code: "42501", message: "session_not_found" } });
+    const { res, next, run } = call();
+    await run();
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: "session_expired" }));
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it("names a gate secret the database does not know, so it pages as one install problem", async () => {
     mocks.rpc.mockResolvedValue({
       data: null,

@@ -1,7 +1,7 @@
 import { createDb, type Db } from "../db";
 import { databaseDriver, holdsDataLogin } from "../db/driver";
 import { accountsLoginDb, verifyAccountsLogin } from "./builtin/admin";
-import { authDriver } from "./driver";
+import { authDriver, signInUrl } from "./driver";
 
 /** The version of backend/scripts/builtin-auth.sql this code speaks to. */
 const BUILTIN_AUTH_VERSION = 8;
@@ -20,8 +20,9 @@ export async function verifyAuth(): Promise<void> {
   // the logins it has; the worker, which has that connection, asks the rest
   // before it takes a job.
   const dataLogin = holdsDataLogin();
-  if (!dataLogin && authDriver() === "supabase") {
-    console.log("[startup] Whose accounts the database has is left to the worker process to check (DB_ACCESS_MODE=user, WORKERS_MODE=none).");
+  if (!dataLogin && (authDriver() === "supabase" || signInUrl())) {
+    // Beside a sign-in process this one has no login that reaches the accounts at all.
+    console.log(`[startup] Whose accounts the database has is left to the ${signInUrl() ? "sign-in and worker processes" : "worker process"} to check (DB_ACCESS_MODE=user, WORKERS_MODE=none).`);
     return;
   }
   const installed = await installedVersion(dataLogin ? createDb() : accountsLoginDb());

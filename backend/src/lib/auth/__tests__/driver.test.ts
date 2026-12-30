@@ -121,11 +121,20 @@ describe("AUTH_DRIVER", () => {
     expect(failureOf({ ...builtin, ...change })).toEqual(reasons);
   });
 
-  it("gives the session secret to the API alone", () => {
+  it("gives the session secret to what signs people in, and to nothing that does a job", () => {
     expect(withheldSecrets(["api"], builtin)).toEqual([]);
-    for (const role of ["worker", "skill-sync", "storage-cors", "bootstrap"] as const) {
+    for (const role of ["worker", "skill-sync", "storage-cors", "storage-broker"] as const) {
       expect(withheldSecrets([role], builtin), role).toEqual(expect.arrayContaining(["AUTH_SESSION_SECRET", "MIKE_AUTH_DATABASE_URL"]));
     }
+    // The owner's setup steps register it with the database (migrate.sh
+    // session-secret); they have the owner's password already, and no login of the sign-in's.
+    expect(withheldSecrets(["bootstrap"], builtin)).toContain("MIKE_AUTH_DATABASE_URL");
+    expect(withheldSecrets(["bootstrap"], builtin)).not.toContain("AUTH_SESSION_SECRET");
+    // A sign-in process holds both, and the API beside it neither.
+    expect(withheldSecrets(["sign-in"], builtin)).not.toEqual(expect.arrayContaining(["AUTH_SESSION_SECRET"]));
+    expect(withheldSecrets(["sign-in"], builtin)).not.toContain("MIKE_AUTH_DATABASE_URL");
+    const beside = { ...builtin, DB_ACCESS_MODE: "user", WORKERS_MODE: "none", SIGN_IN_URL: "http://127.0.0.1:3003" };
+    expect(withheldSecrets(["api"], beside)).toEqual(expect.arrayContaining(["AUTH_SESSION_SECRET", "MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL", "MIKE_DATABASE_URL"]));
   });
 
   it("gives the worker the login for accounts and no other, and the skill sync neither", () => {

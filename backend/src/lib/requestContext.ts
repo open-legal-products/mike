@@ -13,13 +13,6 @@ export type RequestContext = {
   /** The signed-in user's access token for this request. */
   readonly accessToken: string;
   /**
-   * What the storage broker is sent in the token's place, where the database
-   * it asks knows the user by something else (lib/auth/credential.ts). Worked
-   * out when storage is first reached through the broker; left out, the
-   * access token is sent.
-   */
-  readonly storageCredential?: () => string;
-  /**
    * Whether this request reaches the database as its user. requireAuth
    * decides it once per request (lib/requestAccessMode.ts); left out, the
    * process's own DB_ACCESS_MODE applies.

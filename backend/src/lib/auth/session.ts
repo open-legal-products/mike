@@ -5,7 +5,7 @@ import { verifySignInLogin } from "./builtin/betterAuth";
 import { finishMail, unconfirmedAccounts } from "./builtin/links";
 import { landFromGoogle, landFromSaml, samlMetadata } from "./builtin/providers";
 import { createBuiltinSession } from "./builtin/session";
-import { authDriver, sendsAuthMail } from "./driver";
+import { authDriver, sendsAuthMail, signInUrl } from "./driver";
 import type { SessionClient } from "./types";
 
 /**
@@ -13,7 +13,8 @@ import type { SessionClient } from "./types";
  * too (./verify.ts). GoTrue is another service, with its own.
  */
 export async function verifySignIn(): Promise<void> {
-  if (authDriver() !== "builtin") return;
+  // Beside a sign-in process (./driver.ts, signInUrl) that one checks its own.
+  if (authDriver() !== "builtin" || signInUrl()) return;
   await verifySignInLogin();
   if (!sendsAuthMail()) return;
   const waiting = await unconfirmedAccounts();

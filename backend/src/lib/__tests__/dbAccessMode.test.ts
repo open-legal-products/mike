@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { apiRunsWithoutWorkers, dbAccessMode } from "../dbAccessMode";
 import { gateSecret } from "../userDb";
 import { validateRuntimeConfiguration } from "../runtimeConfig";
+import { signInUrl } from "../auth/driver";
+import { withheldSecrets } from "../roleSecrets";
 
 const base = {
   NODE_ENV: "production",
@@ -117,7 +119,19 @@ describe("runtime configuration by database access mode", () => {
     expect(() => validateRuntimeConfiguration({ ...direct, MIKE_USER_DATABASE_URL: "not a url" })).toThrow(
       /MIKE_USER_DATABASE_URL must be a URL/,
     );
-    expect(() => validateRuntimeConfiguration({ ...direct, MIKE_USER_DATABASE_URL: asUser })).not.toThrow();
+    // With workers in the process, account deletion and memory consolidation
+    // reach Supabase Auth's administration from here, whatever the database driver.
+    expect(() => validateRuntimeConfiguration({ ...direct, MIKE_USER_DATABASE_URL: asUser })).toThrow(
+      /SUPABASE_SECRET_KEY is required while this process also runs workers/,
+    );
+    expect(() =>
+      validateRuntimeConfiguration({ ...direct, MIKE_USER_DATABASE_URL: asUser, SUPABASE_SECRET_KEY: "secret" }),
+    ).not.toThrow();
+    // Beside a worker the API has no use for either.
+    const { MIKE_DATABASE_URL: _direct, ...beside } = direct;
+    expect(() =>
+      validateRuntimeConfiguration({ ...beside, MIKE_USER_DATABASE_URL: asUser, WORKERS_MODE: "none" }),
+    ).not.toThrow();
 
     // The built-in sign-in needs no Supabase project at all.
     const builtin = {
@@ -153,6 +167,56 @@ describe("runtime configuration by database access mode", () => {
         MIKE_ACCOUNTS_DATABASE_URL: "postgres://mike_accounts:password@db.example.test:5432/mike",
       }),
     ).toThrow(/MIKE_ACCOUNTS_DATABASE_URL must not be set for the API/);
+  });
+
+  it("an API beside a sign-in process holds nothing that signs anybody in", () => {
+    const { SUPABASE_URL: _url, SUPABASE_PUBLISHABLE_KEY: _key, ...withoutSupabase } = base as Record<string, string>;
+    const login = (name: string) => `postgres://${name}:password@db.example.test:5432/mike`;
+    const api = {
+      ...withoutSupabase,
+      DB_ACCESS_MODE: "user",
+      AUTH_DRIVER: "builtin",
+      WORKERS_MODE: "none",
+      TRUST_PROXY_HOPS: "1",
+      MIKE_USER_DATABASE_URL: login("mike_user"),
+      SIGN_IN_URL: "http://sign-in.internal:3003",
+    };
+    expect(() => validateRuntimeConfiguration(api)).not.toThrow();
+
+    // Neither given to it nor found in what it was started with.
+    const held: Record<string, string> = {
+      MIKE_AUTH_DATABASE_URL: login("mike_auth"),
+      MIKE_ACCOUNTS_DATABASE_URL: login("mike_accounts"),
+      AUTH_SESSION_SECRET: randomBytes(32).toString("hex"),
+      GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET: randomBytes(16).toString("hex"),
+      AUTH_HANDOFF_ENCRYPTION_SECRET: randomBytes(32).toString("hex"),
+    };
+    for (const [name, value] of Object.entries(held)) {
+      const refusal = new RegExp(`${name} must not be set for the API when SIGN_IN_URL is set`);
+      expect(() => validateRuntimeConfiguration({ ...api, [name]: value }), name).toThrow(refusal);
+      expect(() => validateRuntimeConfiguration(api, [name]), name).toThrow(refusal);
+    }
+    expect(() => validateRuntimeConfiguration({ ...api, MIKE_DATABASE_URL: login("mike_app") })).toThrow(
+      /MIKE_DATABASE_URL must not be set for the API/,
+    );
+
+    // It is one arrangement, and says so when asked for another.
+    expect(() => validateRuntimeConfiguration({ ...api, SIGN_IN_URL: "sign-in:3003" })).toThrow(/SIGN_IN_URL/);
+    const needsAll = /SIGN_IN_URL needs AUTH_DRIVER=builtin, the direct database driver and WORKERS_MODE=none/;
+    const { WORKERS_MODE: _mode, ...withWorkers } = api;
+    expect(() => validateRuntimeConfiguration({ ...withWorkers, MIKE_DATABASE_URL: login("mike_app") })).toThrow(needsAll);
+    expect(() =>
+      validateRuntimeConfiguration({ ...base, DB_ACCESS_MODE: "user", WORKERS_MODE: "none", MIKE_USER_DATABASE_URL: login("mike_user"), SIGN_IN_URL: api.SIGN_IN_URL }),
+    ).toThrow(needsAll);
+    const { DB_ACCESS_MODE: _access, MIKE_USER_DATABASE_URL: _user, ...service } = api;
+    // With the mode off it is not read at all: the API signs people in
+    // itself, with everything that takes, and is not started without it.
+    const back = { ...service, MIKE_DATABASE_URL: login("mike_app"), ...held, GOOGLE_SIGN_IN_OAUTH_CLIENT_ID: "client-id" };
+    expect(() => validateRuntimeConfiguration(back)).not.toThrow();
+    expect(signInUrl(back)).toBeNull();
+    expect(signInUrl({ ...back, DB_ACCESS_MODE: "service" })).toBeNull();
+    expect(signInUrl(api)).toBe("http://sign-in.internal:3003");
+    expect(withheldSecrets(["api"], { ...back, WORKERS_MODE: "none" })).toEqual([]);
   });
 
   it("user mode refuses to run background work inline", () => {

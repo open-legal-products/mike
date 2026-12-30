@@ -144,6 +144,16 @@ describe("assertRoleSecrets", () => {
     expect(missingRoleSecrets("worker", { SUPABASE_SECRET_KEY: "service" })).toEqual([]);
   });
 
+  it("asks the sign-in process for the accounts' logins, the session secret and the login requests act on", () => {
+    expect(missingRoleSecrets("sign-in", { AUTH_DRIVER: "builtin", DB_ACCESS_MODE: "user" }).sort()).toEqual([
+      "AUTH_SESSION_SECRET",
+      "MIKE_ACCOUNTS_DATABASE_URL",
+      "MIKE_AUTH_DATABASE_URL",
+      "MIKE_USER_DATABASE_URL",
+      "USER_API_KEYS_ENCRYPTION_SECRET",
+    ]);
+  });
+
   it("asks the roles that read the database for its URL when they connect to it directly", () => {
     const env = { SUPABASE_SECRET_KEY: "service", DATABASE_URL: "owner", DB_DRIVER: " Postgres " };
     for (const role of ["api", "worker", "skill-sync"] as const) {
@@ -165,6 +175,7 @@ describe("processRoles", () => {
     expect(processRoles({ entry: "worker.js", mainThread: true, workersMode: "none" })).toEqual(["worker"]);
     expect(processRoles({ entry: "syncSkills.js", mainThread: true, workersMode: undefined })).toEqual(["skill-sync"]);
     expect(processRoles({ entry: "index.js", mainThread: false, workersMode: undefined })).toEqual(["worker"]);
+    expect(processRoles({ entry: "signIn.js", mainThread: true, workersMode: undefined })).toEqual(["sign-in"]);
   });
 });
 
@@ -221,6 +232,66 @@ describe.skipIf(process.platform === "win32")("scripts/run-role.sh", () => {
     const apiOnly = names(run("serving", { WORKERS_MODE: "none" }).stdout);
     expect(apiOnly).toContain("AUTH_HANDOFF_ENCRYPTION_SECRET");
     expect(apiOnly).not.toContain("MIKE_SKILLS_GITHUB_TOKEN");
+  });
+
+  // One environment file for the three processes of a deployment whose
+  // requests act as their user (docs/deployment.md, "Sign-in as its own
+  // process"): the launcher gives each what its role holds.
+  describe("the three processes of a deployment that signs in elsewhere", () => {
+    const login = (name: string) => `postgres://${name}:password@db/mike`;
+    const shared: NodeJS.ProcessEnv = {
+      DB_ACCESS_MODE: "user",
+      AUTH_DRIVER: "builtin",
+      WORKERS_MODE: "none",
+      SIGN_IN_URL: "http://127.0.0.1:3003",
+      MIKE_DATABASE_URL: login("mike_app"),
+      MIKE_USER_DATABASE_URL: login("mike_user"),
+      MIKE_AUTH_DATABASE_URL: login("mike_auth"),
+      MIKE_ACCOUNTS_DATABASE_URL: login("mike_accounts"),
+      AUTH_SESSION_SECRET: "session",
+      GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET: "google",
+      SMTP_PASSWORD: "mail",
+    };
+    const privileged = ["MIKE_DATABASE_URL", "DATABASE_URL", "SUPABASE_SECRET_KEY", "POSTGRES_PASSWORD"];
+    const signsIn = ["MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL", "AUTH_SESSION_SECRET", "GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET", "AUTH_HANDOFF_ENCRYPTION_SECRET"];
+
+    it("starts the API with the login requests act on and nothing that reads past it or signs anybody in", () => {
+      const api = names(run("serving", shared).stdout);
+      expect(api).toContain("MIKE_USER_DATABASE_URL");
+      expect(api).toContain("SIGN_IN_URL");
+      expect(api).toContain("USER_API_KEYS_ENCRYPTION_SECRET");
+      for (const name of [...privileged, ...signsIn]) expect(api, name).not.toContain(name);
+    });
+
+    it("starts the sign-in process with the accounts' logins and the session secret, and no login to the data", () => {
+      const signIn = names(run("sign-in", shared).stdout);
+      for (const name of ["MIKE_USER_DATABASE_URL", "MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL", "AUTH_SESSION_SECRET", "GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET", "SMTP_PASSWORD", "USER_API_KEYS_ENCRYPTION_SECRET"]) {
+        expect(signIn, name).toContain(name);
+      }
+      for (const name of [...privileged, "ANTHROPIC_API_KEY", "R2_SECRET_ACCESS_KEY", "DOWNLOAD_SIGNING_SECRET", "MIKE_SKILLS_GITHUB_TOKEN"]) {
+        expect(signIn, name).not.toContain(name);
+      }
+    });
+
+    it("starts the worker with the data login and no session secret", () => {
+      const worker = names(run("worker", shared).stdout);
+      expect(worker).toContain("MIKE_DATABASE_URL");
+      expect(worker).toContain("MIKE_ACCOUNTS_DATABASE_URL");
+      for (const name of ["AUTH_SESSION_SECRET", "MIKE_AUTH_DATABASE_URL", "MIKE_USER_DATABASE_URL", "GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET"]) {
+        expect(worker, name).not.toContain(name);
+      }
+    });
+
+    it("leaves an API that signs people in itself its sign-in, and one in service mode everything", () => {
+      const { SIGN_IN_URL: _url, ...itself } = shared;
+      const api = names(run("serving", itself).stdout);
+      for (const name of ["MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL", "AUTH_SESSION_SECRET"]) expect(api, name).toContain(name);
+      expect(api).not.toContain("MIKE_DATABASE_URL");
+
+      const { DB_ACCESS_MODE: _mode, WORKERS_MODE: _workers, ...service } = itself;
+      const whole = names(run("serving", service).stdout);
+      for (const name of ["MIKE_DATABASE_URL", "MIKE_AUTH_DATABASE_URL", "AUTH_SESSION_SECRET"]) expect(whole, name).toContain(name);
+    });
   });
 
   it("runs nothing for a role it does not know", () => {

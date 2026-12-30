@@ -399,7 +399,9 @@ function refuseWithoutSecretKey(res: Response): boolean {
 
 authRouter.post("/setup", asyncRoute(async (req, res) => {
   setOperation("auth.setup");
-  if (refuseWithoutSecretKey(res)) return;
+  // The built-in sign-in makes the first account with its own login for
+  // accounts, which whatever serves this route holds: it needs no secret key.
+  if (authDriver() !== "builtin" && refuseWithoutSecretKey(res)) return;
   const parsed = signupSchema.safeParse(req.body);
   if (!parsed.success) return invalidBody(res, parsed.error.issues);
 
