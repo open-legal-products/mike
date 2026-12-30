@@ -14,6 +14,7 @@ vi.mock("../../../lib/observability/sentry", async (importOriginal) => ({
 
 import { protectInternalErrorResponses } from "../../../middleware/internalErrorResponse";
 import { authRouter } from "../auth.routes";
+import { firstRunSetupNotice } from "../auth.service";
 
 // As app.ts mounts it: behind the sanitizer that rewrites every 5xx body.
 const app = express();
@@ -70,5 +71,23 @@ describe("sign-in routes of an API that holds no secret key", () => {
     expect(response.body).toEqual(REFUSAL);
     expect(sentry.reportError).not.toHaveBeenCalled();
     expect(sentry.reportMessage).not.toHaveBeenCalled();
+  });
+
+  it("answers the login page's options without asking Supabase Auth's administration, and offers no setup it would refuse", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ external: { google: true } }), { status: 200 })));
+    const response = await request(app).get("/auth/options");
+    vi.unstubAllGlobals();
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ setupRequired: false, google: true });
+    expect(sentry.reportError).not.toHaveBeenCalled();
+  });
+
+  it("says once at startup that first-run setup is not offered there", () => {
+    expect(firstRunSetupNotice()).toMatch(/MIKE_FIRST_RUN_SETUP.*cannot offer first-run setup/);
+    vi.stubEnv("SUPABASE_SECRET_KEY", "held-by-this-process");
+    expect(firstRunSetupNotice()).toBeNull();
+    vi.stubEnv("SUPABASE_SECRET_KEY", "");
+    vi.stubEnv("AUTH_DRIVER", "builtin");
+    expect(firstRunSetupNotice()).toBeNull();
   });
 });

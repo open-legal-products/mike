@@ -552,7 +552,10 @@ export async function signInOptions(
   const builtin = authDriver() === "builtin";
   const [google, setupRequired] = await Promise.all([
     builtin ? googleSignIn() !== null : googleSignInEnabled(fetchImpl),
-    instanceSetupAvailable(auth),
+    // An API without the secret key cannot ask Supabase Auth whether anybody
+    // has an account, and refuses POST /auth/setup: it never sends the login
+    // page to a setup it would not serve (firstRunSetupNotice).
+    !builtin && servesWithoutSecretKey() ? false : instanceSetupAvailable(auth),
   ]);
   return {
     google,
@@ -609,6 +612,15 @@ function withQuery(page: string, values: Record<string, string>): string {
  */
 export function servesWithoutSecretKey(env: NodeJS.ProcessEnv = process.env): boolean {
   return dbAccessMode(env) === "user" && apiRunsWithoutWorkers(env) && !env.SUPABASE_SECRET_KEY?.trim();
+}
+
+/**
+ * What to say once at startup where MIKE_FIRST_RUN_SETUP is on and this
+ * process cannot offer it, or null.
+ */
+export function firstRunSetupNotice(env: NodeJS.ProcessEnv = process.env): string | null {
+  if (authDriver() === "builtin" || !firstRunSetupEnabled(env) || !servesWithoutSecretKey(env)) return null;
+  return "[startup] MIKE_FIRST_RUN_SETUP is set, but this process holds no secret key and cannot offer first-run setup (DB_ACCESS_MODE=user, WORKERS_MODE=none): /auth/options answers setupRequired false and POST /auth/setup is refused. Create the first account before switching, or in Supabase Auth itself (docs/deployment.md, \"The first account without the secret key\").";
 }
 
 /** True while first-run setup is enabled and nobody has an account yet. */

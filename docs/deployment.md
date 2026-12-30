@@ -1153,10 +1153,9 @@ container's definition still hold every value, for whoever can read those.
 Not available where the API holds no secret key, because each needs it in a
 request that has no signed-in user, or to write a table users may not:
 
-- with Supabase Auth, first-run account setup (`/auth/setup`) and the
-  sign-in options it reads when first-run setup is enabled: create the
-  first account with the setup step before switching. The built-in
-  sign-in's own process serves both;
+- with Supabase Auth, first-run account setup (`POST /auth/setup`): see
+  [The first account without the secret key](#the-first-account-without-the-secret-key).
+  The built-in sign-in's own process serves it;
 - redeeming the Word add-in's sign-in handoff (`POST /auth/handoff`), so the
   add-in's Google sign-in does not complete;
 - usage totals for model calls made by the API (chat, tabular and memory
@@ -1169,6 +1168,39 @@ the web app and the Word add-in show as such, and not a server error.
 
 Long runs need nothing extra in this arrangement: see "Keeping a long
 run's access".
+
+##### The first account without the secret key
+
+Whether a deployment on Supabase Auth still needs its first account is a
+question for Supabase Auth's administration, which takes the secret key. An
+API that holds none cannot ask it, so with `MIKE_FIRST_RUN_SETUP=true` (the
+`.env.example` default) it does not offer the setup page at all:
+`GET /auth/options` answers `setupRequired: false`, whether or not anybody
+has an account, `POST /auth/setup` is refused as above, and the API says so
+once at startup. The login page then shows the ordinary sign-in form. Make
+the first account one of these ways:
+
+- **Before switching.** Start the deployment once in the default mode
+  (`DB_ACCESS_MODE` unset), open the web app, and create the account on the
+  setup page it shows. Then turn the mode on. An existing deployment that
+  already has accounts needs nothing.
+- **In Supabase Auth itself**, at any time. In the Supabase dashboard:
+  Authentication, Users, Add user, with "Auto Confirm User". Or with the
+  secret key, from a machine that holds it (never the API's environment):
+
+  ```bash
+  curl -X POST "$SUPABASE_URL/auth/v1/admin/users" \
+    -H "apikey: $SUPABASE_SECRET_KEY" -H "Authorization: Bearer $SUPABASE_SECRET_KEY" \
+    -H "Content-Type: application/json" \
+    -d '{"email":"you@example.com","password":"...","email_confirm":true}'
+  ```
+
+  The database makes the account's profile with it.
+- **By ordinary sign-up**, where the deployment sends mail and sign-up is
+  open.
+
+In one process (`WORKERS_MODE=thread` or `inline`) the API holds the secret
+key for its workers, and first-run setup works as in the default mode.
 
 #### Object storage through the storage broker
 

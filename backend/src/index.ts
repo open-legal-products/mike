@@ -20,6 +20,7 @@ import { preloadPiModelLayer } from "./lib/llm/pi/load";
 import { isDesktopBackend } from "./lib/desktop";
 import { redisEnabled } from "./lib/dbq/driver";
 import { enforceDocumentLifecycleMigration } from "./lib/dbq/lifecycleGuard";
+import { firstRunSetupNotice } from "./modules/auth/auth.service";
 import { validateMailConfiguration } from "./lib/mail/settings";
 import { flushRateLimits } from "./lib/rateLimiter";
 import { getAppJobsQueue } from "./lib/queue/appJobsQueue";
@@ -96,6 +97,8 @@ async function validateBootConfiguration(): Promise<void> {
     stage = "auth-driver";
     await verifyAuth();
     await verifySignIn();
+    const setupNotice = firstRunSetupNotice();
+    if (setupNotice) console.log(setupNotice);
   } catch (err) {
     await failBoot(err, stage);
   }
