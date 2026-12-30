@@ -42,6 +42,7 @@ const SAME_FOR_EVERYONE = new Set([
 ]);
 
 type Outcome = { rows: Record<string, unknown>[]; code: null } | { rows: null; code: string; message: string };
+type Step = string | [string, unknown[]];
 
 maybeDescribe("the login requests act on, used directly", () => {
     let stack: RlsStack;
@@ -103,16 +104,13 @@ maybeDescribe("the login requests act on, used directly", () => {
 
     /**
      * What comes of asking a table for rows without an identity that may see
-     * them: a refusal, or no row. A policy's refusal is raised only for a row
-     * the statement's own conditions found, so it would say the row is there;
-     * authz.has_identity answers before it, with nothing. Which of the two an
-     * asker gets depends on the plan and never on the rows (tried below).
+     * them: no row, and no refusal. A refusal raised for a row the statement's
+     * own conditions found would say the row is there, and one raised under
+     * some plans and not others would say what the planner knows of the table.
      */
     const shownNothing = (answer: Outcome, what = "") => {
-        if (answer.code !== null) {
-            expect(answer.code, `${what}: ${answer.message}`).toBe(REFUSED);
-            return;
-        }
+        expect(answer.code, `${what}: ${answer.code === null ? "" : answer.message}`).toBeNull();
+        if (answer.code !== null) return;
         // No row; or a count of none, or a "no" to whether there is one.
         const told = answer.rows.flatMap((row) => Object.values(row)).filter((value) => value !== null && value !== 0 && value !== false);
         expect(told, what).toEqual([]);
@@ -263,10 +261,9 @@ maybeDescribe("the login requests act on, used directly", () => {
         for (const table of tables) {
             if (SAME_FOR_EVERYONE.has(table)) continue;
             const answer = last(await transaction(client, ["set local role authenticated", `select count(*)::int as n from public.${table}`]));
-            if (answer.code === REFUSED) continue;
             seen[table] = answer.code ?? (answer.rows[0].n as number);
         }
-        // A table answers only where no policy asks who is there, and then with nothing.
+        // Every table answers, with nothing.
         expect(Object.entries(seen).filter(([, rows]) => rows !== 0)).toEqual([]);
 
         // Writes and functions are refused the same way.
@@ -422,6 +419,293 @@ maybeDescribe("the login requests act on, used directly", () => {
             }
         }
         expect(sql(`select name from public.projects where id = '${project}'`)).toBe("Alice only");
+    });
+
+    // The policies used to refuse by raising, and Postgres works out
+    // `(select authz.uid())` before any row wherever it is the key of an index
+    // scan or of a join, and per row elsewhere. Refused under those plans and
+    // shown nothing under the rest: which it would be was the planner's
+    // choice, made from the table's statistics and the statement's constants,
+    // so the difference said something about rows the asker may not see (an
+    // owner with many rows is read by a sequential scan, one with none by the
+    // index). Policies now ask authz.row_uid(), and no plan refuses.
+    const PLANS = [
+        [],
+        ["set local enable_seqscan = off"],
+        ["set local enable_seqscan = off", "set local enable_indexscan = off"],
+        ["set local enable_seqscan = off", "set local enable_bitmapscan = off", "set local enable_indexonlyscan = off"],
+        ["set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local enable_indexonlyscan = off"],
+        ["set local enable_seqscan = off", "set local enable_nestloop = off", "set local enable_mergejoin = off"],
+        ["set local enable_seqscan = off", "set local enable_hashjoin = off", "set local enable_nestloop = off"],
+        ["set local enable_seqscan = off", "set local enable_hashjoin = off", "set local enable_mergejoin = off"],
+        ["set local enable_nestloop = off", "set local enable_mergejoin = off"],
+    ];
+    /** Nobody at all, and a session good for its own profile only. */
+    const withoutIdentity = async (label: string): Promise<Array<[string, Step[], string]>> => {
+        const owing = await stack.createUser(label);
+        sql(`insert into public.user_profiles (user_id, email) values ('${owing.id}', '${owing.email}') on conflict (user_id) do nothing`);
+        addVerifiedFactor(owing);
+        sql(`update public.user_profiles set mfa_on_login = true where user_id = '${owing.id}'`);
+        const limited = databaseIdentity(owing.token);
+        return [
+            ["no session", ["set local role authenticated"], "direct access to the database is not allowed"],
+            ["a limited session", [
+                "set local role authenticated",
+                ["select authz.begin_request($1, $2, 'GET', '/user_profiles')", [limited.scheme, limited.credential]],
+            ], "mfa_verification_required"],
+        ];
+    };
+    const told = (answer: Outcome) =>
+        answer.code !== null
+            ? `${answer.code}: ${answer.message}`
+            : JSON.stringify(answer.rows.flatMap((row) => Object.values(row)).filter((value) => value !== null && value !== 0 && value !== false));
+
+    it("is told the same nothing whichever way the planner goes about it, before and after it has counted the rows", async () => {
+        const client = await connect();
+        const absent = randomUUID();
+        sql(`insert into public.user_profiles (user_id, email) values ('${alice.id}', '${alice.email}') on conflict (user_id) do nothing`);
+        const folder = sql(`insert into public.library_folders (user_id, name) values ('${alice.id}', 'Alice folder') returning id`).split("\n")[0];
+        const org = sql(`insert into public.organizations (name, kind) values ('Alice and company', 'team') returning id`).split("\n")[0];
+        sql(`insert into public.org_members (org_id, user_id, role) values ('${org}', '${alice.id}', 'owner');
+             insert into public.audit_events (user_id, action) values ('${alice.id}', 'login.oracle')`);
+        const questions = (user: string, row: string, organization: string) => [
+            // The policy's own key.
+            `select count(*)::int as n from public.library_folders where user_id = '${user}'`,
+            `select id from public.library_folders where id = '${row}'`,
+            `select exists (select 1 from public.audit_events where user_id = '${user}') as found`,
+            `select user_id from public.user_profiles where user_id = '${user}'`,
+            // An organization's rows, by the list of the asker's organizations.
+            `select count(*)::int as n from public.org_members where org_id = '${organization}'`,
+            `select id from public.organizations where id = '${organization}'`,
+            // Joins, on that key and on another: a hash's build, a merge's sort, a nested loop's inner scan.
+            `select count(*)::int as n from public.library_folders f join public.library_folders g on g.parent_folder_id = f.id where f.user_id = '${user}'`,
+            `select count(*)::int as n from public.library_folders f join public.audit_events e on e.project_id = f.id where f.id = '${row}'`,
+            `select count(*)::int as n from public.library_folders f join public.org_members m using (user_id) where m.org_id = '${organization}'`,
+            `select v.id from (values ('${user}'::uuid)) v(id) join public.user_profiles p on p.user_id = v.id`,
+            // A subquery asked once, one asked per row, and one a column is looked up in.
+            `select (select count(*)::int from public.audit_events where user_id = '${user}') as n`,
+            `select v.id from (values ('${user}'::uuid)) v(id) where exists (select 1 from public.library_folders f where f.user_id = v.id)`,
+            `select count(*)::int as n from public.library_folders where user_id in (select user_id from public.org_members where org_id = '${organization}')`,
+            // Changes and removals, with what they return.
+            `update public.library_folders set name = 'taken' where user_id = '${user}' returning id`,
+            `delete from public.library_folders where id = '${row}' returning id`,
+            `update public.user_profiles set organisation = 'taken' where user_id = '${user}' returning user_id`,
+        ];
+        const there = questions(alice.id, folder, org);
+        const notThere = questions(absent, absent, absent);
+        const other = databaseIdentity(bob.token);
+        const askers: Array<[string, Step[], boolean]> = [
+            ...(await withoutIdentity("login-plans-owing")).map(([who, opening]): [string, Step[], boolean] => [who, opening, false]),
+            ["another user", ["set local role authenticated", ["select authz.begin_request($1, $2, 'GET', '/projects')", [other.scheme, other.credential]]], true],
+        ];
+        const plansSeen: string[] = [];
+        const chosen: Record<string, string[]> = {};
+        // By user and question: what each was told, under every plan and both sets of statistics.
+        const answers = new Map<string, Set<string>>();
+        try {
+            for (const statistics of ["as created", "counted"]) {
+                if (statistics === "counted") {
+                    // Enough of Alice's rows that the planner reads all of hers in
+                    // order and looks anybody else's up by the index.
+                    sql(`insert into public.library_folders (user_id, name) select '${alice.id}', 'Folder ' || n from generate_series(1, 3000) n;
+                         insert into public.audit_events (user_id, action) select '${alice.id}', 'login.oracle' from generate_series(1, 3000);
+                         analyze public.library_folders; analyze public.audit_events; analyze public.org_members; analyze public.user_profiles`);
+                }
+                for (const [who, opening, signedIn] of askers) {
+                    for (const plan of PLANS) {
+                        for (const [index, question] of there.entries()) {
+                            const what = `${who}, ${statistics}, ${plan.join("; ") || "the planner's choice"}: ${question}`;
+                            const found = told(last(await transaction(client, [...opening, ...plan, question])));
+                            const missing = told(last(await transaction(client, [...opening, ...plan, notThere[index]])));
+                            expect(found, what).toBe(missing);
+                            // Bob has an identity, and neither her rows nor any like them.
+                            expect(found, what).toBe("[]");
+                            const key = `${who}: ${index}`;
+                            answers.set(key, (answers.get(key) ?? new Set()).add(found).add(missing));
+                            if (signedIn) continue;
+                            for (const asked of [question, notThere[index]]) {
+                                const shape = last(await transaction(client, [...opening, ...plan, `explain (costs off) ${asked}`]));
+                                const text = (shape.rows ?? []).map((row) => row["QUERY PLAN"]).join("\n");
+                                plansSeen.push(text);
+                                if (plan.length === 0) (chosen[`${statistics}: ${index}`] ??= []).push(text.replaceAll(alice.id, "?").replaceAll(absent, "?"));
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            sql(`delete from public.library_folders where user_id = '${alice.id}';
+                 delete from public.audit_events where user_id = '${alice.id}' and action = 'login.oracle';
+                 delete from public.organizations where id = '${org}';
+                 analyze public.library_folders; analyze public.audit_events`);
+        }
+        expect([...answers.values()].filter((said) => said.size !== 1)).toEqual([]);
+
+        // The plans that refused were among those tried: the policy's key as an
+        // index's, known before any row; the same folded into a condition that
+        // is checked once; and each kind of join.
+        const all = plansSeen.join("\n");
+        for (const part of [
+            /Index Cond: \(user_id = \(InitPlan \d+\)\.col1\)/,
+            /One-Time Filter: \(\(InitPlan \d+\)\.col1 = /,
+            /Index Cond: \(+id = ANY \(\(InitPlan \d+\)\.col1\)\)/,
+            /Bitmap Index Scan/,
+            /Hash Join/,
+            /Merge Join/,
+            /Nested Loop/,
+        ]) {
+            expect(all, String(part)).toMatch(part);
+        }
+        // And left to itself the planner goes about an id that has rows another
+        // way from one that has none, once it has counted them.
+        const [hers, nobodys] = chosen["counted: 0"];
+        expect(hers).not.toBe(nobodys);
+        expect(sql(`select name from public.projects where id = '${project}'`)).toBe("Alice only");
+    }, 240_000);
+
+    // The same of every table the signed-in role may read, by every column an
+    // index of it begins with: what the role is given later is tried too.
+    it("is refused by no table and shown no row of any, by any index of it", async () => {
+        const client = await connect();
+        const indexed = sql(
+            `select distinct c.relname || '|' || a.attname || '|' || format_type(a.atttypid, null) || '|' ||
+                    coalesce((select min(u.attname) from pg_attribute u
+                              where u.attrelid = c.oid and u.attnum > 0 and not u.attisdropped
+                                and has_column_privilege('authenticated', c.oid, u.attnum, 'update')), '') || '|' ||
+                    has_table_privilege('authenticated', c.oid, 'delete')
+             from pg_class c join pg_namespace n on n.oid = c.relnamespace
+             join pg_index i on i.indrelid = c.oid and i.indkey[0] <> 0
+             join pg_attribute a on a.attrelid = c.oid and a.attnum = i.indkey[0]
+             where n.nspname = 'public' and c.relkind in ('r', 'p')
+               and has_any_column_privilege('authenticated', c.oid, 'select')
+             order by 1`,
+        ).split("\n").filter(Boolean).map((line) => line.split("|"));
+        expect(indexed.length).toBeGreaterThan(100);
+        const literal: Record<string, string> = {
+            uuid: `'${project}'::uuid`,
+            text: "'x'::text",
+            "timestamp with time zone": "now()",
+            boolean: "true",
+            integer: "0",
+            bigint: "0::bigint",
+            date: "current_date",
+        };
+        const askers = await withoutIdentity("login-tables-owing");
+        const plans = [PLANS[0], PLANS[1], PLANS[3], PLANS[5], PLANS[6]];
+        const untried = new Set<string>();
+        const wrong: string[] = [];
+        for (const [table, column, type, updatable, deletable] of indexed) {
+            const value = literal[type];
+            if (!value) {
+                untried.add(type);
+                continue;
+            }
+            const from = `public.${table}`;
+            const statements = [
+                `select count(*)::int as n from ${from} where ${column} = ${value}`,
+                `select 1 as one from (values (${value})) v(x) join ${from} t on t.${column} = v.x`,
+                `select count(*)::int as n from ${from} a join ${from} b using (${column})`,
+                `select count(*)::int as n from ${from} where ${column} in (select ${column} from ${from})`,
+                ...(updatable ? [`update ${from} set ${updatable} = ${updatable} where ${column} = ${value} returning 1 as one`] : []),
+                ...(deletable === "true" ? [`delete from ${from} where ${column} = ${value} returning 1 as one`] : []),
+            ];
+            for (const [who, opening] of askers) {
+                // Its own row of these two is what a limited session is for.
+                if (who === "a limited session" && ["user_profiles", "user_router_models"].includes(table)) continue;
+                for (const plan of plans) {
+                    for (const statement of statements) {
+                        const said = told(last(await transaction(client, [...opening, ...plan, statement])));
+                        if (said !== "[]") wrong.push(`${who}, ${plan.join("; ")}: ${statement}: ${said}`);
+                    }
+                }
+            }
+        }
+        expect(wrong).toEqual([]);
+        // An index that begins with a list or a document: nothing is looked up by one.
+        expect([...untried].sort()).toEqual(["jsonb", "text[]"]);
+    }, 600_000);
+
+    // Adding a row is not a question about rows, and is refused. But a trigger
+    // looks up the project or organization the row names before any policy is
+    // asked, and a policy's WITH CHECK is asked before request_has_identity:
+    // "Project not found" against a refusal said whether the project was there.
+    // The refusal now comes first, and is authz.uid()'s own.
+    it("is refused the same way for adding a row, whatever the row names", async () => {
+        const client = await connect();
+        const absent = randomUUID();
+        const document = sql(`insert into public.documents (user_id, project_id) values ('${alice.id}', '${project}') returning id`).split("\n")[0];
+        const org = sql(`insert into public.organizations (name, kind) values ('Alice and partners', 'team') returning id`).split("\n")[0];
+        sql(`insert into public.org_members (org_id, user_id, role) values ('${org}', '${alice.id}', 'owner');
+             insert into public.user_profiles (user_id, email) values ('${alice.id}', '${alice.email}') on conflict (user_id) do nothing`);
+        const adding = (owner: string, inProject: string, inOrg: string, id: string) => [
+            `insert into public.documents (user_id, project_id) values ('${owner}', '${inProject}')`,
+            `insert into public.chats (user_id, project_id) values ('${owner}', '${inProject}')`,
+            `insert into public.tabular_reviews (user_id, project_id, title) values ('${owner}', '${inProject}', 'made')`,
+            `insert into public.skills (user_id, org_id, title, type) values ('${owner}', '${inOrg}', 'made', 'assistant')`,
+            `insert into public.chats (user_id, org_id) values ('${owner}', '${inOrg}')`,
+            // An id that is taken, and an account that has its row already.
+            `insert into public.documents (id, user_id) values ('${id}', '${owner}')`,
+            `insert into public.documents (id, user_id) values ('${id}', '${owner}') on conflict (id) do nothing returning id`,
+            `insert into public.documents (id, user_id) values ('${id}', '${owner}') on conflict (id) do update set status = 'taken' returning id`,
+            `insert into public.user_profiles (user_id) values ('${owner}')`,
+            `insert into public.user_profiles (user_id) values ('${owner}') on conflict (user_id) do update set organisation = 'taken' returning user_id`,
+            // Rows read from what the statement may not see, and a merge that would add one.
+            `insert into public.documents (user_id, project_id) select p.user_id, p.id from public.projects p where p.id = '${inProject}'`,
+            `merge into public.documents d using (values ('${inProject}'::uuid)) v(id) on d.project_id = v.id
+               when not matched then insert (user_id, project_id) values ('${owner}', v.id)`,
+        ];
+        try {
+            for (const [who, opening, refusal] of await withoutIdentity("login-adding-owing")) {
+                const there = adding(alice.id, project, org, document);
+                const notThere = adding(absent, absent, absent, absent);
+                for (const [index, statement] of there.entries()) {
+                    for (const tried of [statement, notThere[index]]) {
+                        expect(told(last(await transaction(client, [...opening, tried]))), `${who}: ${tried}`).toBe(`${REFUSED}: ${refusal}`);
+                    }
+                }
+                // A merge that only changes what is there finds nothing there, like an update.
+                for (const inProject of [project, absent]) {
+                    const merged = last(await transaction(client, [
+                        ...opening,
+                        `merge into public.documents d using (values ('${inProject}'::uuid)) v(id) on d.project_id = v.id
+                           when matched then update set status = 'taken'`,
+                    ]));
+                    expect(told(merged), who).toBe("[]");
+                }
+            }
+            expect(sql(`select status from public.documents where id = '${document}'`)).not.toBe("taken");
+            expect(sql(`select count(*) from public.documents where project_id = '${project}'`)).toBe("1");
+        } finally {
+            sql(`delete from public.documents where id = '${document}'; delete from public.organizations where id = '${org}'`);
+        }
+    });
+
+    // What a policy asks before any row is reached answers nobody, quietly;
+    // asked for outright, who is there is still refused by name.
+    it("answers a policy with nobody where it refuses everything else", async () => {
+        const client = await connect();
+        for (const [who, opening, refusal] of await withoutIdentity("login-quiet-owing")) {
+            const quiet = last(await transaction(client, [
+                ...opening,
+                `select authz.row_uid() as uid, authz.row_uid('/projects') as elsewhere, authz.row_email() as email, authz.has_identity() as known,
+                        (select count(*)::int from authz.org_ids()) as orgs, (select count(*)::int from authz.deleted_owned_org_ids()) as deleted`,
+            ]));
+            expect(quiet.rows, who).toEqual([{ uid: null, elsewhere: null, email: "", known: false, orgs: 0, deleted: 0 }]);
+            for (const asked of [
+                "select authz.uid()",
+                "select authz.uid_in('/projects')",
+                "select authz.email()",
+                "select authz.caller_uid(null, true)",
+                `select authz.actor_is('${alice.id}'::uuid)`,
+                "select * from authz.chat_ids()",
+                `select * from public.get_projects_overview('${alice.id}', '${alice.email}')`,
+            ]) {
+                expect(told(last(await transaction(client, [...opening, asked]))), `${who}: ${asked}`).toBe(`${REFUSED}: ${refusal}`);
+            }
+        }
+        // To a session with an identity the two forms are one.
+        const whole = last(await transaction(client, [...opening(bob), "select authz.row_uid() as quiet, authz.uid() as loud, authz.row_email() = authz.email() as same_address"]));
+        expect(whole.rows).toEqual([{ quiet: bob.id, loud: bob.id, same_address: true }]);
     });
 
     // authz.uid() believes a note wherever it finds a good one, without asking
@@ -597,7 +881,6 @@ maybeDescribe("the login requests act on, used directly", () => {
         sql(`update public.user_profiles set account_deletion_requested_at = now() where user_id = '${leaving.id}'`);
         sql(`insert into public.user_router_models (user_id, router, model_id) values ('${owing.id}', 'openrouter', 'owing/model'), ('${alice.id}', 'openrouter', 'alice/model')`);
 
-        type Step = string | [string, unknown[]];
         const saying = async (user: RlsUser, method: string, path: string, ...then: Step[]) => {
             const { scheme, credential } = databaseIdentity(user.token);
             return transaction(client, [
@@ -756,10 +1039,9 @@ maybeDescribe("the login requests act on, used directly", () => {
         // The two tables a limited note may read its own row of are the only policies that take one.
         expect(sql(`
             select coalesce(string_agg(tablename || ':' || policyname, ', ' order by tablename), '')
-            from pg_policies where coalesce(qual, '') || coalesce(with_check, '') like '%uid_in(%'`))
+            from pg_policies where coalesce(qual, '') || coalesce(with_check, '') ~ 'authz[.](row_uid|uid_in)[(][^)]'`))
             .toBe("user_profiles:user_profiles_select_own, user_router_models:user_router_models_select_own");
 
-        type Step = string | [string, unknown[]];
         const saying = async (user: RlsUser, path: string, ...then: Step[]) => {
             const { scheme, credential } = databaseIdentity(user.token);
             return transaction(client, [
