@@ -1,11 +1,12 @@
 import { Request, Response, NextFunction } from "express";
 import type { ParamsFlatDictionary } from "express-serve-static-core";
+import { brokerCredential } from "../lib/auth/credential";
 import { confirmedEmail } from "../lib/auth/confirmedEmail";
 import { authDriver } from "../lib/auth/driver";
 import { createRequestAuth } from "../lib/auth/request";
 import type { AuthUser, RequestAuth } from "../lib/auth/types";
 import { createServerSupabase, type Db } from "../lib/supabase";
-import { createUserSupabase } from "../lib/userDb";
+import { createUserDb } from "../lib/userDb";
 import { syncProfileEmail } from "../lib/userLookup";
 import { sendInternalError, sendUpstreamUnavailable } from "../lib/httpError";
 import { authErrorShape, isAuthUpstreamFailure } from "../lib/authUpstream";
@@ -17,7 +18,7 @@ import { devLog, isDev } from "../lib/log";
 import { AppError } from "../lib/appError";
 import { runWithRequestContext } from "../lib/requestContext";
 import { tokenLastingForRuns, type RefreshableSession } from "../lib/runAccessToken";
-import { streamRunDeadlines, userModeRefusals } from "../lib/runtimeConfig";
+import { streamRunDeadlines } from "../lib/runtimeConfig";
 import { requestsActAsUser, resolveRequestAccessMode } from "../lib/requestAccessMode";
 import {
   reportError,
@@ -317,14 +318,6 @@ export async function requireAuth(
   let actsAsUser: boolean;
   try {
     actsAsUser = (await resolveRequestAccessMode(user.id)) === "user";
-    // A deployment's own resolver may answer `user` where the mode cannot
-    // work (the direct driver, the built-in sign-in); startup only checks
-    // DB_ACCESS_MODE.
-    if (actsAsUser && userModeRefusals().length > 0) {
-      throw new Error(
-        "A request was moved to DB_ACCESS_MODE=user on a deployment that cannot serve it: the mode needs the Supabase database driver and Supabase Auth",
-      );
-    }
   } catch (error) {
     sendInternalError(
       res,
@@ -350,7 +343,7 @@ export async function requireAuth(
       );
     }
     try {
-      db = createUserSupabase(token);
+      db = createUserDb(token);
     } catch (error) {
       sendInternalError(
         res,
@@ -449,7 +442,7 @@ export async function requireAuth(
   }
   // The rest of the request runs with the user's token in context, so that
   // storage calls reach the storage broker as this user (lib/requestContext).
-  runWithRequestContext({ accessToken: token, actsAsUser }, () => next());
+  runWithRequestContext({ accessToken: token, storageCredential: () => brokerCredential(token), actsAsUser }, () => next());
 }
 
 export async function requireMfaIfEnrolled(

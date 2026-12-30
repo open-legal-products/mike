@@ -247,6 +247,7 @@ describe("storage broker", () => {
   it("grants the broker the storage keys, the signing secret and the user path, never the database key", () => {
     expect(secretsForRole("storage-broker")).toEqual([
       "DOWNLOAD_SIGNING_SECRET",
+      "MIKE_USER_DATABASE_URL",
       "R2_ACCESS_KEY_ID",
       "R2_SECRET_ACCESS_KEY",
       "S3_ACCESS_KEY_ID",
@@ -313,5 +314,9 @@ describe("storage broker", () => {
     expect(processRoles({ entry: "storageBroker.js", mainThread: true, workersMode: undefined })).toEqual(["storage-broker"]);
     expect(parseRoles("storage-broker")).toEqual(["storage-broker"]);
     expect(missingRoleSecrets("storage-broker", {})).toEqual(["DOWNLOAD_SIGNING_SECRET", "SUPABASE_GATE_SECRET"]);
+    // Asking the database directly, it has a login in the gate secret's place.
+    expect(missingRoleSecrets("storage-broker", { MIKE_USER_DATABASE_URL: "postgres://mike_user:x@db/mike" })).toEqual(["DOWNLOAD_SIGNING_SECRET"]);
+    expect(secretsForRole("storage-broker")).not.toContain("MIKE_DATABASE_URL");
+    expect(secretsForRole("worker")).not.toContain("MIKE_USER_DATABASE_URL");
   });
 });

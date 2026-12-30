@@ -1,4 +1,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { databaseIdentity } from "./auth/credential";
+import { createUserDirectDb } from "./db/userLogin";
+import { databaseDriver } from "./db/driver";
 import { createServerSupabase, type Db } from "./supabase";
 import { supabaseSessionConfiguration } from "./runtimeConfig";
 import { GATE_SECRET_MIN_LENGTH, dbAccessMode } from "./dbAccessMode";
@@ -49,6 +52,22 @@ export function createUserSupabase(token: string): Db {
     accessToken: async () => token,
     global: { headers: { [GATE_HEADER]: gateSecret() } },
   }) as unknown as Db;
+}
+
+/**
+ * The database handle of one signed-in user's request, whichever driver the
+ * deployment uses. Either way the database is given the user's own token and
+ * decides by it; this process has no credential that reads another user's
+ * rows on the path a request takes.
+ *
+ * On the direct driver the token goes to authz.begin_request with every
+ * statement (lib/db/postgres/pool.ts), in the form lib/auth/credential.ts
+ * gives it.
+ */
+export function createUserDb(token: string): Db {
+  if (databaseDriver() !== "postgres") return createUserSupabase(token);
+  if (!token) throw new Error("createUserDb requires an access token");
+  return createUserDirectDb(databaseIdentity(token));
 }
 
 let cachedAuthClient:

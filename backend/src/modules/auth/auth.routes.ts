@@ -29,7 +29,7 @@ import {
 } from "../../lib/disposableEmail";
 import { reportError, setOperation } from "../../lib/observability/sentry";
 import { requestOriginIsWordAddin } from "../../lib/origins";
-import { createUserSupabase } from "../../lib/userDb";
+import { createUserDb } from "../../lib/userDb";
 import { requestsActAsUser } from "../../lib/requestAccessMode";
 import { apiRunsWithoutWorkers } from "../../lib/dbAccessMode";
 import { requireAuth } from "../../middleware/auth";
@@ -547,7 +547,7 @@ authRouter.post("/exchange", asyncRoute(async (req, res) => {
         // stored as its own user rather than with the secret key.
         db:
           requestsActAsUser()
-            ? createUserSupabase(data.session.access_token)
+            ? createUserDb(data.session.access_token)
             : undefined,
       });
       res.json({ handoffTicket });

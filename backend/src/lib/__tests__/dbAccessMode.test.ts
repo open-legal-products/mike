@@ -1,7 +1,8 @@
+import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { apiRunsWithoutWorkers, dbAccessMode } from "../dbAccessMode";
 import { gateSecret } from "../userDb";
-import { userModeRefusals, validateRuntimeConfiguration } from "../runtimeConfig";
+import { validateRuntimeConfiguration } from "../runtimeConfig";
 
 const base = {
   NODE_ENV: "production",
@@ -105,35 +106,53 @@ describe("runtime configuration by database access mode", () => {
     ).not.toThrow();
   });
 
-  it("user mode is refused on the direct driver and with the built-in sign-in", () => {
-    const user = {
-      ...base,
+  it("user mode on the direct driver asks for the login requests act on, not for the gate", () => {
+    const { SUPABASE_URL: _url, SUPABASE_PUBLISHABLE_KEY: _key, ...withoutSupabase } = base as Record<string, string>;
+    const data = "postgres://mike_app:password@db.example.test:5432/mike";
+    const asUser = "postgres://mike_user:password@db.example.test:5432/mike";
+    const direct = { ...base, DB_ACCESS_MODE: "user", MIKE_DATABASE_URL: data };
+
+    // Supabase Auth on the direct driver: no gate secret, since nothing goes through PostgREST.
+    expect(() => validateRuntimeConfiguration(direct)).toThrow(/MIKE_USER_DATABASE_URL is required/);
+    expect(() => validateRuntimeConfiguration({ ...direct, MIKE_USER_DATABASE_URL: "not a url" })).toThrow(
+      /MIKE_USER_DATABASE_URL must be a URL/,
+    );
+    expect(() => validateRuntimeConfiguration({ ...direct, MIKE_USER_DATABASE_URL: asUser })).not.toThrow();
+
+    // The built-in sign-in needs no Supabase project at all.
+    const builtin = {
+      ...withoutSupabase,
       DB_ACCESS_MODE: "user",
-      SUPABASE_GATE_SECRET: "g".repeat(64),
-      SUPABASE_SECRET_KEY: "secret",
+      AUTH_DRIVER: "builtin",
+      AUTH_SESSION_SECRET: randomBytes(32).toString("hex"),
+      TRUST_PROXY_HOPS: "1",
+      MIKE_DATABASE_URL: data,
+      MIKE_USER_DATABASE_URL: asUser,
+      MIKE_AUTH_DATABASE_URL: "postgres://mike_auth:password@db.example.test:5432/mike",
+      MIKE_ACCOUNTS_DATABASE_URL: "postgres://mike_accounts:password@db.example.test:5432/mike",
     };
-    const direct = "postgres://mike_app:password@db.example.test:5432/mike";
-    const needsDriver = /DB_ACCESS_MODE=user needs the Supabase database driver/;
-    const needsAuth = /DB_ACCESS_MODE=user needs Supabase Auth/;
-    expect(() => validateRuntimeConfiguration(user)).not.toThrow();
+    expect(() => validateRuntimeConfiguration(builtin)).not.toThrow();
 
-    // Named, or chosen by the connection string alone.
+    // With workers in the process it still needs the runtime role's connection.
+    const { MIKE_DATABASE_URL: _data, ...alone } = builtin;
+    expect(() => validateRuntimeConfiguration(alone)).toThrow(
+      /MIKE_DATABASE_URL is required while this process also runs workers/,
+    );
+    // Without them it must not have it, and keeps the sign-in's own logins.
+    expect(() => validateRuntimeConfiguration({ ...alone, WORKERS_MODE: "none" })).not.toThrow();
+    expect(() => validateRuntimeConfiguration({ ...builtin, WORKERS_MODE: "none" })).toThrow(
+      /MIKE_DATABASE_URL must not be set for the API/,
+    );
+    expect(() => validateRuntimeConfiguration({ ...alone, WORKERS_MODE: "none" }, ["MIKE_DATABASE_URL"])).toThrow(
+      /MIKE_DATABASE_URL must not be set for the API/,
+    );
+    // Supabase Auth has no such logins to keep.
     expect(() =>
-      validateRuntimeConfiguration({ ...user, DB_DRIVER: "postgres", MIKE_DATABASE_URL: direct }),
-    ).toThrow(needsDriver);
-    expect(() => validateRuntimeConfiguration({ ...user, MIKE_DATABASE_URL: direct })).toThrow(needsDriver);
-    expect(userModeRefusals({ MIKE_DATABASE_URL: direct, DB_DRIVER: "supabase" })).toEqual([]);
-
-    const builtin = { ...user, DB_DRIVER: "postgres", MIKE_DATABASE_URL: direct, AUTH_DRIVER: "builtin" };
-    expect(() => validateRuntimeConfiguration(builtin)).toThrow(needsDriver);
-    expect(() => validateRuntimeConfiguration(builtin)).toThrow(needsAuth);
-    expect(userModeRefusals({ AUTH_DRIVER: " Builtin " })).toHaveLength(1);
-
-    // The same deployments start as they always did with the mode left out.
-    const { DB_ACCESS_MODE: _mode, SUPABASE_GATE_SECRET: _gate, ...service } = user;
-    expect(() =>
-      validateRuntimeConfiguration({ ...service, DB_DRIVER: "postgres", MIKE_DATABASE_URL: direct }),
-    ).not.toThrow();
+      validateRuntimeConfiguration({
+        ...base, DB_ACCESS_MODE: "user", WORKERS_MODE: "none", MIKE_USER_DATABASE_URL: asUser,
+        MIKE_ACCOUNTS_DATABASE_URL: "postgres://mike_accounts:password@db.example.test:5432/mike",
+      }),
+    ).toThrow(/MIKE_ACCOUNTS_DATABASE_URL must not be set for the API/);
   });
 
   it("user mode refuses to run background work inline", () => {

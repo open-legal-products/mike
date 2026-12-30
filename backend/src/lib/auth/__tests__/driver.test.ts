@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const database = vi.hoisted(() => ({ version: vi.fn(), column: vi.fn(), accountsLogin: vi.fn() }));
+const database = vi.hoisted(() => ({ version: vi.fn(), column: vi.fn(), accountsLogin: vi.fn(), accountsVersion: vi.fn() }));
 vi.mock("../../db", () => ({
   createDb: () => ({
     rpc: async (name: string) => (expect(name).toBe("builtin_auth_version"), database.version()),
     from: (table: string) => ({ select: (column: string) => ({ limit: async () => database.column(`${table}.${column}`) }) }),
   }),
 }));
-vi.mock("../builtin/admin", () => ({ verifyAccountsLogin: database.accountsLogin }));
+vi.mock("../builtin/admin", () => ({
+  verifyAccountsLogin: database.accountsLogin,
+  accountsLoginDb: () => ({ rpc: async (name: string) => (expect(name).toBe("builtin_auth_version"), database.accountsVersion()) }),
+}));
 
 import { missingRoleSecrets, withheldSecrets } from "../../roleSecrets";
 import { validateRuntimeConfiguration, validateWorkerConfiguration } from "../../runtimeConfig";
@@ -185,6 +188,28 @@ describe("the startup check of whose accounts the database has", () => {
       message: expect.stringContaining(message),
       configurationReasons: { AUTH_DRIVER: "invalid" },
     });
+  });
+
+  it("asks what it can of an API that acts as its users and was not given the runtime role's connection", async () => {
+    vi.stubEnv("DB_ACCESS_MODE", "user");
+    vi.stubEnv("WORKERS_MODE", "none");
+    vi.stubEnv("MIKE_DATABASE_URL", "");
+    vi.stubEnv("MIKE_USER_DATABASE_URL", "postgres://mike_user:a-fourth-password@db:5432/mike");
+    // The version, on the login for accounts; the column is the worker's to check.
+    database.accountsVersion.mockResolvedValue({ data: 8, error: null });
+    await expect(verifyAuth()).resolves.toBeUndefined();
+    expect(database.accountsLogin).toHaveBeenCalledOnce();
+    expect(database.version).not.toHaveBeenCalled();
+    expect(database.column).not.toHaveBeenCalled();
+    database.accountsVersion.mockResolvedValue({ data: 7, error: null });
+    await expect(verifyAuth()).rejects.toMatchObject({ code: "configuration_invalid", message: expect.stringContaining("version 7") });
+
+    // With Supabase Auth it has no login that could ask.
+    vi.stubEnv("AUTH_DRIVER", "supabase");
+    database.accountsVersion.mockClear();
+    await expect(verifyAuth()).resolves.toBeUndefined();
+    expect(database.accountsVersion).not.toHaveBeenCalled();
+    expect(database.version).not.toHaveBeenCalled();
   });
 
   it("asks nothing where Supabase is reached through its API", async () => {

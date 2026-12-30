@@ -8,6 +8,9 @@ import { app } from "./app";
 import { finishSignInMail, verifySignIn } from "./lib/auth/session";
 import { verifyAuth } from "./lib/auth/verify";
 import { closeDb, verifyDatabase } from "./lib/db";
+import { databaseDriver } from "./lib/db/driver";
+import { verifyUserLogin } from "./lib/db/userLogin";
+import { dbAccessMode } from "./lib/dbAccessMode";
 import { createServerSupabase } from "./lib/supabase";
 import { preloadDesktopJournal, recoverDesktopChatTurns } from "./modules/chat/chat.service";
 import { preloadPiModelLayer } from "./lib/llm/pi/load";
@@ -77,6 +80,8 @@ async function validateBootConfiguration(): Promise<void> {
     }
     stage = "database-role";
     await verifyDatabase();
+    // The login requests act on, before the sign-in's own are compared with it.
+    if (dbAccessMode() === "user" && databaseDriver() === "postgres") await verifyUserLogin();
     stage = "auth-driver";
     await verifyAuth();
     await verifySignIn();

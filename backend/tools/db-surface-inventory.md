@@ -7,10 +7,10 @@ Counts are call sites in non-test `backend/src`. A helper that runs one query fo
 - Handle members: `from` 675, `rpc` 204
 - Verbs (764): `delete` 87, `insert` 41, `select` 494, `update` 127, `upsert` 15
 - Filters (1181): `eq` 854, `filter` 10, `gt` 8, `gte` 3, `ilike` 1, `in` 160, `is` 71, `lt` 21, `lte` 7, `neq` 12, `not` 20, `or` 14
-- Modifiers (336): `limit` 32, `maybeSingle` 142, `order` 68, `range` 12, `single` 81, `throwOnError` 1
+- Modifiers (334): `limit` 32, `maybeSingle` 140, `order` 68, `range` 12, `single` 81, `throwOnError` 1
 - Tables: 71; RPCs: 196; distinct select strings: 254 (`select()` 0, `select("*")` 95)
-- Response fields read: `count` 3, `data` 524, `error` 693, `status` 4
-- Error fields read: `cause` 5, `code` 81, `details` 1, `hint` 1, `message` 120, `name` 4, `status` 2
+- Response fields read: `count` 3, `data` 525, `error` 696, `status` 4
+- Error fields read: `cause` 5, `code` 82, `details` 1, `hint` 1, `message` 121, `name` 4, `status` 2
 
 ## Options
 
@@ -93,7 +93,7 @@ Counts are call sites in non-test `backend/src`. A helper that runs one query fo
 - `23505`: src/jobs/authAdmin.ts, src/modules/playbooks/playbooks.operations.ts
 - `23514`: src/application/accounts/deleteAccount.ts, src/lib/orgs.ts, src/modules/orgs/orgs.lifecycle.ts, src/modules/orgs/orgs.privateContent.ts, src/modules/orgs/orgs.retention.ts
 - `40001`: src/lib/orgs.ts
-- `42501`: src/jobs/authAdmin.ts, src/lib/orgs.ts, src/lib/projectAccess.ts, src/middleware/auth.ts, src/modules/orgs/orgs.lifecycle.ts, src/modules/orgs/orgs.privateContent.ts, src/modules/orgs/orgs.retention.ts, src/modules/playbooks/playbooks.sharing.ts, src/modules/tabular/tabular.reviews.ts, src/modules/user/user.profile.operations.ts
+- `42501`: src/jobs/authAdmin.ts, src/lib/orgs.ts, src/lib/projectAccess.ts, src/lib/storageBroker/authorizer.ts, src/middleware/auth.ts, src/modules/orgs/orgs.lifecycle.ts, src/modules/orgs/orgs.privateContent.ts, src/modules/orgs/orgs.retention.ts, src/modules/playbooks/playbooks.sharing.ts, src/modules/tabular/tabular.reviews.ts, src/modules/user/user.profile.operations.ts
 - `42703`: src/lib/auth/verify.ts, src/lib/memory/files.ts, src/lib/orgPreferences.ts, src/lib/personalOrgs.ts, src/lib/providerCredentials/store.ts, src/lib/schemaOutOfDate.ts, src/middleware/auth.ts, src/modules/orgs/orgs.dataCleanup.ts, src/modules/user/user.customInstructions.ts, src/modules/user/user.profile.storage.ts, src/modules/user/user.responseStyle.ts, src/modules/user/user.settings.ts, src/modules/user/user.webSearch.ts
 - `42883`: src/jobs/authAdmin.ts, src/lib/dbq/lifecycleGuard.ts, src/lib/integrations/googleGrantStore.ts, src/lib/memory/files.ts, src/modules/user/user.responseStyle.ts, src/modules/user/user.webSearch.ts
 - `53300`: src/modules/chat/engine/tools/documentSearchErrors.ts

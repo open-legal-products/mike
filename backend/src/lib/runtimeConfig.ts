@@ -5,7 +5,7 @@ import {
   dbAccessMode,
   type DbAccessMode,
 } from "./dbAccessMode";
-import { PRIVILEGED_DATABASE_SECRETS } from "./roleSecrets";
+import { PRIVILEGED_DATABASE_SECRETS, SIGN_IN_LOGINS } from "./roleSecrets";
 import {
   DOWNLOAD_SIGNING_SECRET_PLACEHOLDER,
   signingSecretProblem,
@@ -533,37 +533,6 @@ export function validateWorkerConfiguration(
 }
 
 /**
- * Why this deployment's requests cannot act as their user, or an empty list.
- *
- * The mode is Supabase's. A request reaches the database through the Supabase
- * Data API with its user's own token, which the database verifies and whose
- * session it looks up in Supabase Auth's tables. The direct driver has neither:
- * it is one connection that would itself tell the database who is asking, so
- * the database would be taking the API's word for it; and the built-in
- * sign-in's sessions are not tokens the database can check.
- */
-export function userModeRefusals(env: NodeJS.ProcessEnv = process.env): string[] {
-  const refusals: string[] = [];
-  let direct = false;
-  try {
-    direct = databaseDriver(env) === "postgres";
-  } catch {
-    // An unusable DB_DRIVER is reported by the database's own check.
-  }
-  if (direct) {
-    refusals.push(
-      'DB_ACCESS_MODE=user needs the Supabase database driver: a request reaches the database as its user through the Supabase Data API. Leave DB_DRIVER and MIKE_DATABASE_URL out, or leave DB_ACCESS_MODE out (docs/deployment.md, "Acting as the signed-in user")',
-    );
-  }
-  if (env.AUTH_DRIVER?.trim().toLowerCase() === "builtin") {
-    refusals.push(
-      'DB_ACCESS_MODE=user needs Supabase Auth: the database checks each request against the session Supabase Auth gave it. Use AUTH_DRIVER=supabase, or leave DB_ACCESS_MODE out (docs/deployment.md, "Acting as the signed-in user")',
-    );
-  }
-  return refusals;
-}
-
-/**
  * Fail before the HTTP listener starts when the authentication boundary is not
  * usable. This deliberately lives outside app.ts so unit tests can import the
  * Express app without supplying production credentials.
@@ -596,15 +565,29 @@ export function validateRuntimeConfiguration(
       }
     }
   } else {
-    // Acting as the signed-in user is Supabase's: the Data API carries each
-    // request's identity, and Supabase Auth issues the session it is checked
-    // against. Neither exists with the direct driver or the built-in sign-in.
-    errors.push(...userModeRefusals(env));
-    if (!session.url) errors.push("SUPABASE_URL is required");
-    if (!session.key) {
-      errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
+    // Acting as the signed-in user. The database is given each request's own
+    // token and decides by it: through the Supabase Data API, or, on the
+    // direct driver, on a login that holds nothing itself.
+    let direct = false;
+    try {
+      direct = databaseDriver(env) === "postgres";
+    } catch {
+      // An unusable DB_DRIVER is reported by the database's own check.
     }
-    if ((env.SUPABASE_GATE_SECRET?.trim() ?? "").length < GATE_SECRET_MIN_LENGTH) {
+    if (direct && !env.MIKE_USER_DATABASE_URL?.trim()) {
+      // What is wrong with one that is set is the database settings' to say.
+      errors.push(
+        "MIKE_USER_DATABASE_URL is required when DB_ACCESS_MODE=user with the direct database driver: the login requests act on (mike_user, which backend/scripts/plain-postgres-prelude.sql creates)",
+      );
+    }
+    if (!direct || !builtinAuth) {
+      // Supabase Auth verifies the token, with the publishable key.
+      if (!session.url) errors.push("SUPABASE_URL is required");
+      if (!session.key) {
+        errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
+      }
+    }
+    if (!direct && (env.SUPABASE_GATE_SECRET?.trim() ?? "").length < GATE_SECRET_MIN_LENGTH) {
       errors.push(
         `SUPABASE_GATE_SECRET is required when DB_ACCESS_MODE=user and must contain at least ${GATE_SECRET_MIN_LENGTH} characters`,
       );
@@ -624,16 +607,26 @@ export function validateRuntimeConfiguration(
       // presence is the exposure the split exists to remove, so it is a
       // refusal to start rather than a warning.
       for (const name of PRIVILEGED_DATABASE_SECRETS) {
+        // The built-in sign-in is this process's own work, and its two logins
+        // reach accounts, not Mike's rows (docs/plain-postgres.md says what
+        // that leaves open).
+        if (builtinAuth && SIGN_IN_LOGINS.includes(name)) continue;
         if (env[name]?.trim() || startedWith.includes(name)) {
           errors.push(
             `${name} must not be set for the API when DB_ACCESS_MODE=user and WORKERS_MODE=none; give it only to the worker`,
           );
         }
       }
+    } else if (direct) {
+      if (!env.MIKE_DATABASE_URL?.trim()) {
+        errors.push(
+          "MIKE_DATABASE_URL is required while this process also runs workers (set WORKERS_MODE=none and run a separate worker to remove it)",
+        );
+      }
     } else if (!env.SUPABASE_SECRET_KEY?.trim()) {
       // Workers share this process and still use the secret key.
       errors.push(
-        "SUPABASE_SECRET_KEY is required while this process also runs workers (set WORKERS_MODE=none and run a separate worker to remove it)",
+        "SUPABASE_SECRET_KEY is required while this process also runs workers (set WORKERS_MODE=none and run a separate worker to remove it)"
       );
     }
   }

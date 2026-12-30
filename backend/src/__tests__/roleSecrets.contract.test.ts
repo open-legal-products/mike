@@ -103,6 +103,25 @@ const UNCALLED_READERS: ReadonlyArray<{
     file: "lib/runtimeConfig.ts",
     functions: ["authDatabaseUrl", "validateRuntimeConfiguration"],
   },
+  // The login requests act on (DB_ACCESS_MODE=user on the direct driver) is
+  // the API's and the storage broker's. Every process loads the driver
+  // settings, which ask whether it is set to choose a driver; its value is
+  // read by userDatabaseUrl alone, and required by the startup check, which
+  // the API runs.
+  ...(["worker", "skill-sync"] as const).flatMap((role) => [
+    {
+      secret: "MIKE_USER_DATABASE_URL",
+      role,
+      file: "lib/db/driver.ts",
+      functions: ["userDatabaseUrl"],
+    },
+    {
+      secret: "MIKE_USER_DATABASE_URL",
+      role,
+      file: "lib/runtimeConfig.ts",
+      functions: ["validateRuntimeConfiguration"],
+    },
+  ]),
   // The storage broker loads the driver settings to learn which secrets it
   // needs and which storage it serves. Choosing a driver asks only whether
   // MIKE_DATABASE_URL is set; its value is read by databaseUrl alone. The

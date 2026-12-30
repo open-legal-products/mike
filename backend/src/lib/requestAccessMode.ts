@@ -29,9 +29,9 @@ export function requestsActAsUser(env?: NodeJS.ProcessEnv): boolean {
  * acts as its user, because the process may hold no secret key to fall back
  * to.
  *
- * Answering `user` needs what DB_ACCESS_MODE=user needs: the Supabase database
- * driver and Supabase Auth, the gate secret registered and set, the
- * publishable key, and the job queue on.
+ * Answering `user` needs what DB_ACCESS_MODE=user needs: through Supabase the
+ * gate secret registered and set and the publishable key, on the direct driver
+ * the login requests act on (MIKE_USER_DATABASE_URL); and the job queue on.
  */
 export type RequestAccessModeResolver = (request: {
     userId: string;

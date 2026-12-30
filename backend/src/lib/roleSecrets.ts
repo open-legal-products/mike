@@ -78,6 +78,12 @@ export const SECRET_GRANTS: Readonly<Record<string, readonly BackendRole[]>> = {
   MIKE_DATABASE_URL: DATA,
   // The built-in sign-in's own logins, which can do what that role cannot:
   // sign people in and change how they do, and find and delete an account.
+  // The login a request's statements run on where requests act as their user
+  // (DB_ACCESS_MODE=user on the direct driver). It bypasses nothing: the
+  // database looks up each request's own session and row-level security
+  // decides, so a copy of it reads nobody's rows.
+  // The storage broker asks what a user may do with an object the same way.
+  MIKE_USER_DATABASE_URL: [...API, BROKER],
   MIKE_AUTH_DATABASE_URL: API,
   MIKE_ACCOUNTS_DATABASE_URL: SERVING,
   // The API's grant of the bucket keys is withdrawn when it uses the storage
@@ -373,8 +379,14 @@ export function scopeEnvironment(
  * driver: without either, the data goes through Supabase.
  */
 function connections(role: BackendRole, env: NodeJS.ProcessEnv): string[] {
+  const direct = env.DB_DRIVER?.trim().toLowerCase() === "postgres";
+  const asUser = env.DB_ACCESS_MODE?.trim().toLowerCase() === "user";
+  // An API that acts as its users and runs no workers has no use for the
+  // runtime role's connection, and is refused if it is given it.
+  const apiAlone = role === "api" && asUser && env.WORKERS_MODE === "none";
   const names = [
-    ...(env.DB_DRIVER?.trim().toLowerCase() === "postgres" ? ["MIKE_DATABASE_URL"] : []),
+    ...(direct && !apiAlone ? ["MIKE_DATABASE_URL"] : []),
+    ...(direct && asUser ? ["MIKE_USER_DATABASE_URL"] : []),
     ...(env.AUTH_DRIVER?.trim().toLowerCase() === "builtin" ? ["MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL"] : []),
   ];
   return names.filter((name) => SECRET_GRANTS[name].includes(role));
@@ -388,7 +400,11 @@ export function missingRoleSecrets(
   const { always, production } = REQUIRED_SECRETS[role];
   const brokered = usesStorageBroker([role], env);
   const names = [
-    ...always.filter((name) => name !== "SUPABASE_SECRET_KEY" || needsSupabaseProject(env)),
+    ...always
+      .filter((name) => name !== "SUPABASE_SECRET_KEY" || needsSupabaseProject(env))
+      // The gate is the data API's. A broker given the login requests act on
+      // asks the database directly, where there is no gate to pass.
+      .filter((name) => name !== "SUPABASE_GATE_SECRET" || role !== BROKER || !env.MIKE_USER_DATABASE_URL?.trim()),
     ...(env.NODE_ENV === "production" ? production : []),
     ...connections(role, env),
   ];
@@ -459,11 +475,18 @@ export function parseRoles(value: string): BackendRole[] {
 }
 
 /**
+ * Of the credentials below, the built-in sign-in's own logins. Where the API
+ * signs people in itself it has to hold them, whatever else it gives up.
+ */
+export const SIGN_IN_LOGINS: readonly string[] = ["MIKE_AUTH_DATABASE_URL", "MIKE_ACCOUNTS_DATABASE_URL"];
+
+/**
  * Credentials that bypass row-level security or reach Postgres directly.
  * When the API serves requests as the signed-in user and runs no workers
  * (DB_ACCESS_MODE=user with WORKERS_MODE=none), it refuses to start if it was
  * given any of them: a copy of its environment must not be enough to read
- * another user's rows.
+ * another user's rows. MIKE_USER_DATABASE_URL is not one: that login reads
+ * only what the session a request carries may read.
  */
 export const PRIVILEGED_DATABASE_SECRETS: readonly string[] = [
   "SUPABASE_SECRET_KEY",
