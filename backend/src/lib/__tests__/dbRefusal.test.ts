@@ -17,6 +17,14 @@ describe("a database function's refusal", () => {
             expect(dbRefusalKind(error)).toBeNull();
     });
 
+    it("leaves an ended session and the gate's refusal to the caller that answers them", () => {
+        const over = { code: "42501", message: "session_not_found" };
+        const gate = { code: "42501", message: "direct access to the database API is not allowed" };
+        expect(dbRefusalKind(over)).toBeNull();
+        expect(dbRefusalKind(gate)).toBeNull();
+        expect(rpcFailure(over)).toEqual({ ok: false, kind: "error", error: over });
+    });
+
     it("becomes a service failure with the function's sentence", () => {
         expect(rpcFailure({ code: "22023", message: "emails is required" })).toEqual({
             ok: false,

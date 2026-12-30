@@ -1,3 +1,4 @@
+import { isGateRefusal, isSessionNotFound } from "./databaseRefusals";
 import { failure, internalFailure, type ServiceFailure } from "./serviceResult";
 
 /**
@@ -16,8 +17,13 @@ const KIND_BY_SQLSTATE: Record<string, DbRefusalKind> = {
 
 type DbError = { code?: unknown; message?: unknown };
 
-/** The refusal `error` is, or null for no error and for a fault. */
+/**
+ * The refusal `error` is, or null for no error and for a fault. An ended
+ * session and the gate's refusal share 42501 and are neither: they go on as
+ * the error itself, which sendInternalError answers 401 or 503.
+ */
 export function dbRefusalKind(error: unknown): DbRefusalKind | null {
+    if (isSessionNotFound(error) || isGateRefusal(error)) return null;
     const code = (error as DbError | null | undefined)?.code;
     return typeof code === "string" ? (KIND_BY_SQLSTATE[code] ?? null) : null;
 }

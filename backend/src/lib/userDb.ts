@@ -5,11 +5,12 @@ import { databaseDriver } from "./db/driver";
 import { createServerSupabase, type Db } from "./supabase";
 import { supabaseSessionConfiguration } from "./runtimeConfig";
 import { GATE_SECRET_MIN_LENGTH, dbAccessMode } from "./dbAccessMode";
+import { GATE_HEADER } from "./dbAccessMode";
 
 export { dbAccessMode, type DbAccessMode } from "./dbAccessMode";
 
 /** The header authz.check_request() looks for on a signed-in user's request. */
-export const GATE_HEADER = "x-mike-backend";
+export { GATE_HEADER };
 
 /**
  * The secret that proves a database request came through this backend. Its
