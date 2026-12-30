@@ -2,9 +2,9 @@ import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { apiRunsWithoutWorkers, dbAccessMode } from "../dbAccessMode";
 import { gateSecret } from "../userDb";
-import { validateRuntimeConfiguration } from "../runtimeConfig";
+import { userModeConfigurationErrors, validateRuntimeConfiguration } from "../runtimeConfig";
 import { signInUrl } from "../auth/driver";
-import { withheldSecrets } from "../roleSecrets";
+import { signInRunsElsewhere, withheldSecrets } from "../roleSecrets";
 
 const base = {
   NODE_ENV: "production",
@@ -288,5 +288,31 @@ describe("runtime configuration by database access mode", () => {
         [name]: "anything",
       }),
     ).toThrow(new RegExp(`${name} must not be set for the API`));
+  });
+
+  it("user mode's own checks are one list, in the order an operator meets them", () => {
+    const login = (name: string) => `postgres://${name}:password@db.example.test:5432/mike`;
+    expect(userModeConfigurationErrors({ ...base, DB_ACCESS_MODE: "user", WORKERS_MODE: "none", SUPABASE_GATE_SECRET: "g".repeat(64) })).toEqual([]);
+    expect(
+      userModeConfigurationErrors({ DB_ACCESS_MODE: "user", DB_DRIVER: "postgres", DB_JOBS_ENABLED: "false", MIKE_AUTH_DATABASE_URL: login("mike_auth") })
+        .map((problem) => problem.split(" ")[0]),
+    ).toEqual(["MIKE_USER_DATABASE_URL", "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "DB_JOBS_ENABLED", "MIKE_DATABASE_URL", "SUPABASE_SECRET_KEY"]);
+    // One sentence for what in-process workers need, on either driver.
+    const needs = /^SUPABASE_SECRET_KEY is required while this process also runs workers \(set WORKERS_MODE=none and run a separate worker to remove it\)$/;
+    for (const driver of [{}, { DB_DRIVER: "postgres", MIKE_USER_DATABASE_URL: login("mike_user"), MIKE_DATABASE_URL: login("mike_app") }]) {
+      expect(userModeConfigurationErrors({ ...base, ...driver, DB_ACCESS_MODE: "user", SUPABASE_GATE_SECRET: "g".repeat(64) })).toEqual([expect.stringMatching(needs)]);
+    }
+  });
+
+  it("every reader of SIGN_IN_URL takes the same value for unset", () => {
+    // Only slashes is no address: the API then signs people in itself, is
+    // started with what that takes, and is checked for it.
+    for (const value of [undefined, "", "  ", "/"]) {
+      const env = { DB_ACCESS_MODE: "user", AUTH_DRIVER: "builtin", DB_DRIVER: "postgres", WORKERS_MODE: "none", SIGN_IN_URL: value, AUTH_SESSION_SECRET: "s".repeat(64) };
+      expect(signInUrl(env), String(value)).toBeNull();
+      expect(signInRunsElsewhere(["api"], env)).toBe(false);
+      expect(withheldSecrets(["api"], env)).not.toContain("AUTH_SESSION_SECRET");
+      expect(userModeConfigurationErrors(env).join()).not.toMatch(/SIGN_IN_URL/);
+    }
   });
 });

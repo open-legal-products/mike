@@ -11,7 +11,7 @@ import {
   signingSecretProblem,
 } from "./signingSecret";
 import path from "node:path";
-import { authConfigurationErrors, needsSupabaseProject } from "./auth/driver";
+import { authConfigurationErrors, needsSupabaseProject, signInUrl } from "./auth/driver";
 import { connectionUrl, databaseConfigurationErrors, databaseDriver } from "./db/driver";
 import { extractionIsolated, extractionLauncher, extractionUserId } from "./extraction/limits";
 import { parserHelperProblem } from "./extraction/parserUser";
@@ -532,6 +532,115 @@ export function validateWorkerConfiguration(
   }
 }
 
+const PUBLISHABLE_KEY_REQUIRED = "SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required";
+const WORKERS_NEED = "is required while this process also runs workers (set WORKERS_MODE=none and run a separate worker to remove it)";
+
+/**
+ * What DB_ACCESS_MODE=user asks of the API's settings. The database is given
+ * each request's own token and decides by it: through the Supabase Data API,
+ * or, on the direct driver, on a login that holds nothing itself.
+ * `startedWith`: see validateRuntimeConfiguration.
+ */
+export function userModeConfigurationErrors(
+  env: NodeJS.ProcessEnv,
+  startedWith: readonly string[] = [],
+): string[] {
+  const session = supabaseSessionConfiguration(env);
+  const builtinAuth = usesBuiltinAuth(env);
+  let direct = false;
+  try {
+    direct = databaseDriver(env) === "postgres";
+  } catch {
+    // An unusable DB_DRIVER is reported by the database's own check.
+  }
+  const signIn = signInUrl(env);
+  const withoutWorkers = apiRunsWithoutWorkers(env);
+  const set = (name: string) => Boolean(env[name]?.trim());
+  // Role scoping may already have removed it from `env`; the process still
+  // had it.
+  const given = (name: string) => set(name) || startedWith.includes(name);
+  const gate = env.SUPABASE_GATE_SECRET?.trim() ?? "";
+  // Supabase Auth verifies the token, with the publishable key.
+  const verifiesWithSupabase = !direct || !builtinAuth;
+  const errors: string[] = [];
+
+  // [applies, problem]: every setting this mode needs that is missing or
+  // unusable.
+  const needed: Array<[boolean, string]> = [
+    [
+      // What is wrong with one that is set is the database settings' to say.
+      direct && !set("MIKE_USER_DATABASE_URL"),
+      "MIKE_USER_DATABASE_URL is required when DB_ACCESS_MODE=user with the direct database driver: the login requests act on (mike_user, which backend/scripts/plain-postgres-prelude.sql creates)",
+    ],
+    [verifiesWithSupabase && !session.url, "SUPABASE_URL is required"],
+    [verifiesWithSupabase && !session.key, PUBLISHABLE_KEY_REQUIRED],
+    [
+      !direct && gate.length < GATE_SECRET_MIN_LENGTH,
+      `SUPABASE_GATE_SECRET is required when DB_ACCESS_MODE=user and must contain at least ${GATE_SECRET_MIN_LENGTH} characters`,
+    ],
+  ];
+  for (const [applies, problem] of needed) if (applies) errors.push(problem);
+
+  // The gate secret is sent to the database with every request, where its
+  // hash is kept: a value that also signs or encrypts something else would
+  // be one secret in two places with different exposure.
+  const shared = direct || gate.length < GATE_SECRET_MIN_LENGTH
+    ? []
+    : Object.keys(SECRET_GRANTS).filter((name) => name !== "SUPABASE_GATE_SECRET" && env[name]?.trim() === gate);
+  if (shared.length > 0) {
+    errors.push(`SUPABASE_GATE_SECRET must be a secret of its own, distinct from ${shared.join(", ")}`);
+  }
+  if (env.DB_JOBS_ENABLED === "false") {
+    // Inline background work (file cleanup, text extraction, account
+    // deletion) touches rows and files no user may write.
+    errors.push(
+      "DB_JOBS_ENABLED must not be false when DB_ACCESS_MODE=user: background work has to run in a worker, which holds the secret key",
+    );
+  }
+  if (signIn) {
+    // Sign-in runs as a process of its own (src/signIn.ts) and the database
+    // tells this one whose request it has, which takes a process that does
+    // nothing else on anybody's behalf.
+    parsedUrl(signIn, "SIGN_IN_URL", errors);
+    if (!builtinAuth || !direct || !withoutWorkers) {
+      errors.push(
+        "SIGN_IN_URL needs AUTH_DRIVER=builtin, the direct database driver and WORKERS_MODE=none: it is for an API that acts as its users beside a sign-in process and a worker (docs/deployment.md, \"Sign-in as its own process\")",
+      );
+    }
+  }
+
+  // [applies, names, where they belong]: what this process must not have
+  // been given. Its presence is the exposure the arrangement exists to
+  // remove, so it is a refusal to start rather than a warning.
+  const forbidden: Array<[boolean, readonly string[], string]> = [
+    [signIn !== null, SIGN_IN_HELD, "when SIGN_IN_URL is set; give it only to the sign-in process"],
+    [
+      withoutWorkers,
+      // An API that signs people in itself keeps the sign-in's two logins:
+      // they reach accounts, not Mike's rows (docs/plain-postgres.md).
+      PRIVILEGED_DATABASE_SECRETS.filter((name) => !(builtinAuth && !signIn && SIGN_IN_LOGINS.includes(name))),
+      "when DB_ACCESS_MODE=user and WORKERS_MODE=none; give it only to the worker",
+    ],
+  ];
+  for (const [applies, names, where] of forbidden) {
+    if (!applies) continue;
+    for (const name of names) {
+      if (given(name)) errors.push(`${name} must not be set for the API ${where}`);
+    }
+  }
+
+  if (!withoutWorkers) {
+    // Workers share this process and keep their own way to the data and to
+    // Supabase Auth's administration (deleting an account, finding whose
+    // memory a job is for), whichever way requests reach the data.
+    if (direct && !set("MIKE_DATABASE_URL")) errors.push(`MIKE_DATABASE_URL ${WORKERS_NEED}`);
+    if ((!direct || needsSupabaseProject(env)) && !set("SUPABASE_SECRET_KEY")) {
+      errors.push(`SUPABASE_SECRET_KEY ${WORKERS_NEED}`);
+    }
+  }
+  return errors;
+}
+
 /**
  * Fail before the HTTP listener starts when the authentication boundary is not
  * usable. This deliberately lives outside app.ts so unit tests can import the
@@ -547,6 +656,9 @@ export function validateRuntimeConfiguration(
   const errors = authConfigurationErrors(env);
   const session = supabaseSessionConfiguration(env);
   const builtinAuth = usesBuiltinAuth(env);
+  // Beside a sign-in process the API seals no session: that process holds the
+  // sign-in's secret, logins and providers' settings, and checks them.
+  const signsPeopleIn = builtinAuth && signInUrl(env) === null;
 
   let accessMode: DbAccessMode = "service";
   try {
@@ -554,120 +666,15 @@ export function validateRuntimeConfiguration(
   } catch (error) {
     errors.push((error as Error).message);
   }
-  if (accessMode === "service") {
+  if (accessMode === "user") {
+    errors.push(...userModeConfigurationErrors(env, startedWith));
+  } else if (needsSupabaseProject(env)) {
     // SIGN_IN_URL is not read in this mode (lib/auth/driver.ts, signInUrl):
     // this API signs people in itself, and index.ts says so once at startup.
-    if (needsSupabaseProject(env)) {
-      if (!session.url) errors.push("SUPABASE_URL is required");
-      if (!session.key && !builtinAuth) {
-        errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
-      }
-      if (!env.SUPABASE_SECRET_KEY?.trim()) {
-        errors.push("SUPABASE_SECRET_KEY is required");
-      }
-    }
-  } else {
-    // Acting as the signed-in user. The database is given each request's own
-    // token and decides by it: through the Supabase Data API, or, on the
-    // direct driver, on a login that holds nothing itself.
-    let direct = false;
-    const signInElsewhere = Boolean(env.SIGN_IN_URL?.trim());
-    try {
-      direct = databaseDriver(env) === "postgres";
-    } catch {
-      // An unusable DB_DRIVER is reported by the database's own check.
-    }
-    if (direct && !env.MIKE_USER_DATABASE_URL?.trim()) {
-      // What is wrong with one that is set is the database settings' to say.
-      errors.push(
-        "MIKE_USER_DATABASE_URL is required when DB_ACCESS_MODE=user with the direct database driver: the login requests act on (mike_user, which backend/scripts/plain-postgres-prelude.sql creates)",
-      );
-    }
-    if (!direct || !builtinAuth) {
-      // Supabase Auth verifies the token, with the publishable key.
-      if (!session.url) errors.push("SUPABASE_URL is required");
-      if (!session.key) {
-        errors.push("SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) is required");
-      }
-    }
-    if (!direct && (env.SUPABASE_GATE_SECRET?.trim() ?? "").length < GATE_SECRET_MIN_LENGTH) {
-      errors.push(
-        `SUPABASE_GATE_SECRET is required when DB_ACCESS_MODE=user and must contain at least ${GATE_SECRET_MIN_LENGTH} characters`,
-      );
-    }
-    // It is sent to the database with every request, where its hash is
-    // kept: a value that also signs or encrypts something else would be
-    // one secret in two places with different exposure.
-    const gate = env.SUPABASE_GATE_SECRET?.trim() ?? "";
-    const shared = direct || gate.length < GATE_SECRET_MIN_LENGTH
-      ? []
-      : Object.keys(SECRET_GRANTS).filter((name) => name !== "SUPABASE_GATE_SECRET" && env[name]?.trim() === gate);
-    if (shared.length > 0) {
-      errors.push(`SUPABASE_GATE_SECRET must be a secret of its own, distinct from ${shared.join(", ")}`);
-    }
-    if (env.DB_JOBS_ENABLED === "false") {
-      // With the job queue off, background work (file cleanup, text
-      // extraction, account deletion) runs inline in the request. As the
-      // signed-in user it is refused by design: those steps touch rows and
-      // files no user may write.
-      errors.push(
-        "DB_JOBS_ENABLED must not be false when DB_ACCESS_MODE=user: background work has to run in a worker, which holds the secret key",
-      );
-    }
-    if (signInElsewhere) {
-      // Sign-in runs as a process of its own (src/signIn.ts), and this one
-      // is told whose request it has by the database. That is only so where
-      // the database can be asked, as the user, by a process that does
-      // nothing else on anybody's behalf.
-      parsedUrl(env.SIGN_IN_URL?.trim() ?? "", "SIGN_IN_URL", errors);
-      if (!builtinAuth || !direct || !apiRunsWithoutWorkers(env)) {
-        errors.push(
-          "SIGN_IN_URL needs AUTH_DRIVER=builtin, the direct database driver and WORKERS_MODE=none: it is for an API that acts as its users beside a sign-in process and a worker (docs/deployment.md, \"Sign-in as its own process\")",
-        );
-      }
-      // What begins a session, or reaches the accounts, is that process's
-      // alone: here it would undo what running it apart is for.
-      for (const name of SIGN_IN_HELD) {
-        if (env[name]?.trim() || startedWith.includes(name)) {
-          errors.push(`${name} must not be set for the API when SIGN_IN_URL is set; give it only to the sign-in process`);
-        }
-      }
-    }
-    if (apiRunsWithoutWorkers(env)) {
-      // The split deployment: workers run elsewhere, so nothing in this
-      // process needs a credential that bypasses row-level security. Its
-      // presence is the exposure the split exists to remove, so it is a
-      // refusal to start rather than a warning.
-      for (const name of PRIVILEGED_DATABASE_SECRETS) {
-        // The built-in sign-in is this process's own work, and its two logins
-        // reach accounts, not Mike's rows (docs/plain-postgres.md says what
-        // that leaves open).
-        if (builtinAuth && !signInElsewhere && SIGN_IN_LOGINS.includes(name)) continue;
-        if (env[name]?.trim() || startedWith.includes(name)) {
-          errors.push(
-            `${name} must not be set for the API when DB_ACCESS_MODE=user and WORKERS_MODE=none; give it only to the worker`,
-          );
-        }
-      }
-    } else if (direct) {
-      if (!env.MIKE_DATABASE_URL?.trim()) {
-        errors.push(
-          "MIKE_DATABASE_URL is required while this process also runs workers (set WORKERS_MODE=none and run a separate worker to remove it)",
-        );
-      }
-      // The workers in this process administer accounts through Supabase Auth
-      // (deleting one, finding whose memory a job is for), whichever way the
-      // data is reached.
-      if (needsSupabaseProject(env) && !env.SUPABASE_SECRET_KEY?.trim()) {
-        errors.push(
-          "SUPABASE_SECRET_KEY is required while this process also runs workers (set WORKERS_MODE=none and run a separate worker to remove it)",
-        );
-      }
-    } else if (!env.SUPABASE_SECRET_KEY?.trim()) {
-      // Workers share this process and still use the secret key.
-      errors.push(
-        "SUPABASE_SECRET_KEY is required while this process also runs workers (set WORKERS_MODE=none and run a separate worker to remove it)"
-      );
+    if (!session.url) errors.push("SUPABASE_URL is required");
+    if (!session.key && !builtinAuth) errors.push(PUBLISHABLE_KEY_REQUIRED);
+    if (!env.SUPABASE_SECRET_KEY?.trim()) {
+      errors.push("SUPABASE_SECRET_KEY is required");
     }
   }
 
@@ -685,8 +692,7 @@ export function validateRuntimeConfiguration(
   const secretChecks: Array<[string, string]> = [
     ["DOWNLOAD_SIGNING_SECRET", DOWNLOAD_SIGNING_SECRET_PLACEHOLDER],
     ["USER_API_KEYS_ENCRYPTION_SECRET", "your-long-random-secret"],
-    // Beside a sign-in process the API seals no session and holds no secret for it.
-    ...(builtinAuth && !(accessMode === "user" && env.SIGN_IN_URL?.trim())
+    ...(signsPeopleIn
       ? [["AUTH_SESSION_SECRET", "replace-with-a-random-32-byte-hex-string"] as [string, string]]
       : []),
   ];
@@ -791,9 +797,7 @@ export function validateRuntimeConfiguration(
   }
 
   errors.push(...databaseConfigurationErrors(env));
-  // Beside a sign-in process (SIGN_IN_URL) the sign-in's logins and its
-  // providers' settings are that process's, and checked there.
-  if (builtinAuth && !(accessMode === "user" && env.SIGN_IN_URL?.trim())) {
+  if (signsPeopleIn) {
     errors.push(...problemWith(() => authDatabaseUrl(env)), ...problemWith(() => accountsDatabaseUrl(env)), ...problemWith(() => googleSignIn(env)));
     const usesProviders = Boolean(env.GOOGLE_SIGN_IN_OAUTH_CLIENT_ID?.trim()) || env.SSO_ENABLED?.trim().toLowerCase() === "true";
     if (usesProviders && env.NODE_ENV !== "production" && !env.API_PUBLIC_URL?.trim()) {

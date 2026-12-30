@@ -20,7 +20,7 @@
 // This file is loaded before Sentry and before any other module has read the
 // environment. What it imports is as plain as itself and imports nothing.
 
-import { needsSupabaseProject } from "./auth/driver";
+import { needsSupabaseProject, signInUrl } from "./auth/driver";
 import { DEPLOYMENT_SECRET_GRANTS } from "./roleSecrets.deployment";
 
 export const BACKEND_ROLES = [
@@ -263,9 +263,7 @@ export function signInRunsElsewhere(
   roles: readonly BackendRole[],
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  // Only where requests act as their user: lib/auth/driver.ts, signInUrl.
-  return roles.includes("api") && !roles.includes(SIGN_IN) && Boolean(env.SIGN_IN_URL?.trim())
-    && env.DB_ACCESS_MODE?.trim().toLowerCase() === "user";
+  return roles.includes("api") && !roles.includes(SIGN_IN) && signInUrl(env) !== null;
 }
 
 /**
