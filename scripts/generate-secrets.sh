@@ -6,10 +6,11 @@
 # The compose-root .env, when it exists, also gets the bundled object store's
 # own root credentials (STORAGE_ACCESS_KEY and STORAGE_SECRET_KEY) and, where it
 # asks for plain Postgres as .env.example does, the passwords of that database's
-# logins (the four MIKE_DB_ ones). One from an older install gets its bundled
+# logins (the five MIKE_DB_ ones). One from an older install gets its bundled
 # Supabase's JWT secret instead, with the anon and service_role keys signed by it
 # (SUPABASE_JWT_SECRET, SUPABASE_PUBLISHABLE_KEY and SUPABASE_SECRET_KEY).
-# docker-compose.yml refuses to start without either.
+# docker-compose.yml refuses to start without either. A file that says
+# DB_ACCESS_MODE=user for the Supabase Data API gets SUPABASE_GATE_SECRET.
 #
 #   npm run setup:secrets              # backend/.env, and .env if present
 #   bash scripts/generate-secrets.sh path/to/.env
@@ -52,11 +53,13 @@ restrict_env_file "$FILE"
 generate_secrets "$FILE"
 # As the backend reads it: any case, and with spaces around it.
 [ "$(env_value "$FILE" AUTH_DRIVER | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != builtin ] || generate_auth_session_secret "$FILE"
+generate_gate_secret "$FILE"
 if [ -f "$COMPOSE_ENV" ] && { [ $# -eq 0 ] || [ "$FILE" -ef "$COMPOSE_ENV" ]; }; then
     restrict_env_file "$COMPOSE_ENV"
     generate_storage_credentials "$COMPOSE_ENV"
     generate_supabase_keys "$COMPOSE_ENV"
     generate_database_passwords "$COMPOSE_ENV"
+    [ "$FILE" -ef "$COMPOSE_ENV" ] || generate_gate_secret "$COMPOSE_ENV"
     # Where backend/.env has none, as one from an earlier install, or is not there.
     if ! secret_unset "$COMPOSE_ENV" MIKE_POSTGRES_IMAGE "" && secret_unset "$ROOT/backend/.env" AUTH_SESSION_SECRET ""; then
         generate_auth_session_secret "$COMPOSE_ENV"
