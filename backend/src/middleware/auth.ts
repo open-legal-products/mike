@@ -21,7 +21,7 @@ import { AppError } from "../lib/appError";
 import { runWithRequestContext } from "../lib/requestContext";
 import { tokenLastingForRuns, type RefreshableSession } from "../lib/runAccessToken";
 import { streamRunDeadlines } from "../lib/runtimeConfig";
-import { requestsActAsUser, resolveRequestAccessMode } from "../lib/requestAccessMode";
+import { requestsActAsUser } from "../lib/requestAccessMode";
 import {
   reportError,
   requestRoutePattern,
@@ -318,20 +318,7 @@ export async function requireAuth(
     return;
   }
 
-  // Decided once, here, and carried in the request context: everything the
-  // request runs asks requestsActAsUser() and gets this answer.
-  let actsAsUser: boolean;
-  try {
-    actsAsUser = (await resolveRequestAccessMode(user.id)) === "user";
-  } catch (error) {
-    sendInternalError(
-      res,
-      new AppError("auth.access_mode_failed", "the request's database access mode could not be decided", {
-        cause: error,
-      }),
-    );
-    return;
-  }
+  const actsAsUser = requestsActAsUser();
   // The handle every query for this request goes through. In user mode it is
   // the user's own client (row-level security applies) and is published for
   // the handlers; in service mode it is the secret-key client and handlers
@@ -462,7 +449,7 @@ export async function requireAuth(
   }
   // The rest of the request runs with the user's token in context, so that
   // storage calls reach the storage broker as this user (lib/requestContext).
-  runWithRequestContext({ accessToken: token, actsAsUser }, () => next());
+  runWithRequestContext({ accessToken: token }, () => next());
 }
 
 export async function requireMfaIfEnrolled(
