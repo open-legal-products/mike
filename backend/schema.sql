@@ -16349,6 +16349,31 @@ grant execute on function public.ownerless_org_item_ids(uuid[]) to authenticated
 revoke all on function public.org_item_is_ownerless(text, uuid) from public, anon;
 grant execute on function public.org_item_is_ownerless(text, uuid) to authenticated, service_role;
 
+-- Whether a member of the organization has confirmed the address their
+-- profile carries: what org_members_by_email reports as `confirmed`. The
+-- sharing functions ask it before they give a member access. For the owner
+-- only: they run as the owner.
+create or replace function authz.org_member_confirmed(p_org_id uuid, p_user_id uuid)
+returns boolean
+language plpgsql stable security definer set search_path = ''
+as $$
+begin
+  -- plpgsql: auth.users is read when this is called, not when it is loaded.
+  return exists (
+    select 1
+    from public.user_profiles p
+    join public.org_members m on m.user_id = p.user_id and m.org_id = p_org_id
+    join auth.users u on u.id = p.user_id
+    where p.user_id = p_user_id
+      and u.email_confirmed_at is not null
+      and lower(u.email) = p.email
+  );
+end;
+$$;
+
+revoke all on function authz.org_member_confirmed(uuid, uuid)
+  from public, anon, authenticated, service_role;
+
 revoke all on function public.org_members_by_email(uuid, text[])
   from public, anon;
 grant execute on function public.org_members_by_email(uuid, text[])
@@ -16901,6 +16926,11 @@ begin
     if v_member_role = 'owner' and v_project.visibility = 'organization' then
       raise exception 'Organization owners always own a public item' using errcode = '22023';
     end if;
+    -- Anybody can be walled off; access is given to a confirmed address only.
+    if p_role <> 'deny' and not authz.org_member_confirmed(v_project.org_id, v_target) then
+      raise exception 'This member hasn''t confirmed their email address yet, so they can''t be given access'
+        using errcode = '22023';
+    end if;
   end loop;
 
   return query
@@ -16927,14 +16957,32 @@ volatile
 security definer
 set search_path = ''
 as $$
-declare v_removed integer;
+declare
+  v_removed integer;
+  v_org uuid;
+  v_visibility text;
+  v_role text;
 begin
   perform authz.assert_actor(p_actor_id);
   if public.project_actor_role(p_project_id, p_actor_id) is distinct from 'owner' then
     raise exception 'Only a project owner can change who has access.' using errcode = '42501';
   end if;
-  delete from public.project_org_access_overrides o
+  select p.org_id, p.visibility into v_org, v_visibility from public.projects p where p.id = p_project_id;
+  select o.role into v_role
+  from public.project_org_access_overrides o
   where o.project_id = p_project_id and o.user_id = p_user_id;
+  if v_role is null then
+    return false;
+  end if;
+  -- Lifting a wall on a public project gives the member what every member
+  -- has, so it takes a confirmed address like any other way of giving it.
+  if v_visibility = 'organization' and v_role in ('deny', 'viewer')
+     and not authz.org_member_confirmed(v_org, p_user_id) then
+    raise exception 'This member hasn''t confirmed their email address yet, so they can''t be given access'
+      using errcode = '22023';
+  end if;
+  delete from public.project_org_access_overrides o
+  where o.project_id = p_project_id and o.user_id = p_user_id and o.role = v_role;
   get diagnostics v_removed = row_count;
   return v_removed > 0;
 end;
@@ -21214,6 +21262,11 @@ begin
         raise exception 'Organization owners always own a public item'
           using errcode = '22023';
       end if;
+      -- Anybody can be walled off; access is given to a confirmed address only.
+      if p_role <> 'deny' and not authz.org_member_confirmed(v_skill.org_id, v_target) then
+        raise exception 'This member hasn''t confirmed their email address yet, so they can''t be given access'
+          using errcode = '22023';
+      end if;
       v_targets := v_targets || v_target;
     end loop;
 
@@ -21273,11 +21326,12 @@ set search_path = ''
 as $$
 declare
   v_skill record;
+  v_role text;
   v_removed integer;
 begin
   perform authz.assert_actor(p_user_id, p_user_email);
 
-  select w.id, w.user_id, w.org_id
+  select w.id, w.user_id, w.org_id, w.visibility
     into v_skill
   from public.skills w
   where w.id = p_skill_id
@@ -21290,8 +21344,21 @@ begin
   end if;
 
   if v_skill.org_id is not null then
+    select o.role into v_role
+    from public.skill_org_access_overrides o
+    where o.skill_id = v_skill.id and o.user_id = p_share_id;
+    if v_role is null then
+      return false;
+    end if;
+    -- Lifting a wall on a public skill gives the member what every member
+    -- has, so it takes a confirmed address like any other way of giving it.
+    if v_skill.visibility = 'organization' and v_role in ('deny', 'viewer')
+       and not authz.org_member_confirmed(v_skill.org_id, p_share_id) then
+      raise exception 'This member hasn''t confirmed their email address yet, so they can''t be given access'
+        using errcode = '22023';
+    end if;
     delete from public.skill_org_access_overrides
-    where skill_id = v_skill.id and user_id = p_share_id;
+    where skill_id = v_skill.id and user_id = p_share_id and role = v_role;
   else
     delete from public.skill_shares
     where skill_id = v_skill.id and id = p_share_id;
@@ -22016,6 +22083,11 @@ begin
       if v_member_role = 'owner' and v_book.visibility = 'organization' then
         raise exception 'Organization owners always own a public item' using errcode = '22023';
       end if;
+      -- Anybody can be walled off; access is given to a confirmed address only.
+      if p_role <> 'deny' and not authz.org_member_confirmed(v_book.org_id, v_target_id) then
+        raise exception 'This member hasn''t confirmed their email address yet, so they can''t be given access'
+          using errcode = '22023';
+      end if;
       v_targets := v_targets || v_target_id;
     end loop;
     insert into public.playbook_org_access_overrides as o (
@@ -22070,6 +22142,8 @@ set search_path = ''
 as $$
 declare
   v_org uuid;
+  v_visibility text;
+  v_role text;
   v_removed integer;
 begin
   perform authz.assert_actor(p_user_id, p_user_email);
@@ -22078,10 +22152,23 @@ begin
   ) is distinct from 'owner' then
     raise exception 'Only an owner of this playbook can do that.' using errcode = '42501';
   end if;
-  select org_id into v_org from public.playbooks where id = p_playbook_id;
+  select org_id, visibility into v_org, v_visibility from public.playbooks where id = p_playbook_id;
   if v_org is not null then
+    select o.role into v_role
+    from public.playbook_org_access_overrides o
+    where o.playbook_id = p_playbook_id and o.user_id = p_grant_id;
+    if v_role is null then
+      return false;
+    end if;
+    -- Lifting a wall on a public playbook gives the member what every member
+    -- has, so it takes a confirmed address like any other way of giving it.
+    if v_visibility = 'organization' and v_role = 'deny'
+       and not authz.org_member_confirmed(v_org, p_grant_id) then
+      raise exception 'This member hasn''t confirmed their email address yet, so they can''t be given access'
+        using errcode = '22023';
+    end if;
     delete from public.playbook_org_access_overrides
-    where playbook_id = p_playbook_id and user_id = p_grant_id;
+    where playbook_id = p_playbook_id and user_id = p_grant_id and role = v_role;
   else
     delete from public.playbook_shares
     where playbook_id = p_playbook_id and id = p_grant_id;

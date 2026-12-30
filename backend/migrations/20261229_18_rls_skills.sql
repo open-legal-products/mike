@@ -1297,6 +1297,11 @@ begin
         raise exception 'Organization owners always own a public item'
           using errcode = '22023';
       end if;
+      -- Anybody can be walled off; access is given to a confirmed address only.
+      if p_role <> 'deny' and not authz.org_member_confirmed(v_skill.org_id, v_target) then
+        raise exception 'This member hasn''t confirmed their email address yet, so they can''t be given access'
+          using errcode = '22023';
+      end if;
       v_targets := v_targets || v_target;
     end loop;
 
@@ -1356,11 +1361,12 @@ set search_path = ''
 as $$
 declare
   v_skill record;
+  v_role text;
   v_removed integer;
 begin
   perform authz.assert_actor(p_user_id, p_user_email);
 
-  select w.id, w.user_id, w.org_id
+  select w.id, w.user_id, w.org_id, w.visibility
     into v_skill
   from public.skills w
   where w.id = p_skill_id
@@ -1373,8 +1379,21 @@ begin
   end if;
 
   if v_skill.org_id is not null then
+    select o.role into v_role
+    from public.skill_org_access_overrides o
+    where o.skill_id = v_skill.id and o.user_id = p_share_id;
+    if v_role is null then
+      return false;
+    end if;
+    -- Lifting a wall on a public skill gives the member what every member
+    -- has, so it takes a confirmed address like any other way of giving it.
+    if v_skill.visibility = 'organization' and v_role in ('deny', 'viewer')
+       and not authz.org_member_confirmed(v_skill.org_id, p_share_id) then
+      raise exception 'This member hasn''t confirmed their email address yet, so they can''t be given access'
+        using errcode = '22023';
+    end if;
     delete from public.skill_org_access_overrides
-    where skill_id = v_skill.id and user_id = p_share_id;
+    where skill_id = v_skill.id and user_id = p_share_id and role = v_role;
   else
     delete from public.skill_shares
     where skill_id = v_skill.id and id = p_share_id;

@@ -867,6 +867,47 @@ maybeDescribe("playbooks under row-level security", () => {
             expect(asUser(adam, `authz.playbook_role('${OPRIV}')`)).toBe("<null>");
         });
 
+        it("gives a member with an unconfirmed address nothing, and lifts no wall from one", async () => {
+            const notConfirmed = {
+                code: "22023",
+                message: "This member hasn't confirmed their email address yet, so they can't be given access",
+            };
+            const ula = await stack.createUser("pb-ula", { confirmed: false });
+            const call = (playbookId: string, emails: string[], role: string) =>
+                alice.db.rpc("share_playbook", {
+                    p_playbook_id: playbookId, p_user_id: alice.id, p_user_email: alice.email, p_emails: emails, p_role: role,
+                });
+            const revoke = (playbookId: string) =>
+                alice.db.rpc("revoke_playbook_access", { p_playbook_id: playbookId, p_user_id: alice.id, p_user_email: alice.email, p_grant_id: ula.id });
+            const overrides = async (playbookId: string) =>
+                (await admin().from("playbook_org_access_overrides").select("role").eq("playbook_id", playbookId).eq("user_id", ula.id)).data;
+            sql(`insert into public.org_members (org_id, user_id, role) values ('${org}', '${ula.id}', 'member')`);
+            try {
+                for (const role of ["viewer", "editor", "owner"]) {
+                    expect((await call(OPRIV, [ula.email], role)).error, role).toMatchObject(notConfirmed);
+                }
+                expect(await overrides(OPRIV)).toEqual([]);
+
+                // Anybody can be walled off ...
+                expect((await call(OPUB, [ula.email], "deny")).error).toBeNull();
+                // ... and on a public playbook the wall stays until the address is confirmed.
+                expect((await revoke(OPUB)).error).toMatchObject(notConfirmed);
+                expect(await overrides(OPUB)).toEqual([{ role: "deny" }]);
+                // On a private playbook, removing a role only takes away.
+                sql(`insert into public.playbook_org_access_overrides (playbook_id, org_id, user_id, role)
+                     values ('${OPRIV}', '${org}', '${ula.id}', 'deny')`);
+                expect((await revoke(OPRIV)).data).toBe(true);
+
+                // Control: once the address is confirmed, both go through.
+                sql(`update auth.users set email_confirmed_at = now() where id = '${ula.id}'`);
+                expect((await call(OPRIV, [ula.email], "viewer")).error).toBeNull();
+                expect((await revoke(OPUB)).data).toBe(true);
+            } finally {
+                sql(`delete from public.playbook_org_access_overrides where user_id = '${ula.id}';
+                     delete from public.org_members where user_id = '${ula.id}' and org_id = '${org}'`);
+            }
+        });
+
         it("lists the organization roster with deny shown to owners only", async () => {
             const roster = async (user: RlsUser, playbookId = OPUB) => {
                 const { data, error } = await user.db.rpc("playbook_member_roster", {

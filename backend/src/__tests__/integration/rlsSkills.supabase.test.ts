@@ -806,6 +806,47 @@ maybeDescribe("skills under row-level security", () => {
             expect((await share(olga, ids.cPub, [mo.email], "viewer")).error).toBeNull();
         });
 
+        it("gives a member with an unconfirmed address nothing, and lifts no wall from one", async () => {
+            const notConfirmed = {
+                code: "22023",
+                message: "This member hasn't confirmed their email address yet, so they can't be given access",
+            };
+            const ula = await stack.createUser("ula", { confirmed: false });
+            const overrides = async (skillId: string) =>
+                (await stack.admin.from("skill_org_access_overrides").select("role").eq("skill_id", skillId).eq("user_id", ula.id)).data;
+            const unshare = (skillId: string) =>
+                cora.db.rpc("unshare_skill", { p_skill_id: skillId, p_user_id: cora.id, p_user_email: cora.email, p_share_id: ula.id });
+            sql(`insert into public.org_members (org_id, user_id, role) values ('${teamOrg}', '${ula.id}', 'member')`);
+            try {
+                for (const role of ["viewer", "editor", "owner"]) {
+                    expect((await share(cora, ids.cPriv, [ula.email], role)).error, role).toMatchObject(notConfirmed);
+                }
+                // The rule is per address: a batch with one such member writes nothing.
+                expect((await share(cora, ids.cPriv, [dee.email, ula.email], "viewer")).error).toMatchObject(notConfirmed);
+                expect((await stack.admin.from("skill_org_access_overrides").select("id").eq("skill_id", ids.cPriv).eq("user_id", dee.id)).data).toEqual([]);
+                expect(await overrides(ids.cPriv)).toEqual([]);
+
+                // Anybody can be walled off ...
+                expect((await share(cora, ids.cPub, [ula.email], "deny")).error).toBeNull();
+                expect(await overrides(ids.cPub)).toEqual([{ role: "deny" }]);
+                // ... and on a public skill the wall stays until the address is confirmed.
+                expect((await unshare(ids.cPub)).error).toMatchObject(notConfirmed);
+                expect(await overrides(ids.cPub)).toEqual([{ role: "deny" }]);
+                // On a private skill, removing a role only takes away.
+                sql(`insert into public.skill_org_access_overrides (skill_id, org_id, user_id, role)
+                     values ('${ids.cPriv}', '${teamOrg}', '${ula.id}', 'deny')`);
+                expect((await unshare(ids.cPriv)).data).toBe(true);
+
+                // Control: once the address is confirmed, both go through.
+                sql(`update auth.users set email_confirmed_at = now() where id = '${ula.id}'`);
+                expect((await share(cora, ids.cPriv, [ula.email], "viewer")).error).toBeNull();
+                expect((await unshare(ids.cPub)).data).toBe(true);
+            } finally {
+                sql(`delete from public.skill_org_access_overrides where user_id = '${ula.id}';
+                     delete from public.org_members where user_id = '${ula.id}' and org_id = '${teamOrg}'`);
+            }
+        });
+
         it("removes grants and overrides for an Owner only, and reports a miss", async () => {
             const grant = (await stack.admin.from("skill_shares").select("id").eq("skill_id", ids.a2).eq("shared_with_email", sam.email).single()).data as Row;
             const unshare = (user: RlsUser, skillId: string, shareId: string) =>

@@ -796,6 +796,11 @@ begin
     if v_member_role = 'owner' and v_project.visibility = 'organization' then
       raise exception 'Organization owners always own a public item' using errcode = '22023';
     end if;
+    -- Anybody can be walled off; access is given to a confirmed address only.
+    if p_role <> 'deny' and not authz.org_member_confirmed(v_project.org_id, v_target) then
+      raise exception 'This member hasn''t confirmed their email address yet, so they can''t be given access'
+        using errcode = '22023';
+    end if;
   end loop;
 
   return query
@@ -822,14 +827,32 @@ volatile
 security definer
 set search_path = ''
 as $$
-declare v_removed integer;
+declare
+  v_removed integer;
+  v_org uuid;
+  v_visibility text;
+  v_role text;
 begin
   perform authz.assert_actor(p_actor_id);
   if public.project_actor_role(p_project_id, p_actor_id) is distinct from 'owner' then
     raise exception 'Only a project owner can change who has access.' using errcode = '42501';
   end if;
-  delete from public.project_org_access_overrides o
+  select p.org_id, p.visibility into v_org, v_visibility from public.projects p where p.id = p_project_id;
+  select o.role into v_role
+  from public.project_org_access_overrides o
   where o.project_id = p_project_id and o.user_id = p_user_id;
+  if v_role is null then
+    return false;
+  end if;
+  -- Lifting a wall on a public project gives the member what every member
+  -- has, so it takes a confirmed address like any other way of giving it.
+  if v_visibility = 'organization' and v_role in ('deny', 'viewer')
+     and not authz.org_member_confirmed(v_org, p_user_id) then
+    raise exception 'This member hasn''t confirmed their email address yet, so they can''t be given access'
+      using errcode = '22023';
+  end if;
+  delete from public.project_org_access_overrides o
+  where o.project_id = p_project_id and o.user_id = p_user_id and o.role = v_role;
   get diagnostics v_removed = row_count;
   return v_removed > 0;
 end;

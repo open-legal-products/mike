@@ -1825,6 +1825,31 @@ grant execute on function public.ownerless_org_item_ids(uuid[]) to authenticated
 revoke all on function public.org_item_is_ownerless(text, uuid) from public, anon;
 grant execute on function public.org_item_is_ownerless(text, uuid) to authenticated, service_role;
 
+-- Whether a member of the organization has confirmed the address their
+-- profile carries: what org_members_by_email reports as `confirmed`. The
+-- sharing functions ask it before they give a member access. For the owner
+-- only: they run as the owner.
+create or replace function authz.org_member_confirmed(p_org_id uuid, p_user_id uuid)
+returns boolean
+language plpgsql stable security definer set search_path = ''
+as $$
+begin
+  -- plpgsql: auth.users is read when this is called, not when it is loaded.
+  return exists (
+    select 1
+    from public.user_profiles p
+    join public.org_members m on m.user_id = p.user_id and m.org_id = p_org_id
+    join auth.users u on u.id = p.user_id
+    where p.user_id = p_user_id
+      and u.email_confirmed_at is not null
+      and lower(u.email) = p.email
+  );
+end;
+$$;
+
+revoke all on function authz.org_member_confirmed(uuid, uuid)
+  from public, anon, authenticated, service_role;
+
 create or replace function public.org_members_by_email(p_org_id uuid, p_emails text[])
 returns table (email text, user_id uuid, role text, confirmed boolean)
 language plpgsql stable security definer set search_path = ''

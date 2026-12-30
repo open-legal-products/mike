@@ -688,6 +688,37 @@ maybeDescribe("projects under row-level security", () => {
             expect(await visibleIds(u.member2)).toContain(p.public);
         });
 
+        it("gives a member with an unconfirmed address nothing, and lifts no wall from one", async () => {
+            const notConfirmed = {
+                code: "22023",
+                message: "This member hasn't confirmed their email address yet, so they can't be given access",
+            };
+            const ula = await stack.createUser("proj-ula", { confirmed: false });
+            const orgId = sql(`select org_id from public.projects where id = '${p.public}'`);
+            const set = (role: string) =>
+                u.orgOwner.db.rpc("set_project_org_access_overrides", { p_project_id: p.public, p_user_ids: [ula.id], p_role: role, p_actor_id: u.orgOwner.id });
+            const remove = () =>
+                u.orgOwner.db.rpc("delete_project_org_access_override", { p_project_id: p.public, p_user_id: ula.id, p_actor_id: u.orgOwner.id });
+            const role = () => sql(`select coalesce((select role from public.project_org_access_overrides where project_id = '${p.public}' and user_id = '${ula.id}'), '-')`);
+            sql(`insert into public.org_members (org_id, user_id, role) values ('${orgId}', '${ula.id}', 'member')`);
+            try {
+                for (const given of ["viewer", "editor", "owner"]) expect((await set(given)).error, given).toMatchObject(notConfirmed);
+                expect(role()).toBe("-");
+                // Anybody can be walled off; on a public project the wall stays
+                // until the address is confirmed.
+                expect((await set("deny")).error).toBeNull();
+                expect((await remove()).error).toMatchObject(notConfirmed);
+                expect(role()).toBe("deny");
+                // Control.
+                sql(`update auth.users set email_confirmed_at = now() where id = '${ula.id}'`);
+                expect((await remove()).data).toBe(true);
+                expect((await set("viewer")).error).toBeNull();
+            } finally {
+                sql(`delete from public.project_org_access_overrides where user_id = '${ula.id}';
+                     delete from public.org_members where user_id = '${ula.id}' and org_id = '${orgId}'`);
+            }
+        });
+
         it("delete_project_org_access_override: owners only, and access ends at once", async () => {
             for (const [user, actor] of [[u.ovEditor, u.ovEditor], [u.member2, u.member2], [u.stranger, u.ovOwner]] as const) {
                 const result = await user.db.rpc("delete_project_org_access_override", { p_project_id: p.memberPrivate, p_user_id: u.member2.id, p_actor_id: actor.id });
