@@ -1,3 +1,4 @@
+import { ensureDocAccess, ensureReviewAccess } from "../lib/access";
 import { enqueueDbJob } from "../lib/dbq/enqueue";
 import type { Db } from "../lib/dbq/types";
 import { CONVERSION_QUEUE, EXTRACTION_QUEUE } from "../lib/queue/appJobsQueue";
@@ -14,14 +15,32 @@ import { log } from "../lib/log";
 // runs like any other row.
 //
 // The payload is checked against the database first, as enqueue_job checks a
-// signed-in request's: the version must still hold that file, and the row must
-// belong to that review in its current generation. A forged delivery can
-// therefore only ask for work an earlier request already set up.
+// signed-in request's: the version must still hold that file, the row must
+// belong to that review in its current generation, and the account it names
+// must be one that may edit that document or review today. The work runs as
+// that account: its keys and its credits pay for an extraction. So a delivery
+// that somebody able to write to Redis made up can only ask for work that the
+// account it names could have asked for itself. (The one case this drops: an
+// editor whose only access is a share addressed to an email address they
+// have not yet claimed: nothing here knows which address is theirs.)
 
 const UUID_RE =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type Payload = Record<string, unknown>;
+
+/** Whether `userId` may change what `row` is, by the rules a request of theirs goes by. */
+async function mayEdit(
+    kind: "document" | "review",
+    row: { id: string; user_id: string | null; project_id: string | null; org_id?: string | null; skill_id?: string | null },
+    userId: string,
+    db: Db,
+): Promise<boolean> {
+    const access = kind === "document"
+        ? await ensureDocAccess(row, userId, null, db as never)
+        : await ensureReviewAccess(row, userId, null, db as never);
+    return access.ok && access.projectRole !== "viewer";
+}
 
 function isUuid(value: unknown): value is string {
     return typeof value === "string" && UUID_RE.test(value);
@@ -64,7 +83,15 @@ async function conversionPayload(data: Payload, db: Db): Promise<Payload | null>
         .is("deleted_at", null)
         .maybeSingle();
     if (error) throw error;
-    return version ? data : null;
+    if (!version) return null;
+    const { data: document, error: documentError } = await db
+        .from("documents")
+        .select("id, user_id, project_id, org_id, skill_id")
+        .eq("id", documentId)
+        .maybeSingle();
+    if (documentError) throw documentError;
+    if (!document || !(await mayEdit("document", document as never, userId, db))) return null;
+    return data;
 }
 
 async function extractionPayload(data: Payload, db: Db): Promise<Payload | null> {
@@ -88,15 +115,15 @@ async function extractionPayload(data: Payload, db: Db): Promise<Payload | null>
         .maybeSingle();
     if (error) throw error;
     if (!row) return null;
-    if (generationId !== undefined) {
-        const { data: review, error: reviewError } = await db
-            .from("tabular_reviews")
-            .select("active_generation_id")
-            .eq("id", reviewId)
-            .maybeSingle();
-        if (reviewError) throw reviewError;
-        if (review?.active_generation_id !== generationId) return null;
-    }
+    const { data: review, error: reviewError } = await db
+        .from("tabular_reviews")
+        .select("id, user_id, project_id, org_id, active_generation_id")
+        .eq("id", reviewId)
+        .maybeSingle();
+    if (reviewError) throw reviewError;
+    if (!review) return null;
+    if (generationId !== undefined && review.active_generation_id !== generationId) return null;
+    if (!(await mayEdit("review", review as never, userId, db))) return null;
     const { canceled: _dropped, ...payload } = data;
     return payload;
 }
