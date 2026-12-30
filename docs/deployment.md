@@ -710,7 +710,7 @@ source disagree.
 | `storage-cors` | `docker/storage-cors.mjs` | None |
 | `storage-broker` | `node dist/storageBroker.js` | Storage, `DOWNLOAD_SIGNING_SECRET`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_GATE_SECRET`; no database secret key |
 | `sign-in` | `node dist/signIn.js`, only in the arrangement under [Sign-in as its own process](#sign-in-as-its-own-process) | `MIKE_AUTH_DATABASE_URL`, `MIKE_ACCOUNTS_DATABASE_URL`, `MIKE_USER_DATABASE_URL`, `AUTH_SESSION_SECRET`, `USER_API_KEYS_ENCRYPTION_SECRET`, `AUTH_HANDOFF_ENCRYPTION_SECRET`, `GOOGLE_SIGN_IN_OAUTH_CLIENT_SECRET`, `SMTP_PASSWORD`, Redis; no login to Mike's data, no storage or model key. The API beside it is started without the first two, the session secret, the handoff secret and the Google client secret |
-| `bootstrap` | `scripts/migrate.sh`, `scripts/compose-db-roles.sh`, first-account setup, `npm run auth:admin` | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password), Compose's four `MIKE_DB_` passwords, and the Supabase keys |
+| `bootstrap` | `scripts/migrate.sh`, `scripts/compose-db-roles.sh`, first-account setup, `npm run auth:admin` | `DATABASE_URL` (and `PGPASSWORD`, when the URL has no password), Compose's five `MIKE_DB_` passwords, and the Supabase keys |
 
 No serving process holds `DATABASE_URL`, `MIKE_ADMIN_PASSWORD` or the skill
 catalog's GitHub token, and no setup step holds a model-provider key.
@@ -768,7 +768,107 @@ database that checks it:
   credential: [on plain Postgres](#on-plain-postgres-db_driverpostgres),
   below.
 
-Through Supabase, what the API holds instead of the secret key:
+#### Turning it on
+
+The mode is off unless you turn it on. Each list below is the whole of it for
+one kind of install; what the steps do, and every setting that changes them, is
+in the sections after.
+
+**Docker Compose** (plain Postgres with the built-in sign-in, which is what a
+new install is):
+
+1. Add `MIKE_USER_MODE=1` to the root `.env`.
+2. Run `docker compose up -d`.
+
+Compose then creates the login requests act on, registers the session secret
+with the database, and starts sign-in, the worker and the storage broker in
+containers of their own, so that the backend's holds no login that reads past
+row-level security, nothing that begins a session and no key to the stored
+files. Removing the line and running `docker compose up -d` again turns it
+off; accounts, sessions, data and files stay as they are either way. An
+install whose `.env` was made before this release has no
+`MIKE_DB_USER_PASSWORD`: run `npm run setup:secrets` once first, which adds it
+and changes nothing else. An
+[install from before plain Postgres](plain-postgres.md#installs-from-before),
+which still runs the bundled Supabase, is refused with the reason. For that
+kind add `DB_ACCESS_MODE=user` to the root `.env` instead, run
+`npm run setup:secrets`, which makes `SUPABASE_GATE_SECRET` there, and
+`docker compose up -d`, where `db-init` registers it.
+
+**Plain Postgres without Compose**, with the built-in sign-in:
+
+1. Set `DB_ACCESS_MODE=user` in `backend/.env`.
+2. Run `DATABASE_URL=<the owner's connection> bash scripts/user-mode-setup.sh`.
+3. Restart the backend.
+
+The script creates the login (`mike_user`), writes `MIKE_USER_DATABASE_URL`
+to the file and registers `AUTH_SESSION_SECRET` with the database, and prints
+each thing it did. With Supabase Auth on the direct connection it cannot
+create the login, because the file does not hold GoTrue's password: create it
+with the prelude ([step 1 below](#on-plain-postgres-db_driverpostgres)), set
+`MIKE_USER_DATABASE_URL`, and give the script `SUPABASE_JWT_SECRET` in the
+shell beside `DATABASE_URL`.
+
+**Supabase** (the Data API):
+
+1. Set `DB_ACCESS_MODE=user` in `backend/.env`.
+2. Run `DATABASE_URL=<the owner's connection> bash scripts/user-mode-setup.sh`.
+3. Restart the backend.
+
+The script makes `SUPABASE_GATE_SECRET` in the file if it has none and
+registers it with the database. Where the backend's settings are not a file
+(a hosting platform's variables), set `SUPABASE_GATE_SECRET` there yourself
+(`openssl rand -hex 32`) and run `backend/scripts/migrate.sh gate` with it.
+
+All three need this release's migrations applied first, which starting the
+release does for Compose and `backend/scripts/migrate.sh up` does otherwise.
+Run the script again whenever a value it registers changes; it is safe to
+repeat.
+
+| Before this arrangement | Settings to write | Commands to run |
+| --- | --- | --- |
+| Docker Compose | 5, one of them a password to generate by hand | 2 |
+| Plain Postgres without Compose | 2, one of them a password to generate by hand | 2, the prelude with every login's password among them |
+| Supabase | 2, one of them a secret to generate by hand | 2 |
+
+Each is now one setting and one command.
+
+Every setting the mode reads beyond that has a default, and none has to be
+set:
+
+| Setting | Default | Set it when |
+| --- | --- | --- |
+| `DB_ACCESS_MODE` | `service` | `user` turns the mode on. Compose sets it from `MIKE_USER_MODE` |
+| `SUPABASE_GATE_SECRET` | Made by `user-mode-setup.sh` | Through Supabase only. At least 32 characters and no other secret's value |
+| `MIKE_USER_DATABASE_URL` | Written by `user-mode-setup.sh`, or by Compose from `MIKE_DB_USER_PASSWORD` | On the direct connection only |
+| `MIKE_DB_USER_PASSWORD` | Made by `npm run setup:secrets` | Compose only. Not used until `MIKE_USER_MODE` |
+| `MIKE_DB_USER_CONNECTION_LIMIT` (Compose), `MIKE_USER_CONNECTION_LIMIT` (the script) | 60 | You run more processes on the login, or larger pools, than three of ten connections |
+| `AUTH_SESSION_MAX_DAYS` | 30 | Sessions of the built-in sign-in should end sooner or later than that. Registered with the database by the same command as the secret |
+| `WORKERS_MODE` | `thread`; `none` with `MIKE_USER_MODE` | `none` takes the worker, and with it every login that bypasses row-level security, out of the API process. Then start `dist/worker.js` yourself |
+| `SIGN_IN_URL` | Unset: the API signs people in | [Sign-in as its own process](#sign-in-as-its-own-process). Compose sets it |
+| `SIGN_IN_HOST`, `SIGN_IN_PORT` | `127.0.0.1`, `3003` | The sign-in process listens elsewhere |
+| `STORAGE_BROKER_URL` | Unset: the API holds the bucket's keys | [Object storage through the storage broker](#object-storage-through-the-storage-broker). Compose sets it |
+| `STORAGE_BROKER_HOST`, `STORAGE_BROKER_PORT` | `127.0.0.1`, `3002` | The broker listens elsewhere |
+
+A combination that cannot work is refused when the process starts, with the
+setting's name and what to change.
+
+The API, sign-in and the storage broker are three processes because each
+exists to keep something out of the API's memory, and a process cannot keep a
+value from itself. On plain Postgres the API is trusted with nothing: what it
+may read is decided by the database from the caller's own token. Sign-in holds
+the login and the secret that begin a session for any account, and the broker
+holds the keys that open any stored file. Merged into the API, or into each
+other and then reachable through one fault, those values would again sit
+where a single flaw in request handling reaches them, which is the exposure
+the mode removes. The worker is the fourth for the same reason: its login
+bypasses row-level security. An install that does not need that separation
+leaves `SIGN_IN_URL`, `STORAGE_BROKER_URL` and `WORKERS_MODE` alone and runs
+one process.
+
+#### Through Supabase
+
+What the API holds instead of the secret key:
 
 - `SUPABASE_PUBLISHABLE_KEY`, as before.
 - `SUPABASE_GATE_SECRET`, at least 32 characters, distinct from every other
@@ -778,7 +878,8 @@ Through Supabase, what the API holds instead of the secret key:
   refuses anonymous requests whether or not they carry it, and with it a
   request still has only its user's access.
 
-To turn it on:
+What turning it on consists of (`scripts/user-mode-setup.sh` does step 2 and
+tells you step 3):
 
 1. Apply the pending migrations, `20261229_11` to `20261229_24` (a fresh
    `schema.sql` includes them). They do not change how the backend behaves
@@ -880,12 +981,15 @@ against a real database:
 - switch row-level security off, or become `service_role`, `mike_app` or the
   owner.
 
-To turn it on, on a database the migrations have been applied to:
+What turning it on consists of, on a database the migrations have been
+applied to. `scripts/user-mode-setup.sh` does steps 1 to 3 (step 1 with the
+built-in sign-in only), and Docker Compose does all five with
+`MIKE_USER_MODE=1`:
 
 1. Create the login. Run `backend/scripts/plain-postgres-prelude.sql` again
    as the owner, with `-v mike_user_password=...` beside the passwords it
-   was given before. With Docker Compose, set `MIKE_DB_USER_PASSWORD` in
-   the root `.env`: `db-roles` creates the login and Compose gives the
+   was given before. With Docker Compose, `db-roles` creates the login from
+   `MIKE_DB_USER_PASSWORD` and Compose gives the
    backend its URL. The login may hold 60 connections at once, so that a
    copy of its URL cannot take every connection the server has. Each
    process that holds the URL (the API, the sign-in process, the storage
@@ -937,11 +1041,6 @@ To turn it on, on a database the migrations have been applied to:
    (`postgres://mike_user:...@host:5432/database`) for the API. There is no
    gate secret on this route: `SUPABASE_GATE_SECRET` is the Data API's.
 5. Keep the job queue on, as above.
-
-Docker Compose does all of it, with sign-in and the worker in containers of
-their own, when the root `.env` has the five lines `.env.example` shows
-under "requests act as their user": see
-[Sign-in as its own process](#sign-in-as-its-own-process).
 
 At startup the API checks the login the same way it checks `mike_app`
 ([What the backend checks at startup](plain-postgres.md#what-the-backend-checks-at-startup)):
@@ -1148,47 +1247,30 @@ Bind the sign-in process where only the API can reach it. It takes the
 caller's network address, which its attempt limits go by, from what the API
 says, and anything else that can reach it could say otherwise.
 
-With Docker Compose, put these in the root `.env` and run
-`docker compose up -d`. They are for a new install and work as well on one
-that is already running, on plain Postgres with the built-in sign-in. On an
-existing install check first:
-
-- that it is of that kind: its `.env` has `MIKE_DB_APP_PASSWORD` and the two
-  lines beside it. An
-  [install from before](plain-postgres.md#installs-from-before), which still
-  runs the bundled Supabase, has none of them, and these lines are not for
-  it;
-- that it runs this release, so that the pending migrations have been
-  applied (starting the release applies them);
-- that its `.env` does not already set `WORKERS_MODE` or `COMPOSE_PROFILES`
-  to something else: add `user-mode` to the profiles it has.
-
-Accounts, sessions and data stay as they are.
-
-```
-COMPOSE_PROFILES=user-mode
-MIKE_DB_USER_PASSWORD=...        # openssl rand -hex 24
-WORKERS_MODE=none
-DB_ACCESS_MODE=user
-SIGN_IN_URL=http://sign-in:3003
-```
-
-To go back, set `DB_ACCESS_MODE=service` (or remove the line) and start
-again; nothing else has to change, and no migration is involved. The API then
-reaches the database with its own rights and signs people in itself, with
-the same accounts, sessions and data: `SIGN_IN_URL` counts only where
-requests act as their user, and the backend says once at startup that it is
-not used. `DB_ACCESS_MODE=user` turns the arrangement back on.
-`scripts/compose-db.test.sh` switches an install off and on again.
-
-`db-roles` creates the login, the one-shot `session-secret` registers the
-secret, and `sign-in` and `worker` start beside `backend`. Every container
-is given the same two env files; the launcher starts each process with what
-its role holds, which is what the API's own startup check then confirms.
-`scripts/compose-db.test.sh` runs this arrangement. What that protects is
+Docker Compose runs this arrangement with `MIKE_USER_MODE=1`
+([Turning it on](#turning-it-on)). `db-roles` creates the login, the one-shot
+`user-mode-setup` registers the secret, and `sign-in`, `user-mode-worker` and
+`storage-broker` start beside `backend`. Sign-in and the broker are on a
+network of their own with the backend, published nowhere: no other container
+reaches either. Every container is given the same env files; the launcher
+starts each process with what its role holds, which is what the API's own
+startup check then confirms. `scripts/compose-db.test.sh` runs this
+arrangement, and switches an install off and on again. What that protects is
 the API process: what it was started with, and so what a fault in it or a
 copy of its environment gives away. The host's `.env` files and the
 container's definition still hold every value, for whoever can read those.
+
+Without the line the API reaches the database with its own rights and signs
+people in itself, with the same accounts, sessions and data, and no migration
+is involved in going either way. Outside Compose, `SIGN_IN_URL` counts only
+where requests act as their user: with `DB_ACCESS_MODE=service` the backend
+says once at startup that it is not used. `STORAGE_BROKER_URL` does not go by
+the mode: an API that keeps it still needs the broker and `WORKERS_MODE=none`,
+and refuses to start otherwise. On an install whose `.env` sets
+`WORKERS_MODE` to something other than `none`, the one-shot refuses and says
+to remove that line. Starting this release also puts the database, the
+object store, Redis and the mail catcher on a second network, which
+recreates those containers once; their volumes are untouched.
 
 Not available where the API holds no secret key, because each needs it in a
 request that has no signed-in user, or to write a table users may not:
@@ -1263,9 +1345,14 @@ bash scripts/run-role.sh storage-broker node dist/storageBroker.js
 - API: `STORAGE_BROKER_URL` pointing at it, and none of the bucket keys or
   the signing secret; the API refuses to start if it has them.
 - On plain Postgres the broker asks the database directly: give it
-  `MIKE_USER_DATABASE_URL` in place of the three `SUPABASE_*` settings. The
-  API then sends it the same credential it hands the database: the caller's
-  own token, as with Supabase.
+  `MIKE_USER_DATABASE_URL` in place of the three `SUPABASE_*` settings, and
+  the same `AUTH_DRIVER` as the API, which says how the database checks a
+  token. The API then sends it the same credential it hands the database: the
+  caller's own token, as with Supabase.
+- Docker Compose starts it with `MIKE_USER_MODE=1`, holding the bundled
+  object store's keys, which the launcher then starts the backend without.
+  Browsers still upload to and download from the object store's own
+  address, with links the broker signed.
 
 Bind the broker where only the API can reach it. It accepts any signed-in
 user's token and serves exactly what that user may read, and it does not
@@ -1304,17 +1391,15 @@ for the users it serves, so:
   function that acts for a user checks who is calling; a few answer yes or
   no about ids the caller must already hold (whether a version belongs to a
   document, whether an organization is personal) without asking.
-- **What Compose's `user-mode` profile leaves in the API.** The profile
-  takes the database's privileged logins and what begins a session out of
-  the API. It runs no storage broker, so the API there still holds the
-  bucket's keys and `DOWNLOAD_SIGNING_SECRET`, beside
+- **What Compose's `MIKE_USER_MODE` leaves in the API.** It takes the
+  database's privileged logins, what begins a session and the bucket's keys
+  and `DOWNLOAD_SIGNING_SECRET` out of the API. The API still holds
   `USER_API_KEYS_ENCRYPTION_SECRET`, `MCP_CONNECTORS_ENCRYPTION_SECRET` and
-  `REDIS_URL`. Code running in that API can therefore still read and write
-  every stored file directly in storage, without the database being asked,
-  and decrypt stored provider and connector credentials it can get the rows
-  of. To take the storage keys out as well, run the
-  [storage broker](#object-storage-through-the-storage-broker) beside it,
-  on a network only the API reaches; Compose does not do this for you.
+  `REDIS_URL`, so code running in it can decrypt stored provider and
+  connector credentials it can get the rows of. An install outside Compose
+  that sets no `STORAGE_BROKER_URL` also leaves the bucket's keys there:
+  code in that API can read and write every stored file directly in storage,
+  without the database being asked.
 - **The API still sees what it passes on to sign-in.** Every `/auth`
   request goes through it: the passwords, one-time codes and authenticator
   codes people type, and the session cookies that come back. Code running

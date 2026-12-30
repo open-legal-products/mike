@@ -95,7 +95,7 @@ passwords. There is nothing to choose.
 | `SUPABASE_REPLICAS=0` | None of Supabase's services |
 | `MIKE_DB_OWNER_PASSWORD` | The owner, for setup and migrations. Only the database and its setup steps have it |
 | `MIKE_DB_APP_PASSWORD`, `MIKE_DB_AUTH_PASSWORD`, `MIKE_DB_ACCOUNTS_PASSWORD` | The backend's [three logins](#three-logins). Compose makes the three URLs from them, and sets `AUTH_DRIVER` |
-| `MIKE_DB_USER_PASSWORD` | Optional. Creates `mike_user` and gives the backend its URL, for [`DB_ACCESS_MODE=user`](deployment.md#on-plain-postgres-db_driverpostgres). One of the five settings that turn it on, with sign-in and the worker in containers of their own ([Sign-in as its own process](deployment.md#sign-in-as-its-own-process)) |
+| `MIKE_DB_USER_PASSWORD` | Made by `npm run setup:secrets`. The password of `mike_user`, the login requests act on with [`MIKE_USER_MODE=1`](deployment.md#turning-it-on). The login is not created, and the backend is not given its URL, until that line is in `.env` |
 | `MIKE_FIRST_RUN_SETUP=true` | The first visitor makes the [first account](#the-first-account) |
 | `SMTP_HOST=mailpit` | [Mail](#mail) goes to the bundled catcher, which delivers none |
 | `TRUST_PROXY_HOPS=1`, `BACKEND_BIND_ADDRESS=127.0.0.1` | Browsers reach the backend through the web app only ([Lockouts](#lockouts)) |
