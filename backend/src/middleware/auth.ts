@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import type { ParamsFlatDictionary } from "express-serve-static-core";
 import { confirmedEmail } from "../lib/auth/confirmedEmail";
 import { authDriver } from "../lib/auth/driver";
+import { databaseDriver } from "../lib/db/driver";
 import { createRequestAuth } from "../lib/auth/request";
 import type { AuthUser, RequestAuth } from "../lib/auth/types";
 import { createServerSupabase, type Db } from "../lib/supabase";
@@ -9,6 +10,7 @@ import { createUserDb } from "../lib/userDb";
 import { syncProfileEmail } from "../lib/userLookup";
 import { sendInternalError, sendUpstreamUnavailable } from "../lib/httpError";
 import { CLEAR_SESSION_COOKIES, isSessionOver } from "../lib/sessionOver";
+import { gateSecretRefused, tokenAcceptedByDatabase, tokenRefusedByDatabase } from "../lib/unregisteredSecrets";
 import { authErrorShape, isAuthUpstreamFailure } from "../lib/authUpstream";
 import { noteUpstreamReachable } from "../lib/upstreamOutage";
 import { clearRequestAuthCookies } from "../lib/authSession";
@@ -184,6 +186,9 @@ function isGateRefusal(error: { code?: string; message: string }) {
     error.message === "direct access to the database API is not allowed"
   );
 }
+
+/** Whether the database itself verifies Supabase Auth's tokens: the direct driver, where requests act as their user. */
+const verifiesSupabaseTokens = () => databaseDriver() === "postgres" && authDriver() === "supabase";
 
 /** `create()`, or null once the response has answered that it is not configured. */
 function configured<T>(res: Response, create: () => T): T | null {
@@ -395,11 +400,14 @@ export async function requireAuth(
           { cause: deletionError },
         ),
         503,
-        { operation: "auth.gate", fingerprint: ["auth.gate_secret_rejected"] },
+        { operation: "auth.gate", fingerprint: ["auth.gate_secret_rejected"], report: gateSecretRefused() },
       );
       return;
     }
     if (actsAsUser && isSessionOver(deletionError)) {
+      // On the direct driver the same word is all a database says that
+      // cannot verify Supabase Auth's tokens at all.
+      if (verifiesSupabaseTokens()) tokenRefusedByDatabase();
       // The session ended between the lookup above and this one (signed out
       // in another tab, expired this second): the same answer as a moment
       // earlier would have had.
@@ -415,6 +423,7 @@ export async function requireAuth(
     );
     return;
   }
+  if (actsAsUser && verifiesSupabaseTokens()) tokenAcceptedByDatabase();
   if (deletionProfile?.account_deletion_requested_at) {
     res.status(401).json({ code: "account_deletion_pending", detail: "This account is being deleted." });
     return;

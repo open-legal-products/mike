@@ -793,6 +793,14 @@ To turn it on:
    `migrate.sh up` also registers it when the variable is set. To replace a
    secret, register the new one, deploy it, then run the command with
    `GATE_ROTATE=1`, which removes every other registered secret.
+
+   The API cannot check this when it starts: the gate is asked with a
+   signed-in user's token, and a process has none until somebody signs in.
+   With a secret the database was not told, the API starts, signing in
+   works, and every signed-in request is answered 503. The API then logs
+   and reports `the database refused SUPABASE_GATE_SECRET: register it with
+   scripts/migrate.sh gate`, at the first such request and again at most
+   every 15 minutes with how many were refused in between.
 3. Set `DB_ACCESS_MODE=user` and `SUPABASE_GATE_SECRET` for the API.
 4. Keep the job queue on (`DB_JOBS_ENABLED`, the default). Background work
    touches rows and files no user may write, so it has to run in a worker;
@@ -891,6 +899,17 @@ To turn it on, on a database the migrations have been applied to:
    ```bash
    DATABASE_URL=... SUPABASE_JWT_SECRET=... backend/scripts/migrate.sh jwt-secret
    ```
+
+   Do not skip it, and the API cannot check it at startup: only a token
+   Supabase Auth has signed shows whether the database can verify one. A
+   database that was not given the secret answers every token as it answers
+   a session that has ended. Signing in then works and every request after
+   it is answered 401 `session_expired`, so the browser goes back to the
+   sign-in page. The API logs and reports `[auth/jwt-secret]`, naming this
+   command, the first time the database refuses a session Supabase Auth had
+   just accepted while it has accepted none since the process started (or
+   five in a row later, as after GoTrue's secret was changed), and again at
+   most every 15 minutes.
 
    To replace a secret, register the new one with `JWT_SECRET_KEEP_OTHERS=1`,
    change GoTrue, then run the command again without it. Tokens signed with
