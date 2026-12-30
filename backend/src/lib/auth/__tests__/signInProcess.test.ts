@@ -27,6 +27,15 @@ describe("the sign-in process's configuration", () => {
     expect(signInConfigurationErrors(service).join("\n")).toContain("DB_ACCESS_MODE=user");
   });
 
+  it("says only that the mode is off when it is, not that a connection it is never given is missing", () => {
+    const { DB_ACCESS_MODE: _mode, ...service } = good;
+    expect(signInConfigurationErrors({ ...service, DB_DRIVER: "postgres" })).toEqual([
+      "the sign-in process needs DB_ACCESS_MODE=user: it reads a profile as the person signing in",
+    ]);
+    // In its own arrangement the database settings are still checked.
+    expect(signInConfigurationErrors({ ...good, MIKE_DATABASE_POOL_MAX: "none" }).length).toBeGreaterThan(0);
+  });
+
   it("needs the session secret and to be told it stands behind the API", () => {
     const { AUTH_SESSION_SECRET: _secret, ...unsealed } = good;
     expect(signInConfigurationErrors(unsealed).join("\n")).toContain("AUTH_SESSION_SECRET");

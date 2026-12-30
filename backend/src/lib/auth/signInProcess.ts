@@ -25,10 +25,17 @@ export function signInConfigurationErrors(env: NodeJS.ProcessEnv = process.env):
   attempt(() => {
     if (databaseDriver(env) !== "postgres") errors.push("the sign-in process needs the direct database driver (DB_DRIVER=postgres)");
   });
+  let modeOff = false;
   attempt(() => {
-    if (dbAccessMode(env) !== "user") errors.push("the sign-in process needs DB_ACCESS_MODE=user: it reads a profile as the person signing in");
+    if (dbAccessMode(env) !== "user") {
+      modeOff = true;
+      errors.push("the sign-in process needs DB_ACCESS_MODE=user: it reads a profile as the person signing in");
+    }
   });
-  errors.push(...databaseConfigurationErrors(env));
+  // With the mode off the settings ask for the runtime role's connection,
+  // which this role is never given: saying that it is missing would point
+  // away from what is wrong.
+  if (!modeOff) errors.push(...databaseConfigurationErrors(env));
   attempt(() => authSessionSecret(env));
   if (!/^\d{1,2}$/.test(env.TRUST_PROXY_HOPS?.trim() ?? "")) {
     errors.push("TRUST_PROXY_HOPS is required: 1 where the API passes requests on to this process, which is then the one proxy in front of it");
