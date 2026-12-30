@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     confirmAddress,
     createRlsStack,
+    expectRefused,
     outcome,
     rlsStackAvailable,
     sql,
@@ -833,10 +834,10 @@ maybeDescribe("projects under row-level security", () => {
         });
 
         it("refuse a request without the gate header", async () => {
-            expect((await outcome(u.alice.direct.from("projects").select("id"))).errorCode).toBe("42501");
-            expect((await outcome(u.alice.direct.from("project_subfolders").select("id"))).errorCode).toBe("42501");
-            expect((await outcome(u.alice.direct.from("project_access_grants").select("id"))).errorCode).toBe("42501");
-            expect((await outcome(u.alice.direct.from("project_org_access_overrides").select("id"))).errorCode).toBe("42501");
+            await expectRefused(u.alice.direct.from("projects").select("id"));
+            await expectRefused(u.alice.direct.from("project_subfolders").select("id"));
+            await expectRefused(u.alice.direct.from("project_access_grants").select("id"));
+            await expectRefused(u.alice.direct.from("project_org_access_overrides").select("id"));
             const rpc = await u.alice.direct.rpc("get_projects_overview", { p_user_id: u.alice.id, p_user_email: u.alice.email });
             expect(rpc.error?.code).toBe("42501");
         });
@@ -910,7 +911,7 @@ maybeDescribe("projects under row-level security", () => {
                 .toBe("project_access_grants:true,project_org_access_overrides:true,project_subfolders:true,projects:true");
             const policies = sql(`
                 select string_agg(tablename || ':' || cmd || ':' || array_to_string(roles, '+') || ':' || policyname, ',' order by tablename, cmd)
-                from pg_policies where schemaname = 'public' and tablename in (${list})`);
+                from pg_policies where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename in (${list})`);
             expect(policies.split(",")).toEqual([
                 "project_access_grants:SELECT:authenticated:project_access_grants_select_member",
                 "project_org_access_overrides:SELECT:authenticated:project_org_access_overrides_select_member",

@@ -878,10 +878,10 @@ maybeDescribe("chats, Word chats and memory under row-level security", () => {
         it("enables row-level security and has one policy per granted command", () => {
             for (const table of CHAT_TABLES) {
                 expect(sql(`select relrowsecurity from pg_class where oid = 'public.${table}'::regclass`), table).toBe("t");
-                const commands = sql(`select cmd from pg_policies where schemaname = 'public' and tablename = '${table}' order by cmd`).split("\n").filter(Boolean);
+                const commands = sql(`select cmd from pg_policies where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename = '${table}' order by cmd`).split("\n").filter(Boolean);
                 const granted = [...new Set(expected[table].map((p) => p.split("(")[0]))].sort();
                 expect(commands, table).toEqual(granted);
-                const roles = sql(`select distinct roles::text from pg_policies where schemaname = 'public' and tablename = '${table}'`);
+                const roles = sql(`select distinct roles::text from pg_policies where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename = '${table}'`);
                 if (commands.length) expect(roles, table).toBe("{authenticated}");
             }
         });

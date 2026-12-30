@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     createRlsStack,
+    expectRefused,
     outcome,
     rlsStackAvailable,
     sql,
@@ -222,7 +223,7 @@ maybeDescribe("connectors and integrations: row-level security", () => {
         it("has row-level security on every table and policies for exactly the granted commands", () => {
             expect(read(`select count(*) from pg_class where oid in (${TABLES.map((t) => `'public.${t}'::regclass`).join(",")}) and relrowsecurity`)).toBe(String(TABLES.length));
             const policies = read(`select tablename || ':' || cmd || ':' || policyname || ':' || array_to_string(roles, ',') from pg_policies
-                where schemaname = 'public' and tablename in (${TABLES.map(q).join(",")}) order by 1`).split("\n").filter(Boolean);
+                where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename in (${TABLES.map(q).join(",")}) order by 1`).split("\n").filter(Boolean);
             expect(policies).toEqual([
                 "user_mcp_connector_tools:SELECT:user_mcp_connector_tools_select_owner:authenticated",
                 "user_mcp_connector_tools:UPDATE:user_mcp_connector_tools_update_owner:authenticated",
@@ -239,7 +240,7 @@ maybeDescribe("connectors and integrations: row-level security", () => {
             // policy to it too and a request cannot tell a widened delete
             // policy apart. The rule itself must match.
             const rules = read(`select string_agg(distinct coalesce(qual, with_check), ' | ') from pg_policies
-                where schemaname = 'public' and tablename = 'user_mcp_connectors'`);
+                where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename = 'user_mcp_connectors'`);
             expect(rules).toBe("((user_id = ( SELECT authz.uid() AS uid)) AND ((org_id IS NULL) OR (org_id IN ( SELECT authz.org_ids() AS org_ids))))");
         });
 
@@ -269,7 +270,7 @@ maybeDescribe("connectors and integrations: row-level security", () => {
     // -----------------------------------------------------------------------
 
     it("refuses a user's own token without the backend's gate, for a table and a function", async () => {
-        expect((await outcome(alice.direct.from("user_mcp_connectors").select("id"))).errorCode).toBe("42501");
+        await expectRefused(alice.direct.from("user_mcp_connectors").select("id"));
         const direct = await alice.direct.rpc("google_drive_grant", { p_user_id: alice.id, p_org_id: null });
         expect(direct.error?.code).toBe("42501");
         expect(direct.data).toBeNull();

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     createRlsStack,
-    outcome,
+    expectRefused,
     rlsStackAvailable,
     sql,
     type RlsStack,
@@ -98,7 +98,7 @@ maybeDescribe("authz foundation: request gate and caller identity", () => {
 
     dataApiIt("refuses a direct request on every route into the data API", async () => {
         // A table read, a function call and GraphQL all pass the same gate.
-        expect((await outcome(alice.direct.from("user_profiles").select("user_id"))).errorCode).toBe("42501");
+        await expectRefused(alice.direct.from("user_profiles").select("user_id"));
         const graphql = await fetch(`${process.env.SUPABASE_TEST_URL}/graphql/v1`, {
             method: "POST",
             headers: {

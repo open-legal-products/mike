@@ -93,6 +93,35 @@ begin
 end
 $$;
 
+-- Every table that has a policy shows rows only to a transaction
+-- that has an identity (authz.has_identity). The two a limited note may read
+-- its own row of say so.
+do $$
+declare
+  v_table record;
+begin
+  for v_table in
+    select c.oid::regclass as name, c.relname
+    from pg_catalog.pg_class c
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind in ('r', 'p') and c.relrowsecurity
+      -- A table without a policy shows nobody anything already.
+      and exists (
+        select 1 from pg_catalog.pg_policy p
+        where p.polrelid = c.oid and p.polpermissive)
+    order by c.relname
+  loop
+    execute format('drop policy if exists request_has_identity on %s', v_table.name);
+    execute format(
+      'create policy request_has_identity on %s as restrictive for all to authenticated
+         using ((select authz.has_identity(%L))) with check ((select authz.has_identity(%L)))',
+      v_table.name,
+      case when v_table.relname in ('user_profiles', 'user_router_models') then '/' || v_table.relname end,
+      case when v_table.relname in ('user_profiles', 'user_router_models') then '/' || v_table.relname end);
+  end loop;
+end;
+$$;
+
 -- Left in a database that ran this work's migrations before they were
 -- released: nothing calls them.
 drop function if exists public.run_token_renewable();

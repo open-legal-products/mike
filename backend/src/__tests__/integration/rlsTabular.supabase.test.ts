@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     createRlsStack,
+    expectRefused,
     outcome,
     rlsStackAvailable,
     sql,
@@ -922,8 +923,8 @@ maybeDescribe("tabular reviews under row-level security", () => {
     // -----------------------------------------------------------------------
 
     it("refuses a user's own token without the gate header", async () => {
-        expect((await outcome(alice.direct.from("tabular_reviews").select("id"))).errorCode).toBe("42501");
-        expect((await outcome(alice.direct.from("tabular_cells").select("id"))).errorCode).toBe("42501");
+        await expectRefused(alice.direct.from("tabular_reviews").select("id"));
+        await expectRefused(alice.direct.from("tabular_cells").select("id"));
         expect((await alice.direct.rpc("get_tabular_reviews_overview", overviewArgsFor(alice))).error?.code).toBe("42501");
         expect((await alice.direct.rpc("begin_tabular_review_generation", { target_review_id: reviewRA, expected_updated_at: new Date().toISOString(), target_generation_id: randomUUID() })).error?.code).toBe("42501");
     });
@@ -960,7 +961,7 @@ maybeDescribe("tabular reviews under row-level security", () => {
         expect(sql(`select count(*) from information_schema.role_table_grants where table_schema = 'public' and grantee = 'anon' and table_name in (${list})`)).toBe("0");
         expect(sql(`select count(*) from information_schema.column_privileges where table_schema = 'public' and grantee = 'anon' and table_name in (${list})`)).toBe("0");
         expect(sql(`select count(*) from pg_class where oid in (${tables.map((t) => `'public.${t}'::regclass`).join(",")}) and not relrowsecurity`)).toBe("0");
-        const policies = sql(`select tablename || ':' || cmd || ':' || array_to_string(roles, ',') from pg_policies where schemaname = 'public' and tablename in (${list}) order by 1`).split("\n").filter(Boolean);
+        const policies = sql(`select tablename || ':' || cmd || ':' || array_to_string(roles, ',') from pg_policies where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename in (${list}) order by 1`).split("\n").filter(Boolean);
         expect(policies).toEqual([
             "tabular_cells:DELETE:authenticated", "tabular_cells:INSERT:authenticated", "tabular_cells:SELECT:authenticated", "tabular_cells:UPDATE:authenticated",
             "tabular_review_chat_messages:INSERT:authenticated", "tabular_review_chat_messages:SELECT:authenticated", "tabular_review_chat_messages:UPDATE:authenticated",

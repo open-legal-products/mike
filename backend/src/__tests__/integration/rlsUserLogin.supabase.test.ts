@@ -101,6 +101,26 @@ maybeDescribe("the login requests act on, used directly", () => {
 
     const last = (answers: Outcome[]) => answers[answers.length - 1];
 
+    /**
+     * What comes of asking a table for rows without an identity that may see
+     * them: a refusal, or no row. A policy's refusal is raised only for a row
+     * the statement's own conditions found, so it would say the row is there;
+     * authz.has_identity answers before it, with nothing. Which of the two an
+     * asker gets depends on the plan and never on the rows (tried below).
+     */
+    const shownNothing = (answer: Outcome, what = "") => {
+        if (answer.code !== null) {
+            expect(answer.code, `${what}: ${answer.message}`).toBe(REFUSED);
+            return;
+        }
+        // No row; or a count of none, or a "no" to whether there is one.
+        const told = answer.rows.flatMap((row) => Object.values(row)).filter((value) => value !== null && value !== 0 && value !== false);
+        expect(told, what).toEqual([]);
+    };
+    /** A statement that only reads, changes or removes rows of a table: no function, nothing new. */
+    const asksForRows = (statement: string) =>
+        /^(select [a-z_.]+ from public\.[a-z_]+( where [^()]*)?|update public\.[a-z_]+ set [^()]*|delete from public\.[a-z_]+ where [^()]*)$/.test(statement);
+
     beforeAll(async () => {
         stack = createRlsStack();
         alice = await stack.createUser("login-alice");
@@ -259,7 +279,8 @@ maybeDescribe("the login requests act on, used directly", () => {
         ];
         for (const statement of writes) {
             const answer = last(await transaction(client, ["set local role authenticated", statement]));
-            expect(answer.code, statement).toBe(REFUSED);
+            if (asksForRows(statement)) shownNothing(answer, statement);
+            else expect(answer.code, statement).toBe(REFUSED);
         }
         expect(sql(`select name from public.projects where id = '${project}'`)).toBe("Alice only");
     });
@@ -272,12 +293,12 @@ maybeDescribe("the login requests act on, used directly", () => {
 
         // What PostgREST would have set, which this login can set as well as anyone.
         const claims = JSON.stringify({ sub: alice.id, role: "authenticated", aal: "aal2", email: alice.email });
-        expect((await asked(["select set_config('request.jwt.claims', $1, true)", [claims]])).code).toBe(REFUSED);
-        expect((await asked(
+        shownNothing(await asked(["select set_config('request.jwt.claims', $1, true)", [claims]]));
+        shownNothing(await asked(
             ["select set_config('request.jwt.claims', $1, true)", [claims]],
             ["select set_config('request.jwt.claim.sub', $1, true)", [alice.id]],
             `select set_config('request.headers', '{"x-mike-backend":"${"x".repeat(64)}"}', true)`,
-        )).code).toBe(REFUSED);
+        ));
 
         // A note of its own making: unsigned, signed with a guess, and empty.
         const payload = JSON.stringify({ sub: alice.id, aal: "aal2", session_id: randomUUID(), pid: 0, at: "0" });
@@ -287,7 +308,7 @@ maybeDescribe("the login requests act on, used directly", () => {
             `${"0".repeat(64)}.${payload}`,
             `${createHmac("sha256", "guess").update(payload).digest("hex")}.${payload}`,
         ]) {
-            expect((await asked(["select set_config('authz.identity', $1, true)", [note]])).code, note.slice(0, 12)).toBe(REFUSED);
+            shownNothing(await asked(["select set_config('authz.identity', $1, true)", [note]]), note.slice(0, 12));
         }
 
         // The key that signs a note, and the functions that use it, are out of reach.
@@ -338,6 +359,69 @@ maybeDescribe("the login requests act on, used directly", () => {
         const lingering = await transaction(client, ["set local role authenticated", "select authz.uid() as uid"]);
         expect(last(lingering).code).toBe(REFUSED);
         await client.query("reset authz.identity");
+    });
+
+    // A refusal that depends on whether a row exists is an answer about the
+    // row. Asked with a condition an index serves, the policies' own refusal
+    // was raised for an id that exists and not for one that does not, so a
+    // login with no session could find every id and every indexed address by
+    // halving. The same question now comes to the same nothing either way.
+    it("cannot tell a row that exists from one that does not, whatever the plan", async () => {
+        const client = await connect();
+        const absent = randomUUID();
+        const halfway = `${project.slice(0, 1) === "f" ? "f" : (Number.parseInt(project.slice(0, 1), 16) + 1).toString(16)}0000000-0000-4000-8000-000000000000`;
+        const plans = [
+            [],
+            ["set local enable_seqscan = off"],
+            ["set local enable_seqscan = off", "set local enable_indexscan = off"],
+            ["set local enable_seqscan = off", "set local enable_bitmapscan = off", "set local enable_indexonlyscan = off"],
+            ["set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local enable_indexonlyscan = off"],
+        ];
+        const questions = (id: string) => [
+            `select id from public.projects where id = '${id}'`,
+            `select count(*)::int as n from public.projects where id = '${id}'`,
+            `select exists (select 1 from public.projects where id = '${id}') as found`,
+            `select id from public.chats where project_id = '${id}'`,
+            `update public.projects set name = 'taken' where id = '${id}' returning id`,
+            `delete from public.projects where id = '${id}' returning id`,
+            `select v.id from (values ('${id}'::uuid)) v(id) join public.projects p using (id)`,
+        ];
+        const { scheme, credential } = databaseIdentity(bob.token);
+        const owing = await stack.createUser("login-oracle-owing");
+        sql(`insert into public.user_profiles (user_id, email) values ('${owing.id}', '${owing.email}') on conflict (user_id) do nothing`);
+        addVerifiedFactor(owing);
+        sql(`update public.user_profiles set mfa_on_login = true where user_id = '${owing.id}'`);
+        const limited = databaseIdentity(owing.token);
+        // Nobody at all; somebody else, signed in; and a session good for its own profile only.
+        const askers: Array<[string, Array<string | [string, unknown[]]>, boolean]> = [
+            ["no session", ["set local role authenticated"], false],
+            ["a limited session", [
+                "set local role authenticated",
+                ["select authz.begin_request($1, $2, 'GET', '/user_profiles')", [limited.scheme, limited.credential]],
+            ], false],
+            ["another user", ["set local role authenticated", ["select authz.begin_request($1, $2, 'GET', '/projects')", [scheme, credential]]], true],
+        ];
+        const outcome = (answer: Outcome) =>
+            answer.code ?? JSON.stringify(answer.rows.flatMap((row) => Object.values(row)).filter((value) => value !== null && value !== 0 && value !== false));
+        for (const [who, opening, mayAsk] of askers) {
+            for (const plan of plans) {
+                const there = questions(project);
+                const notThere = questions(absent);
+                for (const [index, question] of there.entries()) {
+                    const found = last(await transaction(client, [...opening, ...plan, question]));
+                    const missing = last(await transaction(client, [...opening, ...plan, notThere[index]]));
+                    const what = `${who}, ${plan.join("; ") || "the planner's choice"}: ${question}`;
+                    expect(outcome(found), what).toBe(outcome(missing));
+                    if (mayAsk) expect(found.code, what).toBeNull();
+                    else shownNothing(found, what);
+                }
+                // A range is the same question asked of many rows at once.
+                const below = last(await transaction(client, [...opening, ...plan, `select count(*)::int as n from public.projects where id < '${halfway}'`]));
+                const above = last(await transaction(client, [...opening, ...plan, `select count(*)::int as n from public.projects where id >= '${halfway}'`]));
+                expect(outcome(below), `${who}: a range`).toBe(outcome(above));
+            }
+        }
+        expect(sql(`select name from public.projects where id = '${project}'`)).toBe("Alice only");
     });
 
     // authz.uid() believes a note wherever it finds a good one, without asking
@@ -522,7 +606,8 @@ maybeDescribe("the login requests act on, used directly", () => {
                 ...then,
             ]);
         };
-        const refusedFor = (answer: Outcome, rule?: string) => {
+        const refusedFor = (answer: Outcome, rule?: string, rows = false) => {
+            if (rows && answer.code === null) return shownNothing(answer);
             expect(answer.code, JSON.stringify(answer)).toBe(REFUSED);
             if (rule) expect(answer.code && answer.message).toBe(rule);
         };
@@ -558,12 +643,16 @@ maybeDescribe("the login requests act on, used directly", () => {
             // The first two are refused by the rule's own name; the rest by it
             // or by a grant the login never had.
             for (const [index, statement] of reaching.entries()) {
-                refusedFor(last(await saying(owing, method, path, statement)), index < 2 ? "mfa_verification_required" : undefined);
+                refusedFor(
+                    last(await saying(owing, method, path, statement)),
+                    index < 2 ? "mfa_verification_required" : undefined,
+                    typeof statement === "string" && asksForRows(statement),
+                );
             }
         }
         for (const [method, path] of sparedPaths.slice(0, 3)) {
-            refusedFor(last(await saying(leaving, method, path, "select id from public.projects")), "account_deletion_pending");
-            refusedFor(last(await saying(leaving, method, path, "select user_id from public.user_profiles")), "account_deletion_pending");
+            refusedFor(last(await saying(leaving, method, path, "select id from public.projects")), "account_deletion_pending", true);
+            refusedFor(last(await saying(leaving, method, path, "select user_id from public.user_profiles")), "account_deletion_pending", true);
         }
         expect(sql(`select mfa_on_login from public.user_profiles where user_id = '${owing.id}'`)).toBe("t");
         expect(sql(`select count(*) from public.projects where user_id = '${owing.id}'`)).toBe("0");
@@ -580,8 +669,8 @@ maybeDescribe("the login requests act on, used directly", () => {
         expect(last(await saying(owing, "POST", "/rpc/reset_own_message_credits", ["select public.reset_own_message_credits($1)", [owing.id]])).code).toBeNull();
 
         // One spared name does not open another's thing, nor anybody else's.
-        refusedFor(last(await saying(owing, "GET", "/user_profiles", "select model_id from public.user_router_models")), "mfa_verification_required");
-        refusedFor(last(await saying(owing, "GET", "/user_router_models", "select user_id from public.user_profiles")), "mfa_verification_required");
+        refusedFor(last(await saying(owing, "GET", "/user_profiles", "select model_id from public.user_router_models")), "mfa_verification_required", true);
+        refusedFor(last(await saying(owing, "GET", "/user_router_models", "select user_id from public.user_profiles")), "mfa_verification_required", true);
         refusedFor(last(await saying(owing, "POST", "/rpc/auth_session_state", "select * from public.own_api_key_status()")), "mfa_verification_required");
         refusedFor(last(await saying(owing, "POST", "/rpc/own_api_key_status", "select * from public.auth_session_state()")), "mfa_verification_required");
         expect(last(await saying(owing, "POST", "/rpc/reset_own_message_credits", ["select public.reset_own_message_credits($1)", [alice.id]])).code).toBe(REFUSED);
@@ -591,6 +680,7 @@ maybeDescribe("the login requests act on, used directly", () => {
         refusedFor(
             last(await saying(owing, "POST", "/rpc/auth_session_state", "select * from public.auth_session_state()", "select id from public.projects")),
             "mfa_verification_required",
+            true,
         );
         refusedFor(
             last(await saying(
@@ -681,6 +771,8 @@ maybeDescribe("the login requests act on, used directly", () => {
         /** Refused; by the rule's own name where the statement gets as far as asking who is there. */
         const stillLimited = (answers: Outcome[], rule: string, what: string) => {
             const answer = last(answers);
+            const then = what.split(", then ")[1] ?? "";
+            if (answer.code === null && (asksForRows(then) || what === "joined to the call")) return shownNothing(answer, what);
             expect(answer.code, `${what}: ${JSON.stringify(answer)}`).toBe(REFUSED);
             if (!/^insert /.test(what.split(", then ")[1] ?? "")) expect(answer.code && answer.message, what).toBe(rule);
         };
@@ -730,8 +822,10 @@ maybeDescribe("the login requests act on, used directly", () => {
                         await client.query("savepoint before");
                         await client.query(fails.replace(/^perform/, "select")).catch(() => undefined);
                         await client.query("rollback to savepoint before");
-                        const answer = await ask(client, typeof next === "string" ? next : next[0]);
-                        expect(answer.code, `${fn.name} failed, rolled back to a savepoint, then ${next}`).toBe(REFUSED);
+                        const statement = typeof next === "string" ? next : next[0];
+                        const answer = await ask(client, statement);
+                        if (asksForRows(statement)) shownNothing(answer, `${fn.name} failed, rolled back to a savepoint, then ${next}`);
+                        else expect(answer.code, `${fn.name} failed, rolled back to a savepoint, then ${next}`).toBe(REFUSED);
                     } finally {
                         await client.query("rollback");
                     }

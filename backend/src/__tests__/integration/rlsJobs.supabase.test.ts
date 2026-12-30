@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     createRlsStack,
+    expectRefused,
     outcome,
     rlsStackAvailable,
     sql,
@@ -315,7 +316,7 @@ maybeDescribe("db_jobs: closed queue, enqueue_job and job reads", () => {
         });
 
         it("refuses a user who bypasses the gate, for the table and for enqueue_job", async () => {
-            expect((await outcome(alice.direct.from("db_jobs").select("id"))).errorCode).toBe("42501");
+            await expectRefused(alice.direct.from("db_jobs").select("id"));
             const r = (await alice.direct.rpc("enqueue_job", {
                 p_kind: "audit.chat_turn",
                 p_payload: audit(),

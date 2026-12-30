@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     createRlsStack,
+    expectRefused,
     outcome,
     rlsStackAvailable,
     sql,
@@ -931,8 +932,8 @@ maybeDescribe("documents, library and uploads under row-level security", () => {
     });
 
     it("refuses a direct request on a table and a function", async () => {
-        expect((await outcome(u.alice.direct.from("documents").select("id"))).errorCode).toBe("42501");
-        expect((await outcome(u.alice.direct.from("upload_sessions").select("id"))).errorCode).toBe("42501");
+        await expectRefused(u.alice.direct.from("documents").select("id"));
+        await expectRefused(u.alice.direct.from("upload_sessions").select("id"));
         const rpc = await u.alice.direct.rpc("search_library_documents", { p_user_id: u.alice.id, p_library_kind: "file", p_limit: 1, p_offset: 0 });
         expect(rpc.error?.code).toBe("42501");
     });
@@ -985,7 +986,7 @@ maybeDescribe("documents, library and uploads under row-level security", () => {
             where relnamespace = 'public'::regnamespace and relname in (${list}) and relrowsecurity`)).toBe(String(tables.length));
         const policies = sql(`
             select tablename || ':' || string_agg(cmd || '/' || policyname || '/' || array_to_string(roles, '+'), ',' order by cmd)
-            from pg_policies where schemaname = 'public' and tablename in (${list})
+            from pg_policies where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename in (${list})
             group by tablename order by tablename`).split("\n").filter(Boolean);
         expect(policies).toEqual([
             "document_edits:INSERT/document_edits_insert_editor/authenticated,SELECT/document_edits_select_member/authenticated,UPDATE/document_edits_update_editor/authenticated",

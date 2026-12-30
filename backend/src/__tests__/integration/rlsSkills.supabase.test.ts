@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     confirmAddress,
     createRlsStack,
+    expectRefused,
     outcome,
     rlsStackAvailable,
     sql,
@@ -313,7 +314,7 @@ maybeDescribe("skills under row-level security", () => {
                   and relrowsecurity`)).toBe(String(OWNED_TABLES.length));
             const policies = sql(`
                 select tablename || ':' || cmd || ':' || policyname || ':' || array_to_string(roles, ',')
-                from pg_policies where schemaname = 'public' and tablename in (${tableList})
+                from pg_policies where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename in (${tableList})
                 order by 1`).split("\n").filter(Boolean);
             expect(policies).toEqual([
                 "default_skill_installations:SELECT:default_skill_installations_select_own:authenticated",
@@ -381,7 +382,7 @@ maybeDescribe("skills under row-level security", () => {
     // -----------------------------------------------------------------------
 
     it("refuses a token without the gate header for a table and a function", async () => {
-        expect((await outcome(alice.direct.from("skills").select("id"))).errorCode).toBe("42501");
+        await expectRefused(alice.direct.from("skills").select("id"));
         expect(
             (await outcome(alice.direct.rpc("get_skills_overview", { p_user_id: alice.id }))).errorCode,
         ).toBe("42501");

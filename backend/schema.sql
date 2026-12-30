@@ -12706,6 +12706,32 @@ $$;
 revoke all on function authz.uid_in(text) from public, anon;
 grant execute on function authz.uid_in(text) to authenticated, service_role;
 
+-- Whether rows may be shown to this transaction at all: false for a confined
+-- login without a note, and for a limited note anywhere but the one table it
+-- is for. Every table has it as a restrictive policy (the last migration of
+-- this set adds them), which Postgres evaluates before the policies that ask
+-- authz.uid(). Those refuse by raising, and a refusal that is raised only for
+-- a row the statement's own conditions found tells whoever is refused which
+-- rows exist. This answers false instead, so there is nothing to tell apart.
+create or replace function authz.has_identity(p_path text default null)
+returns boolean
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  v_identity jsonb := authz.verified_identity();
+begin
+  if v_identity is null then
+    return not authz.login_is_confined();
+  end if;
+  return not (v_identity ? 'scope')
+    or coalesce(v_identity ->> 'scope' = p_path, false);
+end;
+$$;
+revoke all on function authz.has_identity(text) from public, anon;
+grant execute on function authz.has_identity(text) to authenticated, service_role;
+
 -- One claim of the caller's token (`aal`, `session_id`): the note's, or
 -- PostgREST's.
 create or replace function authz.claim(p_name text)
@@ -12768,37 +12794,43 @@ $$;
 
 create or replace function authz.actor_is(p_user_id text)
 returns boolean
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select authz.is_trusted_caller()
+begin
+  return authz.is_trusted_caller()
     or coalesce(p_user_id = authz.uid()::text, false);
+end;
 $$;
 
 create or replace function authz.actor_is(p_user_id uuid)
 returns boolean
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
+begin
   -- Never null: with no signed-in user the comparison is unknown, and a guard
   -- that reads `if not actor_is(...)` would let an unknown pass.
-  select authz.is_trusted_caller()
+  return authz.is_trusted_caller()
     or coalesce(p_user_id = authz.uid(), false);
+end;
 $$;
 
 -- An empty address is accepted: it matches no grant, which is how the backend
 -- represents an account whose address is not confirmed.
 create or replace function authz.actor_email_is(p_user_email text)
 returns boolean
-language sql
+language plpgsql
 stable
 set search_path = ''
 as $$
-  select authz.is_trusted_caller()
+begin
+  return authz.is_trusted_caller()
     or coalesce(p_user_email, '') = ''
     or lower(p_user_email) = authz.email();
+end;
 $$;
 
 create or replace function authz.assert_actor(p_user_id uuid)
@@ -25523,6 +25555,35 @@ begin
     execute format('revoke all on sequence %s from public, anon, authenticated', v_sequence);
   end loop;
 end
+$$;
+
+-- Every table that has a policy shows rows only to a transaction
+-- that has an identity (authz.has_identity). The two a limited note may read
+-- its own row of say so.
+do $$
+declare
+  v_table record;
+begin
+  for v_table in
+    select c.oid::regclass as name, c.relname
+    from pg_catalog.pg_class c
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind in ('r', 'p') and c.relrowsecurity
+      -- A table without a policy shows nobody anything already.
+      and exists (
+        select 1 from pg_catalog.pg_policy p
+        where p.polrelid = c.oid and p.polpermissive)
+    order by c.relname
+  loop
+    execute format('drop policy if exists request_has_identity on %s', v_table.name);
+    execute format(
+      'create policy request_has_identity on %s as restrictive for all to authenticated
+         using ((select authz.has_identity(%L))) with check ((select authz.has_identity(%L)))',
+      v_table.name,
+      case when v_table.relname in ('user_profiles', 'user_router_models') then '/' || v_table.relname end,
+      case when v_table.relname in ('user_profiles', 'user_router_models') then '/' || v_table.relname end);
+  end loop;
+end;
 $$;
 
 notify pgrst, 'reload schema';

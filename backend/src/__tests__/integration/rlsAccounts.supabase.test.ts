@@ -4,6 +4,7 @@ import { createRequestAdminAuth } from "../../lib/auth/admin";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     createRlsStack,
+    expectRefused,
     outcome,
     rlsStackAvailable,
     sql,
@@ -129,8 +130,8 @@ maybeDescribe("accounts: row-level security and guarded functions", () => {
     // -----------------------------------------------------------------------
 
     it("refuses a user's own token without the gate header, for a table and a function", async () => {
-        expect((await outcome(alice.direct.from("user_profiles").select("user_id"))).errorCode).toBe(PERMISSION_DENIED);
-        expect((await outcome(alice.direct.from("quick_actions").select("id"))).errorCode).toBe(PERMISSION_DENIED);
+        await expectRefused(alice.direct.from("user_profiles").select("user_id"));
+        await expectRefused(alice.direct.from("quick_actions").select("id"));
         expect((await alice.direct.rpc("lookup_profiles_by_ids", { p_user_ids: [bob.id] })).error?.code).toBe(PERMISSION_DENIED);
         expect((await alice.direct.rpc("user_api_key_rows", { p_user_id: alice.id })).error?.code).toBe(PERMISSION_DENIED);
     });
@@ -783,7 +784,7 @@ maybeDescribe("accounts: row-level security and guarded functions", () => {
         expect(sql(`select count(*) from information_schema.column_privileges where table_schema = 'public' and grantee = 'anon' and table_name in (${list})`)).toBe("0");
         expect(sql(`select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname in (${list}) and not relrowsecurity`)).toBe("0");
         const policies = sql(
-            `select string_agg(tablename || ':' || cmd || ':' || array_to_string(roles, '+'), ',' order by tablename, cmd) from pg_policies where schemaname = 'public' and tablename in (${list})`,
+            `select string_agg(tablename || ':' || cmd || ':' || array_to_string(roles, '+'), ',' order by tablename, cmd) from pg_policies where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename in (${list})`,
         );
         expect(policies.split(",")).toEqual([
             "api_key_usage_daily:SELECT:authenticated",

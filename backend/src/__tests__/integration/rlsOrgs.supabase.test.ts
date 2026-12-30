@@ -1106,7 +1106,7 @@ maybeDescribe("organizations and audit as the signed-in user", () => {
         expect(sql(`select count(*) from information_schema.role_table_grants where table_schema = 'public' and grantee in ('anon', 'PUBLIC') and table_name in (${list})`)).toBe("0");
         expect(sql(`select count(*) from information_schema.column_privileges where table_schema = 'public' and grantee in ('anon', 'PUBLIC') and table_name in (${list})`)).toBe("0");
         expect(sql(`select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname in (${list}) and relkind = 'r' and not relrowsecurity`)).toBe("0");
-        const policies = sql(`select tablename || ':' || cmd || ':' || policyname from pg_policies where schemaname = 'public' and tablename in (${list}) order by 1`).split("\n").filter(Boolean);
+        const policies = sql(`select tablename || ':' || cmd || ':' || policyname from pg_policies where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename in (${list}) order by 1`).split("\n").filter(Boolean);
         expect(policies).toEqual([
             "audit_events:SELECT:audit_events_select_own",
             "org_departure_archives:SELECT:org_departure_archives_select_owner",
@@ -1119,7 +1119,7 @@ maybeDescribe("organizations and audit as the signed-in user", () => {
             "organizations:SELECT:organizations_select_member",
             "organizations:UPDATE:organizations_update_admin",
         ]);
-        expect(sql(`select count(*) from pg_policies where schemaname = 'public' and tablename in (${list}) and not ('authenticated' = any(roles))`)).toBe("0");
+        expect(sql(`select count(*) from pg_policies where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename in (${list}) and not ('authenticated' = any(roles))`)).toBe("0");
     });
 
     it("leaves no security-definer function of this domain that takes a user id unguarded", () => {

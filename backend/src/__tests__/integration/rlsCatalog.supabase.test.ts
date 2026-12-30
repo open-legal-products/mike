@@ -99,6 +99,32 @@ maybeDescribe("database catalog: row-level security structure", () => {
         expect(names(loose)).toEqual([]);
     });
 
+    // The policies that ask authz.uid() refuse by raising, and only for a row
+    // the statement's own conditions found: an error would say the row exists.
+    // The restrictive policy is evaluated first and answers false instead.
+    it("shows rows of any table with a policy only to a transaction that has an identity", () => {
+        const ungated = rows<{ name: string }>(`
+            select c.oid::regclass::text as name
+            from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname in ${SERVICE_SCHEMAS} and c.relkind in ('r', 'p')
+              and exists (select 1 from pg_policy p where p.polrelid = c.oid and p.polpermissive)
+              and not exists (
+                select 1 from pg_policies g
+                where g.schemaname = n.nspname and g.tablename = c.relname
+                  and g.policyname = 'request_has_identity' and g.permissive = 'RESTRICTIVE' and g.cmd = 'ALL'
+                  and g.roles::text[] = array['authenticated']
+                  and g.qual = g.with_check
+                  and g.qual = '( SELECT authz.has_identity(' ||
+                    case when c.relname in ('user_profiles', 'user_router_models')
+                         then quote_literal('/' || c.relname) else 'NULL' end ||
+                    '::text) AS has_identity)')`);
+        expect(names(ungated)).toEqual([]);
+        // Nothing else is restrictive, so nothing else is in front of it.
+        expect(rows<{ n: number }>(`
+            select count(*)::int as n from pg_policies
+            where schemaname in ${SERVICE_SCHEMAS} and permissive = 'RESTRICTIVE' and policyname <> 'request_has_identity'`)[0].n).toBe(0);
+    });
+
     it("backs every privilege a signed-in user holds with a policy for that command", () => {
         // A grant without a policy is a table that looks open and returns
         // nothing; a policy without a grant is dead. Either is a mistake.
@@ -120,6 +146,7 @@ maybeDescribe("database catalog: row-level security structure", () => {
               and not exists (
                 select 1 from pg_policies p
                 where p.schemaname = g.table_schema and p.tablename = g.table_name
+                  and p.permissive = 'PERMISSIVE'
                   and p.cmd in ('ALL', g.privilege_type))`);
         expect(names(unbacked)).toEqual([]);
 

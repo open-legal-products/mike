@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     confirmAddress,
     createRlsStack,
+    expectRefused,
     outcome,
     rlsStackAvailable,
     sql,
@@ -1048,8 +1049,8 @@ maybeDescribe("playbooks under row-level security", () => {
         });
 
         it("refuses a request without the gate header", async () => {
-            expect((await outcome(alice.direct.from("playbooks").select("id"))).errorCode).toBe("42501");
-            expect((await outcome(alice.direct.from("playbook_runs").select("id"))).errorCode).toBe("42501");
+            await expectRefused(alice.direct.from("playbooks").select("id"));
+            await expectRefused(alice.direct.from("playbook_runs").select("id"));
             const rpc = await alice.direct.rpc("share_playbook", {
                 p_playbook_id: P, p_user_id: alice.id, p_user_email: alice.email, p_emails: [bob.email], p_role: "viewer",
             });
@@ -1165,7 +1166,7 @@ maybeDescribe("playbooks under row-level security", () => {
             sql(`select string_agg(relname, ',' order by relname) from pg_class where relnamespace = 'public'::regnamespace and relname in (${list}) and relrowsecurity`),
         ).toBe([...TABLES].sort().join(","));
         const policies = sql(
-            `select tablename || ':' || string_agg(cmd || '/' || array_to_string(roles, '+'), ',' order by cmd) from pg_policies where schemaname = 'public' and tablename in (${list}) group by tablename order by 1`,
+            `select tablename || ':' || string_agg(cmd || '/' || array_to_string(roles, '+'), ',' order by cmd) from pg_policies where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename in (${list}) group by tablename order by 1`,
         ).split("\n").filter(Boolean);
         expect(policies).toEqual([
             "playbook_imports:DELETE/authenticated,INSERT/authenticated,SELECT/authenticated,UPDATE/authenticated",
