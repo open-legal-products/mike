@@ -711,10 +711,12 @@ services:
       PLAIN_POSTGRES: ${MIKE_POSTGRES_IMAGE:+1}
       WORKERS_MODE: ${WORKERS_MODE:-}
       HAS_USER_PASSWORD: ${MIKE_DB_USER_PASSWORD:+1}
+      SWITCH: ${MIKE_USER_MODE:-}
     entrypoint: ["bash", "-c"]
     command:
       - |
         refuse() { echo "user-mode-setup: $$1" >&2; exit 1; }
+        case "$$SWITCH" in 0 | false | no | off) refuse "MIKE_USER_MODE=$$SWITCH in .env does not turn the mode off: any value turns it on. Remove the line." ;; esac
         [ -n "$$PLAIN_POSTGRES" ] || refuse "MIKE_USER_MODE is for an install on plain Postgres with the built-in sign-in, and this one runs the bundled Supabase. Remove MIKE_USER_MODE from .env. For this kind, see the Supabase list under \"Turning it on\" in docs/deployment.md."
         [ -n "$$HAS_USER_PASSWORD" ] || refuse "MIKE_DB_USER_PASSWORD is empty in .env. Run: npm run setup:secrets"
         case "$$WORKERS_MODE" in "" | none) ;; *) refuse "WORKERS_MODE=$$WORKERS_MODE in .env. With MIKE_USER_MODE the worker runs in a container of its own: remove that line." ;; esac

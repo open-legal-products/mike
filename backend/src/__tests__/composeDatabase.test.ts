@@ -308,6 +308,7 @@ describe("the Compose database settings", () => {
       ["an install on the bundled Supabase", { ...older, MIKE_USER_MODE: "1" }, /MIKE_USER_MODE is for an install on plain Postgres[\s\S]*Remove MIKE_USER_MODE from \.env/],
       ["one from before setup:secrets made the login's password", { ...created, MIKE_DB_USER_PASSWORD: "", MIKE_USER_MODE: "1" }, /MIKE_DB_USER_PASSWORD is empty in \.env\. Run: npm run setup:secrets/],
       ["a worker asked for inside the backend as well", { ...asUser, WORKERS_MODE: "thread" }, /WORKERS_MODE=thread in \.env[\s\S]*remove that line/],
+      ["a value that reads as off", { ...created, MIKE_USER_MODE: "0" }, /MIKE_USER_MODE=0 in \.env does not turn the mode off[\s\S]*Remove the line/],
     ])("user-mode-setup, on %s", (_, env, refusal) => {
       const [script] = services["user-mode-setup"].command!;
       expect(services["user-mode-setup"].entrypoint).toEqual(["bash", "-c"]);
