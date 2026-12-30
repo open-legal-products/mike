@@ -99,9 +99,9 @@ maybeDescribe("database catalog: row-level security structure", () => {
         expect(names(loose)).toEqual([]);
     });
 
-    // The policies that ask authz.uid() refuse by raising, and only for a row
-    // the statement's own conditions found: an error would say the row exists.
-    // The restrictive policy is evaluated first and answers false instead.
+    // A policy's functions that take the row refuse by raising, and only for a
+    // row the statement's own conditions found: an error would say the row
+    // exists. The restrictive policy is evaluated first and answers false.
     it("shows rows of any table with a policy only to a transaction that has an identity", () => {
         const ungated = rows<{ name: string }>(`
             select c.oid::regclass::text as name
@@ -123,6 +123,76 @@ maybeDescribe("database catalog: row-level security structure", () => {
         expect(rows<{ n: number }>(`
             select count(*)::int as n from pg_policies
             where schemaname in ${SERVICE_SCHEMAS} and permissive = 'RESTRICTIVE' and policyname <> 'request_has_identity'`)[0].n).toBe(0);
+    });
+
+    // request_has_identity stands in front of what a policy asks of a row. It
+    // does not stand in front of what Postgres works out before any row:
+    // `(select f())` and `ARRAY(select f())` with nothing of the row in them
+    // become the key of an index scan or of a join where the planner likes,
+    // and a refusal raised there depends on the plan, which depends on the
+    // table's statistics. So what a policy asks without the row must be unable
+    // to refuse. Everything else it calls either takes a column of the row, or
+    // is the list a column is looked up in, which is made when a row asks.
+    it("asks nothing that can refuse for want of an identity before a row is reached", () => {
+        // Null, '' or nothing where authz.uid() raises: rlsUserLogin calls each
+        // as a login with no session and as a limited one.
+        const quiet = new Set(["authz.row_uid", "authz.row_email", "authz.has_identity", "authz.org_ids", "authz.deleted_owned_org_ids"]);
+        const policies = rows<{ name: string; text: string; functions: string[] }>(`
+            select c.oid::regclass::text || ' / ' || p.polname as name,
+                   coalesce(pg_get_expr(p.polqual, p.polrelid), '') || ' ' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '') as text,
+                   coalesce((select array_agg(distinct f.pronamespace::regnamespace::text || '.' || f.proname)
+                             from pg_depend d join pg_proc f on f.oid = d.refobjid
+                             where d.classid = 'pg_policy'::regclass and d.objid = p.oid
+                               and d.refclassid = 'pg_proc'::regclass), '{}') as functions
+            from pg_policy p join pg_class c on c.oid = p.polrelid join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname in ${SERVICE_SCHEMAS}`);
+        expect(policies.length).toBeGreaterThan(150);
+        const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const offending: string[] = [];
+        let asked = 0;
+        for (const { name, text, functions } of policies) {
+            for (const fn of functions) {
+                // Printed with its schema: the catalog is read with only public on the path.
+                expect(fn.startsWith("authz."), `${name}: ${fn}`).toBe(true);
+                if (quiet.has(fn)) continue;
+                const calls = [...text.matchAll(new RegExp(`${escaped(fn)}\\(`, "g"))];
+                expect(calls.length, `${name}: ${fn}`).toBeGreaterThan(0);
+                for (const call of calls) {
+                    asked += 1;
+                    let [depth, end] = [1, call.index + call[0].length];
+                    for (; depth > 0 && end < text.length; end += 1) depth += text[end] === "(" ? 1 : text[end] === ")" ? -1 : 0;
+                    const args = text.slice(call.index + call[0].length, end - 1);
+                    const list = `IN ( SELECT ${fn}() AS ${fn.split(".")[1]})`;
+                    const asList = args === "" && text.slice(call.index - "IN ( SELECT ".length, call.index - "IN ( SELECT ".length + list.length) === list;
+                    // What is left of the arguments without constants, casts and the names of functions.
+                    const column = /[a-z_]/.test(
+                        args.replace(/'(?:[^']|'')*'/g, "").replace(/::[a-z ]+(\[\])?/g, "").replace(/[a-z_.]+\(/g, "(").replace(/\b(NULL|true|false)\b/g, ""),
+                    );
+                    if (!asList && !column) offending.push(`${name}: ${fn}(${args})`);
+                }
+            }
+        }
+        expect(offending).toEqual([]);
+        expect(asked).toBeGreaterThan(100);
+    });
+
+    // A row trigger and a policy's WITH CHECK both run before
+    // request_has_identity is asked about a new row, and what they raise
+    // depends on what the row names. The statement is refused before either.
+    it("refuses to add a row without an identity before anything has looked at the row", () => {
+        const unguarded = rows<{ name: string }>(`
+            select c.oid::regclass::text as name
+            from pg_class c join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname in ${SERVICE_SCHEMAS} and c.relkind in ('r', 'p')
+              and (has_table_privilege('authenticated', c.oid, 'insert')
+                   or has_any_column_privilege('authenticated', c.oid, 'insert'))
+              and not exists (
+                select 1 from pg_trigger t
+                where t.tgrelid = c.oid and t.tgname = 'request_has_identity' and t.tgenabled = 'O'
+                  and t.tgfoid = 'authz.refuse_insert_without_identity()'::regprocedure
+                  -- Before, for the statement, on insert.
+                  and t.tgtype = 2 + 4)`);
+        expect(names(unguarded)).toEqual([]);
     });
 
     it("backs every privilege a signed-in user holds with a policy for that command", () => {

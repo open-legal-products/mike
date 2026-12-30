@@ -12653,7 +12653,9 @@ grant execute on function authz.no_identity() to authenticated, service_role;
 -- granted it on every stack, and this runs for the secret key as well).
 -- p_path is what the asker is: null for anything at all, which a limited
 -- note is refused for under the name of the rule its session owes.
-create or replace function authz.caller_uid(p_path text)
+-- p_refuse says what the asker does with a refusal: raises it, or goes on
+-- with nobody.
+create or replace function authz.caller_uid(p_path text, p_refuse boolean)
 returns uuid
 language plpgsql
 stable
@@ -12664,7 +12666,10 @@ declare
 begin
   if v_identity is null then
     if authz.login_is_confined() then
-      return authz.no_identity();
+      if p_refuse then
+        return authz.no_identity();
+      end if;
+      return null;
     end if;
     return coalesce(
       nullif(current_setting('request.jwt.claim.sub', true), ''),
@@ -12672,14 +12677,17 @@ begin
     )::uuid;
   end if;
   if v_identity ? 'scope' and (p_path is null or v_identity ->> 'scope' is distinct from p_path) then
-    raise exception '%', coalesce(v_identity ->> 'owes', 'mfa_verification_required')
-      using errcode = '42501';
+    if p_refuse then
+      raise exception '%', coalesce(v_identity ->> 'owes', 'mfa_verification_required')
+        using errcode = '42501';
+    end if;
+    return null;
   end if;
   return (v_identity ->> 'sub')::uuid;
 end;
 $$;
-revoke all on function authz.caller_uid(text) from public, anon;
-grant execute on function authz.caller_uid(text) to authenticated, service_role;
+revoke all on function authz.caller_uid(text, boolean) from public, anon;
+grant execute on function authz.caller_uid(text, boolean) to authenticated, service_role;
 
 create or replace function authz.uid()
 returns uuid
@@ -12688,7 +12696,7 @@ stable
 set search_path = ''
 as $$
 begin
-  return authz.caller_uid(null);
+  return authz.caller_uid(null, true);
 end;
 $$;
 
@@ -12700,19 +12708,39 @@ stable
 set search_path = ''
 as $$
 begin
-  return authz.caller_uid(p_path);
+  return authz.caller_uid(p_path, true);
 end;
 $$;
 revoke all on function authz.uid_in(text) from public, anon;
 grant execute on function authz.uid_in(text) to authenticated, service_role;
 
+-- Whose rows a policy shows: authz.uid(), or authz.uid_in(p_path), and null
+-- where that would raise. Every policy asks this one. Postgres works out
+-- `(select authz.uid())` before any row wherever it becomes the key of an
+-- index scan or of a join, and per row elsewhere; which is the planner's
+-- choice, made from the table's statistics, so a refusal there would tell
+-- whoever is refused something about rows they may not see. Null equals no
+-- row's owner: the policy shows nothing and says nothing.
+create or replace function authz.row_uid(p_path text default null)
+returns uuid
+language plpgsql
+stable
+set search_path = ''
+as $$
+begin
+  return authz.caller_uid(p_path, false);
+end;
+$$;
+revoke all on function authz.row_uid(text) from public, anon;
+grant execute on function authz.row_uid(text) to authenticated, service_role;
+
 -- Whether rows may be shown to this transaction at all: false for a confined
 -- login without a note, and for a limited note anywhere but the one table it
--- is for. Every table has it as a restrictive policy (the last migration of
--- this set adds them), which Postgres evaluates before the policies that ask
--- authz.uid(). Those refuse by raising, and a refusal that is raised only for
--- a row the statement's own conditions found tells whoever is refused which
--- rows exist. This answers false instead, so there is nothing to tell apart.
+-- is for. Every table has it as a restrictive policy (at the end of this
+-- file), which Postgres evaluates for a row before the table's other
+-- policies. Those call functions that take the row and refuse by raising, and
+-- a refusal raised only for a row the statement's own conditions found would
+-- tell whoever is refused which rows exist. This answers false instead.
 create or replace function authz.has_identity(p_path text default null)
 returns boolean
 language plpgsql
@@ -12759,21 +12787,19 @@ grant execute on function authz.login_is_confined(), authz.claim(text) to authen
 -- account has not confirmed one. This is the only address grants and
 -- invitations are matched against: it is read from auth.users, never from a
 -- column or a parameter the user can write.
-create or replace function authz.email()
+create or replace function authz.email_of(p_user_id uuid)
 returns text
 language plpgsql
 stable
 security definer
 set search_path = ''
 as $$
-declare
-  v_uid uuid := authz.uid();
 begin
   return coalesce(
     (
       select lower(u.email)
       from auth.users u
-      where u.id = v_uid
+      where u.id = p_user_id
         and u.email is not null
         and u.email_confirmed_at is not null
     ),
@@ -12781,6 +12807,34 @@ begin
   );
 end;
 $$;
+revoke all on function authz.email_of(uuid) from public, anon, authenticated, service_role;
+
+create or replace function authz.email()
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  return authz.email_of(authz.uid());
+end;
+$$;
+
+-- The same for a policy: '' where authz.email() would raise.
+create or replace function authz.row_email()
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  return authz.email_of(authz.row_uid());
+end;
+$$;
+revoke all on function authz.row_email() from public, anon;
+grant execute on function authz.row_email() to authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
 -- Guards for functions that take the acting user as a parameter
@@ -13626,17 +13680,21 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  -- Asked before anything is read: inside the query Postgres would work it
+  -- out only when a row needed it, and refuse or not by what the table holds.
+  v_uid uuid := authz.uid_in('/rpc/own_api_key_status');
 begin
   return query
     select 'key'::text, k.provider, k.settings, k.enabled,
            k.encrypted_key is not null
     from public.user_api_keys k
-    where k.user_id = (select authz.uid_in('/rpc/own_api_key_status'))
+    where k.user_id = v_uid
     union all
     select 'courtlistener'::text, 'courtlistener'::text, null::jsonb, c.enabled,
            c.encrypted_key is not null and c.iv is not null and c.auth_tag is not null
     from public.user_courtlistener_connections c
-    where c.user_id = (select authz.uid_in('/rpc/own_api_key_status'))
+    where c.user_id = v_uid
       and c.org_id is null;
 end;
 $$;
@@ -13802,7 +13860,9 @@ as $$
     and o.deleted_at is null;
 $$;
 
--- Every live organization the caller belongs to.
+-- Every live organization the caller belongs to; none where authz.uid()
+-- would raise. Policies compare a column with ARRAY(select authz.org_ids()),
+-- which Postgres works out before any row, as it does authz.row_uid().
 create or replace function authz.org_ids()
 returns setof uuid
 language plpgsql
@@ -13815,7 +13875,7 @@ begin
     select m.org_id
     from public.org_members m
     join public.organizations o on o.id = m.org_id
-    where m.user_id = authz.uid()
+    where m.user_id = authz.row_uid()
       and o.deleted_at is null;
 end;
 $$;
@@ -15195,7 +15255,8 @@ as $$
 $$;
 
 -- Deleted organizations the caller owns, still within their recovery period
--- or not: what the recovery list (listDeletedOrganizations) reads.
+-- or not: what the recovery list (listDeletedOrganizations) reads. None
+-- where authz.uid() would raise, as authz.org_ids().
 create or replace function authz.deleted_owned_org_ids()
 returns setof uuid
 language plpgsql
@@ -15208,7 +15269,7 @@ begin
     select m.org_id
     from public.org_members m
     join public.organizations o on o.id = m.org_id
-    where m.user_id = authz.uid()
+    where m.user_id = authz.row_uid()
       and m.role = 'owner'
       and o.deleted_at is not null;
 end;
@@ -15355,7 +15416,7 @@ grant select on public.active_org_members to authenticated;
 create policy org_members_select_member on public.org_members
   for select to authenticated
   using (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     or org_id = any (array(select authz.org_ids()))
   );
 
@@ -15382,7 +15443,7 @@ create policy org_logos_insert_admin on public.org_logos
   for insert to authenticated
   with check (
     authz.is_team_org_admin(org_id)
-    and updated_by = (select authz.uid())
+    and updated_by = (select authz.row_uid())
   );
 
 create policy org_logos_update_admin on public.org_logos
@@ -15390,7 +15451,7 @@ create policy org_logos_update_admin on public.org_logos
   using (authz.is_team_org_admin(org_id))
   with check (
     authz.is_team_org_admin(org_id)
-    and updated_by = (select authz.uid())
+    and updated_by = (select authz.row_uid())
   );
 
 create policy org_logos_delete_admin on public.org_logos
@@ -15434,7 +15495,7 @@ grant select on public.audit_events to authenticated;
 
 create policy audit_events_select_own on public.audit_events
   for select to authenticated
-  using (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()));
 
 -- Keeps organizations.logo_updated_at, which admins cannot write directly.
 alter function public.sync_org_logo_updated_at() security definer;
@@ -16789,7 +16850,7 @@ create policy project_subfolders_select_member on public.project_subfolders
 create policy project_subfolders_insert_editor on public.project_subfolders
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and authz.role_at_least(authz.project_role(project_id), 'editor')
     and authz.project_folder_parent_ok(project_id, parent_folder_id, id)
   );
@@ -16824,7 +16885,7 @@ grant select (id, project_id, email, role, created_at) on public.project_access_
 create policy project_access_grants_select_member on public.project_access_grants
   for select to authenticated
   using (
-    email = (select authz.email())
+    email = (select authz.row_email())
     or project_id in (select authz.accessible_project_ids())
   );
 
@@ -16843,7 +16904,7 @@ grant select (id, project_id, org_id, user_id, role, created_at) on public.proje
 create policy project_org_access_overrides_select_member on public.project_org_access_overrides
   for select to authenticated
   using (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     or project_id in (select authz.accessible_project_ids())
   );
 
@@ -17384,16 +17445,16 @@ grant update (
 
 create policy user_profiles_select_own on public.user_profiles
   for select to authenticated
-  using (user_id = (select authz.uid_in('/user_profiles')));
+  using (user_id = (select authz.row_uid('/user_profiles')));
 
 create policy user_profiles_insert_own on public.user_profiles
   for insert to authenticated
-  with check (user_id = (select authz.uid()));
+  with check (user_id = (select authz.row_uid()));
 
 create policy user_profiles_update_own on public.user_profiles
   for update to authenticated
-  using (user_id = (select authz.uid()))
-  with check (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()))
+  with check (user_id = (select authz.row_uid()));
 
 -- Copy the caller's address from auth.users into their own profile row,
 -- creating the row if it is missing (syncProfileEmail in lib/userLookup.ts,
@@ -17609,7 +17670,7 @@ grant select on public.user_router_models to authenticated;
 
 create policy user_router_models_select_own on public.user_router_models
   for select to authenticated
-  using (user_id = (select authz.uid_in('/user_router_models')));
+  using (user_id = (select authz.row_uid('/user_router_models')));
 
 revoke all on function public.replace_user_router_models(uuid, text, text[]) from public, anon;
 grant execute on function public.replace_user_router_models(uuid, text, text[]) to authenticated, service_role;
@@ -17631,26 +17692,26 @@ grant update (
 
 create policy quick_actions_select_own on public.quick_actions
   for select to authenticated
-  using (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()));
 
 create policy quick_actions_insert_own on public.quick_actions
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and authz.quick_action_skill_usable(skill_id)
   );
 
 create policy quick_actions_update_own on public.quick_actions
   for update to authenticated
-  using (user_id = (select authz.uid()))
+  using (user_id = (select authz.row_uid()))
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and authz.quick_action_skill_usable(skill_id)
   );
 
 create policy quick_actions_delete_own on public.quick_actions
   for delete to authenticated
-  using (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()));
 
 -- ---------------------------------------------------------------------------
 -- api_key_usage_daily: read only; written by record_api_key_usage
@@ -17667,7 +17728,7 @@ create policy api_key_usage_daily_select_visible on public.api_key_usage_daily
   for select to authenticated
   using (
     (
-      user_id = (select authz.uid())
+      user_id = (select authz.row_uid())
       and (org_id is null or org_id in (select authz.org_ids()))
     )
     or org_id in (select authz.admin_org_ids())
@@ -18534,7 +18595,7 @@ create policy documents_select_member on public.documents
     )
     or (
       project_id is null and skill_id is null
-      and user_id = (select authz.uid())
+      and user_id = (select authz.row_uid())
       and (org_id is null or org_id in (select authz.org_ids()))
     )
     or (
@@ -18546,7 +18607,7 @@ create policy documents_select_member on public.documents
 create policy documents_insert_editor on public.documents
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and authz.document_row_writable(
       id, user_id, project_id, skill_id, org_id, folder_id,
       library_folder_id, library_kind
@@ -18646,14 +18707,14 @@ grant update (name, parent_folder_id, updated_at)
 create policy library_folders_select_owner on public.library_folders
   for select to authenticated
   using (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
 create policy library_folders_insert_owner on public.library_folders
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and (org_id is null or org_id in (select authz.org_ids()))
     and (
       parent_folder_id is null
@@ -18664,11 +18725,11 @@ create policy library_folders_insert_owner on public.library_folders
 create policy library_folders_update_owner on public.library_folders
   for update to authenticated
   using (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   )
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and (org_id is null or org_id in (select authz.org_ids()))
     and (
       parent_folder_id is null
@@ -18682,7 +18743,7 @@ create policy library_folders_update_owner on public.library_folders
 create policy library_folders_delete_owner on public.library_folders
   for delete to authenticated
   using (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
@@ -18871,18 +18932,18 @@ grant update (status, error_code, observed_size_bytes, etag, updated_at)
 
 create policy upload_sessions_select_owner on public.upload_sessions
   for select to authenticated
-  using (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()));
 
 create policy upload_sessions_update_owner on public.upload_sessions
   for update to authenticated
-  using (user_id = (select authz.uid()))
-  with check (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()))
+  with check (user_id = (select authz.row_uid()));
 
 create policy upload_session_files_select_owner on public.upload_session_files
   for select to authenticated
   using (
     session_id in (
-      select s.id from public.upload_sessions s where s.user_id = (select authz.uid())
+      select s.id from public.upload_sessions s where s.user_id = (select authz.row_uid())
     )
   );
 
@@ -18890,12 +18951,12 @@ create policy upload_session_files_update_owner on public.upload_session_files
   for update to authenticated
   using (
     session_id in (
-      select s.id from public.upload_sessions s where s.user_id = (select authz.uid())
+      select s.id from public.upload_sessions s where s.user_id = (select authz.row_uid())
     )
   )
   with check (
     session_id in (
-      select s.id from public.upload_sessions s where s.user_id = (select authz.uid())
+      select s.id from public.upload_sessions s where s.user_id = (select authz.row_uid())
     )
   );
 
@@ -19800,7 +19861,7 @@ create policy chats_select_member on public.chats
   for select to authenticated
   using (
     id in (select authz.chat_ids())
-    or (user_id = (select authz.uid())
+    or (user_id = (select authz.row_uid())
       and archived_at is null
       and authz.chat_row_role(id, user_id, project_id, org_id) is not null)
   );
@@ -19808,7 +19869,7 @@ create policy chats_select_member on public.chats
 create policy chats_insert_author on public.chats
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and case
       when project_id is not null then
         authz.role_at_least(authz.project_role(project_id), 'editor')
@@ -19825,7 +19886,7 @@ create policy chats_delete_owner_or_author on public.chats
   for delete to authenticated
   using (
     authz.chat_role(id) = 'owner'
-    or (user_id = (select authz.uid())
+    or (user_id = (select authz.row_uid())
       and authz.role_at_least(authz.chat_role(id), 'editor'))
   );
 
@@ -19854,7 +19915,7 @@ create policy chat_messages_insert_editor on public.chat_messages
   for insert to authenticated
   with check (
     role = 'user'
-    and author_user_id = (select authz.uid())
+    and author_user_id = (select authz.row_uid())
     and authz.role_at_least(authz.chat_role(chat_id), 'editor')
   );
 
@@ -20143,14 +20204,14 @@ grant insert (chat_id, message_id, delegation_id, user_id, status, transcript)
 create policy chat_subagent_runs_select_own on public.chat_subagent_runs
   for select to authenticated
   using (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and chat_id in (select authz.chat_ids())
   );
 
 create policy chat_subagent_runs_insert_own_turn on public.chat_subagent_runs
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and authz.owns_open_chat_turn(message_id, chat_id)
   );
 
@@ -20318,16 +20379,16 @@ grant update (user_id, client_document_id, updated_at) on public.word_documents 
 
 create policy word_documents_select_own on public.word_documents
   for select to authenticated
-  using (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()));
 
 create policy word_documents_insert_own on public.word_documents
   for insert to authenticated
-  with check (user_id = (select authz.uid()));
+  with check (user_id = (select authz.row_uid()));
 
 create policy word_documents_update_own on public.word_documents
   for update to authenticated
-  using (user_id = (select authz.uid()))
-  with check (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()))
+  with check (user_id = (select authz.row_uid()));
 
 -- word_chats: never shared. Its author, while they can reach its workspace.
 grant select on public.word_chats to authenticated;
@@ -20338,27 +20399,27 @@ grant delete on public.word_chats to authenticated;
 
 create policy word_chats_select_own on public.word_chats
   for select to authenticated
-  using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
+  using (user_id = (select authz.row_uid()) and authz.workspace_reachable(org_id));
 
 create policy word_chats_insert_own on public.word_chats
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and authz.can_file_in_workspace(org_id)
     and exists (
       select 1 from public.word_documents d
-      where d.id = word_document_id and d.user_id = (select authz.uid())
+      where d.id = word_document_id and d.user_id = (select authz.row_uid())
     )
   );
 
 create policy word_chats_update_own on public.word_chats
   for update to authenticated
-  using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id))
-  with check (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
+  using (user_id = (select authz.row_uid()) and authz.workspace_reachable(org_id))
+  with check (user_id = (select authz.row_uid()) and authz.workspace_reachable(org_id));
 
 create policy word_chats_delete_own on public.word_chats
   for delete to authenticated
-  using (user_id = (select authz.uid()) and authz.workspace_reachable(org_id));
+  using (user_id = (select authz.row_uid()) and authz.workspace_reachable(org_id));
 
 -- word_chat_messages: as chat_messages, inside the caller's own Word chats.
 grant select on public.word_chat_messages to authenticated;
@@ -20373,7 +20434,7 @@ create policy word_chat_messages_insert_own on public.word_chat_messages
   for insert to authenticated
   with check (
     role = 'user'
-    and author_user_id = (select authz.uid())
+    and author_user_id = (select authz.row_uid())
     and chat_id in (select authz.word_chat_ids())
   );
 
@@ -20450,7 +20511,7 @@ create policy memory_files_select_owner on public.memory_files
   for select to authenticated
   using (
     (scope = 'user'
-      and user_id = (select authz.uid())
+      and user_id = (select authz.row_uid())
       and authz.workspace_reachable(org_id))
     or (scope = 'project'
       and project_id in (select authz.project_ids()))
@@ -21151,14 +21212,14 @@ create policy skills_select_accessible on public.skills
       (
         org_id is null
         and (
-          user_id = (select authz.uid())
+          user_id = (select authz.row_uid())
           or id in (select authz.skill_shared_ids())
         )
       )
       or (
         org_id in (select authz.org_ids())
         and (
-          user_id = (select authz.uid())
+          user_id = (select authz.row_uid())
           or id in (select authz.skill_override_ids())
           or (
             visibility = 'organization'
@@ -21177,7 +21238,7 @@ create policy skills_select_accessible on public.skills
 create policy skills_insert_own on public.skills
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and archived_at is null
     and type in ('assistant', 'tabular')
     and btrim(title) <> ''
@@ -21221,7 +21282,7 @@ grant select on public.skill_org_access_overrides to authenticated;
 create policy skill_org_access_overrides_select_visible on public.skill_org_access_overrides
   for select to authenticated
   using (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     or exists (select 1 from public.skills w where w.id = skill_id)
   );
 
@@ -21231,7 +21292,7 @@ grant select on public.default_skill_installations to authenticated;
 
 create policy default_skill_installations_select_own on public.default_skill_installations
   for select to authenticated
-  using (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()));
 
 -- skill_open_source_submissions ----------------------------------------------
 --
@@ -21246,7 +21307,7 @@ grant select (
 
 create policy skill_open_source_submissions_select_own on public.skill_open_source_submissions
   for select to authenticated
-  using (submitted_by_user_id = (select authz.uid()));
+  using (submitted_by_user_id = (select authz.row_uid()));
 
 -- mike_skills ----------------------------------------------------------------
 --
@@ -21899,7 +21960,7 @@ create policy playbooks_select_member on public.playbooks
 create policy playbooks_insert_creator on public.playbooks
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and (org_id is null or authz.org_role(org_id) is not null)
   );
 
@@ -21960,14 +22021,14 @@ grant delete on public.playbook_runs to authenticated;
 create policy playbook_runs_select_runner on public.playbook_runs
   for select to authenticated
   using (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and playbook_id in (select authz.playbook_ids())
   );
 
 create policy playbook_runs_insert_runner on public.playbook_runs
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and status = 'running'
     and (findings_json is null or findings_json = '[]'::jsonb)
     and authz.playbook_role(playbook_id) is not null
@@ -21976,15 +22037,15 @@ create policy playbook_runs_insert_runner on public.playbook_runs
 
 create policy playbook_runs_update_runner on public.playbook_runs
   for update to authenticated
-  using (user_id = (select authz.uid()) and status = 'running')
+  using (user_id = (select authz.row_uid()) and status = 'running')
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and status in ('running', 'failed')
   );
 
 create policy playbook_runs_delete_runner on public.playbook_runs
   for delete to authenticated
-  using (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()));
 
 -- ---------------------------------------------------------------------------
 -- playbook_imports
@@ -22008,21 +22069,21 @@ grant update (stage, org_id, target_updated_at, status, error, completed_at, upd
 
 create policy playbook_imports_select_importer on public.playbook_imports
   for select to authenticated
-  using (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()));
 
 create policy playbook_imports_insert_importer on public.playbook_imports
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and status = 'running'
     and (org_id is null or authz.org_role(org_id) is not null)
   );
 
 create policy playbook_imports_update_importer on public.playbook_imports
   for update to authenticated
-  using (user_id = (select authz.uid()) and status = 'running')
+  using (user_id = (select authz.row_uid()) and status = 'running')
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and status in ('running', 'failed')
     and (org_id is null or authz.org_role(org_id) is not null)
     and (
@@ -22137,8 +22198,8 @@ create policy playbook_shares_select_viewer on public.playbook_shares
   for select to authenticated
   using (
     (
-      (select authz.email()) <> ''
-      and shared_with_email = (select authz.email())
+      (select authz.row_email()) <> ''
+      and shared_with_email = (select authz.row_email())
     )
     or playbook_id in (select authz.playbook_ids())
   );
@@ -22146,7 +22207,7 @@ create policy playbook_shares_select_viewer on public.playbook_shares
 create policy playbook_org_access_overrides_select_viewer on public.playbook_org_access_overrides
   for select to authenticated
   using (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     or (
       playbook_id in (select authz.playbook_ids())
       -- Per row only for a deny on a playbook the caller can open; an owner
@@ -23139,7 +23200,7 @@ create policy tabular_reviews_select_member on public.tabular_reviews
   using (
     id in (select authz.review_ids())
     or (
-      user_id = (select authz.uid())
+      user_id = (select authz.row_uid())
       and authz.review_row_role(id, user_id, project_id, org_id, archived_at) is not null
     )
   );
@@ -23147,7 +23208,7 @@ create policy tabular_reviews_select_member on public.tabular_reviews
 create policy tabular_reviews_insert_creator on public.tabular_reviews
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and archived_at is null
     and active_generation_id is null
     and generation_lease_expires_at is null
@@ -23174,7 +23235,7 @@ create policy tabular_reviews_delete_owner on public.tabular_reviews
   using (
     authz.review_role(id) = 'owner'
     or (
-      user_id = (select authz.uid())
+      user_id = (select authz.row_uid())
       and authz.role_at_least(authz.review_role(id), 'editor')
     )
   );
@@ -23337,7 +23398,7 @@ create policy tabular_review_chats_select_member on public.tabular_review_chats
 create policy tabular_review_chats_insert_editor on public.tabular_review_chats
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and review_id in (select authz.editable_review_ids())
   );
 
@@ -23346,14 +23407,14 @@ create policy tabular_review_chats_update_creator on public.tabular_review_chats
   using (
     review_id in (select authz.review_ids())
     and (
-      user_id = (select authz.uid())
+      user_id = (select authz.row_uid())
       or (user_id is null and authz.review_role(review_id) = 'owner')
     )
   )
   with check (
     review_id in (select authz.review_ids())
     and (
-      user_id = (select authz.uid())
+      user_id = (select authz.row_uid())
       or (user_id is null and authz.review_role(review_id) = 'owner')
     )
   );
@@ -23363,7 +23424,7 @@ create policy tabular_review_chats_delete_creator on public.tabular_review_chats
   using (
     review_id in (select authz.review_ids())
     and (
-      user_id = (select authz.uid())
+      user_id = (select authz.row_uid())
       or (user_id is null and authz.review_role(review_id) = 'owner')
     )
   );
@@ -23392,7 +23453,7 @@ create policy tabular_review_chat_messages_select_member on public.tabular_revie
 create policy tabular_review_chat_messages_insert_author on public.tabular_review_chat_messages
   for insert to authenticated
   with check (
-    author_user_id = (select authz.uid())
+    author_user_id = (select authz.row_uid())
     and role in ('user', 'assistant')
     and chat_id in (select authz.own_editable_review_chat_ids())
     and (
@@ -23405,12 +23466,12 @@ create policy tabular_review_chat_messages_update_author on public.tabular_revie
   for update to authenticated
   using (
     role = 'assistant'
-    and author_user_id = (select authz.uid())
+    and author_user_id = (select authz.row_uid())
     and chat_id in (select authz.own_editable_review_chat_ids())
   )
   with check (
     role = 'assistant'
-    and author_user_id = (select authz.uid())
+    and author_user_id = (select authz.row_uid())
     and chat_id in (select authz.own_editable_review_chat_ids())
   );
 
@@ -23961,25 +24022,25 @@ grant delete on public.user_mcp_connectors to authenticated;
 create policy user_mcp_connectors_select_owner on public.user_mcp_connectors
   for select to authenticated
   using (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
 create policy user_mcp_connectors_insert_owner on public.user_mcp_connectors
   for insert to authenticated
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
 create policy user_mcp_connectors_update_owner on public.user_mcp_connectors
   for update to authenticated
   using (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   )
   with check (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and (org_id is null or org_id in (select authz.org_ids()))
     and updated_at <= now() + interval '5 minutes'
     and (last_used_at is null or last_used_at <= now() + interval '5 minutes')
@@ -23988,7 +24049,7 @@ create policy user_mcp_connectors_update_owner on public.user_mcp_connectors
 create policy user_mcp_connectors_delete_owner on public.user_mcp_connectors
   for delete to authenticated
   using (
-    user_id = (select authz.uid())
+    user_id = (select authz.row_uid())
     and (org_id is null or org_id in (select authz.org_ids()))
   );
 
@@ -24032,7 +24093,7 @@ grant select on public.user_mcp_tool_audit_logs to authenticated;
 
 create policy user_mcp_tool_audit_logs_select_owner on public.user_mcp_tool_audit_logs
   for select to authenticated
-  using (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()));
 
 -- ---------------------------------------------------------------------------
 -- Closed tables
@@ -25261,7 +25322,7 @@ grant delete on public.playbook_imports to authenticated;
 
 create policy playbook_imports_delete_importer on public.playbook_imports
   for delete to authenticated
-  using (user_id = (select authz.uid()));
+  using (user_id = (select authz.row_uid()));
 
 -- The organization's library: every member's files and templates outside
 -- any project and skill, then, once none is left, its folders (a folder
@@ -25461,7 +25522,7 @@ grant delete on public.word_documents to authenticated;
 
 create policy word_documents_delete_unused on public.word_documents
   for delete to authenticated
-  using (user_id = (select authz.uid()) and authz.word_document_unused(id));
+  using (user_id = (select authz.row_uid()) and authz.word_document_unused(id));
 
 -- ---- 20261229_24_authz_finalize.sql ----
 -- Closes what 20261229_11 to _23 leave open, by what an object is and not by
@@ -25582,6 +25643,49 @@ begin
       v_table.name,
       case when v_table.relname in ('user_profiles', 'user_router_models') then '/' || v_table.relname end,
       case when v_table.relname in ('user_profiles', 'user_router_models') then '/' || v_table.relname end);
+  end loop;
+end;
+$$;
+
+-- Refuses a statement that adds rows where policies apply to it, unless its
+-- transaction has an identity: by authz.uid()'s own refusal, before any row
+-- trigger or WITH CHECK has looked at what the row names. Both run before
+-- request_has_identity, and what they raise would depend on whether the
+-- project or organization the row names is there. A function that acts as
+-- the owner has asked who is calling itself, and no policy applies to what
+-- it adds.
+create or replace function authz.refuse_insert_without_identity()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if pg_catalog.row_security_active(tg_relid) then
+    perform authz.uid();
+  end if;
+  return null;
+end;
+$$;
+revoke all on function authz.refuse_insert_without_identity() from public, anon;
+
+-- On every table the signed-in role may add rows to.
+do $$
+declare
+  v_table regclass;
+begin
+  for v_table in
+    select c.oid::regclass
+    from pg_catalog.pg_class c
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind in ('r', 'p')
+      and (pg_catalog.has_table_privilege('authenticated', c.oid, 'insert')
+           or pg_catalog.has_any_column_privilege('authenticated', c.oid, 'insert'))
+    order by c.relname
+  loop
+    execute format(
+      'create or replace trigger request_has_identity before insert on %s
+         for each statement execute function authz.refuse_insert_without_identity()',
+      v_table);
   end loop;
 end;
 $$;
@@ -25825,5 +25929,7 @@ insert into public.schema_migrations (filename) values
   ('20261229_21_rls_connectors.sql'),
   ('20261229_22_storage_object_access.sql'),
   ('20261229_23_privacy_data.sql'),
-  ('20261229_24_authz_finalize.sql')
+  ('20261229_24_authz_finalize.sql'),
+  ('20261230_01_policies_never_refuse.sql'),
+  ('20261230_02_key_status_refuses_first.sql')
 on conflict (filename) do nothing;

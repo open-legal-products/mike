@@ -241,7 +241,7 @@ maybeDescribe("connectors and integrations: row-level security", () => {
             // policy apart. The rule itself must match.
             const rules = read(`select string_agg(distinct coalesce(qual, with_check), ' | ') from pg_policies
                 where permissive = 'PERMISSIVE' and schemaname = 'public' and tablename = 'user_mcp_connectors'`);
-            expect(rules).toBe("((user_id = ( SELECT authz.uid() AS uid)) AND ((org_id IS NULL) OR (org_id IN ( SELECT authz.org_ids() AS org_ids))))");
+            expect(rules).toBe("((user_id = ( SELECT authz.row_uid() AS row_uid)) AND ((org_id IS NULL) OR (org_id IN ( SELECT authz.org_ids() AS org_ids))))");
         });
 
         it("lets signed-in users and the worker run the connector functions, never anon or PUBLIC", () => {
